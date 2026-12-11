@@ -132,9 +132,6 @@ export type DispatchDelivery = {
   readonly replyFields: Readonly<Record<string, string>>;
   readonly issueKey: string | null;
   readonly body: string;
-  /** `body` is the first part of the item's body and not all of it, as the event payload's
-   *  `body_truncated` says (`CarriedBodyPayload` in `@legion/contracts`). A reader that needs
-   *  the rest reads the item itself through `DispatchClient`. */
   readonly bodyTruncated?: boolean;
   /** The broadcast a message frame says its message is one recipient's copy of, when it names
    *  one. The frame is untrusted: this can only rule a user turn out, never in. */
@@ -305,11 +302,6 @@ export interface DeliveryClaim {
  * ended.
  */
 export interface DeliveryDedupe {
-  /**
-   * Records the frame and answers whether the agent should be handed it: `undefined` for a repeat
-   * (a key that names its event and was claimed inside the window, or the event id of a copy
-   * claimed already), otherwise the claim, whose `release` undoes what this call recorded.
-   */
   claim(frame: DedupeIdentity | undefined): DeliveryClaim | undefined;
   /**
    * Whether a claim of the frame is still being delivered: neither settled nor released. A claim
@@ -465,8 +457,6 @@ export type RenderInboundResult = {
   readonly payloadShownAsText?: string;
 };
 
-/** The pictures the text a Dispatch event brings embeds: a message's or comment's body, an opened
- *  or reworded ask's question, an answer's typed text, a resolution's reason. */
 function eventPictures(event: DispatchEvent): string[] {
   let text: string | null | undefined;
   if (event.type.startsWith("message.")) {
@@ -497,16 +487,12 @@ function eventPictures(event: DispatchEvent): string[] {
   return typeof text === "string" ? pictureAddresses(text) : [];
 }
 
-/** The comment or message a Dispatch event names, as the item whose whole body a reader can go
- *  and read. */
 export interface CarriedItem {
   readonly resource: "comment" | "message";
   readonly id: string;
   readonly issueKey: string | null;
 }
 
-/** The item a `comment.*`, `suggestion.*` or `message.*` event names; undefined for every other
- *  event, and for one whose payload names no id. */
 export function carriedItem(
   event: Pick<DispatchEvent, "type" | "issue_key"> & { readonly payload: unknown }
 ): CarriedItem | undefined {
@@ -541,14 +527,10 @@ export function bodyWasCut(payload: unknown): boolean {
   return body_truncated === true || payloadWasOmitted(payload);
 }
 
-/** The Dispatch route that answers the whole item an event names. */
 function wholeItemRoute(item: CarriedItem): string {
   return `GET /api/v1/${item.resource === "comment" ? "comments" : "messages"}/${item.id}`;
 }
 
-/** The note a reader is given when an event carries less than the item's body - its first part,
- *  or nothing of it - naming the route that answers the item whole. Undefined when the event
- *  carries the body whole. */
 function carriedBodyNote(event: DispatchEvent): string | undefined {
   if (!bodyWasCut(event.payload)) return undefined;
   const what = payloadWasOmitted(event.payload)
@@ -1097,7 +1079,6 @@ function withoutEmptyFields(
   keptWhole: (key: string, item: unknown) => boolean
 ): unknown {
   if (!isObject(value)) return value;
-  // A list's indices are its keys, so one type holds each copy, list or object.
   const root = (Array.isArray(value) ? [] : {}) as Record<string, unknown>;
   const pending: [from: Readonly<Record<string, unknown>>, to: Record<string, unknown>][] = [
     [value, root],
@@ -1291,12 +1272,6 @@ function encodeWithin(value: unknown, maxBytes: number): string | undefined {
   return lines.join("\n");
 }
 
-/** The `dispatch` block of a card, all of which a card shown as text writes: an `owner` when the
- * event names one, what it is, who did it, why it reached this session (`relation`), and what a
- * host lays out from it - the payload, or in its place a compact record (`dispatchCompact`'s: an
- * ask's `question`, `reply`, `state` and the rest, a human edit's `edit`), with `ask` beside it
- * when the envelope is uncorrelated. A direct message with no issue, document, or artifact topic
- * has no `owner`. */
 type DispatchCardEvent = {
   readonly owner?: string;
   readonly type: string;
@@ -1642,8 +1617,6 @@ export function renderInbound(
               ? { ...rest, origin: { session_title: title } }
               : rest;
         }
-        // An event on no issue and no document, as a direct message to this session is, has no
-        // owner to name (`dispatchOwner` answers `unknown`), so the card names none.
         const owner = dispatchOwner(frame.event, topic);
         dispatchEvent = {
           ...(owner === "unknown" ? {} : { owner }),

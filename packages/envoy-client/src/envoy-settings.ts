@@ -27,7 +27,6 @@ import {
 } from "./nats-credential";
 import { readSecretFile } from "./secret-file";
 
-/** The listener's address when neither `envoy.url` nor `ENVOY_URL` names one. */
 export const DEFAULT_ENVOY_URL = "http://127.0.0.1:9020";
 // There is deliberately no NATS default: the broker's location is deployment configuration
 // (`envoy.natsUrls` or `ENVOY_NATS_URL`), and any baked-in value silently misroutes every
@@ -42,7 +41,6 @@ export const DEFAULT_ENVOY_URL = "http://127.0.0.1:9020";
  * sum, the window and the call's budget are stated there; change the interval there, not here.
  */
 export const DEFAULT_HEARTBEAT_MS = SESSION_HEARTBEAT_MS;
-/** The floor under a pass deadline when nothing names one and the heartbeat is shorter than it. */
 export const MIN_PASS_DEADLINE_MS = 30_000;
 /**
  * How long a reading of the session's tmux place stands before another `tmux display-message` is
@@ -128,7 +126,6 @@ function resolvedInterval(raw: string | undefined, fallback: number): number {
     : Math.min(Math.max(named, MIN_INTERVAL_MS), MAX_INTERVAL_MS);
 }
 
-/** The variables `envoySettings` consults, by name, over whatever else the environment holds. */
 export type EnvoyEnvironment = EnvoyConfigEnvironment & {
   readonly ENVOY_URL?: string | undefined;
   readonly ENVOY_NATS_URL?: string | undefined;
@@ -143,12 +140,8 @@ export type EnvoyEnvironment = EnvoyConfigEnvironment & {
   readonly ENVOY_INBOUND?: string | undefined;
 };
 
-/** The variable that says how a session takes its inbound messages: `nats` (what unset is) or
- *  `listener`, the listener's relay socket. `envoy.inbound` names it in the file, and the variable
- *  overrides that field. */
 export const ENVOY_INBOUND_VAR = "ENVOY_INBOUND";
 
-/** A NATS user's nkey seed, and where it came from, which an error about it names. */
 export interface NatsSeed {
   readonly value: string;
   readonly source: string;
@@ -178,10 +171,7 @@ export async function natsSeedFromEnvironment(
   return { value, source: "NATS_NKEY_SEED" };
 }
 
-/** Why an Envoy with no NATS server named, from the file or `ENVOY_NATS_URL`, takes no inbound
- * messages. */
 const NO_NATS_SERVER = "Envoy has no NATS server (envoy.natsUrls, ENVOY_NATS_URL)";
-/** Why a caller that opens no NATS connection (`nats: false`) takes none. */
 const NO_NATS_CONNECTION = "this session opens no NATS connection";
 
 /** How a session takes inbound messages: over `natsUrls` (never empty) with `natsCredential`, the
@@ -203,7 +193,6 @@ export type EnvoyInbound =
   | { readonly relaySetting: string; readonly relayCredential: RequestCredential }
   | { readonly off: string; readonly noSessionNamed?: true };
 
-/** An Envoy a session uses: every value resolved, credentials included. */
 export interface EnabledEnvoySettings {
   readonly enabled: true;
   readonly url: string;
@@ -215,14 +204,8 @@ export interface EnabledEnvoySettings {
    * One field, so no caller can present half of it.
    */
   readonly credential: RequestCredential | undefined;
-  /** Inbound messages, which arrive over NATS, or through the listener's relay socket where
-   * `ENVOY_INBOUND` or `envoy.inbound` says `listener`. Off with `NO_NATS_SERVER` when nothing
-   * names a NATS server, with the refusal when the seed for the named ones could not be read or
-   * used (the listener and its bearer stand), with the refusal of a relay socket the settings
-   * cannot open, and with `NO_NATS_CONNECTION` for a caller that opens none. */
   readonly inbound: EnvoyInbound;
   readonly heartbeatMs: number;
-  /** How long one tmux place reading is reused: see `DEFAULT_TMUX_PLACE_CACHE_MS`. */
   readonly tmuxPlaceCacheMs: number;
   /** The bound on one task of the pi-envoy plugin's serial queues, so a task that never settles
    * cannot hold the next heartbeat tick, session event or Legion claim behind it. The default
@@ -231,15 +214,9 @@ export interface EnabledEnvoySettings {
    * `ENVOY_PASS_DEADLINE_MS` below it is raised to it, so a caller that wants a short deadline
    * must shorten `ENVOY_HEARTBEAT_MS` with it. */
   readonly passDeadlineMs: number;
-  /** The deadline `ENVOY_PASS_DEADLINE_MS` named when that raise happened: a usable value shorter
-   * than `heartbeatMs`, which `passDeadlineMs` is that interval in place of. undefined when the
-   * variable named nothing usable (the fallback was never the operator's deadline) and when what
-   * it named is used as given. It reports the raise to the heartbeat alone: the bounds every
-   * resolved interval is held inside are applied in silence and are not reported here. */
   readonly passDeadlineRaisedFrom: number | undefined;
 }
 
-/** No Envoy: a `notice` says why, or an `error` names what could not be read or used. */
 export type DisabledEnvoySettings = SectionOff;
 
 export type EnvoySettings = EnabledEnvoySettings | DisabledEnvoySettings;
@@ -275,9 +252,6 @@ function requireFileServers(
   }
 }
 
-/** The NATS user's seed: `NATS_NKEY_SEED_FILE` or `NATS_NKEY_SEED`, else the section's
- * `natsSeed`, which goes only with the section's own servers (`requireFileServers`). Rejects naming
- * what could not be read or used. */
 async function natsSeed(
   env: EnvoyEnvironment,
   section: EnvoyFileSettings,
@@ -351,7 +325,6 @@ async function natsCredential(
 /** A URL host on this machine: `localhost`, an address of 127.0.0.0/8, or `[::1]`. */
 const LOOPBACK_HOST = /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/i;
 
-/** What a `listener` choice (`source`) beside a NATS server (`natsSetting`) is told. */
 function natsConflictText(source: string, natsSetting: string): string {
   return `${source} is listener, and ${natsSetting} names NATS servers: set one of the two`;
 }
@@ -389,10 +362,6 @@ function listenerInbound(
   return { relaySetting: source, relayCredential: credential };
 }
 
-/**
- * The host `url` names when it is plain http to another machine, else undefined. This machine's
- * own listener (`localhost`, 127.0.0.0/8, `::1`) may be plain http.
- */
 function plainHttpOffMachine(url: string): string | undefined {
   const host = URL.canParse(url) ? new URL(url) : undefined;
   return host?.protocol === "http:" && !LOOPBACK_HOST.test(host.hostname)
@@ -491,8 +460,6 @@ export async function envoySettings(
       : section.inbound === undefined
         ? undefined
         : { value: section.inbound, source: `envoy.inbound in ${config.path}` };
-  // The setting that names NATS servers for the session: what a `listener` choice beside it
-  // conflicts with (`listenerInbound`), and where a NATS session's servers come from.
   const natsSetting =
     namedNatsUrls.length > 0
       ? "ENVOY_NATS_URL"
@@ -522,7 +489,6 @@ export async function envoySettings(
     }
   }
   let credential: RequestCredential | undefined;
-  // Why this machine has no broker credential, where it has none and no bearer either.
   let noBrokerRoute = "";
   try {
     const source = await bearerSource(env, "ENVOY", () =>

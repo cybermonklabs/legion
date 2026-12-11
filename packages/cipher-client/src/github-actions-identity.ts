@@ -20,16 +20,12 @@ export const ACTIONS_ID_TOKEN_REQUEST_URL_VAR = "ACTIONS_ID_TOKEN_REQUEST_URL";
  *  `ActionsIDTokenRequestTokenVar`). */
 export const ACTIONS_ID_TOKEN_REQUEST_TOKEN_VAR = "ACTIONS_ID_TOKEN_REQUEST_TOKEN";
 
-/** Bounds one request for a run's token (Go's `githubActionsTimeout`). */
 const TIMEOUT_MS = 20_000;
 
-/** What begins every refusal of a request for the run's token. */
 const ASKING = `ask GitHub for this run's OIDC token at the URL ${ACTIONS_ID_TOKEN_REQUEST_URL_VAR} names`;
 
-/** The refusal of a request URL the request token may not be sent to. */
 const NOT_HTTPS = `${ACTIONS_ID_TOKEN_REQUEST_URL_VAR} is not an https URL: the request token is sent there, so it takes https, or http to 127.0.0.1, ::1 or localhost`;
 
-/** What {@link githubActionsIdentity} takes: Go's `GitHubActionsIdentity`'s members. */
 export interface GitHubActionsIdentityOptions {
   /** Where the job asks for its token: {@link ACTIONS_ID_TOKEN_REQUEST_URL_VAR}'s value. */
   readonly requestUrl: string;
@@ -43,8 +39,6 @@ export interface GitHubActionsIdentityOptions {
   readonly fetch?: typeof fetch | undefined;
 }
 
-/** `requestUrl` with `audience` added to its own query, refused, unquoted, where it is no https
- *  URL and no http URL of this machine's loopback. */
 function requestEndpoint(requestUrl: string, audience: string): string {
   let endpoint: URL;
   try {

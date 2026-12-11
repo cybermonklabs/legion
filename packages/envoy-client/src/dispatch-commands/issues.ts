@@ -571,8 +571,6 @@ export async function claimCommand(context: CommandContext): Promise<DispatchToo
   };
 }
 
-/** `dispatch search`: the issues, documents and items matching one query; at a cut, the text each
- *  item had then. */
 export async function searchCommand(
   context: ReadingContext<CommandContext>
 ): Promise<DispatchToolResult> {
@@ -601,7 +599,6 @@ export async function searchCommand(
   return searchAnswer(search, query, offset, linkBase, reading.cut?.asOf);
 }
 
-/** `dispatch related`: the issues a title and text look like, before one more is opened. */
 export async function relatedCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, linkBase } = context;
   const project = stringArg(args, "project");
@@ -625,7 +622,6 @@ export async function relatedCommand(context: CommandContext): Promise<DispatchT
   };
 }
 
-/** A Unicode format character (Cf), which `breaksRow` quotes. */
 const FORMAT_CHARACTER = /\p{Cf}/u;
 
 /** Whether a title, a label or a holder's name holds what can split an issue's one-line row or
@@ -719,10 +715,6 @@ function listingRouteText(row: IssueSummary): string {
   return ` · route ${routeText(row, { name: rowPart })}`;
 }
 
-/** One issue of `dispatch issues` as a line: its key, status, priority (`priorityText`) and
- *  title, its parent and labels, its open asks, its claim, its progress, and its route
- *  (`listingRouteText`). Each title, label and holder that could split the row is quoted
- *  (`rowPart`). */
 function issueListingLine(row: IssueSummary, agents: LiveAgents | undefined): string {
   const claim = row.claim ?? null;
   const progress = progressText(row.progress, " · ");

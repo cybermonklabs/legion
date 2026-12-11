@@ -309,13 +309,9 @@ export async function resolveArtifact(
   return { owner, issue, artifact };
 }
 
-/** How a call's documents resolve once its owner is known (`documentTargets`). */
 export interface DocumentTargets {
-  /** The call's owner, an issue reference resolved to the issue's key. */
   readonly owner: Owner | null;
-  /** The owner, refused when the call names none. */
   documentOwner(): Owner;
-  /** The document `reference` names under `owner`, read as the call's own reference reads it. */
   resolveDocument(owner: Owner, reference: string | undefined): Promise<ResolvedArtifact>;
 }
 
@@ -356,10 +352,6 @@ export async function documentTargets(
   };
 }
 
-/** The document an issue carries under `reference`: its artifact id, slug, or filename, or `spec`
- * for its primary document, resolved as the Dispatch tools resolve an issue's `artifact` argument,
- * with the issue as Dispatch shows it. A reference that names no document, or a filename two
- * documents share, throws the same hint the Dispatch tools give. */
 export async function resolveIssueDocument(
   client: DispatchClient,
   issue: string,
@@ -368,8 +360,6 @@ export async function resolveIssueDocument(
   return await resolveArtifact(client, { kind: "issue", issue }, reference);
 }
 
-/** The id of the document an issue carries under `reference`, as `resolveIssueDocument` resolves
- * it. */
 export async function resolveIssueDocumentId(
   client: DispatchClient,
   issue: string,
@@ -379,10 +369,6 @@ export async function resolveIssueDocumentId(
 }
 const documentHintLimit = 8;
 
-/** The refusal of a document reference: none matched, or, `ambiguous`, several share it as their
- * filename, which their slugs tell apart. An owner with more documents than the hint lists is
- * named with its count, the documents nearest the reference first (`documentsNearest`), and the
- * read that lists them all. */
 function documentReferenceProblem(
   reference: string,
   documents: readonly (Pick<Artifact, "slug" | "name"> & { readonly kind?: Artifact["kind"] })[],
@@ -483,7 +469,6 @@ function documentCloseness(
     : { distance, near: true };
 }
 
-/** The Levenshtein distance between `a` and `b`, or `limit + 1` once it is known to be more. */
 function boundedEditDistance(a: readonly string[], b: readonly string[], limit: number): number {
   if (Math.abs(a.length - b.length) > limit) return limit + 1;
   let previous = Array.from({ length: b.length + 1 }, (_, j) => j);
@@ -638,12 +623,10 @@ export async function liveBlocks(
   return {
     bytes: new TextEncoder().encode(text.markdown),
     token: text.token,
-    // A Dispatch that names no version at all reads as a document with none.
     version: text.version ?? null,
     blocks: text.blocks,
   };
 }
-/** A document as a Dispatch call names it: `dispatch doc-edit`'s owner and document arguments. */
 export interface DocumentTarget {
   readonly issue?: string;
   readonly project?: string;
@@ -667,7 +650,6 @@ export interface DocumentBlock {
   readonly text: string;
 }
 
-/** A live document's blocks, and the document's own name and slug as Dispatch stores them. */
 export interface DocumentBlocks {
   /**
    * The document's name. The reference that found it may be a slug, an id or `spec`, while
@@ -745,11 +727,6 @@ async function resolveExistingIssue(
   }
 }
 
-/**
- * How `refuseMissingOfRef` reads the owner a `dispatch://` reference names, on the failing path
- * of a read of its item: the issue by its key, at `read`'s cut where it names one, or the project
- * document through `readDocument`, which the caller passes (dispatch://INFRA-1523).
- */
 export function readRefOwner(
   client: DispatchClient,
   owner: Owner,

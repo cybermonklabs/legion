@@ -251,7 +251,6 @@ function notNow(error: unknown): { readonly why: string; readonly waitMs: number
   return undefined;
 }
 
-/** The wait `jobResultCommand` takes where an answer that says "not now" names none. */
 const NOT_NOW_STEP_MS = 1_000;
 
 /** The time a last attempt's answer gets beyond the slowest answer Dispatch gives before a

@@ -58,17 +58,14 @@ setDefaultTimeout(HANG_GUARD_MS);
 // compared with that credential flattened to the bearer it presents, under the name the section
 // used to carry it: `token`.
 
-/** Dispatch as this file compares it: off as the resolver answers it, or on with its bearer. */
 type DispatchWithToken =
   | SectionOff
   | (Omit<ActiveDispatchConfig, "credential"> & { readonly token: string });
 
-/** Envoy the same way; a listener that asks for no credential has no token. */
 type EnvoyWithToken =
   | SectionOff
   | (Omit<EnabledEnvoySettings, "credential"> & { readonly token: string | undefined });
 
-/** `dispatchSettings`, with an enabled resolution's credential flattened to its bearer. */
 async function dispatchSettings(
   ...args: Parameters<typeof resolveDispatch>
 ): Promise<DispatchWithToken> {
@@ -78,7 +75,6 @@ async function dispatchSettings(
   return { ...rest, token: credential.secret() };
 }
 
-/** `envoySettings`, the same way. */
 async function envoySettings(...args: Parameters<typeof resolveEnvoy>): Promise<EnvoyWithToken> {
   const settings = await resolveEnvoy(...args);
   if (!settings.enabled) return settings;
@@ -112,7 +108,6 @@ function commandEnvironment(home: string): Record<string, string | undefined> {
   return { HOME: home, PATH: process.env.PATH };
 }
 
-/** The error a read failed with, or a test failure naming what it read instead. */
 function errorOf(config: EnvoyConfig): string {
   if (config.kind !== "failed") throw new Error(`read ${config.path} without an error`);
   return config.error;
@@ -141,7 +136,6 @@ describe("envoyConfigPath", () => {
       })
     ).toBe("/profiles/work/agent/envoy.json");
     expect(envoyConfigPath("omp", { HOME: home, CLAUDE_CONFIG_DIR: "/claude" })).toBe(neutral);
-    // A named profile with no directory named reads what a profile-less session does.
     expect(envoyConfigPath("omp", { HOME: home, OMP_PROFILE: "work" })).toBe(neutral);
     expect(
       envoyConfigPath("omp", {
@@ -173,7 +167,6 @@ describe("envoyConfigPath", () => {
       );
       expect(envoyConfigPath(harness, { HOME: home })).toBe(neutral);
     }
-    // The harness's own directory wins over a file an outer session handed down.
     expect(
       envoyConfigPath("claude", {
         HOME: home,
@@ -190,7 +183,6 @@ describe("envoyConfigPath", () => {
       ).toThrow("XDG_CONFIG_HOME is relative/config, which is not an absolute path");
       expect(envoyConfigPath(harness, { HOME: home, XDG_CONFIG_HOME: "" })).toBe(neutral);
     }
-    // A harness directory or a handed file is the answer, so the neutral file is never worked out.
     expect(
       envoyConfigPath("claude", {
         HOME: home,
@@ -223,7 +215,6 @@ describe("envoyConfigPath", () => {
         `${refusal}, which is not an absolute path`
       );
     }
-    // A variable the rule never reaches is not refused.
     expect(
       envoyConfigPath("claude", {
         HOME: home,
@@ -250,7 +241,6 @@ describe("envoyConfigPath", () => {
     expect(envoyConfigPath("command", { ...harnesses, OMP_PROFILE: "default" })).toBe(
       "/claude/envoy.json"
     );
-    // A script in a Claude Code session's shell, handed no file: the session's CLAUDE_CONFIG_DIR.
     expect(
       envoyConfigPath("command", {
         HOME: home,
@@ -266,7 +256,6 @@ describe("envoyConfigPath", () => {
   // and status line command it runs.
   test("a command counts CLAUDE_CONFIG_DIR only when CLAUDE_CODE_CHILD_SESSION is 1", () => {
     const shell = { HOME: home, CLAUDE_CONFIG_DIR: "/claude" };
-    // A script run by hand from a plain terminal whose shell exports CLAUDE_CONFIG_DIR.
     expect(envoyConfigPath("command", shell)).toBe(neutral);
     expect(envoyConfigPath("command", { ...shell, CLAUDE_CODE_CHILD_SESSION: "1" })).toBe(
       "/claude/envoy.json"
@@ -276,12 +265,10 @@ describe("envoyConfigPath", () => {
         neutral
       );
     }
-    // The Claude Code plugin's own rule reads CLAUDE_CONFIG_DIR with no marker.
     expect(envoyConfigPath("claude", shell)).toBe("/claude/envoy.json");
   });
 });
 
-/** The notice a read's missing chosen file gives for `off`, or null when the file is there. */
 function missingNotice(config: EnvoyConfig, off: string): string | null {
   if (config.kind !== "read" || config.missing === null) return null;
   return missingConfigNotice(config.path, config.missing, off);
@@ -353,12 +340,10 @@ describe("readEnvoyConfig", () => {
       enabled: false,
       error: null,
     });
-    // XDG_CONFIG_HOME set to $HOME/.config is the same file, and says the same.
     const sameHome = { HOME: home, XDG_CONFIG_HOME: path.join(home, ".config") };
     expect(await readEnvoyConfig(neutral, sameHome, { cwd: tempDir() })).toEqual(unread);
     expect(existsSync(marker)).toBe(false);
 
-    // A neutral file that exists is read, and the old one is neither read nor named.
     writeFile(neutral, { dispatch: { enabled: true, token: "new-token" } });
     expect(await readEnvoyConfig(neutral, { HOME: home }, { cwd: tempDir() })).toEqual({
       ...unread,
@@ -366,8 +351,6 @@ describe("readEnvoyConfig", () => {
       missing: null,
     });
 
-    // Another chosen file, neither the user's default nor a profile's nor the neutral one under
-    // XDG_CONFIG_HOME, says nothing of it, and a relative XDG_CONFIG_HOME refuses nothing here.
     const handed = path.join(tempDir(), "envoy.json");
     for (const env of [{ HOME: home }, { HOME: home, XDG_CONFIG_HOME: "relative/config" }]) {
       expect(await readEnvoyConfig(handed, env, { cwd: tempDir() })).toEqual({
@@ -481,7 +464,6 @@ describe("readEnvoyConfig", () => {
       ],
     });
     expect(JSON.stringify(across)).not.toContain("mv ");
-    // ~/.config/legion does not exist, so its parent's device is the one compared.
     expect(asked).toEqual(
       expect.arrayContaining([path.join(home, ".config", "legion"), path.join(home, ".config")])
     );
@@ -536,7 +518,6 @@ describe("readEnvoyConfig", () => {
       ["claude", { CLAUDE_CONFIG_DIR: directory }],
     ] as const;
 
-    // The file's path decides, so a relocated XDG_CONFIG_HOME does not change it.
     for (const [harness, profile] of profiles) {
       for (const configHome of [{}, { XDG_CONFIG_HOME: path.join(home, "relocated-config") }]) {
         const env = { HOME: home, ...configHome, ...profile };
@@ -661,7 +642,6 @@ describe("readEnvoyConfig", () => {
       warnings: [],
     });
 
-    // An envoy section there is not read, whatever it holds, and is named.
     writeFile(checkout, {
       dispatch: { enabled: false },
       envoy: { natsUrl: "nats://checkout.internal.example:4222" },
@@ -857,8 +837,6 @@ describe("each section of envoy.json", () => {
     expect(await envoySettings(env, offEnvoy)).toMatchObject({ enabled: false, error: null });
   });
 
-  // One rule for both sections: enabled: false is off; otherwise the section's fields apply, and
-  // it is on when its address resolves, from the file or a variable.
   test("without enabled, a section is on when its address resolves, and its fields apply", async () => {
     const env = { HOME: tempDir() };
     const addressed = writeFile(path.join(tempDir(), "envoy.json"), {
@@ -877,7 +855,6 @@ describe("each section of envoy.json", () => {
       token: LISTENER_TOKEN,
       inbound: { off: "Envoy has no NATS server (envoy.natsUrls, ENVOY_NATS_URL)" },
     });
-    // The same file under a launcher that names the same servers: each section keeps its bearer.
     const launcher = {
       HOME: tempDir(),
       DISPATCH_URL: "https://dispatch.example",
@@ -916,8 +893,6 @@ describe("each section of envoy.json", () => {
       notice: `${tokensOnly} names no Envoy listener or NATS server, and neither ENVOY_URL nor ENVOY_NATS_URL is set: Envoy is off`,
       error: null,
     });
-    // A variable naming the default server is that section's address, and the file's token goes
-    // with it.
     const defaults = {
       HOME: tempDir(),
       DISPATCH_URL: "http://localhost:8766",
@@ -1029,7 +1004,6 @@ describe("a ! command in envoy.json", () => {
         enabled: true,
         token: dispatchSecret,
       });
-      // Envoy's two fields: its listener's bearer, then its NATS seed, each answered in its turn.
       expect(await envoySettings(env, config)).toMatchObject({
         enabled: true,
         token: listenerSecret,
@@ -1225,16 +1199,12 @@ describe("a ! command in envoy.json", () => {
       expect(await copy.fileValue(command, "dispatch.token", first, env)).toBe(sharedToken);
     }
     expect(readFileSync(runs, "utf-8")).toBe("run\n");
-    // Another file is another key, and its command runs in its own directory.
     for (const copy of copies) {
       expect(await copy.fileValue(command, "dispatch.token", second, env)).toBe(sharedToken);
     }
     expect(readFileSync(runs, "utf-8")).toBe("run\nrun\n");
   });
 
-  // A read waits for its command without holding the process, so another read of the same value
-  // can start while the command runs: it waits for that run rather than running the command again,
-  // and a read that only takes kept outcomes still finds none.
   test("read again while its command runs, by any copy of the module, waits for that one run", async () => {
     const home = tempDir();
     const env = commandEnvironment(home);
@@ -1242,7 +1212,6 @@ describe("a ! command in envoy.json", () => {
     const sharedToken = fixtureSecret("dsp");
     const command = `!echo run >> ${shellQuote(runs)}; echo ${sharedToken}`;
     const file = writeFile(path.join(home, "envoy.json"), { dispatch: { token: command } });
-    // Two fresh copies of the module, as the host's loader makes them (see the test above).
     const source = "../envoy-config.ts";
     const one: typeof EnvoyConfigModule = await import(`${source}?c`);
     const two: typeof EnvoyConfigModule = await import(`${source}?d`);
@@ -1259,8 +1228,6 @@ describe("a ! command in envoy.json", () => {
     expect(readFileSync(runs, "utf-8")).toBe("run\n");
   });
 
-  // A run that could not even start (here: no temporary directory to keep its output in) keeps no
-  // outcome and leaves no run under way behind it, so the next read runs the command.
   test("a run that failed to start leaves nothing behind: the next read runs the command", async () => {
     const home = tempDir();
     const env = commandEnvironment(home);
@@ -1335,7 +1302,6 @@ describe("a ! command in envoy.json", () => {
     }
   });
 
-  // A failing natsSeed command turns off only inbound messages: the seed is for NATS alone.
   test("that fails or prints nothing turns off only what it is for, naming the field and the file, never its output", async () => {
     const home = tempDir();
     const env = commandEnvironment(home);
@@ -1410,8 +1376,6 @@ describe("a ! command in envoy.json", () => {
     }
   });
 
-  /** Runs `body` with TMPDIR a scratch directory, where a `!` command keeps its output, and
-   * returns what is left in it afterwards. */
   async function inScratchTmp(body: () => Promise<void>): Promise<string[]> {
     const scratch = tempDir();
     const restore = captureEnvironment(["TMPDIR"]);
@@ -1561,8 +1525,6 @@ describe("a ! command in envoy.json", () => {
       });
       expect(elapsed).toBeGreaterThanOrEqual(10_000);
     }
-    // The longest bound the runner keeps, and the values `setTimeout` would cut to 1 ms, all let a
-    // 0.5 s command finish.
     for (const bound of ["2147483647", "2147483648", "4294967296", "4294967297"]) {
       expect((await read(bound, `sleep 0.5; printf ${USER_TOKEN}`)).settings).toMatchObject({
         enabled: true,
@@ -1643,13 +1605,11 @@ ${end === "release" ? exit : ""}
           if (existsSync(pidFile)) pid = Number(readFileSync(pidFile, "utf-8").trim()) || 0;
           if (pid === 0) await Bun.sleep(20);
         }
-        // The control: while the reading process runs, the command's child is there.
         expect(processRunning(pid)).toBe(true);
         expect(readdirSync(scratch)).toEqual([]);
         if (end === "release") writeFileSync(release, "");
         else child.kill(end);
         await child.exited;
-        // The way the process ended is the one named: its own handler's code, or the signal.
         if (code === null) expect(child.signalCode).toBe("SIGKILL");
         else expect(child.exitCode).toBe(code);
         // The watch ends the group once the kernel has closed the pipe the process held; it is a
@@ -1693,7 +1653,6 @@ ${end === "release" ? exit : ""}
 });
 
 describe("a checkout's .envoy/envoy.json", () => {
-  /** The chosen file holding both sections on, and a checkout holding `contents`. */
   function withCheckout(contents: unknown) {
     const cwd = tempDir();
     const user = writeFile(path.join(tempDir(), "envoy.json"), {
@@ -1816,8 +1775,6 @@ describe("a checkout's .envoy/envoy.json", () => {
     }
   });
 
-  // One message for each refusal of a checkout's token. DISPATCH_URL replaces the checkout's server,
-  // and its token with it: the chosen file's token is the one paired with DISPATCH_URL.
   test("an empty or unsendable token beside its server is refused with one message, and not used under DISPATCH_URL", async () => {
     const refusals = [
       ["", (checkout: string) => `dispatch.token in ${checkout} must be a non-empty bearer token`],
@@ -1869,8 +1826,6 @@ describe("a checkout's .envoy/envoy.json", () => {
       notice: null,
       error: `${repo.checkout}: dispatch.token requires dispatch.serverUrl in the same file`,
     });
-    // DISPATCH_URL or a token from the environment replaces it, so it is not used, and not
-    // refused: under DISPATCH_URL the chosen file's token goes to its own server.
     const named = { HOME: tempDir(), DISPATCH_URL: "https://dispatch.example" };
     expect(
       await dispatchSettings(named, await readEnvoyConfig(repo.user, named, { cwd: repo.cwd }))
@@ -1928,8 +1883,6 @@ describe("a checkout's .envoy/envoy.json", () => {
         error: `${repo.checkout}: dispatch.token is a command, which a checkout's envoy.json cannot run`,
       } as const;
       expect(await dispatchSettings(env, config)).toEqual(refusal);
-      // DISPATCH_URL replaces the checkout's server and its token: the command is neither used nor
-      // refused, and the chosen file's token is paired with DISPATCH_URL instead.
       const named = { ...env, DISPATCH_URL: "https://repo.internal.example" };
       expect(
         await dispatchSettings(named, await readEnvoyConfig(repo.user, named, { cwd: repo.cwd }))
@@ -1985,7 +1938,6 @@ describe("a checkout's .envoy/envoy.json", () => {
       notice: `no envoy.json at ${missing}: Dispatch is off`,
       error: null,
     });
-    // The chosen file's own enabled: true is what turns it on.
     const own = writeFile(path.join(tempDir(), "envoy.json"), { dispatch: { enabled: true } });
     expect(await dispatchSettings(env, await readEnvoyConfig(own, env, { cwd }))).toEqual({
       enabled: true,
@@ -2193,10 +2145,6 @@ describe("a file the settings read reads", () => {
    *  out. */
   const LATE_WRITER_MS = 5_000;
 
-  /** A FIFO at `file` that this process's 10 ms interval writes `ticked` into, at the first tick a
-   * reader has it open, and that a writer started now writes `held` into after `LATE_WRITER_MS`: a
-   * read of it gets `ticked` only if this process's event loop ran while the read waited. Returns
-   * the stop. */
   function raceForFifo(file: string, ticked: unknown, held: unknown): () => void {
     mkdirSync(path.dirname(file), { recursive: true });
     expect(Bun.spawnSync(["mkfifo", file]).exitCode).toBe(0);

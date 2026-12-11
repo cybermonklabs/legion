@@ -53,8 +53,6 @@ export class BrokerRefusedError extends Error {
    *  refusal ({@link isKnownBrokerRefusal}), "" where it sent none, and {@link REFUSAL_TEXT_WITHHELD}
    *  otherwise. The description the broker sent is kept nowhere. */
   readonly said: string;
-  /** The OAuth code where it is one the clients handle ({@link KNOWN_OAUTH_ERROR_CODES}), else "";
-   *  what decides a retry ({@link BrokerRefusedError.permanent}). */
   readonly code: string;
   /** The code as a text shows it ({@link shownOAuthCode}). */
   readonly shownCode: string;
@@ -152,13 +150,6 @@ export class BrokerRefusedError extends Error {
   }
 }
 
-/**
- * A call that stopped waiting, its signal ended by its own deadline, while the broker held no
- * registration for this pod's session yet ({@link BrokerRefusedError.podSessionUnregistered}).
- * The client goes on trading for that session in the background, so it is not final
- * ({@link isFinalRefusal}): a later call takes the token once the registration lands. Its message
- * carries the refusal as the refusal prints it (`said`), never the text the broker sent.
- */
 export class RegistrationPendingError extends Error {
   constructor(
     readonly session: string,
@@ -266,8 +257,6 @@ export class SignInEndedError extends Error {
   }
 }
 
-/** The command that logs a machine in at the broker's device grant, which every refusal a new
- *  device login cures names (`device-login.ts`). */
 export const DEVICE_LOGIN_COMMAND = "dispatch login --device";
 
 /** The command that makes again the kind of device login `dispatchScopes` names: a Dispatch

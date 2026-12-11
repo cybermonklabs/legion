@@ -1,17 +1,3 @@
-// packages/envoy-client/src/__tests__/dispatch-api-json-file.test.ts
-//
-// The tester's red test at c8e0065f (INFRA-270): a file version whose stored type is JSON. Dispatch
-// answers a file version with the file's own bytes, under the type the file was stored with and
-// `Content-Disposition: attachment` (`serveFileVersion`,
-// packages/envoy/internal/dispatch/api/artifact_files.go). A file uploaded as `data.json` is
-// stored as `application/json`, so its version comes back typed JSON. The README says
-// `dispatch api` prints a file version's bytes unchanged, and R4 says it prints the body of the
-// answer. At c8e0065f the command parses such a body and prints it again: a 64-bit integer loses
-// its last digits, `1.10` becomes `1.1`, the spacing changes, and a file that holds one JSON
-// string loses its quotes, all with exit 0. Measured live against dispatch:local at c8e0065f on
-// 2026-11-25T15:52:57Z: a file holding `{"id":12345678901234567890,...}` printed
-// `"id": 12345678901234567000`.
-
 import { describe, expect, test } from "bun:test";
 import { runDispatchCli } from "../dispatch-cli";
 import { brokerStandIns } from "./broker-stand-ins";
@@ -60,7 +46,6 @@ function stubDispatch(): { url: string } {
   return { url: `http://127.0.0.1:${server.port}` };
 }
 
-/** Runs the CLI as the bin runs it, keeping standard output's bytes as written. */
 async function dispatch(
   argv: readonly string[],
   env: Record<string, string | undefined>

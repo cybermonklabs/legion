@@ -100,7 +100,6 @@ export function askQuestionWithRef(args: ToolArguments): string {
   return ref === undefined || question.includes(ref) ? question : `${question}\n\nRef: ${ref}`;
 }
 
-/** The tools whose `images` argument sends pictures. */
 const pictureSendingTools: Readonly<Record<string, true>> = {
   dispatch_ask: true,
   dispatch_comment: true,
@@ -477,11 +476,6 @@ function toolSchema(tool: string): z.ZodType {
   return schema;
 }
 
-/**
- * The dispatch:// form of `refArgument` at the first of `bases` it is a dashboard URL of, or
- * undefined when it is one of none. A base that is no string, which a server's JSON answer may
- * hold, is passed over.
- */
 function dispatchRefAtFirst(refArgument: string, bases: readonly unknown[]): string | undefined {
   for (const base of bases) {
     if (typeof base !== "string") continue;
@@ -518,10 +512,6 @@ async function resolveDashboardRef(
   return dispatchRefAtFirst(refArgument, origins) ?? refArgument;
 }
 
-/** What `resolveOwnerArguments` reads beside a call's arguments: the checkout and environment the
- *  command runs in (`LEGION_ISSUE`, and the repository a bare issue number is on; `process.env`
- *  and `defaultExec` where the caller names none), the Dispatch addresses a dashboard-URL `ref`
- *  may be on, and the server's own list of its origins (`whoami`), where the caller reads it. */
 export type OwnerContext = Pick<
   DispatchCallCheckInput,
   "cwd" | "env" | "exec" | "serverUrls" | "whoami"
@@ -712,14 +702,6 @@ export async function resolveOwnerArguments(
   const issue = `${repo}#${legionIssue}`;
   return { args: { ...args, issue }, ref, owner: { kind: "issue", issue } };
 }
-/**
- * `issue` without what restates a missing owner, or undefined when nothing else is left: what
- * `checkDispatchCall` keeps of the parse of a call that rightly names no owner, or of one whose
- * owners conflict. The schema's own "issue is required", a required `issue` field left out, is
- * dropped whole. A refusal of the tool's rule (a `custom` issue at the root) loses the owner rule
- * it opens with when the call broke it (`withoutOwnerRule`), as a conflict's call or a call whose
- * schema lets `issue` be absent can, and keeps every other part of the rule the call broke.
- */
 function withoutMissingOwner(issue: z.core.$ZodIssue): z.core.$ZodIssue | undefined {
   if (
     issue.code === "invalid_type" &&
@@ -737,8 +719,6 @@ function withoutMissingOwner(issue: z.core.$ZodIssue): z.core.$ZodIssue | undefi
       ? issue
       : { ...issue, message };
 }
-/** The addresses `config` reaches Dispatch at, the API's and the dashboard's: what the call and
- *  its dry run both read a dashboard-URL `ref` against. */
 export function dispatchServerUrls(
   config: Pick<ActiveDispatchConfig, "url" | "publicUrl">
 ): readonly string[] {

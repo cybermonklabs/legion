@@ -55,9 +55,6 @@ function componentsLine(components: IssueComponents, asOf: string | undefined): 
   }
 }
 
-/** One `advances` entry as every printed read names it: the priority, marked own where the
- *  issue states it and inherited where an issue above it does. The issue read's Advances line
- *  and each row of `dispatch priorities` print it alike. */
 export function advanceText(advance: IssueAdvance): string {
   return `${advance.id} (${advance.inherited ? "inherited" : "own"})`;
 }
@@ -119,8 +116,6 @@ export function claimText(
   } = {}
 ): string {
   const titles = agents?.titles;
-  // At a cut (`asOf`) whether a session holds the claim now is left out: neither the registry
-  // nor the holder's liveness is read, and no word of the present is printed.
   if (asOf !== undefined) {
     const marker = claim.actor.kind === "session" ? ` · liveness ${leftOutAt(asOf)}` : "";
     return `${name(actorLabel(claim.actor, titles))} since ${claim.at}${marker}`;
@@ -172,14 +167,8 @@ function holderLiveness(
   };
 }
 
-/**
- * The live agent registry behind one piece of output: each listed session's title, for naming a
- * holder, and what that session's own row says about it, for judging one.
- */
 export interface LiveAgents {
-  /** Session titles by session id, as `actorLabel` and `claimHolds` read them. */
   readonly titles: ReadonlyMap<string, string>;
-  /** Each listed session's state and last registration, by session id (`agentLiveness`). */
   readonly liveness: ReadonlyMap<string, ClaimHolderLiveness>;
 }
 
@@ -245,7 +234,6 @@ function isRouteStatus(value: string): value is IssueRouteStatus {
   return ISSUE_ROUTE_STATUSES.some((status) => status === value);
 }
 
-/** Whether the route is a role a live session holds, which the live registry names. */
 export function routeHeldBySession(issue: RoutedIssue): boolean {
   return issue.route_status === "live" && issue.route?.startsWith("role:") === true;
 }
@@ -459,9 +447,6 @@ function referenceSections(
   incoming: GraphReferences | string,
   outgoing: GraphReferences | string
 ): { readonly references: readonly string[]; readonly referencedBy?: readonly string[] } {
-  // A references read the server refused or could not serve, or one left out at a cut, names why
-  // in one line, and `Referenced by:` prints every edge of the graph read into the issue node, as
-  // it does for an answer without `links`.
   if (referencedByReadsEveryEdgeIn(references)) {
     return {
       references: typeof references === "string" ? [`- ${references}`] : memberLines(references),
@@ -472,8 +457,6 @@ function referenceSections(
     typeof incoming === "string"
       ? []
       : (incoming.edges ?? []).filter((edge) => STRUCTURAL_EDGES_IN.includes(edge.kind));
-  // The nodes another section prints: each under `Links:` and each source of a structural edge
-  // in, which `Referenced by:` prints as that edge.
   const outgoingEdges = typeof outgoing === "string" ? [] : (outgoing.edges ?? []);
   const elsewhere = new Set(
     [...outgoingEdges, ...structural].map((edge) => graphNodeKey(edge.node))

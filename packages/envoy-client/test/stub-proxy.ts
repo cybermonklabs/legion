@@ -11,16 +11,12 @@ export type StubProxyAnswer =
   | { readonly status: number; readonly reason: string; readonly code: string }
   | "open-then-close";
 
-/** A loopback HTTP proxy that answers each CONNECT as it is told, and counts them. */
 export interface StubProxy {
-  /** `http://127.0.0.1:<port>`, the proxy's URL, for `HTTPS_PROXY` or fetch's `proxy`. */
   readonly url: string;
-  /** The target of each CONNECT so far, oldest first, such as `dispatch.test:443`. */
   readonly connects: readonly string[];
   stop(): void;
 }
 
-/** One client connection: the bytes of its CONNECT read so far, and whether a tunnel is open. */
 interface Link {
   head: string;
   tunnel: boolean;

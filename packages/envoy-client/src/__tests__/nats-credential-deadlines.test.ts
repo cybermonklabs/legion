@@ -31,8 +31,6 @@ afterEach(() => {
 });
 
 describe("ready", () => {
-  /** Starts `ready` and returns what it has come to so far: undefined until it settles, then
-   *  "ready" or the message it failed with. */
   function readying(
     credential: BrokerNatsCredential,
     options?: Parameters<BrokerNatsCredential["ready"]>[0]
@@ -69,7 +67,6 @@ describe("ready", () => {
     return outcome();
   }
 
-  /** A broker that takes the trade's request and never answers it; `asked` once it has. */
   function silentBroker(): { readonly url: string; asked(): boolean } {
     let asked = false;
     const server = Bun.serve({
@@ -200,7 +197,6 @@ describe("renew", () => {
       broker.state.unregistered = true;
       const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_unregistered");
       expect(credential.authenticator("nonce")).toBeUndefined();
-      // The first trade is refused, and the loop waits out its first slot, at least 1 s.
       await turnsUntil("the first trade refused", () => refused);
       for (let connect = 2; connect <= 18; connect++) {
         jest.advanceTimersByTime(50);
@@ -217,13 +213,10 @@ describe("renew", () => {
   });
 
   test("a CONNECT with no live token presents nothing, trades, and presents the token next", async () => {
-    // No ready(), renew() or keeper: the authenticator's own trade is what the next reconnect
-    // presents, so a connection whose token lapsed comes back on its own.
     const broker = stubBroker(600);
     const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_self");
     expect(credential.authenticator("nonce-1")).toBeUndefined();
     await until("the authenticator's own trade landed", () => broker.state.minted.length > 0);
-    // The trade has landed once the authenticator presents its token.
     const auth = await until(
       "the authenticator presenting the traded token",
       () => credential.authenticator("nonce-2") as { auth_token?: string } | undefined
@@ -299,8 +292,6 @@ describe("followNatsCredential", () => {
     const credential = await switched();
     const rig = controlledConnection(credential);
     const following = followNatsCredential(rig.connection, credential);
-    // A status that is not the reconnect ends nothing: the reader takes it, and the close after
-    // it is what ends the follow.
     rig.push("disconnect");
     await until("the follow's reader at rest after the disconnect", rig.drained);
     rig.close();
@@ -402,7 +393,6 @@ describe("followNatsCredential", () => {
     const before = broker.state.trades;
     const following = followNatsCredential(rig.connection, credential);
     await until("the first trade for the new session", () => broker.state.trades > before);
-    // The first trade for the new session was answered 503; the broker is back for the next.
     broker.state.down = false;
     await until(
       "the follow asking the connection back with the token the next trade granted",
@@ -450,7 +440,6 @@ describe("followNatsCredential", () => {
     jest.useFakeTimers();
     const following = followNatsCredential(rig.connection, credential);
     await turnsUntil("the follow's first reconnect, met by a redial in flight", () => redialling);
-    // The in-flight redial comes back, admitted as the old session.
     rig.push("reconnect");
     await turn();
     expect(asked).toEqual(["reconnect", "reconnect"]);

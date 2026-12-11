@@ -34,7 +34,6 @@ interface RelayInput {
   readonly streamID?: string;
   readonly eventID?: string;
   readonly reply?: string;
-  /** The frame's bytes, for a row driving what the client does with a frame it cannot read. */
   readonly payload?: string;
 }
 
@@ -102,7 +101,6 @@ function setup(
   options: {
     readonly clock?: { now: number };
     readonly ledger?: Pick<DeliveryLedger, "delivered">;
-    /** The give-up's own render, for the row driving a defect inside the renderer. */
     readonly render?: ConsumerDeliveryOptions["render"];
   } = {}
 ) {
@@ -266,7 +264,6 @@ describe("relay frames", () => {
     const answered = replies.length;
     const logged = logs.length;
     delivery.receive(probe("_INBOX.probe.2"));
-    // A probe with no inbox asks nothing, so nothing answers it.
     delivery.receive(probe(undefined));
 
     expect(replies.slice(answered)).toEqual([["_INBOX.probe.2", "done"]]);
@@ -320,8 +317,6 @@ describe("replies", () => {
     expect(repliesTo(replies, "_INBOX.1")).toEqual(["received", "nak"]);
   });
 
-  // The attempt limit is of this host's own failures of one frame, counted across the frame's
-  // deliveries, so three failures here are three throws and not three arrivals.
   test("a frame the host throws on comes again, until its third failure gives up", async () => {
     const { delivery, logs, replies, failed, state, settled } = setup();
     state.deliver = () => Promise.reject(new Error("render failed"));
@@ -337,7 +332,6 @@ describe("replies", () => {
     expect(repliesTo(replies, "_INBOX.b")).toEqual(["received", "nak"]);
     expect(repliesTo(replies, "_INBOX.c")).toEqual(["received", "done"]);
     expect(failed).toEqual([{ session: SESSION, eventID: "evt-1" }]);
-    // Each failure is logged: the two that come again, and the one that gives up on it.
     expect(logs).toEqual([
       "consumer delivery: frame 1 failed; it comes again",
       "consumer delivery: frame 1 failed; it comes again",
@@ -359,7 +353,6 @@ describe("replies", () => {
     delivery.receive(relay({ seq: 1, delivered: 8, reply: "_INBOX.back-2" }));
     await settled();
 
-    // Two failures of this host, so no notice yet whatever the server's count says.
     expect(failed).toEqual([]);
     expect(repliesTo(replies, "_INBOX.back-1")).toEqual(["received", "nak"]);
     expect(repliesTo(replies, "_INBOX.back-2")).toEqual(["received", "nak"]);
@@ -388,7 +381,6 @@ describe("replies", () => {
     delivery.receive(relay({ seq: 1, delivered: 3, reply: "_INBOX.taken" }));
     await settled();
     expect(repliesTo(replies, "_INBOX.taken")).toEqual(["received"]);
-    // The host answers the frame it took, which settles it and forgets its trouble.
     handed.at(-1)?.done();
     await settled();
     expect(repliesTo(replies, "_INBOX.taken")).toEqual(["received", "done"]);
@@ -484,10 +476,6 @@ describe("replies", () => {
     expect(delivery.resumePoint()).toEqual({ stream_id: STREAM, seq: 0 });
   });
 
-  // A frame whose JSON spells half a surrogate pair alone made the card's TOON encoder throw, in
-  // the host's render and in the give-up's alike, so the frame went back to the stream on every
-  // delivery and nobody was ever told of it. The renderer reads the half as U+FFFD
-  // (`parseFrameJSON`), so a host that renders the frame as every host does takes it at once.
   test("a frame whose text spells half a surrogate pair is taken, not sent again for ever", async () => {
     const { delivery, replies, state, settled } = setup();
     state.deliver = (frame) => {
@@ -559,14 +547,10 @@ describe("replies", () => {
       expect(repliesTo(replies, reply)).toEqual(["received", "nak"]);
     }
 
-    // One notice for the episode, and not one per lap, and no line for the laps after it.
     expect(failed).toEqual([{ session: SESSION, eventID: "evt-1" }]);
     expect(logs).toHaveLength(afterTheEpisode);
   });
 
-  // A host that renders each frame as every host does and takes it, handed one frame up to six
-  // times until the frame is answered done: each delivery's last answer, what the consumer
-  // logged, and each card the host rendered.
   const takeUntilDone = async (payload: string, replyPrefix: string) => {
     const { delivery, logs, replies, state, settled } = setup();
     const shown: string[] = [];
@@ -705,7 +689,6 @@ describe("hand-off order", () => {
     delivery.receive(relay({ seq: 3 }));
 
     expect(seqs(handed)).toEqual([1]);
-    // The later frames' receipts did not wait for the first.
     expect(repliesTo(replies, "_INBOX.2")).toEqual(["received"]);
 
     first.resolve();
@@ -823,13 +806,11 @@ describe("frames already written", () => {
 
     delivery.receive(relay({ seq: 1, reply: "_INBOX.slow" }));
     await quiet();
-    // The host is still holding frame 1, so nothing else may be handed over.
     expect(seqs(handed)).toEqual([1]);
 
     delivery.receive(relay({ seq: 2, eventID: "evt-2", reply: "_INBOX.held" }));
     await quiet();
 
-    // Answered while the host is still busy, and never queued behind it.
     expect(repliesTo(replies, "_INBOX.held")).toEqual(["received", "done"]);
     expect(seqs(handed)).toEqual([1]);
 
@@ -894,8 +875,6 @@ describe("frames already written", () => {
       await second.settled();
     }
 
-    // What the recipient saw: the stuck frame alone, and the two it had already been shown were
-    // answered to the server without ever reaching the host.
     expect(seqs(second.handed)).toEqual([1]);
     expect(repliesTo(second.replies, "_INBOX.again-2")).toEqual(["received", "done"]);
     expect(repliesTo(second.replies, "_INBOX.again-3")).toEqual(["received", "done"]);
@@ -1040,8 +1019,6 @@ describe("follow filter", () => {
     }
   });
 
-  // The session's own inbox in either form is its own, whenever it was stored, as the old form
-  // always was; another session's inbox in either form is not, so the rename widens no reach.
   test("the session's own agent subject is taken in either form, and no other session's", () => {
     for (const subject of [
       AGENT,
@@ -1119,7 +1096,6 @@ describe("resume point", () => {
     handed[0]?.done();
     expect(delivery.resumePoint()).toEqual({ stream_id: STREAM, seq: 6 });
 
-    // A nak leaves the frame unwritten: the point stays below it.
     delivery.receive(relay({ seq: 9 }));
     handed[2]?.nak();
     expect(delivery.resumePoint()).toEqual({ stream_id: STREAM, seq: 8 });
@@ -1165,7 +1141,6 @@ describe("resume point", () => {
       epoch: delivery.epoch().id,
       resume: { stream_id: STREAM, seq: 41 },
     });
-    // `answered` persists, so the floor is in the transcript at once.
     expect(persisted.at(-1)?.resume).toEqual({ stream_id: STREAM, seq: 41 });
   });
 

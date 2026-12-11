@@ -32,7 +32,6 @@ function card(fields: Record<string, unknown>): string {
   ).content;
 }
 
-/** A person's direct message to the reader from Dispatch, as its delivery frame carries it. */
 function dispatchMessage(body: string): string {
   const actor = { id: "alice", kind: "user" };
   return card({
@@ -60,7 +59,6 @@ function dispatchMessage(body: string): string {
   });
 }
 
-/** The card's line `line`, so a row reads the words where the card holds them. */
 function lineOf(text: string, line: number | undefined): string | undefined {
   return line === undefined ? undefined : text.split("\n")[line];
 }

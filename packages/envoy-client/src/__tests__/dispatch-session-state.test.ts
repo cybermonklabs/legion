@@ -149,7 +149,6 @@ describe("per-session state", () => {
     expect(read.offset).toBe(resultsEnd(dir));
     expect(problems).toHaveLength(1);
     expect(problems[0]).toContain(`${join(dir, "results.jsonl")}:2`);
-    // The line is behind the returned offset, so the next read neither returns nor names it again.
     expect(readResultsSince(dir, read.offset, (problem) => problems.push(problem)).entries).toEqual(
       []
     );
@@ -215,7 +214,6 @@ describe("per-session state", () => {
       expect(at).toBeLessThanOrEqual(after);
     }
 
-    // `out/<ISO time, each ":" written "-">-<pid>.md`.
     expect(dirname(path)).toBe(join(dir, "out"));
     const name = /^(\d{4}-\d{2}-\d{2}T\d{2})-(\d{2})-(\d{2}\.\d{3}Z)-(\d+)\.md$/.exec(
       basename(path)

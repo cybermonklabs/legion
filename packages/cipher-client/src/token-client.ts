@@ -167,8 +167,6 @@ export const RETRY_MAX_WAIT_MS = 5 * 60_000;
 export const PENDING_FIRST_WAIT_MS = 2_000;
 export const PENDING_MAX_WAIT_MS = 30_000;
 
-/** How often the loop says again that the broker holds no registration for its session, after
- *  saying so at the first such refusal: the Go client's `unregisteredLogEvery`. */
 const UNREGISTERED_LOG_EVERY_MS = 30 * 60_000;
 
 /** The most one trade may take, from the subject token's read to the broker's answer, before it
@@ -225,27 +223,15 @@ interface Waiter {
   readonly reject: (error: unknown) => void;
 }
 
-/** How a caller of {@link BrokerTokenClient.token} waits. */
 export interface TokenCallOptions {
-  /**
-   * Whether the caller waits through the retry loop's retries, as gRPC's wait-for-ready call
-   * does, until a token lands, a refusal no trade cures ends the loop, or its signal ends. A
-   * caller that does not (the default, gRPC's fail-fast call) is told at once, with
-   * {@link TradeRetryingError}, when the loop's last trade failed in a way it trades again on and
-   * no live token is in hand. Either kind waits within its signal for a pod session the broker
-   * holds no registration for yet.
-   */
   readonly waitForReady?: boolean | undefined;
 }
 
-/** One client: the broker it trades at, the identity it trades, and the key it proves. */
 export interface BrokerTokenClientOptions {
-  /** The broker's base URL, with or without a trailing slash. */
   readonly brokerUrl: string;
   /** The DPoP key this client proves — one this process made, or a person's box key — whose
    *  public half alone reaches the broker. */
   readonly key: DpopKey;
-  /** The identity being traded. */
   readonly subject: TokenSource;
   /** The machine a person signed in on, presented as the actor token beside their own Google
    *  identity token. Absent for every trade a machine makes for itself. */
@@ -300,9 +286,7 @@ export interface BrokerTokenClientOptions {
    * presented beside the token is signed with it, and {@link key} signs the trade alone.
    */
   readonly holderKey?: DpopKey | undefined;
-  /** Overrides {@link DEFAULT_RENEW_BEFORE_MS}. Only a test shortens it. */
   readonly renewBeforeMs?: number | undefined;
-  /** `Date.now` unless a test replaces it. */
   readonly now?: (() => number) | undefined;
   /** How long one trade may take, the subject token's read and the broker's answer together,
    *  before it is a trade the broker did not answer: {@link TRADE_ATTEMPT_MS} unless a test
@@ -334,7 +318,6 @@ interface HeldToken {
   readonly renewsAt: number;
 }
 
-/** Trades this client's identity for the broker's access tokens and keeps one live. */
 export class BrokerTokenClient {
   readonly #brokerUrl: string;
   readonly #key: DpopKey;
@@ -365,14 +348,9 @@ export class BrokerTokenClient {
    *  leaves this set, so the loop, which can trade for the session's life, holds nothing of a
    *  call that has its answer. */
   readonly #waiters = new Set<Waiter>();
-  /** The loop's last failed trade a later trade may cure, since a token last landed; null where
-   *  none has failed. */
   #last: Retried | null = null;
-  /** When the first of those failures came, and how many trades have failed since. */
   #since: number | null = null;
   #failed = 0;
-  /** When the loop last said the broker holds no registration for its session, since a token
-   *  last landed; null where it has not said so. */
   #pendingSaid: number | null = null;
   /** The refusal that ended the last loop, answered again with no trade until `#nextAt`. */
   #refused: unknown = null;
@@ -537,9 +515,6 @@ export class BrokerTokenClient {
     return promise;
   }
 
-  /** Stops the retry loop, for a caller done with this client: a caller still waiting on it, and
-   *  any later caller with no live token in hand, is told the client is closed, and nothing is
-   *  traded again. */
   close(): void {
     this.#closed.abort(new TokenClientClosedError());
   }
@@ -646,7 +621,6 @@ export class BrokerTokenClient {
           `the secrets broker answered this pod's session ${this.#session} once it was registered, ${Math.round((this.#now() - this.#since) / 1000)} s and ${this.#failed} failed trades after the first`
         );
       }
-      // Its renewal is worked out once, as it lands, as the Go client's `Run` works it out.
       this.#held = {
         token,
         renewsAt: renewalAt(token.expiresAt.getTime(), this.#now(), this.#renewBeforeMs),
@@ -719,8 +693,6 @@ export class BrokerTokenClient {
         );
       }
     }
-    // A pending registration is said once, and again every 30 minutes while it lasts, as the Go
-    // client says it (`unregisteredLogEvery`); every other failure at each wait.
     if (failure.kind === "pending") {
       if (this.#pendingSaid !== null && now - this.#pendingSaid < UNREGISTERED_LOG_EVERY_MS) {
         return true;
@@ -733,15 +705,6 @@ export class BrokerTokenClient {
     return true;
   }
 
-  /**
-   * What a failed trade came to, as a class the loop retries ({@link Retried}), or null for a
-   * refusal no trade cures ({@link isFinalRefusal}). Each class's text names the identity traded
-   * and the session and nothing the broker wrote: a refusal prints as it prints
-   * (`BrokerRefusedError.said`), a trade that got no answer as cipher-client words it
-   * (`BrokerTradeFailedError`), a trade whose time ran out while its source waited for a lock
-   * (`LockHeldError`) as a trade never sent, and a trade its identity's source could not make in
-   * that source's own words, scrubbed: the words a caller of `token` was always handed.
-   */
   #failure(error: unknown, timedOut: boolean): Retried | null {
     if (isFinalRefusal(error)) return null;
     if (error instanceof BrokerRefusedError) {

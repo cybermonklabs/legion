@@ -38,18 +38,12 @@ import { loginHelp } from "../dispatch-login-command";
 import { messageFor } from "../errors";
 import { OK, REFUSED, USAGE } from "./exit-codes";
 
-/** What the command writes to and waits with. */
 export interface LoginIo {
-  /** Writes one line or more of what the person reads. */
   print(text: string): void;
   readonly fetchImpl?: typeof fetch | undefined;
-  /** Waits between two polls of the code; a timer unless a test replaces it. */
   readonly sleep?: ((ms: number) => Promise<void>) | undefined;
 }
 
-/** The flags `argv` sets, or the problem with them. `--scope` is read for its syntax alone:
- *  `none`, or comma-separated words, each trimmed; `startDeviceLogin` holds each word, and the
- *  reason's length, to what a Dispatch sign-in may ask. */
 type ParsedLogin =
   | { readonly kind: "help" }
   | {
@@ -138,10 +132,6 @@ export async function loginCommand(
     io.print(loginHelp());
     return OK;
   }
-  // The token files are the dispatch command's only Dispatch credential, which trades nothing at
-  // the broker (`tokenFilesTarget`): a device login beside them would ask the broker and keep a
-  // login on the copy. It is refused before either, naming each setting set beside them as every
-  // Dispatch call names it.
   const tokenFiles = tokenFilesSet(env);
   if (tokenFiles !== undefined) {
     const beside = settingsBesideTokenFiles(env);
@@ -197,7 +187,6 @@ export async function loginCommand(
       fetch: io.fetchImpl,
     });
   } catch (error) {
-    // What a Dispatch sign-in may not ask for is refused before any request, as a RangeError.
     if (error instanceof RangeError)
       return refuse(`${error.message}. Run dispatch login --help.`, USAGE);
     io.print(`dispatch login: ${messageFor(error)}`);

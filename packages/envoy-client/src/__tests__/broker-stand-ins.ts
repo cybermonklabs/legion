@@ -28,16 +28,10 @@ import type { DispatchEnvironment } from "../dispatch-config";
 import { readEnvoyConfig } from "../envoy-config";
 import type { EnvoyEnvironment } from "../envoy-settings";
 
-/** A server a test starts, which the calling file's `afterEach` stops. */
 interface Stoppable {
   stop: (closeActive?: boolean) => void;
 }
 
-/**
- * Registers, where it is called, the `afterEach` that forgets every broker client this process
- * made, the one that stops every server a test pushed onto `servers`, and the removal of every
- * directory `tempDir` makes, in that order; and returns `servers` and `tempDir`.
- */
 function standInScope(prefix: string) {
   afterEach(forgetBrokerClients);
   const servers: Stoppable[] = [];
@@ -48,8 +42,6 @@ function standInScope(prefix: string) {
   return { servers, tempDir };
 }
 
-/** One trade the stub broker was asked, and the access token it answered: its form, its DPoP
- *  proof's claims, and its holder proof (`DPoP-Holder`) as sent, "" where it sent none. */
 export interface Trade {
   readonly form: URLSearchParams;
   readonly proof: Record<string, unknown>;
@@ -57,7 +49,6 @@ export interface Trade {
   readonly token: string;
 }
 
-/** One request the stub Dispatch was sent. */
 export interface Asked {
   readonly authorization: string;
   readonly proof: string;
@@ -72,12 +63,10 @@ export interface Asked {
 export function brokerStandIns(prefix: string) {
   const { servers, tempDir } = standInScope(prefix);
 
-  /** The config a caller with no envoy.json reads: the neutral file, which does not exist. */
   async function noFile(env: DispatchEnvironment) {
     return readEnvoyConfig(path.join(tempDir(), "envoy.json"), env, { cwd: tempDir() });
   }
 
-  /** A broker that mints a random access token good for `seconds`, kept with its trade. */
   function stubBroker(seconds: number): { url: string; trades: Trade[] } {
     const trades: Trade[] = [];
     const server = Bun.serve({
@@ -105,7 +94,6 @@ export function brokerStandIns(prefix: string) {
     return { url: `http://127.0.0.1:${server.port}`, trades };
   }
 
-  /** A Dispatch that answers an empty issue list and keeps what it was sent. */
   function stubDispatch(): { url: string; asked: Asked[] } {
     const asked: Asked[] = [];
     const server = Bun.serve({
@@ -127,7 +115,6 @@ export function brokerStandIns(prefix: string) {
    *  token spelled from words would take those words out of its lines. */
   const projectedToken = fixtureSecret("proj");
 
-  /** A pod's projected token file. */
   function projectedFile(): string {
     const file = path.join(tempDir(), "token");
     writeFileSync(file, `${projectedToken}\n`);
@@ -151,8 +138,6 @@ export function brokerStandIns(prefix: string) {
   return { servers, tempDir, noFile, stubBroker, stubDispatch, podEnvironment, projectedToken };
 }
 
-/** One token the stub broker minted: what it handed out, the session and key it was traded
- *  for, and when it lapses. */
 export interface Minted {
   readonly value: string;
   readonly session: string;
@@ -260,15 +245,12 @@ export function natsBrokerStandIns(prefix: string) {
     return { url: `http://127.0.0.1:${server.port}`, state };
   }
 
-  /** A pod's projected token file. */
   function projectedFile(): string {
     const file = path.join(tempDir(), "token");
     writeFileSync(file, `${fixtureSecret("proj")}\n`);
     return file;
   }
 
-  /** The environment of a pod that has an identity to trade at `brokerUrl` and holds no NATS
-   *  seed: a broker-capable environment, whatever its hub runs. */
   function podEnvironment(brokerUrl: string): EnvoyEnvironment {
     return {
       HOME: tempDir(),
@@ -290,15 +272,12 @@ export function natsBrokerStandIns(prefix: string) {
 export function deviceLoginStandIns(prefix: string) {
   const { servers, tempDir } = standInScope(prefix);
 
-  /** A secrets broker serving the device grant, the refresh and the exchange
-   *  (`stubDeviceLoginBroker`), stopped after the test. */
   function broker(options: DeviceLoginBrokerOptions = {}) {
     const stub = stubDeviceLoginBroker(options);
     servers.push(stub);
     return stub;
   }
 
-  /** A device login's file, in a directory of this test's own, made at `brokerUrl`. */
   function loginFile(brokerUrl: string, fields: Record<string, unknown> = {}) {
     return writeDeviceLoginFile(
       path.join(tempDir(), "legion", "device-login.json"),
@@ -307,8 +286,6 @@ export function deviceLoginStandIns(prefix: string) {
     );
   }
 
-  /** The environment of a laptop whose identity is the device login at `file`, at `brokerUrl`,
-   *  with no Dispatch bearer at all. */
   function laptopEnvironment(
     brokerUrl: string,
     dispatchUrl: string,

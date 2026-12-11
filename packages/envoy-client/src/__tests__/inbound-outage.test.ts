@@ -26,21 +26,12 @@ describe("one registration", () => {
     };
   }
 
-  /** What a registration hands its host besides the topics: nothing a row below reads. */
   const quiet = { drop: () => undefined, log: () => undefined } as const;
 
-  /** The start race's bound in these rows; production's is `INBOUND_FIRST_OPEN_BOUND_MS`. */
   const BOUND = 60_000;
   const NO_RELAY =
     "this session holds no relay subject, so the listener can give it no consumer and it can receive nothing";
 
-  /**
-   * One session's outage report on a clock the row moves (`at`), with what it told (each why, and
-   * each outage whole), the clock at each time it said the session receives again, each reason it
-   * handed `held`, and the two registrations a row makes: one with no relay subject, naming
-   * `relayMissing` when a row passes one, and one whose send answers `answer`. `stop` begins the
-   * session's stop.
-   */
   function reportOnClock() {
     let clock = 0;
     let stopping = false;
@@ -144,7 +135,6 @@ describe("one registration", () => {
     await expect(report.withoutRelay("Authentication Timeout")).rejects.toThrow(why);
     expect([report.held, report.told]).toEqual([["Authentication Timeout"], [why]]);
 
-    // A host that names no reason is handed none.
     const unnamed = reportOnClock();
     await expect(unnamed.withoutRelay()).rejects.toThrow("holds no relay subject");
     expect([unnamed.held, unnamed.told]).toEqual([[undefined], []]);
@@ -247,8 +237,6 @@ describe("one registration", () => {
     const report = reportOnClock();
 
     await report.withRelay(Promise.resolve("registered"));
-    // Before the stop, each tells the session once, and the accepted registration after each
-    // tells it that it receives again.
     report.at(1_000);
     await expect(report.withoutRelay()).rejects.toThrow("holds no relay subject");
     await report.withRelay(Promise.resolve("registered"));
@@ -511,7 +499,6 @@ describe("one registration", () => {
 
     report.at(1_000 + BOUND + 15_000);
     report.outage.refused(new Error("no_grant"));
-    // Once more, and no more: a later refusal or bus-outage 503 tells nothing.
     report.at(1_000 + BOUND + 30_000);
     report.outage.refused(new Error("no_grant"));
     report.outage.refused(unrecorded());
@@ -564,7 +551,6 @@ describe("one registration", () => {
       status: 503,
       responseBody: JSON.stringify({ error: WITHHELD_ERROR, reason: "repositories_unknown" }),
     });
-  /** The listener's 503 `no_grant`: it can give the session no consumer at all. */
   const NO_GRANT_ERROR =
     "this listener may not manage session consumers, so it can give ses_a none";
   const NO_GRANT = `${NO_GRANT_ERROR} (reason: no_grant)`;
@@ -727,8 +713,6 @@ describe("one registration", () => {
       report.outage.refused(repositoriesUnknown());
       report.at(16_000);
       failure(report.outage);
-      // Once more, and no more: the same failure again, or a 503 repositories_unknown, tells
-      // nothing.
       report.at(31_000);
       failure(report.outage);
       report.outage.refused(repositoriesUnknown());

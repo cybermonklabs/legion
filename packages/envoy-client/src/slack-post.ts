@@ -28,9 +28,6 @@ const SLACK_ANSWER_MS = 10_000;
  * rest of it to the broker's grant and Bun's start. */
 const POSTER_FLUSH_MS = 5_000;
 
-/** How long the broker request and the post may take together before the tool stops waiting and
- * kills the poster. The poster gives Slack `SLACK_ANSWER_MS` of its own and its stdout
- * `POSTER_FLUSH_MS`. */
 const POST_TIMEOUT_MS = 30_000;
 
 /** Slack's own error codes for chat.postMessage, as its reference lists them
@@ -181,14 +178,12 @@ try {
 await exit();
 `;
 
-/** One reply into a Slack thread. */
 export interface SlackReply {
   readonly channel: string;
   readonly threadTs: string;
   readonly text: string;
 }
 
-/** Where the reply was posted, and its ts. */
 export interface SlackPosted {
   readonly channel: string;
   readonly threadTs: string;
@@ -221,7 +216,6 @@ const WEB_SCHEME = /^https?:\/\//i;
  * a path, an address or another word. A single label counts only before a port (`dispatch:8766`),
  * so a word before a colon (`Dispatch: filed`) is no host. */
 const BARE_HOST = /(?<![\w@./:%-])((?:[a-z0-9-]{1,63}\.)*[a-z0-9-]{1,63})\.?(:\d{1,5})?(?![\w-])/gi;
-/** An IPv6 literal written with no scheme: in brackets, optionally with a zone and a port. */
 const BARE_IPV6 = /(?<![\w@./:%-])\[([0-9a-f:.]{2,45})(?:%[\w.-]{1,32})?\](?::\d{1,5})?/gi;
 /** What a sentence puts after a URL, which Slack's link reading leaves off its end. */
 const TRAILING_PUNCTUATION = ".,;:!?)]}";
@@ -235,12 +229,10 @@ const TRAILING_PUNCTUATION = ".,;:!?)]}";
  */
 let trailingCharactersRead = 0;
 
-/** How many characters `withoutTrailingPunctuation` has read in this process. */
 export function trailingPunctuationReads(): number {
   return trailingCharactersRead;
 }
 
-/** `url` without the run of `TRAILING_PUNCTUATION` it ends in, read once from its end. */
 function withoutTrailingPunctuation(url: string): string {
   let end = url.length;
   let read = 0;
@@ -318,8 +310,6 @@ function linkInsideCluster(
   return undefined;
 }
 
-/** A URL's host, lower-case and without a trailing dot; undefined for no URL or one that does not
- * parse. */
 function hostOf(value: string | undefined): string | undefined {
   if (value === undefined || value === "") return undefined;
   try {
@@ -453,7 +443,6 @@ export async function postSlackReply(
   return { channel: line.channel ?? reply.channel, threadTs: reply.threadTs, ts: line.ts };
 }
 
-/** The poster's last line of stdout, read as its answer; undefined when it printed none. */
 function posterLine(stdout: string): PosterLine | undefined {
   const last = stdout.trim().split("\n").at(-1);
   if (last === undefined || last === "") return undefined;

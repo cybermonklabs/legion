@@ -32,7 +32,6 @@ import { SUBJECT_TOKEN_TYPE_PERSON } from "./wire";
  *  `openid-client` takes it. */
 const ISSUER_TIMEOUT_SECONDS = 30;
 
-/** What {@link personIdentity} takes beside the sign-in and its client. */
 export interface PersonIdentityOptions {
   /** The fetch every request to the issuer goes through; the global one by default. Only a test
    *  replaces it. */
@@ -99,7 +98,6 @@ export function personIdentity(
   }
   const send = options.fetch ?? fetch;
   const insecure = holdUrlUserinfo(flow.issuer).startsWith("http:");
-  // Named as every client names a URL (`urlForText`); requests go to the issuer as configured.
   const issuer = urlForText(flow.issuer, SIGNIN_ISSUER_VAR);
   let discovered: Promise<ServerMetadata> | null = null;
 

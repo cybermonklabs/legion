@@ -11,10 +11,8 @@ import { resolve } from "node:path";
  * (the docs generator compiles it with envoy-client's sources).
  */
 
-/** The proxy's command word. */
 export const PROXY_COMMAND = "proxy";
 
-/** What `dispatch --help` lists for the proxy. */
 export const PROXY_SENTENCE =
   "Runs a command with a proxy on a unix socket that sends the command's Dispatch reads, and its comment POSTs that carry an Idempotency-Key, with this session's broker token.";
 
@@ -31,7 +29,6 @@ export function proxyExitLine(requests: number, trades: number, renewed: number)
   return `dispatch proxy: ${requests} requests, ${trades} trades, ${renewed} after BROKER_TOKEN_NOT_ACTIVE`;
 }
 
-/** What `dispatch proxy --help` prints. */
 export function proxyHelp(): string {
   return [
     "Usage: dispatch proxy --socket <path> [--dry-run] -- <command> [<argument>...]",
@@ -121,7 +118,6 @@ export function proxyHelp(): string {
   ].join("\n");
 }
 
-/** `dispatch proxy`'s arguments, as `parseProxyArgv` reads them. */
 export type ParsedProxyArgv =
   | { readonly kind: "help" }
   | { readonly kind: "refused"; readonly problem: string }
@@ -131,7 +127,6 @@ export type ParsedProxyArgv =
        *  it in `DISPATCH_PROXY_SOCKET` wherever it changes directory to. */
       readonly socket: string;
       readonly dryRun: boolean;
-      /** The command and its arguments: every word after `--`. */
       readonly command: readonly string[];
     };
 

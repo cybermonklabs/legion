@@ -30,7 +30,6 @@ const noFiles = {
 };
 
 function shellWords(line: string): string[] {
-  // Splits the POSIX single-quoted output of commandLine back into argv.
   const words: string[] = [];
   let current = "";
   let quoted = false;
@@ -59,18 +58,12 @@ function shellWords(line: string): string[] {
   return words;
 }
 
-/** The parts of a call's JSON schema the help cases read. */
 interface SchemaNode {
   readonly description?: string;
   readonly items?: SchemaNode;
   readonly properties?: Readonly<Record<string, SchemaNode>>;
 }
 
-/**
- * The part of `help` under `flag`: from the flag's own line, `\n  --issue <text>` or
- * `\n  --multiple` for a flag with no value, up to the next flag's line or the end. Empty when no
- * line of `help` is the flag's.
- */
 function flagSection(help: string, flag: string): string {
   const line = `\n  ${flag}`;
   const at = Math.max(help.indexOf(`${line} `), help.indexOf(`${line}\n`));
@@ -120,8 +113,6 @@ describe("the dispatch command surface", () => {
           expect(section, told).toContain(line);
           checked++;
           if (description === undefined) continue;
-          // `<key> (<type>): <description>`, the description on the key's own line, each later
-          // line of it indented as every line of a flag's help is.
           const at = section.indexOf(line);
           const said = section.indexOf(`): ${description.replaceAll("\n", "\n      ")}`, at);
           expect(said, `${told} has no description after it`).toBeGreaterThan(at);
@@ -135,8 +126,6 @@ describe("the dispatch command surface", () => {
     expect(checked).toBeGreaterThan(20);
   });
 
-  // A command's help prints its tool's description, and under the flag that sets a field the
-  // description the field's schema holds, so the help says what the spec says.
   test("every command's help prints its spec's description and each field's under its flag", () => {
     let checked = 0;
     for (const spec of dispatchToolSpecs) {
@@ -327,7 +316,6 @@ describe("the dispatch command surface", () => {
       args,
       dryRun: false,
     });
-    // Every label free of the separator keeps the readable flag.
     expect(
       commandLine("dispatch_ask", {
         issue: "LEGION-2",
@@ -357,7 +345,6 @@ describe("the dispatch command surface", () => {
       .split("\n")
       .flatMap((line) => /^ {2}([a-z][a-z0-9-]*) {2,}\S/.exec(line)?.[1] ?? []);
     expect(rows).toEqual(names);
-    // Each row of a command outside the specs is the first sentence of its own help.
     for (const { name, sentence, help } of COMMANDS_OUTSIDE_THE_SPECS) {
       expect(commandsHelp()).toContain(`  ${sentence}\n`);
       expect(help().split("\n\n")[1], name).toStartWith(sentence);
@@ -1310,7 +1297,6 @@ const config = {
   error: null,
 };
 
-/** `tool` with `args` over a fake Dispatch that answers every request with `answer()`. */
 function run(tool: string, args: Record<string, unknown>, answer: () => Response) {
   const dispatch = fakeDispatchFetch({ handler: answer });
   const result = executeDispatchTool({

@@ -83,7 +83,6 @@ export type StackServer = "dispatch" | "listener";
  */
 export type PortChosen = (server: StackServer, port: number) => Promise<void>;
 
-/** What a caller may change about the stack it starts. */
 export interface EnvoyStackOptions {
   /**
    * The directory the stack works in, which the caller reserved with
@@ -229,7 +228,6 @@ export async function startOnHeldPort(
   }
 }
 
-/** The last `lines` lines of a log file, for an error that names why a process failed. */
 export function tail(file: string, lines: number): string {
   try {
     return readFileSync(file, "utf8").trimEnd().split("\n").slice(-lines).join("\n");
@@ -393,8 +391,6 @@ const JszSchema = z.object({
     .optional(),
 });
 
-/** `url`'s JSON answer read with `schema`; undefined when it answers no 2xx or another shape. The
- *  read ends at 2 s, or when `signal` aborts. */
 async function getJson<T>(
   url: string,
   schema: z.ZodType<T>,

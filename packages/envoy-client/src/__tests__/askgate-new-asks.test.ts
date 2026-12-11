@@ -530,7 +530,6 @@ describe("newAsks", () => {
     expect(asked).toEqual([
       { kind: "block", id: "q", text: "Should we ship it?", opening: "Should we ship it?" },
     ]);
-    // The markdown the server parses, through an `insert`, opens the very same ask.
     expect(asked).toEqual(
       newAsks("dispatch_doc_edit", {
         issue: "DSP-1",
@@ -693,7 +692,6 @@ describe("newAsks", () => {
 });
 
 describe("newAskCount", () => {
-  // Two questions whose first 60 code points match, so their `opening`s are the same.
   const shared = "Which deployment window should the billing service release take";
   const friday = `${shared}, the Friday one?`;
   const monday = `${shared}, the Monday one?`;
@@ -765,7 +763,6 @@ describe("newAskCount", () => {
 // of the run, which no count sees inside a regular expression. The scan is a loop now, and the
 // count is of the characters it reads, at two lengths of each run.
 describe("the closing fence a typed block's line is read for", () => {
-  /** The characters `fenceColons` read for one ask whose body is the line `body`. */
   function readsFor(body: string): number {
     const before = fenceColonsReads();
     const asks = askBlocks(`:::ask{#window}\n${body}\n:::`);

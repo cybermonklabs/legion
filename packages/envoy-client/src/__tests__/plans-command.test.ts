@@ -97,7 +97,6 @@ const ownerPlan: PlanRecord = {
   ],
 };
 
-/** A finished issue its owner planned in three tasks, which no retro rated. */
 const unrated: FinishedIssue = {
   issue: "INFRA-11",
   title: "Document the retry",
@@ -231,16 +230,12 @@ const config = {
   error: null,
 };
 
-/** The repository's root, which the Dispatch docs pages sit under. */
 const REPO_ROOT = join(import.meta.dir, "..", "..", "..", "..");
 
-/** The route of the plans read of `project`. */
 function plansPath(project: string): string {
   return `/api/v1/projects/${project}/plans`;
 }
 
-/** `dispatch_plans` with `args` over a fake Dispatch whose plans route of INFRA answers `answer`:
- *  the result, and each request the fake saw as `<method> <pathname><search>`. */
 async function readPlans(args: Record<string, unknown>, answer: ProjectPlans) {
   const dispatch = fakeDispatchFetch({ routes: { [plansPath("INFRA")]: answer } });
   const result = await executeDispatchTool({
@@ -715,8 +710,6 @@ describe("dispatch plans on the command line", () => {
     stateDir = makeDirectory();
   });
 
-  /** A fake Dispatch on a loopback port of its own whose plans reads of INFRA and of ACME each
-   *  answer that project's own issues, which the hook above stops when the row ends. */
   function dispatchServing(): FakeDispatchServer<unknown> {
     const infra: ProjectPlans = { project: "INFRA", issues: [ratedOnce, unrated] };
     const acme: ProjectPlans = { project: "ACME", issues: [otherProject] };
@@ -727,7 +720,6 @@ describe("dispatch plans on the command line", () => {
     return server;
   }
 
-  /** Each request `server` got from its `before`th on, as `<pathname><search>`. */
   function readsSince(server: FakeDispatchServer<unknown>, before: number): string[] {
     return server.reads.slice(before).map((url) => `${url.pathname}${url.search}`);
   }
@@ -761,9 +753,6 @@ describe("dispatch plans on the command line", () => {
     return { code, stdout };
   }
 
-  // The command names a project and never an issue, so a session whose LEGION_ISSUE names an issue
-  // of a third project reads the project the call names, and reads no issue: the fake answers each
-  // of two projects with issues of its own, and records every request it gets.
   const sessions: readonly Readonly<Record<string, string>>[] = [{}, { LEGION_ISSUE: "CORE-8" }];
 
   test("--project reads that project's finished issues and prints them, exit 0, whatever LEGION_ISSUE names", async () => {
@@ -828,8 +817,6 @@ describe("dispatch plans on the command line", () => {
     }
   });
 
-  // A key that is not one is refused once, naming its one problem, with nothing sent, whatever
-  // issue LEGION_ISSUE names.
   test("a project that is not a key is refused once, sending nothing, exit 2", async () => {
     const server = dispatchServing();
     for (const session of sessions) {

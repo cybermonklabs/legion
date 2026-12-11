@@ -1,9 +1,3 @@
-/**
- * The Dispatch tools' side of pictures: the files a call sends, checked and uploaded into the text
- * that shows them, and the pictures a read shows, each to a host session once. The rules both
- * sides and the hosts share (types, caps, the picture line and syntax) are `dispatch-pictures.ts`.
- */
-
 import { basename, resolve as resolvePath } from "node:path";
 import type {
   Actor,
@@ -47,12 +41,6 @@ import { messageFor } from "./errors";
 
 const PICTURE_TYPE_NAMES = "a PNG, JPEG, GIF or WebP";
 
-/**
- * The `images` files, in argument order. Each must be a PNG, JPEG, GIF or WebP by its bytes, never
- * its name, and at most `PICTURE_UPLOAD_MAX_BYTES`; each file that is not lands on `problems`
- * named by its path, in argument order, so the call is refused listing them all, with nothing
- * uploaded. The files are read at once.
- */
 export async function localPictures(
   images: unknown,
   cwd: string,
@@ -172,11 +160,6 @@ const AGENT_ARTIFACT_REF = new RegExp(
   "u"
 );
 
-/**
- * `dispatch://agent/<session id>/artifact/<slug>[@vN]`. The session id is taken as written, never
- * percent-decoded, and is one `SESSION_ID_PATTERN` admits; the slug and the version read as an
- * issue artifact's do.
- */
 export function parseAgentArtifactRef(ref: string): AgentArtifactRef | null {
   const match = ref.match(AGENT_ARTIFACT_REF);
   if (match === null) return null;
@@ -223,8 +206,6 @@ export function askTexts({ ask, replies }: AskRead): DatedText[] {
   ];
 }
 
-/** The texts an event in a read's event list carries, dated by the event: an ask's question,
- *  typed answer and resolution reason, or a comment's or message's body. */
 export function eventTexts(event: DispatchEvent): DatedText[] {
   let texts: readonly (string | null | undefined)[];
   switch (event.type) {
@@ -299,7 +280,6 @@ export interface PicturesRead {
   /** `Pictures:`, then one line per address: the image it is shown as, or why it is not shown.
    *  Empty when there were no addresses. */
   readonly lines: readonly string[];
-  /** The pictures shown, in the order `lines` numbers them. */
   readonly images: readonly ToolImage[];
   /** The addresses of the pictures shown, in `images` order: what joins the session's
    *  `shownPictures` once the model has them. */
@@ -334,8 +314,6 @@ export function shownPictureAddresses(texts: Iterable<string>): string[] {
   return [...addresses];
 }
 
-/** The artifact a picture address names: an issue's, a project's or a conversation's upload, by
- *  its slug, and the version the address pins. */
 interface PictureTarget {
   /** Dedupes concurrent reads of one artifact: `<owner>/<slug>`. */
   readonly key: string;
@@ -343,7 +321,6 @@ interface PictureTarget {
   readonly version: number;
 }
 
-/** Undefined for an address naming no versioned artifact. */
 function pictureTarget(address: string): PictureTarget | undefined {
   const agent = parseAgentArtifactRef(address);
   if (agent !== null) {
@@ -374,8 +351,6 @@ function pictureTarget(address: string): PictureTarget | undefined {
  *  fork or a subagent comes and goes; past this the one used longest ago is forgotten. */
 const SESSIONS_SHOWN_MAX = 64;
 
-// The addresses of the pictures each host session was shown, by session id, the session used
-// most recently last.
 const picturesShown = new Map<string, Set<string>>();
 
 /**

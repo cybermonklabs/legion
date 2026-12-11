@@ -23,19 +23,15 @@ import { sessionAnswerRelationPhrase } from "./session-answer-relations";
  * whole list with `renderSessionAnswersList`.
  */
 
-/** How far back the list reaches, at the read and again at each render. */
 export const SESSION_ANSWERS_WINDOW_MS = 72 * 3_600_000;
 
 /** The cap on the whole rendered message, in UTF-16 units, as Dispatch counts a text. */
 export const SESSION_ANSWERS_MAX_CHARS = 8_000;
 
-/** How long one model request waits on the read before it carries the last list read. */
 export const SESSION_ANSWERS_DEADLINE_MS = 800;
 
-/** How long a read may run in the background, past the deadline, to fill the cache. */
 const READ_TIMEOUT_MS = 10_000;
 
-/** How long a Dispatch that has no answers route is not asked again, process-wide. */
 const NO_ROUTE_BACKOFF_MS = 5 * 60_000;
 
 /** The rendered list's first line, and the marker a host checks to find a list it already added.
@@ -43,10 +39,8 @@ const NO_ROUTE_BACKOFF_MS = 5 * 60_000;
 export const SESSION_ANSWERS_MARKER =
   "[Dispatch: what people wrote to this session in the last 72 hours, newest first, word for word. Reference, not a new request.]";
 
-/** How the line standing in for a list that could not be read begins. */
 const FAILURE_MARKER = "[Dispatch: people's answers from the last 72 hours could not be read (";
 
-/** The reason a read gives when Dispatch has no answers route (a build older than the route). */
 export const NO_ANSWERS_ROUTE_REASON = "this Dispatch build has no answers route";
 
 /** Whether `text` is a message `renderSessionAnswers` or the failure line wrote: what a host checks
@@ -147,8 +141,6 @@ export function sessionAnswersWithinWindow(
   return items.filter((item) => Date.parse(item.at) >= start);
 }
 
-/** A read's `words` and `since` for a list rendered from `items` at `now`: every item Dispatch
- *  sent inside the window, shown or left out by the cap, and where the window starts. */
 export function sessionAnswersWindow(
   items: readonly SessionAnswer[],
   now: number
@@ -159,9 +151,6 @@ export function sessionAnswersWindow(
   };
 }
 
-/** The instant (epoch ms) a list counts its 72 hours back from: the cut its answer named
- *  (`SessionAnswersCache.as_of`), or `now()` for a list of the present. A cut that does not parse
- *  counts as none, so no read throws on it. */
 function windowEnd(asOf: string | undefined, now: () => number): number {
   const cut = asOf === undefined ? Number.NaN : Date.parse(asOf);
   return Number.isNaN(cut) ? now() : cut;
@@ -271,14 +260,11 @@ function leftOutLine(count: number, namesCommand: boolean): string {
 }
 
 export interface RenderSessionAnswersOptions {
-  /** The render's time: an item written more than 72 hours before it is not shown or counted. */
   readonly now: number | Date;
   /** How many items the window held when the list was read (`SessionAnswersResponse.total`),
    *  when the server cut the list short with `max_chars`, so the left-out count covers the items
    *  it did not send; the items' own count when unset. */
   readonly total?: number | undefined;
-  /** Set when a cached list stands in for a read that failed: when that list was read and why
-   *  this read failed, which the header names on its second line. */
   readonly cached?: { readonly readAt: string; readonly reason: string } | undefined;
   /** Set when `dispatch answers` cannot read the Dispatch the list came from, since it has no
    *  answers route: the left-out line then counts the items left out and names no command. */
@@ -405,7 +391,6 @@ export interface SessionAnswersCache {
   readonly dispatch_url: string;
   /** When the read answered (ISO 8601 UTC). */
   readonly read_at: string;
-  /** `SessionAnswersResponse.total` of that read. */
   readonly total: number;
   /** `SessionAnswersResponse.items` of that read, newest first. */
   readonly items: readonly SessionAnswer[];
@@ -418,20 +403,15 @@ type ReadOutcome =
   | { readonly cache: SessionAnswersCache }
   | { readonly failure: string }
   | { readonly omittedAt: string }
-  /** Dispatch answered that it has no answers route (`isNoAnswersRoute`). */
   | { readonly noRoute: true };
 
-/** One session's read state for one Dispatch URL. */
 interface SessionEntry {
   /** The last list read from that URL, from a read in this process or `answers.json`. */
   cache: SessionAnswersCache | undefined;
   /** The read in flight to that URL, which every request of the session to it joins; it never
    *  rejects. */
   inFlight: Promise<ReadOutcome> | undefined;
-  /** Whether a request already waited the whole deadline on `inFlight`, so no other waits on it. */
   overdue: boolean;
-  /** Whether a read already gave the session the notice that the URL has no answers route, since
-   *  the last read of it that answered with a list. */
   noRouteReported: boolean;
   /** Whether a read of that URL was answered with the list left out at a cut
    *  (`sessionAnswersWereLeftOut`) since the last read of it that answered with a list: the next
@@ -441,7 +421,6 @@ interface SessionEntry {
 }
 
 interface SessionAnswersState {
-  /** Each session's read state, by session id and then by Dispatch URL. */
   readonly sessions: Map<string, Map<string, SessionEntry>>;
   /** Until when (epoch ms) each Dispatch URL that answered it has no answers route is not asked
    *  again. */
@@ -465,9 +444,6 @@ processGlobal[STATE_KEY] = state;
 
 const CACHE_FILE = "answers.json";
 
-/** `answers.json` under `directory` when it holds a list read from `url`, else undefined: a
- *  missing or broken cache, or one another Dispatch answered, only means the request has no list
- *  to carry. */
 function readCacheFile(directory: string, url: string): SessionAnswersCache | undefined {
   try {
     const value: unknown = JSON.parse(readFileSync(join(directory, CACHE_FILE), "utf-8"));
@@ -524,7 +500,6 @@ export interface ReadSessionAnswersOptions {
   /** The clock (epoch ms): the read time, the 404 back-off and the window of a list of the
    *  present read it; a list read at a cut counts its window back from the cut instead. */
   readonly now?: (() => number) | undefined;
-  /** How long this call waits on the read (`SESSION_ANSWERS_DEADLINE_MS` by default). */
   readonly deadlineMs?: number | undefined;
   /** Include the structured source of a fresh, cached or explicitly omitted list for host-local
    *  context filtering. The shared read and its durable cache stay unchanged. Omitted by ordinary
@@ -542,8 +517,6 @@ export interface SessionAnswersSnapshot {
 }
 
 export interface SessionAnswersRead {
-  /** The message to carry: the list, the list as last read, a notice that Dispatch left it out at
-   *  a cut, or the failure line. Undefined when there is nothing to show. */
   readonly text: string | undefined;
   /** `fresh`: this request's read answered. `cache`: it did not, and the last list read stands
    *  in. `failure`: it did not and no list read has an item inside the 72 hours, so `text` is the
@@ -565,8 +538,6 @@ export interface SessionAnswersRead {
    *  a list read at one (`fresh` and `cache`): an item `words` no longer holds whose time is at or
    *  after it left the read inside the window (`sessionAnswersChanged`). */
   readonly since?: string;
-  /** Why the read gave no list (`cache`, `failure`, `unavailable`), or the notice that turns
-   *  Dispatch off. */
   readonly reason?: string;
   /** For the host to report once, never to the model: set on the first read for this session
    *  and Dispatch URL that found the URL has no answers route, and again only after a read of it

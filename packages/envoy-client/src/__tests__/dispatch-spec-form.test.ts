@@ -27,7 +27,6 @@ import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const makeDirectory = temporaryDirectories("dispatch-spec-form");
 
-/** The Dispatch bearer each command, and the executor, is handed. */
 const TOKEN = fixtureSecret("dsp");
 
 /** The person the stub's issues are assigned to. */
@@ -207,7 +206,6 @@ function finding(
 const THREE_SENTENCES = "it has 3 sentences, and a statement has one or two";
 const LONG_SENTENCE =
   'a sentence has 26 words, and a sentence has at most 25: "Dispatch refuses a write of the whole text"';
-/** An approved document under the root whose approved version Dispatch cannot read, as the server writes it. */
 const UNREAD = {
   document: "spec.md",
   artifact_id: "ACME-3-spec",
@@ -215,7 +213,6 @@ const UNREAD = {
   version: 1,
   line: "Dispatch cannot read spec.md version 1 of ACME-3, an approved document under the root, so no rule compared its texts. The list of terms can lack the terms of that version. To change that, write a new version of that document and request its approval.",
 };
-/** An older approved version that Dispatch cannot read, which only orders the list, as the server writes it. */
 const UNREAD_OLDER = {
   document: "spec.md",
   artifact_id: "ACME-4-spec",
@@ -395,7 +392,6 @@ async function run(
   return { code, stdout, stderr };
 }
 
-/** The form reads this run sent, each as its path and query. */
 function formReads(): string[] {
   return requests
     .filter((recorded) => recorded.path.endsWith("/spec-form"))

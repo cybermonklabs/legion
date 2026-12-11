@@ -40,13 +40,10 @@ function createHost(followed: string[]) {
     noticeWarnings: [] as FailureNotice[],
     logs: [] as string[],
     writes: [] as Write[],
-    /** What the host does with the notice: a word, an Error it throws, or a promise of either,
-     *  which a row driving a host that moves while the show runs resolves after it moved. */
     noticeWith: (_notice: FailureNotice): unknown => undefined,
     sessionID: () => host.session,
     writeSessionID: () => host.writeSession ?? host.session,
     followedSubjects: () => host.followed,
-    /** Every session the ledger addressed a notice to, in order. */
     noticeSessions: [] as string[],
     async showFailureNotice(
       addressed: string,
@@ -154,7 +151,6 @@ describe("the frames a session was shown", () => {
     expect(ledger.delivered({ event_id: "evt-late" })).toBe(true);
     expect(host.writes.at(-1)?.delivered).toEqual([{ event_id: "evt-late", at: T0 }]);
 
-    // A write persisting to another session's record records nothing for this one, and says so.
     expect(await ledger.recordDeliveredFor("ses-other", { event_id: "evt-elsewhere" })).toBe(false);
 
     expect(ledger.delivered({ event_id: "evt-elsewhere" })).toBe(false);
@@ -174,8 +170,6 @@ describe("the frames a session was shown", () => {
 
     const earlier = ledger.recordDelivered({ event_id: "evt-first" });
     await writing.promise;
-    // Recorded while this session is still the one written for, and queued behind the write in
-    // flight; the host moves before that queue reaches it.
     const queued = ledger.recordDeliveredFor(SESSION, { event_id: "evt-left-in-the-queue" });
     host.writeSession = "ses-other";
     landing.resolve();
@@ -215,8 +209,6 @@ describe("the frames a session was shown", () => {
 
     expect(ledger.delivered({ event_id: "evt-fresh" })).toBe(true);
     expect(ledger.delivered({ event_id: "evt-stale" })).toBe(false);
-    // The restored state is the ledger's own now: with the host following those same topics,
-    // the next followed change writes no state again.
     host.followed = [AGENT, ISSUE];
     await ledger.followedChanged();
     expect(host.writes.at(-1)?.state).toBeUndefined();
@@ -429,7 +421,6 @@ describe("a frame the session could not be shown", () => {
       "delivery ledger: a failed frame was not reported here; the session it names is closed",
     ]);
 
-    // The host is back on the session the frame named: its failure is told there.
     host.session = SESSION;
     host.writeSession = SESSION;
     expect(await ledger.liveFailed(SESSION, frame, new Error("the transcript write failed"))).toBe(

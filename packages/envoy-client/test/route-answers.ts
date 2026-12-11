@@ -35,7 +35,6 @@ const document = JSON.parse(
 const ajv = new Ajv2020({ allErrors: true, strict: false, validateFormats: false });
 ajv.addSchema({ $id: "dispatch", ...document });
 
-/** `schema` with its `$ref` followed into the document's components. */
 function resolved(schema: Schema): Schema {
   const ref = schema.$ref;
   if (typeof ref !== "string") return schema;
@@ -51,7 +50,6 @@ export type Extent = "least" | "most";
  *  itself (a display tree's children) ends. */
 const MOST_DEPTH = 6;
 
-/** A value of a string schema: its first enum value, else one of its format. */
 function stringOf(schema: Schema): string {
   if (Array.isArray(schema.enum)) return String(schema.enum[0]);
   switch (schema.format) {
@@ -129,7 +127,6 @@ export function instance(raw: Schema, extent: Extent, depth = 0): unknown {
   }
 }
 
-/** The operation of `route` (`"POST /api/v1/issues/{key}/comments"`, as the document writes it). */
 function operationOf(route: string) {
   const [method, path] = route.split(" ") as [string, string];
   const operation = document.paths[path]?.[method.toLowerCase()];
@@ -137,7 +134,6 @@ function operationOf(route: string) {
   return { method: method.toLowerCase(), path, operation };
 }
 
-/** The JSON schema `route` declares for its `status`. */
 function answerSchema(route: string, status: number): Schema {
   const answer = operationOf(route).operation.responses[String(status)];
   const schema = (answer?.content as Record<string, { schema: Schema }> | undefined)?.[
@@ -165,7 +161,6 @@ export function answersOf(route: string): { status: number; branch: number; sche
   return out;
 }
 
-/** Whether `path` is an instance of the route template `template`. */
 export function onRoute(template: string, path: string): boolean {
   const wanted = template.split("/");
   const got = path.split("/");
@@ -209,8 +204,6 @@ export function leastAnswerFor(
   return { status: first.status, body: instance(first.schema, "least") };
 }
 
-/** Each way `body` is not an answer `route` declares for `status`, as Ajv words it; none for an
- *  answer it declares. */
 export function answerErrors(route: string, status: number, body: unknown): string[] {
   // Throws first, naming the route and the status, for an operation that declares no JSON body.
   answerSchema(route, status);
@@ -225,8 +218,6 @@ export function answerErrors(route: string, status: number, body: unknown): stri
   return (validate.errors ?? []).map((error) => `${error.instancePath || "/"} ${error.message}`);
 }
 
-/** The branches `raw` stands for once null is set aside: each branch of its union that is not
- *  null (a union inside a branch read the same way), or `raw` itself. */
 function branchesOf(raw: Schema): Schema[] {
   const schema = resolved(raw);
   const branches = (schema.anyOf ?? schema.oneOf) as Schema[] | undefined;
@@ -243,7 +234,6 @@ function objectParts(branch: Schema | undefined): Schema[] {
   return [schema];
 }
 
-/** The schema one of `parts` declares the member `name` with, or undefined. */
 function declaredIn(parts: readonly Schema[], name: string): Schema | undefined {
   return parts
     .map((part) => (part.properties as Record<string, Schema> | undefined)?.[name])
@@ -295,7 +285,6 @@ function undeclaredMember(raw: Schema, value: unknown, at: string): string | und
   return undeclaredIn(branchFor(raw, value), value, at);
 }
 
-/** `undeclaredMember` within one branch. */
 function undeclaredIn(branch: Schema | undefined, value: unknown, at: string): string | undefined {
   const parts = objectParts(branch);
   if (Array.isArray(value)) {

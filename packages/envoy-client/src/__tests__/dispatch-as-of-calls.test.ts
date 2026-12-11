@@ -43,10 +43,8 @@ import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const makeDirectory = temporaryDirectories("dispatch-as-of-calls");
 
-/** The fixed cut each row sends with `--as-of`. */
 const CUT = "2026-11-10T12:00:00Z";
 
-/** The host session the command runs in: whoami's own. */
 const SESSION = WHOAMI_NO_CUT.session;
 /** The session that holds the issue's claim and its route. */
 const HOLDER = "ses-holder";
@@ -76,7 +74,6 @@ const PROJECT_PICTURE_COMMENT = "c0e00004-0000-4000-8000-000000000004";
 const AGENT_PICTURE_COMMENT = "c0e00005-0000-4000-8000-000000000005";
 const MESSAGE = "ae500001-0000-4000-8000-000000000001";
 
-/** The eight hex characters that start `id`: a prefix that names one item here. */
 function prefix(id: string): string {
   return id.slice(0, 8);
 }
@@ -122,7 +119,6 @@ const PROJECT_ARTIFACTS = [
 ];
 const AGENT_UPLOAD = artifact(SCREEN, "screen.png", "image", ON_AGENT, PICTURE_VERSIONS);
 
-/** The issue's ask: a question with one option, written as an `:::ask` block of the spec. */
 const ISSUE_ASK = {
   ...askBody(),
   id: ASK,
@@ -217,12 +213,10 @@ const HISTORY = {
   ],
 } satisfies PostHistoryRead;
 
-/** The spec's table: a header row and one row, of one cell each. */
 const SPEC_TABLE = "| Mode |\n| --- |\n| native |";
 const SPEC_MARKDOWN = `# Spec\n\nThe workspace opens natively.\n\n${SPEC_TABLE}\n`;
 const RUNBOOK_MARKDOWN = "# Runbook\n\nRestart the listener.\n";
 
-/** A document's heading block: the first six UTF-8 bytes of its markdown. */
 function headingBlock(id: string) {
   return {
     id,
@@ -237,7 +231,6 @@ function headingBlock(id: string) {
 const SPEC_BLOCK = headingBlock("intro");
 const RUNBOOK_BLOCK = headingBlock("steps");
 
-/** The spec's table block, its rows and its cells. */
 const SPEC_TABLE_BLOCK: ArtifactBlock = {
   id: "modes",
   type: "table",
@@ -262,7 +255,6 @@ const SPEC_TABLE_BLOCK: ArtifactBlock = {
   },
 };
 
-/** Each document's markdown and its blocks, by artifact id. */
 const DOCUMENTS = new Map<string, { readonly markdown: string; readonly blocks: ArtifactBlock[] }>([
   [SPEC, { markdown: SPEC_MARKDOWN, blocks: [SPEC_BLOCK, SPEC_TABLE_BLOCK] }],
   [RUNBOOK, { markdown: RUNBOOK_MARKDOWN, blocks: [RUNBOOK_BLOCK] }],
@@ -308,12 +300,9 @@ const OPEN_ASKS = {
   asks: [],
 };
 
-/** A route's kind, as the plan's table names it. */
 type Kind = "answers" | "no history" | "caller now";
 
-/** One row of the plan's table "Routes and their kinds". */
 interface TableRow {
-  /** The route, or the routes that one row of the table names together. */
   readonly routes: readonly string[];
   readonly kind: Kind;
   /** Each form below that calls the route, with `--as-of` and without it. A route of kind
@@ -322,8 +311,6 @@ interface TableRow {
   /** Each form below that calls the route with `--as-of` only: its read at the cut reads what its
    *  read of the present reads from another route. */
   readonly calledAtACutBy?: readonly string[];
-  /** Each form below that calls the route without `--as-of` only, for the reason
-   *  `calledAtACutBy` gives. */
   readonly calledAtThePresentBy?: readonly string[];
 }
 
@@ -574,7 +561,6 @@ const TABLE: readonly TableRow[] = [
   { routes: ["GET /api/v1/search/coverage", "GET /api/v1/me/inbox"], kind: "no history" },
 ];
 
-/** The seven read commands that take `--as-of` (spec R3). */
 const READ_COMMANDS = ["answers", "doc-read", "inbox", "open-asks", "read", "results", "search"];
 
 /** One (command, form) of the table: its name, `<command>: <form>`, and the argv that reaches it,
@@ -715,7 +701,6 @@ const ROWS: readonly Row[] = [
   { form: "results: an issue named owner/repo#n", argv: ["results", "--issue", EXTERNAL] },
 ];
 
-/** A request's route as the table names it, its kind, and the values of its path's parameters. */
 interface MatchedRoute {
   readonly route: string;
   readonly kind: Kind;
@@ -790,7 +775,6 @@ function refusal(status: number, code: string, error: string): Response {
 
 const NOT_FOUND = () => refusal(404, "NOT_FOUND", "not found");
 
-/** The answer of `found`, or Dispatch's 404 where nothing was found. */
 function answer(found: unknown): Response {
   return found === undefined ? NOT_FOUND() : Response.json(found);
 }
@@ -848,7 +832,6 @@ function answerFor(
     case "GET /api/v1/projects/{key}/artifacts":
       return Response.json(PROJECT_ARTIFACTS);
     case "GET /api/v1/projects/{key}/artifacts/{slug}":
-      // The route takes a slug, then a filename.
       return answer(
         PROJECT_ARTIFACTS.find((candidate) => candidate.slug === params.slug) ??
           PROJECT_ARTIFACTS.find((candidate) => candidate.name === params.slug)
@@ -919,16 +902,11 @@ function answerFor(
   return Response.json({ error: `the stand-in serves no answer on ${route}` }, { status: 500 });
 }
 
-/** One request the stand-in took. */
 interface Call {
-  /** The request as a failure names it: method, path and query. */
   readonly text: string;
   readonly method: string;
-  /** The table's route it reached and that route's kind, or undefined where the table names
-   *  none. */
   readonly route: string | undefined;
   readonly kind: Kind | undefined;
-  /** Each `as_of` value its query sent. */
   readonly asOf: readonly string[];
 }
 
@@ -982,14 +960,12 @@ const server = Bun.serve({
 
 afterAll(() => server.stop(true));
 
-/** What one run of the command did: its exit, its output and the requests it made, in order. */
 interface Run {
   readonly code: number;
   readonly output: string;
   readonly calls: readonly Call[];
 }
 
-/** Runs `dispatch <argv>` as a fresh process of the host session would, against the stand-in. */
 async function run(argv: readonly string[]): Promise<Run> {
   const bearer = fixtureSecret("dsp");
   const calls: Call[] = [];
@@ -1016,13 +992,10 @@ async function run(argv: readonly string[]): Promise<Run> {
   return { code, output, calls: [...calls] };
 }
 
-/** The first lines of a run's output, on one line. */
 function said(output: string): string {
   return output.trim().split("\n").slice(0, 4).join(" / ");
 }
 
-/** The routes the table says `row`'s form calls in `ran`, a run with `--as-of` where `atACut`,
- *  that `ran` did not call. */
 function missedRoutes(row: Row, ran: Run, atACut: boolean): string[] {
   return TABLE.filter(
     (entry) =>
@@ -1033,8 +1006,6 @@ function missedRoutes(row: Row, ran: Run, atACut: boolean): string[] {
     .map((entry) => `${entry.routes.join(" or ")} was not called, so the form was not reached`);
 }
 
-/** The routes the table says `row`'s form calls only in the other run, with `--as-of` or without
- *  it, that `ran`, a run with `--as-of` where `atACut`, called. */
 function strayRoutes(row: Row, ran: Run, atACut: boolean): string[] {
   return TABLE.filter(
     (entry) =>
@@ -1047,7 +1018,6 @@ function strayRoutes(row: Row, ran: Run, atACut: boolean): string[] {
     );
 }
 
-/** Why one call of a run under `--as-of` breaks the plan's table, or undefined for none. */
 function callProblem(call: Call): string | undefined {
   if (call.method !== "GET") return `${call.text}: a read command wrote`;
   if (call.kind === undefined) {
@@ -1070,8 +1040,6 @@ function callProblem(call: Call): string | undefined {
   return undefined;
 }
 
-/** What the run of `row` without `--as-of` shows of the stand-in: that it answers enough for the
- *  command to reach the form. */
 function presentProblems(row: Row, ran: Run): string[] {
   return [
     ...(ran.code === 0 ? [] : [`exit ${ran.code}: ${said(ran.output)}`]),
@@ -1080,7 +1048,6 @@ function presentProblems(row: Row, ran: Run): string[] {
   ].map((problem) => `without --as-of: ${problem}`);
 }
 
-/** What the run of `row` with `--as-of` breaks: each call named. */
 function asOfProblems(row: Row, ran: Run): string[] {
   if (ran.calls.length === 0 && ran.code !== 0) {
     return [

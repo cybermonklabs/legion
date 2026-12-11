@@ -12,12 +12,10 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { calculateJwkThumbprint, EmbeddedJWK, type JWK, jwtVerify } from "jose";
 import { type DpopKey, importDpopKey, newDpopKey } from "../dpop";
 
-/** One part of a compact JWS as JSON. */
 function part(compact: string, at: number): Record<string, unknown> {
   return JSON.parse(Buffer.from(compact.split(".")[at] as string, "base64url").toString("utf8"));
 }
 
-/** The moment the proof's clock reads while it signs: `iat` is its whole second. */
 const SIGNED_AT = new Date("2026-03-04T05:06:07.890Z");
 
 // A pin of `Date.now()` holds for the whole process, and a row its guard ends stops at the await
@@ -48,15 +46,12 @@ test("the proof's embedded key is the public half alone, and signs the proof", a
   expect(Object.hasOwn(key.publicJwk, "d")).toBe(false);
   expect(jwk.kty).toBe("EC");
   expect(jwk.crv).toBe("P-256");
-  // The key verifies the proof, so the embedded half is this key's and no other's.
   const verified = await jwtVerify(compact, key.publicJwk);
   expect(verified.payload.htm).toBe("GET");
 });
 
 test("the key hands out nothing but its public half and its proofs", async () => {
   const key = await newDpopKey();
-  // The private half is held in the closure that signs and nowhere else, so no caller of this
-  // package can reach it: the key's members are its public half and its two signers.
   expect(Object.keys(key).sort()).toEqual(["connectionProof", "proof", "publicJwk"]);
   expect(Object.hasOwn(key.publicJwk, "d")).toBe(false);
 });
@@ -120,7 +115,6 @@ function boxKey(namedCurve: string): string {
 test("a box key's proof verifies with the public key its own header carries", async () => {
   const key = await importDpopKey(boxKey("P-256"), "ada@example.com's box key");
   const compact = await key.proof({ method: "post", url: "http://broker.test/v1/oauth/token" });
-  // The same header and claim set as a key this process makes.
   expect(Object.keys(part(compact, 0)).sort()).toEqual(["alg", "jwk", "typ"]);
   expect(Object.keys(part(compact, 1)).sort()).toEqual(["htm", "htu", "iat", "jti"]);
   expect(part(compact, 0).typ).toBe("dpop+jwt");
@@ -182,9 +176,6 @@ test.each([
   }
 );
 
-/** What a connection proof's checker holds it to, beside its signature: the header and claim
- *  names, the connection's method and target, the token's hash (`ath`, its SHA-256 in base64url)
- *  and the server's nonce. */
 function expectConnectionClaims(compact: string, accessToken: string, nonce: string): void {
   expect(Object.keys(part(compact, 0)).sort()).toEqual(["alg", "jwk", "typ"]);
   expect(part(compact, 0).typ).toBe("dpop+jwt");
@@ -209,14 +200,12 @@ test("connectionProof verifies with jose", async () => {
   expect(typeof compact).toBe("string");
   expectConnectionClaims(compact, presented, nonce);
   expect(part(compact, 1).iat).toBe(Math.floor(SIGNED_AT.getTime() / 1000));
-  // The key its header embeds signed it, and that key is this key's public half.
   const verified = await jwtVerify(compact, EmbeddedJWK, {
     typ: "dpop+jwt",
     algorithms: ["ES256"],
   });
   expect(verified.protectedHeader.jwk).toEqual(key.publicJwk);
   await jwtVerify(compact, key.publicJwk);
-  // Two proofs over one nonce are two proofs: each names a jti of its own.
   const again = key.connectionProof({ accessToken: presented, nonce });
   expect(part(again, 1).jti).not.toBe(part(compact, 1).jti);
 });
@@ -266,8 +255,6 @@ async function connectionVector(name: string): Promise<ConnectionVector> {
   return JSON.parse(await readFile(path, "utf8")) as ConnectionVector;
 }
 
-/** The checks the Go checker makes of `vector`, made here with jose: the signature by the key the
- *  header embeds, that key's thumbprint, and the claims. */
 async function expectVectorVerifies(vector: ConnectionVector): Promise<void> {
   expect(vector.proof_segments).toHaveLength(3);
   const compact = vector.proof_segments.join(".");
@@ -293,8 +280,6 @@ test("the committed TypeScript connection proof is this signer's, and verifies",
   const vector = await connectionVector("connection-proof-ts.json");
   expect(vector.signer).toBe("packages/cipher-client/src/dpop.ts connectionProof");
   await expectVectorVerifies(vector);
-  // The vector carries the header and claim names this signer signs today, so a claim added here
-  // without writing the vector again fails.
   const fresh = (await newDpopKey()).connectionProof({ accessToken: "t", nonce: "n" });
   const committed = vector.proof_segments.join(".");
   expect(Object.keys(part(committed, 0)).sort()).toEqual(Object.keys(part(fresh, 0)).sort());

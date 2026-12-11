@@ -10,17 +10,8 @@ import { DispatchServiceError } from "../dispatch-http";
 import { messageFor } from "../errors";
 import { ToolInputError } from "../tool-input-errors";
 
-// `dispatch review` against a stub Dispatch: the issue read its document resolves through, and
-// `POST /api/v1/artifacts/{id}/versions/{number}/reviews` answered as
-// `createArtifactVersionReview` (packages/envoy/internal/dispatch/api/reviews.go) answers it, so
-// each row pins what goes on the wire and what the command prints of Dispatch's answer. The shape
-// is `dispatch-who-waits.test.ts`'s: one stub server driven through `runDispatchCli`, with a
-// temporary state directory per row; the row of a build without the route drives the executor
-// the CLI runs instead, which takes the wait its retries pause with.
-
 const makeDirectory = temporaryDirectories("dispatch-review");
 
-/** The Dispatch bearer each command, and the executor, is handed. */
 const TOKEN = fixtureSecret("dsp");
 
 /** The person the token names, whom Dispatch records every review under. */
@@ -176,15 +167,12 @@ async function run(
   return { code, stdout, stderr };
 }
 
-/** The reviews this run posted, each as its path and the body it carried. */
 function posted(): { readonly path: string; readonly body: unknown }[] {
   return requests
     .filter((recorded) => recorded.method === "POST")
     .map(({ path, body }) => ({ path, body }));
 }
 
-/** What the command refuses a request for changes without a reason with (`REVIEW_REASON_RULE` in
- *  packages/contracts/src/dispatch-tools.ts), read as literal words. */
 const REASON_RULE =
   "verdict changes_requested requires reason, a non-empty note saying what must change before the document can be approved.";
 
@@ -280,7 +268,6 @@ describe("dispatch review", () => {
         ...reason,
       ]);
 
-      // An argument the command refuses exits 2, as every refused argument does.
       expect(code, reason.join(" ")).toBe(2);
       expect(stdout, reason.join(" ")).toContain(REASON_RULE);
       expect(requests, reason.join(" ")).toEqual([]);
@@ -315,8 +302,6 @@ describe("dispatch review", () => {
 
       expect(result.code).toBe(1);
       expect(result.stdout).toBe(`${code}: ${error}\n`);
-      // Dispatch's own refusal is final: the review was sent once, to the versioned route, and not
-      // again.
       expect(posted()).toEqual([
         {
           path: "/api/v1/artifacts/artifact-spec/versions/3/reviews",

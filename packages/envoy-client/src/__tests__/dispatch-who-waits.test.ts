@@ -25,7 +25,6 @@ const makeDirectory = temporaryDirectories("dispatch-who-waits");
 /** The Dispatch bearer each command is handed. */
 const TOKEN = fixtureSecret("dsp");
 
-/** The issue's own assignee, whom a question on DSP-1 reaches. */
 const ASSIGNEE = "bob@example.com";
 /** The person CORE defaults to, whom an unaddressed question on an unassigned issue reaches. */
 const DEFAULT_ASSIGNEE = "dana@example.com";
@@ -38,7 +37,6 @@ interface Recorded {
 
 const requests: Recorded[] = [];
 
-/** DSP-1 as `GET /api/v1/issues/DSP-1` reads it, with one document to approve. */
 const ISSUE = {
   key: "DSP-1",
   title: "Native workspace",
@@ -68,8 +66,6 @@ const ISSUE = {
   open_asks: [],
 };
 
-/** What `POST /api/v1/artifacts/artifact-1/approval-requests` answers next, and what the project
- *  create answers: one row sets these before it runs the command. */
 let approvalRecorded = true;
 let approvalSettled = false;
 let projectRefusal: string | null = null;
@@ -115,7 +111,6 @@ const server = Bun.serve({
     ) {
       const sent = body as { summary: string };
       if (approvalSettled) {
-        // The settled branch carries no question, so it names nobody.
         return Response.json({
           ask: null,
           approval: { by: { kind: "user", id: ASSIGNEE }, at: "2026-11-11T09:00:00Z" },
@@ -295,7 +290,6 @@ test("dispatch request-approval prints the person for a request it hands back", 
 });
 
 test("dispatch request-approval prints the person on no line of an already-approved version", async () => {
-  // The settled branch carries no question, so there is no person to name.
   approvalSettled = true;
   const { code, stdout, stderr } = await run([
     "request-approval",

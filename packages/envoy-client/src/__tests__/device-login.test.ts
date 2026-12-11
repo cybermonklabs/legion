@@ -46,8 +46,6 @@ const { broker, laptopEnvironment, loginFile, tempDir } = deviceLoginStandIns("d
 
 const PERSON = "ada@example.com";
 
-/** `dispatch` run with `argv` in `env`, as a person runs it in a terminal: no host, no session.
- *  `sleep` is each wait before a poll of the code; by default none. */
 async function dispatch(
   argv: readonly string[],
   env: Record<string, string>,
@@ -84,7 +82,6 @@ test("dispatch login --device prints the code and where to type it, and keeps th
   expect(stdout).toContain(PERSON);
   // Named by its setting, as every message names the file: a path can hold a pasted secret.
   expect(stdout).toContain("AGENT_SECRETS_DEVICE_LOGIN_FILE");
-  // A machine whose sessions would not trade the login yet is told the one setting that does.
   expect(stdout).toContain("AGENT_SECRETS_MACHINE_IDENTITY=device-login");
   expect(stub.authorizations[0]?.form.get("dpop_jkt")).toBeTruthy();
   expect(stub.polls).toHaveLength(2);
@@ -108,9 +105,6 @@ test("dispatch login --device --scope person requests a Dispatch sign-in and pri
   expect(stdout).toContain("approved Dispatch scopes: person");
 });
 
-// `--scope person,p0` asks for both scopes a sign-in may hold, sorted as the request object names
-// them, and keeps the ones its person approved: both where the person ticked p0, and person alone
-// where they left it unticked.
 test("dispatch login --device --scope person,p0 asks for both and keeps the scopes its person approved", async () => {
   for (const approved of [["p0", "person"], ["person"]]) {
     const stub = broker({ dispatchScopes: approved, scope: "dispatch" });
@@ -191,7 +185,6 @@ test("a second dispatch login --device names the earlier login's credential, whi
   // and where: the machine logins listed on the page the code was typed into.
   expect(stdout).toContain("cred-earlier-1");
   expect(stdout).toContain(`Machine logins on ${stub.url}/credentials/machine`);
-  // A first login has nothing earlier to name.
   const first = await dispatch(["login", "--device", "--person", PERSON], {
     ...env,
     AGENT_SECRETS_DEVICE_LOGIN_FILE: path.join(tempDir(), "legion", "device-login.json"),
@@ -210,8 +203,6 @@ test("of two dispatch login --device at once, the one kept second names the othe
     AGENT_SECRETS_DEVICE_LOGIN_FILE: file,
   });
   const argv = ["login", "--device", "--person", PERSON];
-  // Both start while the machine holds no login. The first is approved and kept while the second
-  // still waits for its approval; the second is approved then, and its file replaces the first's.
   const secondWaits = Promise.withResolvers<void>();
   const one = dispatch(argv, env(first.url), async () => {
     await secondWaits.promise;
@@ -269,7 +260,6 @@ test("dispatch login refuses a file setting that names no regular file, before a
     expect(code, `${name}: ${stdout}`).toBe(2);
     expect(stdout, name).toContain("AGENT_SECRETS_DEVICE_LOGIN_FILE");
     expect(stdout, name).toContain(says);
-    // Named by its setting, never by its path.
     expect(stdout, name).not.toContain(file);
     expect(stub.authorizations, name).toHaveLength(0);
   }
@@ -301,8 +291,6 @@ test("dispatch login --device refuses a code no poll could reach before it print
 test("a login approved and then not kept names its credential and where to revoke it", async () => {
   const stub = broker({ credentialId: "cred-unkept-1" });
   const file = path.join(tempDir(), "legion", "device-login.json");
-  // The file's place passes the check before the code is asked for; a directory is made there
-  // while the person approves, so the save after the approval cannot keep the login there.
   const { code, stdout } = await dispatch(
     ["login", "--device", "--person", PERSON],
     { HOME: tempDir(), AGENT_SECRETS_URL: stub.url, AGENT_SECRETS_DEVICE_LOGIN_FILE: file },
@@ -316,14 +304,12 @@ test("a login approved and then not kept names its credential and where to revok
   expect(stdout).toContain("is a directory");
   expect(stdout).toContain(`revoke it in Machine logins on ${stub.url}/credentials/machine`);
   expect(stdout).not.toContain(file);
-  // The save stopped before it wrote anything: no copy of the login and no temporary file.
   expect(readdirSync(path.dirname(file))).toEqual(["device-login.json"]);
 });
 
 test("a login kept whose lock is not let go says so, and asks for no revoke", async () => {
   const stub = broker({ credentialId: "cred-kept-1" });
   const file = path.join(tempDir(), "legion", "device-login.json");
-  // The save keeps the login; then letting go of its lock fails, at the move of the lock aside.
   const real = fsp.rename;
   const renames = spyOn(fsp, "rename").mockImplementation((async (
     from: Parameters<typeof fsp.rename>[0],
@@ -378,8 +364,6 @@ test("dispatch --help names dispatch login, and dispatch login --help says what 
   expect(one.stdout).toContain(`kept in the file ${DEVICE_LOGIN_FILE_VAR} names`);
   expect(one.stdout).toContain(`sets ${IDENTITY_VAR}=${IDENTITY_DEVICE_LOGIN} trades`);
   expect(one.stdout).toContain(`Example: ${DEVICE_LOGIN_COMMAND} --person `);
-  // So does the help name the scopes a sign-in may ask for and the reason's bound as contracts
-  // holds them.
   expect(one.stdout).toContain(
     `the comma-separated scopes ${DISPATCH_SIGN_IN_SCOPES.join(", ")}, or none.`
   );
@@ -542,7 +526,6 @@ test("dispatch login refuses a call it cannot make, and says why", async () => {
   expect(denied.stdout).toContain(DEVICE_LOGIN_COMMAND);
   expect(() => statSync(file)).toThrow();
 
-  // The person may also be named by AGENT_SECRETS_PERSON, as a session names whom it acts for.
   const named = broker();
   const byVariable = await dispatch(["login", "--device"], {
     ...env,
@@ -681,7 +664,6 @@ client.close();
   return lines.map((line) => JSON.parse(line) as { traded?: string; error?: string });
 }
 
-/** Each refresh token the broker was presented, by how often. */
 function presented(refreshes: readonly { form: URLSearchParams }[]): Map<string, number> {
   const counts = new Map<string, number>();
   for (const { form } of refreshes) {

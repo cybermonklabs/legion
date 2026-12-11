@@ -86,7 +86,6 @@ export interface DispatchCliIo {
    *  (`DispatchToolResult.body`), a Markdown download's text among them. Without it the bytes go
    *  to `stdout` decoded as UTF-8, for a caller that reads text alone. */
   stdoutBytes?(bytes: Uint8Array): void;
-  /** Where a result's warnings go (`DispatchToolResult.warnings`), one line each, beside it. */
   stderr(text: string): void;
   /** A file's text; `-` is all of stdin. The `dispatch` entry reads it as bytes that must be
    *  UTF-8 (`readFileText`), and throws `NotUtf8Error` for bytes that are not, which the command
@@ -156,18 +155,15 @@ export function dispatchCommandUserAgent(moduleUrl: string): string {
  *  (`fitOutput`), and the rest goes to a file the output names. */
 const CLAUDE_OUTPUT_MAX = 25_000;
 
-/** Why a file that changed after AskGate read it is refused or posts unreviewed. */
 const SAME_MESSAGE =
   "AskGate reads the files of a message's calls before any of them runs, so it did not see that change.";
 
-/** What the CLI prints when the call reached Dispatch but its local record could not be written. */
 const STATE_WRITE_FAILED = "dispatch: Dispatch took the call, but this session's state";
 
 function stateWriteFailed(problem: string): string {
   return `${STATE_WRITE_FAILED} could not be written: ${problem}`;
 }
 
-/** How a gated write gets AskGate's marker, as a refusal or a warn-mode warning tells the agent. */
 const LITERAL_FORM =
   "AskGate reviews a Dispatch write, and lets it post, only when it is sent as one bash call of literal words: `dispatch <command> <words…>`. Each word is plain text, text in single quotes (also over more than one line), or text in double quotes with no `$`, backtick or `\\`. A `\\` at the end of a line continues the command. Before it, one `cd <path> &&` is permitted; after it, one `2>&1`, one here-document opened with a quoted delimiter (`<<'EOF'`) and one `| head -n N` or `| tail -n N`. For text with `$` or a backtick in it, use `--<field>-file - <<'EOF'`. A variable, `~`, a glob, an assignment, another redirect (`2>/dev/null`, `> file`), another pipe, another command (`;`, `&&`, `||`), a loop, xargs, `bash -c`, a script, an alias, or a process that a program or an eval cell starts carries no marker.";
 
@@ -390,7 +386,6 @@ async function runProxyCommand(
     );
     return OK;
   }
-  // The command's environment is the one the proxy was given, an empty variable kept as it is.
   const commandEnv: Record<string, string> = {};
   for (const [name, value] of Object.entries(rawEnv)) {
     if (value !== undefined) commandEnv[name] = value;
@@ -421,8 +416,6 @@ export async function runDispatchCli(
     for (const line of held.splice(0)) io.stdout(`${line}\n`);
     io.stdout(text.endsWith("\n") ? text : `${text}\n`);
   };
-  /** Writes `bytes` to standard output as they came (`DispatchCliIo.stdoutBytes`), and the held
-   *  lines, then `notes`, the CLI's own, to standard error. */
   const writeBody = (bytes: Uint8Array, notes: readonly string[] = []): void => {
     for (const line of [...held.splice(0), ...notes]) io.stderr(`${line}\n`);
     if (io.stdoutBytes === undefined) io.stdout(new TextDecoder().decode(bytes));
@@ -459,9 +452,6 @@ export async function runDispatchCli(
     };
     return resolvedHost.name;
   };
-  /** Appends `text`, a refusal made before the call reached Dispatch, to the ledger of the
-   *  session this call knows, if any: Codex's thread under Codex, else the first id of
-   *  `SESSION_VARIABLES` that is set. */
   const ledgerRefusal = (text: string, tool?: string, askgate?: ResultInput["askgate"]): void => {
     const sessionId =
       ledgerHost() === "codex"
@@ -903,7 +893,6 @@ export async function runDispatchCli(
   }
   const { tool, args } = parsed;
   let text: string;
-  // The body of an answer written as bytes (`DispatchToolResult.body`), which no line joins.
   let body: Uint8Array | undefined;
   const pictures: string[] = [];
   const notes: string[] = [];
@@ -957,9 +946,6 @@ export async function runDispatchCli(
     // is never told an issue was filed. Its text is the same either way.
     code = result.refused === true ? REFUSED : OK;
   } catch (error) {
-    // A 409 PARENT_STATUS_CONFLICT names each issue that holds the rule and what the refused
-    // command's caller does next (`parentStatusConflictLines`), as a near copy's refusal names
-    // each open issue.
     text = (parentStatusConflictLines(error, tool, args) ?? [messageFor(error)]).join("\n");
     // The command's write landed but its answer was lost: it is done, so the call succeeded, and
     // its one line says to read back what it made. The executor turns a landing of a write that
@@ -998,8 +984,6 @@ export async function runDispatchCli(
     problems.push(messageFor(error));
   }
   const kept = [...notes, ...problems.map(stateWriteFailed)];
-  // An answer written as bytes takes standard output alone, as it came: nothing cuts it or moves
-  // it to a file, and the CLI's own lines go to standard error. Its ledger line holds its details.
   if (body !== undefined) {
     writeBody(body, kept);
     return code;

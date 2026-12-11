@@ -14,25 +14,17 @@ import { dispatchAnswered, refusalWithCode } from "./failures";
 // this module only reads its answers and prints them. Each sentence here is fixed copy that
 // ASD-STE100's program (`ste-lint`) reports no hard finding on.
 
-/** How many texts of each kind Dispatch read, keyed by `specform.Kind`. */
 type TextCounts = Readonly<Record<string, number>> | null | undefined;
 
-/** `count` and its noun, in the singular for one. */
 function counted(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 
-/** "2 statements, 0 claims, 1 purpose and 0 definitions": the kinds of text a line names. */
 function textCounts(texts: TextCounts): string {
   const of = (kind: string): number => texts?.[kind] ?? 0;
   return `${counted(of("statement"), "statement")}, ${counted(of("claim"), "claim")}, ${counted(of("purpose"), "purpose")} and ${counted(of("definition"), "definition")}`;
 }
 
-/**
- * What Dispatch read of a form no text breaks: the count of each kind of text, or, when it read no
- * text of any kind, that it decided nothing about the form of `name`. The line names no terms:
- * `dispatch spec-form --terms` prints the list of terms of the root (`termLines`).
- */
 function readLine(texts: TextCounts, name: string, version: number): string {
   const read = Object.values(texts ?? {}).reduce((sum, count) => sum + count, 0);
   return read === 0
@@ -63,7 +55,6 @@ export function approvalFormLines(result: ApprovalRequestResponse, name: string)
     : [readLine(form.texts, name, result.version), ...unreadLines(form.unread)];
 }
 
-/** Why Dispatch refuses no approval request of a document out of scope, by its `scope`. */
 function scopeLine(form: SpecFormRead): string {
   switch (form.scope) {
     case "no_root":
@@ -178,7 +169,6 @@ async function latestForm(
   }
 }
 
-/** The spec and the Verification document among `artifacts`, each read at its latest settled version. */
 async function coveredForms(
   client: DispatchClient,
   artifacts: readonly Artifact[]

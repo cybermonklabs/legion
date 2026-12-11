@@ -26,7 +26,6 @@ const artifact = (id: string, slug: string, name: string, primary = false) => ({
   versions: [{ number: 1 }],
 });
 
-/** DSP-1 holds its spec and three documents: plan.md's slug, `plan`, is plan's filename. */
 const issue = {
   key: "DSP-1",
   primary_artifact_id: "doc-spec",
@@ -48,9 +47,7 @@ const block = (id: string, type: string, from: number, to: number) => ({
   references: { comments: 0, asks: 0 },
 });
 
-/** Each document's live text, and its blocks by UTF-8 byte range in that text. */
 const documents: Record<string, { markdown: string; blocks: ArtifactBlock[] }> = {
-  // "# Café" is 7 bytes (é takes 2), "Über den Fluss." 16 (Ü takes 2).
   "doc-spec": {
     markdown: "# Café\n\nÜber den Fluss.\n\n:::ask{#window}\nWhich window?\n:::\n",
     blocks: [
@@ -125,7 +122,6 @@ describe("readDocumentBlocks", () => {
     const markdown = `${"x".repeat(70_000)}\n\nThe far block, read whole.\n`;
     const { fetchImpl } = dispatch((path) => {
       if (path !== "/api/v1/artifacts/doc-spec/text?blocks=true") return undefined;
-      // "The far block, read whole." is 26 bytes.
       return json({
         markdown,
         version: 1,
@@ -197,7 +193,6 @@ describe("readDocumentBlocks", () => {
     ]);
   });
 
-  // Each target, the document's own name as Dispatch stores it, and its first block.
   for (const [name, target, document, first] of [
     ["an id", { issue: "DSP-1", artifact: "doc-brief" }, "brief.md", "b-1"],
     ["a filename", { issue: "DSP-1", artifact: "brief.md" }, "brief.md", "b-1"],

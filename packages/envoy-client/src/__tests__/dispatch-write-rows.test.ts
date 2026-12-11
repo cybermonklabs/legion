@@ -39,16 +39,11 @@ const actor = { kind: "session", id: "session-rows" } as Actor;
 const content = { name: "notes.md", content: "# Notes\n", actor };
 
 interface WriteRowCase {
-  /** The `DispatchClient` method, the key of its row in `WRITE_ROWS`. */
   readonly method: keyof typeof WRITE_ROWS;
-  /** The operation of the OpenAPI document the method sends. */
   readonly route: string;
   readonly call: (client: DispatchClient) => Promise<unknown>;
-  /** Branches of a status's answer this method's request is never answered with, and why. */
   readonly never?: { readonly status: number; readonly branch: number; readonly why: string };
-  /** An operation the client sends first, answered with no route, so the call falls back. */
   readonly noRouteFirst?: string;
-  /** What tells this case from another of the same method and route. */
   readonly variant?: string;
 }
 
@@ -457,9 +452,6 @@ function dispatchAnswering(
   return { sent, client };
 }
 
-/** What the call made of the answer: the answer, the landing's code, an outcome it cannot know,
- *  the answer missing from a call that stores nothing, the answer Dispatch kept no copy of for a
- *  call that stores nothing, or the error. */
 async function outcome(
   row: WriteRowCase,
   status: number,
@@ -483,9 +475,6 @@ async function outcome(
   }
 }
 
-/** What a 2xx that is not the call's answer is: for a route that stores, a landing whose answer
- *  was lost where the 2xx is Dispatch's own (it names the key back), and an outcome the call
- *  cannot know where it is not; for a route that stores nothing, a missing answer either way. */
 function noAnswer(
   row: WriteRowCase,
   echo: Echo

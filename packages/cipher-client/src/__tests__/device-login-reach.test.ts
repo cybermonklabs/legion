@@ -1,9 +1,3 @@
-// packages/cipher-client/src/__tests__/device-login-reach.test.ts
-//
-// The poll's interval and wait, and the refusal of a code no poll reaches (`device-login-reach.ts`),
-// through the calls that read them, `startDeviceLogin` and `finishDeviceLogin`, against the
-// stand-in broker. The device login's other rows live in device-login.test.ts.
-
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -25,14 +19,12 @@ afterEach(() => {
   for (const stop of stops.splice(0)) stop();
 });
 
-/** A stand-in broker stopped after the test. */
 function broker(options: Parameters<typeof stubDeviceLoginBroker>[0] = {}) {
   const stub = stubDeviceLoginBroker(options);
   stops.push(stub.stop);
   return stub;
 }
 
-/** A device login file's path in a directory of this test's own. */
 function loginPath(): string {
   return join(makeDirectory(), "legion", "device-login.json");
 }
@@ -94,7 +86,6 @@ test("a broker's code no poll could reach is refused before it is shown, naming 
       { interval: 600 },
       `a device code that lives 600 s, with a poll interval of 600 s${lapses} ${shorter} its codes' lifetime`,
     ],
-    // A lifetime with digits past the millisecond is named by the end it holds.
     [
       { interval: 1_800, expiresIn: 600.0005 },
       `a device code that lives 600.0005 s, with a poll interval of 1800 s${lapses} ${shorter} 600 s, ${downTo}`,
@@ -179,7 +170,6 @@ test("a broker's code no poll could reach is refused before it is shown, naming 
       { interval: 5_000, expiresIn: 1.0005 },
       `a device code that lives 1.0005 s, with a poll interval of 5000 s${lapses} ${pastHour}`,
     ],
-    // An interval under the hour whose wait, counted up, is the hour is one too.
     [
       { interval: 3_599.9995, expiresIn: 0.5 },
       `a device code that lives 0.5 s, with a poll interval of 3599.9995 s${lapses} ${pastHour}`,
@@ -216,7 +206,6 @@ test("a broker's code no poll could reach is refused before it is shown, naming 
       { interval: 2.0005, expiresIn: 2.001 },
       `a device code that lives 2.001 s, with a poll interval of 2.0005 s${apart} ${shorter} its codes' lifetime`,
     ],
-    // The hour, where it ends the code, is the end an interval just under it is refused by.
     [
       { interval: 3_599.9995, expiresIn: 7_200 },
       `a poll interval of 3599.9995 s, and this machine polls a device code for an hour at most${apart} ${shorter} an hour`,
@@ -255,7 +244,6 @@ test("a broker's code no poll could reach is refused before it is shown, naming 
     expect(refusal?.message, says).not.toContain(STAND_IN_USER_CODE);
     expect(stub.polls, says).toHaveLength(0);
   }
-  // Control: an interval just inside the code's life is a code to show and poll.
   const inside = broker({ interval: 599 });
   const started = await startDeviceLogin({ brokerUrl: inside.url, person: PERSON, host: HOST });
   expect(started.userCode).toBe(STAND_IN_USER_CODE);
@@ -366,7 +354,6 @@ test("the start and the poll agree on which code a poll reaches, to the millisec
       [5, 5.002, true],
       [1.0002, 1.0005, false],
       [2, 1.0005, false],
-      // An interval as long as its code, each the 1001 ms the broker's digits name.
       [1.001, 1.001, false],
       [0.25, 1, false],
       [599, 600, true],
@@ -418,7 +405,6 @@ test("the start and the poll agree on which code a poll reaches, to the millisec
       );
       expect(shown === null, row).toBe(!reached);
       expect(waits, row).toHaveLength(reached ? 1 : 0);
-      // A code shown reaches its poll, which the stand-in approves; one refused is refused at once.
       expect(polled, row).toEqual(
         reached ? "kept" : expect.stringContaining("no poll could reach it")
       );

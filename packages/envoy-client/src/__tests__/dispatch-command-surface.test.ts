@@ -104,7 +104,6 @@ const exec: ExecFn = async (file, args) => {
   throw new Error(`unexpected command: ${file} ${args.join(" ")}`);
 };
 
-/** The same fake answer the executor's own tests use: JSON with a 200 unless `status` says. */
 function response(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -112,7 +111,6 @@ function response(body: unknown, status = 200): Response {
   });
 }
 
-/** A write's attempts without their pauses, as dispatch-execute.test.ts runs them. */
 function writeRetry(): DispatchWriteRetry {
   let clock = 0;
   return {
@@ -269,8 +267,6 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
     if (rest === "text") return response({ markdown: "# Spec\n", version: 1 });
     if (rest === "blocks") return response([]);
     if (rest === "edits") return response({ applied: 1, version: versionBody(), changed: true });
-    // The issue's spec, covered by a root of The Spec and holding no text that breaks its form,
-    // as `getArtifactSpecForm` answers it.
     if (rest === "spec-form") {
       return response({
         artifact_id: ARTIFACT_ID,
@@ -391,7 +387,6 @@ interface RecordedRun {
 const UUID_PATTERN = /[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/g;
 const TIME_PATTERN = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})/g;
 
-/** A recorded value with its ids, times and key order fixed. */
 function normalize(value: unknown): unknown {
   if (typeof value === "string") {
     return value.replace(UUID_PATTERN, "<id>").replace(TIME_PATTERN, "<time>");
@@ -746,8 +741,6 @@ describe("the Dispatch command surface", () => {
     const refused = golden.runs.filter((run) => run.call.startsWith("refusal: "));
     expect(refused).toHaveLength(refusals.length);
     expect(golden.refusals).toBe(refusals.length);
-    // Every refusal run is refused before any request leaves the process, with one problem: the
-    // one its case names, never a schema problem beside it.
     for (const run of refused) {
       expect(run.outcome, run.call).toBe("error");
       expect(run.requests, run.call).toEqual([]);

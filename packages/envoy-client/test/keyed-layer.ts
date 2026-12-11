@@ -7,7 +7,6 @@
 // `@legion/envoy-client/test/keyed-layer`.
 import { IDEMPOTENCY_KEY_HEADER, IDEMPOTENCY_KEY_IN_FLIGHT } from "@legion/contracts";
 
-/** How a stand-in's answers pass Dispatch's keyed layer (`keyedLayer`). */
 export interface KeyedLayerOptions {
   /**
    * Which of the stand-in's answers to a keyed request the layer judged, and so name the key

@@ -10,14 +10,11 @@
  * `@legion/contracts` names, and `__tests__/device-login.test.ts` holds each to its constant.
  */
 
-/** The login's command word. */
 export const LOGIN_COMMAND = "login";
 
-/** What `dispatch --help` lists for the login: the first sentence of its help. */
 export const LOGIN_SENTENCE =
   "Logs this machine in at the secrets broker, once per machine, for a machine with no identity of its own, such as a laptop.";
 
-/** What `dispatch login --help` prints. */
 export function loginHelp(): string {
   return [
     "Usage: dispatch login --device [--person <address>] [--scope <list>] [--reason <text>]",

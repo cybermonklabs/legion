@@ -46,9 +46,7 @@ import { AT, ISSUE } from "./dispatch-command-surface-responses";
 // years after the cut, so an age or a window that a command counts from its own clock at a cut
 // prints differently from one counted from the cut.
 
-/** The cut each read at a past time sends. */
 const CUT = "2026-11-10T12:00:00Z";
-/** The stand-in clock: years after the cut. */
 const CLOCK = "2031-06-01T00:00:00Z";
 
 const standIn = startAsOfStandIn("dispatch-as-of");
@@ -62,24 +60,14 @@ afterAll(() => {
   standIn.stop();
 });
 
-/** A search at a cut is sent to the other route of the same row of the plan's table. */
 function sameRow(routes: readonly string[]): string[] {
   return routes.map((route) => route.replace("/api/v1/search/results", "/api/v1/search")).sort();
 }
 
-/** The run's output and any failure line, on one text. */
 function said(run: Run): string {
   return `exit ${run.code}: ${run.stdout}${run.stderr}`;
 }
 
-/**
- * Runs `argv` without `--as-of`, then with it, and checks what every read at a cut must do: the
- * calls of the plan's table, each route of kind "answers" the present read calls called at the
- * cut too, the routes that hold no history called at the present alone (`noHistory`), and a `Left
- * out at` line that names each part left out (`parts`) and, in words (`fields`), each field an
- * answer named absent, or `nothing`, which the present read does not print. A field left out
- * never prints as `undefined`, nor as the words for a Dispatch older than the field.
- */
 async function readBothWays(
   argv: readonly string[],
   expected: {
@@ -115,7 +103,6 @@ async function readBothWays(
   return { present, past };
 }
 
-/** The lines of `text` after the `Left out at` line. */
 function body(text: string): string[] {
   const lines = text.trimEnd().split("\n");
   return lines[0]?.startsWith("Left out at") ? lines.slice(1) : lines;
@@ -135,8 +122,6 @@ const ASK_WORDING_FIELDS = [
   "the urgency of each ask whose wording a restore changed",
 ];
 
-/** The words for the fields the issue read leaves out at the cut: its route, its holder's
- *  liveness, its components, its place in the reference graph and its open ask's wording. */
 const ISSUE_FIELDS = [
   "the route's state now",
   "the route's holder now",

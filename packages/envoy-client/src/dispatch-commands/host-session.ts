@@ -95,17 +95,10 @@ function hostSession(
   return { host, sessionId, file };
 }
 
-/** A {@link HostSession} with the state directory of its session, or the usage error a command
- *  refuses with. */
 export type HostSessionDirectory =
   | (Exclude<HostSession, { readonly problem: string }> & { readonly dir: string })
   | { readonly problem: string };
 
-/**
- * The session a command acts as under the host `hostName` names ({@link hostSession}), and that
- * session's state directory (`sessionDirectory`). The problem is `hostSession`'s, else the
- * refusal of a session id that is not one plain path segment, as `messageFor` prints it.
- */
 export function hostSessionDirectory(
   hostName: string | undefined,
   env: Readonly<Record<string, string>>

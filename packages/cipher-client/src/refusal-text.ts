@@ -36,7 +36,6 @@ const PROJECT_SLOT = "[A-Z][A-Z0-9]{1,15}";
 /** A session name, which must be the one this client traded under. */
 const SESSION_SLOT = "(?<session>[^'\\s]{1,128})";
 
-/** The other slots the exchange policy's sentences carry, each the shape of what fills it. */
 const EMAIL = "[A-Za-z0-9._+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\\.[A-Za-z0-9-]{1,63}){1,3}";
 const K8S_ACCOUNT = "system:serviceaccount:[a-z0-9][a-z0-9.-]{0,62}:[a-z0-9][a-z0-9.-]{0,252}";
 const REPOSITORY = "[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}";
@@ -387,11 +386,6 @@ const KNOWN_BROKER_REFUSAL_PATTERNS: readonly RegExp[] = [
   // (`BROKER_HOLD_REQUIRES_DEADLINE`), where the Workspace Directory, not a sign-in, ends the hold.
   `${PERSON_SLOT}'s credentials are held by Dispatch; they work again when \\k<person> signs in to Dispatch, or when Dispatch can confirm \\k<person> with Google again`,
   `Google's Workspace Directory no longer confirms ${PERSON_SLOT}; their credentials work again once it does`,
-  // A read trade's own refusals: the cut (`as_of`), the launcher credential a read trade never
-  // makes or moves, the holder's proof (`DPoP-Holder`), the key a read token may not share
-  // with a launcher credential, and a job entry's read trade, whose token is minted whole.
-  // A Dispatch sign-in's read trade is refused too, since its token is minted whole with the scopes
-  // its person approved.
   "The 'as_of' parameter names a cut, and only a trade that asks for the scope read may name one\\.",
   "The 'as_of' parameter is not an RFC 3339 time with at most six fractional digits\\.",
   "The 'as_of' parameter names the zero time, which is no cut: a trade that reads the present names no cut\\.",
@@ -437,8 +431,6 @@ const CODE_PREFIXES = [POD_SESSION_NOT_REGISTERED, SESSION_NAME_NOT_THIS_REGISTR
   (code) => `${code}: `
 );
 
-/** `text` with the library's fixed sentence, the broker's refusal code, or one of
- *  {@link CODE_PREFIXES}, taken off its front. */
 function brokerHint(text: string): string {
   for (const fixed of LIBRARY_DESCRIPTIONS) {
     if (text.startsWith(`${fixed} `)) return text.slice(fixed.length + 1);
@@ -456,9 +448,6 @@ export interface RefusalContext {
   readonly session?: string;
 }
 
-/** Whether `text` is one of the broker's known refusals, as its library writes it: one the corpus
- *  pins ({@link KNOWN_BROKER_REFUSALS}), or one of its sentences whose slots hold only what
- *  `context` allows. The first sentence that matches decides. */
 export function isKnownBrokerRefusal(text: string, context: RefusalContext = {}): boolean {
   const hint = brokerHint(text);
   if (KNOWN_BROKER_REFUSALS.has(hint)) return true;
@@ -474,7 +463,6 @@ export function isKnownBrokerRefusal(text: string, context: RefusalContext = {})
   return false;
 }
 
-/** What stands in for a refusal text that is not one of {@link KNOWN_BROKER_REFUSALS}. */
 export const REFUSAL_TEXT_WITHHELD = "(its text is withheld)";
 
 /**
@@ -519,8 +507,6 @@ export const KNOWN_OAUTH_ERROR_CODES: ReadonlySet<string> = new Set([
   ...BROKER_OAUTH_ERROR_CODES,
 ]);
 
-/** `code` as a text shows it: one of {@link KNOWN_OAUTH_ERROR_CODES} as itself, "" for none, and
- *  any other as `unrecognised error code (<N> chars)`, which names none of its characters. */
 export function shownOAuthCode(code: string): string {
   if (code === "") return "";
   return KNOWN_OAUTH_ERROR_CODES.has(code)

@@ -100,7 +100,6 @@ function formatPriorities(response: Priorities, agents: LiveAgents | undefined):
   ].join("\n");
 }
 
-/** `dispatch priorities`: every live priority with the work under it, and the two faults. */
 export async function prioritiesCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client } = context;
   const projects = optionalStringArray(args, "project") ?? [];

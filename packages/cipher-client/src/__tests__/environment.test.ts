@@ -1,7 +1,3 @@
-// packages/cipher-client/src/__tests__/environment.test.ts
-//
-// What a deployment's variables name, and what a deployment that names half of one is told.
-
 import { afterEach, expect, test } from "bun:test";
 import { createPublicKey, generateKeyPairSync } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -58,14 +54,12 @@ afterEach(() => {
   for (const stop of stops.splice(0)) stop();
 });
 
-/** A device login's stand-in broker, stopped after the test. */
 function broker(): DeviceLoginBroker {
   const stub = stubDeviceLoginBroker();
   stops.push(stub.stop);
   return stub;
 }
 
-/** A device login file's path in a directory of this test's own. */
 function loginPath(): string {
   return join(makeDirectory(), "legion", "device-login.json");
 }
@@ -74,7 +68,6 @@ test("a machine that names no identity trades nothing, and that is no error", as
   expect(machineIdentity({})).toBeUndefined();
   expect(machineIdentity({ [BROKER_URL_VAR]: "http://broker.test" })).toBeUndefined();
   expect(await brokerTokenClient({ [BROKER_URL_VAR]: "http://broker.test" })).toBeUndefined();
-  // A named identity with no broker to spend it at trades nothing either.
   expect(
     await brokerTokenClient({
       [IDENTITY_VAR]: "kubernetes",
@@ -235,8 +228,6 @@ test("a machine's client this factory builds asks the broker for no launcher cre
   }
 });
 
-/** A role's environment in a pod whose agent-secrets directory is `keyDir`: the kubernetes
- *  identity, a projected token file, and nobody signed in. */
 async function podRole(brokerUrl: string, keyDir: string): Promise<Record<string, string>> {
   const token = join(makeDirectory(), "token");
   await writeFile(token, `${fixtureSecret("role")}\n`);
@@ -335,7 +326,6 @@ test("the session a trade writes under is the caller's own, and the variable's w
   // listener refuses a write acting as one whose token names another.
   expect(tradeSession(deployment, "ses_01a9")).toBe("ses_01a9");
   expect(tradeSession({}, " ses_01a9 ")).toBe("ses_01a9");
-  // A caller that acts as no session: a daemon, a command, the helper.
   expect(tradeSession(deployment)).toBe("legion-demo-controller");
   expect(tradeSession(deployment, "   ")).toBe("legion-demo-controller");
   // Neither: the trade names no session, and the fleet entry's own name stands.
@@ -352,7 +342,6 @@ test("a process that turns the person trade off is refused a device login's trad
     [IDENTITY_VAR]: IDENTITY_DEVICE_LOGIN,
     [DEVICE_LOGIN_FILE_VAR]: path,
   };
-  // Control: with the person trade on, the same machine's device login makes its client.
   const made = await brokerTokenClient(env, "ses-laptop-1");
   if (made === undefined) throw new Error("the factory made no client for a device login");
   made.client.close();
@@ -377,7 +366,6 @@ test("device-login is an identity of its own, named with its variables", () => {
     HOME: "/home/ada",
   });
   expect(named?.describe()).toContain(DEVICE_LOGIN_FILE_VAR);
-  // The file is ~/.config/legion/device-login.json unless the variable names another.
   expect(deviceLoginFile({ HOME: "/home/ada" })).toBe("/home/ada/.config/legion/device-login.json");
   expect(deviceLoginFile({ HOME: "/home/ada", [DEVICE_LOGIN_FILE_VAR]: "/x/login.json" })).toBe(
     "/x/login.json"
@@ -406,7 +394,6 @@ test("a caller acting as no session trades under the session variable, else the 
     made.client.close();
     expect(stub.trades.at(-1)?.form.get("session")).toBe(session);
   }
-  // The name's form, held apart from the function that makes it.
   expect(deviceLoginSessionName("abcdefghijklmnopqrstuvwxyz0123456789-_ABCDEFG")).toBe(
     "device-login-abcdefghijkl"
   );
@@ -457,7 +444,6 @@ test("a device login's read trade asks for read and its cut, proved with the log
   const holderJwk = readTrade?.holderHeader.jwk as JWK;
   expect(await calculateJwkThumbprint(holderJwk)).not.toBe(written.thumbprint);
   expect(read.client.key.publicJwk).toEqual(holderJwk);
-  // Asked for no read, the same login sends no holder proof.
   expect(plainTrade?.holderHeader).toEqual({});
 });
 

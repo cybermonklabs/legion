@@ -7,11 +7,9 @@ import {
   type NatsDialPlan,
 } from "../nats-connection";
 
-/** A wait or a bound that a dial armed on a {@link DrivenDialClock}, held until the row ends it. */
 export interface HeldTimer {
   readonly kind: "wait" | "bound";
   readonly ms: number;
-  /** The clock's reading when the dial armed it. */
   readonly armedAt: number;
 }
 
@@ -25,7 +23,6 @@ export interface HeldTimer {
  */
 export interface DrivenDialClock {
   readonly clock: NatsDialClock;
-  /** The waits and bounds armed and neither ended nor disarmed yet, in the order armed. */
   held(): readonly HeldTimer[];
   /** Moves the reading `ms` on and ends nothing: time the dial's own code took, such as an event
    *  loop its host blocked. */
@@ -35,11 +32,6 @@ export interface DrivenDialClock {
   end(timer: HeldTimer): void;
 }
 
-/**
- * A {@link DrivenDialClock}. `write` is handed each step as it happens, in one order with whatever
- * else the row writes there (its dials): `wait 250 armed`, `wait 250 ended`, `bound 1000 armed`,
- * `bound 1000 disarmed` (the dial settled first), `bound 1000 ended`, `clock moved 700 ms on`.
- */
 export function drivenDialClock(write: (step: string) => void): DrivenDialClock {
   let reading = 0;
   const held = new Map<HeldTimer, () => void>();
@@ -80,8 +72,6 @@ export function drivenDialClock(write: (step: string) => void): DrivenDialClock 
   };
 }
 
-/** How a promise settled: its value, or the error it was rejected with, read for its code and
- *  message. */
 export type Outcome<T> =
   | { readonly value: T; readonly error?: undefined }
   | {
@@ -89,7 +79,6 @@ export type Outcome<T> =
       readonly error: { readonly code?: unknown; readonly message: string };
     };
 
-/** `promise`'s outcome, which resolves either way. */
 export async function outcomeOf<T>(promise: Promise<T>): Promise<Outcome<T>> {
   try {
     return { value: await promise };
@@ -100,21 +89,16 @@ export async function outcomeOf<T>(promise: Promise<T>): Promise<Outcome<T>> {
 
 /** A `connectNats` run on a {@link DrivenDialClock}, and what it did. */
 export interface DrivenDial {
-  /** Each dial (`dial 2`) and each step of the clock, in order. */
   readonly steps: readonly string[];
   readonly driven: DrivenDialClock;
-  /** Each dial's options, as `connectNats` handed them to `connect`, and its `connect()`. */
   readonly dials: readonly {
     readonly options: ConnectionOptions;
     readonly connecting: Promise<NatsConnection>;
   }[];
-  /** How the run ended, once it has. */
   readonly outcome: Promise<Outcome<NatsConnection>>;
-  /** How the run ended, or undefined while it runs. */
   ended(): Outcome<NatsConnection> | undefined;
 }
 
-/** Starts `connectNats` with `connect`, `options`, `plan` and `hooks` on a driven clock. */
 export function dialOnDrivenClock(
   connect: (options: ConnectionOptions) => Promise<NatsConnection>,
   options: ConnectionOptions,

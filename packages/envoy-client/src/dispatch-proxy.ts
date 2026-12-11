@@ -31,11 +31,8 @@ import { hasErrnoCode, messageFor } from "./errors";
  * once and renews by the one client's rule rather than once for each request.
  */
 
-/** What {@link runDispatchProxy} is given. */
 export interface DispatchProxyRun {
-  /** The socket's path, absolute. */
   readonly socket: string;
-  /** The command and its arguments. */
   readonly command: readonly string[];
   /**
    * The environment the Dispatch configuration was resolved from, empty variables dropped. The
@@ -43,8 +40,6 @@ export interface DispatchProxyRun {
    * presents (`broker-credential.ts`, `CLIENTS`, keyed by the session and these variables).
    */
   readonly env: Readonly<Record<string, string>>;
-  /** The environment the command runs with, as the proxy was given it; `DISPATCH_PROXY_SOCKET`
-   *  is added to it. */
   readonly commandEnv: Readonly<Record<string, string>>;
   /** Where the command runs. */
   readonly cwd: string;
@@ -58,7 +53,6 @@ export interface DispatchProxyRun {
    * sent on with the tool's.
    */
   readonly userAgent?: string | undefined;
-  /** Where each line of the proxy's own goes: its causes, and its exit line. */
   readonly stderr: (text: string) => void;
 }
 
@@ -88,7 +82,6 @@ const METHOD_REFUSED = { status: 405, code: "PROXY_METHOD_REFUSED" } as const;
 const TRADE_REFUSED = { status: 502, code: "PROXY_TRADE_REFUSED" } as const;
 const DISPATCH_UNREACHABLE = { status: 502, code: "PROXY_DISPATCH_UNREACHABLE" } as const;
 
-/** What the proxy sends, as each of its refusals of a request says it. */
 const SENDS =
   "The proxy sends a GET whose path starts with /api/, a GET whose path is /metrics, and a POST to /api/v1/issues/<key>/comments that carries an Idempotency-Key header, and nothing else.";
 
@@ -122,18 +115,13 @@ const NOT_COPIED = new Set([
   "content-length",
 ]);
 
-/** The one write the proxy sends. */
 const COMMENT_PATH = /^\/api\/v1\/issues\/[^/]+\/comments$/;
 
-/** What the exit line counts (`proxyExitLine`). */
 class Tally {
   /** Each request sent to Dispatch that it answered, the resend after `BROKER_TOKEN_NOT_ACTIVE`
    *  included, so it equals what a server that counts them counts. */
   requests = 0;
-  /** Each access token a trade gave, the first trade's included: one for each trade that gave
-   *  one, since a refused trade gives none. */
   readonly tokens = new Set<string>();
-  /** The trades that gave a token for the resend after a `BROKER_TOKEN_NOT_ACTIVE` answer. */
   renewed = 0;
 
   line(): string {
@@ -156,22 +144,10 @@ export function socketPathTaken(socket: string): string | undefined {
   return `dispatch proxy: the socket path ${socket} exists. The proxy makes its socket new and refuses a path that exists, a socket a killed proxy left behind included. Give it a path in a new directory (mktemp -d).`;
 }
 
-/**
- * Runs the proxy for the life of `run.command` and answers the status to exit with. It
- * refuses a socket path that exists; trades for the session's token, waiting out a broker that is
- * busy or a pod session not yet registered within `DISPATCH_TOOL_DEADLINE_MS`; listens on the
- * socket with mode 0600; starts the command with `DISPATCH_PROXY_SOCKET` set and the proxy's own
- * standard input, output and error; sends SIGTERM, SIGINT and SIGHUP on to it and serves until it
- * ends; then closes the server, removes the socket and writes the exit line on standard error as
- * its last line. Each cause it cannot start for is written first and answers 2, and a signal
- * before the command starts ends it at once with 128 plus the signal's number. It writes nothing
- * to the session's directory, and never reads its own standard input.
- */
 export async function runDispatchProxy(run: DispatchProxyRun): Promise<number> {
   const say = (line: string): void => run.stderr(`${line}\n`);
   const tally = new Tally();
 
-  // A signal before the command starts ends the run at once; one after it goes to the command.
   const beforeStart = new AbortController();
   let caught: Forwarded | undefined;
   let child: Bun.Subprocess | undefined;
@@ -280,8 +256,6 @@ async function listen(server: Server, socket: string): Promise<void> {
  * among them, to `clientError`: each is answered 405 on its socket.
  */
 function proxyServer(run: DispatchProxyRun, tally: Tally): Server {
-  // Dispatch's URL, parsed once with no fragment, and its own path with no `/` at its end, so `/`
-  // alone is the empty path. `serve` sends each request to a copy of this URL.
   const dispatch = new URL(run.config.url);
   dispatch.hash = "";
   const base = withoutTrailingSlashes(dispatch.pathname);
@@ -323,8 +297,6 @@ function proxyServer(run: DispatchProxyRun, tally: Tally): Server {
   return server;
 }
 
-/** A 405 written on `socket` itself, for a request the server's handler never sees, and the
- *  socket closed after it. */
 function refuseOnSocket(socket: Duplex, error: string): void {
   if (!socket.writable) {
     socket.destroy();
@@ -398,17 +370,6 @@ function sendsTo(path: string): boolean {
   return path.startsWith("/api/") || path === "/metrics";
 }
 
-/**
- * Why the proxy sends no `method` to `path`, the path of the URL it would send below Dispatch's
- * own path, naming the dispatch command to use instead; undefined for the three kinds of request
- * it sends: a GET under `/api/` or of `/metrics`, and the comment POST that carries an
- * `Idempotency-Key`. A write names the first command of its row of `WRITE_ROUTES` (`writeRoute`,
- * dispatch-commands/api.ts), and a write under `/api/v1` (`API_ROUTE_PATTERN`, `dispatch api`'s
- * own route rule) that no row holds names `dispatch api`, which sends it outside a session whose
- * AskGate reviews Dispatch writes. The rest of that command's path rule (`apiPathProblem`)
- * refuses only what {@link elsewhereRefusal} refused first, or what a URL's path holds
- * percent-encoded.
- */
 function methodRefusal(method: string, path: string, key: string | undefined): string | undefined {
   const quoted = JSON.stringify(path);
   if (method === "GET") {
@@ -434,7 +395,6 @@ function methodRefusal(method: string, path: string, key: string | undefined): s
   return `${SENDS} ${method} is no method it sends. Read the route with a GET, or with dispatch api.`;
 }
 
-/** A percent-encoded `/` or `\`, in either case. */
 const ENCODED_SEPARATOR = /%(?:2f|5c)/i;
 
 /**
@@ -460,7 +420,6 @@ function outboundRefusal(url: URL, dispatch: URL, base: string): string | undefi
   return `${SENDS} The URL it would send for ${JSON.stringify(path)} is neither under /api/ nor exactly /metrics of the Dispatch server, has a fragment, or holds a percent-encoded / or \\ (%2F or %5C, in either case), which Dispatch's server can decode into another route. Name the route's own path, or read it with dispatch api.`;
 }
 
-/** The names a `Connection` header lists, each a header of this hop alone. */
 function connectionNamed(value: string | null | undefined): Set<string> {
   return new Set(
     (value ?? "")
@@ -521,23 +480,14 @@ async function wholeBody(request: IncomingMessage): Promise<Uint8Array<ArrayBuff
   return body;
 }
 
-/** A trade that gave no live token for a request, in the broker's words. */
 class TradeRefused extends Error {}
 
-/** One send of a request to Dispatch: the credential's headers it presented and the answer. */
 interface Sent {
   readonly presented: Readonly<Record<string, string>>;
   readonly answer: Response;
-  /** Whether its token was one no earlier request presented: a trade gave it for this send. */
   readonly fresh: boolean;
 }
 
-/**
- * One request through the proxy: the two target rules on the raw target (a host, then another
- * route), the method and path rule on the path of the URL it would send, the check of that URL
- * whole, then the send. `dispatch` is Dispatch's URL as {@link proxyServer} parsed it, and `base`
- * its own path.
- */
 async function serve(
   request: IncomingMessage,
   response: ServerResponse,
@@ -681,7 +631,6 @@ async function giveBack(answer: Response, response: ServerResponse): Promise<voi
   response.end();
 }
 
-/** Resolves once `response` takes more, or once it is closed. */
 function drained(response: ServerResponse): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   const done = (): void => {

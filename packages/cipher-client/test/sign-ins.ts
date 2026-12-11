@@ -27,8 +27,6 @@ import {
   type SignInRecord,
 } from "../src/signins";
 
-/** The sign-in client a person's record names unless a row gives another ({@link signedIn}), and
- *  the one a box's environment configures to renew it with ({@link boxes}). */
 export const CLIENT_ID = "example-device-client";
 
 /** The name a box's machine trades under for a caller that acts as no session of its own: the
@@ -84,7 +82,6 @@ export async function writeSignIn(dir: string, record: SignInRecord): Promise<st
   await chmod(dir, 0o700);
   const { enrollment_id, ...rest } = record;
   const path = signInPath(dir, record.person);
-  // The record's secrets are random where they are made (`signedIn`, or a caller's override).
   const json = JSON.stringify(enrollment_id === "" ? rest : record, null, 2);
   await writeFile(path, `${json}\n`, { mode: 0o600 });
   return path;
@@ -123,10 +120,8 @@ export function boxes(
   };
 }
 
-/** One request the stub issuer was sent, as it saw it. */
 export interface IssuerRequest {
   readonly path: string;
-  /** The request's `Authorization` header, null where it carried none. */
   readonly authorization: string | null;
   readonly form: URLSearchParams;
 }
@@ -162,7 +157,6 @@ export async function stubIssuer(options: {
     port: 0,
     hostname: "127.0.0.1",
     fetch: async (request) => {
-      // The issuer is the address it was asked at, which is the one its clients were told.
       const { origin: issuer, pathname: path } = new URL(request.url);
       requests.push({
         path,

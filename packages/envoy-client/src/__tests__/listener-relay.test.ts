@@ -69,7 +69,6 @@ describe("a relay socket", () => {
       ["received", "done"]
     );
     expect(server.refusedPublishes).toEqual([]);
-    // Each `sub` and `pub` carried the wire's members and nothing more.
     expect(server.malformed).toEqual([]);
   });
 
@@ -115,7 +114,6 @@ describe("a relay socket", () => {
       5_000,
       () => `the second 4403 close was not logged; the log holds ${JSON.stringify(logs)}`
     );
-    // The waits are the logged ones (`relayReopenDelay`), and the first was waited out.
     expect(logs.filter((line) => line.includes("4403"))).toEqual([
       "the listener's relay socket for ses_a closed (4403 credential_refused); it opens again in 1000 ms",
       "the listener's relay socket for ses_a closed (4403 credential_refused); it opens again in 2000 ms",
@@ -253,7 +251,6 @@ describe("a relay socket", () => {
     await registerWithNoRelay(failure);
     expect([held, told]).toEqual([[failure], []]);
 
-    // Inside that hold, the listener refuses the session's own relay subject.
     const server = standIn();
     server.refuseOwnSubject = true;
     const relay = await opened(server, "ses_a", { outage });
@@ -349,10 +346,8 @@ describe("a relay socket", () => {
     const server = standIn();
     const logs: string[] = [];
     const relay = await opened(server, "ses_a", { logs });
-    // A `sub` and an `unsub` the pong below answers, so neither is named for them.
     relay.subscribe(standInDeliverSubject("ses_a")).unsubscribe();
     await relay.flush();
-    // Both go out after the pong above, and no ping follows them.
     relay.subscribe(standInDeliverSubject("ses_a"));
     relay.publish("notifications.envoy.relayreply.unknown", new Uint8Array());
     server.refuseFrame("ses_a");
@@ -449,13 +444,11 @@ describe("a relay socket", () => {
         `no socket opened once the stand-in took upgrades again; upgrades ${JSON.stringify(server.upgrades)}`
     );
     const held = opens(server)[0]?.token;
-    // Refused 429: the token it held, both times; the first 401 is still presented that token.
     expect(
       refusedWith(429).map((upgrade) => (upgrade.token === held ? "the token it held" : "another"))
     ).toEqual(["the token it held", "the token it held"]);
     const [after429, again] = refusedWith(401);
     expect(after429?.token).toBe(held);
-    // Each open after a 401 trades a fresh token: the second 401's, and the open's after it.
     const fresh = [again?.token, opens(server)[1]?.token];
     expect(new Set([held, ...fresh]).size).toBe(3);
     expect(server.tradesAsked - trades).toBe(2);
@@ -485,10 +478,8 @@ describe("a relay socket", () => {
     const [first, second] = refused();
     // The 1012 says nothing against the token, so the first upgrade after it presents it.
     expect(first?.token).toBe(held);
-    // Each open after a 403 trades a fresh token: the second 403's, and the open's after it.
     expect(new Set([held, second?.token, opens(server)[1]?.token]).size).toBe(3);
     expect(server.tradesAsked - trades).toBe(2);
-    // The stand-in took upgrades again once it had refused two, so the open is the next attempt.
     expect({
       afterFirst: (second?.at ?? 0) - (first?.at ?? 0) >= 1_000,
       afterSecond: (opens(server)[1]?.at ?? 0) - (second?.at ?? 0) >= 2_000,
@@ -535,7 +526,6 @@ describe("a relay socket", () => {
     });
     started.push(() => silent.stop(true));
     const logs: string[] = [];
-    // Never traded or checked: the listener here answers nothing, so any token will do.
     const token = fixtureSecret("relay");
     const relay = new ListenerRelay({
       url: `http://127.0.0.1:${silent.port}`,
@@ -555,7 +545,6 @@ describe("a relay socket", () => {
       () =>
         `the relay made ${connections.length} connection(s) in 30 s to a listener that never answers its upgrade, and logged ${JSON.stringify(logs)}`
     );
-    // The 20 s deadline is the logged line below; the gap only shows it was waited out.
     expect((connections[1] ?? 0) - (connections[0] ?? 0)).toBeGreaterThanOrEqual(20_000);
     expect(logs).toEqual([
       "the listener's relay socket for ses_a could not be opened: the upgrade was not answered within 20 s; it is tried again in 1000 ms, the wait doubling to a minute while it fails",
@@ -594,7 +583,6 @@ describe("a relay socket", () => {
     expect(logs.filter((line) => line.includes("agentstream.ses_a.control"))).toEqual([
       "the listener's relay socket for ses_a refused the subject agentstream.ses_a.control (subject_not_granted); that subscription is closed",
     ]);
-    // The relay subscription goes on.
     server.deliver("ses_a", frame("ses_a", 1));
     const iterator = relayed[Symbol.asyncIterator]();
     const next = await iterator.next();
@@ -630,7 +618,6 @@ describe("a relay socket", () => {
     expect(logs.filter((line) => line.includes("subscription_limit"))).toEqual([
       `the listener's relay socket for ses_a refused the subject ${subject} (subscription_limit); that subscription is closed`,
     ]);
-    // The first still receives.
     expect(server.deliver("ses_a", frame("ses_a", 1))).toBeDefined();
     const next = await first[Symbol.asyncIterator]().next();
     expect(next.value?.headers.get("Envoy-Stream-Seq")).toBe("1");
@@ -714,9 +701,6 @@ describe("a relay socket", () => {
   }, 60_000);
 
   test("a trade that fails for a session the relay has since followed away from tells no outage", async () => {
-    // `follow` opens for the session the host moved to while the old session's trade still waits;
-    // when that trade fails, its open no longer stands, and the outage report is the new
-    // session's, so it is told nothing.
     const listener = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -770,10 +754,8 @@ describe("a relay socket", () => {
     const server = standIn();
     let session = "ses_a";
     const relay = await opened(server, () => session);
-    // Its ping goes out on ses_a's socket before the follow below drops that socket.
     const pinged = relay.flush();
     for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
-    // Its socket is taken now, and its ping would go out only after the follow below.
     const waiting = relay.flush();
     const outcomes = [pinged, waiting].map((flush) =>
       flush.then(

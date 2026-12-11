@@ -56,11 +56,6 @@ export function responseOf(error: unknown): Response | undefined {
   return undefined;
 }
 
-/**
- * The HTTP status behind `error`, the status of the answer {@link responseOf} reaches, or 0 where
- * it carries none. The person's identity source reads its issuer's errors with it too
- * (`person-identity.ts`).
- */
 export function statusOf(error: unknown): number {
   return responseOf(error)?.status ?? 0;
 }
@@ -154,15 +149,6 @@ export interface DpopNonce {
   value: string;
 }
 
-/**
- * One request `openid-client` asked for in `options`, sent through `fetch` with a DPoP proof of
- * `key` naming the request's method and URL and the nonce `nonce` holds, and sent once more when
- * the server answers `use_dpop_nonce` with a nonce to carry. A nonce any answer sends is kept in
- * `nonce` for the next proof. Where `holderKey` is given, each send also carries a proof of the
- * same request, nonce and all, signed with it ({@link HEADER_DPOP_HOLDER}). The broker's exchange
- * and a device login's poll and refresh (`device-login.ts`) send through it, so every request to
- * the token endpoint is proved alike.
- */
 export async function sendWithProof(
   proved: {
     readonly key: DpopKey;

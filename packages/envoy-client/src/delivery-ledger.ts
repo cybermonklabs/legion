@@ -135,7 +135,6 @@ export interface FailureNotice {
   /** When it was published (`issued_at`). */
   readonly publishedAt: string;
   readonly error: string;
-  /** How the session reads the message itself: `dispatch read` for a Dispatch event. */
   readonly readWith: "dispatch read" | "envoy_inbox";
   readonly envelope: FailureNoticeEnvelope;
 }
@@ -186,7 +185,6 @@ export interface DeliveryLedgerHost {
   /** The notice could not be shown either: the host warns (log and UI). */
   failureNoticeFailed(notice: FailureNotice, error: unknown): void;
   log(message: string, error?: unknown): void;
-  /** Persists a change; a throw is logged, and its records go with the next write. */
   write(change: LedgerChange): void | Promise<void>;
 }
 
@@ -268,7 +266,6 @@ interface Ledger {
   list(): LedgerEntry[];
 }
 
-/** What the ledger knows a frame by (`ledgerIdentity`). */
 export interface LedgerIdentity {
   readonly event_id?: string;
   readonly dedupe_key?: string;
@@ -496,7 +493,6 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
   };
 }
 
-/** What a frame's text ends with when it was stored while the session was away (`storedText`). */
 export const STORED_WHILE_AWAY_SUFFIX = "while this session's connection was down.";
 
 /** A stored frame's text: the rendered frame, then when it was published. */

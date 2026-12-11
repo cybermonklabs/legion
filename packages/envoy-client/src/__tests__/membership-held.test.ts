@@ -43,11 +43,8 @@ const tempDir = temporaryDirectories("membership-held");
 const PERSON = "ada@example.com";
 const CLIENT_ID = "example-device-client";
 
-/** The broker's description of its `membership_held` refusal of a trade naming {@link PERSON}. */
 const HELD = `${PERSON}'s credentials are held by Dispatch; they work again when ${PERSON} signs in to Dispatch, or when Dispatch can confirm ${PERSON} with Google again`;
 
-/** A broker that refuses every trade `membership_held` while `held.now` is set, and otherwise
- *  mints a token good for ten minutes, keeping each in `minted`. */
 function holdingBroker(held: { now: boolean }): {
   url: string;
   trades: URLSearchParams[];
@@ -80,7 +77,6 @@ function holdingBroker(held: { now: boolean }): {
   return { url: `http://127.0.0.1:${server.port}`, trades, minted };
 }
 
-/** A Dispatch that answers every request `answer`, keeping the Authorization each carried. */
 function stubDispatch(answer: () => Response): { url: string; asked: string[] } {
   const asked: string[] = [];
   const server = Bun.serve({
@@ -95,8 +91,6 @@ function stubDispatch(answer: () => Response): { url: string; asked: string[] } 
   return { url: `http://127.0.0.1:${server.port}`, asked };
 }
 
-/** The environment of a pod that trades its projected token at `brokerUrl`, with no Dispatch
- *  bearer at all. */
 function podEnvironment(brokerUrl: string, dispatchUrl: string): DispatchEnvironment {
   const tokenFile = path.join(tempDir(), "token");
   writeFileSync(tokenFile, `${fixtureSecret("proj")}\n`);
@@ -110,7 +104,6 @@ function podEnvironment(brokerUrl: string, dispatchUrl: string): DispatchEnviron
   };
 }
 
-/** A Dispatch client of `env` for a caller acting as `session`. */
 async function dispatchOf(env: DispatchEnvironment, session: string): Promise<DispatchClient> {
   const config = await readEnvoyConfig(path.join(tempDir(), "envoy.json"), env, {
     cwd: tempDir(),
@@ -120,7 +113,6 @@ async function dispatchOf(env: DispatchEnvironment, session: string): Promise<Di
   return new DispatchClient(resolution.url, resolution.credential);
 }
 
-/** What `call` failed with, or null where it succeeded. */
 async function failureOf(call: Promise<unknown>): Promise<unknown> {
   return await call.then(
     () => null,
@@ -150,7 +142,6 @@ test("membership_held keeps a sign-in broker credential", async () => {
     AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE: secret,
   };
 
-  // A call that fails fast is told the hold while the retry loop trades on, never as final.
   const during = await failureOf((await dispatchOf(env, "ses_01a9")).listAllIssues({}));
   expect(during).toBeInstanceOf(TradeRetryingError);
   expect(String(during)).toContain(`HTTP 400 membership_held: ${HELD}`);
@@ -197,7 +188,6 @@ test("membership_held keeps a sign-in broker credential", async () => {
     after,
     "after the release the call failed with no new trade: broker-credential.ts remembered membership_held as a final refusal of the sign-in (isFinalRefusal)"
   ).toBeNull();
-  // The person's trade, refused while held, then traded again under the same sign-in.
   expect(broker.trades.map((form) => form.get("subject_token_type"))).toEqual([
     "urn:envoy:params:oauth:token-type:person-google-identity",
     "urn:envoy:params:oauth:token-type:person-google-identity",

@@ -6,17 +6,10 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 
-// `dispatch comment --mention-role <name>` mentions a role by its name alone: each value goes to
-// Dispatch as {"target": "role:<name>"} in the comment's mentions, in argv order with any
-// --mention, and an empty name is a usage error (exit 2) before anything is sent. The command runs
-// whole, through runDispatchCli, against a stub Dispatch that records every request it gets.
-
 const makeDirectory = temporaryDirectories("comment-mention-role");
 
-/** The Dispatch bearer each command is handed. */
 const TOKEN = fixtureSecret("dsp");
 
-/** The repository's root, which the Dispatch docs pages sit under. */
 const REPO_ROOT = join(import.meta.dir, "..", "..", "..", "..");
 
 interface Recorded {
@@ -86,8 +79,6 @@ async function run(argv: readonly string[]): Promise<{ code: number; stdout: str
 }
 
 describe("dispatch comment --mention-role", () => {
-  // R1: each value is one role target, in the order given, beside the --mention values the
-  // command already sends, in argv order with them.
   test.each([
     [
       "two roles",
@@ -182,8 +173,6 @@ describe("dispatch comment --mention-role", () => {
     expect(requests).toEqual([]);
   });
 
-  // Two append flags of one field build one list; any other second setter of a field is still
-  // refused, in either order: a clear beside an append, and a JSON list beside an append.
   test.each([
     [
       ["comment", "--issue", "DSP-1", "--body", "x", "--clear-mentions", "--mention-role", "a"],
@@ -223,7 +212,6 @@ describe("dispatch comment --mention-role", () => {
     expect(requests).toEqual([]);
   });
 
-  // R2: the command's help names the flag.
   test("dispatch comment --help names the flag", async () => {
     const { code, stdout } = await run(["comment", "--help"]);
 
@@ -234,7 +222,6 @@ describe("dispatch comment --mention-role", () => {
     expect(requests).toEqual([]);
   });
 
-  // R2: the guide for agents' Comments row names the flag.
   test("the guide for agents' Comments row names --mention-role", () => {
     const page = readFileSync(
       join(REPO_ROOT, "docs", "site", "src", "content", "docs", "dispatch", "for-agents.md"),

@@ -33,7 +33,6 @@ export async function handoffWriteCommand(context: CommandContext): Promise<Disp
   };
 }
 
-/** `dispatch handoff-read`: the newest handoff of one phase, or the version named. */
 export async function handoffReadCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, issue } = context;
   const issueKey = issue();
@@ -65,7 +64,6 @@ export async function handoffReadCommand(context: CommandContext): Promise<Dispa
     // HANDOFF_NOT_FOUND is named in the description, so the code reaches the caller.
     throw refusalWithCode(error);
   }
-  // One line about the record, then the body exactly as stored.
   return {
     text: `${handoff.issue_key} ${handoff.phase} handoff, version ${handoff.version} (id ${handoff.id}), written by ${actorText(handoff.author)} at ${handoff.created_at}\n${handoff.body}`,
     details: {

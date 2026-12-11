@@ -28,8 +28,6 @@ export async function notSubscribed(
   return ` (not subscribed to ${owner.label}; envoy_subscribe ${owner.topic} for every event on it)`;
 }
 
-/** What an ask write says the session follows, with the line that subscribes it to every event on
- *  `owner` when no subscription of its covers the owner (`ownerSubscribeLine`). */
 export async function followsAsk(
   owner: OwnerTopic,
   subscriptions: ExecuteDispatchToolInput["subscriptions"]
@@ -72,7 +70,6 @@ export async function askOwnerDetails(
   return { ...documentResultDetails(owner), ask: ask.id };
 }
 
-/** Owner label and details for a result about one comment; the artifact is fetched when not supplied. */
 export async function commentOwnerResult(
   client: DispatchClient,
   comment: Pick<Comment, "id" | "issue_key" | "artifact_id">,

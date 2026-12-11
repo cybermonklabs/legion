@@ -14,9 +14,7 @@ import { ISSUE } from "./dispatch-command-surface-responses";
 // kind "answers", calls no route that holds no history, names the token's cut in its `Left out
 // at` line, and counts from it. The test's clock stands years after both times.
 
-/** The cut the token carries. */
 const TOKEN_CUT = "2026-11-05T08:00:00Z";
-/** A later `--as-of`, a week after the token's cut, which the token's cut replaces. */
 const LATER = "2026-11-12T08:00:00Z";
 const CLOCK = "2031-06-01T00:00:00Z";
 
@@ -31,8 +29,6 @@ afterAll(() => {
   standIn.stop();
 });
 
-/** What a run under the token's cut printed that only a count from that cut prints: the answers'
- *  window, each open ask's age and the Inbox's left-out Later band. */
 function countedFrom(argv: readonly string[], stdout: string): string[] {
   const opened = Date.parse(ASK_OPENED);
   const hours = Math.floor((Date.parse(TOKEN_CUT) - opened) / 3_600_000);

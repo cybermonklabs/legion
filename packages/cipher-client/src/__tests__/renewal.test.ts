@@ -1,13 +1,3 @@
-// packages/cipher-client/src/__tests__/renewal.test.ts
-//
-// What the client does between trades: it holds a token while that token is live, trades again
-// before it lapses with nothing of the caller's restarting, at the moment the corpus the Go client
-// replays too names (`testdata/renewal.json`), keeps writing through a broker or an issuer that is
-// merely down while its retry loop trades again, tells a fail-fast caller what that loop's last
-// trade came to rather than handing out no identity, stops with a plain error on one
-// that has been ended, and trades afresh when a caller is told the token in hand is dead. The
-// loop's whole table of answers is `retry-loop.test.ts`.
-
 import { expect, test } from "bun:test";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -47,8 +37,6 @@ function countingSource(): TokenSource & { tokens: string[] } {
   return source;
 }
 
-/** A client of `broker` whose clock this test moves. Its retry loop logs nowhere, and waits on
- *  `sleep` where a row gives one. */
 async function clientAt(
   url: string,
   clock: { now: number },
@@ -68,7 +56,6 @@ async function clientAt(
   });
 }
 
-/** What `call` rejected with, or null where it resolved. */
 async function told(call: Promise<unknown>): Promise<unknown> {
   return await call.then(
     () => null,
@@ -90,12 +77,9 @@ test("the token in hand is reused until the renewal window, then traded again", 
   const client = await clientAt(broker.url, clock, source);
   try {
     expect((await client.token()).accessToken).toBe("token-1");
-    // Well inside the token's life: the same token, and no second trade.
     clock.now += 500_000;
     expect((await client.token()).accessToken).toBe("token-1");
     expect(broker.trades.length).toBe(1);
-    // Inside the renewal window: a fresh subject token traded for a fresh access token, with
-    // nothing of the caller's restarted.
     clock.now += 60_000;
     expect((await client.token()).accessToken).toBe("token-2");
     expect(broker.trades.length).toBe(2);
@@ -120,7 +104,6 @@ test("a token shorter than the renewal window is reused until halfway through it
     clock.now += 100_000;
     expect((await client.token()).accessToken).toBe("token-1");
     expect(broker.trades.length).toBe(1);
-    // Past the halfway mark: traded again, with the token in hand still live.
     clock.now += 60_000;
     expect((await client.token()).accessToken).toBe("token-2");
     expect(broker.trades.length).toBe(2);
@@ -136,7 +119,6 @@ const RENEWAL_CORPUS = new URL(
   import.meta.url
 );
 
-/** One row of the corpus, its times in seconds. */
 interface RenewalRow {
   readonly name: string;
   readonly life_seconds: number;
@@ -144,7 +126,6 @@ interface RenewalRow {
   readonly renews_after_seconds: number;
 }
 
-/** The corpus as the file holds it. */
 interface RenewalCorpus {
   readonly version: number;
   readonly rows: readonly RenewalRow[];
@@ -159,8 +140,6 @@ if (renewalCorpus.version !== 1 || renewalCorpus.rows.length === 0) {
   );
 }
 
-// Each row through the rule, and where the broker can mint its life, through a client that holds
-// what it traded until a millisecond short of the row's moment and trades again at it.
 test.each(renewalCorpus.rows.map((row) => [row.name, row] as const))(
   "the renewal corpus: %s",
   async (_, row) => {
@@ -203,10 +182,6 @@ test("two callers that need a token at once make one trade", async () => {
   }
 });
 
-// A caller that joins a trade another caller started ends at its own signal, and leaves that
-// trade to the caller that started it: the identity here answers only once the test lets it. The
-// caller is told the trade has not been answered yet, as the retry loop tells every caller whose
-// signal ends before a trade answers (retry-loop.test.ts, "never answers").
 test("a caller that joins a trade under way ends at its own signal", async () => {
   const broker = stubBroker((_trade, count) => ({ body: accepted(`token-${count}`, 600) }));
   const { promise: held, resolve: release } = Promise.withResolvers<void>();
@@ -233,9 +208,6 @@ test("a caller that joins a trade under way ends at its own signal", async () =>
   }
 });
 
-// The trade runs under its own bound and under no caller's signal: the caller that started it
-// leaves at its own signal, and the caller that joined it still gets its token from that one
-// trade. The broker here answers the trade only once the test lets it, after the starter left.
 test("the starter's signal ends its own wait, and never the trade another caller waits on", async () => {
   const { promise: arrived, resolve: arrive } = Promise.withResolvers<void>();
   const { promise: held, resolve: release } = Promise.withResolvers<void>();
@@ -276,8 +248,6 @@ test("a broker that does not answer leaves the token in hand working until it la
   const client = await clientAt(broker.url, clock, countingSource());
   try {
     expect((await client.token()).accessToken).toBe("token-1");
-    // In the renewal window with the broker down: the token in hand is still live, so the caller
-    // keeps writing with it.
     clock.now += 560_000;
     expect((await client.token()).accessToken).toBe("token-1");
     expect(broker.trades.length).toBe(2);
@@ -302,7 +272,6 @@ test("a broker that does not answer leaves the token in hand working until it la
 test.each([
   // The library refuses a 200 with no token_type, and hangs the body it read off its error.
   ["the library refuses", (token: string) => ({ access_token: token, expires_in: 600 })],
-  // This client refuses a token_type that is not DPoP, naming the broker it asked.
   [
     "this client refuses",
     (token: string) => ({
@@ -387,13 +356,9 @@ test("a refusal of the identity stops at once, whatever is in hand", async () =>
       (error: unknown) => error
     );
     expect(refusal).toBeInstanceOf(BrokerRefusedError);
-    // It names what was traded and what the broker said: a known refusal as the broker wrote it
-    // (`KNOWN_BROKER_REFUSALS`).
     expect((refusal as Error).message).toBe(
       "the secrets broker refused a scripted identity: HTTP 400 invalid_grant: no entry lists the account this token names"
     );
-    // Nothing is held after a refusal: a call before the retry loop's next slot is told the same
-    // refusal, with no trade, rather than handed a token the broker has disowned.
     expect(client.token()).rejects.toThrow("no entry lists the account this token names");
     expect(broker.trades.length).toBe(2);
   } finally {
@@ -424,8 +389,6 @@ test("the broker's rate limit leaves the token in hand working until it lapses",
     clock.now += 560_000;
     expect((await client.token()).accessToken).toBe("token-1");
     expect(broker.trades.length).toBe(2);
-    // Past its expiry there is nothing live left, so the caller is told rather than writing with
-    // no identity, and what it is told says the trade goes on.
     clock.now += 60_000;
     const refusal = await answerOf(client);
     expect(refusal).toBeInstanceOf(TradeRetryingError);
@@ -529,7 +492,6 @@ test.each([
   const client = await clientAt(broker.url, clock, countingSource(), 60_000, sleep);
   try {
     expect((await client.token()).accessToken).toBe("token-1");
-    // Into the renewal window: the client trades again, and the broker answers `status`.
     clock.now += 560_000;
     const second = await told(client.token());
     expect(broker.trades.length).toBe(2);
@@ -538,7 +500,6 @@ test.each([
       expect(isFinalRefusal(second)).toBe(true);
       return;
     }
-    // The token in hand is still answered, and once the loop's wait ends it trades again.
     expect(second).toBeNull();
     for (const release of held.splice(0)) release();
     await third.promise;
@@ -616,18 +577,13 @@ test("a sign-in the issuer ended drops the token in hand, while an issuer that i
   try {
     expect((await client.token()).accessToken).toBe("token-1");
     expect(broker.trades[0]?.form.get("subject_token")).toBe(issuer.idTokens[0] as string);
-    // In the renewal window with the issuer down: the token in hand is still live, so the caller
-    // keeps writing with it, and goes on doing so while the loop waits for its slot.
     clock.now += 560_000;
     expect((await client.token()).accessToken).toBe("token-1");
     expect((await client.token()).accessToken).toBe("token-1");
-    // At the slot, the issuer no longer honours the sign-in: that is final, whatever is in hand.
     held.shift()?.();
     const ended = await until("a caller told that the sign-in ended", () => told(client.token()));
     expect(ended).toBeInstanceOf(SignInEndedError);
     expect((ended as Error).message).toContain(SIGNIN_COMMAND);
-    // Nothing is held after it: past the slot, with the issuer down again, the caller is told
-    // what the trade came to rather than handed the token the ended sign-in traded for.
     clock.now += 60_000;
     const down = await answerOf(client);
     expect(down).toBeInstanceOf(TradeRetryingError);
@@ -640,8 +596,6 @@ test("a sign-in the issuer ended drops the token in hand, while an issuer that i
   }
 });
 
-// The refusal names the person's sign-in; the broker's text is not one of its known refusals, so
-// it is withheld (`KNOWN_BROKER_REFUSALS`).
 test("a broker's refusal of a person's trade names their sign-in", async () => {
   const broker = stubBroker(() => ({
     status: 400,
@@ -673,8 +627,6 @@ test("drop() makes the next token() trade, and leaves a trade under way alone", 
   const client = await clientAt(broker.url, clock, countingSource());
   try {
     expect((await client.token()).accessToken).toBe("token-1");
-    // Well inside the token's life, a caller told the token is dead drops it, and the next call
-    // trades rather than answering it again.
     client.drop();
     expect((await client.token()).accessToken).toBe("token-2");
     expect(broker.trades.length).toBe(2);

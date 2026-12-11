@@ -50,7 +50,6 @@ export { formatOpenAsksSummary, positionText } from "./dispatch-commands/render-
 export { parseDispatchRef } from "./dispatch-owner";
 export { checkDispatchCall, dispatchServerUrls, dryRunAsksDispatch };
 
-/** Validate and execute one native Dispatch tool against the JSON HTTP API. */
 export async function executeDispatchTool(
   input: ExecuteDispatchToolInput
 ): Promise<DispatchToolResult> {

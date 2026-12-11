@@ -96,7 +96,6 @@ const ANSWERS_ROUTES = [
   "/api/v1/inbox",
 ];
 
-/** The routes this world answers that hold no history. */
 const NO_HISTORY_ROUTES = [
   "/api/v1/references",
   "/api/v1/issues/{key}/references",
@@ -109,7 +108,6 @@ const NO_HISTORY_ROUTES = [
 const WHOAMI_ROUTE = "/api/v1/whoami";
 
 interface MatchedRoute {
-  /** The route as the table names it, the method first. */
   readonly route: string;
   readonly kind: RouteKind;
   readonly params: Readonly<Record<string, string>>;
@@ -166,13 +164,11 @@ interface When {
   readonly cut: string | undefined;
 }
 
-/** What the world answers on one route: a body, and the fields it leaves out at a cut. */
 interface Answered {
   readonly body: unknown;
   readonly absent?: readonly string[];
 }
 
-/** `value` with each of `keys` removed where the read is at a cut. */
 function presentOnly<T extends Record<string, unknown>>(
   value: T,
   when: When,
@@ -184,7 +180,6 @@ function presentOnly<T extends Record<string, unknown>>(
   return kept as T;
 }
 
-/** The fields an issue read leaves out at a cut (the plan's list "Absent fields, by route"). */
 const ISSUE_ABSENT = [
   "/route_status",
   "/route_holder",
@@ -333,9 +328,6 @@ function askRead(when: When): Answered {
   };
 }
 
-/** `GET /api/v1/issues`: the project's one issue, as one page. A session holds its claim, and its
- *  route reaches nobody. At a cut where the route reaches is left out, and so is the component
- *  split. */
 function issueListing(when: When): Answered {
   const row = {
     key: ISSUE,
@@ -395,7 +387,6 @@ function searchResults(when: When): Answered {
   };
 }
 
-/** The spec's table: a header row and one row of two cells. */
 const SPEC_TABLE = "| Mode | Opens |\n| --- | --- |\n| native | yes |";
 const SPEC_MARKDOWN = `# Spec\n\nThe workspace opens natively.\n\n${SPEC_TABLE}\n`;
 
@@ -535,7 +526,6 @@ function answers(when: When): Answered {
   };
 }
 
-/** When the two open asks were opened: fixed, so each age counts from the read's time. */
 export const ASK_OPENED = "2026-11-01T09:30:00Z";
 
 function openAsk(id: string, waitingOn: string, when: When) {
@@ -623,7 +613,6 @@ function inbox(when: When): Answered {
   };
 }
 
-/** `GET /api/v1/me/replies`: one thread whose newest reply is 5 minutes and a half old. */
 function myReplies(now: number): unknown {
   const rows = [
     {
@@ -649,7 +638,6 @@ function myReplies(now: number): unknown {
   return { rows, total: rows.length, limit: 0, offset: 0, as_of: iso(now) };
 }
 
-/** The world's answer on `route`, at `when`. */
 function answerFor(
   route: string,
   params: Readonly<Record<string, string>>,
@@ -705,18 +693,15 @@ function answerFor(
   return undefined;
 }
 
-/** One request the stand-in took. */
 export interface Call {
   /** The request as a failure names it: method, path and query. */
   readonly text: string;
   readonly method: string;
   readonly route: string;
   readonly kind: RouteKind;
-  /** Each `as_of` value its query sent. */
   readonly asOf: readonly string[];
 }
 
-/** How one run's stand-in answers, beside the world. */
 export interface StandInOptions {
   /** The cut whoami names, as for a token that carries one, which every answer then answers at;
    *  none when unset. */
@@ -733,7 +718,6 @@ export interface StandInOptions {
   readonly omitSessionAnswers?: boolean;
 }
 
-/** What one run of the command did: its exit, its output and the requests it made, in order. */
 export interface Run {
   readonly code: number;
   readonly stdout: string;
@@ -741,12 +725,10 @@ export interface Run {
   readonly calls: readonly Call[];
 }
 
-/** Dispatch's refusal: its status, its code and its message. */
 export function refusal(status: number, code: string, error: string): Response {
   return Response.json({ code, error }, { status });
 }
 
-/** The stand-in Dispatch, and a way to run `dispatch <argv>` against it. */
 export interface AsOfStandIn {
   run(argv: readonly string[], options?: StandInOptions): Promise<Run>;
   stop(): void;
@@ -778,8 +760,6 @@ export function startAsOfStandIn(name: string): AsOfStandIn {
           cut: options.whoamiCut ?? null,
         } satisfies WhoamiAgent);
       }
-      // A token's cut wins over any `as_of` the call sends, and a route that holds no history
-      // refuses the token, naming its cut (decision 6).
       const tokenCut = options.whoamiCut;
       if (tokenCut !== undefined && kind === "no history") {
         return refusal(
@@ -868,7 +848,6 @@ export function startAsOfStandIn(name: string): AsOfStandIn {
   };
 }
 
-/** The forms of the seven read commands (spec R3) that the stand-in's world answers. */
 export const READ_FORMS = {
   issue: ["read", "--issue", ISSUE],
   comment: ["read", "--ref", `dispatch://${ISSUE}/comment/${COMMENT}`],
@@ -882,7 +861,6 @@ export const READ_FORMS = {
   results: ["results", "--issue", ISSUE],
 } as const satisfies Record<string, readonly string[]>;
 
-/** One form of each of the seven read commands. */
 export const READ_COMMANDS = [
   READ_FORMS.issue,
   READ_FORMS.blocks,
@@ -893,9 +871,6 @@ export const READ_COMMANDS = [
   READ_FORMS.results,
 ] as const;
 
-/** Why the calls of a run that reads at `cut` break the plan's table, each call named: whoami
- *  first and with no `as_of`, the cut as the one `as_of` of every call of kind "answers", and no
- *  call of kind "no history". */
 export function callsAtCutProblems(run: Run, cut: string): string[] {
   const [first] = run.calls;
   return [
@@ -916,15 +891,12 @@ export function callsAtCutProblems(run: Run, cut: string): string[] {
   ];
 }
 
-/** The routes of `kind` a run called, each once, sorted. */
 export function routesCalled(run: Run, kind: RouteKind): string[] {
   return [
     ...new Set(run.calls.filter((call) => call.kind === kind).map((call) => call.route)),
   ].sort();
 }
 
-/** The parts the `Left out at <cut>:` line of `output` names, sorted, or undefined where no such
- *  line is printed. */
 export function leftOutParts(output: string, cut: string): string[] | undefined {
   const head = `Left out at ${cut}: `;
   const line = output.split("\n").find((candidate) => candidate.startsWith(head));

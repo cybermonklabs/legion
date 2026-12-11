@@ -658,7 +658,6 @@ describe.skipIf(!envoyStackEnabled)("a session its box stalls", () => {
         claim_released: false,
       });
     }
-    // The claim record itself, holder and claimed_at, is byte for byte the one it made.
     expect(await roleClaim(claims, child.role)).toEqual(claimed);
 
     // (5) A send to it is taken and stored, naming the state it was taken for, and reaches the

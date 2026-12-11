@@ -7,7 +7,6 @@
  *  service's place cannot grow this process without bound. */
 export const MAX_ANSWER_BYTES = 1 << 20;
 
-/** The first {@link MAX_ANSWER_BYTES} of `answer`'s body, as text. */
 export async function answerText(answer: Response): Promise<string> {
   const reader = answer.body?.getReader();
   if (reader === undefined) return "";

@@ -20,7 +20,6 @@ import { BrokerRefusedError, isFinalRefusal, RegistrationPendingError } from "..
 import { SUBJECT_TOKEN_TYPE_KUBERNETES } from "../wire";
 import { accepted, type StubAnswer, type StubTrade, stubBroker } from "./stub";
 
-/** The session name a pod of these tests trades under. */
 const SESSION = "implementer-g1";
 
 /** The broker's refusal of a pod whose session no registration names yet, in the broker's own
@@ -35,7 +34,6 @@ function unregistered(): StubAnswer {
  *  what it trades, and a token spelled from words would take those words out of its lines. */
 const PROJECTED_TOKEN = fixtureSecret("pod");
 
-/** A pod's projected token source. */
 const POD: TokenSource = {
   read: async (): Promise<SubjectToken> => ({
     token: PROJECTED_TOKEN,
@@ -44,8 +42,6 @@ const POD: TokenSource = {
   describe: () => "a pod's projected service-account token",
 };
 
-/** What one pod's wait for its registration did: the trades the broker saw, the waits between
- *  them, the lines the client logged with the clock at each, and how `token()` ended. */
 interface Waited {
   readonly trades: StubTrade[];
   readonly waits: number[];
@@ -107,11 +103,8 @@ test("a pod trade waits for its registration however long it takes", async () =>
     expect(trade.form.get("session")).toBe(SESSION);
     expect(trade.form.has("projects")).toBe(false);
   }
-  // 2 s doubling to a cap of 30 s, across more than the 5 minutes a client that gave up then
-  // would have lost.
   expect(waits).toEqual([2_000, 4_000, 8_000, 16_000, ...Array<number>(10).fill(30_000)]);
   expect(waits.reduce((sum, wait) => sum + wait, 0)).toBeGreaterThan(5 * 60_000);
-  // Said once, naming the session, within the half hour, and once more when the token landed.
   expect(logged.length).toBe(2);
   expect(logged[0]?.line).toContain(`no registration for this pod's session ${SESSION} yet`);
   expect(logged[1]?.line).toContain(
@@ -120,8 +113,6 @@ test("a pod trade waits for its registration however long it takes", async () =>
 });
 
 test("an unregistered session is logged once, again every 30 minutes while it lasts, and once when it ends", async () => {
-  // 130 refusals across 3810 s: logged at the first, at the first 30 minutes after that, and at
-  // the first 30 minutes after that again; then the token lands.
   const { token, logged } = await waitForRegistration(130);
   expect(token?.accessToken).toBe("token-once-registered");
   const pending = logged.filter(({ line }) => line.includes("no registration"));
@@ -160,18 +151,14 @@ async function heldClient(registered: () => boolean) {
     },
     log: () => {},
   });
-  /** Lets the client's oldest held wait pass, as its slot coming would: the loop trades at once
-   *  after it. */
   const advance = (): void => held.shift()?.();
   return { broker, client, waits, advance };
 }
 
-/** Turns of the event loop until `ready()` holds: no timer, so the test runs at the client's pace. */
 async function until(ready: () => boolean): Promise<void> {
   while (!ready()) await new Promise((resolve) => setImmediate(resolve));
 }
 
-/** What `call` settled with by the next turn of the event loop, or "pending": the test's bound. */
 async function outcome(call: Promise<BrokerToken>): Promise<unknown> {
   const bound = Promise.withResolvers<"pending">();
   setImmediate(() => bound.resolve("pending"));
@@ -198,10 +185,8 @@ test("a call past its deadline is told its session's registration is pending, an
     expect((refusal as Error).message).toContain(SESSION);
     expect((refusal as Error).message).toContain("retried");
     expect(isFinalRefusal(refusal)).toBe(false);
-    // The trade goes on: the client is still waiting, and asked nothing more.
     expect(broker.trades.length).toBe(1);
     registered = true;
-    // The next call waits for the schedule's slot, not for itself: it trades nothing on arriving.
     const next = client.token(new AbortController().signal);
     expect(await outcome(next)).toBe("pending");
     expect(broker.trades.length).toBe(1);
@@ -222,13 +207,11 @@ test("a call that joins a wait under way stops with its own signal and cuts no w
     await until(() => waits.length === 1);
     const deadline = new AbortController();
     const joined = client.token(deadline.signal);
-    // Joining cuts no wait short: the client asks nothing more until its slot.
     expect(await outcome(joined)).toBe("pending");
     expect(waits.length).toBe(1);
     expect(broker.trades.length).toBe(1);
     deadline.abort();
     expect(await outcome(joined)).toBeInstanceOf(RegistrationPendingError);
-    // The control: the call that passed no deadline is still waiting.
     expect(await outcome(waiting)).toBe("pending");
     registered = true;
     const again = client.token();
@@ -295,7 +278,6 @@ test("every other refusal stays permanent", () => {
     [400, "invalid_grant", "no entry lists the account this token names", true],
     [400, "invalid_grant", `The session name '${SESSION}' belongs to another identity.`, true],
     [400, "invalid_grant", "ada@example.com revoked this machine's sign-in", true],
-    // The same words under another code, past the start, or with no colon are not the refusal.
     [400, "invalid_request", UNREGISTERED, true],
     [400, "invalid_grant", `the refusal was: ${UNREGISTERED}`, true],
     [400, "invalid_grant", "pod_session_not_registered", true],

@@ -66,7 +66,6 @@ test("every write DispatchClient sends has a row in dispatch api's table", async
     await CALLS[name](client).catch(() => undefined);
 
     if (NO_COMMAND[name] !== undefined) {
-      // Still a write method, or its place in the list is stale.
       expect({ name, writes: writes.length > 0 }).toEqual({ name, writes: true });
       continue;
     }

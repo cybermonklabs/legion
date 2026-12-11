@@ -125,7 +125,6 @@ const documentComment = {
   advice,
 };
 
-/** A suggestion as `suggestCommand` reads it: its id alone. */
 const suggestion = z.looseObject({ id: commentFields.id });
 
 /** One architecture source as `architectureSyncLines` reads it; the payload's declaration is the
@@ -165,7 +164,6 @@ const uploadedDocument = {
   issue_key: artifactFields.issue_key.optional(),
 };
 
-/** The person or session a review or a retraction names, as `actorText` reads it. */
 const actor = InboundActorSchema;
 
 /** The rows of the POSTs that store nothing, each marked where `WRITE_ROWS` holds it
@@ -198,7 +196,6 @@ export function rowStores(row: z.ZodType): boolean {
 const advance = z.looseObject(issueFields.advances.unwrap().unwrap().element.unwrap().shape);
 const externalLink = z.looseObject(ExternalLinkSchema.unwrap().shape);
 
-/** An issue as `issueUpdateCommand` reads the answer of its PATCH (`WRITE_ROWS.updateIssue`). */
 const updatedIssue = z.looseObject({
   key: issueFields.key,
   status: issueFields.status,
@@ -315,8 +312,6 @@ export const WRITE_ROWS = {
     approval: z.looseObject({ by: z.looseObject({ id: z.string() }).nullish() }),
   }),
   planApprove: z.looseObject({ version: z.number().int() }),
-  /** `deployCommand` prints the recorded build: its program, commit, time, source, recorder and
-   *  link, and the whole answer under `--json`. */
   recordDeploy: z.looseObject({
     deploy: z.looseObject({
       program: z.string(),

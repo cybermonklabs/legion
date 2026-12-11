@@ -1,5 +1,3 @@
-// packages/cipher-client/src/source.ts
-
 /** One platform identity read at the moment it is traded: the subject token of the broker's RFC
  *  8693 exchange, and the type the exchange reads it under. */
 export interface SubjectToken {

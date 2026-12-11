@@ -51,29 +51,9 @@ export function handedConfigFile(env: EnvoyEnvironment): SessionConfigFile | nul
 export interface SessionSettings {
   readonly dispatch: DispatchConfigResolution;
   readonly envoy: EnvoySettings;
-  /** Why a section is off, or null when every section that is off was turned off by a file. */
   readonly notice: string | null;
 }
 
-/**
- * The start notice. A chosen file that cannot be read turns both sections off with its one error.
- * A missing file configures neither section: with no variable naming either, its one notice says
- * both are off (`missingConfigNotice`, which names a dangling link's target and the OpenCode-era
- * user file, which is not read, while it is still there); when a variable turned a section on, each
- * section still off is said with the same missing-file text. A section's own error (a token that
- * does not resolve, a command that failed) is said for that section. Dispatch off with
- * `DISPATCH_TOKEN_FILE` set and no server named (`lost`, `lostDispatchUrlNotice`) is said as the
- * `DISPATCH_URL` a shell lost, whether the file is missing or names no server; a missing file's
- * link and OpenCode-era user file are then said once, in that notice. Otherwise a file that turns
- * a section off, or holds no section for it, says nothing. What a checkout's files hold that the
- * session does not read is said too: an `envoy` section, session switches, a file that cannot be
- * used while `DISPATCH_URL` replaces it, and an OpenCode-era `.opencode/envoy.json` (`warnings`). Last, for a
- * session that opens a NATS connection (`nats` not false), an Envoy that is on and takes no inbound
- * messages is said to, naming why (`inbound.off`: no NATS server, or the seed's refusal), one that
- * takes them through the listener's relay socket is said to carry no live view, and a
- * pass deadline the resolver raised to the heartbeat interval (`passDeadlineRaisedFrom`,
- * `envoySettings`) is said to have been raised, naming both values.
- */
 function startNotice(
   config: EnvoyConfig,
   dispatch: DispatchConfigResolution,
@@ -172,13 +152,9 @@ export async function sessionSettings(
   };
 }
 
-/** Dispatch from a session's envoy.json as it reads now, and what the read says beside it. */
 export interface SessionDispatch {
-  /** Dispatch on, or off saying why (`dispatchSettings`). */
   readonly dispatch: DispatchConfigResolution;
-  /** Each file the read found and did not read, naming its move (`ReadEnvoyConfig.warnings`). */
   readonly warnings: readonly string[];
-  /** Set when the chosen file does not exist (`ReadEnvoyConfig.missing`). */
   readonly missing: MissingConfig | null;
 }
 
@@ -228,8 +204,6 @@ export async function sessionDispatchUrl(
   return dispatchUrl(env, await readEnvoyConfig(file.path, env, options));
 }
 
-/** Envoy from `file` (`envoySettings`), for a command that resolves Envoy alone. A file whose
- * location could not be worked out turns Envoy off with that error. */
 export async function sessionEnvoySettings(
   file: SessionConfigFile,
   env: EnvoyEnvironment,

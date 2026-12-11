@@ -191,7 +191,6 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a session's replies under its o
       expect(answersOn(ownProbe)).toEqual(["done"]);
       expect(refusals).toEqual([]);
 
-      // The control: the reply shapes the listener asked on before this change.
       const inbox = createInbox();
       const counterFrame = `${inbox}.2`;
       const plainProbe = createInbox();

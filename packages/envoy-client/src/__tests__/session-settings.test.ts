@@ -23,12 +23,10 @@ setDefaultTimeout(HANG_GUARD_MS);
 // variable a section reads, so a resolution is compared with that credential flattened to the
 // bearer it presents.
 
-/** Dispatch as these tests compare it. */
 type DispatchWithToken =
   | SectionOff
   | (Omit<ActiveDispatchConfig, "credential"> & { readonly token: string });
 
-/** Envoy the same way; a listener that asks for no credential has no token. */
 type EnvoyWithToken =
   | SectionOff
   | (Omit<EnabledEnvoySettings, "credential"> & { readonly token: string | undefined });
@@ -134,7 +132,6 @@ describe("sessionSettings", () => {
     });
   });
 
-  // A checkout's file with its own server and token configures Dispatch for a user who has none.
   test("a missing file beside a checkout that enables Dispatch: Dispatch on, Envoy off", async () => {
     const cwd = tempDir();
     const repoToken = fixtureSecret("repo");
@@ -166,8 +163,6 @@ describe("sessionSettings", () => {
     expect(settings.notice).toBe(`no envoy.json at ${file}: Dispatch is off`);
   });
 
-  // A process started from a shell that lost DISPATCH_URL says so at its start, as `dispatch` does,
-  // rather than naming the missing file for Dispatch; Envoy's part still names the file.
   test("DISPATCH_TOKEN_FILE with no DISPATCH_URL: the start notice names the lost DISPATCH_URL", async () => {
     const lost =
       "DISPATCH_TOKEN_FILE is set and DISPATCH_URL is not, so Dispatch is off: this shell lost the DISPATCH_URL it started with. Export DISPATCH_URL again, set to the Dispatch server that token is for";
@@ -183,7 +178,6 @@ describe("sessionSettings", () => {
     );
     expect(settings.dispatch).toEqual({ enabled: false, notice: lost, error: null });
     expect(settings.notice).toBe(`${lost}; no envoy.json at ${missing}: Envoy is off`);
-    // With Envoy on, the notice is Dispatch's alone; a file that names no server says it too.
     const envoyFile = writeFile(path.join(tempDir(), "envoy.json"), { envoy: envoyOn });
     expect(
       (
@@ -319,8 +313,6 @@ describe("sessionSettings", () => {
     ).toBeNull();
   });
 
-  // Where the link base cannot print, the session says so once, at its start, by the setting's
-  // name: why every link its Dispatch commands print is a dispatch:// reference.
   test("says once at the start which setting makes links print as references", async () => {
     const file = writeFile(path.join(tempDir(), "envoy.json"), { envoy: envoyOn });
     const secret = "pw-4c7e19";
@@ -372,7 +364,6 @@ describe("sessionSettings", () => {
     expect(noNats.notice).toBeNull();
   });
 
-  // A seed is for NATS alone: its refusal leaves the listener on and turns off inbound messages.
   test("a refused NATS seed turns off inbound messages alone, and the notice says why", async () => {
     const listenerToken = fixtureSecret("listener");
     const file = writeFile(path.join(tempDir(), "envoy.json"), {
@@ -604,7 +595,6 @@ describe("the OpenCode-era file", () => {
     );
     expect(existsSync(marker)).toBe(false);
 
-    // A neutral file that exists is read, and nothing is said about the old one.
     writeFile(neutral, { dispatch: { enabled: true, token: "new-token" } });
     const read = await sessionSettings(chosen, { HOME: home }, { cwd: tempDir() });
     expect({ ...read, dispatch: withToken(read.dispatch) }).toMatchObject({

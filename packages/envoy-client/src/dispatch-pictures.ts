@@ -18,10 +18,8 @@ export const PICTURE_UPLOAD_MAX_BYTES = 25 * 1024 * 1024;
  *  5,000,000. A larger picture is described instead of shown. */
 export const PICTURE_SHOWN_MAX_BYTES = 3_750_000;
 
-/** How a refusal names that cap: the raw bytes, and the rule they come from. */
 const pictureShownMaxText = `${PICTURE_SHOWN_MAX_BYTES.toLocaleString("en-US")} bytes (5 MB of base64)`;
 
-/** Why a picture of `bytes` named `name` is described instead of shown: it is over that cap. */
 export function oversizePictureText(name: string, bytes: number): string {
   return `${name} is ${bytes.toLocaleString("en-US")} bytes, over the ${pictureShownMaxText} a model is shown`;
 }
@@ -72,7 +70,6 @@ function bytesAt(bytes: Uint8Array, offset: number, expected: readonly number[])
 export function sniffPictureType(bytes: Uint8Array): PictureType | undefined {
   if (bytesAt(bytes, 0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return "image/png";
   if (bytesAt(bytes, 0, [0xff, 0xd8, 0xff])) return "image/jpeg";
-  // GIF87a and GIF89a.
   if (
     bytesAt(bytes, 0, [0x47, 0x49, 0x46, 0x38]) &&
     (bytes[4] === 0x37 || bytes[4] === 0x39) &&
@@ -95,7 +92,6 @@ export async function readPictureHead(path: string): Promise<Uint8Array> {
   return new Uint8Array(await Bun.file(path).slice(0, PICTURE_SNIFF_BYTES).arrayBuffer());
 }
 
-/** `bytes` as the image block a model is shown, or undefined when they are no picture it takes. */
 export function toolImage(bytes: Uint8Array): ToolImage | undefined {
   const mimeType = sniffPictureType(bytes);
   if (mimeType === undefined || bytes.length > PICTURE_SHOWN_MAX_BYTES) return undefined;
@@ -113,33 +109,25 @@ export function imageBlocks(images: readonly ToolImage[]): ImageBlock[] {
   return images.map(({ data, mimeType }) => ({ type: "image", data, mimeType }));
 }
 
-/** The line a sent picture is written as, its file name the caption (`pictureCaption`). */
 export function pictureLine(name: string, address: string): string {
   return `![${pictureCaption(name)}](${address})`;
 }
 
-/** `text` with the picture lines appended: one blank line, then one line per picture. Text that is
- *  only whitespace becomes the lines alone. */
 export function withPictureLines(text: string, lines: readonly string[]): string {
   if (lines.length === 0) return text;
   const head = text.trimEnd();
   return head === "" ? lines.join("\n") : `${head}\n\n${lines.join("\n")}`;
 }
 
-/** The Dispatch addresses of the pictures `text` shows (`pictureSyntax`), in the order they
- *  appear. */
 export function pictureAddresses(text: string): string[] {
   return [...text.matchAll(pictureSyntax())].map((match) => match[1] as string);
 }
 
-/** One shown text and when it was written. */
 export interface DatedText {
   readonly text: string;
   readonly at: string;
 }
 
-/** The addresses of the pictures the texts show, newest text first (in writing order within one
- *  text), each address once. */
 export function picturesNewestFirst(texts: readonly DatedText[]): string[] {
   const ordered = texts
     .map((item, index) => ({ item, index, at: Date.parse(item.at) }))

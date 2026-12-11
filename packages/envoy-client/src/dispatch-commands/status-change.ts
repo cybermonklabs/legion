@@ -22,7 +22,6 @@ import { notSubscribed } from "./results";
 
 type IssueStatusOption = (typeof ISSUE_STATUS_OPTIONS)[number];
 
-/** An issue as a read before a status change found it: its status, and its parent. */
 interface IssueBefore {
   readonly status: string;
   readonly parent: string | null;

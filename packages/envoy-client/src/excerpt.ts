@@ -158,7 +158,6 @@ const SENT_TOKENS_KEPT = 4;
 export class SentTokens {
   readonly #tokens: string[] = [];
 
-  /** Keeps the token `presented`'s `Authorization` header carries, if any. */
   note(presented: Readonly<Record<string, string>> | undefined): void {
     if (presented === undefined) return;
     const header = Object.entries(presented).find(
@@ -176,7 +175,6 @@ export class SentTokens {
     this.#tokens.length = Math.min(this.#tokens.length, SENT_TOKENS_KEPT);
   }
 
-  /** `current` (the credential's secret now) and the tokens kept, each once, none empty. */
   with(current: string): readonly string[] {
     const held = current.trim();
     if (held === "") return [...this.#tokens];

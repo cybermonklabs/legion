@@ -74,7 +74,6 @@ export type WriteEvent =
   | "in-flight"
   /** A 429: asked again under the key; nothing ran. */
   | "try-later"
-  /** The attempt was cut off for silence (`DispatchWriteRetry.silenceMs`). */
   | "silence"
   /** A transport failure of an attempt that went out: a reset after Dispatch read the request
    *  is one, so it may have landed. */
@@ -101,16 +100,10 @@ export type WriteEvent =
   /** An old build's `404 NOT_FOUND` "no route for …": sent again on the rolling-release schedule
    *  (`NO_ROUTE_RETRY_DELAYS_MS`). No handler ran. */
   | "no-route"
-  /** The call's deadline ended an attempt in flight, its answer's body included. */
   | "deadline-in-flight"
-  /** The call's deadline ended a pause, a wait or a credential's presentation: nothing in flight. */
   | "deadline"
-  /** The caller's stop ended an attempt in flight, its answer's body included. */
   | "cancelled-in-flight"
-  /** The caller's stop ended a pause, a wait or a presentation: nothing in flight. */
   | "cancelled"
-  /** No ask is left after an event that asks again: the attempts or the time are spent, the
-   *  rolling-release schedule is spent, or the client asks no route again (`retryNoRoute: false`). */
   | "exhausted"
   /** Cipher's proxy refused the write on its own (a status that is no outage, with
    *  `Cipher-Proxy-Code` and `Cipher-Proxy-Forwarded: false`, or its refusal of the CONNECT):
@@ -139,16 +132,9 @@ export interface WriteStep {
   readonly action: WriteAction;
 }
 
-/** `action` from `may-have-landed`. */
 const landed = (action: WriteAction): WriteStep => ({ state: "may-have-landed", action });
-/** `action` from `nothing-sent`. */
 const nothing = (action: WriteAction): WriteStep => ({ state: "nothing-sent", action });
 
-/**
- * The table: for each event, its cell from `nothing-sent` and from `may-have-landed`. Read it by
- * columns: from `may-have-landed` only `applied` and `judged` settle, and every `end` there is an
- * end in `may-have-landed`, so `DispatchWriteUnsettledError` with the key.
- */
 export const WRITE_TRANSITIONS: {
   readonly [E in WriteEvent]: { readonly [S in WriteState]: WriteStep };
 } = {

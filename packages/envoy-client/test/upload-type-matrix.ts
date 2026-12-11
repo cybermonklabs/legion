@@ -13,7 +13,6 @@
  * holds that the pre-check lets no pair the CLI holds run unread.
  */
 
-/** The names an upload is sent under. */
 export const UPLOAD_MATRIX_NAMES: readonly string[] = [
   "a.md",
   "a.MD",

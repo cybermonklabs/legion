@@ -27,7 +27,6 @@ const COMMAND: readonly string[] =
     ? [process.execPath, join(import.meta.dir, "..", "bin", "dispatch.ts")]
     : [DISPATCH_CLI_ENTRY];
 
-/** An issue as its creation answers it. */
 export interface CreatedIssue {
   readonly key: string;
   readonly primary_artifact_id: string;
@@ -135,16 +134,9 @@ export interface DispatchCliLive {
   holdRoles(issue: string, holders: Readonly<Record<string, string>>): Promise<void>;
 }
 
-/**
- * The harness every live file runs its rows on, over the stack the calling file started.
- *
- * A file calls this once, in the body of its `describe`, and keeps for itself the project keys,
- * the writes and the sentences that are its own.
- */
 export function dispatchCliLive(options: DispatchCliLiveOptions): DispatchCliLive {
   const { session, person, directories } = options;
 
-  /** The running server, or the error that says why no row can run. */
   function server(): DispatchStack {
     const stack = options.stack();
     if (stack === undefined) throw new Error("the Dispatch stack did not start");

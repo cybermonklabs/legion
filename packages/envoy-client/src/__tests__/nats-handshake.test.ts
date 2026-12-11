@@ -48,13 +48,11 @@ import { type HeldNatsTimers, holdNatsTimers, NATS_ROOT } from "./held-nats-time
 /** nats.js's own code and this package's, whose timers a row reads. */
 const TIMED_ROOTS = [NATS_ROOT, join(import.meta.dir, "..")];
 
-/** One dial, with no redial. */
 const ONCE = { firstDelayMs: 0, maxDelayMs: 0, budgetMs: 0 };
 
 const servers: FakeNatsServer[] = [];
 const connections: NatsConnection[] = [];
 let stopRecording: (() => void) | undefined;
-/** nats.js's own timers, while a row holds them (`./held-nats-timers`). */
 let nats: HeldNatsTimers | undefined;
 afterEach(async () => {
   stopRecording?.();
@@ -163,14 +161,11 @@ function handshakeTimers(
     .flatMap((step) => ("timer" in step && step.from === HANDSHAKE_TIMER ? [step.delayMs] : []));
 }
 
-/** Holds nats.js's own timers to the row's end (`./held-nats-timers`). */
 function holdNats(): HeldNatsTimers {
   nats = holdNatsTimers();
   return nats;
 }
 
-/** Whether every `connect()` `run` has made so far has settled: an abandoned dial's own state,
- *  which says it stopped trying. */
 function connectsSettled(run: DrivenDial): () => boolean {
   let settledAll = false;
   void Promise.all(run.dials.map((dial) => outcomeOf(dial.connecting))).then(() => {
@@ -179,7 +174,6 @@ function connectsSettled(run: DrivenDial): () => boolean {
   return () => settledAll;
 }
 
-/** Counts each status of `type` on `nc`, calling `seen` at each. */
 function countStatus(
   nc: NatsConnection,
   type: string,
@@ -605,8 +599,6 @@ describe("a NATS dial's bound", () => {
       { ...options(servers.map((server) => server.url)), timeout: boundMs },
       ONCE
     );
-    // The handshake timers nats.js has armed once `server` holds its connection, when they are
-    // `count` at least.
     const armedOnceAt = (server: FakeNatsServer | undefined, count: number) => () => {
       const timers = handshakeTimers(record.steps, dialed);
       return server?.connections() === 1 && timers.length >= count && timers;
@@ -663,7 +655,6 @@ describe("a NATS dial's bound", () => {
 
   test("is whole: an error past the bound is the plugin's own, which a log prints whole", async () => {
     const never = Promise.withResolvers<NatsConnection>();
-    // A dial with no bound never settles, and the row fails at its deadline, naming the dial.
     const error = await settled(
       "the dial whose connect never settles",
       connectNats(() => never.promise, { timeout: 50 }, ONCE).catch((e) => e)

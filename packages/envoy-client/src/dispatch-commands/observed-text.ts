@@ -5,8 +5,6 @@ import {
   SPEC_CHECK_OBSERVED_START,
 } from "@legion/contracts";
 
-/** The UTF-16 length of the first `count` characters (code points) of `text`, or undefined when
- *  `text` holds no more than `count` characters. */
 export function lengthOfFirst(text: string, count: number): number | undefined {
   let at = 0;
   for (let seen = 0; seen < count && at < text.length; seen += 1) {
@@ -15,7 +13,6 @@ export function lengthOfFirst(text: string, count: number): number | undefined {
   return at < text.length ? at : undefined;
 }
 
-/** The UTF-16 index where the last `count` characters (code points) of `text` start. */
 function startOfLast(text: string, count: number): number {
   let at = text.length;
   for (let seen = 0; seen < count && at > 0; seen += 1) {

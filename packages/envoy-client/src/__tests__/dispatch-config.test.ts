@@ -249,7 +249,6 @@ describe("Dispatch from a harness's envoy.json", () => {
       notice: null,
       error: `dispatch.token in ${file} must be a non-empty bearer token`,
     });
-    // DISPATCH_URL with no token anywhere names every place one goes.
     const bare = tempDir();
     const bareFile = path.join(bare, ".config", "legion", "envoy.json");
     expect(
@@ -367,7 +366,6 @@ describe("Dispatch from a harness's envoy.json", () => {
     expect(await at({ DISPATCH_URL: `https://user:${secret}@dispatch.example` })).toMatchObject({
       linkNotice: notice("DISPATCH_URL"),
     });
-    // A plain public URL is the base links are built on, whatever the Dispatch URL holds.
     expect(
       await at({
         DISPATCH_URL: `https://user:${secret}@dispatch.example`,
@@ -407,7 +405,6 @@ describe("Dispatch from a harness's envoy.json", () => {
         { ...command, cwd: tempDir() }
       )
     ).toEqual(fromFile);
-    // A checkout's dispatch.enabled: false holds against an empty DISPATCH_URL.
     const cwd = tempDir();
     mkdirSync(path.join(cwd, ".envoy"));
     const checkout = path.join(cwd, ".envoy", "envoy.json");
@@ -440,7 +437,6 @@ describe("Dispatch from a harness's envoy.json", () => {
         DISPATCH_TOKEN: ENVIRONMENT_TOKEN,
         DISPATCH_TOKEN_FILE: tokenFile,
       },
-      // A chosen file that names no server says the same.
       { HOME: home, DISPATCH_TOKEN_FILE: tokenFile },
     ]) {
       expect(await dispatchFor(env, { ...command, cwd: tempDir() })).toEqual({
@@ -645,7 +641,6 @@ describe("Dispatch from a harness's envoy.json", () => {
     } as const;
     expect(await dispatchFor(env, { ...command, cwd })).toEqual(refusal);
 
-    // A checkout's own token goes nowhere DISPATCH_URL names, its own server included.
     writeFileSync(
       checkout,
       JSON.stringify({
@@ -730,7 +725,6 @@ describe("sessionDispatchUrl", () => {
     });
     expect(await sessionDispatchUrl(file, env, { cwd })).toBe("http://dispatch.test");
     expect(existsSync(marker)).toBe(false);
-    // DISPATCH_URL names the server, as it does for the resolution itself.
     expect(
       await sessionDispatchUrl(
         file,

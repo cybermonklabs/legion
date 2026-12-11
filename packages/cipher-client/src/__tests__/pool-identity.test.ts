@@ -56,7 +56,6 @@ afterEach(() => {
   for (const stop of stops.splice(0)) stop();
 });
 
-/** One request a stand-in was sent, as it saw it. */
 interface Posted {
   readonly method: string;
   readonly path: string;
@@ -65,13 +64,11 @@ interface Posted {
   readonly body: unknown;
 }
 
-/** What a stand-in answers one request with. A string body is sent as it is written. */
 interface Answer {
   readonly status?: number;
   readonly body: Record<string, unknown> | string;
 }
 
-/** A stand-in for one of Google's two services, answering `answer` and keeping every request. */
 function stubService(answer: () => Answer): { readonly url: string; readonly posted: Posted[] } {
   const posted: Posted[] = [];
   const server = Bun.serve({
@@ -96,7 +93,6 @@ function stubService(answer: () => Answer): { readonly url: string; readonly pos
   return { url: `http://127.0.0.1:${server.port}`, posted };
 }
 
-/** What Google's security token service answers: {@link FEDERATED_TOKEN}. */
 const federating = (): Answer => ({
   body: {
     access_token: FEDERATED_TOKEN,
@@ -106,18 +102,14 @@ const federating = (): Answer => ({
   },
 });
 
-/** What IAM Credentials' generateIdToken answers: {@link MINTED_TOKEN}. */
 const minting = (): Answer => ({ body: { token: MINTED_TOKEN } });
 
-/** The projected token file this machine holds, holding {@link EXTERNAL_TOKEN}. */
 async function externalCredential(): Promise<string> {
   const path = join(makeDirectory(), "token");
   await writeFile(path, `${EXTERNAL_TOKEN}\n`, { mode: 0o600 });
   return path;
 }
 
-/** The pool source over the two stand-ins, federating this machine's projected token, its calls
- *  made through `fetchImpl` where one is given. */
 async function poolAt(sts: string, iam: string, fetchImpl?: typeof fetch) {
   return poolIdentity({
     subject: projectedToken(await externalCredential(), "AGENT_SECRETS_MACHINE_TOKEN_FILE"),
@@ -139,7 +131,6 @@ test("the pool posts Go's JSON body to the security token service, the projected
       method: "POST",
       path: "/v1/token",
       contentType: "application/json",
-      // The security token service is asked with no credential but the one in the body.
       authorization: null,
       body: {
         audience: POOL_AUDIENCE,
@@ -162,7 +153,6 @@ test("generateIdToken is called on the pool's account, with the federated token 
   expect(iam.posted).toEqual([
     {
       method: "POST",
-      // The managed identity the pool lets this credential act as, its address as Go writes it.
       path: `/v1/projects/-/serviceAccounts/${SERVICE_ACCOUNT}:generateIdToken`,
       contentType: "application/json",
       authorization: `Bearer ${FEDERATED_TOKEN}`,
@@ -196,7 +186,6 @@ test("a security token service that refuses is an error naming it, its status an
     `trade this machine's credential at the security token service ${sts.url}/v1/token: HTTP 400 invalid_grant`
   );
   expect(Bun.inspect(refusal)).not.toContain(EXTERNAL_TOKEN);
-  // Nothing is minted with no federated token.
   expect(iam.posted).toHaveLength(0);
 });
 
@@ -385,8 +374,6 @@ const POOL_MACHINE = {
 };
 
 test("AGENT_SECRETS_MACHINE_IDENTITY=pool with its four variables is the pool source", () => {
-  // The machine audience is the minted token's own, the pool audience the provider the projected
-  // token is presented to, and the account the one generateIdToken mints as: Go's mapping.
   expect(machineIdentity(POOL_MACHINE)?.describe()).toBe(
     `a Google identity token for ${CLIENT_ID} minted through the workload identity pool ${POOL_AUDIENCE} as ${SERVICE_ACCOUNT}`
   );
@@ -405,8 +392,6 @@ test("AGENT_SECRETS_MACHINE_IDENTITY=pool with any of its four variables missing
   }
 });
 
-/** The person's trade on a pool machine: their sign-in renewed at a stub issuer is the subject,
- *  the pool over the two stand-ins is the actor, and the sign-in's box key signs the proof. */
 async function personOnPoolMachine(sts: string, iam: string, brokerUrl: string) {
   const issuer = await stubIssuer({ clientId: SIGNIN_CLIENT_ID, person: PERSON });
   stops.push(issuer.stop);
@@ -473,8 +458,6 @@ test("with generateIdToken refusing, a person's trade fails naming it and the br
   expect(refusal?.message).toContain(
     `mint this machine's identity token at ${iam.url}/v1/projects/-/serviceAccounts/${SERVICE_ACCOUNT}:generateIdToken: HTTP 403`
   );
-  // The security token service answered and generateIdToken refused: no trade reaches the broker
-  // without the machine token that vouches for the person.
   expect(sts.posted).toHaveLength(1);
   expect(broker.trades).toHaveLength(0);
 });

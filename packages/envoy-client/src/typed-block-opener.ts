@@ -19,7 +19,6 @@ export interface DirectiveAttribute {
   readonly text: string;
 }
 
-/** The attributes of a typed block's opening line, as directiveAttributes reads them. */
 interface DirectiveAttributes {
   /** Each attribute as written, in the order the line writes them. */
   readonly attributes: readonly DirectiveAttribute[];
@@ -31,18 +30,11 @@ interface DirectiveAttributes {
   readonly id: string | undefined;
 }
 
-/** A typed block's opening line as the server reads it (typedOpenerAt): the count of its fence's
- *  colons, the block's name, and the attributes between its `{` and the `}` that ends the line. */
 export interface TypedOpener extends DirectiveAttributes {
   readonly name: string;
   readonly colons: number;
 }
 
-/**
- * The index of the `{` of a typed block's fence that stands at index `at` of `text`: three colons
- * or more, a name of directive.go's name characters (directiveNameChar), then `{` at once. -1
- * where no such fence stands at `at`. It reads no more than the colons and the name.
- */
 export function typedFenceBrace(text: string, at: number): number {
   const nameStart = at + runOf(text, at, ":");
   if (nameStart - at < 3) return -1;
@@ -51,15 +43,8 @@ export function typedFenceBrace(text: string, at: number): number {
   return brace > nameStart && text.charAt(brace) === "{" ? brace : -1;
 }
 
-/**
- * directive.go's `ParseTypedDirectiveOpen`, read from index `at` of `text`: the fence there
- * (typedFenceBrace), and the line ends with `}`, the attributes between the `{` and that `}` read
- * as the server reads them (directiveAttributes). Undefined where no fence stands at `at`, where
- * the line does not end with `}`, and where the server refuses the attributes.
- */
 export function typedOpenerAt(text: string, at: number): TypedOpener | undefined {
   const brace = typedFenceBrace(text, at);
-  // The `{` is no `}`, so the `}` that ends the line stands after it.
   if (brace === -1 || !text.endsWith("}")) return undefined;
   const attributes = directiveAttributes(text.slice(brace + 1, -1));
   if (attributes === undefined) return undefined;
@@ -76,7 +61,6 @@ function attributeSpace(char: string): boolean {
   return char === " " || (char >= "\t" && char <= "\r");
 }
 
-/** The key that holds a block's id among a directive's attributes (pmdoc's `BlockIDAttr`). */
 const BLOCK_ID_ATTRIBUTE = "blockId";
 
 /**

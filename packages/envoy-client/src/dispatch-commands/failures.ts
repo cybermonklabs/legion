@@ -156,9 +156,6 @@ function includeParentCall(key: string): string {
   return `${commandLine("dispatch_issue_update", { issue: key, status: "in_progress", include_parent: true })}, which also moves each issue above ${key} that is not in work`;
 }
 
-/** What the caller of `tool` with `args` does next about the issues a refusal names: `parents`,
- *  each key of relation `parent`, and `children`, each key of relation `child`
- *  (`parentStatusConflictLines`). */
 function nextSteps(
   tool: string,
   args: Readonly<Record<string, unknown>>,
@@ -171,10 +168,8 @@ function nextSteps(
         `dispatch issue takes no flag that moves a done parent. Reopen ${key} first, with ${includeParentCall(key)}, then run dispatch issue again; or run it with --parent naming an open issue, or with no --parent.`
     );
   }
-  // Only dispatch issue-update's arguments are read here.
   const issueUpdate = tool === "dispatch_issue_update";
   const written: Readonly<Record<string, unknown>> = issueUpdate ? args : {};
-  // The fields the call wrote, the issue it names aside.
   const fields = Object.keys(written).filter(
     (field) => field !== "issue" && written[field] !== undefined
   );
@@ -340,7 +335,6 @@ export function writeMayHaveLanded(error: unknown): boolean {
   return !(error instanceof DispatchServiceError) || mayHaveReachedServer(error.status);
 }
 
-/** The reason a call posted before its close: the message's id and its `dispatch://` reference. */
 export interface ClosingNote {
   readonly id: string;
   readonly ref: string;

@@ -28,7 +28,6 @@ export interface InboundStatus {
   readonly type: `${Events}` | `${DebugEvents}`;
 }
 
-/** The connection a session plugin holds its inbound messages over. */
 export interface InboundConnection {
   subscribe(subject: string): InboundSubscription;
   publish(subject: string, data?: Uint8Array): void;

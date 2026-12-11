@@ -26,7 +26,6 @@ test("a write whose session switches after an attempt that may have landed ends 
       const key = request.headers.get("Idempotency-Key") ?? "";
       asked.push({ authorization: request.headers.get("Authorization") ?? "", key });
       if (asked.length === 1) {
-        // The host moves to another session while Dispatch answers the first attempt.
         session = "implementer-g2";
         return Response.json(
           { code: "UNAVAILABLE", error: "the database is restarting" },
@@ -65,6 +64,5 @@ test("a write whose session switches after an attempt that may have landed ends 
   expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
   expect((error as DispatchWriteUnsettledError).key).toBe(asked[0]?.key as string);
   expect(asked).toHaveLength(1);
-  // The broker was asked for the second session's token too; it never reached Dispatch.
   expect(broker.trades).toHaveLength(2);
 });

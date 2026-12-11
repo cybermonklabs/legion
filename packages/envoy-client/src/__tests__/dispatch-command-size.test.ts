@@ -2,9 +2,6 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 
-// Where the command dispatcher lives, and where its handlers live now that it is split: the entry
-// validates the call, builds one context and calls the handler its table names, and every
-// command's body is a module under `dispatch-commands/`. This file holds the bound on both.
 const SOURCE = path.join(import.meta.dir, "..");
 const ENTRY = path.join(SOURCE, "dispatch-execute.ts");
 const HANDLERS = path.join(SOURCE, "dispatch-commands");
@@ -17,19 +14,12 @@ const HANDLERS = path.join(SOURCE, "dispatch-commands");
  */
 const ENTRY_LINES_BASE = 23;
 
-/**
- * How long `dispatch-execute.ts` is now, counted as its text's lines rather than as its newline
- * count, so a file with a final newline counts the empty line after it: 60 lines, against the
- * 5,105 it held before the split. It is the entry and the re-exports its callers import, so it is
- * held to the bound every module of the split is held to, for the same reason.
- */
 const FILE_LINES_BASE = 60;
 
 /** What the acceptance asks of the split: a small entry, and no module of it longer than this. */
 const ENTRY_BOUND = 100;
 const MODULE_BOUND = 1000;
 
-/** The lines of `declaration`'s body in `source`, counted from its first line to its closing brace. */
 function declarationLines(source: string, declaration: string): number {
   const lines = source.split("\n");
   const start = lines.findIndex((line) => line.startsWith(declaration));
@@ -39,7 +29,6 @@ function declarationLines(source: string, declaration: string): number {
   return end - start + 1;
 }
 
-/** Every `.ts` file under `root`, at any depth; an empty list where `root` does not exist. */
 function sourceFiles(root: string): string[] {
   let entries: string[];
   try {
@@ -74,11 +63,6 @@ describe("the size of the command dispatcher", () => {
     ).toBeLessThanOrEqual(MODULE_BOUND);
   });
 
-  // The split left modules under `dispatch-commands/`, so this walk reads real files where it
-  // used to read an empty directory. `documents.ts` once crossed the bound, when a forward merge
-  // carried main's additions beside this branch's, and was split along its upload-check seam
-  // (`upload-checks.ts`). `issues.ts` crossed it the same way, and its `dispatch result` and
-  // `dispatch results` commands moved to `result-commands.ts`.
   test("no handler module is longer than the bound", () => {
     const tooLong = sourceFiles(HANDLERS)
       .map((file) => ({

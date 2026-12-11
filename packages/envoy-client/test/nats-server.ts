@@ -33,7 +33,6 @@ const NATS_AUTH_TIMEOUT_SECONDS = 30;
  * Docker daemon may take.
  */
 export interface NatsServer {
-  /** The container's name, which every error of `start` and `stop` names. */
   readonly name: string;
   /** The server's client URL, `nats://127.0.0.1:<port>`. It throws until `start` reads the client
    *  port. A later monitor-port read can still fail the start after this URL becomes available. */
@@ -140,9 +139,6 @@ export function sessionReplySubject(inbox: string, sessionID: string): string {
   return `${inbox}.${sessionID}.${token}`;
 }
 
-/** Runs `docker args…` and returns its stdout and stderr, trimmed. It throws on a non-zero exit,
- *  naming the exit and what docker printed on stderr, and kills the call once `deadline` (a
- *  `performance.now()` reading) has passed, naming what it ran and that `whose` time ran out. */
 async function docker(
   deadline: number,
   whose: string,
@@ -168,7 +164,6 @@ async function docker(
   return { stdout: stdout.trim(), stderr: stderr.trim() };
 }
 
-/** What a failed step's error says, for the message that wraps it. */
 function reason(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }

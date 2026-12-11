@@ -46,7 +46,6 @@ import { LoggableError, natsFailureReason } from "./errors";
  *  `none`. `envoy.natsAuth` names it in the file, and the variable overrides that field. */
 export const NATS_AUTH_VAR = "NATS_AUTH";
 
-/** The credential a session's NATS connection presents. */
 export type NatsCredential =
   | { readonly kind: "seed"; readonly seed: NatsSeed }
   | { readonly kind: "broker"; readonly broker: BrokerNatsCredential }
@@ -100,36 +99,22 @@ export interface BrokerNatsCredential {
   /** A number that moves each time a token traded is not the one held: a renewal's, a session
    *  switch's, or the one after a drop (`refused`). It names no token. */
   tokenGeneration(): number;
-  /** The session the token in hand was traded for; undefined where none is held. */
   tokenSession(): string | undefined;
-  /** Reads a NATS server's refusal by nats.js's code, on the credential's one count of refusals of
-   *  the live token in hand, which its keeper and every dial that opens its connection share: what
-   *  it did, or undefined where it counts for nothing. A token's second refusal drops it; the
-   *  caller has another traded. */
   refused(code: string): BrokerTokenRefusal | undefined;
-  /** A connection presenting the token was admitted: by the keeper at each reconnect, and by
-   *  `connectNats` at a dial that began at `dialedAt` (`Date.now()`). The refusal count starts
-   *  over, and the redial handler reads it (`admissions`). */
   admitted(dialedAt?: number): void;
-  /** The connections admitted so far (`admitted`), and when the dial that made the last one began,
-   *  where its maker knew. */
   admissions(): NatsAdmissions;
 }
 
-/** A broker credential's connections' admissions (`BrokerNatsCredential.admissions`). */
 export interface NatsAdmissions {
   readonly count: number;
   readonly dialedAt: number | undefined;
 }
 
-/** How {@link BrokerNatsCredential.ready} waits. */
 export interface ReadyOptions {
   /** Waits for ready for as long as this signal lives, and rethrows its reason when it ends: a
    *  caller whose whole life is the wait, such as Claude Code's channel server, which Claude Code
    *  does not restart. */
   readonly life?: AbortSignal | undefined;
-  /** Waits for ready for `tradeDeadlineMs`, a startup's bound inside its pass, and then fails
-   *  naming the trade's last failure. */
   readonly waitForReady?: boolean | undefined;
   /** The most the wait may take, where that is less than `tradeDeadlineMs`: a startup whose pass
    *  deadline is shorter than the default leaves its pass the time the rest of it needs. */
@@ -173,7 +158,6 @@ export class NoSessionNamedError extends LoggableError {
  */
 export const TRADE_DEADLINE_MS = 20_000;
 
-/** Why `ready` failed: the broker has not answered the trade the setting `source` chose. */
 function tradeUnanswered(source: string, deadlineMs: number): string {
   return `${source} is broker, but the secrets broker did not answer the trade for the session's token within ${deadlineMs / 1000} s`;
 }
@@ -214,9 +198,6 @@ export function tradeFailureReason(error: unknown): string {
   return natsFailureReason(error);
 }
 
-/** Whether `error` says the caller's deadline ended with no trade answered: an
- *  `AbortSignal.timeout`'s reason, or the token client's own words for it
- *  (`TradeUnansweredError`). */
 function isDeadline(error: unknown): boolean {
   return (
     (error instanceof DOMException && error.name === "TimeoutError") ||
@@ -262,7 +243,6 @@ export function brokerNatsCredential(
   let held: TradedToken | undefined;
   let generation = 0;
   let presented: string | undefined;
-  // The session the last renewal was for, and what ends every wait for it at a switch.
   let waitingFor: string | undefined;
   let switched = new AbortController();
   // The authenticator's own renewal while it runs: one at a time, so the CONNECTs nats.js makes
@@ -270,8 +250,6 @@ export function brokerNatsCredential(
   // allows, and leave the token client's back-off on a missing registration as it is.
   let connecting: Promise<void> | undefined;
   const live = (): boolean => held !== undefined && held.token.expiresAt.getTime() > Date.now();
-  /** One wait on the token client's retry loop for the session the name reads now, failing fast
-   *  unless `waitForReady` (`TokenCallOptions`). */
   const take = (signal: AbortSignal | undefined, waitForReady: boolean): Promise<void> => {
     const name = sessionName(session);
     if (name === "") return Promise.reject(new NoSessionNamedError(source));
@@ -299,7 +277,6 @@ export function brokerNatsCredential(
   };
   const renew = (signal?: AbortSignal, waitForReady = false): Promise<void> =>
     take(signal, waitForReady);
-  /** Why a wait in `ready` ended, as this package's own line naming the setting `source`. */
   const notReady = (error: unknown, deadlineMs: number): unknown => {
     if (error instanceof NoSessionNamedError) return error;
     if (isDeadline(error)) return new LoggableError(tradeUnanswered(source, deadlineMs));
@@ -393,11 +370,8 @@ export function brokerNatsCredential(
   };
 }
 
-/** The keeper's retry after a renewal that landed no new token: doubling from the first to the
- *  last. */
 const RETRY_FIRST_MS = 2_000;
 const RETRY_LAST_MS = 60_000;
-/** How often the keeper repeats a warning while its cause lasts. */
 const WARN_AGAIN_MS = 30 * 60_000;
 /** How many refusals of the live token in hand the credential's count waits for before it drops
  *  that token and has another traded: one refusal can be the auth service's own outage, which a
@@ -417,29 +391,20 @@ const ERRORED: `${Events.Error}` = "error";
  *  imports nats.js's types alone; the type holds it to the enum's own value. */
 const RECONNECTED: `${Events.Reconnect}` = "reconnect";
 
-/** What one refusal of the session's broker token did (`BrokerNatsCredential.refused`). */
 export interface BrokerTokenRefusal {
-  /** This session's token was dropped and another traded once already since a connection was
-   *  last admitted, so this refusal drops none. */
   readonly droppedBefore: boolean;
-  /** This refusal was the token's second, and dropped it: another is to be traded. */
   readonly dropped: boolean;
 }
 
-/** What a refusal count (`brokerTokenRefusals`) reads of the token in hand, and how it drops it:
- *  `brokerNatsCredential` hands it its own closure's functions, and a test's stand-in its own. */
 export interface RefusalCountedToken {
   /** When the token in hand lapses; the epoch before any is taken. */
   expiresAt(): Date;
-  /** Whether the connection has yet to present the token in hand. */
   needsReconnect(): boolean;
   /** Drops the token in hand, which the NATS server refused though it is live (a revoke), here
    *  and in the token client that traded it, so the next renewal, or the next CONNECT's own
    *  trade, takes another rather than be answered that one again. */
   drop(): void;
-  /** The token in hand's generation (`BrokerNatsCredential.tokenGeneration`). */
   tokenGeneration(): number;
-  /** The session the token in hand was traded for; undefined where none is held. */
   tokenSession(): string | undefined;
 }
 
@@ -577,7 +542,6 @@ export function keepNatsCredential(
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let retries = 0;
-  // A renewal in flight, and whether a drop asked for another the moment it ends.
   let renewing = false;
   let renewAgain = false;
   const renewal = warnedEvery((why) =>
@@ -620,8 +584,6 @@ export function keepNatsCredential(
       if (stopped) return;
       if (credential.needsReconnect()) await connection.reconnect();
     } catch (error) {
-      // A keeper stopped while its renewal was in flight warns nothing and arms nothing, as its
-      // status reader does: its session stops or its connection closed, and neither renews again.
       if (stopped) return;
       // The host moved to another session meanwhile: that session's renewal is the one that
       // counts, so the keeper renews again at once, for it, and has nothing to warn of.
@@ -695,8 +657,6 @@ export function keepNatsCredential(
   return stop;
 }
 
-/** How long a session switch waits for its connection to come back as the new session, once its
- *  token is in hand, at most. */
 const FOLLOW_RECONNECT_MS = 8_000;
 
 /** The most a session switch's follow takes, its default bound: the trade's `TRADE_DEADLINE_MS`,

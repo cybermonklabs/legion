@@ -141,24 +141,20 @@ export type DispatchCommand = (
   readonly documentPathField?: string;
 };
 
-/** A command that acts for the session: it is handed the context whose origin was resolved. */
 function acting(run: (context: CommandContext) => Promise<DispatchToolResult>): DispatchCommand {
   return { origin: "resolved", reads: false, run };
 }
 
-/** A command that answers from the session alone, resolving no origin. */
 function onSession(run: (context: SessionContext) => Promise<DispatchToolResult>): DispatchCommand {
   return { origin: "none", reads: false, run };
 }
 
-/** A read command that acts for the session. */
 function reading(
   run: (context: ReadingContext<CommandContext>) => Promise<DispatchToolResult>
 ): DispatchCommand {
   return { origin: "resolved", reads: true, run };
 }
 
-/** A read command that answers from the session alone. */
 function readingOnSession(
   run: (context: ReadingContext<SessionContext>) => Promise<DispatchToolResult>
 ): DispatchCommand {

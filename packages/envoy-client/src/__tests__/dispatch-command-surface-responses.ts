@@ -282,8 +282,6 @@ export function checkResultRecordedBody() {
   };
 }
 
-/** `GET /api/v1/issues/{key}/coverage`: a spec that marks no requirements, which Dispatch answers
- *  with no requirement rows and the one gap line that says so. */
 export function coverageBody() {
   return {
     issue: ISSUE,

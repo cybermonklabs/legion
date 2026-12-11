@@ -271,9 +271,6 @@ export function renderAdvice(
   return lines;
 }
 
-/** The count the cadence line reports for this write, or undefined when the write prints no
- *  cadence line. The line follows a message, a question, or a comment that is not a reply on an
- *  ask, on an issue where this session wrote three times or more since a person's last event. */
 function cadenceCount(
   tool: string,
   issueAdvice: WriteAdvice | undefined,

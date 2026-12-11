@@ -41,14 +41,11 @@ function seedFile(contents: string): string {
   return file;
 }
 
-/** The credential the environment's seed variables name, or none. */
 async function seedCredential(env: NodeJS.ProcessEnv): Promise<NatsCredential> {
   const seed = await natsSeedFromEnvironment(env);
   return seed === undefined ? { kind: "none" } : { kind: "seed", seed };
 }
 
-/** Connects as a client of this package does: `servers` plus the authenticator the environment
- * names, and nothing else that bears on authentication. */
 async function connectWith(url: string, env: NodeJS.ProcessEnv) {
   const connection = await connect({
     servers: [url],

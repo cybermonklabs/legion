@@ -12,9 +12,7 @@ import { readSecretFile, sendable } from "./secret-file";
  * to. */
 export interface FileBearer {
   readonly token: string;
-  /** Where it is written: `dispatch.token` or `envoy.token`. */
   readonly field: string;
-  /** The file it is written in. */
   readonly path: string;
   /** The server written beside it, or the section's default address when the file names none. */
   readonly server: string;
@@ -162,8 +160,6 @@ export function credentialDeadline(deadline: AbortSignal, deadlineMs: number): A
   return AbortSignal.any([deadline, AbortSignal.timeout(Math.ceil(deadlineMs - reserveMs))]);
 }
 
-/** A plain bearer: the same `Authorization` header on every request, and no proof. The token is
- *  held, so every line this process prints is scrubbed of it. */
 export function bearerCredential(token: string): RequestCredential {
   holdSecret(token);
   return {
@@ -201,14 +197,6 @@ export async function bearerSource(
   return bearer === undefined ? { kind: "none" } : { kind: "file", ...bearer };
 }
 
-/**
- * The bearer `bearer`'s file gives for `url`. Same server only: it goes to `url` only when that
- * names the origin of the server written beside it, which only `<SECTION>_URL` can make differ, and
- * is otherwise refused naming the variables that give another server its bearer. Then a checkout's
- * `!` value is refused, an empty value is refused, and the value is read (`fileValue`, which runs a
- * chosen file's `!` command and refuses whitespace inside a value; with `commands: "kept"` it only
- * takes the outcome a run already kept). Rejects naming the field and the file, never the value.
- */
 export async function fileBearer(
   bearer: FileBearer,
   url: string,

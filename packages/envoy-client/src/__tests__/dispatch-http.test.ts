@@ -86,7 +86,6 @@ function refusal(status: number, code: string, retryAfter?: string, key?: string
   });
 }
 
-/** Each request's Idempotency-Key, undefined for one that carries none. */
 const keysOf = (requests: readonly RecordedRequest[]) =>
   requests.map(
     (request) => (request.init.headers as Record<string, string | undefined>)["Idempotency-Key"]
@@ -111,7 +110,6 @@ const actor = {
 };
 
 describe("DispatchClient", () => {
-  // A summary carrying only what these tests read; the rest of the shape is left out.
   const issue = (key: string) => ({ key, title: key, status: "todo" }) as unknown as IssueSummary;
 
   test("asks for a page of the issue listing with the filters and the updated_since boundary", async () => {
@@ -144,7 +142,6 @@ describe("DispatchClient", () => {
       fetchImpl
     );
 
-    // The page a paging Dispatch cut is the page: nothing is sliced out of it again.
     await expect(
       client.listIssuePage({ project: "DSP" }, { limit: 3, offset: 3 })
     ).resolves.toEqual(served);
@@ -1192,7 +1189,6 @@ describe("DispatchClient", () => {
         type: "application/json; charset=utf-8",
       });
     }
-    // Inline is no attachment: the same body is Dispatch's JSON, parsed.
     expect(await client.readRoute(path)).toEqual({ payload: JSON.parse(stored) });
     const page = await client.readRoute(path).then(
       () => {
@@ -1243,7 +1239,6 @@ describe("DispatchClient", () => {
       ),
     ]);
     const client = new DispatchClient("http://dispatch.test", credential, fetchImpl);
-    // The first request presents the old token, which `SentTokens` keeps after the renewal.
     expect(await client.readRoute("/api/v1/whoami")).toEqual({ payload: {} });
     const refusals = [
       await client.readRoute("/api/v1/echo").catch((error: unknown) => error),
@@ -1387,10 +1382,6 @@ describe("DispatchClient", () => {
     }
   });
 
-  // M4 (the review of 99b1e438db): a DPoP token after `Authorization: DPoP` or `DPoP` is redacted
-  // as a bearer's is, and so is the token the request was sent with when the credential names
-  // another by the time the answer comes (a renewal between the two): the excerpt redacts every
-  // token this client presented, not only the one `secret()` names now.
   test("redacts a DPoP value and the token a request was sent with, after the credential renewed", async () => {
     const sent = fixtureSecret("sent");
     const renewed = fixtureSecret("renewed");
@@ -1401,7 +1392,6 @@ describe("DispatchClient", () => {
         presentations += 1;
         return { Authorization: `DPoP ${sent}`, DPoP: "proof" };
       },
-      // The renewal landed while the request was out: the credential names the next token.
       secret: () => (presentations === 0 ? sent : renewed),
     };
     const echo =
@@ -1582,9 +1572,7 @@ describe("DispatchClient", () => {
     const bearer = `dsp_${"Zq9x".repeat(10)}`;
     const styled = `<style>${bearer.repeat(Math.floor((limit - 80) / bearer.length))}</style>`;
     const shortOfLimit = limit - styled.length;
-    // Visible words end at the limit, and a bearer starts one character past it.
     const pastLimit = `${styled}${"p".repeat(shortOfLimit)} ${bearer} after the limit`;
-    // A bearer starts five characters short of the limit and ends past it.
     const acrossLimit = `${styled}${"q".repeat(shortOfLimit - 5)}${bearer} after the limit`;
     const { fetchImpl } = fakeFetch(
       [pastLimit, acrossLimit].map(
@@ -1615,7 +1603,6 @@ describe("DispatchClient", () => {
   // bearer that long reaches the message. Each body holds such a piece, so the search can see one.
   // Dispatch's tokens are `dsp_` and 43 base64url characters; this one ends in its first two.
   const pieceBearer = "dsp_Q7vK2mXr9LtW4nBz8YcH1jPe5sAf3gUo6iNq0wEbTds";
-  /** Every run of 8 of the bearer's characters `text` holds; any longer piece holds one. */
   const bearerPieces = (text: string) =>
     Array.from({ length: pieceBearer.length - 7 }, (_, at) => pieceBearer.slice(at, at + 8)).filter(
       (piece) => text.includes(piece)
@@ -1642,7 +1629,6 @@ describe("DispatchClient", () => {
       "echo=[redacted] [redacted] end",
     ],
     [
-      // A 64 KiB scan limit; the copy starts 20 characters inside it and ends 17 past it.
       "cut short, across the scan limit",
       `<style>${"s".repeat(64 * 1024 - 75)}</style>${"q".repeat(40)}${pieceBearer.slice(0, -10)} after the limit`,
       `${"q".repeat(40)}[redacted]`,
@@ -2204,7 +2190,6 @@ describe("DispatchClient waits out Retry-After", () => {
     return { fetchImpl: keyedLayer(fetchImpl) as typeof fetch, requests, probes };
   }
 
-  /** What `call` threw, which must be `DispatchWriteUnsettledError`. */
   async function unsettled(call: Promise<unknown>): Promise<DispatchWriteUnsettledError> {
     const error = await call.then(
       () => undefined,
@@ -2446,7 +2431,6 @@ describe("DispatchClient waits out Retry-After", () => {
     expect(late.requests).toHaveLength(1);
     expect(lateClock.state.waits).toEqual([]);
 
-    // The first 1 s wait fits in a 10 s deadline; the 30 s the second asks for would not.
     const { fetchImpl, requests } = fakeFetch([
       refusal(429, "OVERLOADED", "1"),
       refusal(429, "OVERLOADED", "30"),
@@ -2481,8 +2465,6 @@ describe("DispatchClient waits out Retry-After", () => {
     expect(state.waits).toEqual([]);
   });
 
-  // An answer that names no Retry-After, or one that reads as no wait, is waited the client's own
-  // 1 s, so the advice at the deadline names that wait and not a Retry-After.
   test.each([
     ["no Retry-After", undefined],
     ["a Retry-After of 0", "0"],
@@ -2523,7 +2505,6 @@ describe("DispatchClient waits out Retry-After", () => {
           signal: controller.signal,
           writeRetry: {
             ...DISPATCH_WRITE_RETRY,
-            // Waits until `signal` aborts, then rejects with its reason, as the real pause does.
             pause: (ms, signal) => {
               pauses.push(ms);
               waiting.resolve();
@@ -2579,7 +2560,6 @@ describe("DispatchClient waits out Retry-After", () => {
   });
 
   test("ends an overloaded read with its refusal after exhausting its retry budget", async () => {
-    // No Retry-After, and one that is not whole seconds, both wait the default 1 s.
     const { fetchImpl, requests } = fakeFetch([
       refusal(429, "OVERLOADED"),
       refusal(429, "OVERLOADED", "soon"),
@@ -2668,9 +2648,6 @@ describe("DispatchClient waits out Retry-After", () => {
     expect(state.waits).toEqual([1_000, 3_000]);
   });
 
-  // A GET reads, so each of the four answers Dispatch asks a client to wait out is waited out and
-  // the GET sent again, whether a named read sends it (`getIssue`) or `dispatch api` does
-  // (`readRoute`); the answer to the second send is the call's.
   test.each([
     [429, "OVERLOADED"],
     [429, "EDIT_QUEUE_FULL"],
@@ -2815,7 +2792,6 @@ describe("DispatchClient waits out Retry-After", () => {
     expect(state.waits[0]).toBeLessThanOrEqual(at - before + 250);
   });
 
-  // A Retry-After that asks for no wait at all is read as Dispatch's own default of 1 s.
   test.each([
     ["0", () => "0"],
     ["an HTTP date already past", () => new Date(Date.now() - 60_000).toUTCString()],
@@ -2837,8 +2813,6 @@ describe("DispatchClient waits out Retry-After", () => {
     expect(state.waits[0]).toBeLessThanOrEqual(1_250);
   });
 
-  // The refusal thrown after the third is that answer's own: its code and status, and the wait its
-  // Retry-After names, or none where it names none, whatever the answers before it asked.
   test.each([
     ["2", 2_000],
     [undefined, null],
@@ -2933,7 +2907,6 @@ describe("a request a Dispatch process answers with no route", () => {
 
     expect(await client.listProjects()).toEqual([{ key: "CORE", name: "Core" }] as never);
     expect(requests).toHaveLength(2);
-    // One wait of a second, jittered by a quarter either way.
     expect(wait.waits).toHaveLength(1);
     expect(wait.waits[0]).toBeGreaterThanOrEqual(750);
     expect(wait.waits[0]).toBeLessThanOrEqual(1_250);
@@ -2958,7 +2931,6 @@ describe("a request a Dispatch process answers with no route", () => {
       status: 404,
     });
     expect(requests).toHaveLength(4);
-    // Waits of 1 s, 2 s and 4 s, each jittered by a quarter either way.
     expect(wait.waits).toHaveLength(3);
     for (const [index, base] of [1_000, 2_000, 4_000].entries()) {
       expect(wait.waits[index]).toBeGreaterThanOrEqual(base * 0.75);
@@ -2992,7 +2964,6 @@ describe("a request a Dispatch process answers with no route", () => {
     ]);
     const controller = new AbortController();
     const reason = new Error("a newer read replaced this one");
-    // The shared wait, with the caller's abort arriving once the wait has begun.
     const wait: Sleep = (ms, signal) => {
       const waiting = sleep(ms, signal);
       controller.abort(reason);
@@ -3052,7 +3023,6 @@ describe("a broker token Dispatch says is not live", () => {
     return { credential, stales, told, answered };
   }
 
-  /** What each request presented, in order. */
   const presented = (requests: readonly RecordedRequest[]) =>
     requests.map((request) => (request.init.headers as Record<string, string>).Authorization);
 
@@ -3064,7 +3034,6 @@ describe("a broker token Dispatch says is not live", () => {
 
     expect(await client.listAllIssues({})).toEqual(listed as unknown as IssueSummary[]);
     expect(stales).toEqual([undefined]);
-    // The credential is told which presentation was dead: the first `headers` answer itself.
     expect(told).toHaveLength(1);
     expect(told[0]).toBe(answered[0] as Readonly<Record<string, string>>);
     expect(presented(requests)).toEqual(["DPoP dead", "DPoP fresh"]);
@@ -3203,8 +3172,6 @@ describe("a broker token Dispatch says is not live", () => {
     expect(refusedKeys).toEqual([refusedKeys[0], refusedKeys[0], refusedKeys[0]]);
   });
 
-  // A read's are `#send`'s: the credential is told once a `#send`, whichever of its sends drew the
-  // dead token, and the wait-out counts its attempts apart from that resend.
   test("a read that meets a dead token and an overload tells the credential once", async () => {
     const { state, writeRetry } = fakeClock();
     const issue = { key: "DSP-1", title: "Issue" };
@@ -3238,8 +3205,6 @@ describe("the User-Agent", () => {
     new Headers(request.init.headers).get("user-agent");
 
   test("every request names the program the client was made for, over any the credential presents", async () => {
-    // A credential that presents a User-Agent of its own, in two letter cases, beside its
-    // Authorization: neither reaches Dispatch, alone or joined to the client's.
     const credential: RequestCredential = {
       scheme: "Bearer",
       headers: () => ({
@@ -3271,7 +3236,6 @@ describe("the User-Agent", () => {
     await client.listAllIssues({});
     await client.message("DSP-1", { body: "Shipped.", actor });
 
-    // The resend names the program as the first attempt does.
     expect(
       requests.map((request) => [new URL(request.url).pathname, userAgentOf(request)])
     ).toEqual([
@@ -3279,7 +3243,6 @@ describe("the User-Agent", () => {
       ["/api/v1/issues/DSP-1/messages", "example-program/1.2.3"],
       ["/api/v1/issues/DSP-1/messages", "example-program/1.2.3"],
     ]);
-    // The credential's other headers still go out where it presents.
     expect(
       requests.map((request) => new Headers(request.init.headers).get("authorization"))
     ).toEqual(["Bearer secret", "Bearer secret", "Bearer secret"]);

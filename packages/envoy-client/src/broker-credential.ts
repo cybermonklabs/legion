@@ -85,7 +85,6 @@ interface Made {
   readonly signIn: string;
 }
 
-/** One caller's client under one set of {@link BROKER_VARIABLES}, and what it was refused. */
 interface Held {
   /**
    * The factory's answer, under way or given. A factory that failed is not kept, so the next
@@ -93,7 +92,6 @@ interface Held {
    * with no restart.
    */
   making: Promise<Made> | undefined;
-  /** What `making` answered, once it has. */
   made: Made | undefined;
   /**
    * The sign-ins this entry's clients were refused for good ({@link isFinalRefusal}), by
@@ -176,34 +174,19 @@ function signInName(record: Pick<SignInRecord, "person" | "thumbprint">): string
   return `${record.person}\u0000${record.thumbprint}`;
 }
 
-/** Where {@link CLIENTS} keeps a client: by the session its callers act as, then by the
- *  variables the factory reads and the read trade the caller asks for. */
 interface ClientKey {
   /** The session the caller acts as, trimmed as `headers` and `stale` resolve it; "" for a
    *  caller that acts as none. */
   readonly session: string;
-  /** The value of every one of {@link BROKER_VARIABLES} in the caller's environment, and the
-   *  read trade it asks for where it asks for one, as one string. */
   readonly variables: string;
 }
 
-/**
- * The key of the client for a caller of `env` acting as the session `own`: `own` itself, and the
- * value of every variable the factory reads ({@link BROKER_VARIABLES}) — the broker, this
- * machine's identity and what each kind of identity reads, `AGENT_SECRETS_SESSION`, where a
- * person's sign-in is kept, which person a session acts for and the sign-in client that renews
- * theirs (`chooseSignIn`, `signInFlow`) — with the read trade `read` and its cut, where the
- * caller asks for one. Two environments that differ in any of them are two clients, so neither is
- * answered the client the other described, and a caller that asks for no read trade keys exactly
- * as it did before there was one.
- */
 function keyOf(env: BrokerEnvironment, own: string, read?: ReadTrade | undefined): ClientKey {
   const values: unknown[] = BROKER_VARIABLES.map((name) => env[name]);
   if (read !== undefined) values.push({ read: true, asOf: read.asOf ?? "" });
   return { session: own.trim(), variables: JSON.stringify(values) };
 }
 
-/** The entry of `CLIENTS` at `key`, made empty where there is none yet. */
 function entryFor(key: ClientKey): Held {
   let sessions = CLIENTS.get(key.session);
   if (sessions === undefined) {
@@ -218,8 +201,6 @@ function entryFor(key: ClientKey): Held {
   return entry;
 }
 
-/** The factory's client for `own`, asking for the read trade `read` where it is given, and the
- *  sign-in it trades. */
 async function make(
   env: BrokerEnvironment,
   own: string,
@@ -274,7 +255,6 @@ async function clientFor(
   return { entry, made: await making };
 }
 
-/** A live token of the broker's for a caller acting as `session`, and the key it is bound to. */
 export interface TradedToken {
   readonly token: BrokerToken;
   readonly key: DpopKey;
@@ -287,10 +267,6 @@ export interface TradedToken {
   readonly identity: string;
 }
 
-/**
- * `promise`, or `signal`'s reason the moment it ends: a caller's wait for the one client
- * {@link clientFor} makes for a session, which reads the identity's source and makes its key.
- */
 function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (signal === undefined) return promise;
   if (signal.aborted) return Promise.reject(signal.reason);
@@ -310,8 +286,6 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): 
   });
 }
 
-/** What one {@link tradedToken} call asks for: the `signal` that ends its wait, whether it waits
- *  for ready (`waitForReady`, false unless set), and the read trade `read`, where it asks for one. */
 interface TradeOptions {
   readonly signal?: AbortSignal | undefined;
   readonly waitForReady?: boolean | undefined;
@@ -382,8 +356,6 @@ export function brokerTokenFor(
   return (signal, waitForReady) => tradedToken(env, sessionName(session), { signal, waitForReady });
 }
 
-/** Has the client at `key` drop `token`, or the token it holds where `token` is undefined. Looked
- *  up, never made: a session this process never traded for is given no entry. */
 function dropHeld(key: ClientKey, token: string | undefined): void {
   CLIENTS.get(key.session)?.get(key.variables)?.made?.client?.drop(token);
 }
@@ -453,8 +425,6 @@ export function brokerCredential(
     object,
     { readonly identity: string; readonly key: ClientKey; readonly token: string }
   >();
-  /** The session whose credential answers a call acting for `acting`, which `headers` and
-   *  `stale` read alike. */
   const own = (acting: string | undefined): string => (acting ?? "").trim() || sessionName(session);
   return {
     scheme: "DPoP",

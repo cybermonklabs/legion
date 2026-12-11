@@ -70,13 +70,9 @@ export interface ActionsTokenRequest {
   readonly requestToken: string;
 }
 
-/** The stand-in, once it serves. */
 export interface FakeGitHubActions {
-  /** Its base URL, which is both the issuer and the API base. */
   readonly url: string;
-  /** The run's token endpoint, and the check run Dispatch reads for it. */
   addRun(run: ActionsRun): ActionsTokenRequest;
-  /** The files of `dir` at `sha`: the whole directory, by file name. */
   setFiles(
     repository: string,
     sha: string,
@@ -96,7 +92,6 @@ export interface FakeGitHubActions {
 
 /** What a caller may change about the stand-in. */
 export interface FakeGitHubActionsOptions {
-  /** The `iss` of each token it mints; its own URL by default. */
   readonly issuer?: string;
   /** The repositories the App is installed on, by `<owner>/<name>`, each with its installation. */
   readonly installations?: Readonly<Record<string, number>>;
@@ -278,7 +273,6 @@ export async function readMetadata(
   }
 }
 
-/** A JWT signed with RS256 by `key`, whose header names `kid` (KEY_ID by default). */
 export function signJwt(
   key: KeyObject,
   claims: Readonly<Record<string, unknown>>,
@@ -295,7 +289,6 @@ function notFound(what: string): Response {
   return Response.json({ message: `Not Found: ${what}` }, { status: 404 });
 }
 
-/** Starts the stand-in on a loopback port the system picks; it serves once this returns. */
 export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): FakeGitHubActions {
   // The API-only adapter holds no issuer signing key.
   const keys =

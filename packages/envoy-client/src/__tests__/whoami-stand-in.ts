@@ -13,7 +13,6 @@ import {
 // command reads the present, as it did before. The calls of a read under a cut are
 // `dispatch-as-of-calls.test.ts`'s.
 
-/** Whoami of a session's token that carries no cut. */
 export const WHOAMI_NO_CUT = {
   kind: "agent",
   owner: "person@example.com",
@@ -25,7 +24,6 @@ export const WHOAMI_NO_CUT = {
   sign_in_required: false,
 } satisfies WhoamiAgent;
 
-/** Whether a request is `GET /api/v1/whoami`. */
 export function asksWhoami(pathname: string): boolean {
   return pathname.endsWith("/api/v1/whoami");
 }

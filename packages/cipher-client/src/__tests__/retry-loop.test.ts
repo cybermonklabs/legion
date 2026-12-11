@@ -45,9 +45,6 @@ const POD: TokenSource = {
   describe: () => "a pod's projected service-account token",
 };
 
-/** How long one trade may take before the client reads it as unanswered, in a row whose broker
- *  leaves a trade unanswered (`Row.attemptMs`). Every other row gives a trade the client's own
- *  `TRADE_ATTEMPT_MS`, which no row's test time reaches. */
 const SILENT_ATTEMPT_MS = 25;
 
 /** A caller that waits through the loop's retries, as the channel server's start does. */
@@ -183,7 +180,6 @@ function until(ready: () => boolean, what: string): Promise<void> {
   return turnsUntil(what, ready, { each: () => jest.advanceTimersByTime(1) });
 }
 
-/** How `call` settled, once it has: its value, or what it rejected with. */
 function settlement(call: Promise<unknown>): { outcome?: { readonly value: unknown } } {
   const box: { outcome?: { readonly value: unknown } } = {};
   call.then(
@@ -197,15 +193,12 @@ function settlement(call: Promise<unknown>): { outcome?: { readonly value: unkno
   return box;
 }
 
-/** What `call` settles with, waited for as {@link until} waits: a call the client never answers
- *  fails the row naming `what`, not at the row's timeout. A call that rejects answers its error. */
 async function settledWith(call: Promise<unknown>, what: string): Promise<unknown> {
   const box = settlement(call);
   await until(() => box.outcome !== undefined, what);
   return box.outcome?.value;
 }
 
-/** What `call` settled with by a few turns of the event loop, with no clock moved, or "pending". */
 async function outcome(call: Promise<BrokerToken>): Promise<unknown> {
   const box = settlement(call);
   for (let turns = 0; turns < 3 && box.outcome === undefined; turns += 1) await turn();
@@ -299,7 +292,6 @@ const ROWS: [string, Row][] = [
         // The short schedule's first wait, then the long schedule's: a different failure starts
         // no schedule over.
         expect(waits).toEqual([2_000, 15_000, 30_000, 60_000, 120_000]);
-        // The pending wait said once; each unanswered trade at its own wait.
         expect(lines).toHaveLength(5);
         for (const line of lines.slice(1)) {
           expect(line).toContain(
@@ -363,7 +355,6 @@ const ROWS: [string, Row][] = [
         clock.now += 2_000;
         expect(await client.token().catch((error: unknown) => error)).toBe(first);
         expect(trades()).toBe(1);
-        // Past the slot, the next call trades again.
         clock.now += 15_000;
         expect(await client.token().catch((error: unknown) => error)).toBeInstanceOf(
           BrokerRefusedError
@@ -438,7 +429,6 @@ const ROWS: [string, Row][] = [
           expect(await outcome(joined)).toBeInstanceOf(RegistrationPendingError);
         }
         expect(trades()).toBe(1);
-        // The schedule's own slot is what trades again.
         advance();
         await until(() => trades() === 2, "at its second trade");
         client.close();
@@ -539,7 +529,6 @@ const ROWS: [string, Row][] = [
         const told = await settledWith(fast, "the fail-fast caller told");
         expect(told).toBeInstanceOf(TradeRetryingError);
         expect((told as Error).message).toContain("ECONNREFUSED");
-        // A caller arriving now is told the same at once, with no trade of its own.
         expect(await outcome(client.token())).toBeInstanceOf(TradeRetryingError);
         expect(trades()).toBe(1);
         expect(await outcome(ready)).toBe("pending");
@@ -563,7 +552,6 @@ const ROWS: [string, Row][] = [
         expect((told as Error).message).toContain("HTTP 503");
         advance();
         await until(() => trades() === 2 && waits.length === 2, "at its second wait");
-        // Pending: a fail-fast caller waits within its own deadline, as every caller does.
         const deadline = new AbortController();
         const pending = client.token(deadline.signal);
         expect(await outcome(pending)).toBe("pending");

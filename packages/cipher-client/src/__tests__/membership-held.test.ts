@@ -26,7 +26,6 @@ const HELD =
 const DIRECTORY_HELD =
   "Google's Workspace Directory no longer confirms ada@example.com; their credentials work again once it does";
 
-/** The retry loop's waits, which end when the row says, so it trades again only then. */
 function gatedSleep() {
   const waiting: (() => void)[] = [];
   return {
@@ -46,7 +45,6 @@ function gatedSleep() {
   };
 }
 
-/** A client of `url` that trades `subject`, logs nowhere and waits on `sleep`. */
 async function clientOf(
   url: string,
   sleep: (ms: number, signal?: AbortSignal) => Promise<void>,
@@ -75,8 +73,6 @@ test("membership_held is not a final refusal", async () => {
   expect(isFinalRefusal(refused), "membership_held read as a final refusal").toBe(false);
   expect(refused.code).toBe("membership_held");
 
-  // The same refusal from a broker, then the release: the client trades again with the same
-  // token source and is served.
   let held = true;
   const broker = stubBroker((_trade, count) =>
     held
@@ -86,7 +82,6 @@ test("membership_held is not a final refusal", async () => {
   const gate = gatedSleep();
   const client = await clientOf(broker.url, gate.sleep);
   try {
-    // A caller that fails fast is told the refusal at once, while the loop trades on.
     const during = await refusalOf(() => client.token());
     expect(during).toBeInstanceOf(TradeRetryingError);
     expect((during as Error).message).toContain("HTTP 400 membership_held");
@@ -106,10 +101,6 @@ test("membership_held is not a final refusal", async () => {
 });
 
 test("membership_held answers the token in hand while it is live", async () => {
-  // The hold comes inside the renewal window of a live token: the trade is refused, and the
-  // token in hand still answers, as it does for a 429. Past its expiry nothing live is left, and
-  // the refusal is told, still not final; the release then brings a new token to the same client,
-  // from the same token source.
   let held = false;
   const broker = stubBroker((_trade, count) =>
     held
@@ -162,7 +153,6 @@ test("each wording of membership_held prints whole for the person the trade name
     expect(refused.message).toContain(`HTTP 400 membership_held: ${description}`);
     expect(refused.permanent).toBe(false);
   }
-  // Another person's name in the slot is not the trade's: the text is withheld.
   const other = new BrokerRefusedError(
     400,
     "membership_held",

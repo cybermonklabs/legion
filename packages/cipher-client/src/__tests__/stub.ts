@@ -75,7 +75,6 @@ export function stubBroker(
   return { url: `http://127.0.0.1:${server.port}`, trades, stop: () => server.stop(true) };
 }
 
-/** An accepted answer carrying `accessToken`, good for `seconds`. */
 export function accepted(accessToken: string, seconds: number): Record<string, unknown> {
   return {
     access_token: accessToken,

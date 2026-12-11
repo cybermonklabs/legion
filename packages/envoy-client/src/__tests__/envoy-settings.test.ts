@@ -29,14 +29,12 @@ function envoyAsToken(settings: EnvoySettings) {
   return { ...rest, token: credential?.secret() };
 }
 
-/** Dispatch the same way (`envoyAsToken`). */
 function dispatchAsToken(resolution: DispatchConfigResolution) {
   if (!resolution.enabled) return resolution;
   const { credential, ...rest } = resolution;
   return { ...rest, token: credential.secret() };
 }
 
-/** The error a read failed with, or a test failure naming what it read instead. */
 function errorOf(config: EnvoyConfig): string {
   if (config.kind !== "failed") throw new Error(`read ${config.path} without an error`);
   return config.error;
@@ -159,7 +157,6 @@ describe("envoySettings", () => {
       heartbeatMs: 90_000,
       passDeadlineMs: 90_000,
     });
-    // The 25 ms interval floor cannot shorten it below the heartbeat either.
     expect(
       await envoySettings({ ENVOY_HEARTBEAT_MS: "5000", ENVOY_PASS_DEADLINE_MS: "10" }, config)
     ).toMatchObject({ heartbeatMs: 5000, passDeadlineMs: 5000 });
@@ -186,7 +183,6 @@ describe("envoySettings", () => {
         await envoySettings({ ENVOY_HEARTBEAT_MS: "5000", ENVOY_PASS_DEADLINE_MS: value }, config)
       ).toMatchObject({ heartbeatMs: 5000, passDeadlineMs: 30_000 });
     }
-    // A pane given a long heartbeat gets a deadline at least that long.
     expect(await envoySettings({ ENVOY_HEARTBEAT_MS: "45000" }, config)).toMatchObject({
       heartbeatMs: 45_000,
       passDeadlineMs: 45_000,
@@ -203,17 +199,14 @@ describe("envoySettings", () => {
       if (!settings.enabled) throw new Error(`Envoy is off: ${settings.notice ?? settings.error}`);
       return settings.passDeadlineRaisedFrom;
     };
-    // Raised: the value the variable named, as written, not the deadline in force.
     expect(await raisedFrom({ ENVOY_PASS_DEADLINE_MS: "7500" })).toBe(7500);
     expect(await raisedFrom({ ENVOY_HEARTBEAT_MS: "5000", ENVOY_PASS_DEADLINE_MS: "1500" })).toBe(
       1500
     );
-    // Used as given, at the interval or above it: nothing was raised.
     expect(
       await raisedFrom({ ENVOY_HEARTBEAT_MS: "5000", ENVOY_PASS_DEADLINE_MS: "5000" })
     ).toBeUndefined();
     expect(await raisedFrom({ ENVOY_PASS_DEADLINE_MS: "120000" })).toBeUndefined();
-    // Unusable, so the fallback applies: no deadline of the operator's was overridden.
     for (const value of ["soon", "0", "-5000", ""]) {
       expect(
         await raisedFrom({ ENVOY_HEARTBEAT_MS: "5000", ENVOY_PASS_DEADLINE_MS: value })
@@ -231,8 +224,6 @@ describe("envoySettings", () => {
     for (const value of ["2147483648", "99999999999"]) {
       expect(await envoySettings({ ENVOY_HEARTBEAT_MS: value }, config)).toMatchObject({
         heartbeatMs: 2_147_483_647,
-        // The deadline is never shorter than the heartbeat, so it cannot escape over the ceiling
-        // by that route either.
         passDeadlineMs: 2_147_483_647,
       });
       expect(await envoySettings({ ENVOY_PASS_DEADLINE_MS: value }, config)).toMatchObject({
@@ -583,7 +574,6 @@ describe("the NATS seed in envoy.json", () => {
     });
   });
 
-  // A refused seed turns off inbound messages alone: the listener, its bearer and its tools stay.
   test("goes with ENVOY_NATS_URL only when it names the file's servers, and its command does not run otherwise", async () => {
     const home = tempDir();
     const runs = path.join(home, "runs");
@@ -613,8 +603,6 @@ describe("the NATS seed in envoy.json", () => {
       passDeadlineRaisedFrom: undefined,
     });
     expect(existsSync(runs)).toBe(false);
-    // A set holding one other server is other servers too, whether it replaces one of the file's
-    // or adds to them.
     for (const mixed of [
       "nats://one.internal.example:4222,nats://elsewhere.internal.example:4222",
       "nats://one.internal.example:4222,nats://two.internal.example:4222,nats://elsewhere.internal.example:4222",
@@ -747,8 +735,6 @@ describe("heartbeatRetryDelayMs", () => {
   });
 });
 
-/** The settings `env` and an envoy.json holding `file` resolve, as a session of `ses_a` reads
- *  them, or, with `{}`, a caller that names no session, beside that file's path (`configPath`). */
 async function settings(
   env: EnvoyEnvironment,
   file?: unknown,
@@ -765,8 +751,6 @@ async function settings(
   return { configPath, resolved };
 }
 
-// Which inbound a session takes: NATS, or the listener's relay socket (`../listener-relay.ts`),
-// and each setting that refuses the socket, naming why.
 describe("which inbound a session takes", () => {
   const pod = (): EnvoyEnvironment => {
     const dir = tempDir();
@@ -781,8 +765,6 @@ describe("which inbound a session takes", () => {
     };
   };
 
-  /** The settings `env` resolves to for a session of `ses_a`, with no envoy.json, off or on;
-   *  `nats: false` as a caller that opens no inbound connection asks. */
   const resolve = async (env: EnvoyEnvironment, caller: { readonly nats?: boolean } = {}) =>
     envoySettings(
       env,
@@ -900,7 +882,6 @@ describe("which inbound a session takes", () => {
     const { ENVOY_INBOUND: _listener, ...notListener } = env;
     expect((await resolve(notListener)).enabled).toBe(true);
 
-    // The file's own NATS servers and `!` token: the command does not run.
     const runs = path.join(tempDir(), "runs");
     const config = await configFrom({
       envoy: {
@@ -948,8 +929,6 @@ describe("which inbound a session takes", () => {
   });
 
   test("ENVOY_INBOUND=listener with a plain http listener off this machine runs no token command of the file's", async () => {
-    // The refusal comes before any credential resolves, so a file's `!` token, which runs a
-    // command, does not run for a setting that is off; on this machine's listener it runs.
     const home = tempDir();
     const runs = path.join(home, "runs");
     const withListener = async (url: string) =>

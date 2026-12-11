@@ -1,12 +1,3 @@
-// packages/envoy-client/src/__tests__/relay-registration.test.ts
-//
-// One registration of a session that holds a relay (`../relay-registration.ts`): the topics it
-// carries, the outage told once, and the topics an edge listener refuses for the projects of the
-// session's token dropped while every other refusal stays a refusal. Then the same registrations
-// beside a relay socket (`../listener-relay.ts`) on the stand-in of
-// `../../test/relay-socket-stand-in.ts`: the outage report the two share, and a refused topic
-// dropped while a kept one goes on being delivered.
-
 import { describe, expect, test } from "bun:test";
 import {
   frame,
@@ -43,7 +34,6 @@ describe("one registration", () => {
   const UNCAPTURED = "notifications.team";
   const TEAM = "notifications.team.deploys";
 
-  /** A relay that records what a registration stamped on it, and what it forgot. */
   function fakeRelay() {
     const followed: string[][] = [];
     const unfollowed: string[][] = [];
@@ -56,10 +46,8 @@ describe("one registration", () => {
     };
   }
 
-  /** What a registration hands its host besides the topics: nothing a row below reads. */
   const quiet = { drop: () => undefined, log: () => undefined } as const;
 
-  /** The listener's refusal of a registration, with this status and body. */
   function refusal(status: number, body: Readonly<Record<string, unknown>>): EnvoyApiError {
     return new EnvoyApiError({
       method: "POST",
@@ -69,11 +57,6 @@ describe("one registration", () => {
     });
   }
 
-  /**
-   * Two registrations that overlap, both refused `denied`: the first waits on its answer while
-   * `meanwhile` changes what the session follows and the second registers, refused and resent;
-   * then the first is refused and resends. Answers every topic list each sent, in order.
-   */
   async function overlappingRefusals(
     relay: RegisteringRelay,
     followed: Set<string>,
@@ -215,7 +198,6 @@ describe("one registration", () => {
     // A heartbeat that is accepted again says nothing: the session already knows.
     await register();
     expect(told).toEqual(["no_grant", "restored"]);
-    // A second outage is told again, and its end too.
     refuse = true;
     await register();
     refuse = false;
@@ -272,9 +254,6 @@ describe("one registration", () => {
   });
 
   test("a project refusal that names only the session's own subject drops nothing and is told", async () => {
-    // The session's own agent subject is in every registration (`registrationTopics`): a refusal
-    // naming it, or a topic the registration did not carry, leaves nothing to drop, so the
-    // registration fails as any other refusal does rather than being sent again unchanged.
     const told: string[] = [];
     const dropped: (readonly string[])[] = [];
     const sent: (readonly string[])[] = [];
@@ -341,7 +320,6 @@ describe("one registration", () => {
       ],
       dropped: [[SLACK]],
       told: [],
-      // The relay forgets the refused topic alone; what it follows otherwise stays as stamped.
       unfollowed: [[SLACK]],
     });
     expect(logs).toEqual([
@@ -350,10 +328,6 @@ describe("one registration", () => {
   });
 
   test("a refusal answered after another registration added a topic keeps that topic, and its frame reaches the host", async () => {
-    // Registrations overlap: one waits on its answer while the host follows a new topic and a
-    // second registration of that topic is accepted. When the first is then refused a topic, only
-    // that topic leaves the session's follows; the new one stays, and a frame on it is handed to
-    // the host and answered done only after it was.
     const kept = "notifications.dispatch.issue.DSP-2.>";
     const added = "notifications.dispatch.issue.DSP-3.>";
     const denied = "notifications.github.acme.priv.>";
@@ -421,12 +395,6 @@ describe("one registration", () => {
     ]);
   });
 
-  /**
-   * One registration following ISSUE_TOPIC and SLACK whose first send the listener answers 403
-   * `topic_not_in_project` naming SLACK, and every later send accepts. When `stopsMeanwhile`, the
-   * host's stop begins while that first send waits. The host has one reading of its stop, which
-   * its outage report reads too. Answers the refusal and what the registration came to.
-   */
   async function refusedWhileStopping(stopsMeanwhile: boolean) {
     const SLACK = "notifications.slack.alerts";
     let stopping = false;
@@ -454,7 +422,6 @@ describe("one registration", () => {
       log: (line) => logs.push(line),
       stopping: () => stopping,
     }).catch((error: unknown) => error);
-    // The first send is on the wire. The stop begins, then the listener answers it.
     stopping = stopsMeanwhile;
     firstAnswer.reject(refused);
     const outcome = await registering;
@@ -479,7 +446,6 @@ describe("one registration", () => {
   });
 
   test("the same project refusal answered while the host is not stopping drops the topic and registers the rest", async () => {
-    // The control of the row above: only the stop differs.
     const { SLACK, outcome, sent, dropped, logs, told, unfollowed } =
       await refusedWhileStopping(false);
 
@@ -533,12 +499,6 @@ describe("one registration", () => {
     expect(outcome.message).toBe("this session is stopping, so it registers nothing");
   });
 
-  /**
-   * One registration of a session that holds no relay subject, whose relay could not be opened,
-   * with `stopping` as its host's stop reading. Its outage report is a stand-in that records each
-   * call it is handed. Answers what the registration threw, the calls the report was handed, and
-   * what was sent.
-   */
   async function withoutRelayWhile(stopping: boolean) {
     const reported: unknown[][] = [];
     const sent: (readonly string[])[] = [];
@@ -582,7 +542,6 @@ describe("one registration", () => {
 });
 
 describe("a relay socket", () => {
-  /** The host's outage report, shared by the socket and the registrations, and what it told. */
   const sharedOutage = () => {
     const told: string[] = [];
     const outage = inboundUnavailable(({ why }) => told.push(why), {
@@ -591,8 +550,6 @@ describe("a relay socket", () => {
     return { told, outage };
   };
 
-  /** After the reopen: a refused registration tells no "restored", and the next accepted one
-   *  tells it once. */
   const restoredOnlyOnceAccepted = async (
     outage: InboundUnavailable,
     told: readonly string[]
@@ -772,7 +729,6 @@ describe("a relay socket", () => {
     ]);
     expect(told).toEqual([]);
 
-    // A frame on the topic the session kept still reaches it, through its own consumer.
     const reply = server.deliver(
       "ses_a",
       frame("ses_a", 3, { "Envoy-Subject": ["notifications.dispatch.issue.PRIV-1.comment"] })

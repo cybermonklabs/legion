@@ -23,7 +23,6 @@ function released(session: string): string {
   return `${LIBRARY_INVALID_GRANT} Refused: this pod's registration for session '${session}' was released; a pod trades only under a registration its registrar has not released.`;
 }
 
-/** The refusal a client trading for `session` reads from a broker that answers `description`. */
 async function refusalOf400(session: string, description: string): Promise<BrokerRefusedError> {
   const broker = stubBroker(() => ({
     status: 400,

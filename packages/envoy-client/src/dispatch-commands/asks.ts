@@ -126,8 +126,6 @@ export async function movedApprovalLine(
   );
 }
 
-/** The open asks a `reply_to_ask` may name, and the words a refusal calls their owner by: the
- *  issue's own open asks, or those of the project document the comment is written on. */
 async function replyToAskCandidates(
   client: DispatchClient,
   owner: Owner,
@@ -177,13 +175,6 @@ export async function resolveReplyToAsk(
 }
 const askIdShapeProblem = "ask ids are uuids (a prefix of at least 8 hex characters works)";
 
-/**
- * The ask `dispatch read` of `dispatch://…/ask/<id>` names, read, at `read`'s cut where it names
- * one. An ask in a document has two
- * ids: its own uuid and the id of its `:::ask{#<id>}` block, which can look like a uuid too.
- * Either names it, whole or as an 8+ hex prefix exactly one of `list()`, the owner's asks, carries.
- * A full uuid is read as an ask id first; the list is read only when no ask has that id.
- */
 export async function readAskRef(
   tool: string,
   id: string,
@@ -328,7 +319,6 @@ export async function openAsksCommand(
   };
 }
 
-/** `dispatch ask`: open an ask on the issue, or on a passage of a document. */
 export async function askCommand(context: CommandContext): Promise<DispatchToolResult> {
   const {
     args,
@@ -449,9 +439,6 @@ export async function resolveAskCommand(context: CommandContext): Promise<Dispat
   };
 }
 
-/** `dispatch follow --ask` and `dispatch unfollow --ask`: have an ask's answer and replies reach
- *  this session, or stop them. `followCommand` and `unfollowCommand` (conversation.ts) read the
- *  session and send a call that names a comment thread elsewhere. */
 export async function setAskFollow(
   context: CommandContext,
   sessionId: string,

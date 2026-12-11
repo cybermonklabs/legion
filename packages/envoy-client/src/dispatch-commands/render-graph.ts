@@ -222,8 +222,6 @@ function nodeLine(node: GraphNode): string[] {
   ];
 }
 
-/** What a block read's head reads of the block's node: the graph's node of the block, or at a cut
- *  the facts the block's own document, ask or post gives (`read.ts`). */
 export type BlockNode = Pick<
   GraphNode,
   "block_id" | "document" | "changed_version" | "text" | "pin" | "deleted_at" | "edited_at"

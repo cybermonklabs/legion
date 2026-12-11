@@ -49,7 +49,6 @@ const COMMAND_TIMEOUT_VARIABLE = "ENVOY_COMMAND_TIMEOUT_MS";
  * at once. */
 const LONGEST_TIMEOUT_MS = 2_147_483_647;
 
-/** How long a `!` command run with `env` may run. */
 export function commandTimeoutMs(env: EnvoyConfigEnvironment): number {
   const text = env[COMMAND_TIMEOUT_VARIABLE] ?? "";
   const ms = /^[1-9]\d*$/.test(text) ? Number(text) : Number.NaN;
@@ -108,9 +107,6 @@ function namedDirectory(harness: PluginHarness, env: EnvoyConfigEnvironment): st
   return nonEmpty(env[HARNESS_DIRECTORY_VARIABLE[harness]]);
 }
 
-/** The directory `harness` reads its envoy.json from, refused when relative: a plugin's own
- * (`namedDirectory`), or for a command the first one named of Oh My Pi's and Claude Code's, in
- * that order, Claude Code's only under `CLAUDE_CODE_CHILD_SESSION=1`. */
 function harnessDirectory(harness: EnvoyHarness, env: EnvoyConfigEnvironment): string | undefined {
   if (harness === "codex") return undefined;
   for (const plugin of harness === "command" ? PLUGIN_HARNESSES : [harness]) {
@@ -177,8 +173,6 @@ const EnvoySectionSchema = z.strictObject({
   inbound: z.string().optional(),
 });
 
-// A top-level `natsUrls` is refused before this schema runs (`parseFile`): it belongs in
-// `envoy.natsUrls`.
 const EnvoyFileSchema = z.looseObject({
   $schema: z.string().optional(),
   dispatch: DispatchSectionSchema.optional(),
@@ -201,15 +195,10 @@ export type SessionSwitchSetting = { readonly enabled: boolean; readonly error: 
 
 type EnvoyFile = z.infer<typeof EnvoyFileSchema>;
 
-/** A `dispatch` section as written. */
 export type DispatchFileSettings = Readonly<z.infer<typeof DispatchSectionSchema>>;
 
-/** An `envoy` section as written, its `natsUrls` trimmed. */
 export type EnvoyFileSettings = Readonly<z.infer<typeof EnvoySectionSchema>>;
 
-/** A checkout's own `.envoy/envoy.json`: as written, or why it could not be used. It holds no
- * Envoy settings: an `envoy` section there is `envoyError`. Its failure is its own: Dispatch reads
- * it, Envoy never does. */
 export type CheckoutEnvoyConfig =
   | {
       readonly kind: "valid";
@@ -224,8 +213,6 @@ export type CheckoutEnvoyConfig =
     }
   | { readonly kind: "invalid"; readonly path: string; readonly error: string };
 
-/** A chosen file that does not exist: a dangling link's target and any old-file notice
- * (`missingConfigNotice`). */
 export interface MissingConfig {
   readonly link: string | null;
   readonly oldUserFileNotice?: string;
@@ -241,21 +228,14 @@ export type EnvoyConfig =
   | { readonly kind: "failed"; readonly path: string; readonly error: string }
   | {
       readonly kind: "read";
-      /** The file the harness rule chose (`envoyConfigPath`). */
       readonly path: string;
-      /** The chosen file's sections; empty when it does not exist. */
       readonly dispatch: DispatchFileSettings;
       readonly envoy: EnvoyFileSettings;
-      /** The checkout's own file, when the working directory has one. */
       readonly checkout: CheckoutEnvoyConfig | null;
-      /** Set when the chosen file does not exist. */
       readonly missing: MissingConfig | null;
-      /** Files found and not read, each naming its move: a checkout's `.opencode/envoy.json` while
-       * the checkout has no `.envoy/envoy.json`. */
       readonly warnings: readonly string[];
     };
 
-/** A chosen file that was read. */
 export type ReadEnvoyConfig = Extract<EnvoyConfig, { readonly kind: "read" }>;
 
 /** A section that is off: a `notice` says why when nothing is wrong (a file turns it off, or
@@ -288,7 +268,6 @@ type ParsedFile<Settings> =
   | { readonly kind: "invalid"; readonly reason: string }
   | { readonly kind: "valid"; readonly settings: Settings };
 
-/** Describe the first schema-validation issue, naming the file and offending key. */
 function describeSchemaIssue(filePath: string, error: z.ZodError): string {
   const issue = error.issues[0];
   if (!issue) return `${filePath}: invalid envoy.json`;
@@ -300,7 +279,6 @@ function describeSchemaIssue(filePath: string, error: z.ZodError): string {
   return `${filePath}: ${issue.path.join(".")}: ${issue.message}`;
 }
 
-/** A dangling link's target, for a chosen file that does not exist. */
 async function danglingLink(filePath: string): Promise<string | null> {
   try {
     return (await lstat(filePath)).isSymbolicLink() ? await readlink(filePath) : null;
@@ -309,7 +287,6 @@ async function danglingLink(filePath: string): Promise<string | null> {
   }
 }
 
-/** Whether anything is at `file`, as `existsSync` answers it: any error is nothing there. */
 async function exists(file: string): Promise<boolean> {
   try {
     await access(file);
@@ -359,13 +336,10 @@ async function parseFile<Settings>(
   return { kind: "valid", settings: parsed.data };
 }
 
-/** What a `!` command came to: its value, or why it gave none, and whether that was its running out
- * of time rather than ending on its own. */
 type CommandOutcome =
   | { readonly value: string }
   | { readonly failure: string; readonly timedOut: boolean };
 
-/** A kept outcome, and when it was kept. */
 type KeptOutcome = CommandOutcome & { readonly at: number };
 
 /** How long a `!` command's failure that ended on its own is kept before it runs again: a transient
@@ -564,7 +538,6 @@ export async function fileValue(
   return outcome.value;
 }
 
-/** The device a directory is on, as `stat` gives it, or undefined when it cannot be read. */
 export type DeviceOf = (directory: string) => Promise<number | undefined>;
 
 async function statDevice(directory: string): Promise<number | undefined> {
@@ -627,7 +600,6 @@ async function oldUserFileNotice(
     );
   }
 
-  // A relative directory chose no file here (`harnessDirectory` refuses it), so it is skipped.
   const profileFile = PLUGIN_HARNESSES.map((harness) => namedDirectory(harness, env)).some(
     (directory) =>
       directory !== undefined &&
@@ -651,8 +623,6 @@ async function oldUserFileNotice(
   return undefined;
 }
 
-/** The notice for a chosen file that does not exist, saying what is `off` for want of it, and
- * naming the link's target and any unread old user file (`readEnvoyConfig`). */
 export function missingConfigNotice(filePath: string, missing: MissingConfig, off: string): string {
   const link = missing.link === null ? "" : ` (a link to ${missing.link}, which does not exist)`;
   const old = missing.oldUserFileNotice === undefined ? "" : `; ${missing.oldUserFileNotice}`;
@@ -713,8 +683,6 @@ export async function readEnvoyConfig(
         : null,
     };
   }
-  // Whether the checkout's own file is there: what its read found, or, for one that could not be
-  // read or parsed, whether anything is at its path.
   const checkoutMissing =
     checkoutPath === resolvedChosen
       ? chosen.kind === "absent"
@@ -803,8 +771,6 @@ async function sessionSwitchSetting(
   }
   const parsed = z.object({ [section]: SessionSwitchSectionSchema }).safeParse(parsedJson);
   if (!parsed.success) {
-    // An unknown key is named as the other sections name one, and then the one key the section
-    // takes; any other issue is the switch's type.
     const unknownKey = parsed.error.issues[0]?.code === "unrecognized_keys";
     return stayOn(
       unknownKey

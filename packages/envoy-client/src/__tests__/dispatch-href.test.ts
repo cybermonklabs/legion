@@ -32,9 +32,6 @@ test("the issue's activity and conversation pages keep their own references", ()
   );
 });
 
-// The agent client's own rows of the dashboard's pages file: each tab that names its issue is its
-// reference, the singular document page is the document as the plural is, and a tab or a segment
-// the file does not name is no reference.
 test.each([
   ["/issues/CORE-1/verification", "dispatch://CORE-1/verification"],
   ["/issues/CORE-1/plan", "dispatch://CORE-1/plan"],
@@ -122,10 +119,6 @@ test.each([
   expect(parseDispatchRef(block ?? "")).toMatchObject({ kind: "block", id: slug, block: "é" });
 });
 
-// Every reference the client writes, its parser reads: each page the client turns into a
-// reference - each row of the shared table, each tab of the dashboard's pages file, each document
-// segment, the issue's own pages, and an ask's, a comment's and a message's - gives one that
-// `parseDispatchRef` reads (an agent conversation's upload, `parseAgentArtifactRef`).
 test.each([
   ...new Set([
     ...DISPATCH_HREF_REFERENCES.map((row) => row.href),

@@ -29,7 +29,6 @@ const makeDirectory = temporaryDirectories("dispatch-job-result");
 /** The variables that make Bun's fetch skip a proxy for the hosts they name. */
 const NO_PROXY_NAMES = ["NO_PROXY", "no_proxy"] as const;
 
-/** The row's folder: the job's HOME and the command's state directory. */
 let stateDir = "";
 beforeEach(() => {
   stateDir = makeDirectory();
@@ -66,7 +65,6 @@ describe("dispatch result --project, as a CI job writes it", () => {
   /** Whether the stand-in answers the write naming no key back, as something in Dispatch's place
    *  does: Dispatch's own answer to a keyed write always names it. */
   let unkeyed = false;
-  /** The result Dispatch stores for the job's write, as the route answers it. */
   const result = storedSpecResult(43, "pass", "", 1);
   const stored = routeAnswer<typeof result>("POST /api/v1/projects/{key}/results", result, 201);
   /** The answer of the write in Dispatch's own form, `body`, the stored result by default: the
@@ -169,7 +167,6 @@ describe("dispatch result --project, as a CI job writes it", () => {
     SPEC_COMMIT,
   ];
 
-  /** The command as its own process, as a job's step runs it. */
   async function spawnJob(
     argv: readonly string[],
     env: Record<string, string | undefined>
@@ -188,8 +185,6 @@ describe("dispatch result --project, as a CI job writes it", () => {
     return { code, stdout, stderr };
   }
 
-  /** The command in this process, under exactly `env`, with its one bound `bound` where a test
-   *  shortens it, and the write client's `fetchImpl` where a test watches its answers. */
   async function runJob(
     argv: readonly string[],
     env: Record<string, string | undefined>,
@@ -213,9 +208,6 @@ describe("dispatch result --project, as a CI job writes it", () => {
     return { code, stdout, stderr };
   }
 
-  /** Each row's wait on what the stand-ins were asked (`arrived`); every stand-in calls `asked`
-   *  once it has recorded a request, and so does the write client's fetch once an answer's
-   *  headers came (`answersHeard`). */
   const watches = new Set<{ readonly met: () => boolean; readonly resolve: () => void }>();
   let answersHeard = 0;
   function asked(): void {
@@ -225,7 +217,6 @@ describe("dispatch result --project, as a CI job writes it", () => {
       watch.resolve();
     }
   }
-  /** Settles once `met` holds of what the stand-ins were asked. */
   function arrived(met: () => boolean): Promise<void> {
     if (met()) return Promise.resolve();
     const { promise, resolve } = Promise.withResolvers<void>();
@@ -233,7 +224,6 @@ describe("dispatch result --project, as a CI job writes it", () => {
     return promise;
   }
 
-  /** Lets the event loop run `count` turns, moving no clock. */
   async function turns(count: number): Promise<void> {
     for (let turn = 0; turn < count; turn++) {
       const { promise, resolve } = Promise.withResolvers<void>();
@@ -242,16 +232,12 @@ describe("dispatch result --project, as a CI job writes it", () => {
     }
   }
 
-  /** The fake clock a row moves (`onFakeClock`). */
   interface FakeClock {
-    /** Moves the clock `ms` on, firing each timer due by then. */
     readonly advance: (ms: number) => void;
     /** The delay of the timer the code sets `index`th (from 0) since the clock started, once it
      *  has set it: each wait the call takes (`sleep`, a write's pause, its 20 s silence cut). */
     readonly timerSet: (index: number) => Promise<number>;
-    /** Settles once the call has ended. */
     readonly ended: Promise<void>;
-    /** How far the clock has moved since the call started. */
     readonly elapsed: () => number;
   }
 
@@ -339,14 +325,12 @@ describe("dispatch result --project, as a CI job writes it", () => {
     }
   }
 
-  /** Nothing went to the runner, the broker or Dispatch. */
   const sentNothing = () => {
     expect(runnerAsked).toEqual([]);
     expect(trades).toEqual([]);
     expect(written).toEqual([]);
   };
 
-  /** No token is in what the command printed, nor in the argument list it ran with. */
   const namesNoToken = (argv: readonly string[], stdout: string, stderr: string) => {
     for (const secret of SECRETS) {
       expect(stdout, secret).not.toContain(secret);
@@ -496,10 +480,6 @@ describe("dispatch result --project, as a CI job writes it", () => {
     }
   });
 
-  /** A proxy in front of the stand-in Dispatch that sends each request on, and closes the job's
-   *  connection in place of passing on the answer of each results write that `drops` names (by
-   *  its number, from 1), and of every other request when `dropOthers`: the write lands, and the
-   *  job hears nothing back. */
   function lossyProxy(drops: (write: number) => boolean, dropOthers: boolean) {
     let writes = 0;
     interface Link {
@@ -571,8 +551,6 @@ describe("dispatch result --project, as a CI job writes it", () => {
     }
   });
 
-  // The control: a connection refused before any request went out reached nothing, so the write
-  // stored nothing, and the command prints the transport error and no write_outcome_unknown.
   test("a write whose connection was refused prints no write_outcome_unknown", async () => {
     const closed = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
     const url = `http://127.0.0.1:${closed.port}`;
@@ -591,8 +569,6 @@ describe("dispatch result --project, as a CI job writes it", () => {
     expect(written).toEqual([]);
   });
 
-  // A landed write whose first answer the proxy drops is asked again under its key, and Dispatch
-  // answers KEY_COMMITTED: the old line, byte for byte, and exit 0.
   test("a landed write whose answer is lost and asked again still prints landed_without_answer", async () => {
     const proxy = lossyProxy((write) => write === 1, false);
     dispatchAnswer = () =>
@@ -776,8 +752,6 @@ describe("dispatch result --project, as a CI job writes it", () => {
     }, 30_000);
   }
 
-  // The controls of the rows above: the true stored result, on the same raw socket, is printed
-  // whole with its id; and a refusal, whatever its body, stays a refusal that stored nothing.
   test("a 201 whose whole body is the stored result prints it with its id and exits 0", async () => {
     const { seen, server } = answeringWhole(
       "201 Created",
@@ -891,7 +865,6 @@ describe("dispatch result --project, as a CI job writes it", () => {
   // proxy or a cache that answers one write with another's). The write may have reached Dispatch
   // behind what answered: write_outcome_unknown, exit 1. No content of the answer is compared.
   const { predicate, subject } = stored.attestation;
-  /** Another call's stored result: the job's own, its attestation changed as `change` says. */
   const another = (change: Partial<typeof stored.attestation>): typeof stored => ({
     ...stored,
     attestation: { ...stored.attestation, ...change },
@@ -1003,7 +976,6 @@ describe("dispatch result --project, as a CI job writes it", () => {
     }
   }, 30_000);
 
-  /** The results writes Dispatch got so far, the one it answers now included. */
   const posts = (): number => written.filter((seen) => seen.method === "POST").length;
   /** Dispatch's two answers of its check of a broker token that judged nothing, before any
    *  handler ran (`brokerTokenActor`): a spent bucket of checks, and a broker that answered
@@ -1072,8 +1044,6 @@ describe("dispatch result --project, as a CI job writes it", () => {
     }
   }, 30_000);
 
-  /** The one line a call turned away for its whole bound of `seconds` ends with: which turned
-   *  it away, then that answer's own words. */
   const turnedAwayLines = (seconds: number): Record<string, string> => ({
     "Dispatch's 429 of its token check": `Dispatch's check of the job's token turned the write away, and the ${seconds} s this command may take leave no time to ask again: BROKER_TOKEN_RATE_LIMITED: too many access tokens checked from this address; try again in 200ms`,
     "Dispatch's 503 for a broker that answered nothing": `Dispatch's check of the job's token turned the write away, and the ${seconds} s this command may take leave no time to ask again: BROKER_UNAVAILABLE: the secrets broker cannot be reached; try again in a minute`,
@@ -1625,13 +1595,11 @@ describe("dispatch result --project, as a CI job writes it", () => {
         `${"y".repeat(120)}…;`,
       ],
     ];
-    /** The arguments of the job's call with `value` after `flag`. */
     const withValue = (flag: string, value: string): string[] => {
       const argv = [...record];
       argv[argv.indexOf(flag) + 1] = value;
       return argv;
     };
-    /** The body of the last write Dispatch got, as the stand-in reads it to word its refusal. */
     const sent = (): Record<string, string> =>
       (written.at(-1)?.body ?? {}) as Record<string, string>;
     const refused = (code: string, error: string) =>
@@ -1813,7 +1781,6 @@ describe("dispatch result --project, as a CI job writes it", () => {
       ],
     ];
     const defaults = { dispatchAnswer };
-    /** One line per row that failed: its place, its value, and what was wrong with the output. */
     const failed: string[] = [];
     for (const [place, shows, run] of places) {
       for (const [name, value, text, json, excerpted] of values) {
@@ -1878,7 +1845,6 @@ describe("dispatch result --project, as a CI job writes it", () => {
   });
 
   test("posts the body {commit, check, verdict, observed} and nothing else", async () => {
-    // A person's bearer in the job's environment is not what the job writes with.
     const env = { ...jobEnvironment(), DISPATCH_TOKEN: fixtureSecret("person") };
     const observed = "panic: test timed out after 10m0s";
     const withObserved = await runJob(

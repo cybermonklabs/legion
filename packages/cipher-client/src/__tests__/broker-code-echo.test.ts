@@ -1,18 +1,8 @@
-// A failing test for #4140 at bfb0e7dfeb, found by the acceptance (AcceptE2-2): a broker refusal
-// shows the broker's `error` code whenever it reads as an OAuth code (`^[a-z][a-z0-9_]{0,63}$`),
-// and a broker can put there the subject token it was sent, lowercased, which the case-sensitive
-// scrub of held secrets cannot see. On the real stack (row x-code-lowercased-token), pi-envoy's
-// notice and the Claude Code channel server's failure line both carried 60 characters of the
-// token's signature this way. The code is to show only when it is one of the OAuth codes the
-// clients handle; any other prints as a fixed "unrecognised error code" with its length. Put it in
-// packages/cipher-client/src/__tests__/ and run `bun test src/__tests__/broker-code-echo.test.ts`
-// in packages/cipher-client.
 import { describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { newDpopKey } from "../dpop";
 import { BrokerTokenClient } from "../token-client";
 
-/** What the broker answered with, and what the client's error says. */
 async function refusedWith(code: (signature: string) => string) {
   const subject = `eyJhbGciOiJSUzI1NiJ9.${randomBytes(24).toString("base64url")}.${randomBytes(48).toString("base64url")}`;
   const signature = subject.split(".")[2] as string;
@@ -52,8 +42,6 @@ describe("a broker refusal's error code", () => {
     const { subject, sent, received, failure } = await refusedWith(
       (signature) => `x${signature.toLowerCase().replace(/-/g, "").slice(0, 59)}`
     );
-    // The row can fail for the leak: the broker was sent the token, the code it answered reads as
-    // an OAuth code, and the trade failed.
     expect(received).toContain(subject);
     expect(sent).toMatch(/^[a-z][a-z0-9_]{0,63}$/);
     expect(failure).not.toBe("traded");

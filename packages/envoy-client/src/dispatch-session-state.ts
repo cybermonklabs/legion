@@ -75,7 +75,6 @@ function ensureDirectory(dir: string): void {
   mkdirSync(dir, { recursive: true, mode: PRIVATE_DIR });
 }
 
-/** A file's text, or undefined when it is not there. */
 function readIfPresent(path: string): string | undefined {
   try {
     return readFileSync(path, "utf-8");
@@ -133,7 +132,6 @@ function writeMemory(dir: string, sessionId: string, follows: Set<string>): void
 /** What one call leaves in the ledger, before `at` is added. */
 export type ResultInput = Omit<ResultEntry, "at">;
 
-/** Appends one call's result, with `at` added, to the ledger as one JSON line. */
 export function appendResult(dir: string, entry: ResultInput): void {
   ensureDirectory(dir);
   writeResult(dir, entry);
@@ -144,7 +142,6 @@ function writeResult(dir: string, entry: ResultInput): void {
   appendFileSync(join(dir, "results.jsonl"), `${JSON.stringify(line)}\n`, { mode: PRIVATE_FILE });
 }
 
-/** What one call leaves behind: its ledger line, then the session's memory. */
 export function recordOutcome(
   dir: string,
   sessionId: string,
@@ -190,7 +187,6 @@ export function readResultsSince(
       try {
         entries.push(JSON.parse(line) as ResultEntry);
       } catch (error) {
-        // Counted only for a line to name, through the descriptor already open.
         firstLine ??= linesBefore(fd, offset) + 1;
         onMalformed(
           `${path}:${firstLine + index}: skipped a ledger line that is not JSON (${messageFor(error)})`
@@ -203,7 +199,6 @@ export function readResultsSince(
   return { entries, offset: offset + complete };
 }
 
-/** How many lines of the open file end before byte `offset`. */
 function linesBefore(fd: number, offset: number): number {
   const prefix = Buffer.alloc(offset);
   readSync(fd, prefix, 0, offset, 0);
@@ -212,7 +207,6 @@ function linesBefore(fd: number, offset: number): number {
   return count;
 }
 
-/** The ledger's size in bytes, 0 when there is none: a reader starting there sees only later calls. */
 export function resultsEnd(dir: string): number {
   try {
     return statSync(join(dir, "results.jsonl")).size;
@@ -222,7 +216,6 @@ export function resultsEnd(dir: string): number {
   }
 }
 
-/** Writes a picture under `pictures/<sha256 first 16 hex>.<ext>`, once; returns its path and size. */
 export function writePicture(dir: string, image: ToolImage): { path: string; bytes: number } {
   const bytes = Buffer.from(image.data, "base64");
   const name = createHash("sha256").update(bytes).digest("hex").slice(0, 16);
@@ -232,7 +225,6 @@ export function writePicture(dir: string, image: ToolImage): { path: string; byt
   try {
     writeFileSync(path, bytes, { mode: PRIVATE_FILE, flag: "wx" });
   } catch (error) {
-    // The same bytes, already written under their hash.
     if (!hasErrnoCode(error, "EEXIST")) throw error;
   }
   return { path, bytes: bytes.length };
@@ -247,13 +239,11 @@ export function writeLongOutput(dir: string, text: string): string {
   return path;
 }
 
-/** Writes the session's title to `title`, atomically: a concurrent read sees the old or the new. */
 export function writeSessionTitle(dir: string, title: string): void {
   ensureDirectory(dir);
   writeAtomically(join(dir, "title"), title);
 }
 
-/** The session's title, or undefined when the file is missing or empty. */
 export function readSessionTitle(dir: string): string | undefined {
   return readIfPresent(join(dir, "title")) || undefined;
 }

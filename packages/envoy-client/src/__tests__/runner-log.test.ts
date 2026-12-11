@@ -36,8 +36,6 @@ describe("printable", () => {
     );
   });
 
-  // strconv.Quote's other forms: the short escapes \a, \b, \f and \v, \xNN for the rest of C0,
-  // and \UNNNNNNNN for a format character outside the basic plane.
   test("writes every escape as strconv.Quote writes it", () => {
     expect(printable("\u0000\u0007\b\f\u000b\u001f")).toBe("\\x00\\a\\b\\f\\v\\x1f");
     expect(printable("a\u{e0001}b")).toBe("a\\U000e0001b");

@@ -43,9 +43,7 @@ const ALGORITHM = "ES256";
 export const CONNECTION_PROOF_METHOD = "CONNECT";
 export const CONNECTION_PROOF_TARGET = "nats:connect";
 
-/** One proof's subject: the request it is signed for. */
 export interface ProofRequest {
-  /** The HTTP method, uppercased into the `htm` claim. */
   readonly method: string;
   /**
    * The request's URL. Its user info, query and fragment are dropped: `htu` is the target URI
@@ -72,9 +70,7 @@ export interface ConnectionProofRequest {
 
 /** A DPoP key: the proofs it signs, and the public half the broker records. */
 export interface DpopKey {
-  /** The public half, as it is embedded in every proof's header. It carries no `d` member. */
   readonly publicJwk: JWK;
-  /** One compact proof for `request`. */
   proof(request: ProofRequest): Promise<string>;
   /**
    * The proof a NATS connection presenting `accessToken` carries in its CONNECT's signature
@@ -164,7 +160,6 @@ function publicJwkOf(privateKey: KeyObject, name: string): JWK {
   return { kty, crv, x, y };
 }
 
-/** A key of this process's own, made here and held nowhere else. */
 export async function newDpopKey(): Promise<DpopKey> {
   const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
   return dpopKeyOf(privateKey, "this process's key");

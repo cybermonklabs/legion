@@ -149,8 +149,6 @@ function summary(row: Row) {
   };
 }
 
-/** An issue as `GET /api/v1/issues/{key}` answers it: the issue the route's own answer carries,
- *  as the template, with this row's fields and its children. */
 function details(row: Row) {
   const template = changed.body.issue as Record<string, unknown>;
   return {
@@ -175,13 +173,10 @@ function details(row: Row) {
   };
 }
 
-/** What the listing answers next: the project's issues, or many of them for a long output. */
 let listing: readonly Row[] = ACME;
 /** What the status change route answers next, or no route, as a build older than it does. */
 let statusChange: Answer | "no route" = changed;
-/** What a PATCH answers next: the issue, or a refusal. */
 let patchAnswer: Answer | undefined;
-/** What a create answers next. */
 let createAnswer: Answer | undefined;
 
 /** The comment Dispatch's system actor writes on a child an option removed from its parent, in
@@ -215,7 +210,6 @@ const server = Bun.serve({
       const answer = (sent: Answer): Response => Response.json(sent.body, { status: sent.status });
       if (pathname === "/api/v1/issues" && request.method === "GET") {
         const rows = listing.map(summary);
-        // A request with a page's limit is answered a page, and one without the unpaged array.
         if (!searchParams.has("limit")) return Response.json(rows);
         return Response.json({
           issues: rows,
@@ -317,7 +311,6 @@ async function run(
   return { code, stdout, stderr };
 }
 
-/** The one request of `method` to `path`, which must be the only one the run made. */
 function sent(method: string, path: string): Recorded {
   const matching = requests.filter((request) => request.method === method && request.path === path);
   expect(
@@ -327,7 +320,6 @@ function sent(method: string, path: string): Recorded {
   return matching[0] as Recorded;
 }
 
-/** Every request the run made, as `METHOD path`, in the order it made them. */
 function made(): string[] {
   return requests.map((request) => `${request.method} ${request.path}`);
 }
@@ -411,9 +403,6 @@ describe("dispatch issue-update with an option of the status change", () => {
     expect(requests).toEqual([]);
   });
 
-  // The same holds when the call names no owner: with no --issue and no LEGION_ISSUE, a document
-  // named rows.jsonl breaks the owner part of dispatch artifact's rule and its Markdown-name part.
-  // Supplying the owner alone still leaves the name, so the first refusal names both.
   test("dispatch artifact with no owner and a name that is not Markdown names both problems before anything is sent", async () => {
     const { code, stdout } = await run(["artifact", "--name", "rows.jsonl", "--content", "c"]);
 
@@ -439,9 +428,6 @@ describe("dispatch issue-update with an option of the status change", () => {
     expect(requests).toEqual([]);
   });
 
-  // The same holds for a second command whose schema requires issue: a request for changes with
-  // no reason and no owner names the missing reason (`REVIEW_REASON_RULE` in
-  // packages/contracts/src/dispatch-tools.ts) beside the missing issue.
   test("review with no owner, --verdict changes_requested and no --reason names both problems before anything is sent", async () => {
     const { code, stdout } = await run([
       "review",
@@ -475,7 +461,6 @@ describe("dispatch issue-update with an option of the status change", () => {
   });
 
   test("issue-update --unlink-children sends the status change and no PATCH", async () => {
-    // The fixture's call passed include_parent too: this one is answered its unlink alone.
     statusChange = entriesOf(changed, ["ACME-3", "ACME-2"]);
     const { code, stdout } = await run([
       "issue-update",
@@ -503,8 +488,6 @@ describe("dispatch issue-update with an option of the status change", () => {
       ["ACME-3: unlinked from ACME-2", "ACME-2: status todo -> in_progress", ""].join("\n")
     );
 
-    // The fixture's own call, both options, prints each issue it changed in the order its steps
-    // ran.
     requests.length = 0;
     statusChange = changed;
     const both = await run([
@@ -540,8 +523,6 @@ describe("dispatch issue-update with an option of the status change", () => {
     ]);
 
     expect(code).toBe(0);
-    // The issues above ACME-2 are read one parent at a time, and ACME-1 is its root: no listing of
-    // the project.
     expect(made()).toEqual([
       "GET /api/v1/issues/ACME-2",
       "GET /api/v1/issues/ACME-1",
@@ -716,12 +697,7 @@ describe("a PARENT_STATUS_CONFLICT", () => {
     },
   };
 
-  // Whichever command Dispatch refuses, the CLI prints the refusal, each issue that holds the
-  // rule as `KEY [status] title`, and what the refused command's caller does next, and exits 1,
-  // as it prints a near copy's refusal: `dispatch issue-update` names its flags that move the
-  // issues, and a create under a done parent says how to reopen it or file elsewhere.
   test("a PARENT_STATUS_CONFLICT prints each issue that holds it", async () => {
-    // The PATCH's refusal, which carries no `changed`, after the close's reason landed.
     const { changed: _, ...patchRefusal } = conflict.body;
     patchAnswer = { status: conflict.status, body: patchRefusal };
     const patch = await run([
@@ -792,7 +768,6 @@ describe("a PARENT_STATUS_CONFLICT", () => {
       /\bdispatch issue-update --issue ACME-4 --status in_progress --include-parent\b/
     );
 
-    // The same refusal of `dispatch issue-update` names the flag that command takes.
     const reopenRefusal = doneParentRefusal("ACME-5");
     patchAnswer = reopenRefusal;
     const reopen = await run(["issue-update", "--issue", "ACME-5", "--status", "in_progress"]);
@@ -1004,7 +979,6 @@ describe("a PARENT_STATUS_CONFLICT", () => {
   // flags that move it, with no line that says the credential is refused a step. This holds
   // whether the call names its issue by --issue or by LEGION_ISSUE.
   test("a refusal naming an issue of another project prints the lines of one naming an issue of the call's own project", async () => {
-    /** The lines `argv` prints, under `host`, when Dispatch refuses it with `refusal`. */
     const printed = async (
       refusal: Answer,
       argv: readonly string[],
@@ -1016,8 +990,6 @@ describe("a PARENT_STATUS_CONFLICT", () => {
       return refused.stdout.split("\n");
     };
 
-    // A status change of ACME-5 refused for its parent, which --include-parent would move: ACME-4,
-    // of its own project, or BETA-1, of another.
     const ownParent = doneParentRefusal("ACME-5");
     const otherParent: Answer = {
       status: 409,
@@ -1048,9 +1020,6 @@ describe("a PARENT_STATUS_CONFLICT", () => {
       ]);
     }
 
-    // A status change of ACME-4 refused for its child, which --unlink-children and
-    // --include-children would write, alone and beside a reparent: ACME-5, of its own project, or
-    // BETA-7, of another.
     const childRefusal = (key: string, title: string): Answer => ({
       status: 409,
       body: {
@@ -1088,7 +1057,6 @@ describe("dispatch issues --json", () => {
 
     expect(code).toBe(0);
     expect(sent("GET", "/api/v1/issues").search).toBe("?project=ACME&limit=50&offset=0");
-    // One object and nothing else, on one line.
     const printed = JSON.parse(stdout) as {
       readonly issues: readonly Record<string, unknown>[];
       readonly total: number;
@@ -1123,7 +1091,6 @@ describe("dispatch issues --json", () => {
     }));
     const claude = { DISPATCH_HOST: "claude", CLAUDE_CODE_SESSION_ID: "ses-long" };
 
-    // The control: the same listing as lines is cut on that host.
     const lines = await run(["issues", "--project", "ACME", "--all"], claude);
     expect(lines.code).toBe(0);
     expect(lines.stdout).toContain("(the full result, ");

@@ -32,10 +32,8 @@ export const defaultExec: ExecFn = (file, args, { cwd, signal }) => {
   return call;
 };
 
-/** How long the repository lookup waits for jj, and then for git, to name the cwd's remotes. */
 const REMOTE_LOOKUP_MS = 5_000;
 
-/** How long a caller waits for tmux to name the pane before it goes on without the answer. */
 export const TMUX_PANE_LOOKUP_MS = 1_000;
 
 /** The coding-agent hosts that ship a `dispatch` tool. Each plugin asserts its own value. */
@@ -66,9 +64,6 @@ export type ExecAttempt =
   | { readonly ok: true; readonly stdout: string }
   | { readonly ok: false; readonly failure: ExecFailure };
 
-/** One bounded shell-out: its stdout, or the failure when it fails or has not answered within
- *  `limitMs`. At the bound the call's signal is aborted and nothing waits for an exec that
- *  ignores it. */
 export async function tryExec(
   exec: ExecFn,
   file: string,
@@ -111,7 +106,6 @@ function parseRemoteList(stdout: string): ReadonlyMap<string, string> {
   return remotes;
 }
 
-/** `origin` wins; otherwise exactly one non-`upstream` remote; otherwise none. */
 function selectRemoteUrl(remotes: ReadonlyMap<string, string>): string | null {
   const origin = remotes.get("origin");
   if (origin) return origin;
@@ -119,8 +113,6 @@ function selectRemoteUrl(remotes: ReadonlyMap<string, string>): string | null {
   return candidates.length === 1 ? (candidates[0]?.[1] ?? null) : null;
 }
 
-// Host match is case-insensitive; https remotes may carry userinfo
-// (`user@` or `x-access-token:…@`) ahead of the host.
 const GITHUB_REMOTE_PATTERNS = [
   /^https:\/\/(?:[^@/\s]+@)?github\.com\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/i,
   /^git@github\.com:([^/]+)\/([^/]+?)(?:\.git)?\/?$/i,

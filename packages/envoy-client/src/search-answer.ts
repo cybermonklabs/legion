@@ -18,7 +18,6 @@ import { leftOutWords } from "./dispatch-commands/as-of";
 import { linkFor } from "./dispatch-commands/links";
 import { dispatchDocumentRef } from "./dispatch-owner";
 
-/** The "showing a-b of N" phrasing a paged tool result builds from its offset, row count, and total. */
 export function pageSummaryText(offset: number, count: number, total: number): string {
   return `showing ${offset + 1}-${offset + count} of ${total}`;
 }
@@ -121,7 +120,6 @@ export function askStateLines(ask: SearchAsk | undefined): string[] {
   }
 }
 
-/** One hit as text: its line, then, for an ask, where the ask stands. */
 function searchResultLine(
   result: SearchResult,
   linkBase: string | undefined,

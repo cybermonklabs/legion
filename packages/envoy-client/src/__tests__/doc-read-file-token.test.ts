@@ -29,12 +29,10 @@ import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const makeDirectory = temporaryDirectories("doc-read-file-token");
 
-/** The Dispatch bearer each command is handed. */
 const TOKEN = fixtureSecret("dsp");
 
 const hexOf = (digit: string) => digit.repeat(64);
 
-/** A version as Dispatch states it: its hash, and its token where `token` is true. */
 const version = (number: number, mime: string, size: number, digit: string, token = true) => ({
   number,
   mime,
@@ -46,8 +44,6 @@ const version = (number: number, mime: string, size: number, digit: string, toke
 /** The eight bytes every PNG starts with, which is what makes these bytes a picture. */
 const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
-/** The stored bytes of sweep.json's two versions: the second ends with a line feed, which the
- *  read must keep as the file's last byte. */
 const SWEEP = ['{"rows":1}', '{"rows": [1, 2]}\n'] as const;
 
 /** A file that begins with a UTF-8 byte order mark, which the read keeps. */
@@ -99,7 +95,6 @@ const issue = {
       versions: [version(1, "text/plain", 5, "7")],
     },
     {
-      // What a Dispatch that states no token for a file's version answers.
       id: "file-11",
       slug: "old-txt",
       name: "old.txt",
@@ -133,7 +128,6 @@ beforeEach(() => {
   resetAdviceMemory();
 });
 
-/** A Dispatch that answers DSP-1's ordinary uploads and their versions, and nothing else. */
 const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) => {
   const request = new Request(input, init);
   const { pathname } = new URL(request.url);
@@ -175,12 +169,9 @@ async function run(argv: readonly string[]): Promise<{ code: number; stdout: str
   return { code, stdout };
 }
 
-/** The read's second line, where the header names the version's hash. */
 const secondLine = (stdout: string) => stdout.split("\n")[1];
 
 describe("dispatch doc-read of an uploaded file or picture", () => {
-  // R1: the latest version's token on the header's second line, and after the header's blank
-  // line the stored file whole, ending where it ends.
   test("prints the highest-numbered version's token and bytes when the version list is unsorted", async () => {
     const { code, stdout } = await run([
       "doc-read",
@@ -240,7 +231,6 @@ describe("dispatch doc-read of an uploaded file or picture", () => {
     expect(secondLine(stdout)).toBe(`Document token: sha256:${hexOf("5")}`);
   });
 
-  // R1: the text after the header is the stored file, so a leading byte order mark stays.
   test("keeps a file's leading byte order mark", async () => {
     const { code, stdout } = await run(["doc-read", "--issue", "DSP-1", "--artifact", "bom-txt"]);
 

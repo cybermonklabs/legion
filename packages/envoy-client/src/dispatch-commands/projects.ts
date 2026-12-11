@@ -31,7 +31,6 @@ function architectureSyncLines(project: string, source: ArchitectureSource): str
   ].join("\n");
 }
 
-/** `dispatch project`: open a project. */
 export async function projectCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, linkBase } = context;
   let project: CreatedProject;
@@ -70,8 +69,6 @@ export async function projectCommand(context: CommandContext): Promise<DispatchT
   };
 }
 
-/** `dispatch projects`: every project Dispatch holds, by key. A project whose proven-sessions
- *  setting is on says so on its line. */
 export async function projectsCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { client } = context;
   const rows = await client.listProjects();
@@ -90,7 +87,6 @@ export async function projectsCommand(context: CommandContext): Promise<Dispatch
   };
 }
 
-/** `dispatch project-update`: turn a project's proven-sessions setting on or off. */
 export async function projectUpdateCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor } = context;
   const key = stringArg(args, "project");
@@ -113,7 +109,6 @@ export async function projectUpdateCommand(context: CommandContext): Promise<Dis
   };
 }
 
-/** `dispatch architecture-sync`: import one project's architecture model from its sources. */
 export async function architectureSyncCommand(
   context: CommandContext
 ): Promise<DispatchToolResult> {

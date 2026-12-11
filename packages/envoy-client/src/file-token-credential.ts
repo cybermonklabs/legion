@@ -14,12 +14,9 @@ import type { RequestCredential } from "./bearer";
 import { httpUrl } from "./envoy-config";
 import { sendable } from "./secret-file";
 
-/** Names the file that holds the broker access token, alone; whitespace around it is trimmed. */
 export const TOKEN_FILE_VAR = "DISPATCH_BROKER_TOKEN_FILE";
-/** Names the file that holds the token's P-256 private key, as one PKCS#8 PEM block. */
 export const DPOP_KEY_FILE_VAR = "DISPATCH_BROKER_DPOP_KEY_FILE";
 
-/** The two files, as the settings name them. */
 export interface TokenFiles {
   readonly tokenFile: string;
   readonly keyFile: string;
@@ -66,7 +63,6 @@ function tokenIn(filePath: string): string {
   return holdSecret(token);
 }
 
-/** The key in `filePath`: a P-256 key in one PKCS#8 PEM block. */
 async function keyIn(filePath: string): Promise<DpopKey> {
   const pem = readNamed(DPOP_KEY_FILE_VAR, filePath).trim();
   if (!PKCS8_PEM.test(pem)) {

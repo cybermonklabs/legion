@@ -104,7 +104,6 @@ export interface DispatchToolResult {
    *  or a bodiless 204's none. `text` then says what it is, and `details` records it without its
    *  bytes. */
   readonly body?: Uint8Array;
-  /** Pictures the model is shown after the text, in the order the text names them. */
   readonly images?: readonly ToolImage[];
   /** What the caller should hear beside the result rather than in it: the dispatch CLI writes
    *  each line to stderr. The text already says what the reader needs. */
@@ -116,20 +115,10 @@ export interface DispatchToolResult {
   readonly refused?: boolean;
 }
 
-/**
- * What a command's dry-run step (`DispatchCommand.dryRun`, table.ts) is handed once the call's own
- * argument check has passed: what the step needs to ask Dispatch what the call asks before it
- * writes, under the dry run's deadline.
- */
 export interface DryRunContext {
-  /** The command's tool name, which its refusals name. */
   readonly tool: string;
-  /** The arguments as the call's check parsed them. */
   readonly args: ToolArguments;
-  /** The directory the call resolves a relative file path against, as the call does. */
   readonly cwd: string;
-  /** The bytes of the upload's Markdown `--path` file as the CLI read and checked them once the
-   *  flags were read (`documentFileRead`), which the step checks in place of a read. */
   readonly uploadBytes?: Uint8Array<ArrayBuffer>;
   /**
    * The client the call builds, from the session's Dispatch as the call resolves it. It stops at
@@ -142,7 +131,6 @@ export interface DryRunContext {
    * request is a `dispatch result` record's, which runs as the record does (`dryRunAsksDispatch`).
    */
   readonly client: () => DispatchClient;
-  /** Aborts once `deadlineMs` have passed, so a failure after it is the deadline's. */
   readonly deadline: AbortSignal;
   readonly deadlineMs: number;
 }
@@ -202,11 +190,8 @@ export interface OwnerResolution {
   readonly ownerMissing?: true;
 }
 export interface CheckedCall {
-  /** Every problem the check found; the call is refused once, listing them all. */
   readonly problems: string[];
   readonly owner: OwnerResolution;
-  /** The arguments as the schema parsed them: the owner-resolved ones when it refused them, or
-   *  when it parsed them with the stand-in issue. */
   readonly args: ToolArguments;
   readonly pictures: LocalPicture[];
 }
@@ -284,7 +269,6 @@ export function defined<K extends string, V>(name: K, value: V | undefined): { [
   return (value === undefined ? {} : { [name]: value }) as { [P in K]?: V };
 }
 
-/** A list of strings an argument carries, or nothing when it carries none. */
 export function optionalStringArray(
   args: Record<string, unknown>,
   name: string
@@ -304,7 +288,6 @@ export function optionalPriority(
   return typeof value === "number" ? (value as IssuePriority) : undefined;
 }
 
-/** A `priority` filter list as the issue list takes it: null, meaning no priority, is `none`. */
 export function optionalPriorityFilter(
   args: Record<string, unknown>,
   name: string
@@ -345,14 +328,9 @@ export function asObject(value: unknown): Record<string, unknown> | null {
  */
 export interface SessionContext {
   readonly input: ExecuteDispatchToolInput;
-  /** The arguments as the tool's schema parsed them. */
   readonly args: ToolArguments;
-  /** The owner the check resolved, and the arguments its ref filled. */
   readonly ownerArguments: OwnerResolution;
-  /** The pictures the call's `images` argument names, read from disk by the check. */
   readonly pictures: LocalPicture[];
-  /** The API's own address, which an unreachable server is named by: the configured URL where it
-   *  is a plain http(s) URL, and otherwise its fixed phrase (`urlForText`). */
   readonly configUrl: string;
   /**
    * The base of every link a command prints, to Dispatch's dashboard as people open it: the public
@@ -386,13 +364,9 @@ export interface SessionContext {
 export interface CommandContext extends SessionContext {
   readonly client: DispatchClient;
   readonly actor: Actor;
-  /** The call's owner, an issue reference resolved to the issue's key. */
   readonly owner: Owner | null;
-  /** The owner, refused when the call names none. */
   documentOwner(): Owner;
-  /** The document `reference` names under `owner`, read as the call's own reference reads it. */
   resolveDocument(owner: Owner, reference: string | undefined): Promise<ResolvedArtifact>;
-  /** The issue the call acts on, refused when its owner is not an issue. */
   issue(): string;
   /**
    * The text a call posts with its pictures, each uploaded first to the owner the address names.
@@ -404,7 +378,6 @@ export interface CommandContext extends SessionContext {
     owner: string,
     upload: (upload: CreateArtifactInput) => Promise<ArtifactUploadResponse>
   ): Promise<string>;
-  /** An ask or comment uploads to the project of the project document it is on, else to its issue. */
   writePictures(resolved: ResolvedArtifact | undefined, text: string): Promise<string>;
   /**
    * The pictures this host session was already shown: `dispatch_read` names them instead of
@@ -413,13 +386,8 @@ export interface CommandContext extends SessionContext {
   readonly shown: Set<string> | undefined;
 }
 
-/**
- * What a read command is handed (`reads` in the command table): its context, and whoami's answer
- * with the cut it reads at, read before any other request (`readAtCut`).
- */
 export type ReadingContext<C extends SessionContext> = C & { readonly reading: Reading };
 
-/** One Dispatch command: the whole of what `dispatch <command>` does, after the check passed. */
 export type DispatchCommand = (context: CommandContext) => Promise<DispatchToolResult>;
 
 /** One `DispatchClient` of `input`'s server, credential and fetch, with its signal, its write

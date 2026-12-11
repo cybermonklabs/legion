@@ -30,7 +30,6 @@ afterEach(() => {
   }
 });
 
-/** A named pipe at the login's path, in a directory of this test's own, mode 0700. */
 function pipeAtTheLoginPath(): string {
   const dir = join(makeDirectory(), "legion");
   Bun.spawnSync(["mkdir", "-m", "700", "-p", dir]);
@@ -64,7 +63,6 @@ test("an approved login whose path is a named pipe settles and names its credent
     () => null,
     (error: unknown) => error as Error
   );
-  // Never kept in a pipe: the person is told the credential the broker holds live.
   expect(settled).not.toBeNull();
   expect(settled?.message).toContain(STAND_IN_CREDENTIAL);
 }, 10_000);

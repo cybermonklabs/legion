@@ -16,16 +16,6 @@ import { executeDispatchTool } from "../dispatch-execute";
 import { DispatchNoRouteError } from "../dispatch-http";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
-// `dispatch steps --issue <KEY>`: the tasks of an issue and the steps that ran on it, as Dispatch's
-// `GET /api/v1/issues/{key}/steps` answers them: one header line; where the records of the
-// issue's newest run name an experiment, the line `Experiment <experiment>: variant <variant>.`;
-// then each task in turn. A task of the plan prints one line of its needs and its planned steps
-// before its runs, and each run prints one line. The format cases drive `executeDispatchTool` over
-// the shared fake Dispatch (`test/fake-dispatch.ts`) as a fetch, so each reads the text and the
-// details a host is handed; the command-line cases drive the real CLI against that fake on a
-// loopback port, and read its exit code and output.
-
-/** The implementer's run of LEG-1's step 2: ended, with its model and its report. */
 const implementer: StepRecord = {
   id: "3f0c8a52-6d1e-5b7a-9c2d-4e8f1a6b7c90",
   issue: "LEG-1",
@@ -267,11 +257,8 @@ const config = {
   error: null,
 };
 
-/** The one route the command reads. */
 const STEPS_PATH = "/api/v1/issues/LEG-1/steps";
 
-/** `dispatch steps --issue LEG-1` over `dispatch`, a fake Dispatch as a fetch. The client waits
- *  no time before it asks again a request Dispatch answered with no route. */
 function runSteps(dispatch: FakeDispatchFetch) {
   return executeDispatchTool({
     tool: "dispatch_steps",
@@ -289,8 +276,6 @@ function runSteps(dispatch: FakeDispatchFetch) {
   });
 }
 
-/** `dispatch steps --issue LEG-1` over a fake Dispatch whose steps route answers `answer`: the
- *  result, and each request the fake saw as `<method> <pathname>`. */
 async function readSteps(answer: IssueSteps) {
   const dispatch = fakeDispatchFetch({ routes: { [STEPS_PATH]: answer } });
   const result = await runSteps(dispatch);
@@ -338,11 +323,9 @@ describe("dispatch steps", () => {
   // answered, by the record.
   test("the five records end in their set model and their answers", async () => {
     const records: readonly StepRecord[] = [
-      // Only the fields a record held before the set model and the answers, and the model X.
       { ...implementer, id: "0a1b2c3d-4e5f-5a6b-8c7d-9e0f1a2b3c4d", model: "X" },
       // Still running: only the end writes the set model and the answers.
       { ...tester, id: "1b2c3d4e-5f6a-5b7c-9d8e-0f1a2b3c4d5e" },
-      // Set to A, with no counts.
       {
         ...implementer,
         id: "2c3d4e5f-6a7b-5c8d-8e9f-1a2b3c4d5e6f",
@@ -350,7 +333,6 @@ describe("dispatch steps", () => {
         model: "A",
         set_model: "A",
       },
-      // Set to A, which answered 41 calls, and B 3.
       {
         ...implementer,
         id: "3d4e5f6a-7b8c-5d9e-9f0a-2b3c4d5e6f7a",
@@ -362,7 +344,6 @@ describe("dispatch steps", () => {
           { model: "B", calls: 3 },
         ],
       },
-      // Set to A, with no call, so no model answered last.
       {
         ...implementer,
         id: "4e5f6a7b-8c9d-5e0f-8a1b-3c4d5e6f7a8b",
@@ -432,9 +413,6 @@ describe("dispatch steps", () => {
     );
   });
 
-  // An issue a draw put in an experiment names the experiment and the variant drawn on each of its
-  // records, and the read prints them once, above its steps; an issue whose records name none
-  // prints no such line (the first row above).
   test("an issue in an experiment prints its variant once, above its steps", async () => {
     const drawn = { experiment: "planning", variant: "b" };
     const answer: IssueSteps = {
@@ -492,8 +470,6 @@ describe("dispatch steps", () => {
     expect(result.text.split("\n")[1]).toBe("Experiment planning: variant b.");
   });
 
-  // The line keeps its columns and prints no rating; the details a host is handed are the
-  // records as Dispatch answered them, so a retro's rating and its reason reach it.
   test("a retro's rating and its reason reach the details, and its line keeps the columns", async () => {
     const answer: IssueSteps = {
       issue: "LEG-1",
@@ -647,7 +623,6 @@ describe("dispatch steps", () => {
     // @ts-expect-error - a kind Dispatch never stores is no kind.
     const notStored: StepRecord["kind"] = "pause";
     void notStored;
-    // The implementer runs the retro, at place 0 and of no type, and names no report.
     const retro: StepRecord = {
       ...implementer,
       id: "6e8a0c2e-4b6d-5f8a-9c1e-3a5c7e9b1d47",
@@ -693,8 +668,6 @@ describe("dispatch steps", () => {
     expect(result.details).toEqual({ issue: "LEG-1", tasks: answer.tasks });
   });
 
-  // The text leaves out where a run sent its task back and the report it named; the details hold
-  // every field of every record as Dispatch answered it.
   test("the details hold each record whole, a destination of 0 and a report, and neither", async () => {
     const answer: IssueSteps = {
       issue: "LEG-1",
@@ -709,10 +682,6 @@ describe("dispatch steps", () => {
     expect(result.details).toEqual({ issue: "LEG-1", tasks: answer.tasks });
   });
 
-  // The tasks of the plan come first, each on a line naming the tasks it needs and each step the
-  // plan gives it at the state Dispatch answers for it, before its runs; a task with no planned
-  // step prints its runs alone. The fault is a task or a step of the plan the reader cannot see;
-  // the control is the command that prints the runs alone, under which no `task` line shows.
   test("each task of the plan prints its needs and the state of each planned step", async () => {
     const implementing: StepRecord = {
       ...implementer,
@@ -918,7 +887,6 @@ describe("dispatch steps", () => {
     );
   });
 
-  // The generated type lets one task's own list be null too, which reads as a task with no run.
   test("a task whose list of runs is null holds no run, beside a task that holds one", async () => {
     const answer: IssueSteps = {
       issue: "LEG-1",
@@ -960,8 +928,6 @@ describe("dispatch steps on the command line", () => {
     stateDir = makeDirectory();
   });
 
-  /** A fake Dispatch on a loopback port of its own, answering as `options` say, which the hook
-   *  above stops when the row ends. */
   function dispatchServing(options: FakeDispatchOptions): FakeDispatchServer<unknown> {
     const server = startFakeDispatch(options);
     servers.push(server);
@@ -1010,7 +976,6 @@ describe("dispatch steps on the command line", () => {
       const { code, stdout } = await run(server, argv);
 
       expect(code, label).toBe(0);
-      // The run read the steps route once and asked Dispatch nothing else.
       expect(
         server.reads.map((url) => url.pathname),
         label
@@ -1041,13 +1006,10 @@ describe("dispatch steps on the command line", () => {
   // project-scoped, so it answers no project's 403; a key Dispatch does not hold is the issue
   // read's 404, the next row.
   test("a refusal of the read exits 1 with the refusal, and prints no steps", async () => {
-    /** The run against `server` exits 1, reads the steps route once, and prints `refusal` and no
-     *  steps; `label` names the case in each assertion's message. */
     async function refused(server: FakeDispatchServer<unknown>, label: string, refusal: string) {
       const { code, stdout } = await run(server, ["steps", "--issue", "LEG-1"]);
 
       expect(code, label).toBe(1);
-      // The one request was the steps read, and the refusal is its answer.
       expect(
         server.reads.map((url) => url.pathname),
         label
@@ -1056,7 +1018,6 @@ describe("dispatch steps on the command line", () => {
       expect(stdout, label).not.toContain("steps in");
     }
 
-    // Dispatch's own refusals print as `messageFor` writes them: `<code>: <error>`.
     for (const [status, code, error] of [
       [401, "UNAUTHORIZED", "invalid bearer token"],
       [500, "INTERNAL", "internal server error"],
@@ -1065,7 +1026,6 @@ describe("dispatch steps on the command line", () => {
       await refused(server, String(status), `${code}: ${error}`);
     }
 
-    // A page something in Dispatch's place answered, named as such with the URL it came from.
     const page = dispatchServing({
       handler: () =>
         new Response("<html><body><h1>502 Bad Gateway</h1></body></html>", {

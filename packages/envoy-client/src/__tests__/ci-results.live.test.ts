@@ -71,9 +71,6 @@ const observedFiles = temporaryDirectory("ci-results-observed");
 const shortGrantDirectory = useCIResultsStackDirectory();
 const gates = temporaryDirectory("ci-results-gates");
 
-/** A job's step that runs the write its arguments give four times at once, each with its own
- *  observed text, all under the one grant of the `agent-secrets result-grant` it runs in, and
- *  fails when any of the four does. */
 const FOUR_AT_ONCE = `pids=""
 for i in 1 2 3 4; do "$@" --observed "write $i of four at once" & pids="$pids $!"; done
 status=0
@@ -82,15 +79,12 @@ exit "$status"`;
 /** A job's step that runs the write its arguments give four times, one after another, each a new
  *  process and so a new connection to the proxy front, under one grant. */
 const FOUR_IN_TURN = `for i in 1 2 3 4; do "$@" --observed "write $i of one grant" || exit 1; done`;
-/** A job's step that writes once, records that write's exit status in <gate>/first.exit, waits
- *  for <gate>/go, and writes again under the same grant. */
 const GATED = `gate="$1"; shift
 "$@" --observed "before the grant ended"
 echo "$?" > "$gate/first.exit"
 while [ ! -e "$gate/go" ]; do sleep 0.05; done
 exec "$@" --observed "after the grant ended"`;
 
-/** What one run of the CLI printed and how it ended. */
 interface Ran {
   readonly code: number;
   readonly stdout: string;
@@ -106,8 +100,6 @@ const REFUSAL_LINE = "broker: answer refused";
 /** The proxy password's user name, which the proxy does not read (cmd/cipher's airlockProxyUser). */
 const PROXY_USER = "agent-secrets";
 
-/** `argv` run with `env` and nothing of this process's own but PATH, with the CLI's state in a
- *  directory of the file's own. */
 async function exec(argv: readonly string[], env: Readonly<Record<string, string>>): Promise<Ran> {
   const child = Bun.spawn([...argv], {
     env: { PATH: SHELL_PATH, HOME: cliState, DISPATCH_STATE_DIR: cliState, ...env },
@@ -122,8 +114,6 @@ async function exec(argv: readonly string[], env: Readonly<Record<string, string
   return { code, stdout, stderr };
 }
 
-/** The argv of the real CLI's `dispatch result --project` for `check` at `at`, with the observed
- *  text `observed` gives, as a job's step runs it. */
 function resultArgv(
   project: string,
   at: string,
@@ -163,7 +153,6 @@ async function eventually<T>(
   }
 }
 
-/** Each broker's proxy call lines among `lines` for the check run `checkRunId`, in broker order. */
 function callLines(lines: LogLines, checkRunId: number): Record<string, unknown>[][] {
   return lines.brokers.map((records) =>
     records.filter(
@@ -227,20 +216,15 @@ describe.skipIf(!dispatchStackEnabled)(
   () => {
     let stack: CIResultsStack | undefined;
 
-    /** The running stack, or the error that says why no row can run. */
     function running(): CIResultsStack {
       if (stack === undefined) throw new Error("the CI results stack did not start");
       return stack;
     }
 
-    /** The real CLI entry as a session runs it, with `env` and nothing of this process's own but
-     *  PATH. */
     function cli(args: readonly string[], env: Readonly<Record<string, string>>): Promise<Ran> {
       return exec([process.execPath, ENTRY, ...args], env);
     }
 
-    /** `dispatch result --project` for `check`, at `at`, as the job `run` describes, under
-     *  `agent-secrets result-grant`, with the observed text `observed` gives. */
     function writeResult(
       run: JobRun,
       at: string,
@@ -463,8 +447,6 @@ describe.skipIf(!dispatchStackEnabled)(
         code: 2,
         named: true,
       });
-      // The same write under the session's token, which another client can send, is refused by
-      // Dispatch itself.
       const response = await fetch(
         `${running().dispatch.url}/api/v1/projects/${running().project}/results`,
         {
@@ -597,10 +579,6 @@ console.log(JSON.stringify(answers));
       return printed.stdout.trim();
     }
 
-    // A1. The job's write is stored through the airlock while the job holds the placeholder
-    // alone: no value of its environment is a token the brokers serve, every token the brokers
-    // minted for its run is bound to one of their own keys, and one broker's proxy logged the
-    // write.
     test("A1: a CI job's pass is stored through the airlock while the job holds the placeholder alone", async () => {
       const at = "a1".repeat(20);
       const checkRunId = 201;
@@ -834,8 +812,6 @@ console.log(JSON.stringify(answers));
       const project = running().project;
       const env = running().jobEnv(runAt(at, 207));
       const resultsPath = `/api/v1/projects/${project}/results`;
-      // A Bun fetch of the job's own, through the proxy its environment names, with the
-      // placeholder as its Authorization or with none.
       const probe = (
         withPlaceholder: boolean
       ): string => `const response = await fetch(process.env.DISPATCH_URL + ${JSON.stringify(resultsPath)}, {

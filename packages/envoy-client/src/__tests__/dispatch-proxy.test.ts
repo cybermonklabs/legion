@@ -36,7 +36,6 @@ import { DispatchClient } from "../dispatch-http";
 import { brokerStandIns } from "./broker-stand-ins";
 import { CALLS, type ClientMethod, clientMethodNames } from "./dispatch-client-calls";
 
-/** One proxy run of this file, in this process: what it printed so far, and its exit. */
 interface ProxyRun {
   readonly socket: string;
   /** The file whose making ends the run's `DONE_LOOP` command; "" where its command is another. */
@@ -45,7 +44,6 @@ interface ProxyRun {
   readonly printed: { stdout: string; stderr: string };
 }
 
-/** Every run a row started, ended by the hook below whatever the row's outcome. */
 const running = new Set<ProxyRun>();
 
 // Registered before the directories' removal and the stand-ins' cleanup, so it runs first: each
@@ -73,7 +71,6 @@ const { podEnvironment, servers, stubBroker, projectedToken } = brokerStandIns("
 /** The session every row's proxy acts as (`DISPATCH_SESSION_ID`). */
 const SESSION = "ses-1";
 
-/** The command a row's proxy runs: it waits for the file its first argument names. */
 const DONE_LOOP = 'while [ ! -e "$0" ]; do sleep 0.02; done';
 
 /** What Dispatch answers a token its broker no longer holds live (`brokerTokenActor`). */
@@ -98,7 +95,6 @@ const PROXY_ANSWERS: readonly { readonly status: number; readonly code: string }
   { status: 502, code: "PROXY_DISPATCH_UNREACHABLE" },
 ];
 
-/** Every command the `dispatch` command line has for a Dispatch tool. */
 const COMMANDS = new Set(dispatchToolSpecs.map((spec) => commandName(spec.name)));
 
 const COMMENTS = "/api/v1/issues/DSP-1/comments";
@@ -107,12 +103,10 @@ const DEAD_FIRST = "/api/v1/dead-first";
 /** 1 MiB and 7 bytes, so a body cut at a power of two fails the length. */
 const BLOB_BYTES = 1024 * 1024 + 7;
 
-/** The proxy's exit line, in its fixed form. */
 function exitLine(requests: number, trades: number, renewed: number): string {
   return `dispatch proxy: ${requests} requests, ${trades} trades, ${renewed} after BROKER_TOKEN_NOT_ACTIVE`;
 }
 
-/** Any exit line, wherever it stands in `text`. */
 const ANY_EXIT_LINE =
   /^dispatch proxy: \d+ requests, \d+ trades, \d+ after BROKER_TOKEN_NOT_ACTIVE$/m;
 
@@ -141,7 +135,6 @@ function podProxyEnvironment(brokerUrl: string, dispatchUrl: string): Environmen
   };
 }
 
-/** `promise`, or a failure naming `what` once `ms` have passed. */
 async function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
   const late = Promise.withResolvers<never>();
   const timer = setTimeout(() => late.reject(new Error(`not done within ${ms} ms: ${what}`)), ms);
@@ -184,7 +177,6 @@ function launch(
   return run;
 }
 
-/** `dispatch <argv>` to its end: its exit status and what it printed. */
 async function ran(
   argv: readonly string[],
   env: Environment
@@ -194,7 +186,6 @@ async function ran(
   return { code, ...run.printed };
 }
 
-/** Whether something accepts a connection at the unix socket `path` now. */
 function accepts(path: string): Promise<boolean> {
   const { promise, resolve } = Promise.withResolvers<boolean>();
   const probe = connect(path);
@@ -209,8 +200,6 @@ function accepts(path: string): Promise<boolean> {
   return promise;
 }
 
-/** Waits, at most `ms`, until the run's socket accepts a connection; fails at once, naming what
- *  it printed, where the run ends first. */
 async function untilAccepting(run: ProxyRun, ms = 5_000): Promise<void> {
   let ended: number | undefined;
   run.exited.then(
@@ -251,21 +240,18 @@ async function startedProxy(env: Environment, userAgent?: string): Promise<Proxy
   return run;
 }
 
-/** Ends the run's command, and answers the proxy's exit status and what it printed. */
 async function finish(run: ProxyRun): Promise<{ code: number; stdout: string; stderr: string }> {
   writeFileSync(run.done, "");
   const code = await within(run.exited, 5_000, "dispatch proxy exited once its command ended");
   return { code, ...run.printed };
 }
 
-/** One answer as the tool reads it. */
 interface Answer {
   readonly status: number;
   readonly headers: Readonly<Record<string, string>>;
   readonly body: Buffer;
 }
 
-/** A request through the proxy's socket as `fetch` sends it; a redirect is not followed. */
 async function viaSocket(socket: string, path: string, init: RequestInit = {}): Promise<Answer> {
   const response = await fetch(`http://dispatch${path}`, {
     ...init,
@@ -280,7 +266,6 @@ async function viaSocket(socket: string, path: string, init: RequestInit = {}): 
   };
 }
 
-/** How long a request written by hand waits for its whole answer. */
 const RAW_ANSWER_MS = 3_000;
 
 /** An answer as its own framing bounds it in the bytes a tool read, and the bytes after it: a
@@ -306,8 +291,6 @@ function framedAnswer(bytes: Buffer, ended: boolean, bodiless: boolean): Framed 
     headers[name] = headers[name] === undefined ? value : `${headers[name]}, ${value}`;
   }
   const rest = bytes.subarray(end + 4);
-  // A body that runs to the connection's end, as far as it came, once the connection `ended`:
-  // nothing follows it.
   const toTheEnd = (body: Buffer): Framed | undefined =>
     ended ? { answer: { status, headers, body }, after: Buffer.alloc(0) } : undefined;
   if (bodiless || status === 204 || status === 304) {
@@ -345,7 +328,6 @@ function framedAnswer(bytes: Buffer, ended: boolean, bodiless: boolean): Framed 
   return toTheEnd(rest);
 }
 
-/** `request`, written as it stands over a connection to the proxy's socket, and its answer. */
 function rawRequest(socket: string, request: string, bodiless = false): Promise<Answer> {
   const { promise, resolve, reject } = Promise.withResolvers<Answer>();
   const firstLine = request.slice(0, request.indexOf("\r\n"));
@@ -385,15 +367,12 @@ function rawRequest(socket: string, request: string, bodiless = false): Promise<
   return promise;
 }
 
-/** Each answer `bytes` holds, in order, as a tool frames them once the connection has closed, and
- *  whether its framing says it is whole: a cut one is the last, its body as far as it came. */
 function answersIn(bytes: Buffer): { readonly answer: Answer; readonly whole: boolean }[] {
   const answers: { readonly answer: Answer; readonly whole: boolean }[] = [];
   let rest = bytes;
   while (rest.length > 0) {
     const whole = framedAnswer(rest, false, false);
     if (whole === undefined) {
-      // Bytes with no whole head read as no status at all.
       const cut = framedAnswer(rest, true, false)?.answer ?? { status: 0, headers: {}, body: rest };
       answers.push({ answer: cut, whole: false });
       break;
@@ -404,28 +383,16 @@ function answersIn(bytes: Buffer): { readonly answer: Answer; readonly whole: bo
   return answers;
 }
 
-/** What a tool read on one connection to the proxy's socket, up to the connection's close. */
 interface ToolRead {
   readonly bytes: Buffer;
-  /** When each read came, and how many bytes had come by then. */
   readonly arrivals: readonly { readonly at: number; readonly total: number }[];
 }
 
-/** How a tool writes on the connection {@link untilClosed} reads. */
 interface ToolSide {
-  /** Whether it writes every request at once, as a tool that pipelines does; else it writes each
-   *  once the answers before it are whole. */
   readonly pipelined?: boolean;
-  /** It hangs up, ending its side of the connection, once this many bytes past the first
-   *  answer's head came. */
   readonly hangUpAfter?: number;
 }
 
-/**
- * The bytes the proxy writes on one connection up to the connection's close, for `requests`
- * written as they stand: what a tool reads past an answer's own framing, a cut body included. A
- * connection that does not close within RAW_ANSWER_MS fails, naming `what` and the bytes that came.
- */
 function untilClosed(
   socket: string,
   what: string,
@@ -475,7 +442,6 @@ function untilClosed(
   return promise;
 }
 
-/** A GET written by hand for `target`, which asks the proxy to close the connection after it. */
 function rawGet(target: string, extra = ""): string {
   return `GET ${target} HTTP/1.1\r\nHost: dispatch\r\n${extra}Connection: close\r\n\r\n`;
 }
@@ -508,7 +474,6 @@ function refusalOf(answer: Answer): { readonly code: string; readonly error: str
   return { code: String(parsed.code), error: String(parsed.error) };
 }
 
-/** The `dispatch` commands `text` names, among those the command line has. */
 function namedCommands(text: string): string[] {
   return [...text.matchAll(/\bdispatch ([a-z][a-z-]*)/g)]
     .map((match) => match[1] ?? "")
@@ -527,35 +492,25 @@ function accessTokenHash(token: string): string {
   return createHash("sha256").update(token).digest("base64url");
 }
 
-/** What the stand-in broker answers its next trade. */
 type BrokerAnswer =
   | { readonly kind: "token"; readonly seconds: number }
   | { readonly kind: "unavailable" }
   | { readonly kind: "refused" };
 
-/** One trade the stand-in broker was asked, and what it answered. */
 interface BrokerTrade {
   readonly form: URLSearchParams;
   /** The public key of the trade's proof, which the token it answers is bound to. */
   readonly jwk: unknown;
   readonly status: number;
-  /** The access token it answered; undefined for a 503 or a refusal. */
   readonly token: string | undefined;
-  /** When it answered. */
   readonly at: number;
 }
 
-/**
- * A secrets broker whose `answer` a row may change between trades: a random token good for a
- * given number of seconds, a 503, or the final refusal of "Fixtures from the real system". Each
- * answer waits `delayMs` first.
- */
 function standInBroker(first: BrokerAnswer, delayMs = 0) {
   const broker = {
     url: "",
     answer: first,
     trades: [] as BrokerTrade[],
-    /** The access tokens it handed out, in order. */
     tokens: (): string[] =>
       broker.trades.flatMap((trade) => (trade.token === undefined ? [] : [trade.token])),
   };
@@ -594,7 +549,6 @@ function standInBroker(first: BrokerAnswer, delayMs = 0) {
   return broker;
 }
 
-/** One request the stand-in Dispatch was sent. */
 interface Received {
   readonly method: string;
   readonly path: string;
@@ -604,15 +558,12 @@ interface Received {
   readonly body: Buffer;
 }
 
-/** One answer the stand-in Dispatch gave: the path it answered and the headers it sent. */
 interface Answered {
   readonly path: string;
   /** By lower-case name, as `Headers` keeps them. */
   readonly headers: Readonly<Record<string, string>>;
 }
 
-/** A JSON answer with the headers the stand-in sends beside each, its `Content-Length` among
- *  them. */
 function jsonAnswer(value: unknown, status = 200, headers: Record<string, string> = {}): Response {
   const text = JSON.stringify(value);
   return new Response(text, {
@@ -626,28 +577,18 @@ function jsonAnswer(value: unknown, status = 200, headers: Record<string, string
   });
 }
 
-/** The issue list the stand-in answers. */
 const ISSUES = [{ key: "DSP-1", title: "Native workspace", status: "in_progress" }];
 /** The Prometheus text the stand-in answers for `/metrics`. */
 const METRICS = `# HELP dispatch_requests_total Requests served by Dispatch.
 # TYPE dispatch_requests_total counter
 dispatch_requests_total 7
 `;
-/** Dispatch's own refusals of a read, with its own codes. */
 const FORBIDDEN = {
   code: "PROJECT_SCOPE",
   error: "this request's credential may not read issue DSP-403",
 };
 const NOT_FOUND = { code: "NOT_FOUND", error: "issue DSP-404 not found" };
 
-/**
- * A Dispatch that records each request (method, path, query, headers and body bytes) and each
- * answer it gives (the path and the headers it sent), and answers by path: the issue list,
- * Prometheus text for GET `/metrics`, a binary document version of 1 MiB and 7 bytes, a 302 to a
- * host that does not resolve and one to its own issue list, its own 403 and 404, a 201 for the
- * comment POST, and on `DEAD_FIRST` a 401 `BROKER_TOKEN_NOT_ACTIVE` for the first request and for
- * any request that presents that request's token again (`dispatch-dead-token.test.ts`'s `deadFirst`).
- */
 function standInDispatch() {
   const received: Received[] = [];
   const answered: Answered[] = [];
@@ -724,8 +665,6 @@ function standInDispatch() {
   return { url, port: server.port, received, answered, blob };
 }
 
-/** An answer as a Dispatch writes it on the wire: its status line, its header lines and
- *  `Connection: close`, an empty line, then `body` as it stands. */
 function onTheWire(
   statusLine: string,
   headerLines: readonly string[],
@@ -808,7 +747,6 @@ async function rawDispatch(answers: Readonly<Record<string, readonly Step[]>>) {
   return { url: `http://127.0.0.1:${port}`, targets, ended, cutShort, closed };
 }
 
-/** A Dispatch URL nothing listens at: a server's port, once that server has stopped. */
 function unreachableUrl(): string {
   const gone = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("") });
   const url = `http://127.0.0.1:${gone.port}`;
@@ -897,7 +835,6 @@ test("refuses a socket path that exists, a regular file and a socket a killed pr
     expect(existsSync(marker), what).toBe(false);
     expect(stderr, what).toContain(path);
   }
-  // What stood at each path is left as it was.
   expect(readFileSync(file, "utf-8")).toBe("kept\n");
   expect(lstatSync(left).isSocket()).toBe(true);
   expect(dispatch.received).toEqual([]);
@@ -976,7 +913,6 @@ test("trades once for 500 requests under a token that lives an hour, for the ses
   expect(new Set(dispatch.received.map((asked) => asked.headers.authorization))).toEqual(
     new Set([`DPoP ${token}`])
   );
-  // Each request carries a proof of its own.
   const jtis = dispatch.received.map((asked) => jwtPart(asked.headers.dpop ?? "", 1).jti);
   expect(new Set(jtis).size).toBe(500);
 
@@ -1017,7 +953,6 @@ test("sends a GET under /api/ with its method, path, query and end-to-end header
       "",
     ].join("\r\n")
   );
-  // A second read, so two requests carry two proofs.
   const again = await viaSocket(run.socket, "/api/v1/issues?project=DSP");
 
   expect(answer.status).toBe(200);
@@ -1031,13 +966,11 @@ test("sends a GET under /api/ with its method, path, query and end-to-end header
   expect(asked?.path).toBe("/api/v1/issues");
   expect(asked?.query).toBe("?project=DSP&limit=2");
   const headers = asked?.headers ?? {};
-  // The end-to-end headers, as the tool sent them.
   expect(headers.accept).toBe("application/json");
   expect(headers["user-agent"]).toBe("work-cost/1");
   expect(headers["x-tool-header"]).toBe("kept");
   expect(headers["if-none-match"]).toBe('"v0"');
   expect(headers["accept-encoding"]).toBe("identity");
-  // The broker token in place of the tool's, with a proof of its own bound to the trade's key.
   expect(headers.authorization).toBe(`DPoP ${token}`);
   const proof = headers.dpop ?? "";
   expect(proof).not.toBe(toolProof);
@@ -1048,7 +981,6 @@ test("sends a GET under /api/ with its method, path, query and end-to-end header
   expect(claims.ath).toBe(accessTokenHash(token));
   expect(typeof claims.jti).toBe("string");
   expect(jwtPart(second?.headers.dpop ?? "", 1).jti).not.toBe(claims.jti);
-  // No Host of the tool's, and no hop-by-hop header.
   expect(headers.host).toBe(`127.0.0.1:${dispatch.port}`);
   for (const name of [
     "x-hop",
@@ -1190,7 +1122,6 @@ test("sends a comment POST that carries an Idempotency-Key, with its body and th
 test("sends the comment POST with no AskGate marker while the session holds a live AskGate record in block mode", async () => {
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
-  // A live gate of this session, in block mode, that minted no marker for anything.
   writeRecord(SESSION);
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
   const body = JSON.stringify({ body: "Reviewed nowhere, and posted." });
@@ -1295,11 +1226,8 @@ test("sends no request whose target names a route its raw form does not: a # and
     rawGet("/api/v1/..%2F..%2Fmetrics"),
     rawGet("/api/%2e%2e%2fmetrics"),
   ];
-  // Each answer is the proxy's own refusal or Dispatch's; which it is, the received list says.
   for (const request of requests) await rawRequest(run.socket, request);
 
-  // What reached Dispatch is a GET that Dispatch serves under /api/, or the keyed comment POST
-  // at the comment route itself; never a POST at another route, nor a GET outside /api/.
   const outside = dispatch.received
     .filter((asked) =>
       asked.method === "POST"
@@ -1314,7 +1242,6 @@ test("sends no request whose target names a route its raw form does not: a # and
 test("sends each target under the path of the Dispatch URL to that server, an @ and a // as data, and refuses a #, a percent-encoded / or \\ and a control character with 405 PROXY_METHOD_REFUSED", async () => {
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
-  // A Dispatch URL with a path of its own: the proxy sends the path of each request under it.
   const run = await startedProxy(podProxyEnvironment(broker.url, `${dispatch.url}/dispatch`));
   const body = JSON.stringify({ body: "Posted under the path of the Dispatch URL." });
   function keyedComment(target: string): string {
@@ -1330,9 +1257,6 @@ test("sends each target under the path of the Dispatch URL to that server, an @ 
     ].join("\r\n");
   }
 
-  // A read whose query holds a %2F, a read whose @ and // are data in its path and its query, and
-  // GET /metrics and the keyed comment POST. The stand-in serves no route under /dispatch, so
-  // each answer is its own 404.
   const sent = [
     rawGet("/api/v1/issues?project=DSP&q=a%2Fb"),
     rawGet("/api/@evil.example/v1?next=//evil.example/x&at=user@evil.example"),
@@ -1348,21 +1272,17 @@ test("sends each target under the path of the Dispatch URL to that server, an @ 
     ["GET", "/dispatch/metrics", ""],
     ["POST", `/dispatch${COMMENTS}`, ""],
   ]);
-  // Each reached the stand-in's own host, with a proof for the URL it was sent to.
   for (const asked of dispatch.received) {
     expect(asked.headers.host).toBe(`127.0.0.1:${dispatch.port}`);
     expect(jwtPart(asked.headers.dpop ?? "", 1).htu).toBe(`${dispatch.url}${asked.path}`);
   }
 
   const refused = [
-    // A fragment: a bare #, and one after the query.
     rawGet("/api/v1/issues#"),
     rawGet("/api/v1/issues?project=DSP#top"),
-    // A percent-encoded backslash in either case, and a percent-encoded slash in the comment POST.
     rawGet("/api/v1/issues%5CDSP-1"),
     rawGet("/api/v1/issues%5cDSP-1"),
     keyedComment("/api/v1/issues/DSP-1%2Fx/comments"),
-    // A control character: a tab in the path, and U+007F in the path and in the query.
     rawGet("/api/v1/is\tsues"),
     rawGet("/api/v1/issues\x7f"),
     rawGet("/api/v1/issues?project=DSP\x7f"),
@@ -1376,7 +1296,6 @@ test("sends each target under the path of the Dispatch URL to that server, an @ 
       code: "PROXY_METHOD_REFUSED",
     });
   }
-  // None of them reached Dispatch.
   expect(dispatch.received).toHaveLength(sent.length);
   expect((await finish(run)).code).toBe(0);
 }, 15_000);
@@ -1393,7 +1312,6 @@ test("gives back a 302 as it is and follows no redirect", async () => {
   expect(away.headers.location).toBe("http://elsewhere.invalid/x");
   expect(here.status).toBe(302);
   expect(here.headers.location).toBe(`${dispatch.url}/api/v1/issues`);
-  // Each was asked once, and the Location of neither was asked after it.
   expect(dispatch.received.map((asked) => asked.path)).toEqual([
     "/api/v1/moved",
     "/api/v1/moved-here",
@@ -1415,7 +1333,6 @@ test("gives back the status, the end-to-end headers and a binary body of 1 MiB a
   expect(blob.body.length).toBe(BLOB_BYTES);
   expect(blob.body.equals(dispatch.blob)).toBe(true);
 
-  // Dispatch's own refusals come back with its own status and code.
   const forbidden = await viaSocket(run.socket, "/api/v1/issues/DSP-403");
   expect(forbidden.status).toBe(403);
   expect(JSON.parse(forbidden.body.toString("utf8"))).toEqual(FORBIDDEN);
@@ -1445,7 +1362,6 @@ test("gives back Dispatch's Content-Length with a binary body and with its 403 a
   expect(dispatch.answered.map((answered) => answered.path)).toEqual(paths);
   for (const { path, headers: sent } of dispatch.answered) {
     const answer = answers.get(path);
-    // Dispatch sent a length, and no content encoding.
     expect(sent["content-length"], path).toBeDefined();
     expect(sent["content-encoding"], path).toBeUndefined();
     expect(answer?.headers["content-length"], path).toBe(sent["content-length"]);
@@ -1462,15 +1378,10 @@ test("gives back Dispatch's Content-Length with a binary body and with its 403 a
   expect((await finish(run)).code).toBe(0);
 }, 15_000);
 
-/** One answer a row of the framing table must read, in order, on its connection. */
 interface Expected {
   readonly status: number;
-  /** The `Content-Length` it must carry, as Dispatch sent it; undefined where it must carry
-   *  none. */
   readonly length?: string;
-  /** Whether it must come under `Transfer-Encoding: chunked`. */
   readonly chunked: boolean;
-  /** Headers it must carry as Dispatch sent them, by lower-case name. */
   readonly headers?: Readonly<Record<string, string>>;
   /** The body bytes the tool must read, its chunks decoded, as `cut` says it reads them. Of a
    *  whole answer they are Dispatch's body; of a cut one they are not always the bytes Dispatch
@@ -1487,22 +1398,13 @@ interface Expected {
   readonly cut: false | "exact" | "anyStart";
 }
 
-/** One row of the framing table. */
 interface FramingRow {
-  /** The case, as the row's name and each of its failures say it. */
   readonly name: string;
-  /** The steps the stand-in Dispatch writes for each target it is asked. */
   readonly dispatch: Readonly<Record<string, readonly Step[]>>;
-  /** The requests the tool writes on its one connection, in order. */
   readonly requests: readonly string[];
   readonly side?: ToolSide;
-  /** The answers the tool must read on that connection up to its close. */
   readonly answers: readonly Expected[];
-  /** A start of the body of the answer to `FRAMED` that the tool must read before Dispatch ends
-   *  that answer: the proxy streams a body as it comes. */
   readonly streamed?: string;
-  /** The targets whose connection the proxy must close before Dispatch ends it, the answers it
-   *  stops reading once the tool hung up; it reads every other answer to Dispatch's end. */
   readonly cutShort?: readonly string[];
 }
 
@@ -1516,18 +1418,15 @@ const NEXT = "/api/v1/next";
 const LISTING = JSON.stringify(ISSUES);
 const SECOND_BODY = JSON.stringify({ second: true });
 const GZIP = gzipSync(LISTING);
-/** The first 10 bytes of an answer of 100. */
 const TEN_OF_100 = '[{"key":"D';
 const MIB = 1024 * 1024;
 const FIRST_64_KIB = randomBytes(64 * 1024);
 
-/** One chunk of the chunked coding, and the last chunk with no trailer. */
 function chunk(text: string): string {
   return `${Buffer.byteLength(text).toString(16)}\r\n${text}\r\n`;
 }
 const LAST_CHUNK = "0\r\n\r\n";
 
-/** Dispatch's issue list, whole, with its `Content-Length`. */
 const LISTING_STEPS: readonly Step[] = [
   onTheWire(
     "HTTP/1.1 200 OK",
@@ -1543,7 +1442,6 @@ const SECOND_STEPS: readonly Step[] = [
   chunk(SECOND_BODY) + LAST_CHUNK,
 ];
 
-/** A slow answer: 15 bytes in five writes over 400 ms. */
 const SLOW_STEPS: readonly Step[] = [
   onTheWire("HTTP/1.1 200 OK", ["Content-Type: text/plain", "Content-Length: 15"]),
   "aaa",
@@ -1557,8 +1455,6 @@ const SLOW_STEPS: readonly Step[] = [
   "eee",
 ];
 
-/** An answer of 100000 bytes still on its way when the tool hangs up: 100 bytes, 100 more 100 ms
- *  later, then nothing for 2 s. */
 function longSteps(fill: string): readonly Step[] {
   return [
     onTheWire("HTTP/1.1 200 OK", ["Content-Type: text/plain", "Content-Length: 100000"]),
@@ -1569,14 +1465,10 @@ function longSteps(fill: string): readonly Step[] {
   ];
 }
 
-/** Dispatch's answer with its status line and headers, cut before the first byte of the body
- *  its head promises. */
 function cutBeforeBody(statusLine: string, length: number): readonly Step[] {
   return [onTheWire(statusLine, ["Content-Type: application/json", `Content-Length: ${length}`])];
 }
 
-/** Dispatch's JSON 401 of 100 bytes, cut after its first 10: they come in a write of their own
- *  after the head, and the close 300 ms after them. */
 const JSON_401_CUT_AFTER_10: readonly Step[] = [
   onTheWire("HTTP/1.1 401 Unauthorized", ["Content-Type: application/json", "Content-Length: 100"]),
   TEN_OF_100,
@@ -1934,12 +1826,9 @@ interface Seen {
   readonly chunked: boolean;
   readonly headers: Readonly<Record<string, string | undefined>>;
   readonly whole: boolean;
-  /** The name {@link readRule} gives the body the row expects, where the tool read that body; else
-   *  the bytes the tool read in its place. */
   readonly body: string;
 }
 
-/** {@link Seen} of an answer the tool read, set against the one the row expects there. */
 function seenAs(
   seen: { readonly answer: Answer; readonly whole: boolean },
   expected?: Expected
@@ -1960,7 +1849,6 @@ function seenAs(
   };
 }
 
-/** {@link Seen} of the answer a framing row expects. */
 function expectedAs(expected: Expected): Seen {
   const rule = readRule(expected);
   return {
@@ -1973,9 +1861,6 @@ function expectedAs(expected: Expected): Seen {
   };
 }
 
-/** How the tool must read the answer a framing row expects, by its `cut`: whether whole, the name
- *  {@link Seen} gives its body, and whether a body the tool read is that body. Where the row
- *  expects no answer, the rule is a whole one's with an empty body. */
 function readRule(expected?: Expected): {
   readonly whole: boolean;
   readonly body: string;
@@ -2101,7 +1986,6 @@ test("starts its command only once the socket accepts and its first trade is mad
   const code = await within(run.exited, 10_000, "dispatch proxy exited once its command ended");
   expect({ code, stderr: run.printed.stderr }).toMatchObject({ code: 0 });
   const seen: unknown = JSON.parse(readFileSync(report, "utf-8"));
-  // The command's one connection, made as it started, was accepted and answered.
   expect(seen).toMatchObject({ socket, status: "200" });
   const started = seen !== null && typeof seen === "object" && "started" in seen ? seen.started : 0;
   expect(broker.tokens()).toHaveLength(1);
@@ -2213,8 +2097,6 @@ test("answers 502 PROXY_DISPATCH_UNREACHABLE when Dispatch does not answer", asy
   expect((await finish(run)).code).toBe(0);
 }, 15_000);
 
-/** A request the proxy refuses with 405, how it is sent, and the one command its answer names;
- *  its answer names no command where `names` is not set. */
 interface RefusedRequest {
   readonly what: string;
   readonly send: (socket: string) => Promise<Answer>;
@@ -2223,7 +2105,6 @@ interface RefusedRequest {
   readonly bodiless?: boolean;
 }
 
-/** The methods and paths the proxy does not send, each one of the 405 table's rows. */
 function refusedRequests(): readonly RefusedRequest[] {
   const json = { "Content-Type": "application/json" };
   const body = JSON.stringify({ body: "Shipped." });
@@ -2386,7 +2267,6 @@ test("refuses each other method and path with 405 PROXY_METHOD_REFUSED, names th
     expect({ what, code }).toEqual({ what, code: "PROXY_METHOD_REFUSED" });
     expect(error, what).toContain("/api/");
     expect(error, what).toContain("/metrics");
-    // The command to use where a dispatch command sends the request, and none where none does.
     expect({ what, error, commands: namedCommands(error) }).toEqual({
       what,
       error,
@@ -2398,11 +2278,9 @@ test("refuses each other method and path with 405 PROXY_METHOD_REFUSED, names th
   expect((await finish(run)).code).toBe(0);
 }, 20_000);
 
-/** One request but a GET that a DispatchClient method sends, as the client sends it. */
 interface ClientWrite {
   readonly call: ClientMethod;
   readonly method: string;
-  /** The path and the query. */
   readonly target: string;
   /** Its `Idempotency-Key`; null for a request that carries none, a PUT or a DELETE. */
   readonly key: string | null;
@@ -2547,10 +2425,8 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
 const SENT_WITH_A_KEY: Partial<Record<ClientMethod, true>> = { comment: true, suggest: true };
 
 test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, names the dispatch command that sends it, else dispatch api with the write's method, and sends nothing", async () => {
-  // `CALLS` calls each method of the client.
   expect(clientMethodNames().sort()).toEqual(Object.keys(CALLS).sort());
   const writes = await clientWrites();
-  // Each method that sends a request but a GET has its entry, and each entry's method sends one.
   const calls = [...new Set<string>(writes.map(({ call }) => call))].sort();
   expect(calls).toEqual(Object.keys(COMMAND_OF).sort());
   // The older sync route, which the client asks only where Dispatch has no route for the newer one.
@@ -2619,10 +2495,8 @@ test("answers each refusal of its own with 400, 405 or 502 and a code that start
   for (const answer of answers) {
     expect([400, 405, 502], answer.what).toContain(answer.status);
     expect(answer.code, answer.what).toStartWith("PROXY_");
-    // An answer the list does not hold fails here.
     expect(PROXY_ANSWERS, answer.what).toContainEqual({ status: answer.status, code: answer.code });
   }
-  // An entry of the list no case produced fails here.
   for (const listed of PROXY_ANSWERS) {
     expect(
       answers.map(({ status, code }) => ({ status, code })),
@@ -2682,7 +2556,6 @@ test("takes its own arguments: --socket, --dry-run, --help, and the command afte
   expect(help.stdout.length).toBeGreaterThan(0);
   expect(help.stderr).not.toMatch(ANY_EXIT_LINE);
 
-  // `--socket=<path>` is the same flag, and every word after `--` is the command's, flags or not.
   const dry = await ran(
     ["proxy", "--dry-run", `--socket=${socket}`, "--", "bash", "--socket", other, "--help"],
     env
@@ -2743,7 +2616,6 @@ test("--dry-run prints the Dispatch server, the session and the socket, trades n
   expect(existsSync(socket)).toBe(false);
   expect(existsSync(marker)).toBe(false);
 
-  // Its refusals: the checks of the run itself, each exit 2, with nothing started.
   const taken = socketPath();
   writeFileSync(taken, "kept\n");
   const refusals: readonly (readonly [string, string, Environment, string])[] = [

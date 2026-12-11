@@ -31,10 +31,8 @@ export const LEFT_OUT = {
   snoozes: "snoozes",
 } as const;
 
-/** A part a read command left out at a cut: one of `LEFT_OUT`'s words. */
 export type LeftOutPart = (typeof LEFT_OUT)[keyof typeof LEFT_OUT];
 
-/** What a read prints in place of a part or a field it left out at `asOf`, the cut. */
 export function leftOutAt(asOf: string): string {
   return `left out at ${asOf}`;
 }
@@ -69,8 +67,6 @@ export function readTime(cut: ReadCut | undefined): ReadTime {
   return cut === undefined ? { now: Date.now() } : { asOf: cut.asOf, at: cut.instant() };
 }
 
-/** Why `dispatch results` refuses `--at` with `--as-of`: `--at` compares each check with one
- *  commit through GitHub now, and a read at a cut reads nothing from GitHub. */
 export const RESULTS_AT_AS_OF_PROBLEM =
   "--at compares each check with one commit, and --as-of reads Dispatch as it stood at a past time, which reads nothing from GitHub: name one of them, not both";
 
@@ -161,9 +157,6 @@ export const ABSENT_FIELD_WORDS: Readonly<Record<string, string>> = {
     "the task-comment drawing context of each ask hit whose wording a restore changed",
 };
 
-/** A field an answer named absent, in words (`ABSENT_FIELD_WORDS`): each array index of the
- *  pointer is read as the `*` a key writes in its place, and a key that is a whole pointer matches
- *  the pointer as it is. */
 export function absentFieldWords(pointer: string): string {
   const whole = ABSENT_FIELD_WORDS[pointer];
   if (whole !== undefined) return whole;
@@ -217,7 +210,6 @@ export class ReadCut implements AsOfRead {
     return Date.parse(answered);
   }
 
-  /** Records `part` as left out, and answers the row a section prints for it. */
   leave(part: LeftOutPart): string {
     this.#parts.add(part);
     return leftOutAt(this.asOf);
@@ -233,11 +225,8 @@ export class ReadCut implements AsOfRead {
   }
 }
 
-/** What a read command knows before its first read: whoami's answer, and the cut it reads at. */
 export interface Reading {
   readonly identity: WhoamiResponse;
-  /** The token's cut where whoami names one, else `--as-of`; undefined for a read of the
-   *  present. */
   readonly cut: ReadCut | undefined;
 }
 

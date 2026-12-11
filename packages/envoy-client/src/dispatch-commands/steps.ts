@@ -106,10 +106,6 @@ function variantLines(records: readonly StepRecord[]): string[] {
   return named === undefined ? [] : [`Experiment ${named.experiment}: variant ${named.variant}.`];
 }
 
-/** `dispatch steps`: each task of an issue as Dispatch lists them, the tasks of its plan first,
- *  and each run of each step, task by task, with the variant of the issue above them where its
- *  records name one. A task of the plan prints the line of its needs and its planned steps
- *  (taskLine) before its runs; any other task prints its runs alone. */
 export async function stepsCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { client, issue } = context;
   const read = await client.listSteps(issue());

@@ -25,7 +25,6 @@ process.stdout.write(\`\${run.stdout.toString()} \${process.pid} \${run.stderr.t
 });
 
 describe("nearestAncestorNamed", () => {
-  // pid 40 (bash) <- 30 (codex) <- 20 (bash) <- 10 (claude) <- 1
   const table = new Map([
     [40, { command: "bash", parent: 30 }],
     [30, { command: "codex", parent: 20 }],
@@ -44,7 +43,6 @@ describe("nearestAncestorNamed", () => {
   });
 
   test("reads Claude Code's npm binary, claude.exe, as claude", () => {
-    // pid 3 (bash) <- 2 (claude.exe) <- 1 (codex)
     const npm = new Map([
       [3, { command: "bash", parent: 2 }],
       [2, { command: "claude.exe", parent: 5 }],

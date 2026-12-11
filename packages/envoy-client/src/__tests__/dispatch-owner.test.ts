@@ -59,12 +59,10 @@ test("a block pinned to a version of its document carries the pin; an encoded @ 
 });
 
 test.each([
-  // No id, or one that does not decode or decodes to a control character.
   "dispatch://CORE-1/spec#b-",
   "dispatch://CORE-1/spec#b-%ZZ",
   "dispatch://CORE-1/spec#b-%00",
   "dispatch://CORE-1/spec#b-@v2",
-  // A raw @ in the fragment that is no well-formed pin.
   "dispatch://CORE-1/spec#b-ship-it@v",
   "dispatch://CORE-1/spec#b-ship-it@v0",
   "dispatch://CORE-1/spec#b-ship-it@v01",
@@ -116,8 +114,6 @@ test.each([
   expect(parseDispatchRef(ref)).toEqual({ owner: { kind: "issue", issue: "CORE-1" }, ...part });
 });
 
-// A block of a comment or an issue message names the block and its item: an issue's comment and a
-// project document's, pinned to a revision of the comment or not, and an issue's message unpinned.
 test("a block of a comment or a message names the block and the item it is in", () => {
   const comment = "11111111-1111-4111-8111-111111111111";
   const message = "33333333-3333-4333-8333-333333333333";
@@ -151,7 +147,6 @@ test("a block of a comment or a message names the block and the item it is in", 
   const projectReference = `dispatch://CORE/artifact/handbook-md/comment/${comment}#b-b2`;
   expect(parseDispatchRef(projectReference)).toEqual(projectBlock);
   expect(parseDispatchRef(`${projectReference}@v3`)).toEqual({ ...projectBlock, pin: "3" });
-  // The item's page names the same block.
   const server = "http://dispatch.test";
   expect(dispatchRefFromUrl(`${server}/issues/CORE-1/comments/${comment}#b-b2`, server)).toBe(
     `dispatch://CORE-1/comment/${comment}#b-b2`
@@ -186,7 +181,6 @@ test("a part of an ask names the part and the ask it is in", () => {
     block: "b3",
     item: { kind: "ask", id: ask },
   });
-  // The ask's page names the same part.
   const server = "http://dispatch.test";
   expect(dispatchRefFromUrl(`${server}/issues/CORE-1/asks/${ask}#b-b3`, server)).toBe(
     `dispatch://CORE-1/ask/${ask}#b-b3`
@@ -236,7 +230,6 @@ test("a block id of any length parses, pinned or not, from its reference and its
   ).toBe(reference);
 });
 
-// So does an issue whose number is long, and an item whose id is.
 test.each([
   ["an issue", "dispatch://CORE-1", "0"],
   ["an issue's comment", "dispatch://CORE-1/comment/", "a"],

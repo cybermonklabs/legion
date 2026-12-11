@@ -19,7 +19,6 @@ import { resetAdviceMemory } from "../dispatch-execute";
 
 const makeDirectory = temporaryDirectories("dispatch-resolved-priority");
 
-/** The Dispatch bearer each command is handed. */
 const TOKEN = fixtureSecret("dsp");
 
 const AT = "2026-11-27T00:00:00Z";
@@ -33,7 +32,6 @@ interface Priorities {
   readonly priority_from?: string | null;
 }
 
-/** One issue of the stub's project: what its read, its listing row and its asks print. */
 interface StubIssue extends Priorities {
   readonly title: string;
   readonly status: string;
@@ -78,11 +76,8 @@ const ISSUES: Record<string, StubIssue> = {
   "ACME-5": { title: "Read from an older server", status: "todo", parent: null, priority: 1 },
 };
 
-/** The keys the project's listing answers: every issue but the older server's. */
 const LISTED = ["ACME-1", "ACME-2", "ACME-3", "ACME-4"];
 
-/** The priority fields of one issue, exactly as the stub holds them: an older server's lacks the
- *  two resolved fields, rather than carrying them as undefined. */
 function prioritiesOf(key: string): Priorities {
   const { priority, resolved_priority, priority_from } = ISSUES[key] ?? { priority: null };
   return {
@@ -317,8 +312,6 @@ describe("the command prints the priority an issue takes, and where it comes fro
 
     expect(stderr).toBe("");
     expect(code).toBe(0);
-    // The row keeps the form it has: key, status, priority, title, parent. The inherited priority
-    // stands where the priority stands, with the issue it comes from beside it.
     expect(stdout.trimEnd().split("\n")).toEqual([
       "4 issues in ACME",
       "ACME-1 [in_progress] P0 Import every project",

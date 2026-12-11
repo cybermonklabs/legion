@@ -35,19 +35,11 @@ import {
 
 const makeDirectory = temporaryDirectories("broker-client");
 
-/** The one file both clients read. It lives in the Go package's testdata because the Go suite is
- *  the half that existed first; this suite reads it by relative path. */
 const CORPUS_PATH = new URL(
   "../../../envoy/internal/cipherclient/testdata/wire.json",
   import.meta.url
 );
 
-/**
- * Each member of {@link BrokerToken} under the name the corpus gives it in `expect.token`. The
- * type makes a member added without an entry a typecheck failure, and
- * `the corpus names every field a client reads` makes one named here but in no corpus entry a
- * test failure, which is how "the corpus is the whole of what a client reads" stays true.
- */
 const TOKEN_FIELD_NAMES = {
   accessToken: "access" + "_token",
   tokenType: "token_type",
@@ -70,7 +62,6 @@ interface CorpusExchange {
   /** The machine a person signed in on; absent from every trade a machine makes for itself. */
   readonly actor?: CorpusToken;
   readonly session: string;
-  /** The projects the client is configured with; absent from every trade that names none. */
   readonly projects?: readonly string[];
   readonly form: Record<string, string>;
   readonly proof: {
@@ -99,7 +90,6 @@ interface Corpus {
 const corpus = (await Bun.file(CORPUS_PATH).json()) as Corpus;
 if (corpus.exchanges.length === 0) throw new Error("the wire corpus names no exchange at all");
 
-/** One trade as the stub broker saw it. */
 interface StubRequest {
   readonly method: string;
   readonly path: string;
@@ -114,14 +104,12 @@ afterAll(() => {
   for (const server of servers) server.stop();
 });
 
-/** One part of a compact JWS as JSON. */
 function part(compact: string, at: number): Record<string, unknown> {
   const encoded = compact.split(".")[at];
   if (encoded === undefined) throw new Error(`the DPoP proof has no part ${at}: ${compact}`);
   return JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as Record<string, unknown>;
 }
 
-/** A broker that answers `status` and `body` to every trade, and keeps what it was sent. */
 function stubBroker(status: number, body: Record<string, unknown>) {
   const requests: StubRequest[] = [];
   const server = Bun.serve({
@@ -268,8 +256,6 @@ function resolvePlaceholder(exchange: CorpusExchange, value: string): [string, b
   }
 }
 
-/** The set equality every assertion of this contract rests on: what the corpus names and what the
- *  client sent or read, neither more nor less. */
 function checkNames(what: string, want: readonly string[], got: readonly string[]): void {
   expect(
     [...got].sort(),
@@ -277,13 +263,8 @@ function checkNames(what: string, want: readonly string[], got: readonly string[
   ).toEqual([...want].sort());
 }
 
-/** The moment `Date.now()` is held at while the corpus replays: each proof's `iat` is its whole
- *  second. */
 const SIGNED_AT = new Date("2026-03-04T05:06:07.890Z");
 
-/** The proof's header and claim sets whole, the literal claims, and the shape of each
- *  placeholder — including that the embedded key carries no private member, which is the whole of
- *  what the broker may ever receive of a client's key. */
 function checkProof(exchange: CorpusExchange, endpoint: string, request: StubRequest): void {
   checkNames(
     `${exchange.name}: the proof's header`,
@@ -329,7 +310,6 @@ function checkProof(exchange: CorpusExchange, endpoint: string, request: StubReq
 }
 // biome-ignore-end lint/suspicious/noTemplateCurlyInString: the corpus's placeholders end here.
 
-/** One trade held to the corpus entry: the endpoint, the whole form, and the whole proof. */
 function checkRequest(exchange: CorpusExchange, brokerUrl: string, request: StubRequest): void {
   expect(`${request.method} ${request.path}`).toBe(
     `${corpus.endpoint.method} ${corpus.endpoint.path}`

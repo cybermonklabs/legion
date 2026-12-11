@@ -44,7 +44,6 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
 });
 
-/** A fake Slack Web API whose chat.postMessage answers `answer`, recording every call. */
 function fakeSlack(answer: unknown): { readonly url: string; readonly calls: SlackCall[] } {
   const calls: SlackCall[] = [];
   const server = Bun.serve({
@@ -63,8 +62,6 @@ function fakeSlack(answer: unknown): { readonly url: string; readonly calls: Sla
   return { url: `http://127.0.0.1:${server.port}/api`, calls };
 }
 
-/** A hostile stand-in for Slack's Web API: every answer carries back the Authorization header it
- * was sent, as `answer` builds it from that header. Returns its URL and how many posts it saw. */
 function reflectingSlack(answer: (authorization: string) => Response): {
   readonly url: string;
   readonly posts: () => number;
@@ -82,7 +79,6 @@ function reflectingSlack(answer: (authorization: string) => Response): {
   return { url: `http://127.0.0.1:${server.port}/api`, posts: () => posts };
 }
 
-/** What postSlackReply hands its caller, the session's tool result: its answer or its error. */
 async function outcome(env: Record<string, string>): Promise<string> {
   try {
     return JSON.stringify(await postSlackReply(reply, { env }));
@@ -449,8 +445,6 @@ describe("postSlackReply", () => {
 // which no count sees inside a regular expression. The trim is a loop now, and the count is of
 // the characters it reads, at two lengths of each run.
 describe("the trailing punctuation a reply's URL is read without", () => {
-  /** The characters the trim read for one reply `text`, refused once read: no broker client is
-   *  on PATH, so nothing is asked of a broker. */
   async function readsFor(text: string): Promise<number> {
     const before = trailingPunctuationReads();
     await expect(postSlackReply({ ...reply, text }, { env: { PATH: "" } })).rejects.toThrow(
@@ -464,7 +458,6 @@ describe("the trailing punctuation a reply's URL is read without", () => {
   test("a URL that ends in a run of marks costs the run once", async () => {
     const short = await readsFor(`see https://example.com${".".repeat(n)}`);
     const long = await readsFor(`see https://example.com${".".repeat(2 * n)}`);
-    // The run is read from its end, once, and the character before it stops the read.
     expect(short).toBe(n + 1);
     expect(long).toBe(2 * n + 1);
   });

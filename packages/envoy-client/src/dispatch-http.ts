@@ -287,10 +287,6 @@ export class DispatchGatewayError extends DispatchServiceError {
    *  something in Dispatch's place wrote (a portal or a proxy in the way, which a later request
    *  can get past). */
   readonly transient: boolean;
-  /**
-   * Whether the request may have reached Dispatch before the gateway answered, so a write may
-   * have taken effect (`mayHaveReachedServer`: after a 5xx or a 408).
-   */
   readonly mayHaveReachedDispatch: boolean;
 
   constructor(
@@ -300,7 +296,6 @@ export class DispatchGatewayError extends DispatchServiceError {
      * gateway page rather than Dispatch's own answer`, the URL as `requestForText` names it.
      */
     readonly answer: string,
-    /** What asking again can do, as a clause that follows "so", without a final stop. */
     readonly advice: string,
     message = `${answer}, so ${advice}.`
   ) {
@@ -336,8 +331,6 @@ export class DispatchProxyRefusalError extends DispatchServiceError {
  *  any other form is not taken into an error's code or text. */
 const PROXY_CODE_FORM = /^[A-Z][A-Z0-9_]{0,63}$/;
 
-/** An answer Cipher's proxy wrote itself (`proxyOwnAnswer`): its `Cipher-Proxy-Code`, or
- *  `HTTP_<status>` where it names none, and whether the request may have left the proxy first. */
 interface ProxyOwnAnswer {
   readonly code: string;
   readonly left: boolean;
@@ -582,7 +575,6 @@ export class DispatchAnswerNotKeptError extends Error {
     /** The first answer's own 2xx, which the replay carries. */
     readonly status: number,
     method: string,
-    /** The request's URL as a text names it (`requestForText`). */
     shownUrl: string
   ) {
     super(
@@ -721,8 +713,6 @@ export interface DocumentRead extends AsOfRead {
   retired?(): void;
 }
 
-/** A read that learns any cut its answer names (`Dispatch-As-Of`) and any fields it left out, and
- *  never sends an `as_of` of its own (`readRoute`, whose URL is `path` alone). */
 export type CutlessRead = Omit<AsOfRead, "asOf"> & { readonly asOf?: never };
 
 /**
@@ -745,7 +735,6 @@ export class AnswerCut implements AsOfRead {
     this.#absent = pointers;
   }
 
-  /** Whether the answer named this exact member absent. */
   leftOut(pointer: string): boolean {
     return this.#absent?.includes(pointer) === true;
   }
@@ -764,7 +753,6 @@ export class AsOfNotAnswered extends Error {
   override readonly name = "AsOfNotAnswered";
 
   constructor(
-    /** The request as it was sent: its method and path. */
     readonly route: string,
     readonly cut: string
   ) {
@@ -826,7 +814,6 @@ function reviewNoRouteRefusal(
   version: number
 ): DispatchServiceError {
   const shown = urlForText(baseUrl, DISPATCH_URL_SETTING);
-  // Its health route, by the URL where that prints, and by its path on that server otherwise.
   const health = isCleanUrl(baseUrl) ? `${baseUrl}/healthz` : "/healthz on that server";
   return new DispatchServiceError(
     "NOT_FOUND",
@@ -885,7 +872,6 @@ export interface ListIssuesOptions {
   readonly route_status?: IssueRouteStatus;
 }
 
-/** The page `listIssuePage` asks for: `limit` issues from position `offset` of the listing. */
 export interface IssuePageRequest {
   readonly limit: number;
   readonly offset: number;
@@ -1082,11 +1068,6 @@ interface EncodedBody {
   readonly type: string;
 }
 
-/**
- * A request's answer, the credential headers the send that drew it presented, and every
- * presentation `#send` made before that one for the same request (`earlierPresentations`): the
- * dead token's (`tokenNotLive`) and each waited-out send's (`waitsOut`), in the order sent.
- */
 interface SentRequest {
   readonly answer: Response;
   readonly presented: Readonly<Record<string, string>>;
@@ -1131,7 +1112,6 @@ function attemptBody(
   return { body: stream, headers: { ...headers, "Content-Length": String(bytes.byteLength) } };
 }
 
-/** An attempt cut off after `DispatchWriteRetry.silenceMs` without progress before its answer. */
 class WriteAttemptSilent extends Error {
   override readonly name = "WriteAttemptSilent";
 
@@ -1140,14 +1120,6 @@ class WriteAttemptSilent extends Error {
   }
 }
 
-/**
- * The first clause of the `DispatchWriteUnsettledError` of a write that got no answer, by the
- * `event` that ended it.
- * `last` is the failure the write ended on. A body that broke off is `last`'s own
- * message, which names the request (`bodyInterruption`). A transport failure after the attempt went
- * out names the request and the failure's own message, which for `DispatchUnreachableError` names
- * the server, the failure's class and the advice for a moved URL.
- */
 function unansweredClause(
   event: WriteEvent,
   request: string,
@@ -1213,9 +1185,7 @@ function originOf(url: string): string {
   return `${parsed.protocol}//${parsed.host}`;
 }
 
-/** One attempt's answer to a write, its body read whole inside the attempt (`writeAnswer`). */
 interface WriteAnswer {
-  /** The answer's status and headers: its body is read, and is `text`. */
   readonly response: Response;
   /** Whether its `Content-Type` says JSON and the body read whole is not JSON: an answer cut
    *  short on the way. */
@@ -1224,9 +1194,7 @@ interface WriteAnswer {
    *  not say JSON. Every answer Dispatch writes to a keyed write is JSON or a bodiless 204 or 205
    *  (`WriteJSON`, packages/envoy/internal/dispatch/api/server.go), so such a 2xx is no answer of its own. */
   readonly notJson: boolean;
-  /** The body as read: "" for a status that carries none. */
   readonly text: string;
-  /** The body parsed, where it is typed JSON and parses (`parsedJson`). */
   readonly json: ParsedJson;
   /** Dispatch's own refusal's code and text (its error JSON, with a string `error`), where the
    *  answer is one. */
@@ -1241,10 +1209,8 @@ interface WriteAnswer {
   readonly proxy: ProxyOwnAnswer | undefined;
 }
 
-/** A body parsed as JSON, or undefined where it is empty, not typed JSON, or not JSON. */
 type ParsedJson = { readonly value: unknown } | undefined;
 
-/** `text`, the body of `response`, parsed where it is typed JSON (`isJson`) and not empty. */
 function parsedJson(response: Response, text: string): ParsedJson {
   if (text === "" || !isJson(response)) return undefined;
   try {
@@ -1254,8 +1220,6 @@ function parsedJson(response: Response, text: string): ParsedJson {
   }
 }
 
-/** Dispatch's own refusal, as an answer carries it: its code, where it names one, its text, and
- *  the members some refusals carry beside them, which `DispatchServiceError` keeps. */
 interface DispatchRefusal extends RefusalMembers {
   readonly code: string | undefined;
   readonly error: string;
@@ -1313,13 +1277,6 @@ const WAIT_OUT_JITTER_MS = 250;
  */
 const WAIT_OUT_SEND_RESERVE_MS = 1_000;
 
-/**
- * The `DispatchServiceError` of Dispatch's own refusal `refusal` (`refusalIn`), read from
- * `response`: its code (`HTTP_<status>` where it names none), the answer's status, `message` (the
- * refusal's `error` unless told), the members `refusalIn` read beside them, whether the answer
- * carried `TEXT_REFUSAL_HEADER` (`DispatchServiceError.textRefusal`), and the wait its
- * `Retry-After` names (`retryAfterMs`, null where it names none).
- */
 function refusalError(
   response: Response,
   refusal: DispatchRefusal,
@@ -1701,19 +1658,14 @@ function gatewayClears(status: number): boolean {
  *  write. Other POSTs and PATCHes use `WriteMethod`. */
 type ReadMethod = "GET" | "POST" | "PUT" | "DELETE";
 
-/** The methods of a write under a key (`WriteCall`), whose 2xx is read into its row. */
 type WriteMethod = "POST" | "PATCH";
 
-/** The members a write's callers read of its 2xx, in the forms its route answers
- *  (`dispatch-write-rows.ts`). A 2xx that names the call's key back and is not this row is a
- *  landing (`#writePayload`). */
 type WriteRow = ZodType;
 
 /** A write's options. Each admits `undefined` as well as absence, since a caller passes on an
  *  option it may not have, and a package compiled with `exactOptionalPropertyTypes`
  *  (`packages/claude-envoy`) tells the two apart. */
 interface WriteOptions {
-  /** The write's query, such as `follow_up`. */
   readonly query?: object | undefined;
   /** The caller's own `Idempotency-Key`, where it has one intent across calls and processes. */
   readonly key?: string | undefined;
@@ -1731,8 +1683,6 @@ interface WriteOptions {
  */
 export const DISPATCH_ANSWER_LOST = "ANSWER_LOST";
 
-/** The codes of a landed write whose answer is gone: Dispatch's two (`IdempotencyLandedCode`),
- *  and the client's own `DISPATCH_ANSWER_LOST`. */
 export type DispatchLandedCode = IdempotencyLandedCode | typeof DISPATCH_ANSWER_LOST;
 
 /**
@@ -1750,7 +1700,6 @@ export class DispatchAnswerMissingError extends Error {
   readonly code = DISPATCH_ANSWER_LOST;
 
   constructor(
-    /** The 2xx that came without the answer. */
     readonly status: number,
     method: string,
     url: string,
@@ -1899,13 +1848,10 @@ const TOKEN_NOT_CHECKED: Readonly<Partial<Record<string, number>>> = {
   BROKER_UNAVAILABLE: 503,
 };
 
-/** Whether status and code are one of {@link TOKEN_NOT_CHECKED}'s answers. */
 function tokenNotCheckedAnswer(status: number, code: string | undefined): boolean {
   return code !== undefined && TOKEN_NOT_CHECKED[code] === status;
 }
 
-/** Whether `error` is Dispatch's answer that it judged no token, so the request did nothing
- *  ({@link TOKEN_NOT_CHECKED}). */
 export function tokenNotChecked(error: unknown): error is DispatchServiceError {
   return (
     error instanceof DispatchServiceError &&
@@ -2147,9 +2093,6 @@ export class DispatchClient {
     throw new Error(`GET ${url} asked for the unpaged listing and got ${whyNotAnArray(answer)}.`);
   }
 
-  /** `GET /api/v1/issues/{key}/artifacts`: every document and file the issue holds, each with
-   *  its versions, which is what `dispatch artifact` reads to refuse a name the issue already
-   *  holds. */
   async listIssueArtifacts(issue: string, read: AsOfRead = {}): Promise<Artifact[]> {
     return this.#read(
       ["api", "v1", "issues", await this.#resolveIssue(issue, read), "artifacts"],
@@ -2975,7 +2918,6 @@ export class DispatchClient {
     return this.#write("POST", ["api", "v1", "deploys"], WRITE_ROWS.recordDeploy, input);
   }
 
-  /** Each program's current deploy, including its source and the GitHub attempt when known. */
   async deploys(repo: string): Promise<DeploysResponse> {
     return this.#json("GET", ["api", "v1", "deploys"], undefined, { repo });
   }
@@ -3364,8 +3306,6 @@ export class DispatchClient {
     return this.#json("GET", ["api", "v1", "artifacts", id, "blocks"]);
   }
 
-  /** `GET /api/v1/issues/{key}/artifacts/{slug}/blocks`: the blocks of one issue document named
-   *  by its slug (`spec` for the issue's spec), with no read of the issue to resolve its id. */
   async issueArtifactBlocks(
     issue: string,
     slug: string,
@@ -3374,7 +3314,6 @@ export class DispatchClient {
     return this.#read(["api", "v1", "issues", issue, "artifacts", slug, "blocks"], undefined, read);
   }
 
-  /** `GET /api/v1/projects/{key}/artifacts/{slug}/blocks`: the same for a project document. */
   async projectArtifactBlocks(
     project: string,
     slug: string,
@@ -3877,7 +3816,6 @@ export class DispatchClient {
     };
   }
 
-  /** `#writeAnswer`'s payload alone. */
   async #write<T>(
     method: WriteMethod,
     path: readonly string[],
@@ -3923,9 +3861,6 @@ export class DispatchClient {
     );
   }
 
-  /** The key `issueReference` names: itself for a native key, and for an external reference the
-   *  key Dispatch resolves it to, at `read`'s cut where it names one. One client resolves one
-   *  reference once at each cut. */
   async #resolveIssue(issueReference: string, read: AsOfRead = {}): Promise<string> {
     if (!issueReference.includes("#")) return issueReference;
     const key = `${read.asOf ?? ""}\n${issueReference}`;
@@ -4024,8 +3959,6 @@ export class DispatchClient {
     return answer;
   }
 
-  /** `error` put in words where it is Dispatch's refusal of a read at the cut `asOf`
-   *  (`asOfRefusalWords`), and as it is otherwise. */
   #refusedAtCut(
     error: unknown,
     url: string,
@@ -4180,11 +4113,6 @@ export class DispatchClient {
     }
   }
 
-  /** Send the caller's route once through `#send`, without `#noRoute`. Read non-2xx answers as
-   *  other commands do. For a 2xx, check its bytes for echoed credentials before returning
-   *  anything. An attachment is stored content, never JSON to parse. Without that disposition,
-   *  decode and parse typed JSON where possible. Everything else returns the original bytes,
-   *  never decoded. */
   async #route(
     method: "GET" | DispatchApiMethod,
     path: string,
@@ -4200,15 +4128,10 @@ export class DispatchClient {
     } = await this.#send(method, url, encoded);
     if (!response.ok) return { payload: await this.#response(method, url, response) };
     const answer = await this.#routeAnswer(method, url, response, presented, earlierPresentations);
-    // A 2xx at a cut names it (`Dispatch-As-Of`) and the fields it left out, which the caller is
-    // told once the answer passed every check above.
     this.#answeredAtCut(url, response, read);
     return answer;
   }
 
-  /** `#route`'s reading of a 2xx: refused where its bytes echo a credential presented, by the send
-   *  that drew it (`presented`) or by any earlier send of the same `#send`
-   *  (`earlierPresentations`), else Dispatch's parsed JSON, else the bytes as they came. */
   async #routeAnswer(
     method: "GET" | DispatchApiMethod,
     url: string,
@@ -5073,8 +4996,6 @@ export class DispatchClient {
       : new AirlockRefusedError(status, proxy.code, body);
   }
 
-  /** The request's URL: `path` under the Dispatch URL, then `query`, then `as_of` where `asOf`
-   *  names a cut. Every request's query is built here. */
   #url(path: readonly string[], query?: object, asOf?: string): string {
     if (path.some((segment) => pathNamesNothingPattern.test(segment))) {
       throw new DispatchEmptyPathError(path);

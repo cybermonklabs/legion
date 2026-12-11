@@ -28,9 +28,6 @@
  *   they are, which `printableJson` escapes.
  */
 
-/** The characters `printable` writes as an escape: each control character (Cc: C0, DEL and C1),
- *  each format character (Cf), the line separator (Zl), the paragraph separator (Zp), and each
- *  lone surrogate (Cs). */
 export const ESCAPED = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu;
 
 /** The characters JSON.stringify writes as they are that `printable` escapes: DEL, the C1
@@ -64,13 +61,6 @@ function goEscape(character: string): string {
   return point > 0xffff ? `\\U${hex(point, 8)}` : `\\u${hex(point, 4)}`;
 }
 
-/**
- * `text` as a command prints it in a line of a runner's log, as runnerlog.Printable writes it:
- * each control character, format character, line or paragraph separator and lone surrogate as a
- * Go string literal writes it (`\n`, `\r`, `\x1b`, `\u0085`, `\u200d`), so no line break of `text`
- * reaches the log, and then the "[" of every "##[" as `\x5b`, so no line holds a "##[". Text that
- * holds none of these is `text` itself.
- */
 export function printable(text: string): string {
   return text.replace(ESCAPED, goEscape).replaceAll("##[", "##\\x5b");
 }

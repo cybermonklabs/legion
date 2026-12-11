@@ -50,7 +50,6 @@ const VERIFICATION =
   ':::check{#k1 surface="cli" run="go test ./..."}\n' +
   "The server records a result against a check.\n" +
   ":::\n";
-/** What a role notice ends with, whichever role the call named. */
 const LATER = "A later release refuses a result that names a role.";
 /** What the answer tells a session whose result Dispatch stored with no role, on a project that
  *  does not record proven sessions. */
@@ -62,21 +61,18 @@ const unsent = (issue: string): string =>
 /** The server's count of result writes whose body named a role. */
 const ROLES_NAMED = "envoy_dispatch_result_roles_named_total";
 
-/** A result as the server stores it, the fields a row reads. */
 interface StoredResult {
   readonly id: string;
   readonly role: string;
   readonly session: string;
 }
 
-/** A result's record as the route answers it, the fields a row reads. */
 interface RecordedResult {
   readonly result: StoredResult;
   readonly role_notice?: string;
   readonly role_not_taken?: string;
 }
 
-/** The checks of an issue with the results recorded against each, the fields a row reads. */
 interface IssueResults {
   readonly checks: readonly {
     readonly block_id: string;
@@ -101,7 +97,6 @@ describe.skipIf(!dispatchStackEnabled)(
       directories,
     });
 
-    /** A new issue of the project with the Verification document above, and its key. */
     async function issueWithCheck(title: string): Promise<string> {
       const issue = await createIssue(PROJECT, title);
       await upload(issue.key, "verification.md", VERIFICATION);
@@ -262,7 +257,6 @@ describe.skipIf(!dispatchStackEnabled)(
         negative_control: "Dropped the role check and the test failed.",
       });
       expect(recorded.result).toMatchObject({ role: "", session: NO_ROLE });
-      // A call that names no role is told why the session has none, and nothing of a named role.
       expect(recorded.role_notice).toBe(daemon(issue));
       expect(recorded).not.toHaveProperty("role_not_taken");
 
