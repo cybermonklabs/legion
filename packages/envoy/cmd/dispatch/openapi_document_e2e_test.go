@@ -78,15 +78,14 @@ func openAPILiveBinary(t *testing.T, setting string) string {
 }
 
 // startOpenAPILive starts a real server on its own database and leaves the store open for setup.
-func startOpenAPILive(t *testing.T, binary string, settings map[string]string, hooks bool) (*dispatchProcess, *store.Store) {
+// Each server mounts the test hooks: dispatchd-test mounts them whatever DISPATCH_TEST_HOOKS says,
+// and a base built before the testhooks tag mounts them only with DISPATCH_TEST_HOOKS=1, which the
+// start keeps, so two servers compared here serve the same mounts.
+func startOpenAPILive(t *testing.T, binary string, settings map[string]string) (*dispatchProcess, *store.Store) {
 	t.Helper()
 	database := storetest.Open(t)
-	without := []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"}
-	if !hooks {
-		without = append(without, "DISPATCH_TEST_HOOKS", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY")
-	}
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		Binary: binary, Env: settings, Without: without,
+		Binary: binary, Env: settings, Without: []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
 	})
 	process.waitHealthy(t)
 	t.Cleanup(func() {
@@ -188,7 +187,7 @@ func proveOpenAPIDocument(t *testing.T, head string) {
 	}
 	client := openAPILiveClient(t, "127.0.0.1")
 	dispatchSlots.reserve(t, 2)
-	process, database := startOpenAPILive(t, head, settings, true)
+	process, database := startOpenAPILive(t, head, settings)
 	host := strings.TrimPrefix(devSignInOrigin, "http://")
 	index := readOpenAPILive(t, client, http.MethodGet, process.url("/api/v2"), host, nil, "")
 	index.requireLink(t)
@@ -221,7 +220,7 @@ func proveOpenAPIDocument(t *testing.T, head string) {
 	proveOpenAPILinkAnswers(t, client, process, database, caller, host)
 	requireOpenAPIRenderOnce(t, process)
 
-	again, _ := startOpenAPILive(t, head, settings, true)
+	again, _ := startOpenAPILive(t, head, settings)
 	for _, row := range []struct{ encoding, tag string }{{"", plain.header.Get("ETag")}, {"gzip", zipped.header.Get("ETag")}} {
 		answer := readOpenAPILive(t, client, http.MethodGet, again.url(liveOpenAPIPath), host, http.Header{"Accept-Encoding": {row.encoding}}, "")
 		answer.require(t, http.StatusOK, "")
@@ -615,7 +614,7 @@ func proveOpenAPIIntrospection(t *testing.T, head, base string) {
 	settings["DISPATCH_OIDC_ISSUER"] = rig.issuer
 	settings["DISPATCH_OIDC_AUDIENCE"] = liveOpenAPIAudience
 	server := rig.start(t, head, settings)
-	old, _ := startOpenAPILive(t, base, settings, true)
+	old, _ := startOpenAPILive(t, base, settings)
 	client := openAPILiveClient(t, "127.0.0.1")
 	signIn := server.signIn(t, e2eCanonicalHost)
 	if signIn.cookie == nil {
@@ -739,8 +738,8 @@ func compareOpenAPILiveRefusals(t *testing.T, client *http.Client, head, base *d
 func proveOpenAPIIndexDocs(t *testing.T, head, base string) {
 	dispatchSlots.reserve(t, 2)
 	settings := map[string]string{"DISPATCH_IDENTITY": "cookie", "DISPATCH_SERVER_URL": devSignInOrigin}
-	current, _ := startOpenAPILive(t, head, settings, false)
-	old, _ := startOpenAPILive(t, base, settings, false)
+	current, _ := startOpenAPILive(t, head, settings)
+	old, _ := startOpenAPILive(t, base, settings)
 	client := openAPILiveClient(t, "127.0.0.1")
 	index := readOpenAPILive(t, client, http.MethodGet, current.url("/api/v2"), "", nil, "")
 	index.require(t, http.StatusOK, "")
