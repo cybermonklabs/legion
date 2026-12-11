@@ -293,3 +293,77 @@ func TestAnExchangeIdentityDriftBreaksThePodOnlyWhereALaunchIntoItIsRefused(t *t
 		})
 	}
 }
+
+// configDigests is a deployment that supplies digest as runtime.kubernetes.pod.config_digest, ""
+// for none.
+func configDigests(digest string) func(*sandbox.Options) {
+	return func(o *sandbox.Options) { o.Pod.ConfigDigest = digest }
+}
+
+// A deployment's config_digest names the startup data its issue pods read through sub_path mounts,
+// which never refresh. Each row runs the real Sandbox runtime's PodDrift over the fake Kubernetes
+// API, as exchangeDriftOf does for the exchange identity: a launch under the digest the pod was
+// built under writes the issue's Sandbox, and a runtime under the digest the deployment holds now
+// reads the pod's drift. The pod-update rig is scripted with the reasons that read gives, kinds
+// and all, and the outcome is the sweep's own. A pod built under another digest, or under none
+// where the deployment now holds one, drifts on config_digest alone, which breaks the pod, so the
+// first sweep opens an update round over it, its reasons marked as a drift that breaks. A pod
+// built under the digest the deployment holds, a deployment that holds none, and one that dropped
+// the digest it held give no reason at all, and open no round at any sweep.
+func TestAConfigDigestChangeOpensAnUpdateRoundOverTheIssuePod(t *testing.T) {
+	t.Parallel()
+	const (
+		before = "b52058c35b5e3cf53ac2ced04fa24807860de6d7f0b99a49a07325c4f109972b"
+		after  = "e0bdfc8539f6b877208e91f8661cb683f06b09ff75aedc8f7387a0c0a6d1bbf7"
+	)
+	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
+	for _, tc := range []struct {
+		name string
+		// built is the digest the pod was built under and now the one its drift is read under,
+		// "" for none; opens is whether the sweep opens a round over the pod.
+		built, now string
+		opens      bool
+	}{
+		{name: "a_digest_the_deployment_changed", built: before, now: after, opens: true},
+		{name: "a_digest_set_over_a_pod_built_under_none", built: "", now: before, opens: true},
+		{name: "the_digest_the_pod_was_built_under", built: before, now: before},
+		{name: "no_digest_set", built: "", now: ""},
+		{name: "a_digest_dropped", built: before, now: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			reasons := exchangeDriftOf(t, configDigests(tc.built), configDigests(tc.now), 0)
+			t.Logf("PodDrift under the row's digests: %+v", reasons)
+			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
+			if !tc.opens {
+				if len(reasons) != 0 {
+					t.Fatalf("PodDrift = %+v, want no reason: the digest the pod was built under is no drift of the one the deployment holds", reasons)
+				}
+				rig.driftsBy(reasons...)
+				rig.sweepsSettled(3)
+				rig.wantNoRound("three sweeps over a pod whose config_digest did not move")
+				return
+			}
+			if kinds := reasons.Kinds(); len(kinds) != 1 || kinds[0] != runtime.DriftConfigDigest {
+				t.Fatalf("PodDrift = %+v, want the one reason of kind %q: without it the case proves nothing", reasons, runtime.DriftConfigDigest)
+			}
+			if !strings.HasPrefix(reasons[0].Text, "config_digest ") || !strings.HasSuffix(reasons[0].Text, ", now "+tc.now) {
+				t.Fatalf("the config_digest reason reads %q, want it to name the digest the pod was built under and %s", reasons[0].Text, tc.now)
+			}
+			if !reasons.Breaks() {
+				t.Fatalf("the config_digest reason %+v does not break the pod, so no round opens at once", reasons)
+			}
+			rig.driftsBy(reasons...)
+			rig.tick()
+			want := reasons.String()
+			if !strings.HasPrefix(want, runtime.BreakingDrift) {
+				t.Fatalf("the round's reasons %q do not open on the mark of a drift that breaks the pod", want)
+			}
+			for _, role := range roles {
+				if c := rig.awaitRound(role, podUpdateRound); c.UpdateReasons != want {
+					t.Errorf("the %s's round records reasons %q, want %q", role, c.UpdateReasons, want)
+				}
+			}
+		})
+	}
+}

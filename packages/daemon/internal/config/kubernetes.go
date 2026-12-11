@@ -500,14 +500,18 @@ func DefaultResources() PodResources {
 // creates the image probe's pod at boot, which carries all of it but controller_service_account:
 // that pod runs as service_account (sandbox's probeManifest), so the API server would first read
 // the controller's account at the controller's launch, and the loader checks that name itself
-// (readPod). Its fields are sandbox.Pod's, one for one, since the daemon converts the one into the
-// other.
+// (readPod). ConfigDigest is config_digest, the identity the deployment computes of the nonsecret
+// ConfigMap data its issue and controller pods read at startup, "" where the file sets none: it
+// reaches no container, and the Sandbox runtime records it in the shape each pod is built from
+// (the runtime's podShape), so a pod built under another digest is replaced. Its fields are
+// sandbox.Pod's, one for one, since the daemon converts the one into the other.
 type PodConfig struct {
 	Env                      map[string]string
 	Volumes                  []corev1.Volume
 	VolumeMounts             []corev1.VolumeMount
 	ServiceAccount           string
 	ControllerServiceAccount string
+	ConfigDigest             string
 }
 
 const (
@@ -1682,6 +1686,43 @@ func ReadPodFile(path string) (PodConfig, error) {
 	return pod, nil
 }
 
+// ReadKubernetesFile reads the runtime.kubernetes block of the legion.yaml at path with every check
+// the loader makes of the block (readRuntime), and none of those that read a key outside it, the
+// environment or a file the configuration names: a deployment's rendered legion.yaml can leave
+// postgres_dsn to its daemon's environment and name files only the daemon's pod holds, which a
+// reader of the pods' volumes has neither of. A file whose runtime is not kubernetes is refused.
+// A file that writes `runtime` twice is read as readKeys reads it: each value is read, and the
+// later one stands.
+func ReadKubernetesFile(path string) (*Kubernetes, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	// yamlerr: the file holds postgres_dsn, URL userinfo and the Apps' private keys, and yaml.v3's
+	// text quotes the document.
+	var document yaml.Node
+	if err := yaml.Unmarshal(raw, &document); err != nil {
+		return nil, fmt.Errorf("parse %s: %s", path, yamlerr.Reason(err))
+	}
+	root, err := rootMapping(&document)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	var block *Kubernetes
+	for i := 0; root != nil && i+1 < len(root.Content); i += 2 {
+		if root.Content[i].Value != "runtime" {
+			continue
+		}
+		if block, _, err = readRuntime(root.Content[i+1]); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+	}
+	if block == nil {
+		return nil, fmt.Errorf("%s holds no %s block", path, kubernetesKey)
+	}
+	return block, nil
+}
+
 // readPod reads `runtime.kubernetes.pod`, refusing a shape no pod could carry, and a
 // ServiceAccount, the pods' or the controller's, still holding a ${…} placeholder: nothing in
 // Legion expands one, as the token projection says, so the API server would refuse every pod for
@@ -1689,7 +1730,9 @@ func ReadPodFile(path string) (PodConfig, error) {
 // ServiceAccount's name is refused too (serviceAccountName), a DNS-1123 subdomain as the API server
 // requires, as readClaimSource refuses a claim's: for the controller's, no pod at boot runs as that
 // account, so the API server would refuse the name only at the controller's launch, after load,
-// `legion config check` and boot had all passed it.
+// `legion config check` and boot had all passed it. A config_digest that is not 64 lowercase hex
+// digits, the shape manifestSHA256 holds a sha256 to, is refused naming the key and never the
+// value, as leak_check's digest is: a value that is no digest need not be one at all.
 func readPod(value *yaml.Node) (PodConfig, error) {
 	if value == nil {
 		return PodConfig{}, nil
@@ -1729,6 +1772,12 @@ func readPod(value *yaml.Node) (PodConfig, error) {
 	}
 	if err := serviceAccountName(podKey+".controller_service_account", pod.ControllerServiceAccount); err != nil {
 		return PodConfig{}, err
+	}
+	if pod.ConfigDigest, err = optionalString(fields["config_digest"], podKey+".config_digest"); err != nil {
+		return PodConfig{}, err
+	}
+	if pod.ConfigDigest != "" && !manifestSHA256.MatchString(pod.ConfigDigest) {
+		return PodConfig{}, fmt.Errorf("%s.config_digest must be the digest of the deployment's startup configuration data, 64 lowercase hex digits", podKey)
 	}
 	return pod, nil
 }

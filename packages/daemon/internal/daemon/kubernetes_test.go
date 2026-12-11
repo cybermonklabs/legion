@@ -1056,9 +1056,9 @@ func TestTheDaemonWarnsOfAnOperatorVolumeOfASlotsForm(t *testing.T) {
 }
 
 // runtime.kubernetes.pod and provider_keys reach the runtime's Options, each piece of the pod
-// as configured and each provider key as its variable's Secret key: the manifests the runtime
-// builds from them are the sandbox package's to test, and this is the one place the daemon hands
-// them over.
+// as configured, its config_digest among them, and each provider key as its variable's Secret key:
+// the manifests and pod shapes the runtime builds from them are the sandbox package's to test, and
+// this is the one place the daemon hands them over.
 func TestTheOperatorsPodReachesTheSandboxRuntime(t *testing.T) {
 	t.Parallel()
 	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
@@ -1068,13 +1068,14 @@ func TestTheOperatorsPodReachesTheSandboxRuntime(t *testing.T) {
 		ServiceAccount: "legion-worker",
 		Volumes:        []corev1.Volume{{Name: "creds", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "legion-creds"}}}},
 		VolumeMounts:   []corev1.VolumeMount{{Name: "creds", MountPath: "/etc/legion-operator/creds", ReadOnly: true}},
+		ConfigDigest:   "e0bdfc8539f6b877208e91f8661cb683f06b09ff75aedc8f7387a0c0a6d1bbf7",
 	}
 	cfg.Runtime.Kubernetes.Pod = pod
 	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
 	if err != nil {
 		t.Fatalf("sandboxOptions: %v", err)
 	}
-	want := sandbox.Pod{Env: pod.Env, Volumes: pod.Volumes, VolumeMounts: pod.VolumeMounts, ServiceAccount: pod.ServiceAccount}
+	want := sandbox.Pod{Env: pod.Env, Volumes: pod.Volumes, VolumeMounts: pod.VolumeMounts, ServiceAccount: pod.ServiceAccount, ConfigDigest: pod.ConfigDigest}
 	if !reflect.DeepEqual(opts.Pod, want) {
 		t.Errorf("the runtime's Pod is %+v, want %+v", opts.Pod, want)
 	}

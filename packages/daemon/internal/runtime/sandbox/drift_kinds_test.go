@@ -60,6 +60,7 @@ func facetCases() map[string]facetCase {
 		"an operator mount added":  {before: withOperatorVolume, now: withOperatorMount, kind: runtime.DriftMounts},
 		"another disk size":        {now: func(o *Options) { o.IssueVolume = resource.MustParse("40Gi") }, kind: runtime.DriftDisk},
 		"another sandbox":          {now: sandboxBlock(SandboxMicroVM), kind: runtime.DriftSandbox},
+		"another config_digest":    {before: withConfigDigest(testConfigDigest), now: withConfigDigest(nextConfigDigest), kind: runtime.DriftConfigDigest},
 		"a shape it cannot read": {edit: func(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) {
 			holdPodShape(t, g, r, loc.Sandbox.Name, "{not a shape")
 		}, kind: runtime.DriftUnreadableShape},

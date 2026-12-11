@@ -148,14 +148,19 @@ type Tools struct{ GH, Git, JJ, Legion, AgentSecrets string }
 // serviceAccount); unset, that pod runs as ServiceAccount like every issue pod, and a repository
 // cache's pod runs as ServiceAccount too while the cache's bucket is off (RepositoryCache). A
 // variable's value reaches the process as written: the kubelet's `$(NAME)` expansion does not apply
-// (kubeletLiteral). CheckPod refuses a name or path of Legion's own or the worker image's. Its
-// fields are config.PodConfig's, one for one, since the daemon converts the one into the other.
+// (kubeletLiteral). CheckPod refuses a name or path of Legion's own or the worker image's.
+// ConfigDigest is the deployment's identity of the nonsecret ConfigMap data the issue pods and the
+// controller's pod read at startup, "" for none: it reaches no container, and the shape every
+// issue and controller pod records carries it (podShape), so a pod built under another digest has
+// drifted (podShapeDrift, configDigestDrift). Its fields are config.PodConfig's, one for one,
+// since the daemon converts the one into the other.
 type Pod struct {
 	Env                      map[string]string
 	Volumes                  []corev1.Volume
 	VolumeMounts             []corev1.VolumeMount
 	ServiceAccount           string
 	ControllerServiceAccount string
+	ConfigDigest             string
 }
 
 // WatchedWorkflow is one entry of the project's watched_workflows: a workflow file of one

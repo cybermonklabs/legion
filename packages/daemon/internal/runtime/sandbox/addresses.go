@@ -470,7 +470,9 @@ func carriesExchangeIdentity(pod corev1.PodSpec, broker *AgentSecrets) bool {
 // issue disk to protect, and so keeps the replacement it has always had, at the next launch into
 // it. The rest of such a pod's drift, the shape its template was built from, is its launch's too
 // (relaunch, shapeDrift), so the drift of an issue pod is read by the round decision and every
-// drift of the controller's pod by its launch, and no drifted pod is left to neither.
+// drift of the controller's pod by its launch, and no drifted pod is left to neither. The one key
+// of that shape its observation reads as well is the config_digest (movedConfigDigest, read beside
+// this from the Sandbox), so a digest change relaunches the controller at once.
 func (r *Runtime) movedInPod(pod *corev1.Pod, role claim.Role) []movedAddress {
 	var moved []movedAddress
 	if layout, ok := movedLayout(pod); ok {
@@ -483,6 +485,37 @@ func (r *Runtime) movedInPod(pod *corev1.Pod, role claim.Role) []movedAddress {
 		moved = append(moved, r.driftedInPod(pod, role)...)
 	}
 	return moved
+}
+
+// configDigestKey is the key a pod's config_digest is configured under, as a moved address names
+// it (movedConfigDigest).
+const configDigestKey = "runtime.kubernetes.pod.config_digest"
+
+// movedConfigDigest is the config_digest a pod no round covers, the project controller's, was
+// built under, where it is not the one the runtime holds now (configDigestDrift over the Sandbox
+// s's recorded shape), as a moved address of role's pod; ok is false for a pod a round covers,
+// whose digest is drift of its own kind that its round answers (podShapeDrift,
+// runtime.DriftConfigDigest).
+//
+// It is movedInPod's rule for an uncovered pod, read beside it from the Sandbox rather than the
+// pod, since the digest is recorded in the shape on the Sandbox's template and nowhere on the pod.
+// The data the digest names reaches each role through sub_path mounts, which never refresh, so the
+// controller would otherwise read the startup data the deployment replaced until its next launch
+// for some other cause, which may never come. As a moved address it is StaleAddress at the
+// controller's observation (verdict), so the supervisor relaunches the controller at once
+// (supervise's repoint), whatever its turn, and that relaunch replaces the pod (relaunch,
+// shapeDrift, configDigestDrift). A suspension that holds the claim, the operator's or the
+// controller's, ends that repoint in the suspension rather than a relaunch, as it ends every other
+// (supervise's endHeld), so the pod is replaced at the resume.
+func (r *Runtime) movedConfigDigest(s *sandbox, role claim.Role) (movedAddress, bool) {
+	if roundCovers(podKindFor(role)) {
+		return movedAddress{}, false
+	}
+	held, drifted := configDigestDrift(s, r.pod.ConfigDigest)
+	if !drifted {
+		return movedAddress{}, false
+	}
+	return movedAddress{configDigestKey, digestName(held), r.pod.ConfigDigest}, true
 }
 
 // driftedInPod is what pod holds, for role, that a pod created now is not handed and that is no

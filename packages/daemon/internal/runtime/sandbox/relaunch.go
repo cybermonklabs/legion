@@ -145,15 +145,19 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // address — the two whose worker cannot be reached at all and the four driftedInPod reads, which
 // in a covered pod are a round's — and the shape its template was built from is read here
 // (shapeDrift, the one reading PodDrift takes of a covered pod's shape). A launch installing a
-// stale-plugin pair (spec.Plugins, LEGION-164) into such a pod, the project controller's, reads one
-// key of that shape alone, the image (podImageDrift). A controller pod built on another image is
-// replaced: the install puts the release's plugins under the agent and nothing more, so the kept
-// pod would go on running another release's legion launcher as its process 1 and another
-// release's Oh My Pi, where the fresh pod on the configured image carries the release's own of
-// each, and so nothing is installed into it. A controller pod whose other facets alone drifted —
-// its reservation, an operator volume or mount, its disk — is kept and the pair installed into it,
-// as it always was: the install, not a fresh pod, is what brings that agent onto the current
-// plugin, and the next launch that installs nothing replaces the pod for those facets. A pod
+// stale-plugin pair (spec.Plugins, LEGION-164) into such a pod, the project controller's, reads two
+// keys of that shape alone, the image (podImageDrift) and the config_digest (configDigestDrift). A
+// controller pod built on another image is replaced: the install puts the release's plugins under
+// the agent and nothing more, so the kept pod would go on running another release's legion
+// launcher as its process 1 and another release's Oh My Pi, where the fresh pod on the configured
+// image carries the release's own of each, and so nothing is installed into it. A controller pod
+// built under another config_digest is replaced for the same reason: its role reads through
+// sub_path mounts the startup data the deployment has replaced, which no install reaches, and its
+// observation has the supervisor relaunch it for that at once (movedConfigDigest). A controller
+// pod whose other facets alone drifted — its reservation, an operator volume or mount, its disk —
+// is kept and the pair installed into it, as it always was: the install, not a fresh pod, is what
+// brings that agent onto the current plugin, and the next launch that installs nothing replaces
+// the pod for those facets. A pod
 // replaced for any other reason in the same sweep still is. An issue pod is kept by an installing
 // launch as by every launch, whatever of its shape moved, its image included, and the pair is
 // installed into it, unless its update round is over (Options.RoundPodEnds, above): the
@@ -202,7 +206,8 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // not answer in time (stopIssuedChild). A launch installs its plugin pair (launcherCommand) only
 // when spec.Plugins is set and the pod was kept rather than replaced: a pod replaced for any
 // reason — a suspended Sandbox, a lost launcher binding, a failed init, a pod that never started, a
-// moved address, an update round that is over, a controller pod built on another image — comes up
+// moved address, an update round that is over, a controller pod built on another image or under
+// another config_digest — comes up
 // on the configured image, which the boot gate holds to the daemon's contract, so its copies are
 // already right; carrying the install onto a fresh pod would be installing over a pair already
 // current. l.spec.Plugins is cleared in that case before launcherCommand builds its argv.
@@ -316,10 +321,12 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// A live pod no round covers is this launch's to replace for every kind of drift: every facet
 	// of the pod itself but the account comes through movedInPod, the account is read here as
 	// accountDrifted, and the shape its template was built from is read here too (roundCovers,
-	// shapeDrift). A launch installing a stale-plugin pair into such a pod reads the image of that
-	// shape alone (podImageDrift): it replaces a controller pod built on another image, whose
-	// launcher and Oh My Pi no install reaches, and keeps a controller pod whose other facets alone
-	// drifted, installing the pair into it.
+	// shapeDrift). A launch installing a stale-plugin pair into such a pod reads two keys of that
+	// shape alone, the image (podImageDrift) and the config_digest (configDigestDrift): it
+	// replaces a controller pod built on another image, whose launcher and Oh My Pi no install
+	// reaches, or under another digest, whose roles read through sub_path mounts the startup data
+	// the deployment replaced and no install reaches either, and keeps a controller pod whose other
+	// facets alone drifted, installing the pair into it.
 	//
 	// A pod running as a ServiceAccount other than the configured one is this launch's to
 	// replace only where no round covers that pod (accountDrift, roundCovers), and then whatever
@@ -352,11 +359,15 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	case moved:
 		forced = "a facet of the pod that is fixed for its life moved, so the launching role cannot start in that pod"
 	}
+	digestDrifted := func() bool {
+		_, other := configDigestDrift(s, r.pod.ConfigDigest)
+		return other
+	}
 	replace := forced != "" ||
 		(!covered && (accountDrifted ||
 			(!installing && (drifted ||
 				len(r.leakCheckDrift(recordedLeakChecker(s.Spec.PodTemplate.Metadata.Annotations, s.Annotations, string(pod.UID)))) > 0)) ||
-			(installing && podImageDrift(s, r.podShapes[l.shapeKey()]))))
+			(installing && (podImageDrift(s, r.podShapes[l.shapeKey()]) || digestDrifted()))))
 	// took is why this launch replaces a pod a round covers on its own account, rather than as the
 	// round's own replacement (R7 of #5285): forced, read before the pod's bindings and stored
 	// template (below), or what those find. The daemon is told what such a replacement took

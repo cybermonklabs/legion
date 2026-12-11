@@ -52,7 +52,8 @@ var (
 // role the round would end a moment later. A pod no round covers has no such round to wait for,
 // so its launch replaces it for every kind of drift, as every launch did before the round existed
 // — save a launch installing a stale-plugin pair, which replaces such a pod for its shape only
-// where the pod was built on another image (podImageDrift).
+// where the pod was built on another image (podImageDrift) or under another config_digest
+// (configDigestDrift).
 
 // roundCovers is whether an update round can be opened over a pod of kind: the one predicate that
 // says who replaces such a pod when it has drifted, read by both sides of that answer. PodDrift
@@ -63,13 +64,20 @@ var (
 // and the image as for every other kind of drift — and leaves it to a release of it where its
 // drift only drains, or to its round where a kind of it breaks, unless that round is over with no
 // role process in the pod, when the launch makes the round's own replacement
-// (Options.RoundPodEnds). A launch installing a stale-plugin pair reads one key of an excluded
-// pod's shape alone, the image (podImageDrift): it replaces a controller pod built on another
-// image, and keeps a controller pod whose other facets alone drifted — its reservation, an
-// operator volume or mount, its disk — and installs the pair into it. A drifted pod a round
+// (Options.RoundPodEnds). A launch installing a stale-plugin pair reads two keys of an excluded
+// pod's shape alone, the image (podImageDrift) and the config_digest (configDigestDrift): it
+// replaces a controller pod built on another image or under another digest, and keeps a
+// controller pod whose other facets alone drifted — its reservation, an operator volume or mount,
+// its disk — and installs the pair into it. A drifted pod a round
 // covers, every issue pod, it keeps as every launch does, whatever of the shape moved, the image
 // included, and installs the pair into it; where that pod's round is over with no role process
 // in it, it makes the round's replacement as every launch does, and installs nothing.
+//
+// The config_digest of an excluded pod is the one key of its shape that does not wait for a
+// launch: the controller's observation reads a pod built under another digest as a moved address
+// (movedConfigDigest), so the supervisor relaunches the controller at once and that relaunch
+// replaces the pod, since its roles would otherwise read the startup data the deployment replaced
+// until some other cause relaunched them.
 //
 // A round covers every issue pod and nothing else. The project controller's pod is the one kind it
 // excludes: the controller holds no issue workspace and has nothing to push, so there is nobody in
@@ -95,7 +103,11 @@ const podShapeAnnotation = "legion.dev/pod-shape"
 // value, never the daemon's own derivation of it, which the daemon changes with its own releases:
 // volumes and mounts are runtime.kubernetes.pod's alone (Options.Pod), and resources the pod
 // kind's one reservation. Sandbox is where a microVM pod runs (sandboxShape), and nil for a gVisor
-// pod, which so records exactly what it recorded before the sandbox setting existed.
+// pod, which so records exactly what it recorded before the sandbox setting existed. ConfigDigest
+// is runtime.kubernetes.pod.config_digest (Pod.ConfigDigest), the deployment's identity of the
+// startup data its operator volumes carry, which a pod's sub_path mounts never refresh; it is
+// written only where the deployment sets one, so a deployment that sets none records exactly what
+// it recorded before the key existed, and its arrival drifts no pod until a digest is set.
 //
 // The field order is fixed and encoding/json's own: Go sorts a map's keys, so a ResourceList
 // encodes the same whatever order it was built in, and a resource.Quantity marshals as its own
@@ -103,12 +115,13 @@ const podShapeAnnotation = "legion.dev/pod-shape"
 // fleet would read as drifted at once — which TestPodShapeEncodesEqualConfigurationsIdentically
 // holds this to.
 type podShapeRecord struct {
-	Image     string                      `json:"image"`
-	Resources corev1.ResourceRequirements `json:"resources"`
-	Volumes   []corev1.Volume             `json:"volumes,omitempty"`
-	Mounts    []corev1.VolumeMount        `json:"mounts,omitempty"`
-	Disk      string                      `json:"disk"`
-	Sandbox   *sandboxShape               `json:"sandbox,omitempty"`
+	Image        string                      `json:"image"`
+	Resources    corev1.ResourceRequirements `json:"resources"`
+	Volumes      []corev1.Volume             `json:"volumes,omitempty"`
+	Mounts       []corev1.VolumeMount        `json:"mounts,omitempty"`
+	Disk         string                      `json:"disk"`
+	Sandbox      *sandboxShape               `json:"sandbox,omitempty"`
+	ConfigDigest string                      `json:"config_digest,omitempty"`
 }
 
 // sandboxShape is the sandbox a microVM pod runs in, as its shape records it: the RuntimeClass it
@@ -156,9 +169,9 @@ type sandboxMetadataShape struct {
 // operator's volumes and mounts, the size of the pod's disk, and, for a pod that runs in a
 // microVM, where that microVM runs, its RuntimeClass and guest memory, and whether the pod keeps
 // its volume (microVM, launch.microVM; nil for a gVisor pod, which records no sandbox), its disk's
-// class an issue pod's alone (microVMDiskClass). An encoding failure is unreachable — every field
-// is an API object, a string, a number or a bool — and is logged and recorded as no shape, compared
-// by image alone.
+// class an issue pod's alone (microVMDiskClass), and the deployment's config_digest, the same for
+// every kind and "" for none. An encoding failure is unreachable — every field is an API object, a
+// string, a number or a bool — and is logged and recorded as no shape, compared by image alone.
 //
 // Every field is settled when the runtime is built and never written again, so the runtime calls
 // this once per kind and sandbox, as it is built, and keeps what it answers (podShapes,
@@ -176,12 +189,13 @@ func podShape(r *Runtime, kind podKind, microVM *MicroVM) string {
 		}
 	}
 	encoded, err := json.Marshal(podShapeRecord{
-		Image:     r.image,
-		Resources: kind.resources(r),
-		Volumes:   r.pod.Volumes,
-		Mounts:    r.pod.VolumeMounts,
-		Disk:      r.volumeSize.String(),
-		Sandbox:   where,
+		Image:        r.image,
+		Resources:    kind.resources(r),
+		Volumes:      r.pod.Volumes,
+		Mounts:       r.pod.VolumeMounts,
+		Disk:         r.volumeSize.String(),
+		Sandbox:      where,
+		ConfigDigest: r.pod.ConfigDigest,
 	})
 	if err != nil {
 		r.log.Error("sandbox runtime: the pod shape cannot be encoded; pods will be compared by image alone", "error", err)
@@ -254,10 +268,12 @@ func (c SandboxConfig) ofIssueLabel(label string) SandboxType {
 
 // podShapeDrift names what the pod of the Sandbox read as s was built from that the runtime would
 // build a pod from otherwise now (want, podShape), one reason per key, each of the key's own kind:
-// `image`, `resources`, `volumes`, `mounts`, `disk` or `sandbox`, with what the pod holds and
-// would be handed now. `sandbox` is where a microVM pod runs (sandboxShape) and null for a gVisor
-// pod, so a pod whose issue moved from one sandbox to the other reads null on one side. A
-// recorded shape this daemon cannot read is one reason of its own kind
+// `image`, `resources`, `volumes`, `mounts`, `disk`, `sandbox` or `config_digest`, with what the
+// pod holds and would be handed now. `sandbox` is where a microVM pod runs (sandboxShape) and null
+// for a gVisor pod, so a pod whose issue moved from one sandbox to the other reads null on one
+// side. `config_digest` is read one way alone (configDigestMoved): a runtime that holds no digest
+// reads none, whatever the pod records, and a recorded shape without one differs from a digest the
+// runtime holds. A recorded shape this daemon cannot read is one reason of its own kind
 // (runtime.DriftUnreadableShape). Nil means nothing drifted.
 //
 // It reads the stored Sandbox's template, never the pod: GKE Autopilot rewrites a pod's
@@ -266,9 +282,9 @@ func (c SandboxConfig) ofIssueLabel(label string) SandboxType {
 //
 // A template carrying no shape at all was written before this release, and is compared here by
 // image alone, exactly as imageDrift compares a pod (its roles are read apart, from its launcher's
-// command, rolesDrift): such a Sandbox never reads as having drifted resources, volumes or mounts,
-// whatever its pod holds, since nothing recorded what it was built from and a guess would replace
-// pods the operator never changed.
+// command, rolesDrift): such a Sandbox never reads as having drifted resources, volumes, mounts or
+// config digest, whatever its pod holds, since nothing recorded what it was built from and a guess
+// would replace pods the operator never changed.
 //
 // Equality is semantic, not textual: a quantity spelled otherwise (1024Mi for 1Gi) is the same
 // reservation and the same disk, and a configuration that encodes differently but means the same
@@ -306,6 +322,10 @@ func podShapeDrift(s *sandbox, want string) runtime.DriftReasons {
 		drifted = append(drifted, runtime.DriftReason{Kind: runtime.DriftDisk, Text: "disk " + was.Disk + ", now " + now.Disk})
 	}
 	named(runtime.DriftSandbox, was.Sandbox, now.Sandbox)
+	if configDigestMoved(was.ConfigDigest, now.ConfigDigest) {
+		drifted = append(drifted, runtime.DriftReason{Kind: runtime.DriftConfigDigest,
+			Text: "config_digest " + digestName(was.ConfigDigest) + ", now " + now.ConfigDigest})
+	}
 	return drifted
 }
 
@@ -353,8 +373,8 @@ func templateImageDrift(s *sandbox, image string) runtime.DriftReasons {
 // into a live pod no round covers that installs nothing replaces that pod when it answers anything
 // (relaunch, launch.shapeKey, roundCovers). So the two can never disagree about whether a pod's
 // shape has moved, or about which kind's shape, in which sandbox, it is compared with. A launch
-// installing a stale-plugin pair into such a pod reads the image key of that same shape alone
-// (podImageDrift).
+// installing a stale-plugin pair into such a pod reads the image key and the config_digest key of
+// that same shape alone (podImageDrift, configDigestDrift).
 func (r *Runtime) shapeDrift(s *sandbox, key podShapeKey) runtime.DriftReasons {
 	return podShapeDrift(s, r.podShapes[key])
 }
@@ -397,15 +417,61 @@ func podImageDrift(s *sandbox, want string) bool {
 	return was.Image != now.Image
 }
 
+// configDigestMoved is the one rule a pod's recorded config_digest, held, is read by against want,
+// the digest the runtime holds now (Pod.ConfigDigest): want is set and held is another. A runtime
+// that holds no digest reads no pod as built under another, whatever its record holds, so a
+// deployment that sets none, or drops the key, replaces no pod for it; and a record that holds
+// none, a pod built before the deployment set one, differs from every digest the runtime holds.
+func configDigestMoved(held, want string) bool {
+	return want != "" && held != want
+}
+
+// digestName names a recorded config_digest in a drift reason or a moved address, "(unset)" for
+// none, as enrollmentName names a missing projection. A digest is no credential.
+func digestName(digest string) string {
+	if digest == "" {
+		return "(unset)"
+	}
+	return digest
+}
+
+// configDigestDrift is the config_digest the recorded shape of the Sandbox read as s holds, and
+// whether the pod was built under another than digest, the one the runtime holds now, by
+// configDigestMoved: podShapeDrift's config_digest key, read from the shape as data, as
+// podImageDrift reads its image. A template that records no shape, and a recorded shape this
+// daemon cannot read, answer false, since podShapeDrift names no config_digest for either: nothing
+// recorded what the first was built from, and the second is a reason of its own kind
+// (runtime.DriftUnreadableShape), which a launch replaces such a pod for and its observation does
+// not read.
+//
+// It is how both readers of a pod no round covers, the project controller's, that do not take the
+// whole shape read the digest: its observation, which reads such a pod as a moved address
+// (movedConfigDigest), so the supervisor relaunches the controller at once, and a launch
+// installing a stale-plugin pair into it (relaunch), which replaces such a pod as it replaces one
+// built on another image. Its roles read the startup data the deployment replaced for as long as
+// the pod runs, and an install reaches none of it.
+func configDigestDrift(s *sandbox, digest string) (held string, drifted bool) {
+	recorded := s.Spec.PodTemplate.Metadata.Annotations[podShapeAnnotation]
+	if digest == "" || recorded == "" {
+		return "", false
+	}
+	var was podShapeRecord
+	if err := json.Unmarshal([]byte(recorded), &was); err != nil {
+		return "", false
+	}
+	return was.ConfigDigest, configDigestMoved(was.ConfigDigest, digest)
+}
+
 // PodDrift satisfies runtime.Runtime: why the pod k's process runs in no longer matches the
 // configuration a pod created now is built from, each reason with its kind (runtime.DriftKind)
 // and a phrase an operator reads in a task and in a log line, nil when nothing drifted.
 //
 // It is the configuration a running pod cannot be changed to carry, read from four sources: what
 // its template was built from (shapeDrift — the image, the kind's reservation, the operator's
-// volumes and mounts, the disk, and the sandbox its issue's pod runs in), the leak check digest
-// its install is held to (leakCheckDrift), the ServiceAccount the pod runs as (accountDrift), and
-// what the live pod itself holds: the roles its launcher runs (rolesDrift) and what driftedInPod
+// volumes and mounts, the disk, the sandbox its issue's pod runs in, and the deployment's
+// config_digest of the data those volumes carry), the leak check digest its install is held to
+// (leakCheckDrift), the ServiceAccount the pod runs as (accountDrift), and what the live pod
+// itself holds: the roles its launcher runs (rolesDrift) and what driftedInPod
 // reads — the operator's volume and mount holding its role's overlays, the secrets broker's
 // enrollment, the exchange identity, the session store, and the GitHub owners its gh volume
 // projects a directory for. Beside them is the contract of the daemon that made the pod, read
@@ -418,7 +484,8 @@ func podImageDrift(s *sandbox, want string) bool {
 // It answers nothing for a claim with no process — such a claim records no pod, so no pod of it
 // is gone — and nothing for a pod no round covers (roundCovers), today the project controller's:
 // there is nobody in such a pod to task, so its drift is its launch's to replace rather than a
-// round's.
+// round's, and a config_digest it was not built under reaches its observation as a moved address
+// (movedConfigDigest), which has the supervisor relaunch it at once.
 //
 // It answers runtime.ErrPodGone where the Sandbox or the pod is absent, where the pod running
 // now is not the one the locator records, and where the Sandbox is suspended for anything but

@@ -492,6 +492,31 @@
       "jj": false,
       "dispatch_only": true,
       "head_worker_image": true
+    },
+    {
+      "script": "configmap-rollout-kind.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "CONFIGMAP_ROLLOUT_EVIDENCE_DIR",
+      "timeout_minutes": 90,
+      "why_hosted": "Run it from a checkout on an amd64 Linux host with docker, go, git, kubectl, curl, jq, zstd and a tar that supports --zstd, all on a GitHub-hosted ubuntu-24.04 runner, as bash scripts/e2e/configmap-rollout-kind.sh; as shared-clone-kind.sh does, it installs kind v0.33.0 by sha256 and makes its own kind cluster with gVisor on the node image and busybox .github/ci-images.yaml copies by digest, which a GKE Autopilot cluster cannot. It runs `legion start` from the daemon image in a container on the kind network beside its own Postgres, NATS and the listener it builds from the checkout, with Go stand-ins for Dispatch, GitHub and the model, so it needs no secret; the pods run real Oh My Pi from the worker image, so the job installs none. It is dispatch_only because both images default to the worker image ghcr.io/cybermonklabs/legion-worker publishes for the checkout's own commit (sha-<12 hex of HEAD>), which e2e.yaml's head-worker-image job builds on the branch's head before the proof starts (dispatching worker-image.yaml when no run of that head is queued, running or succeeded), and no image is built for a label run's merge commit",
+      "jj": false,
+      "dispatch_only": true,
+      "head_worker_image": true
+    },
+    {
+      "script": "configmap-rollout-published-kind.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "CONFIGMAP_ROLLOUT_EVIDENCE_DIR",
+      "timeout_minutes": 60,
+      "why_hosted": "configmap-rollout-kind.sh in its published mode, on the same GitHub-hosted ubuntu-24.04 runner with the same tools, kind cluster, services and stand-ins, as bash scripts/e2e/configmap-rollout-published-kind.sh: it runs published images and builds no daemon and no image, so it needs no secret and no head worker image. Its default pair is the Legion release of the commit e2e.yaml's release_commit input names (the checkout's HEAD when empty), which it resolves through public reads of cybermonklabs/legion's tags, its release and ghcr.io; the inputs daemon_image and worker_image name both images by digest instead, and control (stale-digest by default, or none) its negative control. It is dispatch_only because those inputs reach it on `gh workflow run e2e.yaml --ref <branch> -f script=configmap-rollout-published-kind` alone. Its limit: the checkout row's run 48518986315 took 2310 s with its mutant; this row keeps its build, cluster and services (about 330 s of that run), its baseline and after cases (about 370 s), and adds one fresh before deployment and one control whose after check waits its full 10-minute bound (about 900 s, as that run's mutant took 887 s): about 1600 s, so 60 minutes, as the checkout row's 90 is about 2.3 times its run",
+      "jj": false,
+      "dispatch_only": true
     }
   ],
   "elsewhere": [
