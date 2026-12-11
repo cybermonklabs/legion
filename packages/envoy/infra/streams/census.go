@@ -22,6 +22,11 @@ import (
 // the writer hold's create-bucket step, and not of the declared set the build configures.
 const recordsStream = "KV_" + bus.SessionConsumersBucket
 
+// retiredLegionTasksStream stays outside the census's undeclared-stream deletion path even after
+// its active topology declaration is retired: retiring the declaration does not authorize deleting
+// the stream or its data.
+const retiredLegionTasksStream = "KV_legion_tasks"
+
 // CutoverDone is a family's cutover row's state once the writer hold's convert has moved it.
 const CutoverDone = "done"
 
@@ -160,7 +165,7 @@ type CensusInput struct {
 var ErrNotConverted = errors.New("the census runs only after convert")
 
 // Census lists every stream of the account on conn and every consumer of each stream it keeps, and
-// removes what the declared set does not name: a stream outside it, removed with STREAM.DELETE; a
+// removes what the kept set does not name: a stream outside it, removed with STREAM.DELETE; a
 // consumer whose name matches no shape, or whose configuration differs from its shape's, removed
 // with CONSUMER.DELETE. A declared stream that the server writes with no client
 // (streamset.ServerWrites: a source, a mirror, a republish, a subject transform or delete markers) it fails naming
@@ -182,8 +187,13 @@ var ErrNotConverted = errors.New("the census runs only after convert")
 // left as it is and named, neither a change nor a failure. The census writes, so it runs only as
 // the operator inside a hold (held; check is the read-only word), only once every family is
 // converted, and reads the recorded session consumers and fresh names only after its barrier on
-// their bucket.
+// their bucket. It keeps an existing KV_legion_tasks stream even after its active declaration is
+// retired, without declaring or creating it.
 func Census(ctx context.Context, conn *nats.Conn, in CensusInput) (Report, error) {
+	return censusWithDeclared(ctx, conn, in, streamset.Declared(in.Settings))
+}
+
+func censusWithDeclared(ctx context.Context, conn *nats.Conn, in CensusInput, declared []streamset.Stream) (Report, error) {
 	if err := requirePhase(ctx, "streams census", in.Phase, natsgrant.OperatorPhaseHeld); err != nil {
 		return Report{}, err
 	}
@@ -214,7 +224,6 @@ func Census(ctx context.Context, conn *nats.Conn, in CensusInput) (Report, error
 			fresh[name] = true
 		}
 	}
-	declared := streamset.Declared(in.Settings)
 	held := streamset.HoldStreams()
 
 	var streams []streamset.Info
@@ -303,15 +312,18 @@ func Census(ctx context.Context, conn *nats.Conn, in CensusInput) (Report, error
 	return report, nil
 }
 
-// keptStream is the declared stream of declared named name, which the census keeps: one the build
-// declares, or the records bucket, which is not the build's to configure (the writer hold's
-// create-bucket step makes it), so it is kept as a protected stream with no configuration of the
-// build's; false for any other.
+// keptStream returns the active declaration named name, or a stream kept without a configuration
+// of the build's: the records bucket, made by the writer hold's create-bucket step, or the retired
+// Legion task stream. Retiring its declaration does not authorize deleting its data.
 func keptStream(declared []streamset.Stream, name string) (streamset.Stream, bool) {
 	if name == recordsStream {
 		return streamset.Stream{Name: name, Protected: true}, true
 	}
-	return streamset.Find(declared, name)
+	stream, ok := streamset.Find(declared, name)
+	if !ok && name == retiredLegionTasksStream {
+		return streamset.Stream{Name: name}, true
+	}
+	return stream, ok
 }
 
 // requireConverted refuses a census, naming convert, until every family in.Families names has a

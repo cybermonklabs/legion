@@ -213,6 +213,55 @@ func TestStreamsCensusRemovesWhatIsNotDeclared(t *testing.T) {
 	requireFailureNaming(t, report, interests, "republish")
 }
 
+// Retiring the Legion task bucket's declaration preserves its existing stream and message, while
+// the census still names and deletes an unrelated undeclared stream.
+func TestStreamsCensusPreservesRetiredLegionTasksStreamAndSentinel(t *testing.T) {
+	t.Parallel()
+	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
+	const tasksStream = "KV_legion_tasks"
+	tasks, err := c.js.KeyValue("legion_tasks")
+	if errors.Is(err, natsgo.ErrBucketNotFound) {
+		tasks, err = c.js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: "legion_tasks", Storage: natsgo.MemoryStorage})
+	}
+	require.NoError(t, err)
+	payload := []byte("retained Legion task sentinel")
+	sequence, err := tasks.Put("sentinel", payload)
+	require.NoError(t, err)
+	before, err := c.js.StreamInfo(tasksStream)
+	require.NoError(t, err)
+	_, err = c.js.AddStream(&natsgo.StreamConfig{Name: "PLANT", Subjects: []string{"plant.>"}, Storage: natsgo.MemoryStorage})
+	require.NoError(t, err)
+
+	withoutTasks := slices.DeleteFunc(streamset.Declared(streamset.Settings{}), func(s streamset.Stream) bool {
+		return s.Name == "KV_legion_tasks"
+	})
+	_, declared := streamset.Find(withoutTasks, tasksStream)
+	require.False(t, declared, "the test's active declarations still name the retired task stream")
+	conn := c.connect(t, operatorInbox, nil)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	c.writes.Take(t)
+	report, err := streams.CensusDeclared(ctx, conn, c.input(), withoutTasks)
+	require.NoError(t, err)
+	require.Empty(t, report.Unknown)
+	require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
+	require.Equal(t, []streams.Finding{{Stream: "PLANT", What: "undeclared"}}, report.Failures, "%v", report.Lines())
+	require.Equal(t, []streams.Finding{{Stream: "PLANT", What: "removed"}}, report.Changes, "%v", report.Lines())
+	require.Empty(t, c.writes.Take(t), "the census sent a stream create or update")
+
+	_, err = c.js.StreamInfo("PLANT")
+	require.ErrorIs(t, err, natsgo.ErrStreamNotFound, "the census left PLANT")
+	after, err := c.js.StreamInfo(tasksStream)
+	require.NoError(t, err, "the census deleted the retired task stream")
+	require.Equal(t, before.Created, after.Created, "the census recreated the retired task stream")
+	require.Equal(t, before.Config, after.Config, "the census changed the retired task stream's configuration")
+	require.Equal(t, before.State, after.State, "the census changed the retired task stream's data")
+	sentinel, err := c.js.GetMsg(tasksStream, sequence)
+	require.NoError(t, err, "the census removed the retired task stream's sentinel")
+	require.Equal(t, sequence, sentinel.Sequence)
+	require.Equal(t, payload, sentinel.Data)
+}
+
 // The census takes its listings inside the meta barrier, and decides and changes nothing until the
 // barrier answers that one meta leader answered it and the listings: with a barrier that runs the
 // listings and then answers that the meta group moved to another term, the census is UNKNOWN,

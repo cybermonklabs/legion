@@ -4750,10 +4750,12 @@ headed `envoy-infra streams update` or `envoy-infra streams census`.
   reports missing or below its copies has its repair here.
 - `census` (the writer hold's, inside a hold whose workflow names it), once every family has a
   cutover row in state `done`: it lists every stream and consumer inside the hold's meta barrier,
-  removes a stream outside the declared set and a consumer that matches no declared shape by its
-  whole configuration, and updates `ENVOY_MEASURE` and the Legion task bucket, every declared stream
-  that `hold set`'s preflight does not read, back to the build's configuration when it has a
-  source, mirror, republish or subject transform. It updates none the preflight reads: such a
+  removes a stream outside the declared set except `KV_legion_tasks`, which it keeps even after its
+  active declaration is retired, and a consumer that matches no declared shape by its whole
+  configuration. It updates every declared stream that `hold set`'s preflight does not read
+  (`ENVOY_MEASURE` and, while declared, the Legion task bucket) back to the build's configuration
+  when it has a source, mirror, republish or subject transform.
+  It updates none the preflight reads: such a
   stream is a `FAIL` that changes nothing, and `hold set`'s preflight refuses it already, naming how
   to remove the setting before the hold. A sealed stream, or one that allows per-message TTLs or
   message schedules, stops it. A listing it cannot complete is `UNKNOWN`. It reads the session
