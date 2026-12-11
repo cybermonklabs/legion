@@ -113,6 +113,10 @@ func newDriveWorld(t *testing.T) *driveWorld {
 	// server runs the counts loop: the fill runs once here, before the drive's windows, and the
 	// triggers of every write after it keep the counts.
 	fillCoverageCounts(t, world.raw)
+	// The rig's server runs as one whose process runs the search items worker
+	// (searchItemsWorkerRuns), so a search writes nothing before it reads: search_items_queue is
+	// drained once here instead, as the worker would have, so a search reads the seed.
+	drainSearchItems(t, t.Context(), world.raw)
 	world.tracer.checked = world.tracer.count()
 	world.tracer.checkGaps = true
 	return world
@@ -121,7 +125,9 @@ func newDriveWorld(t *testing.T) *driveWorld {
 // newDriveRig builds the server on a store of its own, traced whole, with a GitHub, a listener,
 // a merge window and the test hooks, a sign-in that holds a verified principal for P at a browser
 // (onePrincipalIdentity) and the App's OAuth client of the account link, at the stand-in GitHub,
-// and mints the four tokens; it seeds nothing else.
+// and mints the four tokens; it seeds nothing else. Its server is one whose process runs the search
+// items worker (searchItemsWorkerRuns), as production's is, so a search on it makes no write of
+// search_items_queue or search_items, which no read may make.
 func newDriveRig(t *testing.T) *driveWorld {
 	t.Helper()
 	raw := storetest.Open(t)
@@ -133,11 +139,12 @@ func newDriveRig(t *testing.T) *driveWorld {
 	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 	githubBase := world.github.serve(t)
 	world.rig = newBrokerTokenRigOn(t, testServerOptions{
-		store:         raw,
-		tracer:        world.tracer,
-		testHooks:     true,
-		app:           &auth.AppConfig{ClientID: driveAppClientID, PEM: pemText},
-		githubAPIBase: githubBase,
+		store:                 raw,
+		tracer:                world.tracer,
+		testHooks:             true,
+		searchItemsWorkerRuns: true,
+		app:                   &auth.AppConfig{ClientID: driveAppClientID, PEM: pemText},
+		githubAPIBase:         githubBase,
 		// The sign-in's header identity runs on the untraced store, so the record of the person
 		// each sign-in names is no statement of a window, since it is the sign-in's and no read's.
 		identity:    &onePrincipalIdentity{header: headerIdentity(raw), login: drivePerson, principal: drivePrincipal},

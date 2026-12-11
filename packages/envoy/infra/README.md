@@ -1592,13 +1592,17 @@ makes the instance unavailable while it performs the upgrade, so Dispatch is dow
 and the upgrade cannot be reversed in place. Cloud SQL makes a pre-upgrade backup immediately
 before it starts, and the way back to the earlier version is restoring that backup to a new
 instance running it ([Upgrade the database major version
-in-place](https://cloud.google.com/sql/docs/postgres/upgrade-major-db-version-inplace)). Dispatch
-needs `POSTGRES_17` or later: Cloud SQL offers no `cloudsql.enable_pg_textsearch` on
-`POSTGRES_16`, so an instance on it cannot take the flag the component declares, and without that
-flag Dispatch's migrations cannot create `pg_textsearch` ([A cluster and a database instance the
-component does not make](#a-cluster-and-a-database-instance-the-component-does-not-make)). The
-component refuses a `databaseVersion` that is not `POSTGRES_17` or later by name before it
-registers a resource. A stack that sets `databaseVersion: POSTGRES_16` moves it to `POSTGRES_17`
+in-place](https://cloud.google.com/sql/docs/postgres/upgrade-major-db-version-inplace)).
+Dispatch needs `POSTGRES_17` or later:
+Cloud SQL offers no `cloudsql.enable_pg_textsearch` on `POSTGRES_16`,
+so an instance on it cannot take the flag the component declares,
+and without that flag Dispatch's migrations cannot create `pg_textsearch`
+([A cluster and a database instance the component does not make](#a-cluster-and-a-database-instance-the-component-does-not-make)).
+The component refuses a `databaseVersion` that is not `POSTGRES_17` or later by name before it
+registers a resource.
+Search index builds also pin `transaction_timeout`, which PostgreSQL 17 added
+(pgmigrate's `indexBuildSettings`).
+A stack that sets `databaseVersion: POSTGRES_16` moves it to `POSTGRES_17`
 or later, a major-version upgrade as above, before it moves the pin.
 
 The component declares the Tailscale Service itself, so no input names it and a consumer has one
@@ -1912,6 +1916,15 @@ pod it always had. An `envoyImage` whose `envoy-dispatch` predates the setting i
 ignores every variable its settings table (`packages/envoy/cmd/dispatch/settings_<feature>.go`)
 does not list. Setting or unsetting it replaces the app's pods as any change to its pod
 template does.
+
+`issueCreateScope`, `false` by default, renders `DISPATCH_ISSUE_CREATE_SCOPE=on` only when true.
+It reaches the `envoy-dispatch` container alone in every mode that runs Dispatch, after `DISPATCH_LEGION_STATUS_SCOPE` when present.
+With it on, both issue-create APIs and external imports require `person` or `issue-create` on the authenticated credential before writing an issue, parent link, graph node or event.
+Holding neither answers `403 ISSUE_CREATE_SCOPE_REQUIRED` naming `issue-create`.
+Every other access, P0 and parent rule still applies.
+False leaves the variable unset and existing pods unchanged; `clusterOnly` refuses it because that mode runs no Dispatch.
+Leave it false until the rollout prerequisites in `packages/envoy/cmd/dispatch/settings_legion.go` hold.
+An image predating the setting ignores it, so deploying the input alone does not establish enforcement.
 
 `priorityClassName`, `appPdbMinAvailable`, `frontDoorPdbMinAvailable` and
 `listenerPdbMinAvailable` protect the pods from being displaced; with none set the component
@@ -5391,7 +5404,7 @@ Each of its refusals is a `core.InputError` naming the input it refuses: `author
 Each is a `core.Permissions`, a publish and a subscribe `Rules` that a user takes as its `Publish`
 and `Subscribe`, each an allow list and a deny list. The grants themselves are `natsgrant`'s
 (`packages/envoy/natsgrant`), built from Envoy's own names (`packages/envoy/internal/bus`,
-`packages/envoy/internal/contracts` and `packages/envoy/legiontasks`), and `core` wraps each. The
+`packages/envoy/internal/contracts` and `packages/envoy/topology`), and `core` wraps each. The
 NATS auth service answers each connection it admits with a grant of the same table
 ([The auth service](docs/nats-hub.md#the-auth-service)),
 so a hub's static user and an admitted connection of the same kind hold the same lists, deny
@@ -5399,8 +5412,7 @@ lists included. Below, `<m>` is the machine id as `bus.ListenerDurable` spells i
 `-`, and each character NATS refuses in a consumer name as `%` and two hex digits.
 
 `ListenerPermissions(machineID)` is what `envoy-listener` needs as that machine. Every entry below
-but the session consumers' and the task bucket's is the base `HostPermissions` and
-`DispatchPermissions` are built from.
+but the session consumers' is the base `HostPermissions` and `DispatchPermissions` are built from.
 It publishes to:
 
 - every notification topic, `notifications.>`: the subjects of the `ENVOY_NOTIFICATIONS` stream,
@@ -5599,21 +5611,14 @@ asks for consumer delivery `503 no_grant` (one probe and one refusal per ten-min
 episode), writing nothing, and a session registering through it is not registered at all and
 receives nothing until that user's grant carries the session consumers.
 
-After the session consumers' calls, and in `ListenerPermissions`, `ListenerHostPermissions` and
-`WebhookListenerHostPermissions` alone, come the reads of the Legion daemons' task bucket
-`legion_tasks`: the info of its stream `$JS.API.STREAM.INFO.KV_legion_tasks`, its direct and
-stored-message gets `$JS.API.DIRECT.GET.KV_legion_tasks.>` and
-`$JS.API.STREAM.MSG.GET.KV_legion_tasks`, its watch's consumer create and delete
-`$JS.API.CONSUMER.CREATE.KV_legion_tasks.>` and `$JS.API.CONSUMER.DELETE.KV_legion_tasks.>`, and
-their flow-control replies `$JS.FC.KV_legion_tasks.>`. No listener of this release reads the
-bucket: the reads stay for a listener of an earlier release, whose task relay read it, since the
-broker's NATS auth service answers every listener it admits with the grant of the broker's own
-release (`natsgrant.Listener`). They hold no create or update of the bucket's stream and no
-publish to its keys. The bucket is not one of the listener's buckets above, so `HostPermissions`,
-`DispatchPermissions` and `SessionPermissions` hold nothing of it.
+The listener, listener-host, webhook-listener, host, Dispatch, session and edge grants hold no
+subject of the Legion task bucket `legion_tasks`.
+The topology service keeps the stream's info, create and update calls because its table declares
+the store ([Topology](#envoy-infra-topology)).
 
-Last in those three sets come the session consumers' selection bucket's calls,
-`envoy_session_consumers`, which a listener in the fresh consumer naming mode
+Last in `ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions`
+come the session consumers' selection bucket's calls, `envoy_session_consumers`,
+which a listener in the fresh consumer naming mode
 (`ENVOY_CONSUMER_NAMES=fresh`) keeps each session's current consumer name in, and which a listener
 in the default fixed mode reads at its start and on every new connection, making no consumer call
 on that connection until the read says the cutover has not converted the bucket: the leader read
@@ -5656,7 +5661,7 @@ A host's user, holding `HostPermissions`, subscribes to `_INBOX.>` for its liste
 
 `HostPermissions(machineID)` is the grant of a host's one NATS user, which its listener and every
 session on the host share: in each direction the listener's base entries, the session consumers'
-and the task bucket's left out, then each of the session's the base lacks, and `notifications.>`
+left out, then each of the session's the base lacks, and `notifications.>`
 itself, which keeps a shared host user's sessions at today's reach until the auth service's
 per-session credentials;
 a listener connecting as this user can give its sessions no consumer, so it refuses their
@@ -5680,7 +5685,7 @@ lane queue groups, and the session user's refusal of a consumer create, in
 command that runs it.
 
 `ListenerHostPermissions(machineID)` is the grant of a listener's own NATS user, one no session
-shares: `ListenerPermissions(machineID)`, the session consumers' calls and the task bucket's reads
+shares: `ListenerPermissions(machineID)`, the session consumers' calls
 included, then a plain `notifications.>` subscribe that no Envoy program uses any more. A
 `gcp:NatsHub` user with
 `listenerMachineId` holds it, for a listener whose process is the only thing holding that seed: a
@@ -5755,7 +5760,7 @@ bucket, so it can change no stream's subjects, limits or republish:
   refuses every publish whose reply is under `$JS.`. That is met: the deployment renders this set
   on the clustered hub alone, which runs 2.15.3, so no deployed edge has the reach.
 
-It holds none of the task bucket's reads that `ListenerPermissions` adds: one bucket holds every project's claims, under keys no subject can hold to the edge's projects, and those reads carry the bucket's direct get, which the edge holds of no bucket.
+It holds no subject of the Legion task bucket, as `ListenerPermissions` holds none.
 
 An edge listener reads the stream and its start ends, naming the stream, on a server that has
 none. It finds each bucket it opens: the interest, role, session and DPoP-proof buckets end its
@@ -5934,13 +5939,11 @@ which an `aws:NatsService`'s `auth-error` filter counts into `AuthErrors`, and t
 starts. A daemon user that should delete that consumer takes `permissions` in place of
 `daemon: true`: this set's entries and that delete, for its project.
 
-This set holds no subject of the task bucket `legion_tasks` (`packages/envoy/legiontasks`). A hub
-grants the bucket's reads to its listener alone, and the grant keeps them only for a listener of
-an earlier release.
+This set holds no subject of the task bucket `legion_tasks` (`packages/envoy/legiontasks`).
 
 `DispatchPermissions(machineID)` is the grant of Dispatch's one NATS user, shared by
 `envoy-dispatch` and the listener beside it. It adds to the base entries of
-`ListenerPermissions(machineID)`, the session consumers' and the task bucket's left out, the info,
+`ListenerPermissions(machineID)`, the session consumers' left out, the info,
 filtered create, delete and acknowledgements of Dispatch's `delivery-events`, `delivery-jobs` and
 `legion-state-events` durables (`core.DispatchDurables()`; the last is the Legion state intake's,
 on every Legion daemon's state lane); the key-value calls for `envoy_webhook_redelivery`;
