@@ -5163,7 +5163,9 @@ type Store interface {
 	// above 0) queued on issue for role, oldest first, whatever generation it carries: a look's
 	// start is fenced on its check, its look and the look's id rather than on the generation (the
 	// outbox's checkLookHolds), so a row queued before the issue's last run carries the generation
-	// before it. The boot reads it (workflow's RepairOpenChecks).
+	// before it. The boot reads it (workflow's RepairOpenChecks). The bool reports a queued look
+	// start row this build cannot read (DecodeOutboxPayload), which stays in the outbox as a start
+	// the reader cannot see into.
 	QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) ([]SuperviseRequest, bool, error)
 }
 

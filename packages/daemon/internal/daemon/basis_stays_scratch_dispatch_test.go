@@ -92,9 +92,9 @@ func (r *personHandoverRig) composeCatchUp(key string) composedCatchUp {
 			return err
 		}
 		for _, row := range catchUpRows(t, tx, key) {
-			payload, err := record.DecodeOutboxPayload(row)
-			if err != nil {
-				return err
+			payload, unreadable := record.DecodeOutboxPayload(row)
+			if unreadable != nil {
+				return fmt.Errorf("decode the catch-up %d: %s", row.ID, unreadable)
 			}
 			notice := payload.(record.Notice)
 			composed.queued = append(composed.queued, queuedCatchUp{id: row.ID, telling: cmp.Or(notice.ResendOf, row.ID), reason: notice.Reason})

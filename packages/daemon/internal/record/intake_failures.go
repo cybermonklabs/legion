@@ -454,31 +454,36 @@ func (s *Postgres) countGiveUps(ctx context.Context, tx pgx.Tx, project string, 
 // countIntakeGiveUp counts giveUp in project's intake-gave-up notice and answers that notice's
 // outbox id. It takes the project's transaction-scoped lock first, so the give-ups of the three
 // consumers, each in a transaction of its own, join one row rather than each opening one. The
-// notice it joins is the oldest of the project's that no publish has taken: no lease holds it and
-// no attempt has run it. Its count rises by one, and it names giveUp while it names fewer than
-// giveUpNoticeNames. A count raised in a row a publish took may never reach the controller: a
-// leased row is being published, and a row the outbox gave back to retry may have reached the
-// controller in the attempt that failed, while its retry publishes under the same key (OutboxKey),
-// which Envoy does not deliver twice. So with no row left to join it opens one on the project
-// key, due giveUpNoticeDelay after now, counting and naming giveUp.
+// notice it joins is the oldest of the project's that no publish has taken and this build reads:
+// no lease holds it, no attempt has run it, and DecodeOutboxPayload reads it. A row this build
+// cannot read stays as it is, and the next candidate is read. Its count rises by one, and it
+// names giveUp while it names fewer than giveUpNoticeNames. A count raised in a row a publish
+// took may never reach the controller: a leased row is being published, and a row the outbox
+// gave back to retry may have reached the controller in the attempt that failed, while its retry
+// publishes under the same key (OutboxKey), which Envoy does not deliver twice. So with no row
+// left to join it opens one on the project key, due giveUpNoticeDelay after now, counting and
+// naming giveUp.
 func (s *Postgres) countIntakeGiveUp(ctx context.Context, tx pgx.Tx, project string, giveUp NoticeGiveUp, now time.Time) (int64, error) {
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('legion.intake_give_up_notice:' || $1::text))`, project); err != nil {
 		return 0, fmt.Errorf("lock %s's intake-gave-up notice: %w", project, err)
 	}
-	row, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox
-		where kind = $1 and split_part(issue, '-', 1) = $2 and payload->>'kind' = $3 and lease_until is null and attempts = 0
-		order by id limit 1 for update`, string(OutboxKindControllerNotice), project, string(IntakeGaveUpNotice)))
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return 0, fmt.Errorf("read %s's intake-gave-up notice: %w", project, err)
-	}
-	open := errors.Is(err, pgx.ErrNoRows)
+	var row OutboxRow
 	var notice ControllerNotice
-	if !open {
-		payload, unreadable := DecodeOutboxPayload(row)
-		if unreadable != nil {
-			open = true
-		} else {
-			notice = payload.(ControllerNotice)
+	open := true
+	for after := int64(0); open; after = row.ID {
+		next, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox
+			where kind = $1 and split_part(issue, '-', 1) = $2 and payload->>'kind' = $3 and lease_until is null and attempts = 0
+				and id > $4
+			order by id limit 1 for update`, string(OutboxKindControllerNotice), project, string(IntakeGaveUpNotice), after))
+		if errors.Is(err, pgx.ErrNoRows) {
+			break
+		}
+		if err != nil {
+			return 0, fmt.Errorf("read %s's intake-gave-up notice: %w", project, err)
+		}
+		row = next
+		if payload, unreadable := DecodeOutboxPayload(row); unreadable == nil {
+			notice, open = payload.(ControllerNotice), false
 		}
 	}
 	if open {
@@ -494,7 +499,7 @@ func (s *Postgres) countIntakeGiveUp(ctx context.Context, tx pgx.Tx, project str
 		notice.GiveUps = append(notice.GiveUps, giveUp)
 		added = append(added, giveUp)
 	}
-	if _, err := NewOutboxRow(row.Issue, notice, row.NextAt); err != nil {
+	if err := validateOutboxPayload(row.Issue, notice); err != nil {
 		return 0, fmt.Errorf("count a give-up in %s's intake-gave-up notice %d: %w", project, row.ID, err)
 	}
 	encoded, err := json.Marshal(added)

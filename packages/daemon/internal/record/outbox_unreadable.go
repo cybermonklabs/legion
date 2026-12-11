@@ -15,6 +15,8 @@ const (
 	UnreadableCrit  UnreadableWhy = "crit"
 	UnreadableShape UnreadableWhy = "shape"
 	UnreadableValue UnreadableWhy = "value"
+	// UnreadableAlias is a key that differs from a field's name only in case (outboxAlias).
+	UnreadableAlias UnreadableWhy = "alias"
 )
 
 // Unreadable identifies a row that this build must leave in place.
@@ -23,7 +25,7 @@ type Unreadable struct {
 	Detail string
 }
 
-func (u *Unreadable) Error() string {
+func (u *Unreadable) String() string {
 	return fmt.Sprintf("this build cannot read outbox row: %s: %s", u.Why, u.Detail)
 }
 

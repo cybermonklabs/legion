@@ -3294,10 +3294,10 @@ func TestCheckedHeadMigrationKeepsARecordedVerdictStandingForItsHead(t *testing.
 }
 
 // Migration 0035 ends phase-end suspension. A transition's suspend queued before it named the phase
-// it ended ("leaves"); the field is gone, and the outbox decodes rows strictly, so each such row is
-// deleted rather than left to fail on every attempt or, read without the field, stop a role its
-// issue still needs. Every other supervise row stays queued and decodes: a close's suspend, a start
-// and a tree close.
+// it ended ("leaves"); the field is gone, and the release that dropped it decoded rows strictly, so
+// each such row is deleted rather than left to fail on every attempt or, read without the field,
+// stop a role its issue still needs. Every other supervise row stays queued and decodes: a close's
+// suspend, a start and a tree close.
 func TestResidentRolesMigrationDropsOnlyTheQueuedPhaseEndSuspends(t *testing.T) {
 	ctx := context.Background()
 	st := emptyStore(t)
@@ -3356,7 +3356,8 @@ func TestResidentRolesMigrationDropsOnlyTheQueuedPhaseEndSuspends(t *testing.T) 
 
 // A queued supervise row that does not decode belongs to one role's run. Reading another role's run
 // of the same issue — what the state route's report does for every candidate — skips it before
-// decoding, so one bad row fails only its own role, never the state of the whole issue.
+// decoding, and its own role's run holds it as a queued row this build cannot read: present and
+// opaque, never an error that fails the state of the whole issue.
 func TestRoleRunsSkipsAnotherRolesUndecodableRow(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -3381,8 +3382,12 @@ func TestRoleRunsSkipsAnotherRolesUndecodableRow(t *testing.T) {
 		if queued := runs[planner.Token()].Queued; len(queued) != 1 || queued[0].Request != start {
 			t.Fatalf("the planner's queued rows = %+v, want its one start", queued)
 		}
-		if _, err := records.RoleRuns(ctx, tx, []RoleRunKey{tester}); err == nil {
-			t.Fatal("the tester's run read its own undecodable row without an error")
+		runs, err = records.RoleRuns(ctx, tx, []RoleRunKey{tester})
+		if err != nil {
+			t.Fatalf("the tester's run beside its own undecodable row = %v, want it read", err)
+		}
+		if queued := runs[tester.Token()].Queued; len(queued) != 1 || queued[0].Unreadable == nil {
+			t.Fatalf("the tester's queued rows = %+v, want its one row held as unreadable", queued)
 		}
 	})
 }
@@ -3421,9 +3426,8 @@ func TestRoleRunsReadsEachRowForTheClaimItStandsFor(t *testing.T) {
 }
 
 // RoleClaims reads the claims of the tokens it is given and nothing else: RoleRuns' second
-// statement without its first. The undecodable supervise row of the same issue is the witness
-// that no row is read at all — RoleRuns fails that very role's run on it — and a token no claim
-// stands under is absent from the answer, which is the nil claim RoleRuns reports for it. The
+// statement without its first. A token no claim stands under is absent from the answer, which is
+// the nil claim RoleRuns reports for it. The
 // task a claim holds comes with it, as it does through RoleRuns, and so do the update round
 // the claim is in (RoleClaim.UpdateRound), the record of its agent's last step
 // (RoleClaim.Step) and what its own session last reported it was doing (RoleClaim.ActivityAt,
@@ -3462,16 +3466,11 @@ func TestRoleClaimsReadsTheClaimsAloneOfTheTokensItIsGiven(t *testing.T) {
 	}); err != nil || !known {
 		t.Fatalf("record the activity of the tester's claim = %t, %v", known, err)
 	}
-	inTx(t, st, func(tx pgx.Tx) {
-		_, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			values ('supervise', 'LEGION-208', '{"op": "bogus", "tree": "LEGION-208", "role": "tester", "generation": 1}', 0, now(), '')`)
-		must(t, err)
-	})
 	merger := claim.Token("legion-legion-legion-208-merger")
 	inTx(t, st, func(tx pgx.Tx) {
 		claims, err := records.RoleClaims(ctx, tx, []claim.Token{tester, merger})
 		if err != nil {
-			t.Fatalf("read the claims of the tester and of a role with none = %v, want the tester's own undecodable row never read", err)
+			t.Fatalf("read the claims of the tester and of a role with none = %v", err)
 		}
 		read := claims[tester]
 		if read == nil || read.State != supervise.StateRetired || read.Tree != "LEGION-208" || read.LastStartRow != 17 {

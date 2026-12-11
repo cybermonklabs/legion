@@ -16,56 +16,66 @@ import (
 
 func TestEveryPayloadRewriteKeepsCritAndUnknownFields(t *testing.T) {
 	t.Parallel()
-	t.Run("source-inventory", func(t *testing.T) { testoutbox.RequireRewriteInventory(t) })
+	// Each case names the payload-writing statement it tests; the source inventory then requires
+	// a passing case for every such statement of this package (testoutbox.RequireRewriteCases).
+	var ran []string
+	rewrite := func(site, name string, test func(t *testing.T)) {
+		t.Helper()
+		if t.Run(name, test) {
+			ran = append(ran, site)
+		}
+	}
 	ctx := context.Background()
 	st := migratedStore(t)
-	var id int64
-	if err := st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
-		values ('merge_read', 'LEGION-208', '{"crit":[],"probeKey":"kept","progress":{"stage":"links","cursor":"old","probeNested":"kept","refreshes":3}}', 0, now(), '', 'lease') returning id`).Scan(&id); err != nil {
-		t.Fatal(err)
-	}
-	inTx(t, st, func(tx pgx.Tx) error {
-		updated, err := CheckpointMergeRead(ctx, tx, id, "lease", json.RawMessage(`{"stage":"candidates","attempts":1}`))
-		if err != nil {
-			return err
+	rewrite("internal/store/merge_read_slot.go:CheckpointMergeRead", "CheckpointMergeRead", func(t *testing.T) {
+		var id int64
+		if err := st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
+			values ('merge_read', 'LEGION-208', '{"crit":[],"probeKey":"kept","progress":{"stage":"links","cursor":"old","probeNested":"kept","refreshes":3}}', 0, now(), '', 'lease') returning id`).Scan(&id); err != nil {
+			t.Fatal(err)
 		}
-		if !updated {
-			t.Fatal("checkpoint did not update its leased row")
+		inTx(t, st, func(tx pgx.Tx) error {
+			updated, err := CheckpointMergeRead(ctx, tx, id, "lease", json.RawMessage(`{"stage":"candidates","attempts":1}`))
+			if err != nil {
+				return err
+			}
+			if !updated {
+				t.Fatal("checkpoint did not update its leased row")
+			}
+			return nil
+		})
+		var payload []byte
+		if err := st.Pool().QueryRow(ctx, `select payload from outbox where id=$1`, id).Scan(&payload); err != nil {
+			t.Fatal(err)
 		}
-		return nil
+		var got struct {
+			Crit     []string `json:"crit"`
+			Probe    string   `json:"probeKey"`
+			Progress struct {
+				Stage     string `json:"stage"`
+				Probe     string `json:"probeNested"`
+				Refreshes int    `json:"refreshes"`
+				Attempts  int    `json:"attempts"`
+			} `json:"progress"`
+		}
+		if err := json.Unmarshal(payload, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Crit == nil || got.Probe != "kept" || got.Progress.Probe != "kept" || got.Progress.Stage != "candidates" || got.Progress.Attempts != 1 || got.Progress.Refreshes != 3 {
+			t.Fatalf("checkpoint lost or miswrote data: %s", payload)
+		}
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(payload, &raw); err != nil {
+			t.Fatal(err)
+		}
+		var progress map[string]json.RawMessage
+		if err := json.Unmarshal(raw["progress"], &progress); err != nil {
+			t.Fatal(err)
+		}
+		if _, exists := progress["cursor"]; exists {
+			t.Fatalf("checkpoint retained an omitted known cursor: %s", payload)
+		}
 	})
-	var payload []byte
-	if err := st.Pool().QueryRow(ctx, `select payload from outbox where id=$1`, id).Scan(&payload); err != nil {
-		t.Fatal(err)
-	}
-	var got struct {
-		Crit     []string `json:"crit"`
-		Probe    string   `json:"probeKey"`
-		Progress struct {
-			Stage     string `json:"stage"`
-			Probe     string `json:"probeNested"`
-			Refreshes int    `json:"refreshes"`
-			Attempts  int    `json:"attempts"`
-		} `json:"progress"`
-	}
-	if err := json.Unmarshal(payload, &got); err != nil {
-		t.Fatal(err)
-	}
-	if got.Crit == nil || got.Probe != "kept" || got.Progress.Probe != "kept" || got.Progress.Stage != "candidates" || got.Progress.Attempts != 1 || got.Progress.Refreshes != 3 {
-		t.Fatalf("checkpoint lost or miswrote data: %s", payload)
-	}
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(payload, &raw); err != nil {
-		t.Fatal(err)
-	}
-	var progress map[string]json.RawMessage
-	if err := json.Unmarshal(raw["progress"], &progress); err != nil {
-		t.Fatal(err)
-	}
-	if _, exists := progress["cursor"]; exists {
-		t.Fatalf("checkpoint retained an omitted known cursor: %s", payload)
-	}
-	t.Run("retellStarts", func(t *testing.T) {
+	rewrite("internal/store/release_records.go:retellStarts", "retellStarts", func(t *testing.T) {
 		var start int64
 		if err := st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ('supervise', 'LEGION-208', '{"op":"start","role":"tester","task":"old","wakeKind":"checks","wakeDetail":"changed","crit":[],"probeKey":"kept"}', 0, now(), '') returning id`).Scan(&start); err != nil {
@@ -85,6 +95,9 @@ func TestEveryPayloadRewriteKeepsCritAndUnknownFields(t *testing.T) {
 		if string(fields["crit"]) != `[]` || string(fields["probeKey"]) != `"kept"` || string(fields["task"]) != `"new"` {
 			t.Fatalf("retell lost or miswrote data: %s", result)
 		}
+	})
+	t.Run("source-inventory", func(t *testing.T) {
+		testoutbox.RequireRewriteCases(t, "internal/store/", ran, nil)
 	})
 }
 

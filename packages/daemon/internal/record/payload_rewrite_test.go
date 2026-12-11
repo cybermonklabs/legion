@@ -13,17 +13,26 @@ import (
 
 func TestEveryPayloadRewriteKeepsCritAndUnknownFields(t *testing.T) {
 	t.Parallel()
-	t.Run("source-inventory", func(t *testing.T) { testoutbox.RequireRewriteInventory(t) })
+	// Each case names the payload-writing statement it tests; the source inventory then requires
+	// a passing case for every such statement of this package (testoutbox.RequireRewriteCases).
+	var ran []string
+	rewrite := func(site, name string, test func(t *testing.T)) {
+		t.Helper()
+		if t.Run(name, test) {
+			ran = append(ran, site)
+		}
+	}
 	ctx := context.Background()
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
+		site    string
 		name    string
 		issue   string
 		payload OutboxPayload
 		run     func(*Postgres, pgx.Tx) error
 	}{
 		{
-			name: "countIntakeGiveUp", issue: "LEGION",
+			site: "internal/record/intake_failures.go:countIntakeGiveUp", name: "countIntakeGiveUp", issue: "LEGION",
 			payload: ControllerNotice{Kind: IntakeGaveUpNotice, Count: 1, GiveUps: []NoticeGiveUp{{ID: 1, Consumer: "consumer", Subject: "subject"}}},
 			run: func(s *Postgres, tx pgx.Tx) error {
 				_, err := s.countIntakeGiveUp(ctx, tx, "LEGION", NoticeGiveUp{ID: 2, Consumer: "consumer", Subject: "subject"}, now)
@@ -31,7 +40,7 @@ func TestEveryPayloadRewriteKeepsCritAndUnknownFields(t *testing.T) {
 			},
 		},
 		{
-			name: "NameUndeliveredHookPrompt", issue: "LEGION-208",
+			site: "internal/record/store.go:NameUndeliveredHookPrompt", name: "NameUndeliveredHookPrompt", issue: "LEGION-208",
 			payload: UndeliveredHookPrompts{Role: claim.RoleTester, Paragraphs: []string{"first"}}.Message("LEGION-208"),
 			run: func(s *Postgres, tx pgx.Tx) error {
 				_, _, err := s.NameUndeliveredHookPrompt(ctx, tx, "LEGION-208", claim.RoleTester, "second", now, time.Hour)
@@ -39,7 +48,7 @@ func TestEveryPayloadRewriteKeepsCritAndUnknownFields(t *testing.T) {
 			},
 		},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		rewrite(tc.site, tc.name, func(t *testing.T) {
 			st := migratedStore(t)
 			s := NewStore()
 			row, err := NewOutboxRow(tc.issue, tc.payload, now.Add(time.Minute))
@@ -131,7 +140,7 @@ func TestEveryPayloadRewriteKeepsCritAndUnknownFields(t *testing.T) {
 			})
 		})
 	}
-	t.Run("ReleaseHeldCatchUp", func(t *testing.T) {
+	rewrite("internal/record/store.go:ReleaseHeldCatchUp", "ReleaseHeldCatchUp", func(t *testing.T) {
 		st := migratedStore(t)
 		var id int64
 		err := st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
@@ -157,7 +166,7 @@ func TestEveryPayloadRewriteKeepsCritAndUnknownFields(t *testing.T) {
 			t.Fatalf("release lost or miswrote data: %s", payload)
 		}
 	})
-	t.Run("RenameIssueRepository", func(t *testing.T) {
+	rewrite("internal/record/rename.go:RenameIssueRepository", "RenameIssueRepository", func(t *testing.T) {
 		st := migratedStore(t)
 		var id int64
 		err := st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
@@ -186,7 +195,7 @@ func TestEveryPayloadRewriteKeepsCritAndUnknownFields(t *testing.T) {
 			t.Fatalf("rename lost or miswrote data: %s", payload)
 		}
 	})
-	t.Run("clearSlotBindings", func(t *testing.T) {
+	rewrite("internal/record/slot_binding.go:clearSlotBindings", "clearSlotBindings", func(t *testing.T) {
 		st := migratedStore(t)
 		s := NewStore()
 		inTx(t, st, func(tx pgx.Tx) {
@@ -222,5 +231,11 @@ func TestEveryPayloadRewriteKeepsCritAndUnknownFields(t *testing.T) {
 		if string(fields["crit"]) != `[]` || string(fields["probeKey"]) != `"kept"` || marked {
 			t.Fatalf("clear lost or miswrote data: %s", payload)
 		}
+	})
+	t.Run("source-inventory", func(t *testing.T) {
+		testoutbox.RequireRewriteCases(t, "internal/record/", ran, []string{
+			"internal/record/store.go:EnqueueGatedSteps",
+			"internal/record/store.go:EnqueueDesignGates",
+		})
 	})
 }

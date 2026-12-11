@@ -302,9 +302,9 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 		string(record.OutboxKindControllerNotice), slotsProject, string(record.TickNotice)).Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload); err != nil {
 		t.Fatalf("read the tick notice: %v", err)
 	}
-	decoded, err := record.DecodeOutboxPayload(row)
-	if err != nil {
-		t.Fatalf("the tick notice does not pass the validator: %v", err)
+	decoded, unreadable := record.DecodeOutboxPayload(row)
+	if unreadable != nil {
+		t.Fatalf("the tick notice does not pass the validator: %v", unreadable)
 	}
 	notice, ok := decoded.(record.ControllerNotice)
 	if !ok {

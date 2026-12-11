@@ -6954,24 +6954,27 @@ func (s *Postgres) NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, iss
 		return time.Time{}, false, fmt.Errorf("lock the message of %s's undelivered hook prompts on %s: %w", role, issue, err)
 	}
 	// The lease test is read again once the row's lock is held (READ COMMITTED), so a run that
-	// leased the row while this waited for it leaves it out.
-	row, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox
-		where kind = $1 and issue = $2 and payload->'hook_prompts'->>'role' = $3
-			and attempts = 0 and created_at > $5
-			and next_at > $4 and (lease_until is null or lease_until <= $4)
-		order by id limit 1 for update`,
-		string(OutboxKindDispatchMessage), issue, string(role), now, now.Add(-window)))
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return time.Time{}, false, fmt.Errorf("read the message of %s's undelivered hook prompts on %s: %w", role, issue, err)
-	}
-	open := errors.Is(err, pgx.ErrNoRows)
+	// leased the row while this waited for it leaves it out. A row this build cannot read
+	// (DecodeOutboxPayload) stays as it is, and the next candidate is read.
+	var row OutboxRow
 	var prompts UndeliveredHookPrompts
-	if !open {
-		payload, unreadable := DecodeOutboxPayload(row)
-		if unreadable != nil {
-			open = true
-		} else {
-			prompts = *payload.(MessagePost).HookPrompts
+	open := true
+	for after := int64(0); open; after = row.ID {
+		next, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox
+			where kind = $1 and issue = $2 and payload->'hook_prompts'->>'role' = $3
+				and attempts = 0 and created_at > $5
+				and next_at > $4 and (lease_until is null or lease_until <= $4) and id > $6
+			order by id limit 1 for update`,
+			string(OutboxKindDispatchMessage), issue, string(role), now, now.Add(-window), after))
+		if errors.Is(err, pgx.ErrNoRows) {
+			break
+		}
+		if err != nil {
+			return time.Time{}, false, fmt.Errorf("read the message of %s's undelivered hook prompts on %s: %w", role, issue, err)
+		}
+		row = next
+		if payload, unreadable := DecodeOutboxPayload(row); unreadable == nil {
+			prompts, open = *payload.(MessagePost).HookPrompts, false
 		}
 	}
 	if open {
@@ -6987,7 +6990,7 @@ func (s *Postgres) NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, iss
 	}
 	prompts.Paragraphs = append(prompts.Paragraphs, paragraph)
 	message := prompts.Message(issue)
-	if _, err := NewOutboxRow(issue, message, row.NextAt); err != nil {
+	if err := validateOutboxPayload(issue, message); err != nil {
 		return time.Time{}, false, fmt.Errorf("name a prompt in the message of %s's undelivered hook prompts on %s, outbox row %d: %w", role, issue, row.ID, err)
 	}
 	if _, err := tx.Exec(ctx, `update outbox set payload = jsonb_set(jsonb_set(payload, '{hook_prompts,paragraphs}',
@@ -7052,12 +7055,13 @@ type roleRunIdentity struct {
 // same now() (QueuedSupervise.Running), and decodes only the rows of keys' runs: a start at the
 // generation its key gives starts, every other row at the issue's own generation (RoleRunKey). A
 // row is a key's when it names the claim SuperviseClaimNamed names for the key's token: none where
-// that token is the role's own, else the token. A key it refuses fails the read. The project of
-// that rule is the project token of the issue's key (claim.ProjectToken of keyProject), which is
-// the project of every row a daemon runs (claim.KeyOfProject, dueRowsSQL), and the spelling
-// internal/store takes for a row's own claim (heldMessageForNoClaimThisPodAnswers in
-// store/idle.go, QueuedUpdateAsks in store/update_asks.go). Only matching rows are decoded, so a
-// row that does not decode fails only a read of its own run.
+// that token is the role's own, else the token. A row of a key's run this build cannot read
+// (DecodeOutboxPayload) is a queued row the run holds as present and opaque
+// (QueuedSupervise.Unreadable), never an error. The project of that rule is the project token of
+// the issue's key (claim.ProjectToken of keyProject), which is the project of every row a daemon
+// runs (claim.KeyOfProject, dueRowsSQL), and the spelling internal/store takes for a row's own
+// claim (heldMessageForNoClaimThisPodAnswers in store/idle.go, QueuedUpdateAsks in
+// store/update_asks.go). Only matching rows are decoded.
 //
 // The rows are read first and the claims second, and that order is what makes the two answers
 // safe to judge together under a READ COMMITTED transaction, which every fact handler's is
@@ -7168,8 +7172,8 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 // the open production checks, workflow's RepairOpenChecks; and a close's read of the claims it
 // keeps, workflow's tellKeptTurns). A token the store holds no claim for is absent from the
 // answer, which is the nil claim RoleRuns reports for it. It saves admit's caller RoleRuns' first
-// statement, which selects and strictly decodes every supervise row of every issue that owes a
-// start, once per admission pass.
+// statement, which selects and decodes every supervise row of every issue that owes a start, once
+// per admission pass.
 //
 // Nothing of the ordering RoleRuns sets out is given up, and admit's caller leans on it: these
 // claims must be read after the owed rows they are judged against, so that a stop made between
@@ -7194,7 +7198,10 @@ func (s *Postgres) RoleClaims(ctx context.Context, tx pgx.Tx, tokens []claim.Tok
 	return held, nil
 }
 
-// QueuedLookStarts is Store.QueuedLookStarts. An unreadable start remains present.
+// QueuedLookStarts is Store.QueuedLookStarts. A phase start carries no checkLook key
+// (SuperviseRequest.CheckLook is omitted at 0), so the key alone tells a look's start, and each row
+// found is decoded as the outbox decodes it (DecodeOutboxPayload). A row this build cannot read
+// is not in the starts; it sets the bool, so the start stays present though opaque.
 func (s *Postgres) QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) ([]SuperviseRequest, bool, error) {
 	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
 		where kind = $1 and issue = $2 and payload->>'op' = 'start' and payload->>'role' = $3 and payload ? 'checkLook'

@@ -8,7 +8,7 @@ tags:
   - DisallowUnknownFields
   - dedupe
 date: 2026-11-01
-status: active
+status: superseded in part by INFRA-8410 — the outbox decoder of this daemon ignores a key no payload type declares unless the row's `crit` names it, and leaves a row it cannot read in place; a release before INFRA-8410 still decodes strictly, so the rollback hazard stands for a rollback to one of those, and the no-migration and field-not-kind rules stand
 module: packages/daemon
 related_issues:
   - "sjawhar/legion#2619"

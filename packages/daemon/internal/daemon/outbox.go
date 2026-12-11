@@ -691,7 +691,7 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
 func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause error) error {
 	payload, unreadable := record.DecodeOutboxPayload(row)
 	if unreadable != nil {
-		return fmt.Errorf("decode outbox row %d: %w", row.ID, unreadable)
+		return fmt.Errorf("decode outbox row %d: %s", row.ID, unreadable)
 	}
 	kept := storetext.FarSideError(cause.Error())
 	// follow is what the transaction does beside the finish, handed the transaction's ctx, and told
@@ -1224,7 +1224,7 @@ func waitsForTheRoute(kind record.OutboxKind) bool {
 func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	payload, unreadable := record.DecodeOutboxPayload(row)
 	if unreadable != nil {
-		return fmt.Errorf("decode outbox row %d: %w", row.ID, unreadable)
+		return fmt.Errorf("decode outbox row %d: %s", row.ID, unreadable)
 	}
 	switch value := payload.(type) {
 	case record.StatusWrite:

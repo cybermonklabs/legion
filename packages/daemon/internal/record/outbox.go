@@ -9,6 +9,7 @@ import (
 	"io"
 	"maps"
 	"math"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -382,11 +383,11 @@ func (ClaimRelease) OutboxKind() OutboxKind { return OutboxKindClaimRelease }
 // marker. Artifact, when set, is a document the body links (dispatch://<issue>/artifact/<name>):
 // the runner puts it on the issue before it posts the body, so the link never comes before its
 // document. No message of this release sets Artifact: its one producer was the pod rescue's
-// message, removed with the rescue (INFRA-2848). The field stays because the outbox decodes a
-// payload strictly and refuses an unknown field, so a row an older daemon queued with an artifact
-// must still decode and still put its document up. It, MessageArtifact and the outbox's upload
-// can go once no daemon of a release before this one shares the database and no unsent
-// dispatch_message row holds an artifact.
+// message, removed with the rescue (INFRA-2848). The field stays because a release before this
+// one decoded a payload strictly and refused an unknown field, and a row an older daemon queued
+// with an artifact must still decode and still put its document up. It, MessageArtifact and the
+// outbox's upload can go once no daemon of a release before this one shares the database and no
+// unsent dispatch_message row holds an artifact.
 //
 // HookPrompts, when set, makes the message the one that names the undelivered hook prompts to one
 // role of the issue (UndeliveredHookPrompts), and Body is the text the daemon rendered from it at
@@ -3696,6 +3697,7 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, json.RawMessage, *Unreadabl
 	var payload OutboxPayload
 	var crit json.RawMessage
 	var err error
+	noBody := false
 	switch row.Kind {
 	case OutboxKindDispatchStatus:
 		var value struct {
@@ -3711,9 +3713,7 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, json.RawMessage, *Unreadabl
 			Crit json.RawMessage `json:"crit"`
 		}
 		err = decoder.Decode(&value)
-		if err == nil && !value.Body.seen {
-			return nil, nil, &Unreadable{Why: UnreadableShape, Detail: "payload has no body"}
-		}
+		noBody = err == nil && !value.Body.seen
 		value.MessagePost.Body = value.Body.value
 		payload, crit = value.MessagePost, value.Crit
 	case OutboxKindNotice:
@@ -4022,14 +4022,26 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, json.RawMessage, *Unreadabl
 	default:
 		return nil, nil, &Unreadable{Why: UnreadableKind, Detail: fmt.Sprintf("unknown kind %q", row.Kind)}
 	}
+	if err == nil {
+		if trailing := decoder.Decode(&struct{}{}); trailing != io.EOF {
+			if trailing == nil {
+				return nil, nil, &Unreadable{Why: UnreadableShape, Detail: "payload has trailing JSON"}
+			}
+			return nil, nil, &Unreadable{Why: UnreadableShape, Detail: trailing.Error()}
+		}
+	}
+	// A key encoding/json reads as a field only by case folding refuses the row before any other
+	// shape the payload has; a payload that is not JSON has no keys to compare.
+	if err == nil || json.Valid(row.Payload) {
+		if path := outboxAlias(row.Payload, reflect.TypeOf(payload)); path != "" {
+			return nil, nil, &Unreadable{Why: UnreadableAlias, Detail: fmt.Sprintf("key %s is not the exact name of the field it would set", path)}
+		}
+	}
 	if err != nil {
 		return nil, nil, &Unreadable{Why: UnreadableShape, Detail: err.Error()}
 	}
-	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		if err == nil {
-			return nil, nil, &Unreadable{Why: UnreadableShape, Detail: "payload has trailing JSON"}
-		}
-		return nil, nil, &Unreadable{Why: UnreadableShape, Detail: err.Error()}
+	if noBody {
+		return nil, nil, &Unreadable{Why: UnreadableShape, Detail: "payload has no body"}
 	}
 	return payload, crit, nil
 }

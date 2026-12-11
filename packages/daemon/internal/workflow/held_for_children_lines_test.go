@@ -138,9 +138,9 @@ func queuedSince(ctx context.Context, q outboxReader, mark int64) ([]heldRow, er
 		if err := rows.Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload); err != nil {
 			return nil, err
 		}
-		payload, err := record.DecodeOutboxPayload(row)
-		if err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		payload, unreadable := record.DecodeOutboxPayload(row)
+		if unreadable != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %s", row.ID, unreadable)
 		}
 		queued = append(queued, heldRow{issue: row.Issue, payload: payload})
 	}
