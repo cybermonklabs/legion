@@ -257,9 +257,9 @@ func captureProjectOutboxStatements(t *testing.T) *outboxPlanCapture {
 	t.Log("building the shared outbox fixture")
 	ctx := context.Background()
 	profile := readOutboxProductionProfile(t)
-	capture.fixtureSource = "generate_series plus one notice, two held starts, one pause, two issues and two slots"
+	fixtureSource := "generate_series plus one notice, two held starts, one pause, two issues and two slots"
 	if profile != nil {
-		capture.fixtureSource = "single-project " + profile.Shape + " production-count profile"
+		fixtureSource = "single-project " + profile.Shape + " production-count profile"
 	}
 	n := 50000
 	projectKey, otherProject := "LEGION", "OTHR"
@@ -347,7 +347,7 @@ func captureProjectOutboxStatements(t *testing.T) *outboxPlanCapture {
 		seed.Close()
 		t.Fatal(err)
 	}
-	capture := &outboxPlanCapture{version: version, rows: n + 3}
+	capture := &outboxPlanCapture{version: version, fixtureSource: fixtureSource, rows: n + 3}
 	for _, relation := range []string{"outbox", "issues", "slots", "claims", "project_pauses", "pod_resumes", "pending_task_deliveries", "issue_releases"} {
 		var count int64
 		if err := seed.QueryRow(ctx, "select count(*) from "+pgx.Identifier{relation}.Sanitize()).Scan(&count); err != nil {
