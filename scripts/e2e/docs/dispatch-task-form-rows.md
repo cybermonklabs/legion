@@ -1,0 +1,90 @@
+# dispatch-task-form-rows.sh
+
+`dispatch-task-form-rows.sh` runs the task-form and drawing rows and the fixture checks that the production check repeats, from the checkout under test against isolated databases.
+The Job around it only checks out that commit and invokes this driver.
+The deployment supplies the Job's image, resources and result storage; this script creates no Job and takes no deployment credential.
+
+## What it runs
+
+- `bun install --frozen-lockfile` at the repository root.
+
+- For browser rows, the contracts and web builds and `bunx playwright install chromium` in `packages/dispatch`.
+  `DISPATCH_BUILD` stamps the web build with the checkout's commit.
+
+- For `task-form`, every Chromium row of `e2e/task-form.e2e.ts`: version, block, current and historical count reads, task-box edits, body reads, published writes, live `setMarkdown`, plain-text paste and read-only drawing.
+  It also runs the reset row `a reset ends the backend of a reset its row gave up on, then empties the database`, keeping its inventory assertion.
+
+- For `task-form`, the ten named `TestTaskProgress` fixtures in `internal/dispatch/docs`, including recount, late counts, cancellation, changed versions and bounded transactions.
+  It also runs `TestIssueProgressAtAnEarlierCutCountsItsVersionWhateverALaterStampSays` in `internal/dispatch/api` and `TestSeedOnTheSchemaBeforeTheTaskProgressRulesTable` in `cmd/dispatch-seed`.
+  Each Go command runs with `-count=1 -v`, and a separate passed-check requires every named test to pass and no test to skip.
+
+- For `drawing`, every Chromium row of `e2e/task-comment-drawing.e2e.ts`, its iPhone inbox-question row, and every row of `e2e/task-comment-drawing.multiprocess.e2e.ts` against a pinned build B.
+  The driver fetches main and release-tag history and builds B through `packages/envoy/scripts/build-dispatch-build.sh --commit`.
+
+- For `writers`, `gen/compare-writers.ts` in `packages/envoy/internal/dispatch/pmdoc` compares the base and checkout on both the base's fixtures and the checkout's fixtures.
+  Both strict checks require a nonempty set of verdicts containing only `equal` or `refused at both`.
+  The driver installs the base from a Git archive and includes no writer mutations.
+
+- For `go-excerpts`, the three Go API tests `TestEachCutOfATaskFormLeavesOutOnlyWhatItsWholeTextLeavesOut`, `TestACommentRunningToTheCutsEndIsDecidedOnlyOnAProvenWholeText` and `TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides` run against real Postgres.
+  Their passed-check requires all three to pass and none to skip.
+
+`bun e2e/tools/check-slow-rows.ts` reads the task-form, drawing-one and drawing-two Playwright reports.
+The selected iPhone row does not decide the whole file's slow markers.
+Each browser command uses one worker, `--max-failures=0` and the list and JSON reporters.
+The browser harness starts and stops its own isolated Postgres from `--pg-bin`; no browser row uses a supplied database or deployed server.
+
+## Inputs and machine
+
+Run on Linux with `go`, `bun` and `bunx`, `git`, `jq`, `tar`, GNU coreutils and findutils, PostgreSQL 18 binaries with `vector` and `pg_textsearch`, and Chromium's system libraries.
+The machine needs network access to the public origin and package and browser downloads, and disk for the checkout, caches and pinned builds.
+Run builds and browser rows in a build Job rather than an issue pod.
+
+- `--out <dir>` is required and must not already hold `statuses`.
+  Prefer a short absolute path outside the checkout, since Postgres's Unix socket has a path-length limit.
+
+- `--rows task-form|drawing|writers|go-excerpts|all` selects the steps above and defaults to `all`.
+
+- `--pinned <commit>` defaults to `f6e969538d9747d457ad3cf40e39593b7e7e07c6`, the drawing comparison's fixed main build.
+  The drawing specs also check build B's identity.
+
+- `--writers-base <commit>` selects the writer comparison's base and defaults to the checkout commit's first parent.
+  For a production rerun, pass the merge's first parent explicitly.
+
+- `--grep <pattern>` narrows browser rows for a control, not the Go or writer checks.
+  A narrowed report does not prove that an unselected row ran.
+
+- `--pg-bin <dir>` defaults to `DISPATCH_E2E_PG_BIN`, then `pg_config --bindir`.
+  The directory supplies the browser harness's Postgres and the Go checks' private Postgres.
+
+- `DISPATCH_TEST_DATABASE_URL`, when supplied, selects an isolated test server for the Go checks only.
+  Otherwise the driver starts its own Postgres, records its version and durability settings, and stops it before returning.
+  Supply the DSN through the environment, never a command argument or a shared production database.
+
+- `DISPATCH_TASK_FORM_JOB` labels the task-form records and defaults to the output directory's name.
+  The driver sets `DISPATCH_TASK_FORM_COMMIT` to `git rev-parse HEAD`, the tested checkout commit.
+
+- `--allow-dirty` permits a recorded pre-push run with uncommitted changes.
+  Without it, a dirty checkout or driver that differs from its committed blob is refused.
+
+The driver puts `HOME`, `TMPDIR`, XDG directories, Go and Bun caches, and `PLAYWRIGHT_BROWSERS_PATH` under `--out/work`.
+It preserves supplied `GOMAXPROCS`, `GOGC` and `GOFLAGS`, defaulting to `6`, `60` and `-p=6`.
+It unsets inherited browser database URLs, deployed-server selection and alternate-process builds before starting.
+
+```bash
+bash scripts/e2e/dispatch-task-form-rows.sh --out "$TMPDIR/task-form-drawing" \
+  --writers-base <merge-first-parent>
+```
+
+## Evidence and failure
+
+`driver.txt` records the public repository, repository path, checkout commit, `git rev-parse HEAD:<path>`, `git hash-object <path>`, whether dirty execution was allowed and whether the checkout was modified.
+A production check requires matching hashes and no modified checkout; `--allow-dirty` is evidence of a pre-push run, not that proof.
+`checkout-status.log` and `inputs.txt` preserve the checkout changes and selected inputs without printing the supplied database DSN.
+Each step writes `<step>.log` and appends `name=exit` to `statuses`.
+The driver keeps each Playwright JSON report, copied JSON results, error contexts and traces from `packages/dispatch/e2e/test-results`, both writer reports, the resolved writer-base commit and its work and builds under `--out`.
+A report is copied before the next Playwright run can replace its results.
+
+Independent steps continue after failures so their records remain available.
+The driver exits `1` if any step failed, including strict checks, passed-checks, slow-row checks or Postgres teardown, and exits `2` for refused inputs or checkout provenance.
+A failed row is not converted into a pass or hidden as an expected failure.
+The task-form and drawing checks run their respective selections, and the production check runs `all` from the serving commit with the merge's first parent as `--writers-base`.
