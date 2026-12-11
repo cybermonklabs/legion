@@ -113,9 +113,13 @@ func TestAnEntryOfThePreviousReleaseIsReportedAndNeverSignalled(t *testing.T) {
 	if err := syscall.Kill(pid, 0); err != nil {
 		t.Fatalf("legacy daemon was signalled: %v", err)
 	}
+	started := observeRestartStart(t)
 	stderr.Reset()
 	if code := runRestart(context.Background(), "LEGION", &stderr); code != 1 || !strings.Contains(stderr.String(), "previous release") {
 		t.Fatalf("legacy restart = %d, %q", code, stderr.String())
+	}
+	if *started {
+		t.Fatal("legacy restart started a replacement")
 	}
 	if _, found, err := registry.Find(path, "LEGION"); err != nil || !found {
 		t.Fatalf("legacy entry found=%v err=%v", found, err)
@@ -140,6 +144,20 @@ func TestAnUnreachableCurrentControlEndpointDoesNotSignal(t *testing.T) {
 	if err := syscall.Kill(pid, 0); err != nil {
 		t.Fatalf("process was signalled: %v", err)
 	}
+	started := observeRestartStart(t)
+	stderr.Reset()
+	if code := runRestart(context.Background(), "LEGION", &stderr); code != 1 || !strings.Contains(stderr.String(), socket) || *started {
+		t.Fatalf("unreachable restart = %d, started=%v, %q", code, *started, stderr.String())
+	}
+}
+
+func observeRestartStart(t *testing.T) *bool {
+	t.Helper()
+	old := startRestartedDaemon
+	t.Cleanup(func() { startRestartedDaemon = old })
+	started := new(bool)
+	startRestartedDaemon = func(context.Context, string, io.Writer) int { *started = true; return 0 }
+	return started
 }
 
 func TestControlEndpointChild(t *testing.T) {
@@ -227,6 +245,24 @@ func TestLegionStopAndRestartUseTheIdentityCheckedControlEndpoint(t *testing.T) 
 		t.Fatal(err)
 	}
 	entry.Team = "LEGION"
+	entry.Revision = "wrong-revision"
+	claim(t, path, entry)
+	out.Reset()
+	stderr.Reset()
+	config = legionConfig(t, "LEGION", 13370)
+	if code := stopLegion(config, &out, &stderr); code != 1 || !strings.Contains(stderr.String(), "mismatch") {
+		t.Fatalf("revision mismatch: %d %q", code, stderr.String())
+	}
+	if err := syscall.Kill(cmd.Process.Pid, 0); err != nil {
+		t.Fatalf("revision mismatch stopped child: %v", err)
+	}
+	if found, ok, err := registry.Find(path, "LEGION"); err != nil || !ok || found.Revision != entry.Revision {
+		t.Fatalf("revision mismatch entry = %+v, %v, %v", found, ok, err)
+	}
+	if err := registry.RemoveIf(path, entry); err != nil {
+		t.Fatal(err)
+	}
+	entry.Revision = id.Revision
 	claim(t, path, entry)
 	out.Reset()
 	stderr.Reset()
@@ -281,7 +317,7 @@ func testRestartStartsTheConfigurationAfterControlStop(t *testing.T) {
 	path := legionState(t)
 	dir := testtmp.Dir(t, control.SocketName)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestControlEndpointChild$")
-	cmd.Env = append(os.Environ(), "CONTROL_ENDPOINT_TEST_CHILD="+dir)
+	cmd.Env = append(os.Environ(), "CONTROL_ENDPOINT_TEST_CHILD="+dir, "CONTROL_HOLD_STOP=1")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -305,11 +341,16 @@ func testRestartStartsTheConfigurationAfterControlStop(t *testing.T) {
 		}
 	}
 	config := filepath.Join(dir, "the-recorded-config.yaml")
-	claim(t, path, registry.Entry{Team: "LEGION", PID: cmd.Process.Pid, ProcessStart: id.ProcessStart, StateDir: dir, Control: socket, Revision: id.Revision, ConfigPath: config})
+	entry := registry.Entry{Team: "LEGION", PID: cmd.Process.Pid, ProcessStart: id.ProcessStart, StateDir: dir, Control: socket, Revision: id.Revision, ConfigPath: config}
+	claim(t, path, entry)
 	old := startRestartedDaemon
 	t.Cleanup(func() { startRestartedDaemon = old })
 	var started string
 	startRestartedDaemon = func(_ context.Context, path string, _ io.Writer) int {
+		if registry.Alive(entry) {
+			t.Error("replacement started while the previous process was alive")
+			return 1
+		}
 		lock, err := statelock.Acquire(dir, statelock.Holder{PID: os.Getpid(), Project: "NEXT"})
 		if err != nil {
 			t.Errorf("replacement started before state lock was released: %v", err)
@@ -323,7 +364,30 @@ func testRestartStartsTheConfigurationAfterControlStop(t *testing.T) {
 		return 0
 	}
 	var stdout, stderr bytes.Buffer
-	if code := run(ctx, []string{"legion", "restart", "LEGION"}, &stdout, &stderr); code != 0 {
+	restarted := make(chan int, 1)
+	go func() { restarted <- run(ctx, []string{"legion", "restart", "LEGION"}, &stdout, &stderr) }()
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "stopped")); err == nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("restart did not reach control endpoint")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	select {
+	case code := <-restarted:
+		t.Fatalf("restart returned %d before process exit", code)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if _, err := os.Stat(filepath.Join(dir, "sigterm")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("restart sent SIGTERM: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "release"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if code := <-restarted; code != 0 {
 		t.Fatalf("restart = %d: %s", code, stderr.String())
 	}
 	if err := <-done; err != nil {

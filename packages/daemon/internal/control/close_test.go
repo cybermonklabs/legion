@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -50,5 +51,45 @@ func TestCloseWaitsForTheServingGoroutineBeforeReleasingTheSocket(t *testing.T) 
 	defer func() { _ = next.Close() }()
 	if _, err := os.Lstat(path); err != nil {
 		t.Fatalf("replacement socket was removed: %v", err)
+	}
+}
+
+type delayedCloseListener struct {
+	*net.UnixListener
+	accepting   chan struct{}
+	secondClose chan struct{}
+	release     chan struct{}
+	once        sync.Once
+}
+
+func (l *delayedCloseListener) Accept() (net.Conn, error) {
+	close(l.accepting)
+	conn, err := l.UnixListener.Accept()
+	<-l.release
+	return conn, err
+}
+
+func (l *delayedCloseListener) Close() error {
+	err := l.UnixListener.Close()
+	l.once.Do(func() { close(l.secondClose) })
+	return err
+}
+
+func TestCloseDoesNotReportAnAlreadyClosedListener(t *testing.T) {
+	dir := testtmp.Dir(t, SocketName)
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(dir, SocketName), Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapped := &delayedCloseListener{UnixListener: listener, accepting: make(chan struct{}), secondClose: make(chan struct{}), release: make(chan struct{})}
+	s := &Server{server: &http.Server{}, listener: listener, done: make(chan struct{})}
+	go func() { defer close(s.done); _ = s.server.Serve(wrapped) }()
+	<-wrapped.accepting
+	closed := make(chan error, 1)
+	go func() { closed <- s.Close() }()
+	<-wrapped.secondClose
+	close(wrapped.release)
+	if err := <-closed; err != nil {
+		t.Fatalf("close an already closed listener: %v", err)
 	}
 }

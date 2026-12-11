@@ -133,6 +133,9 @@ func (s *Server) Close() error {
 		err = nil
 	}
 	serverErr := s.server.Close()
+	if errors.Is(serverErr, net.ErrClosed) {
+		serverErr = nil
+	}
 	<-s.done
 	return errors.Join(err, serverErr)
 }
