@@ -1,0 +1,5 @@
+kind: Fixed
+body: Let refill proofs consume declared listener, NATS, refill-rig and loopback-helper executables instead of building them at test time.
+time: 2026-12-11T10:36:50Z
+custom:
+    Issue: pr8932
