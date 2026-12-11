@@ -54,10 +54,9 @@
 # base carries the rule, and the base arm would run on the prompt it is meant to precede. The two
 # arms differ by every change to the merger's prompts between the base and this checkout,
 # base_rule's among them, so the comparison does not isolate that one rule. The arguments check
-# refuses with exit 2 a HEAD whose history does not hold base_rule, a
-# clone that lacks the base, and a base that holds no
-# packages/daemon/internal/prompts/roles/merger.md. It then extracts the base's
-# packages/daemon/internal/prompts/roles and packages/daemon/internal/prompts/go with
+# refuses with exit 2 a HEAD whose history does not hold base_rule, a clone that lacks the base,
+# and a base that holds no packages/daemon/internal/prompts/roles/merger.md. It then extracts the
+# base's packages/daemon/internal/prompts/roles and packages/daemon/internal/prompts/go with
 # `git archive | tar -x` into a scratch directory, removed on exit. So the clone needs HEAD's
 # history down to the base, which a shallow clone lacks.
 #
@@ -394,8 +393,7 @@ key_file=${MERGER_QUEUED_CONFLICT_MODEL_KEY_FILE:-/var/run/model-gateway-key/key
 [ -f "$key_file" ] && [ -r "$key_file" ] && [ -s "$key_file" ] ||
   refuse "the model key file $key_file is not a readable file with a key in it: the merger sessions run their turns on the key it holds (MERGER_QUEUED_CONFLICT_MODEL_KEY_FILE names another key file; a Legion role pod mounts the gateway's key at /var/run/model-gateway-key/key)"
 # The base arm's prompts: the fixed base's prompt files, which the driver writes over the daemon's
-# snapshot for each base run. HEAD's history holds base_rule, so the head arm's prompt carries the
-# rule the base's lacks.
+# snapshot for each base run.
 git -C "$root" merge-base --is-ancestor "$base_rule" HEAD 2>/dev/null ||
   refuse "HEAD's history in $root does not hold $base_rule, the commit that added the merger's rule for a queued UNMERGEABLE entry, so this checkout has no rule for the base arm to lack: a shallow clone lacks that history (git fetch --unshallow), and a checkout whose history lacks that commit has no rule to prove"
 git -C "$root" cat-file -e "$base_sha^{commit}" 2>/dev/null ||
