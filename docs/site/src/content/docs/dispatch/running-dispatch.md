@@ -981,7 +981,10 @@ Read an expiry from `write_receipt_expired_at`, never from the attempt's error t
 
 For an isolated probe, give Dispatch and every Envoy listener of the probe the same `ENVOY_SESSION_LIVE_WINDOW` and `ENVOY_SESSION_GONE_HORIZON`, such as `10s` and `30s`, and give each listener `ENVOY_SESSION_REAP_INTERVAL=1s`.
 The first check is then due 30 seconds after acceptance, and each later check 3 seconds after the one before.
-These values are for a probe and change no default, which stays five minutes, one hour and one minute.
+Give every session of the probe `ENVOY_HEARTBEAT_MS=1000`, a heartbeat of one second.
+With the default 90-second heartbeat, the listener can mark a running session gone and reap its record before its next registration.
+Dispatch can then expire that session's unconfirmed Sends.
+These values are for a probe and change no default, which stays five minutes, one hour, one minute and 90 seconds.
 
 The end-to-end proof [`scripts/e2e/docs/envoy-session-recovery.md`](https://github.com/cybermonklabs/legion/blob/main/scripts/e2e/docs/envoy-session-recovery.md) runs with these values against a served stack and real Claude Code, Oh My Pi and Codex processes.
 Its `accept-never`, `before-bound` and `after-bound` cases end a host while its accept of a Send is held, let Dispatch commit the accept, and then require, in turn, the expiry when the host never resumes, delivery with no expiry when it resumes before the deadline, and a written receipt that replaces the expiry when it resumes after it.
