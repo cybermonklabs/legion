@@ -608,7 +608,7 @@ type loadListed struct {
 // transaction wrote its processed_events row, before its handlers ran, so its own pass is the
 // first not-owed pass of its type that began at or after that time: a pass of its type that began
 // before it is another fact's, which committed before this one's transaction began. Where it has
-// none (the P0 bound, the boot, the rank read the boot asks for), its own pass is the first
+// none (the boot, the rank read the boot asks for), its own pass is the first
 // not-owed pass of its type after it was driven.
 func listedOwnPass(l loadListed) *loadPass {
 	for n := range l.Passes {
@@ -1054,7 +1054,7 @@ func TestTheLoadRigReadsEveryLineItsFixturesHold(t *testing.T) {
 			}
 			facts[p.Fact] = p
 		}
-		for _, fact := range []string{"intake.OwedPass", "intake.P0BoundChanged", "intake.ControllerTick", "intake.DispatchIssue",
+		for _, fact := range []string{"intake.OwedPass", "intake.ControllerTick", "intake.DispatchIssue",
 			"intake.ProjectUpdated", "intake.DaemonBooted", "intake.RankDecisionRead", "intake.DispatchConsumerPosition"} {
 			p, ok := facts[fact]
 			if !ok {
