@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  `GET /api/v1/issues/{key}/results` no longer adds one GitHub round trip after another for an
+  issue's historical result commits. A cold read asks GitHub about the commits of `before_merge`
+  results, and about the default branch's comparisons, up to eight at a time, and applies each
+  answer in the order the serial read did: the claims, settles, stored heads, branch answers and
+  the answer itself are unchanged. A comparison on any other branch stays serial. At most eight
+  results reads of one process reach GitHub at a time, so a burst of reads stays below GitHub's
+  limit of 100 concurrent requests. A fetched answer that an earlier answer makes needless is
+  discarded and still costs its GitHub calls. In a gVisor pod, with twelve commits each answered
+  by a stand-in GitHub in 1.1 seconds, both cold reads now answer in about 2.3 seconds, where
+  they ran past ten seconds before.
+time: 2026-12-08T01:22:35Z
+custom:
+    Issue: results-read-bounded-fetches
