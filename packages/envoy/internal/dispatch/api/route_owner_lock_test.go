@@ -838,15 +838,6 @@ func (f itemRowFixture) reviewCount(t *testing.T, artifactID string) int {
 	return count
 }
 
-func createRouteLockFolder(t *testing.T, handler http.Handler, issueKey, name string) folderV2 {
-	t.Helper()
-	response := dispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issueKey+"/folders", map[string]any{"name": name}, "alice")
-	if response.Code != http.StatusCreated {
-		t.Fatalf("create folder %q on %s: status=%d body=%s", name, issueKey, response.Code, response.Body.String())
-	}
-	return decodeBody[folderV2](t, response)
-}
-
 func readyFolderCreate(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	fixture := base.issue(t, "Folder create lock")
@@ -864,7 +855,7 @@ func readyFolderCreate(t *testing.T, base routeFixture) lockedItemWrite {
 func readyFolderRename(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	fixture := base.issue(t, "Folder rename lock")
-	folder := createRouteLockFolder(t, fixture.handler, fixture.issueKey, "Drafts")
+	folder := createTestFolder(t, fixture.handler, fixture.issueKey, "Drafts", nil)
 	return fixture.routeWrite(t, "the folder it renames",
 		func(handler http.Handler) *httptest.ResponseRecorder {
 			return dispatchRequest(t, handler, http.MethodPatch, "/api/v2/folders/"+folder.ID, map[string]any{"name": "Specs"}, "alice")
@@ -879,8 +870,8 @@ func readyFolderRename(t *testing.T, base routeFixture) lockedItemWrite {
 func readyFolderMove(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	fixture := base.issue(t, "Folder move lock")
-	parent := createRouteLockFolder(t, fixture.handler, fixture.issueKey, "Parent")
-	child := createRouteLockFolder(t, fixture.handler, fixture.issueKey, "Child")
+	parent := createTestFolder(t, fixture.handler, fixture.issueKey, "Parent", nil)
+	child := createTestFolder(t, fixture.handler, fixture.issueKey, "Child", nil)
 	return fixture.routeWrite(t, "the folder it moves",
 		func(handler http.Handler) *httptest.ResponseRecorder {
 			return dispatchRequest(t, handler, http.MethodPut, "/api/v2/folders/"+child.ID+"/parent", map[string]any{"parent_id": parent.ID}, "alice")
@@ -895,7 +886,7 @@ func readyFolderMove(t *testing.T, base routeFixture) lockedItemWrite {
 func readyFolderDelete(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	fixture := base.issue(t, "Folder delete lock")
-	folder := createRouteLockFolder(t, fixture.handler, fixture.issueKey, "Archive")
+	folder := createTestFolder(t, fixture.handler, fixture.issueKey, "Archive", nil)
 	return fixture.routeWrite(t, "the folder it deletes",
 		func(handler http.Handler) *httptest.ResponseRecorder {
 			return dispatchRequest(t, handler, http.MethodDelete, "/api/v2/folders/"+folder.ID, nil, "alice")
@@ -910,7 +901,7 @@ func readyFolderDelete(t *testing.T, base routeFixture) lockedItemWrite {
 func readyArtifactPlacement(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	fixture := base.issue(t, "Artifact placement lock")
-	folder := createRouteLockFolder(t, fixture.handler, fixture.issueKey, "Filed")
+	folder := createTestFolder(t, fixture.handler, fixture.issueKey, "Filed", nil)
 	doc := uploadDocument(t, fixture.handler, "/api/v1/issues/"+fixture.issueKey, "notes.md", "# Notes\n").Artifact
 	return fixture.routeWrite(t, "the placement it writes",
 		func(handler http.Handler) *httptest.ResponseRecorder {

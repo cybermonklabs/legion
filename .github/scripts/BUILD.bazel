@@ -767,6 +767,17 @@ harness_test(
     ],
 )
 
+# Job test: the migration lint's file selection and transaction mode (fixture git repositories;
+# a stand-in Squawk).
+harness_test(
+    name = "squawk_migrations_test",
+    src = "squawk-migrations.test.sh",
+    data = [
+        "squawk-migrations.sh",
+        "test-lib.sh",
+    ],
+)
+
 # Job test: the fetch that gives a depth to a shallow checkout alone (fixture git remotes; no
 # GitHub).
 harness_test(
@@ -1072,20 +1083,6 @@ harness_test(
         "//.github/actions/bazel-test:all_files",
         "//:github_workflows",
         "//bazel:bazel-select.sh",
-    ],
-)
-
-# Job lint: "Test the citation check". Its last case scans this repository's own .github, whose
-# tokens cite files anywhere in the tree, with the go run and bun run of the scanners beside it, so
-# it runs in the checkout and reads the whole tree, on every change, as lint runs it.
-harness_test(
-    name = "ci_citations_test",
-    src = "ci-citations.test.sh",
-    checkout = True,
-    data = ["//:tree"],
-    tags = [
-        "no-sandbox",
-        "requires-network",
     ],
 )
 

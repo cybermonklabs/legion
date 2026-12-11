@@ -60,6 +60,25 @@ func ArtifactNode(refKey, project, session string, who model.Actor, at time.Time
 	return objectNode(KindArtifact, refKey, SupertagDocument, project, parties, who, at)
 }
 
+// OwnCreateEventSQL is the id of the artifacts row a's own create event, the artifact.created whose
+// payload names the row, or null for a row that has none: a document no create recorded an event
+// of (an issue's spec, which issue.created records, a conversation's file, whose owner records no
+// event) and one made before Dispatch recorded artifact.created. An issue's document's event is its
+// issue's, and a project's document's is its own (events.artifact_id), each read by the index that
+// keys that owner's events (the events table's unique (issue_key, seq) and (artifact_id, seq)),
+// whose rows hold every event, published or not.
+func OwnCreateEventSQL(a string) string {
+	return `(case when ` + a + `.issue_key is not null then (
+			select e.id from events e
+			where e.issue_key = ` + a + `.issue_key and e.type = 'artifact.created' and e.payload->'artifact'->>'id' = ` + a + `.id::text
+			order by e.id limit 1)
+		else (
+			select e.id from events e
+			where e.artifact_id = ` + a + `.id and e.type = 'artifact.created'
+			order by e.id limit 1)
+		end)`
+}
+
 // SessionScope is the scope of a document, or of what belongs to one, whose project is project and
 // whose agent conversation is session: the project, or for a document no project owns the party of
 // that conversation's session. A document has one of the two (the artifacts_one_owner check,
@@ -138,12 +157,25 @@ func ArtifactRefKey(issueKey, projectKey, session, slug string) string {
 // held then. Which row a statement names is not read from its time but from its cause, the row's
 // own create event (graphcensus's ownLiveStatement).
 func StatementTime(ctx context.Context, q store.Queryer, kind, id string) (time.Time, error) {
+	at, err := StatementTimeMany(ctx, q, []string{kind}, []string{id})
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read the time of a write of %s/%s: %w", kind, id, err)
+	}
+	return at, nil
+}
+
+// StatementTimeMany is StatementTime for several addresses written under the caller's owner
+// locks. Kinds and ids are parallel slices; the time is later than every tuple of every pair.
+func StatementTimeMany(ctx context.Context, q store.Queryer, kinds, ids []string) (time.Time, error) {
 	var at time.Time
 	if err := q.QueryRow(ctx, `
 		select greatest(clock_timestamp(), (
-			select max(at) + interval '1 microsecond' from graph_tuples where from_kind = $1 and from_id = $2))
-	`, kind, id).Scan(&at); err != nil {
-		return time.Time{}, fmt.Errorf("read the time of a write of %s/%s: %w", kind, id, err)
+			select max(t.at) + interval '1 microsecond'
+			from unnest($1::text[], $2::text[]) as target(kind, id)
+			join graph_tuples t on t.from_kind = target.kind and t.from_id = target.id
+		))
+	`, kinds, ids).Scan(&at); err != nil {
+		return time.Time{}, err
 	}
 	return at.UTC(), nil
 }

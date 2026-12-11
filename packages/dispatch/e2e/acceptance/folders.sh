@@ -58,10 +58,9 @@ cleanup() {
   for index in "${!written[@]}"; do
     issue="${written[$index]}"
     if [[ "${closed[$index]}" != 1 ]]; then
-      curl -sS -o /dev/null -X PATCH \
-        -H @"$work/auth" -H "Content-Type: application/json" \
-        -d '{"status":"done","reason":"folders.sh cleanup"}' \
-        "$base/api/v1/issues/$issue" || true
+      person_api PATCH "/api/v1/issues/$issue" '{"status":"done","reason":"folders.sh cleanup"}' || true
+      [[ "$status" == "200" ]] ||
+        printf 'folders.sh: could not close %s: HTTP %s: %s\n' "$issue" "$status" "$(body)" >&2
     fi
   done
   rm -rf "$work"
@@ -72,7 +71,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 # Sign in as DEV_SIGNIN_LOGIN into a cookie jar for person-scoped writes.
-status="$(curl -sS -o "$work/body" -w '%{http_code}' -c "$work/cookies" -b "$work/cookies" \
+status="$(curl -sS --max-time 60 -o "$work/body" -w '%{http_code}' -c "$work/cookies" -b "$work/cookies" \
   "$base/auth/_dev/signin?login=$(q "$dev_login")&next=/")"
 [[ "$status" == "200" || "$status" == "302" || "$status" == "303" ]] ||
   fail setup "dev sign-in" "HTTP $status: $(body)"
@@ -81,11 +80,11 @@ pass setup "signed in as $dev_login"
 person_api() {
   local method="$1" path="$2" payload="${3:-}"
   if [[ -n "$payload" ]]; then
-    status="$(curl -sS -o "$work/body" -w '%{http_code}' -X "$method" \
+    status="$(curl -sS --max-time 60 -o "$work/body" -w '%{http_code}' -X "$method" \
       -b "$work/cookies" -H "Origin: $origin" -H "Content-Type: application/json" \
       -d "$payload" "$base$path")"
   else
-    status="$(curl -sS -o "$work/body" -w '%{http_code}' -X "$method" \
+    status="$(curl -sS --max-time 60 -o "$work/body" -w '%{http_code}' -X "$method" \
       -b "$work/cookies" -H "Origin: $origin" "$base$path")"
   fi
 }
@@ -103,6 +102,8 @@ pass setup "created issue $issue_key"
 ws_url="${base/http:\/\//ws:\/\/}"
 ws_url="${ws_url/https:\/\//wss:\/\/}/ws/live"
 cat >"$work/live-reader.ts" <<'EOF'
+import { appendFileSync } from "node:fs";
+
 const url = process.env.LIVE_WS_URL!;
 const token = process.env.LIVE_BEARER!;
 const issueKey = process.env.LIVE_ISSUE_KEY!;
@@ -121,8 +122,7 @@ ws.addEventListener("message", async (ev) => {
   }
   if (frame.type === "event" && frame.event?.issue_key === issueKey) {
     const line = JSON.stringify({ type: frame.event.type, payload: frame.event.payload }) + "\n";
-    const prev = (await Bun.file(outFile).exists()) ? await Bun.file(outFile).text() : "";
-    await Bun.write(outFile, prev + line);
+    appendFileSync(outFile, line);
   }
 });
 ws.addEventListener("error", (err) => {

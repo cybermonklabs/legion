@@ -52,6 +52,35 @@ func readTestArtifactFolder(t *testing.T, handler http.Handler, artifactID strin
 	return decodeBody[artifactPlacementV2](t, response)
 }
 
+// insertFolderTestDocument writes a document as an earlier build would: no graph node, with an
+// optional artifact.created event to distinguish a replacement row from its previous incarnation.
+func insertFolderTestDocument(t *testing.T, database *store.Store, issueKey, project, slug, name string, withCreateEvent bool) model.Artifact {
+	t.Helper()
+	ctx := context.Background()
+	var artifact model.Artifact
+	if err := database.Pool.QueryRow(ctx, `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+		values ($1, $2, $3, $4, 'doc', '{"kind":"user","id":"alice"}')
+		returning id::text, ref_key, slug
+	`, issueKey, project, slug, name).Scan(&artifact.ID, &artifact.RefKey, &artifact.Slug); err != nil {
+		t.Fatalf("insert document %s/%s: %v", issueKey, slug, err)
+	}
+	if withCreateEvent {
+		if _, err := database.Pool.Exec(ctx, `
+			insert into events (issue_key, seq, type, actor, payload, notify)
+			values ($1, (select last_seq + 1 from issues where key = $1), 'artifact.created',
+			        '{"kind":"user","id":"alice"}',
+			        jsonb_build_object('artifact', jsonb_build_object('id', $2::text)), false)
+		`, issueKey, artifact.ID); err != nil {
+			t.Fatalf("insert artifact.created for %s: %v", artifact.ID, err)
+		}
+		if _, err := database.Pool.Exec(ctx, `update issues set last_seq = last_seq + 1 where key = $1`, issueKey); err != nil {
+			t.Fatalf("advance issue sequence after artifact.created for %s: %v", artifact.ID, err)
+		}
+	}
+	return artifact
+}
+
 func TestAFolderMoveKeepsTheDocumentsIdentityAddressVersionsCommentsAndLinks(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -573,25 +602,7 @@ func TestAPlacementIsReadByItsDocumentsCreateEvent(t *testing.T) {
 	placeTestArtifact(t, handler, u1.ID, &folder.ID)
 	removeAsAnEarlierBuild(t, database, u1.ID)
 
-	var u2ID string
-	if err := database.Pool.QueryRow(ctx, `
-		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
-		values ($1, 'FPL', $2, 'reused.md', 'doc', '{"kind":"user","id":"alice"}')
-		returning id::text
-	`, issue.Key, u1.Slug).Scan(&u2ID); err != nil {
-		t.Fatalf("insert replacement U2: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into events (issue_key, seq, type, actor, payload, notify)
-		values ($1, (select last_seq + 1 from issues where key = $1), 'artifact.created',
-		        '{"kind":"user","id":"alice"}',
-		        jsonb_build_object('artifact', jsonb_build_object('id', $2::text)), false)
-	`, issue.Key, u2ID); err != nil {
-		t.Fatalf("insert U2 artifact.created event: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `update issues set last_seq = last_seq + 1 where key = $1`, issue.Key); err != nil {
-		t.Fatalf("advance issue sequence after U2 artifact.created: %v", err)
-	}
+	u2ID := insertFolderTestDocument(t, database, issue.Key, "FPL", u1.Slug, "reused.md", true).ID
 
 	gotU2 := readTestArtifactFolder(t, handler, u2ID)
 	if gotU2.FolderID != nil {
@@ -624,14 +635,7 @@ func TestAPlacementIsReadByItsDocumentsCreateEvent(t *testing.T) {
 	}
 
 	// 3. A legacy document row with no artifact.created event can be filed and read back.
-	var legacyID string
-	if err := database.Pool.QueryRow(ctx, `
-		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
-		values ($1, 'FPL', 'legacy-md', 'legacy.md', 'doc', '{"kind":"user","id":"alice"}')
-		returning id::text
-	`, issue.Key).Scan(&legacyID); err != nil {
-		t.Fatalf("insert legacy row: %v", err)
-	}
+	legacyID := insertFolderTestDocument(t, database, issue.Key, "FPL", "legacy-md", "legacy.md", false).ID
 	placeTestArtifact(t, handler, legacyID, &folder.ID)
 	if gotLegacy := readTestArtifactFolder(t, handler, legacyID); gotLegacy.FolderID == nil || *gotLegacy.FolderID != folder.ID {
 		t.Fatalf("legacy placement = %+v, want folder %s", gotLegacy, folder.ID)
@@ -655,7 +659,6 @@ func TestAPlacementIsReadByItsDocumentsCreateEvent(t *testing.T) {
 
 func TestFilingADocumentAnEarlierBuildMadeWritesItsOwnNodeFirst(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 
 	for _, tc := range []struct {
 		name  string
@@ -664,15 +667,7 @@ func TestFilingADocumentAnEarlierBuildMadeWritesItsOwnNodeFirst(t *testing.T) {
 		{
 			name: "missing document node",
 			setup: func(t *testing.T, _ http.Handler, database *store.Store, issueKey string) model.Artifact {
-				var id, refKey, slug string
-				if err := database.Pool.QueryRow(ctx, `
-					insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
-					values ($1, 'FCU', 'missing-md', 'missing.md', 'doc', '{"kind":"user","id":"alice"}')
-					returning id::text, ref_key, slug
-				`, issueKey).Scan(&id, &refKey, &slug); err != nil {
-					t.Fatal(err)
-				}
-				return model.Artifact{ID: id, RefKey: refKey, Slug: slug}
+				return insertFolderTestDocument(t, database, issueKey, "FCU", "missing-md", "missing.md", false)
 			},
 		},
 		{
@@ -682,26 +677,7 @@ func TestFilingADocumentAnEarlierBuildMadeWritesItsOwnNodeFirst(t *testing.T) {
 				if resp := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+first.ID, nil, "alice"); resp.Code != http.StatusNoContent {
 					t.Fatalf("delete first: status=%d body=%s", resp.Code, resp.Body.String())
 				}
-				var id, refKey, slug string
-				if err := database.Pool.QueryRow(ctx, `
-					insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
-					values ($1, 'FCU', $2, 'gone.md', 'doc', '{"kind":"user","id":"alice"}')
-					returning id::text, ref_key, slug
-				`, issueKey, first.Slug).Scan(&id, &refKey, &slug); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := database.Pool.Exec(ctx, `
-					insert into events (issue_key, seq, type, actor, payload, notify)
-					values ($1, (select last_seq + 1 from issues where key = $1), 'artifact.created',
-					        '{"kind":"user","id":"alice"}',
-					        jsonb_build_object('artifact', jsonb_build_object('id', $2::text)), false)
-				`, issueKey, id); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := database.Pool.Exec(ctx, `update issues set last_seq = last_seq + 1 where key = $1`, issueKey); err != nil {
-					t.Fatal(err)
-				}
-				return model.Artifact{ID: id, RefKey: refKey, Slug: slug}
+				return insertFolderTestDocument(t, database, issueKey, "FCU", first.Slug, "gone.md", true)
 			},
 		},
 		{
@@ -709,26 +685,7 @@ func TestFilingADocumentAnEarlierBuildMadeWritesItsOwnNodeFirst(t *testing.T) {
 			setup: func(t *testing.T, handler http.Handler, database *store.Store, issueKey string) model.Artifact {
 				first := emptyDocument(t, handler, issueKey, "replaced.md")
 				removeAsAnEarlierBuild(t, database, first.ID)
-				var id, refKey, slug string
-				if err := database.Pool.QueryRow(ctx, `
-					insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
-					values ($1, 'FCU', $2, 'replaced.md', 'doc', '{"kind":"user","id":"alice"}')
-					returning id::text, ref_key, slug
-				`, issueKey, first.Slug).Scan(&id, &refKey, &slug); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := database.Pool.Exec(ctx, `
-					insert into events (issue_key, seq, type, actor, payload, notify)
-					values ($1, (select last_seq + 1 from issues where key = $1), 'artifact.created',
-					        '{"kind":"user","id":"alice"}',
-					        jsonb_build_object('artifact', jsonb_build_object('id', $2::text)), false)
-				`, issueKey, id); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := database.Pool.Exec(ctx, `update issues set last_seq = last_seq + 1 where key = $1`, issueKey); err != nil {
-					t.Fatal(err)
-				}
-				return model.Artifact{ID: id, RefKey: refKey, Slug: slug}
+				return insertFolderTestDocument(t, database, issueKey, "FCU", first.Slug, "replaced.md", true)
 			},
 		},
 	} {

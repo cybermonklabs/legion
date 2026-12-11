@@ -404,30 +404,34 @@ func (s *server) answerArtifactList(w http.ResponseWriter, r *http.Request, list
 		s.writeHandlerError(w, r, fmt.Errorf("count the artifacts: %w", err))
 		return
 	}
-	limit, offset := list.argument(query.Limit), list.argument(query.Offset)
-	rows, err := pool.Query(ctx, `
-		select `+docs.ArtifactColumns+`
-		from artifacts where `+clause+`
-		order by created_at, id limit `+limit+` offset `+offset, list.arguments...)
-	if err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("read the artifacts: %w", err))
-		return
-	}
-	artifacts, err := collectArtifacts(rows)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if err := loadArtifactDetails(ctx, pool, artifactPointers(artifacts)); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	items, err := s.artifactRowsV2(ctx, r, artifacts, artifactIncludeOf(include))
+	items, err := s.readArtifactRowsV2(ctx, r, list, query.Limit, query.Offset, include, "read the artifacts")
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, newPage(items, total, query))
+}
+
+// readArtifactRowsV2 reads one page of list, oldest first, with the requested document details.
+func (s *server) readArtifactRowsV2(ctx context.Context, r *http.Request, list artifactList, limit, offset int, include []string, readError string) ([]artifactV2, error) {
+	pool := s.deps.Store.Pool
+	clause := strings.Join(list.conditions, " and ")
+	limitArg, offsetArg := list.argument(limit), list.argument(offset)
+	rows, err := pool.Query(ctx, `
+		select `+docs.ArtifactColumns+`
+		from artifacts where `+clause+`
+		order by created_at, id limit `+limitArg+` offset `+offsetArg, list.arguments...)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", readError, err)
+	}
+	artifacts, err := collectArtifacts(rows)
+	if err != nil {
+		return nil, err
+	}
+	if err := loadArtifactDetails(ctx, pool, artifactPointers(artifacts)); err != nil {
+		return nil, err
+	}
+	return s.artifactRowsV2(ctx, r, artifacts, artifactIncludeOf(include))
 }
 
 // requireArtifactV2 answers whether the artifact id names exists, and where it does not writes 404

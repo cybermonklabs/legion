@@ -139,6 +139,20 @@ function describe(
       return `renamed ${event.payload.previous_name} to ${event.payload.artifact.name}`;
     case "artifact.removed":
       return `removed ${event.payload.artifact.name}`;
+    case "artifact.placed":
+      return event.payload.folder_id === null
+        ? `moved ${event.payload.artifact.name} to top level`
+        : `placed ${event.payload.artifact.name} in a folder`;
+    case "folder.created":
+      return `created folder ${event.payload.folder.name}`;
+    case "folder.renamed":
+      return `renamed folder ${event.payload.previous_name} to ${event.payload.folder.name}`;
+    case "folder.moved":
+      return event.payload.folder.parent_id === null
+        ? `moved folder ${event.payload.folder.name} to top level`
+        : `moved folder ${event.payload.folder.name} into another folder`;
+    case "folder.removed":
+      return `removed folder ${event.payload.folder.name}`;
     case "document.retired":
       return `retired ${event.payload.name}`;
     case "artifact.version":

@@ -2,6 +2,8 @@ package api
 
 import "net/http"
 
+var v2FolderList = listBounds{}
+
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/folders", Auth: authAny,
@@ -11,7 +13,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:  s.listIssueFoldersV2,
 		Resource: "folders", Kind: kindCollection, Key: "{id}",
 		Query:    folderListV2Query{},
-		List:     v2ArtifactList,
+		List:     v2FolderList,
 		Shape:    routeShape{Status: http.StatusOK, Response: page[folderV2]{}},
 		Refusals: listRefusals(issueMissingRefusal),
 	}

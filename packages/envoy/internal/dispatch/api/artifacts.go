@@ -3196,16 +3196,15 @@ func newArtifactKeyRefusal(target artifactTarget, slug string) error {
 
 // beginArtifactWrite opens the transaction a write to one artifact runs in: it reads the
 // artifact the request names, takes its owner's lock and reads the row again under that lock. It
-// is the preamble the title correction and the removal share (renameArtifactTo, removeArtifact),
-// and each of them holds only its own refusals after it.
+// is the preamble the title correction, removal and folder placement share (renameArtifactTo,
+// removeArtifact, placeArtifactV2), and each holds only its own refusals after it.
 //
-// Both writes are mounted on an artifact's id alone, /api/v1/artifacts/{id} (their route files)
-// and /api/v2/artifacts/{id} (route_api_v2_artifacts_{id}+patch.go and
-// route_api_v2_artifacts_{id}+delete.go), so the id the request names is what each read takes, and
-// each takes the row alone (loadArtifactRowByID): the versions and the approval an artifact read
-// carries cost a second round trip, which neither read here needs. The removal reads
-// them nowhere, and the correction reads them once, of the row it wrote, for its answer
-// (loadArtifactDetails in renameArtifactTo).
+// These writes are mounted on an artifact's id, /api/v1/artifacts/{id} and
+// /api/v2/artifacts/{id}, with /folder for placement. The id the request names is what each read
+// takes, and each takes the row alone (loadArtifactRowByID): the versions and the approval an
+// artifact read carries cost a second round trip, which neither read here needs. The removal
+// reads them nowhere; correction and placement read them once for their event or answer
+// (loadArtifactDetails in renameArtifactTo and planFolderPlaceArtifact).
 //
 // The owner's own refusals come first, as every write to an owner takes them: a closed issue is
 // refused once the document's row says which owner it hangs from, and before anything else of

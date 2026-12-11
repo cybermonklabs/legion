@@ -45,14 +45,14 @@ var storeWriteCallSites = map[string]string{
 	// The block index's cause: each site that appends what a version's index pass stated under
 	// the event that recorded the version, through QueueCaused (refs'
 	// TestCausedTakesTheStoreLockOrder proves the step on its own): an upload, a version write's
-	// event, an issue's spec, the block-index tick and the seed's documents. A settlement's
-	// version states it right after its event (appendEvents, above).
+	// event, an issue's spec, the block-index tick, the decisions step's restore and the seed's
+	// documents. A settlement's version states it right after its event (appendEvents, above).
 	"api/artifacts.go#commitArtifactVersionEvent":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/artifacts.go#storeArtifact":                "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"docs/new_document.go#QueueNewArtifact":         "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/issue_create.go#createIssueFrom":           "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"cmd/dispatch-seed/write_docs.go#writeDocument": "cmd/dispatch-seed#TestTheSeedsDocumentWriteTakesTheStoreLockOrder",
-	"docs/block_index.go#indexOwedDocument":         "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
+	"docs/block_index.go#indexStoredVersion":        "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
 	// The comment path, which the comment route and the comment an issue write leaves share: the
 	// comment's node before the comments row that names it (queueCommentRow, through
 	// graphstore.QueueNodes), then its tuples and its cause under the event appended after both,
@@ -233,11 +233,11 @@ var storeWriteCallSites = map[string]string{
 	// one (graphstore.FillScopes, whose lock and fill are one batch of their own), the block batch
 	// under the revision fence (lockBlockDocuments).
 	"graphcensus/projects_backfill.go#writeObjectNodesInTx": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
+	"graphcensus/projects_backfill.go#writeScopeBatch":      "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
 	// Issue folders and document folder placement: under the issue's owner lock, queueFolderOp
 	// queues folder node writes (when present), optional create recovery point, the issue-owned
 	// event and the caused tuples in one WriteBatch.
-	"api/folders.go#queueFolderOp":                     "api#TestEveryFolderWriterTakesTheStoreLockOrder",
-	"graphcensus/projects_backfill.go#writeScopeBatch": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
+	"api/folders.go#queueFolderOp": "api#TestEveryFolderWriterTakesTheStoreLockOrder",
 	// The block-index tick's sweep of the documents a build before this one removed, which states
 	// each orphaned node gone as this build's removal does: the issue's owner lock, then the
 	// node's row, then the state tuple, under the removal's own event.

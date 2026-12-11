@@ -273,7 +273,8 @@ func (s *server) projectOfArtifact(ctx context.Context, q queryer, r *http.Reque
 // project is private. A non-UUID id or an unknown folder resolves to no project.
 func (s *server) projectOfFolder(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
 	id := r.PathValue("id")
-	if _, err := uuid.Parse(id); err != nil {
+	parsed, err := uuid.Parse(id)
+	if err != nil {
 		return "", false, nil
 	}
 	return scanProjectKey(q.QueryRow(ctx, `
@@ -281,7 +282,7 @@ func (s *server) projectOfFolder(ctx context.Context, q queryer, r *http.Request
 		from graph_nodes n
 		left join projects p on p.key = n.project_key
 		where n.kind = '`+graphstore.KindFolder+`' and n.id = $1
-	`, id))
+	`, parsed.String()))
 }
 
 // projectOfAsk resolves an ask's owner project and visibility through askedOfPersonJoins. An ask

@@ -34,11 +34,8 @@ type twoBuildEntriesPage struct {
 
 func createTwoBuildFolder(t *testing.T, p *dispatchProcess, issueKey, name string) twoBuildFolder {
 	t.Helper()
-	body, err := json.Marshal(map[string]any{"name": name})
-	if err != nil {
-		t.Fatal(err)
-	}
-	answer := p.call(t, http.MethodPost, "/api/v2/issues/"+issueKey+"/folders", string(body), http.StatusCreated)
+	answer := p.call(t, http.MethodPost, "/api/v2/issues/"+issueKey+"/folders",
+		jsonBody(t, map[string]any{"name": name}), http.StatusCreated)
 	var folder twoBuildFolder
 	if err := json.Unmarshal(answer, &folder); err != nil {
 		t.Fatalf("decode folder create: %v: %s", err, answer)
@@ -48,11 +45,8 @@ func createTwoBuildFolder(t *testing.T, p *dispatchProcess, issueKey, name strin
 
 func placeTwoBuildDocument(t *testing.T, p *dispatchProcess, artifactID string, folderID *string) {
 	t.Helper()
-	body, err := json.Marshal(map[string]any{"folder_id": folderID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	p.call(t, http.MethodPut, "/api/v2/artifacts/"+artifactID+"/folder", string(body), http.StatusOK)
+	p.call(t, http.MethodPut, "/api/v2/artifacts/"+artifactID+"/folder",
+		jsonBody(t, map[string]any{"folder_id": folderID}), http.StatusOK)
 }
 
 func readTwoBuildPlacement(t *testing.T, p *dispatchProcess, artifactID string) twoBuildPlacement {
@@ -63,7 +57,7 @@ func readTwoBuildPlacement(t *testing.T, p *dispatchProcess, artifactID string) 
 }
 
 // TestTwoBuildsReadEveryDocumentsFolderByItsOwnPlacement proves the incarnation rule across the
-// real previous server P and this build N (folder-design.md section 4 & section 10):
+// real previous server P and this build N:
 //
 //   - U1 filed in F by N, P removes U1 -> F holds one entry fewer and deleting F moves nothing for U1;
 //   - U1 filed in F by N, N removes U1, P makes U2 at the same address -> N reads U2 top level before any cure;

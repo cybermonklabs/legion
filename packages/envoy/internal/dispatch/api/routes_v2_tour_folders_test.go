@@ -12,17 +12,6 @@ import (
 
 func init() { addTourSteps("folders", foldersTourSteps) }
 
-func tourFolder(t *testing.T, tour *routeTour, issueKey, name string) folderV2 {
-	t.Helper()
-	response := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v2/issues/"+issueKey+"/folders", map[string]any{
-		"name": name,
-	}, "alice")
-	if response.Code != http.StatusCreated {
-		t.Fatalf("tour create folder %q on %s: status=%d body=%s", name, issueKey, response.Code, response.Body.String())
-	}
-	return decodeBody[folderV2](t, response)
-}
-
 func foldersTourSteps() []tourStep {
 	alice := tourPerson("alice")
 	issueMissing := []tourMissing{{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}}
@@ -33,7 +22,7 @@ func foldersTourSteps() []tourStep {
 			Method: http.MethodGet, Pattern: "/issues/{key}/folders", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				issue := tour.issue(t)
-				tourFolder(t, tour, issue.Key, "Tour folder")
+				createTestFolder(t, tour.handler, issue.Key, "Tour folder", nil)
 				return tourRequest{Path: map[string]string{"key": issue.Key}, As: alice}
 			},
 			Missing: issueMissing,
@@ -42,7 +31,7 @@ func foldersTourSteps() []tourStep {
 			Method: http.MethodGet, Pattern: "/issues/{key}/folder-entries", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				issue := tour.issue(t)
-				tourFolder(t, tour, issue.Key, "Tour root folder")
+				createTestFolder(t, tour.handler, issue.Key, "Tour root folder", nil)
 				return tourRequest{Path: map[string]string{"key": issue.Key}, As: alice}
 			},
 			Missing: issueMissing,
@@ -51,7 +40,7 @@ func foldersTourSteps() []tourStep {
 			Method: http.MethodGet, Pattern: "/issues/{key}/folder-entries", Name: "inside one folder", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				issue := tour.issue(t)
-				folder := tourFolder(t, tour, issue.Key, "Tour nested root")
+				folder := createTestFolder(t, tour.handler, issue.Key, "Tour nested root", nil)
 				return tourRequest{
 					Path:  map[string]string{"key": issue.Key},
 					Query: url.Values{"folder": {folder.ID}},
@@ -84,7 +73,7 @@ func foldersTourSteps() []tourStep {
 			Method: http.MethodPatch, Pattern: "/folders/{id}", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				issue := tour.issue(t)
-				folder := tourFolder(t, tour, issue.Key, "Before rename")
+				folder := createTestFolder(t, tour.handler, issue.Key, "Before rename", nil)
 				return tourRequest{
 					Path: map[string]string{"id": folder.ID},
 					Body: map[string]any{"name": "After rename"},
@@ -97,8 +86,8 @@ func foldersTourSteps() []tourStep {
 			Method: http.MethodPut, Pattern: "/folders/{id}/parent", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				issue := tour.issue(t)
-				parent := tourFolder(t, tour, issue.Key, "Tour parent")
-				child := tourFolder(t, tour, issue.Key, "Tour child")
+				parent := createTestFolder(t, tour.handler, issue.Key, "Tour parent", nil)
+				child := createTestFolder(t, tour.handler, issue.Key, "Tour child", nil)
 				return tourRequest{
 					Path: map[string]string{"id": child.ID},
 					Body: map[string]any{"parent_id": parent.ID},
@@ -111,7 +100,7 @@ func foldersTourSteps() []tourStep {
 			Method: http.MethodDelete, Pattern: "/folders/{id}", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				issue := tour.issue(t)
-				folder := tourFolder(t, tour, issue.Key, "Tour removed")
+				folder := createTestFolder(t, tour.handler, issue.Key, "Tour removed", nil)
 				return tourRequest{Path: map[string]string{"id": folder.ID}, As: alice}
 			},
 			Missing: folderMissing,
@@ -120,7 +109,7 @@ func foldersTourSteps() []tourStep {
 			Method: http.MethodPut, Pattern: "/artifacts/{id}/folder", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				issue := tour.issue(t)
-				folder := tourFolder(t, tour, issue.Key, "Tour placement")
+				folder := createTestFolder(t, tour.handler, issue.Key, "Tour placement", nil)
 				return tourRequest{
 					Path: map[string]string{"id": issue.Document},
 					Body: map[string]any{"folder_id": folder.ID},

@@ -2207,6 +2207,16 @@ test("a project.controller_changed refreshes no reads and needs no artifact", ()
   expect(eventRefreshTargets(eventsByType["project.controller_changed"], "alice")).toEqual([]);
 });
 
+const folderEventFixture = {
+  created_at: "2026-10-26T00:00:00Z",
+  created_by: { id: "alice", kind: "user" },
+  id: "f2000000-0000-4000-8000-000000000001",
+  issue_key: "CORE-1",
+  name: "Launch",
+  parent_id: null,
+  project: "CORE",
+};
+
 /** One event of every type the feed can carry, keyed by type so a new one fails to compile here
  *  until it has a row. */
 const eventsByType: Record<EventType, DispatchEvent> = {
@@ -2218,6 +2228,24 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     ask_id: "ask-1",
   }),
   "artifact.created": event("artifact.created", { artifact: { id: "artifact-3" } }),
+  "artifact.placed": event("artifact.placed", {
+    artifact: {
+      created_at: "2026-10-26T00:00:00Z",
+      created_by: { id: "alice", kind: "user" },
+      id: "artifact-3",
+      issue_key: "CORE-1",
+      kind: "doc",
+      name: "Launch notes",
+      primary: false,
+      project: "CORE",
+      ref_key: "CORE-1/launch-notes",
+      session_id: null,
+      slug: "launch-notes",
+      versions: [],
+    },
+    folder_id: folderEventFixture.id,
+    previous_folder_id: null,
+  }),
   "artifact.renamed": event("artifact.renamed", {
     artifact: { id: "artifact-3", name: "Launch notes" },
     previous_name: "Lanuch notes",
@@ -2255,6 +2283,21 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   "comment.edited": event("comment.edited", { anchor: null, id: "comment-1" }),
   "comment.reopened": event("comment.reopened", { anchor: null, id: "comment-1" }),
   "comment.resolved": event("comment.resolved", { anchor: null, id: "comment-1" }),
+  "folder.created": event("folder.created", { folder: folderEventFixture }),
+  "folder.renamed": event("folder.renamed", {
+    folder: folderEventFixture,
+    previous_name: "Lanch",
+  }),
+  "folder.moved": event("folder.moved", {
+    folder: folderEventFixture,
+    previous_parent_id: "f2000000-0000-4000-8000-000000000002",
+  }),
+  "folder.removed": event("folder.removed", {
+    folder: folderEventFixture,
+    moved_artifacts: [],
+    moved_folders: [],
+    parent_id: null,
+  }),
   "decision.kept": event("decision.kept", {
     artifact_id: "artifact-3",
     block_id: "b-1",

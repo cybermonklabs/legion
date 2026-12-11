@@ -709,7 +709,7 @@ var indexPasses = map[string]string{
 	"api/artifacts.go#commitArtifactVersionEvent":   "the facts the version's index pass stated and the event that recorded the version",
 	"api/issue_create.go#createIssueFrom":           "the facts the spec's index pass stated, the issue the request creates and the issue's own event",
 	"cmd/dispatch-seed/write_docs.go#writeDocument": "the facts the seeded version's index pass stated and the seed's own plan",
-	"docs/block_index.go#indexOwedDocument":         "the facts the tick's index pass stated and the event that recorded the version",
+	"docs/block_index.go#indexStoredVersion":        "the facts the version's index pass stated, for the tick's pass over an owed document and the decisions step's restore, and the event that recorded the version",
 	// The seed's comments: their nodes, their author's person node and each comment's
 	// authored_by tuple, all drawn from the plan before any row is written (commentStoreWrite).
 	"cmd/dispatch-seed/write_items.go#writeComments": "the seed's own plan",
@@ -757,11 +757,11 @@ var indexPasses = map[string]string{
 	// written, and the comment and block nodes that name no project, each with the row its
 	// project is read from.
 	"graphcensus/projects_backfill.go#writeObjectNodesInTx": "the issue, document, ask and message rows their marker does not mark",
+	"graphcensus/projects_backfill.go#writeScopeBatch":      "the comment and block nodes that name no project, and the rows their project is read from",
 	// Issue folders and document placement: queueFolderOp queues the planned folder nodes and
 	// tuples with the issue-owned folder or placement event in one batch under the issue's owner
 	// lock; it reads no projection side to mend the other.
-	"api/folders.go#queueFolderOp":                     "the folder operation plan and its issue-owned event",
-	"graphcensus/projects_backfill.go#writeScopeBatch": "the comment and block nodes that name no project, and the rows their project is read from",
+	"api/folders.go#queueFolderOp": "the folder operation plan and its issue-owned event",
 	// The block-index tick's sweep of a document the release before this one removed without
 	// stating its node gone. What decides is the store's own row of the node: a document node not
 	// gone at an issue's address that no artifacts row stands behind (graphcensus'

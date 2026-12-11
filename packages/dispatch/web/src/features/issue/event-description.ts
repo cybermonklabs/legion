@@ -285,6 +285,20 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return `Renamed ${event.payload.previous_name} to ${event.payload.artifact.name}`;
     case "artifact.removed":
       return `Removed ${event.payload.artifact.name}`;
+    case "artifact.placed":
+      return event.payload.folder_id === null
+        ? `Moved ${event.payload.artifact.name} to top level`
+        : `Placed ${event.payload.artifact.name} in a folder`;
+    case "folder.created":
+      return `Created folder ${event.payload.folder.name}`;
+    case "folder.renamed":
+      return `Renamed folder ${event.payload.previous_name} to ${event.payload.folder.name}`;
+    case "folder.moved":
+      return event.payload.folder.parent_id === null
+        ? `Moved folder ${event.payload.folder.name} to top level`
+        : `Moved folder ${event.payload.folder.name} into another folder`;
+    case "folder.removed":
+      return `Removed folder ${event.payload.folder.name}`;
     case "document.retired":
       return `Retired ${event.payload.name}`;
     case "artifact.approved":

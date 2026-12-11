@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -125,9 +124,8 @@ const (
 	folderOpPlaceArtifact
 )
 
-// folderOpInput carries the validated path/body inputs and owning context for one folder
-// operation. Both document-mode handlers and a shared operations transaction pass this input to
-// planFolderOp under the issue's lock.
+// folderOpInput carries the path/body inputs and owning context that document-mode handlers
+// pass to planFolderOp under the issue's lock.
 type folderOpInput struct {
 	kind     folderOpKind
 	issueKey string
@@ -139,20 +137,12 @@ type folderOpInput struct {
 	actor    model.Actor
 }
 
-// folderAffected names the issue, folders and document addresses an operation touches.
-type folderAffected struct {
-	issueKey          string
-	folderIDs         []string
-	artifactAddresses []string
-}
-
 // folderOpPlan is the pure write plan returned by planFolderOp: every read and check has run and
 // nothing has been written yet. queueFolderOp queues its writes on a caller's store.WriteBatch
 // without issuing any read.
 type folderOpPlan struct {
 	noop           bool
 	at             time.Time
-	affected       folderAffected
 	cureArtifactID string
 	stated         graphstore.Uncaused
 	event          model.Event
@@ -176,7 +166,7 @@ func (p *folderOpPlan) advanceTime(at time.Time) {
 }
 
 // planFolderOp performs all reads and invariant checks for a folder domain operation under the
-// caller's lock and returns the complete write plan, event and affected set. It writes nothing.
+// caller's lock and returns the complete write plan and event. It writes nothing.
 func planFolderOp(ctx context.Context, q queryer, in folderOpInput) (folderOpPlan, error) {
 	switch in.kind {
 	case folderOpCreate:
@@ -222,15 +212,18 @@ func queueFolderOp(
 	return nil
 }
 
+// maxFolderNameBytes bounds folder names independently of artifact addresses.
+const maxFolderNameBytes = 2692
+
 func validateFolderName(raw string) (string, error) {
 	name := strings.TrimSpace(raw)
 	if name == "" {
 		return "", errorf(apicode.InvalidFolder, "folder name is required")
 	}
-	if len(name) > maxNewArtifactKeyBytes {
+	if len(name) > maxFolderNameBytes {
 		return "", errorf(apicode.InvalidFolder,
 			"folder name is %d bytes, past the %d bytes a folder's name may hold; give it a shorter name",
-			len(name), maxNewArtifactKeyBytes)
+			len(name), maxFolderNameBytes)
 	}
 	return name, nil
 }
@@ -247,21 +240,6 @@ func parseTargetFolderID(raw *string) (*string, error) {
 	return &canonical, nil
 }
 
-func equalStringPtr(left, right *string) bool {
-	if left == nil || right == nil {
-		return left == nil && right == nil
-	}
-	return *left == *right
-}
-
-func cloneStringPtr(value *string) *string {
-	if value == nil {
-		return nil
-	}
-	copyValue := *value
-	return &copyValue
-}
-
 func planFolderCreate(ctx context.Context, q queryer, in folderOpInput) (folderOpPlan, error) {
 	name, err := validateFolderName(in.name)
 	if err != nil {
@@ -272,7 +250,7 @@ func planFolderCreate(ctx context.Context, q queryer, in folderOpInput) (folderO
 		return folderOpPlan{}, err
 	}
 	if parentID != nil {
-		parent, found, err := loadLiveFolderByID(ctx, q, *parentID, in.actor)
+		parent, found, err := folderByID(ctx, q, *parentID, in.actor, true)
 		if err != nil {
 			return folderOpPlan{}, err
 		}
@@ -304,21 +282,15 @@ func planFolderCreate(ctx context.Context, q queryer, in folderOpInput) (folderO
 		Kind: graphstore.TupleFolderOf, ToKind: graphstore.KindIssue, ToID: in.issueKey,
 		At: at, Who: in.actor, Asserted: true,
 	})
-	affectedFolders := []string{folderID}
 	if parentID != nil {
-		tuples = append(tuples, graphstore.Tuple{
-			FromKind: graphstore.KindFolder, FromID: folderID,
-			Kind: graphstore.TupleInFolder, ToKind: graphstore.KindFolder, ToID: *parentID,
-			At: at, Who: in.actor, Asserted: true,
-		})
-		affectedFolders = append(affectedFolders, *parentID)
+		tuples = append(tuples, inFolderTuple(graphstore.KindFolder, folderID, *parentID, at, in.actor, true))
 	}
 	folder := folderV2{
 		ID:        folderID,
 		IssueKey:  in.issueKey,
 		Project:   in.project,
 		Name:      name,
-		ParentID:  cloneStringPtr(parentID),
+		ParentID:  parentID,
 		CreatedBy: in.actor,
 		CreatedAt: at,
 	}
@@ -327,7 +299,6 @@ func planFolderCreate(ctx context.Context, q queryer, in folderOpInput) (folderO
 	})
 	return folderOpPlan{
 		at:       at,
-		affected: folderAffected{issueKey: in.issueKey, folderIDs: affectedFolders},
 		stated:   graphstore.PlanUncaused([]graphstore.Node{node}, tuples),
 		event:    event,
 		recovery: &folderCreateRecovery{FolderID: folderID},
@@ -340,7 +311,7 @@ func planFolderRename(ctx context.Context, q queryer, in folderOpInput) (folderO
 	if err != nil {
 		return folderOpPlan{}, err
 	}
-	current, found, err := loadLiveFolderByID(ctx, q, in.folderID, in.actor)
+	current, found, err := folderByID(ctx, q, in.folderID, in.actor, true)
 	if err != nil {
 		return folderOpPlan{}, err
 	}
@@ -348,11 +319,7 @@ func planFolderRename(ctx context.Context, q queryer, in folderOpInput) (folderO
 		return folderOpPlan{}, errorf(apicode.FolderNotFound, "folder not found")
 	}
 	if current.Name == name {
-		return folderOpPlan{
-			noop:     true,
-			affected: folderAffected{issueKey: current.IssueKey, folderIDs: []string{current.ID}},
-			folder:   current,
-		}, nil
+		return folderOpPlan{noop: true, folder: current}, nil
 	}
 	at, err := graphstore.StatementTime(ctx, q, graphstore.KindFolder, current.ID)
 	if err != nil {
@@ -370,11 +337,10 @@ func planFolderRename(ctx context.Context, q queryer, in folderOpInput) (folderO
 		"previous_name": current.Name,
 	})
 	return folderOpPlan{
-		at:       at,
-		affected: folderAffected{issueKey: current.IssueKey, folderIDs: []string{current.ID}},
-		stated:   graphstore.PlanUncaused([]graphstore.Node{node}, attrTuples),
-		event:    event,
-		folder:   updated,
+		at:     at,
+		stated: graphstore.PlanUncaused([]graphstore.Node{node}, attrTuples),
+		event:  event,
+		folder: updated,
 	}, nil
 }
 
@@ -383,7 +349,7 @@ func planFolderMove(ctx context.Context, q queryer, in folderOpInput) (folderOpP
 	if err != nil {
 		return folderOpPlan{}, err
 	}
-	current, found, err := loadLiveFolderByID(ctx, q, in.folderID, in.actor)
+	current, found, err := folderByID(ctx, q, in.folderID, in.actor, true)
 	if err != nil {
 		return folderOpPlan{}, err
 	}
@@ -395,7 +361,7 @@ func planFolderMove(ctx context.Context, q queryer, in folderOpInput) (folderOpP
 			return folderOpPlan{}, errorf(apicode.InvalidFolder,
 				"folder %s cannot be moved into itself", current.ID)
 		}
-		target, targetFound, err := loadLiveFolderByID(ctx, q, *targetParentID, in.actor)
+		target, targetFound, err := folderByID(ctx, q, *targetParentID, in.actor, true)
 		if err != nil {
 			return folderOpPlan{}, err
 		}
@@ -406,61 +372,47 @@ func planFolderMove(ctx context.Context, q queryer, in folderOpInput) (folderOpP
 			return folderOpPlan{}, errorf(apicode.InvalidFolder,
 				"parent folder %s belongs to issue %s, not %s", target.ID, target.IssueKey, current.IssueKey)
 		}
+	}
+	if stringPointersEqual(current.ParentID, targetParentID) {
+		return folderOpPlan{noop: true, folder: current}, nil
+	}
+	if targetParentID != nil {
 		parents, err := loadIssueFolderParents(ctx, q, current.IssueKey, in.actor)
 		if err != nil {
 			return folderOpPlan{}, err
 		}
 		seen := map[string]bool{current.ID: true}
-		for cursor := target.ID; cursor != ""; {
+		for cursor := *targetParentID; cursor != ""; {
 			if seen[cursor] {
 				return folderOpPlan{}, errorf(apicode.InvalidFolder,
-					"folder %s cannot be moved into its own descendant %s", current.ID, target.ID)
+					"folder %s cannot be moved into its own descendant %s", current.ID, *targetParentID)
 			}
 			seen[cursor] = true
 			cursor = parents[cursor]
 		}
-	}
-	if equalStringPtr(current.ParentID, targetParentID) {
-		return folderOpPlan{
-			noop:     true,
-			affected: folderAffected{issueKey: current.IssueKey, folderIDs: []string{current.ID}},
-			folder:   current,
-		}, nil
 	}
 	at, err := graphstore.StatementTime(ctx, q, graphstore.KindFolder, current.ID)
 	if err != nil {
 		return folderOpPlan{}, err
 	}
 	tuples := make([]graphstore.Tuple, 0, 2)
-	affectedFolders := []string{current.ID}
 	if current.ParentID != nil {
-		tuples = append(tuples, graphstore.Tuple{
-			FromKind: graphstore.KindFolder, FromID: current.ID,
-			Kind: graphstore.TupleInFolder, ToKind: graphstore.KindFolder, ToID: *current.ParentID,
-			At: at, Who: in.actor, Asserted: false,
-		})
-		affectedFolders = append(affectedFolders, *current.ParentID)
+		tuples = append(tuples, inFolderTuple(graphstore.KindFolder, current.ID, *current.ParentID, at, in.actor, false))
 	}
 	if targetParentID != nil {
-		tuples = append(tuples, graphstore.Tuple{
-			FromKind: graphstore.KindFolder, FromID: current.ID,
-			Kind: graphstore.TupleInFolder, ToKind: graphstore.KindFolder, ToID: *targetParentID,
-			At: at, Who: in.actor, Asserted: true,
-		})
-		affectedFolders = append(affectedFolders, *targetParentID)
+		tuples = append(tuples, inFolderTuple(graphstore.KindFolder, current.ID, *targetParentID, at, in.actor, true))
 	}
 	updated := current
-	updated.ParentID = cloneStringPtr(targetParentID)
+	updated.ParentID = targetParentID
 	event := issueOwner(current.IssueKey).event("folder.moved", in.actor, map[string]any{
 		"folder":             updated,
 		"previous_parent_id": current.ParentID,
 	})
 	return folderOpPlan{
-		at:       at,
-		affected: folderAffected{issueKey: current.IssueKey, folderIDs: affectedFolders},
-		stated:   graphstore.PlanUncaused(nil, tuples),
-		event:    event,
-		folder:   updated,
+		at:     at,
+		stated: graphstore.PlanUncaused(nil, tuples),
+		event:  event,
+		folder: updated,
 	}, nil
 }
 
@@ -470,7 +422,7 @@ type placedArtifactRef struct {
 }
 
 func planFolderDelete(ctx context.Context, q queryer, in folderOpInput) (folderOpPlan, error) {
-	current, found, err := loadLiveFolderByID(ctx, q, in.folderID, in.actor)
+	current, found, err := folderByID(ctx, q, in.folderID, in.actor, true)
 	if err != nil {
 		return folderOpPlan{}, err
 	}
@@ -498,9 +450,9 @@ func planFolderDelete(ctx context.Context, q queryer, in folderOpInput) (folderO
 		kinds = append(kinds, graphstore.KindArtifact)
 		ids = append(ids, art.refKey)
 	}
-	at, err := statementTimeMany(ctx, q, kinds, ids)
+	at, err := graphstore.StatementTimeMany(ctx, q, kinds, ids)
 	if err != nil {
-		return folderOpPlan{}, err
+		return folderOpPlan{}, fmt.Errorf("read folder statement time: %w", err)
 	}
 
 	// Plain node write stating this folder gone alone; never WriteState, which walks part_of.
@@ -509,71 +461,37 @@ func planFolderDelete(ctx context.Context, q queryer, in folderOpInput) (folderO
 
 	tuples := make([]graphstore.Tuple, 0, 1+2*(len(childFolders)+len(directArtifacts)))
 	if current.ParentID != nil {
-		tuples = append(tuples, graphstore.Tuple{
-			FromKind: graphstore.KindFolder, FromID: current.ID,
-			Kind: graphstore.TupleInFolder, ToKind: graphstore.KindFolder, ToID: *current.ParentID,
-			At: at, Who: in.actor, Asserted: false,
-		})
-	}
-	movedFolders := make([]string, 0, len(childFolders))
-	affectedFolders := []string{current.ID}
-	if current.ParentID != nil {
-		affectedFolders = append(affectedFolders, *current.ParentID)
+		tuples = append(tuples, inFolderTuple(graphstore.KindFolder, current.ID, *current.ParentID, at, in.actor, false))
 	}
 	for _, childID := range childFolders {
-		movedFolders = append(movedFolders, childID)
-		affectedFolders = append(affectedFolders, childID)
-		tuples = append(tuples, graphstore.Tuple{
-			FromKind: graphstore.KindFolder, FromID: childID,
-			Kind: graphstore.TupleInFolder, ToKind: graphstore.KindFolder, ToID: current.ID,
-			At: at, Who: in.actor, Asserted: false,
-		})
+		tuples = append(tuples, inFolderTuple(graphstore.KindFolder, childID, current.ID, at, in.actor, false))
 		if current.ParentID != nil {
-			tuples = append(tuples, graphstore.Tuple{
-				FromKind: graphstore.KindFolder, FromID: childID,
-				Kind: graphstore.TupleInFolder, ToKind: graphstore.KindFolder, ToID: *current.ParentID,
-				At: at, Who: in.actor, Asserted: true,
-			})
+			tuples = append(tuples, inFolderTuple(graphstore.KindFolder, childID, *current.ParentID, at, in.actor, true))
 		}
 	}
 	movedArtifacts := make([]string, 0, len(directArtifacts))
-	affectedArtifacts := make([]string, 0, len(directArtifacts))
 	for _, art := range directArtifacts {
 		movedArtifacts = append(movedArtifacts, art.id)
-		affectedArtifacts = append(affectedArtifacts, art.refKey)
-		tuples = append(tuples, graphstore.Tuple{
-			FromKind: graphstore.KindArtifact, FromID: art.refKey,
-			Kind: graphstore.TupleInFolder, ToKind: graphstore.KindFolder, ToID: current.ID,
-			At: at, Who: in.actor, Asserted: false,
-		})
+		tuples = append(tuples, inFolderTuple(graphstore.KindArtifact, art.refKey, current.ID, at, in.actor, false))
 		if current.ParentID != nil {
-			tuples = append(tuples, graphstore.Tuple{
-				FromKind: graphstore.KindArtifact, FromID: art.refKey,
-				Kind: graphstore.TupleInFolder, ToKind: graphstore.KindFolder, ToID: *current.ParentID,
-				At: at, Who: in.actor, Asserted: true,
-			})
+			tuples = append(tuples, inFolderTuple(graphstore.KindArtifact, art.refKey, *current.ParentID, at, in.actor, true))
 		}
 	}
 
 	removed := folderRemovedV2{
 		Folder:         current,
-		ParentID:       cloneStringPtr(current.ParentID),
-		MovedFolders:   movedFolders,
+		ParentID:       current.ParentID,
+		MovedFolders:   childFolders,
 		MovedArtifacts: movedArtifacts,
 	}
 	event := issueOwner(current.IssueKey).event("folder.removed", in.actor, map[string]any{
 		"folder":          current,
 		"parent_id":       current.ParentID,
-		"moved_folders":   movedFolders,
+		"moved_folders":   childFolders,
 		"moved_artifacts": movedArtifacts,
 	})
 	return folderOpPlan{
-		at: at,
-		affected: folderAffected{
-			issueKey:          current.IssueKey,
-			folderIDs:         affectedFolders,
-			artifactAddresses: affectedArtifacts,
-		},
+		at:      at,
 		stated:  graphstore.PlanUncaused([]graphstore.Node{gone}, tuples),
 		event:   event,
 		removed: removed,
@@ -586,11 +504,6 @@ func planFolderPlaceArtifact(ctx context.Context, q queryer, in folderOpInput) (
 		return folderOpPlan{}, errorf(apicode.InvalidFolder,
 			"artifact %s (%s) does not belong to an issue and cannot be placed in a folder",
 			artifact.ID, artifact.Slug)
-	}
-	if artifact.Kind != "doc" && artifact.Kind != "image" && artifact.Kind != "file" {
-		return folderOpPlan{}, errorf(apicode.InvalidFolder,
-			"artifact %s (%s) of kind %q cannot be placed in a folder",
-			artifact.ID, artifact.Slug, artifact.Kind)
 	}
 	retiredOrMoved, err := isArtifactRetiredOrConverted(ctx, q, artifact.ID, artifact.RefKey)
 	if err != nil {
@@ -612,7 +525,7 @@ func planFolderPlaceArtifact(ctx context.Context, q queryer, in folderOpInput) (
 	}
 	var targetFolder *folderV2
 	if targetFolderID != nil {
-		loaded, found, err := loadLiveFolderByID(ctx, q, *targetFolderID, in.actor)
+		loaded, found, err := folderByID(ctx, q, *targetFolderID, in.actor, true)
 		if err != nil {
 			return folderOpPlan{}, err
 		}
@@ -633,18 +546,11 @@ func planFolderPlaceArtifact(ctx context.Context, q queryer, in folderOpInput) (
 		ArtifactID: artifact.ID,
 		IssueKey:   artifact.IssueKey,
 		RefKey:     artifact.RefKey,
-		FolderID:   cloneStringPtr(targetFolderID),
+		FolderID:   targetFolderID,
 		Folder:     targetFolder,
 	}
-	if equalStringPtr(currentFolderID, targetFolderID) {
-		return folderOpPlan{
-			noop: true,
-			affected: folderAffected{
-				issueKey:          *artifact.IssueKey,
-				artifactAddresses: []string{artifact.RefKey},
-			},
-			placement: placement,
-		}, nil
+	if stringPointersEqual(currentFolderID, targetFolderID) {
+		return folderOpPlan{noop: true, placement: placement}, nil
 	}
 	at, err := graphstore.StatementTime(ctx, q, graphstore.KindArtifact, artifact.RefKey)
 	if err != nil {
@@ -654,22 +560,11 @@ func planFolderPlaceArtifact(ctx context.Context, q queryer, in folderOpInput) (
 		return folderOpPlan{}, err
 	}
 	tuples := make([]graphstore.Tuple, 0, 2)
-	var affectedFolders []string
 	if currentFolderID != nil {
-		tuples = append(tuples, graphstore.Tuple{
-			FromKind: graphstore.KindArtifact, FromID: artifact.RefKey,
-			Kind: graphstore.TupleInFolder, ToKind: graphstore.KindFolder, ToID: *currentFolderID,
-			At: at, Who: in.actor, Asserted: false,
-		})
-		affectedFolders = append(affectedFolders, *currentFolderID)
+		tuples = append(tuples, inFolderTuple(graphstore.KindArtifact, artifact.RefKey, *currentFolderID, at, in.actor, false))
 	}
 	if targetFolderID != nil {
-		tuples = append(tuples, graphstore.Tuple{
-			FromKind: graphstore.KindArtifact, FromID: artifact.RefKey,
-			Kind: graphstore.TupleInFolder, ToKind: graphstore.KindFolder, ToID: *targetFolderID,
-			At: at, Who: in.actor, Asserted: true,
-		})
-		affectedFolders = append(affectedFolders, *targetFolderID)
+		tuples = append(tuples, inFolderTuple(graphstore.KindArtifact, artifact.RefKey, *targetFolderID, at, in.actor, true))
 	}
 	event := ownerForArtifact(artifact).event("artifact.placed", in.actor, map[string]any{
 		"artifact":           artifact,
@@ -677,12 +572,7 @@ func planFolderPlaceArtifact(ctx context.Context, q queryer, in folderOpInput) (
 		"previous_folder_id": currentFolderID,
 	})
 	return folderOpPlan{
-		at: at,
-		affected: folderAffected{
-			issueKey:          *artifact.IssueKey,
-			folderIDs:         affectedFolders,
-			artifactAddresses: []string{artifact.RefKey},
-		},
+		at:             at,
 		cureArtifactID: artifact.ID,
 		stated:         graphstore.PlanUncaused(nil, tuples),
 		event:          event,
@@ -690,39 +580,26 @@ func planFolderPlaceArtifact(ctx context.Context, q queryer, in folderOpInput) (
 	}, nil
 }
 
-// statementTimeMany returns clock_timestamp() or one microsecond past the newest tuple timestamp
-// across all (kind, id) pairs, whichever is later.
-func statementTimeMany(ctx context.Context, q queryer, kinds, ids []string) (time.Time, error) {
-	var at time.Time
-	if err := q.QueryRow(ctx, `
-		select greatest(clock_timestamp(), (
-			select max(t.at) + interval '1 microsecond'
-			from unnest($1::text[], $2::text[]) as target(kind, id)
-			join graph_tuples t on t.from_kind = target.kind and t.from_id = target.id
-		))
-	`, kinds, ids).Scan(&at); err != nil {
-		return time.Time{}, fmt.Errorf("read folder statement time: %w", err)
+func inFolderTuple(fromKind, fromID, toID string, at time.Time, who model.Actor, asserted bool) graphstore.Tuple {
+	return graphstore.Tuple{
+		FromKind: fromKind, FromID: fromID,
+		Kind: graphstore.TupleInFolder, ToKind: graphstore.KindFolder, ToID: toID,
+		At: at, Who: who, Asserted: asserted,
 	}
-	return at.UTC(), nil
 }
 
 func isArtifactRetiredOrConverted(ctx context.Context, q queryer, artifactID, refKey string) (bool, error) {
 	var retired bool
 	if err := q.QueryRow(ctx, `
 		select exists (select 1 from artifact_retirements r where r.artifact_id = $1::uuid)
-		    or exists (
-		        select 1 from (
-		            `+graphstore.CurrentTupleRead(
-		`t.to_kind, t.to_id`,
-		`t.asserted`,
-		`t.from_kind = '`+graphstore.KindArtifact+`' and t.from_id = $2 and t.kind = '`+graphstore.TupleMovedTo+`' and t.to_kind <> '`+graphstore.KindValue+`'`,
-	)+`
-		        ) moved where moved.asserted
-		    )
-	`, artifactID, refKey).Scan(&retired); err != nil {
+	`, artifactID).Scan(&retired); err != nil {
 		return false, fmt.Errorf("read whether artifact %s is retired or converted: %w", artifactID, err)
 	}
-	return retired, nil
+	moved, err := graphstore.CurrentOut(ctx, q, graphstore.KindArtifact, refKey, []string{graphstore.TupleMovedTo})
+	if err != nil {
+		return false, fmt.Errorf("read whether artifact %s is retired or converted: %w", artifactID, err)
+	}
+	return retired || len(moved) > 0, nil
 }
 
 func readArtifactPlacementID(ctx context.Context, q queryer, artifactID string) (*string, error) {
@@ -741,26 +618,20 @@ func readArtifactPlacementID(ctx context.Context, q queryer, artifactID string) 
 }
 
 func folderParentSubquery(nodeAlias string) string {
-	return `select newest.to_id from (
-			` + graphstore.CurrentTupleRead(
-		`t.to_kind, t.to_id`,
-		`t.to_id, t.seq, t.asserted`,
-		`t.from_kind = '`+graphstore.KindFolder+`' and t.from_id = `+nodeAlias+`.id
-			and t.kind = '`+graphstore.TupleInFolder+`' and t.to_kind = '`+graphstore.KindFolder+`'`,
-	) + `
-		) newest
-		where newest.asserted
-		order by newest.seq desc
-		limit 1`
+	return folderRelationSubquery(nodeAlias, graphstore.TupleInFolder, graphstore.KindFolder)
 }
 
 func folderIssueSubquery(nodeAlias string) string {
+	return folderRelationSubquery(nodeAlias, graphstore.TupleFolderOf, graphstore.KindIssue)
+}
+
+func folderRelationSubquery(nodeAlias, tupleKind, toKind string) string {
 	return `select newest.to_id from (
 			` + graphstore.CurrentTupleRead(
 		`t.to_kind, t.to_id`,
 		`t.to_id, t.seq, t.asserted`,
 		`t.from_kind = '`+graphstore.KindFolder+`' and t.from_id = `+nodeAlias+`.id
-			and t.kind = '`+graphstore.TupleFolderOf+`' and t.to_kind = '`+graphstore.KindIssue+`'`,
+			and t.kind = '`+tupleKind+`' and t.to_kind = '`+toKind+`'`,
 	) + `
 		) newest
 		where newest.asserted
@@ -808,10 +679,14 @@ func scanFolderV2(row pgx.Row) (folderV2, bool, error) {
 	}, true, nil
 }
 
-func loadLiveFolderByID(ctx context.Context, q queryer, id string, who model.Actor) (folderV2, bool, error) {
+func folderByID(ctx context.Context, q queryer, id string, who model.Actor, live bool) (folderV2, bool, error) {
 	parsed, err := uuid.Parse(id)
 	if err != nil {
 		return folderV2{}, false, nil
+	}
+	stateClause := ""
+	if live {
+		stateClause = " and n.state <> '" + graphstore.StateGone + "'"
 	}
 	row := q.QueryRow(ctx, `
 		select n.id,
@@ -822,45 +697,31 @@ func loadLiveFolderByID(ctx context.Context, q queryer, id string, who model.Act
 		       n.made_by,
 		       n.made_at
 		from graph_nodes n
-		where n.kind = '`+graphstore.KindFolder+`' and n.id = $1 and n.state <> '`+graphstore.StateGone+`'
+		where n.kind = '`+graphstore.KindFolder+`' and n.id = $1`+stateClause+`
 		  and `+refs.VisibleKindRow(graphstore.KindFolder, "n", "$2")+`
 	`, parsed.String(), refs.VisibilityArg(who))
 	return scanFolderV2(row)
 }
 
-func loadFolderAnyStateByID(ctx context.Context, q queryer, id string, who model.Actor) (folderV2, bool, error) {
-	parsed, err := uuid.Parse(id)
-	if err != nil {
-		return folderV2{}, false, nil
-	}
-	row := q.QueryRow(ctx, `
-		select n.id,
-		       (`+folderIssueSubquery("n")+`),
-		       coalesce(n.project_key, ''),
-		       n.attributes,
-		       (`+folderParentSubquery("n")+`),
-		       n.made_by,
-		       n.made_at
-		from graph_nodes n
-		where n.kind = '`+graphstore.KindFolder+`' and n.id = $1
-		  and `+refs.VisibleKindRow(graphstore.KindFolder, "n", "$2")+`
-	`, parsed.String(), refs.VisibilityArg(who))
-	return scanFolderV2(row)
+// ownedFoldersSQL selects the live, visible folders of the issue bound at issueParam.
+// Its graph node alias is n; callers add parent filters and ordering.
+func ownedFoldersSQL(issueParam, visibilityParam string) string {
+	return `from (
+			` + graphstore.CurrentTupleRead(
+		`t.from_kind, t.from_id`,
+		`t.from_id, t.asserted`,
+		`t.to_kind = '`+graphstore.KindIssue+`' and t.to_id = `+issueParam+` and t.kind = '`+graphstore.TupleFolderOf+`' and t.from_kind = '`+graphstore.KindFolder+`'`,
+	) + `
+		) owned
+		join graph_nodes n on n.kind = '` + graphstore.KindFolder + `' and n.id = owned.from_id
+		where owned.asserted and n.state <> '` + graphstore.StateGone + `'
+		  and ` + refs.VisibleKindRow(graphstore.KindFolder, "n", visibilityParam)
 }
 
 func loadIssueFolderParents(ctx context.Context, q queryer, issueKey string, who model.Actor) (map[string]string, error) {
 	rows, err := q.Query(ctx, `
 		select n.id, coalesce((`+folderParentSubquery("n")+`), '')
-		from (
-			`+graphstore.CurrentTupleRead(
-		`t.from_kind, t.from_id`,
-		`t.from_id, t.asserted`,
-		`t.to_kind = '`+graphstore.KindIssue+`' and t.to_id = $1 and t.kind = '`+graphstore.TupleFolderOf+`' and t.from_kind = '`+graphstore.KindFolder+`'`,
-	)+`
-		) owned
-		join graph_nodes n on n.kind = '`+graphstore.KindFolder+`' and n.id = owned.from_id
-		where owned.asserted and n.state <> '`+graphstore.StateGone+`'
-		  and `+refs.VisibleKindRow(graphstore.KindFolder, "n", "$2")+`
+		`+ownedFoldersSQL("$1", "$2")+`
 	`, issueKey, refs.VisibilityArg(who))
 	if err != nil {
 		return nil, fmt.Errorf("read folder hierarchy of %s: %w", issueKey, err)
@@ -882,16 +743,7 @@ func loadIssueFolderParents(ctx context.Context, q queryer, issueKey string, who
 func loadDirectChildFolderIDs(ctx context.Context, q queryer, issueKey, parentID string, who model.Actor) ([]string, error) {
 	rows, err := q.Query(ctx, `
 		select n.id
-		from (
-			`+graphstore.CurrentTupleRead(
-		`t.from_kind, t.from_id`,
-		`t.from_id, t.asserted`,
-		`t.to_kind = '`+graphstore.KindIssue+`' and t.to_id = $1 and t.kind = '`+graphstore.TupleFolderOf+`' and t.from_kind = '`+graphstore.KindFolder+`'`,
-	)+`
-		) owned
-		join graph_nodes n on n.kind = '`+graphstore.KindFolder+`' and n.id = owned.from_id
-		where owned.asserted and n.state <> '`+graphstore.StateGone+`'
-		  and `+refs.VisibleKindRow(graphstore.KindFolder, "n", "$3")+`
+		`+ownedFoldersSQL("$1", "$3")+`
 		  and (`+folderParentSubquery("n")+`) = $2
 		order by n.id
 	`, issueKey, parentID, refs.VisibilityArg(who))
@@ -909,7 +761,13 @@ func loadDirectChildFolderIDs(ctx context.Context, q queryer, issueKey, parentID
 func loadDirectPlacedArtifacts(ctx context.Context, q queryer, issueKey, folderID string) ([]placedArtifactRef, error) {
 	rows, err := q.Query(ctx, `
 		select a.id::text, a.ref_key
-		from artifacts a
+		from (
+			select distinct t.from_id
+			from graph_tuples t
+			where t.to_kind = '`+graphstore.KindFolder+`' and t.to_id = $2
+			  and t.kind = '`+graphstore.TupleInFolder+`' and t.from_kind = '`+graphstore.KindArtifact+`'
+		) placed
+		join artifacts a on a.ref_key = placed.from_id
 		where a.issue_key = $1
 		  and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
 		  and (`+refs.PlacementSQL("a")+`) = $2
@@ -949,17 +807,7 @@ func listIssueFolders(
 			countArgs = append(countArgs, *parentFilter)
 		}
 	}
-	fromWhere := `
-		from (
-			` + graphstore.CurrentTupleRead(
-		`t.from_kind, t.from_id`,
-		`t.from_id, t.asserted`,
-		`t.to_kind = '`+graphstore.KindIssue+`' and t.to_id = $1 and t.kind = '`+graphstore.TupleFolderOf+`' and t.from_kind = '`+graphstore.KindFolder+`'`,
-	) + `
-		) owned
-		join graph_nodes n on n.kind = '` + graphstore.KindFolder + `' and n.id = owned.from_id
-		where owned.asserted and n.state <> '` + graphstore.StateGone + `'
-		  and ` + refs.VisibleKindRow(graphstore.KindFolder, "n", "$2") + parentClause
+	fromWhere := ownedFoldersSQL("$1", "$2") + parentClause
 
 	var total int
 	if err := q.QueryRow(ctx, `select count(*) `+fromWhere, countArgs...).Scan(&total); err != nil {
@@ -980,7 +828,7 @@ func listIssueFolders(
 		return nil, 0, fmt.Errorf("list folders of %s: %w", issueKey, err)
 	}
 	defer rows.Close()
-	folders := []folderV2{}
+	folders := make([]folderV2, 0, min(limit, total-offset))
 	for rows.Next() {
 		folder, ok, err := scanFolderV2(rows)
 		if err != nil {
@@ -1023,32 +871,32 @@ func (s *server) beginFolderIssueWrite(w http.ResponseWriter, r *http.Request, i
 // beginFolderWrite opens a transaction for mutating an existing folder {id}: it reads the
 // folder's owning issue outside the transaction, takes that issue's owner lock and refuses a
 // closed issue before planFolderOp re-reads the folder under the lock.
-func (s *server) beginFolderWrite(w http.ResponseWriter, r *http.Request, actor model.Actor) (pgx.Tx, string, string, string, bool) {
+func (s *server) beginFolderWrite(w http.ResponseWriter, r *http.Request, actor model.Actor) (pgx.Tx, string, bool) {
 	ctx := r.Context()
 	folderID := r.PathValue("id")
-	folder, found, err := loadLiveFolderByID(ctx, s.deps.Store.Pool, folderID, actor)
+	folder, found, err := folderByID(ctx, s.deps.Store.Pool, folderID, actor, true)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return nil, "", "", "", false
+		return nil, "", false
 	}
 	if !found {
 		s.writeHandlerError(w, r, errorf(apicode.FolderNotFound, "folder not found"))
-		return nil, "", "", "", false
+		return nil, "", false
 	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return nil, "", "", "", false
+		return nil, "", false
 	}
-	refused := func(err error) (pgx.Tx, string, string, string, bool) {
+	refused := func(err error) (pgx.Tx, string, bool) {
 		_ = tx.Rollback(ctx)
 		s.writeHandlerError(w, r, err)
-		return nil, "", "", "", false
+		return nil, "", false
 	}
 	if _, err := s.requireOpenOwnerStatus(ctx, tx, issueOwner(folder.IssueKey)); err != nil {
 		return refused(err)
 	}
-	return tx, folder.ID, folder.IssueKey, folder.Project, true
+	return tx, folder.ID, true
 }
 
 // runFolderOpInDocumentMode runs planFolderOp, cures an owed document node when placing a
@@ -1093,7 +941,7 @@ func (s *server) replayFolderCreate(w http.ResponseWriter, r *http.Request, poin
 	if !ok {
 		return
 	}
-	folder, found, err := loadFolderAnyStateByID(r.Context(), s.deps.Store.Pool, point.FolderID, who)
+	folder, found, err := folderByID(r.Context(), s.deps.Store.Pool, point.FolderID, who, false)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1143,7 +991,7 @@ func (s *server) listIssueFolderEntriesV2(w http.ResponseWriter, r *http.Request
 			s.writeHandlerError(w, r, errorf(apicode.InvalidFolder, "folder %q is not a valid UUID", query.Folder))
 			return
 		}
-		folder, found, err := loadLiveFolderByID(ctx, pool, parsed.String(), who)
+		folder, found, err := folderByID(ctx, pool, parsed.String(), who, true)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -1182,40 +1030,20 @@ func (s *server) listIssueFolderEntriesV2(w http.ResponseWriter, r *http.Request
 
 	items := make([]folderEntryV2, 0, min(query.Limit, max(0, total-query.Offset)))
 	for index := range folders {
-		folder := folders[index]
-		items = append(items, folderEntryV2{Kind: graphstore.KindFolder, Folder: &folder})
+		items = append(items, folderEntryV2{Kind: graphstore.KindFolder, Folder: &folders[index]})
 	}
 
 	remaining := query.Limit - len(items)
 	if remaining > 0 && totalArtifacts > 0 {
 		artifactOffset := max(0, query.Offset-totalFolders)
 		if artifactOffset < totalArtifacts {
-			limitArg, offsetArg := list.argument(remaining), list.argument(artifactOffset)
-			rows, err := pool.Query(ctx, `
-				select `+docs.ArtifactColumns+`
-				from artifacts where `+clause+`
-				order by created_at, id limit `+limitArg+` offset `+offsetArg, list.arguments...)
-			if err != nil {
-				s.writeHandlerError(w, r, fmt.Errorf("read artifacts in folder: %w", err))
-				return
-			}
-			artifacts, err := collectArtifacts(rows)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			if err := loadArtifactDetails(ctx, pool, artifactPointers(artifacts)); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			artifactRows, err := s.artifactRowsV2(ctx, r, artifacts, artifactIncludeOf(query.Include))
+			artifactRows, err := s.readArtifactRowsV2(ctx, r, list, remaining, artifactOffset, query.Include, "read artifacts in folder")
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
 			for index := range artifactRows {
-				row := artifactRows[index]
-				items = append(items, folderEntryV2{Kind: graphstore.KindArtifact, Artifact: &row})
+				items = append(items, folderEntryV2{Kind: graphstore.KindArtifact, Artifact: &artifactRows[index]})
 			}
 		}
 	}
@@ -1241,7 +1069,7 @@ func (s *server) getArtifactFolderV2(w http.ResponseWriter, r *http.Request) {
 	}
 	var folder *folderV2
 	if folderID != nil {
-		loaded, found, err := loadLiveFolderByID(ctx, pool, *folderID, who)
+		loaded, found, err := folderByID(ctx, pool, *folderID, who, true)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -1297,24 +1125,7 @@ func (s *server) renameFolderV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input := v2Body[renameFolderInput](r)
-	tx, folderID, issueKey, project, ok := s.beginFolderWrite(w, r, actor)
-	if !ok {
-		return
-	}
-	defer tx.Rollback(r.Context())
-	plan, err := s.runFolderOpInDocumentMode(r.Context(), tx, folderOpInput{
-		kind:     folderOpRename,
-		folderID: folderID,
-		issueKey: issueKey,
-		project:  project,
-		name:     input.Name,
-		actor:    actor,
-	})
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	WriteJSON(w, http.StatusOK, plan.folder)
+	s.runFolderMutation(w, r, folderOpInput{kind: folderOpRename, name: input.Name, actor: actor})
 }
 
 func (s *server) moveFolderV2(w http.ResponseWriter, r *http.Request) {
@@ -1323,24 +1134,7 @@ func (s *server) moveFolderV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input := v2Body[moveFolderInput](r)
-	tx, folderID, issueKey, project, ok := s.beginFolderWrite(w, r, actor)
-	if !ok {
-		return
-	}
-	defer tx.Rollback(r.Context())
-	plan, err := s.runFolderOpInDocumentMode(r.Context(), tx, folderOpInput{
-		kind:     folderOpMove,
-		folderID: folderID,
-		issueKey: issueKey,
-		project:  project,
-		parentID: input.ParentID,
-		actor:    actor,
-	})
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	WriteJSON(w, http.StatusOK, plan.folder)
+	s.runFolderMutation(w, r, folderOpInput{kind: folderOpMove, parentID: input.ParentID, actor: actor})
 }
 
 func (s *server) deleteFolderV2(w http.ResponseWriter, r *http.Request) {
@@ -1348,23 +1142,26 @@ func (s *server) deleteFolderV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	tx, folderID, issueKey, project, ok := s.beginFolderWrite(w, r, actor)
+	s.runFolderMutation(w, r, folderOpInput{kind: folderOpDelete, actor: actor})
+}
+
+func (s *server) runFolderMutation(w http.ResponseWriter, r *http.Request, in folderOpInput) {
+	tx, folderID, ok := s.beginFolderWrite(w, r, in.actor)
 	if !ok {
 		return
 	}
 	defer tx.Rollback(r.Context())
-	plan, err := s.runFolderOpInDocumentMode(r.Context(), tx, folderOpInput{
-		kind:     folderOpDelete,
-		folderID: folderID,
-		issueKey: issueKey,
-		project:  project,
-		actor:    actor,
-	})
+	in.folderID = folderID
+	plan, err := s.runFolderOpInDocumentMode(r.Context(), tx, in)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, plan.removed)
+	if in.kind == folderOpDelete {
+		WriteJSON(w, http.StatusOK, plan.removed)
+	} else {
+		WriteJSON(w, http.StatusOK, plan.folder)
+	}
 }
 
 func (s *server) placeArtifactV2(w http.ResponseWriter, r *http.Request) {

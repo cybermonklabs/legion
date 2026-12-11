@@ -33,8 +33,8 @@ type objectKind struct {
 	// project, session, root author, root target, own event, row identity). session is a conversation's, for a
 	// document or an ask on one; the root columns are a message's on no issue alone: the author and
 	// the target of its thread's root, its parties (graphstore.ThreadParties). own event is a
-	// document's own create event (ownCreateEvent), null for the other kinds and for a row that has
-	// none; the row's node is stated under it.
+	// document's own create event (graphstore.OwnCreateEventSQL), null for the other kinds and
+	// for a row that has none; the row's node is stated under it.
 	read string
 	// rows answers each address of ids $1 with its stable row identity. A document's UUID
 	// distinguishes replacements even when their created_at values are equal.
@@ -496,53 +496,9 @@ func derefText(value *string) string {
 	return *value
 }
 
-// writeObjectBatch writes one batch's nodes in one transaction, which takes their rows in ascending
-// (kind, id) and states each one's base attributes, and answers what it wrote. A node that is its
-// row's own and not gone is written restating it (graphstore.Node's Restates), as the backfill's
-// other passes write theirs: the run owns the row's project or parties, not the state or the
-// visibility another write gave the node, so a node at a state a later release adds keeps it. Any
-// other node is written as the row makes it: one the store does not hold, one held gone, and one
-// another row left standing are a node for a row that is new to it, which owes nothing to the row
-// before but the address, as this build's create writes it (api's storeArtifact). A node a live
-// writer wrote meanwhile is written again with nothing moved, and states nothing; a gone node is
-// moved live, which states its state alone; one in another project fails the batch
-// (graphstore.ErrProjectMoved), which is a difference for the census to report rather than for
-// this run to paper over. Each node and what it states carry its row's own create event where the
-// read found one (readObjectNodes), and the sentinel otherwise: the batch writes its nodes in
-// ascending id, in runs of consecutive nodes of one cause, each run's nodes queued as one write
-// (graphstore.PlanUncaused and graphstore.QueueNodes) and then stated through graphstore.Caused
-// under that cause, and the report counts the tuples the store appended for those runs
-// (graphstore.Counting).
-//
-// The batch was read before this transaction opened, and a removal may commit in between: a node
-// written live then would stand behind no row. So for a kind a writer deletes rows of
-// (objectKind.owners) the transaction first takes the owner lock each of its rows stands under
-// (lockObjectOwners): api's removeArtifact takes the document's issue owner lock before it states
-// the node gone and deletes the row, and a removal of a build before this one takes it too and
-// states nothing. Under those locks it reads the stable identity of each row that still stands
-// (objectKind.rows), and writes only the node of the same row the batch read. A replacement
-// document has another UUID even when its created_at is identical; it is left for the next run,
-// which the report's remaining count names. A removal waiting for this batch removes a row whose
-// node is live, and this build's removal then states that node gone. The owner locks come first
-// and the nodes after them, the order every writer of these nodes takes (a document's create and
-// its removal). A kind no writer deletes a row of takes no lock and is read again the same way.
-//
-// Under those locks it reads the nodes the store holds of the batch (heldNodes). One that is not
-// gone, its row's own (ownLiveStatement, for a document a removal can take; any such one for the
-// rest, whose address no later row takes) and naming a project or parties was written meanwhile, by
-// another run of the backfill that took the owner locks first, and is left as it is; one that is
-// not gone and its row's own but names neither is written again, which states its project or
-// parties alone. A document whose node is not gone but not its row's own is one a build before
-// this one removed and made again at the address: its node is stated gone, by the backfill, and
-// then live, under the row's own event, as this build's create states it (docs' QueueNewArtifact),
-// both as the run's own state tuples (stateTuple). A node the store holds is dated one microsecond past
-// the newest statement it holds about it where the row's created_at is no later - a row a build
-// before this one dated at its transaction's start can predate a removal it waited behind - so a
-// read of the node as of a time reads the statements in the order the store appended them.
-//
-// It is handed only the rows writableRows answers, so no row between a party
-// graphstore.PartiesValue refuses reaches it: a row's parties are its own content, which the
-// read under the locks does not change.
+// writeObjectBatch opens a transaction for one batch's nodes and takes the owner locks a
+// document's removal takes (lockObjectOwners). Under those locks, writeObjectNodesInTx rechecks
+// the rows and nodes and writes what is owed. Kinds no writer deletes rows of need no owner lock.
 func writeObjectBatch(ctx context.Context, database *store.Store, kind objectKind, nodes []objectRow) (KindBackfill, error) {
 	ids := make([]string, len(nodes))
 	for index, node := range nodes {
@@ -618,9 +574,24 @@ func WriteDocumentNodeOwed(ctx context.Context, tx pgx.Tx, artifactID string) (c
 	return latestAt, written.Nodes > 0, nil
 }
 
-// writeObjectNodesInTx is the under-lock body shared by writeObjectBatch and WriteDocumentNodeOwed:
-// it re-reads which rows stand and what the store holds for them, plans each owed write, and runs
-// PlanUncaused, QueueNodes and Caused in runs grouped by cause event.
+// writeObjectNodesInTx is the under-lock body shared by writeObjectBatch and WriteDocumentNodeOwed.
+// Callers hold the owner locks a removal takes, before any node lock. It re-reads each row's stable
+// identity (readStanding) and held node (heldNodes), leaving removed or replaced rows for the next
+// pass. A replacement document has another UUID even when its created_at is identical.
+//
+// A retired row, or one whose own live node already names a project or parties, is left alone.
+// An own node with no scope is restated, preserving its state and visibility. A missing or gone
+// node is written as its row makes it. A node left live by an earlier row is first stated gone by
+// the backfill and then live under the new row's own create event, as QueueNewArtifact does.
+// A project mismatch fails with graphstore.ErrProjectMoved rather than moving the node.
+// Each write is dated after the held node's newest statement when the row's created_at is no later,
+// so as-of reads follow append order even for rows created at an older transaction's start.
+//
+// Nodes are written in ascending id, in runs of one cause: the row's own create event, or NoEvent
+// where none exists. Each run queues PlanUncaused nodes and then Caused tuples in one WriteBatch;
+// graphstore.Counting counts the appended tuples. The result includes the latest timestamp written.
+// Callers exclude parties graphstore.PartiesValue refuses; those are row content the locked read
+// does not change.
 func writeObjectNodesInTx(ctx context.Context, tx pgx.Tx, kind objectKind, nodes []objectRow) (KindBackfill, time.Time, error) {
 	ids := make([]string, len(nodes))
 	for index, node := range nodes {

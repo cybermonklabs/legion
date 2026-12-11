@@ -19,12 +19,14 @@ import (
 // that moves the inbox, the messages and the read state; the one that moves interactions, lenses,
 // lens kinds, constraints and risks; and the one that moves issues, their documents, a block's
 // text and rank, results and components.
+// Folders have a separate label because they are not part of any of those five children.
 const (
-	movedHere       = "this-change"
-	movedWithAsks   = "asks-child"
-	movedWithInbox  = "inbox-child"
-	movedWithLenses = "lenses-child"
-	movedWithBlocks = "blocks-child"
+	movedHere        = "this-change"
+	movedWithAsks    = "asks-child"
+	movedWithInbox   = "inbox-child"
+	movedWithLenses  = "lenses-child"
+	movedWithBlocks  = "blocks-child"
+	movedWithFolders = "folders-child"
 )
 
 // StoreKind is one term of the projection: one kind of write the five children of
@@ -542,7 +544,7 @@ func storeKinds() []StoreKind {
 	}, {
 		// Counted off api's queueFolderOp: a folder node's visibility, state, project, name,
 		// folder_of and in_folder tuples, plus artifact in_folder placement.
-		Name: "folder", MovedBy: movedWithLenses, Nodes: 1, Tuples: 6, Assumed: 2 * sizingWindowDays,
+		Name: "folder", MovedBy: movedWithFolders, Nodes: 1, Tuples: 6, Assumed: 2 * sizingWindowDays,
 		Driver: "assumed at 2 a day, since production writes no folder before this release: its node, its" +
 			" visibility, state and project, its name value, its folder_of its issue, and an in_folder" +
 			" relation on a nested folder or placed document",
