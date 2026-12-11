@@ -1619,6 +1619,7 @@ func (d *daemon) reportActivity(token claim.Token, session, secret string, backg
 }
 
 func TestRigActivityRefusalMatchesTheWorkerClient(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		status int
