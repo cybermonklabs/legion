@@ -38,6 +38,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -281,16 +282,16 @@ type lensInvocationInput struct {
 // tree beside it for a caller that sent `Dispatch-Trees: 1` (lensFinding.shape), and none
 // otherwise.
 type lensFinding struct {
-	Address    string            `json:"address"`
-	ID         string            `json:"id"`
-	BlockID    string            `json:"block_id"`
-	Lens       string            `json:"lens"`
-	Text       string            `json:"text"`
-	TextTree   model.DisplayTree `json:"text_tree,omitempty"`
-	Author     *reasoningAuthor  `json:"author"`
-	CreatedAt  time.Time         `json:"created_at"`
-	State      string            `json:"state" enum:"live,gone,proposed,settled,overtaken"`
-	Visibility string            `json:"visibility" enum:"project,author"`
+	Address    string                   `json:"address"`
+	ID         string                   `json:"id"`
+	BlockID    string                   `json:"block_id"`
+	Lens       string                   `json:"lens"`
+	Text       string                   `json:"text"`
+	TextTree   displaymodel.DisplayTree `json:"text_tree,omitempty"`
+	Author     *reasoningAuthor         `json:"author"`
+	CreatedAt  time.Time                `json:"created_at"`
+	State      string                   `json:"state" enum:"live,gone,proposed,settled,overtaken"`
+	Visibility string                   `json:"visibility" enum:"project,author"`
 }
 
 // texts walks the finding's text beside its tree field (textVisit).
@@ -308,18 +309,18 @@ func (finding *lensFinding) shape(reader *displayTreeReader) {
 // and each finding's text carry their display tree beside them for a caller that sent
 // `Dispatch-Trees: 1` (lensInvoked.shape), and none otherwise.
 type lensInvoked struct {
-	Address     string            `json:"address"`
-	ID          string            `json:"id"`
-	Kind        string            `json:"kind"`
-	On          string            `json:"on"`
-	Verdict     *string           `json:"verdict"`
-	VerdictTree model.DisplayTree `json:"verdict_tree,omitempty"`
-	TriggeredBy *string           `json:"triggered_by"`
-	Author      *reasoningAuthor  `json:"author"`
-	CreatedAt   time.Time         `json:"created_at"`
-	State       string            `json:"state" enum:"live,gone,proposed,settled,overtaken"`
-	Visibility  string            `json:"visibility" enum:"project,author"`
-	Findings    []lensFinding     `json:"findings"`
+	Address     string                   `json:"address"`
+	ID          string                   `json:"id"`
+	Kind        string                   `json:"kind"`
+	On          string                   `json:"on"`
+	Verdict     *string                  `json:"verdict"`
+	VerdictTree displaymodel.DisplayTree `json:"verdict_tree,omitempty"`
+	TriggeredBy *string                  `json:"triggered_by"`
+	Author      *reasoningAuthor         `json:"author"`
+	CreatedAt   time.Time                `json:"created_at"`
+	State       string                   `json:"state" enum:"live,gone,proposed,settled,overtaken"`
+	Visibility  string                   `json:"visibility" enum:"project,author"`
+	Findings    []lensFinding            `json:"findings"`
 }
 
 // texts walks the lens's verdict, where it holds one, and each finding's text (lensFinding.texts),

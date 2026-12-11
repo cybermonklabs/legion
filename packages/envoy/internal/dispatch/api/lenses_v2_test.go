@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -523,7 +524,7 @@ func TestAReferenceToARecordedResultResolvesItLive(t *testing.T) {
 	if resolved.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/reference-targets of %s and %s: status=%d body=%s", result, nobodys, resolved.Code, resolved.Body.String())
 	}
-	targets := decodeBody[model.ReferenceTargets](t, resolved).Targets
+	targets := decodeBody[displaymodel.ReferenceTargets](t, resolved).Targets
 	if len(targets) != 2 {
 		t.Fatalf("GET /api/v1/reference-targets answered %d members for 2 references: %+v", len(targets), targets)
 	}
