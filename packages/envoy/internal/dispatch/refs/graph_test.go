@@ -1504,6 +1504,7 @@ var edgesFixtureTables = []copyTable{
 	{name: "issue_components", columns: []string{"issue_key", "mode", "created_at", "updated_at"}},
 	{name: "issue_component_members", columns: []string{"issue_key", "project_key", "component_id"}},
 	{name: "artifacts", columns: []string{"id", "issue_key", "project_key", "slug", "name", "kind", "ref_key", "created_by", "created_at"}},
+	{name: "check_results", columns: []string{"id", "issue_key", "check_issue_key", "check_artifact_id", "check_block_id", "check_version", "check_sha256", "role", "commit_sha", "verdict", "actor", "created_at"}},
 	{name: "asks", columns: []string{"id", "issue_key", "artifact_id", "anchor", "author", "question", "created_at"}},
 	{name: "ask_followers", columns: []string{"ask_id", "session_id", "since"}},
 	{name: "comments", columns: []string{"id", "issue_key", "artifact_id", "anchor", "author", "body", "reply_to", "answers", "ask_id", "replies_to_block", "created_at"}},
@@ -2182,9 +2183,15 @@ func (w *edgesFixtureWriter) kindsMembers(t *testing.T) []edgesRead {
 			node, blocks = Target{Kind: string(kind), ID: id}, []Target{{Kind: kind.BlockKind(), ID: block}}
 		case "component":
 			node = w.kindsComponent()
+		case ResultNodeKind:
+			document := w.document(new("CORE-4"), "CORE", w.slug("kinds-verification"))
+			w.documentBlock(document, "k1", "check")
+			node = Target{Kind: ResultNodeKind, ID: w.uuid()}
+			w.add("check_results", node.ID, "CORE-4", "CORE-4", document.id, "k1", 1,
+				"a-check-sha", "tester", strings.Repeat("a", 40), "pass", edgesFixtureActor, w.at())
 		case graphstore.KindSession, graphstore.KindPerson, graphstore.KindRole, graphstore.KindPage,
 			graphstore.KindConstraint, graphstore.KindInteraction, graphstore.KindLens, graphstore.KindLensKind,
-			ResultNodeKind, graphstore.KindRisk:
+			graphstore.KindRisk:
 			node = Target{Kind: name, ID: name + "-kinds"}
 		case graphstore.KindLensBlock:
 			// A finding is addressed by its lens and its block id (graphstore.ParseFindingID).

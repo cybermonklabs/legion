@@ -1177,7 +1177,7 @@ func TestARelayReadThatFailsIsReadAgainAfterItsRetryOnItsClock(t *testing.T) {
 	_, database, deps := newTestServer(t, testServerOptions{})
 	refused := newRefusedAcquires(t, database)
 	held := clocktest.Held()
-	deps.Store, deps.Clock = refused.store, held
+	deps.System, deps.Clock = refused.store, held
 	relay, _, polls := newCountedRelay(t, deps)
 	var begun atomic.Int32
 	ended := make(chan struct{}, 16)

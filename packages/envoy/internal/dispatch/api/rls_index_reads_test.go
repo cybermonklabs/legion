@@ -2772,6 +2772,7 @@ var searchAtACutKindFirst = []string{"graph_nodes", "search_text_versions"}
 // Shared hidden-node sets must be hashed, use graph_nodes_hidden and run at most once.
 // Each materialized ask/message item map may scan its post table once, never once per window;
 // its version lookups must still be keyed. ANALYZE measures those once-only reads under dispatch_app.
+// A failing check writes both analyzed plans to TEST_UNDECLARED_OUTPUTS_DIR when set.
 func requireSearchAtACutWindowTestsKeyed(t *testing.T, database *store.Store) {
 	t.Helper()
 	catalog := newPlanIndexCatalog(database)
@@ -2780,6 +2781,12 @@ func requireSearchAtACutWindowTestsKeyed(t *testing.T, database *store.Store) {
 		explain.statement = groupISearchAtACutStatement(ranksFirst)
 		explain.options = "analyze, verbose, format json"
 		explained := explainUnderRequestRole(t, database, "", &explain)
+		defer func() {
+			if t.Failed() {
+				planCorpusReads{plan: []byte(explained.planJSON)}.writePlan(t,
+					fmt.Sprintf("searchAtACutWindowTests-ranks-first-%t", ranksFirst), "request", "default", "with-access")
+			}
+		}()
 		plan := explaintest.OnePlan(t, []byte(explained.planJSON))
 		nodes := explaintest.Nodes(t, plan)
 		children := explaintest.Children(nodes)

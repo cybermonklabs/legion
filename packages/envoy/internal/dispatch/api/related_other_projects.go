@@ -56,9 +56,9 @@ import (
 // whether it is the issue's primary document, which the href reads), the ask's id, the ask's
 // typed block while that block is a node of the reference graph (askBlockNodeSQL), and its cosine score.
 //
-// It joins the ask on its window's item as a column (windowItemRow) and the ask's document by a
-// case, as search's ask arms do (searchKeywordLegs), so both keep their primary keys under row
-// security.
+// It joins the ask on its window's item as a column (windowItemRow) and reads the ask's document
+// by primary key in a lateral subquery that offset 0 keeps from being folded into the joins.
+// The document lookup stays keyed per ask when the access test reads both owners' projects.
 var relatedOtherProjectsSQL = `with ` + searchMeaningCandidates("other_project", `
   select k.id, k.issue_key,
          case when k.issue_key is null then coalesce(k.artifact_id, k.block_artifact_id) end as owner_artifact_id,
@@ -73,7 +73,8 @@ var relatedOtherProjectsSQL = `with ` + searchMeaningCandidates("other_project",
     `+windowItemRow+`
     join asks k on k.id = window_item.uuid
     left join issues i on i.key = k.issue_key
-    left join artifacts a on a.id = `+askDocumentID+`
+    left join lateral (select a.project_key, a.slug, a.name from artifacts a
+                        where a.id = `+askDocumentID+` offset 0) a on true
    where e.kind = 'ask_part' and e.embedding is not null and e.model = $3
      and k.kind = 'question' and `+asks.NodeStateOf("k")+` = '`+asks.StateAnswered+`'
      and btrim(coalesce(`+asks.NodeAnswerTextOf("k")+`, '')) <> ''

@@ -330,6 +330,8 @@ type planCorpusNode struct {
 // owner reads by primary key for whole reads of issues, artifacts and embeddings.
 // Under the request role, neither plan may read a growing table whole more times than the plan
 // without its access tests.
+// It warms both forms before measuring each role and plan mode: the first run after either
+// changes pays first-call costs that are not the access tests' cost.
 // A failing statement check writes every EXPLAIN JSON plan it read to TEST_UNDECLARED_OUTPUTS_DIR when set.
 //
 // bob, who may not read VAULT, pays for nothing but the rows he may read: each statement reads, for
@@ -386,6 +388,8 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 					role = "request"
 				}
 				for modeIndex, mode := range []string{"generic", "custom"} {
+					readPlanCorpusStatement(t, connection, requests, viewer, statement.name, statement, statement.sql, mode)
+					readPlanCorpusStatement(t, connection, requests, viewer, statement.name+" without its access tests", statement, without, mode)
 					with := readPlanCorpusStatement(t, connection, requests, viewer, statement.name, statement, statement.sql, mode)
 					bare := readPlanCorpusStatement(t, connection, requests, viewer, statement.name+" without its access tests", statement, without, mode)
 					restrictedReads := readPlanCorpusStatement(t, connection, requests, restricted, statement.name+" for bob", bob, bob.sql, mode)

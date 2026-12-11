@@ -2275,9 +2275,9 @@ func TestAHubSeedWorkerWhoseFirstTryFailsTriesAgainOnThePollClock(t *testing.T) 
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	refused := newRefusedAcquires(t, database)
 	relayDeps := deps
-	relayDeps.Store = refused.store
+	relayDeps.System = refused.store
 	polls := clocktest.New(time.Now())
-	rig := hubOnStore(t, handler, database, relayDeps, deps.Store, newStillHubClock(), func(hub *deliveryHub) {
+	rig := hubOnStore(t, handler, database, relayDeps, deps.System, newStillHubClock(), func(hub *deliveryHub) {
 		hub.server.deps.PollClock = polls
 	})
 	feedReady := func(note deliveryHubNote) bool { return note.what == "feed ready" }
