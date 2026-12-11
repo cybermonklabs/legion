@@ -30,6 +30,14 @@ It leaves the step clauses intact, so the negative control isolates job admissio
 Separate target lists and flags keep non-Go and plain targets out of the race-configured invocation.
 The job and test timeouts remain unchanged.
 
+## Why the repository-walk binary compiles source readers alone
+
+`api_repository_walk_test` declares the two source-walk tests and their shared scan support as its compilation inputs.
+It does not embed the API application or compile the unrelated API test files: neither source walk calls them.
+The projected-table list and clause reader are shared with the API's database tests, and the cursor-fill check with the item-writer census.
+The target runs in `text-checks/repository-walks` with race instrumentation, `//:tree` data, external runner tags and the API test timeout.
+Its explicit `-test.parallel=8` matches `apiTestParallelism` without starting the API's database harness.
+
 ## The infra import checks read sources, not compiled providers
 
 `//packages/envoy/infra/internal/textcheck:textcheck_test` runs host `go list -deps -f {{.ImportPath}}` for `./core` and `./gcp` from the infra module directory.

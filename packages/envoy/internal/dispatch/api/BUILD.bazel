@@ -828,9 +828,10 @@ go_library(
 # readProjectionWriters parses every non-test Go file of it, and declaredGateNames reads every
 # tracked .go, .ts and .tsx file git lists. Neither opens a database. They run in
 # api_repository_walk_test, whose data is //:tree; api_test skips them, so a change outside this
-# package's data reaches that part alone. The database tests beside them
+# package's data reaches that target alone. The database tests beside them
 # (TestAProjectionRowCommitsOnlyWithItsNode, and TestTheStoreAddsNoReachAndNoReadChangesShape,
 # which reads the contracts' documents api_test declares) run in api_test.
+# Each name in REPOSITORY_WALKS needs its declaring file in api_repository_walk_test's srcs.
 REPOSITORY_WALKS = [
     "TestEveryGateNameACommentNamesExists",
     "TestNoProjectionRowIsWrittenWithoutTheStore",
@@ -1066,6 +1067,7 @@ go_test(
         "correction_events_other_posts_test.go",
         "coverage_test.go",
         "credential_requests_test.go",
+        "cursor_fill_scan_test.go",
         "dashboard_builds_test.go",
         "database_clock_test.go",
         "decision_block_checks_test.go",
@@ -1436,6 +1438,7 @@ go_test(
         "project_rank_order_create_test.go",
         "project_scope_test.go",
         "projection_store_test.go",
+        "projection_walk_test.go",
         "projects_test.go",
         "publisher_shutdown_test.go",
         "put_unchanged_v2_test.go",
@@ -1991,18 +1994,37 @@ go_test_part(
     ],
 )
 
-# The repository walks (REPOSITORY_WALKS), with the whole tree in their data; text-checks' unit,
-# which starts no database, runs them on every change, keeping unrelated changes out of
-# envoy-go-race-api.
+# The repository walks (REPOSITORY_WALKS) compile only their source readers and shared support,
+# not the API's application and database-test closure. Their whole-tree data and text-checks unit
+# stay separate from envoy-go-race-api.
 # keep
-go_test_part(
+go_test(
     name = "api_repository_walk_test",
-    of = "api_test",
+    timeout = "eternal",
+    srcs = [
+        "comment_names_test.go",
+        "cursor_fill_scan_test.go",
+        "module_source_test.go",
+        "projection_walk_test.go",
+    ],
     args = [
         "-test.run",
         anchored(REPOSITORY_WALKS),
+        # Match apiTestParallelism without starting api_test's database harness.
+        "-test.parallel",
+        "8",
     ],
     data = ["//:tree"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+    deps = [
+        "//packages/envoy/internal/dispatch/graphcensus/censustest",
+        "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
+        "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/testcheckout",
+    ],
 )
 
 # The rows the race build cannot judge, alone on a runner (envoy-go's alone unit): the issue-list
