@@ -554,7 +554,7 @@ func (r *idleWakeRig) boot() {
 		done <- run(ctx, r.cfg, logger, overrides{
 			listen: heldListen, runtime: r.newRuntime, clock: stillClock{}, idleTick: idleRigTick, outboxSweep: idleRigOutboxSweep,
 			retryBackoff: testRetryBackoff, wakeRetryInRelease: idleRigWakeRetry,
-			workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: repositoriesGitHub(r.t),
+			workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: repositoriesGitHub(r.t), owedRest: testOwedPassRest,
 		})
 	}()
 	r.stopMu.Lock()
@@ -586,7 +586,7 @@ func (r *idleWakeRig) bootWithTicks(opts idleRigOptions) {
 		done <- run(ctx, r.cfg, logger, overrides{
 			listen: heldListen, runtime: r.newRuntime, clock: stillClock{}, idleTick: idleRigTick, outboxSweep: idleRigOutboxSweep,
 			retryBackoff: testRetryBackoff, wakeRetryInRelease: idleRigWakeRetry,
-			workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: repositoriesGitHub(r.t),
+			workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: repositoriesGitHub(r.t), owedRest: testOwedPassRest,
 			entrySweep: opts.EntrySweep, wakeTicked: opts.WakeTicked,
 		})
 	}()

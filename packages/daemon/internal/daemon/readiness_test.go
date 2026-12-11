@@ -3,7 +3,11 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
 // readinessAttempt's three outcomes: passed, retried (bootprobe.Run's retry branch) when its
@@ -48,5 +52,17 @@ func TestReadinessAttempt(t *testing.T) {
 				t.Fatalf("Outcome.Refusal = %v, want non-nil = %t", got.Refusal, testCase.wantRefusal)
 			}
 		})
+	}
+}
+
+// Only catch-up opts into retrying its attempt's own bound; the shared adapter still refuses it.
+func TestReadinessAttemptRefusesItsOwnDeadline(t *testing.T) {
+	t.Parallel()
+	got := readinessAttempt(func(ctx context.Context) error {
+		<-ctx.Done()
+		return fmt.Errorf("the probe's own work ended: %w", ctx.Err())
+	}, time.Millisecond, dispatch.Unreachable)(context.Background())
+	if got.Passed || got.Detail != "" || !errors.Is(got.Refusal, context.DeadlineExceeded) {
+		t.Fatalf("Outcome = %+v, want a deadline refusal while the parent runs", got)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // storedActivity is the four activity columns of a claim's row, which is where the report lives
@@ -88,6 +89,72 @@ func TestClaimActivityIsWrittenOntoTheClaimAndReadBack(t *testing.T) {
 	if !quiet.at.Equal(later) || quiet.background || quiet.kinds != "" || !quiet.reminder.IsZero() {
 		t.Errorf("the quiet report read back as %+v", quiet)
 	}
+}
+
+// A turn can end after its retro's completion has closed the issue's claim.
+func TestClaimActivityAfterIssueCloseNamesTheRetiredClaim(t *testing.T) {
+	h := newHarness(t)
+	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
+	registered := h.registered(boot, "ses_implementer")
+	m, ok := h.supervisor.Machine(token)
+	if !ok {
+		t.Fatal("claim has no machine")
+	}
+	if err := m.Handle(h.ctx, supervise.RequestIssueClose{Claim: token}); err != nil {
+		t.Fatalf("close claim: %v", err)
+	}
+	if got := h.stored(token); got.State != supervise.StateRetired || len(got.CapabilityHash) != 0 {
+		t.Fatalf("claim after close = %+v, want retired without a capability", got)
+	}
+	report := claim.ActivityRequest{
+		ClaimToken: token, SessionID: "ses_implementer", Secret: registered.Secret,
+		Activity: claim.SessionActivity{At: time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)},
+	}
+	recorder := h.request(http.MethodPost, "/legion/v1/claims/activity", report, nil)
+	refused(t, recorder, http.StatusConflict, "CLAIM_RETIRED")
+	wrong := report
+	wrong.Secret = "wrong secret"
+	refused(t, h.request(http.MethodPost, "/legion/v1/claims/activity", wrong, nil), http.StatusConflict, "CLAIM_RETIRED")
+	// A stored retired claim answers identically when the daemon no longer holds its machine.
+	h.supervisor.mu.Lock()
+	delete(h.supervisor.machines, token)
+	h.supervisor.mu.Unlock()
+	recorder = h.request(http.MethodPost, "/legion/v1/claims/activity", report, nil)
+	refused(t, recorder, http.StatusConflict, "CLAIM_RETIRED")
+	if got := readActivity(t, h, token); !got.at.IsZero() {
+		t.Fatalf("retired claim recorded activity: %+v", got)
+	}
+}
+
+// A failed retirement write can leave the machine retired while the row still holds its live
+// state (TestAStopWhoseRetireWriteFailsLeavesTheClaimAsStored). Recreate those two readings.
+func TestClaimActivityWhenRetirementIsOwedNamesTheRetiredClaim(t *testing.T) {
+	h := newHarness(t)
+	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
+	registered := h.registered(boot, "ses_implementer")
+	m, ok := h.supervisor.Machine(token)
+	if !ok {
+		t.Fatal("claim has no machine")
+	}
+	before := h.stored(token)
+	if err := m.Handle(h.ctx, supervise.RequestIssueClose{Claim: token}); err != nil {
+		t.Fatalf("close claim: %v", err)
+	}
+	if _, err := h.store.Pool().Exec(h.ctx, `update claims set state = $2, capability_hash = $3 where token = $1`,
+		string(token), string(before.State), before.CapabilityHash); err != nil {
+		t.Fatalf("restore the row's pre-retirement state: %v", err)
+	}
+	if got := m.Claim(); got.State != supervise.StateRetired || len(got.CapabilityHash) != 0 {
+		t.Fatalf("machine = %+v, want retired without a capability", got)
+	}
+	if got := h.stored(token); got.State != before.State {
+		t.Fatalf("row = %s, want the earlier state %s", got.State, before.State)
+	}
+	recorder := h.request(http.MethodPost, "/legion/v1/claims/activity", claim.ActivityRequest{
+		ClaimToken: token, SessionID: "ses_implementer", Secret: registered.Secret,
+		Activity: claim.SessionActivity{At: time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)},
+	}, nil)
+	refused(t, recorder, http.StatusConflict, "CLAIM_RETIRED")
 }
 
 // A report nobody can prove they own tells the daemon nothing: a wrong secret, a claim the daemon
