@@ -48,15 +48,14 @@
  * outside, so neither side is written as a reference.
  *
  * Milkdown's strong and emphasis marks hold the marker they were typed or read with, `*` or `_`,
- * and `@milkdown/core`'s handlers wrote each mark with its own. The live editor's handlers here
- * do too (`liveInlineHandlers`), so touching marks of one kind held with different markers stay
- * `__Zed__**More**`, which reads back, where one marker for both would write `**Zed****More**`.
- * The headless engine's (`attentionHandlers`) take the marker from the writer's options, as
- * mdast-util-to-markdown's own handlers do. A run of `_` opens and closes by a stricter rule than
- * `*` (`underscoreForms`), and a `_` beside it joins it: touching marks held with `_` were written
- * `__Zed___More_`, which reads back as text. So a mark held with `_` that cannot open or close
- * where it stands is written with `*`, unless a `*` stands beside it, which a run of `*` would
- * join.
+ * and `@milkdown/core`'s handlers wrote each mark with its own. Both writers' handlers here do too
+ * (`heldMarker`), so touching marks of one kind held with different markers are written
+ * `__Zed__**More**`, which reads back, where one marker for both would write `**Zed****More**`. A
+ * run of `_` opens and closes by a stricter rule than `*` (`underscoreForms`), and a `_` beside it
+ * joins it: touching marks held with `_` were written `__Zed___More_`, and `b` alone under one
+ * between the letters `a` and `c` as `a_b_c`, each of which reads back as text. So a mark held
+ * with `_` that cannot open or close where it stands is written with `*`, unless a `*` stands
+ * beside it, which a run of `*` would join.
  */
 
 import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-to-markdown";
@@ -284,34 +283,31 @@ function attentionHandler({ construct, length, marker }: DelimiterRun): Handle &
   return handle;
 }
 
-/** The handlers of the three marks written as a delimiter run, strong and emphasis with the
- *  marker `markerOf` gives for the writer's option of that name, and strikethrough with `~~`, in
- *  place of mdast-util-gfm-strikethrough's handler. */
-function delimiterRunHandlers(markerOf: (option: "strong" | "emphasis") => Handle) {
-  return {
-    strong: attentionHandler({ construct: "strong", length: 2, marker: markerOf("strong") }),
-    emphasis: attentionHandler({ construct: "emphasis", length: 1, marker: markerOf("emphasis") }),
-    delete: attentionHandler({ construct: "strikethrough", length: 2, marker: () => "~" }),
+/** The marker of a strong or emphasis mark, for the writer option of that name, as
+ *  `@milkdown/core`'s own handlers take it: the one the mark holds, which Milkdown's strong and
+ *  emphasis marks hand the writer from their `marker` attribute, else the writer's option, else
+ *  `*`. */
+function heldMarker(option: "strong" | "emphasis"): Handle {
+  return (node, _parent, state) => {
+    const held = "marker" in node ? node.marker : undefined;
+    return typeof held === "string" && held !== "" ? held : state.options[option] || "*";
   };
 }
 
-/** The headless engine's handlers: strong and emphasis take their marker as
- *  mdast-util-to-markdown's own handlers do, from the writer's options. */
-export const attentionHandlers = delimiterRunHandlers(
-  (option) => (_node, _parent, state) => state.options[option] || "*"
-);
+/**
+ * The handlers of the three marks written as a delimiter run, which both writers install: strong
+ * and emphasis with the marker each mark holds (`heldMarker`), and strikethrough with `~~`, in
+ * place of mdast-util-gfm-strikethrough's handler.
+ */
+export const attentionHandlers = {
+  strong: attentionHandler({ construct: "strong", length: 2, marker: heldMarker("strong") }),
+  emphasis: attentionHandler({ construct: "emphasis", length: 1, marker: heldMarker("emphasis") }),
+  delete: attentionHandler({ construct: "strikethrough", length: 2, marker: () => "~" }),
+};
 
 /**
  * The handlers the live editor puts in `remarkStringifyOptionsCtx` over `@milkdown/core`'s:
  * mdast-util-to-markdown's own text handler, which the headless engine's writer has already, and
- * the delimiter-run handlers, with strong and emphasis taking their marker as `@milkdown/core`'s
- * own handlers do: the one the mark holds, which Milkdown's strong and emphasis marks hand the
- * writer from their `marker` attribute, else the writer's option.
+ * `attentionHandlers`.
  */
-export const liveInlineHandlers = {
-  text: defaultHandlers.text,
-  ...delimiterRunHandlers((option) => (node, _parent, state) => {
-    const held = "marker" in node ? node.marker : undefined;
-    return typeof held === "string" && held !== "" ? held : state.options[option] || "*";
-  }),
-};
+export const liveInlineHandlers = { text: defaultHandlers.text, ...attentionHandlers };

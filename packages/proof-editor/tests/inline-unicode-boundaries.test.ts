@@ -276,27 +276,31 @@ test("characters that decode as U+FFFD are written raw", () => {
 });
 
 test("touching underscore marks keep both marks", () => {
-  // The word `Zed` under a first mark directly followed by `More` under a second, both held with
-  // the marker `_`, built as the document: two marks of one kind and one marker are one mark over
-  // `ZedMore`. This writer takes its marker from its options, so it writes them with `*`, as it
-  // did before; the row holds that each still reads back.
-  const kinds = [
-    ["strong", "emphasis"],
-    ["emphasis", "strong"],
-    ["strong", "strong"],
-    ["emphasis", "emphasis"],
-  ] as const;
-  const rows = kinds.map(([first, second]) => {
-    const content: DocumentJSON[] = [
-      { type: "text", text: "Zed", marks: [{ type: first, attrs: { marker: "_" } }] },
-      { type: "text", text: "More", marks: [{ type: second, attrs: { marker: "_" } }] },
-    ];
-    return {
-      name: `${first} then ${second}`,
-      doc: documentFromJSON(engine.schema, {
-        type: "doc",
-        content: [{ type: "paragraph", content }],
-      }),
+  // Words under strong or emphasis held with the marker `_` or `*`, built as the document: `Zed`
+  // under a first mark directly followed by `More` under a second, two marks of one kind and one
+  // marker being one mark over `ZedMore`; and `b` alone under a mark held with `_`, between the
+  // letters `a` and `c`. The writer writes each mark with the marker it holds, and with `*` where a
+  // run of `_` could not open or close where it stands.
+  type Kind = "strong" | "emphasis";
+  const marked = (text: string, type: Kind, marker: string): DocumentJSON => ({
+    type: "text",
+    text,
+    marks: [{ type, attrs: { marker } }],
+  });
+  const touching: [Kind, string, Kind, string][] = [
+    ["strong", "_", "emphasis", "_"],
+    ["emphasis", "_", "strong", "_"],
+    ["strong", "_", "strong", "_"],
+    ["emphasis", "_", "emphasis", "_"],
+    ["strong", "_", "strong", "*"],
+    ["strong", "*", "strong", "_"],
+    ["emphasis", "_", "emphasis", "*"],
+    ["emphasis", "*", "emphasis", "_"],
+  ];
+  const rows = [
+    ...touching.map(([first, firstMarker, second, secondMarker]) => ({
+      name: `${first} ${firstMarker} then ${second} ${secondMarker}`,
+      content: [marked("Zed", first, firstMarker), marked("More", second, secondMarker)],
       declared: {
         text: "ZedMore",
         marks:
@@ -307,8 +311,20 @@ test("touching underscore marks keep both marks", () => {
                 [second, 3, 7],
               ],
       } satisfies Reading,
-    };
-  });
+    })),
+    ...(["strong", "emphasis"] as const).map((kind) => ({
+      name: `${kind} _ alone`,
+      content: [{ type: "text", text: "a" }, marked("b", kind, "_"), { type: "text", text: "c" }],
+      declared: { text: "abc", marks: [[kind, 1, 2]] } satisfies Reading,
+    })),
+  ].map(({ name, content, declared }) => ({
+    name,
+    declared,
+    doc: documentFromJSON(engine.schema, {
+      type: "doc",
+      content: [{ type: "paragraph", content }],
+    }),
+  }));
 
   const inputs = rows.flatMap(({ name, doc, declared }) => {
     const reading = readingOf(doc);

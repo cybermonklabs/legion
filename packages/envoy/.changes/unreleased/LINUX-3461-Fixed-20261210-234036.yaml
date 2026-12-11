@@ -10,11 +10,14 @@ body: |-
   run from opening or closing as a numeric character reference, and every shape that read back
   before keeps its reading. No writer spells a character as a reference that a reader decodes as
   U+FFFD, such as a vertical tab, which the headless writer wrote beside a strong or emphasis run:
-  it writes the character itself, so the text survives where the mark cannot. The browser
-  editor's writer writes with `*` a mark held with `_` that cannot open or close where it stands,
-  so two touching marks a person typed with `_` are no longer written `__Zed___More_`, which read
-  back as text. The renderer version is now 9, so Dispatch renders a stored rendering of an
-  earlier version again when it reads it.
+  it writes the character itself, so the text survives where the mark cannot. Both browser
+  writers write a mark held with `_` that cannot open or close where it stands with `*`, so two
+  touching marks a person typed with `_` are no longer written `__Zed___More_`, and an italic
+  letter between two letters no longer `a_b_c`, each of which read back as text. The headless
+  writer writes each strong or emphasis mark with the marker the mark holds, as the editor does,
+  so a bold typed with `_` beside one typed with `*` is no longer written `**Zed****More**`. The
+  renderer version is now 9, so Dispatch renders a stored rendering of an earlier version again
+  when it reads it.
 time: 2026-12-10T23:40:36Z
 custom:
   Issue: LINUX-3461
