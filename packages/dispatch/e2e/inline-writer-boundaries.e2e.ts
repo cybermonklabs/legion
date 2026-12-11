@@ -4,11 +4,13 @@
  *  the mark, or moves the character into or out of the run. The shapes are the inventory
  *  `packages/proof-editor/tests/fixtures/inline-unicode-boundaries.json` (a strong, emphasis or
  *  strikethrough mark whose words start or end with U+0009, U+00A0, U+3000 or U+FEFF, or are that
- *  character alone, beside letters or at the paragraph's edges), the corpus files
+ *  character alone, beside letters, at the paragraph's edges, right after a hard break, or beside
+ *  a symbol outside the Basic Multilingual Plane), the corpus files
  *  `punctuation-led-strong-after-a-letter.md`,
  *  `strong-beside-words.md`, `strikethrough-on-punctuation-after-a-letter.md` and
- *  `two-spaces-before-strong.md` of `pmdoc/testdata/corpus/`, and an authorship span after two
- *  spaces, which the editor makes as a person types.
+ *  `two-spaces-before-strong.md` of `pmdoc/testdata/corpus/`, a strong, emphasis or
+ *  strikethrough run whose edge is a symbol outside the Basic Multilingual Plane right beside a
+ *  letter, and an authorship span after two spaces, which the editor makes as a person types.
  *
  *  A priority's description is the one page that stores the live editor's `getMarkdown()`
  *  (`web/src/features/priorities/PriorityDescription.tsx`, `save`); the live editor's clipboard
@@ -50,9 +52,10 @@ const SCHEMA_MARK = {
   strong: "strong",
 } as const;
 
-/** A member of the shared inventory: its name, its mark, its paragraph's text, the mark's range
- *  [from, to) over that text in code points, and its seed, the paragraph as Markdown with every
- *  character a numeric character reference, which the engine reads as the member. */
+/** A member of the shared inventory: its name, its mark, its paragraph's text, a hard break as a
+ *  line feed, the mark's range [from, to) over that text in code points, and its seed, the
+ *  paragraph as Markdown with every character a numeric character reference and the hard break a
+ *  backslash before a line feed, which the engine reads as the member. */
 interface BoundaryFixture {
   readonly name: string;
   readonly mark: keyof typeof SCHEMA_MARK;
@@ -70,10 +73,11 @@ const { fixtures: BOUNDARIES }: { readonly fixtures: readonly BoundaryFixture[] 
 );
 
 /** How many members the inventory holds: each of the three marks with each of the four
- *  characters at the marked words' start, end or both, or alone as the marked text, beside letters
- *  or at the paragraph's edges. A row over a shorter inventory would hold fewer members and still
+ *  characters at the marked words' start, end or both, or alone as the marked text, beside
+ *  letters, at the paragraph's edges, right after a hard break, or beside a symbol outside the
+ *  Basic Multilingual Plane. A row over a shorter inventory would hold fewer members and still
  *  pass. */
-const MEMBERS = 96;
+const MEMBERS = 192;
 
 /** The word each description's last paragraph ends in, and the letter the person types after
  *  it. */
@@ -165,6 +169,49 @@ const SPACES_BEFORE = [paragraph(`  Zed ${WORD}`, [["strong", 2, 5]])];
  *  between the letters `a` and `c`. */
 const STRUCK_PUNCTUATION = [paragraph("a.bc", [["strike_through", 1, 3]])];
 
+/** The delimiter each mark the inventory names is written with. */
+const DELIMITER = { emphasis: "*", strikethrough: "~~", strong: "**" } as const;
+
+/** Each code point of `text` as its hexadecimal numeric character reference. */
+function references(text: string): string {
+  return [...text].map((char) => `&#x${char.codePointAt(0)?.toString(16).toUpperCase()};`).join("");
+}
+
+/** The twelve paragraphs of `astral symbol run edges keep their marks`: strong, emphasis and
+ *  strikethrough, each with U+1F600 and with U+1D11E, symbols outside the Basic Multilingual
+ *  Plane, at the run's leading edge right after a letter (plain `see a`, the mark over the symbol
+ *  and `Zed`, plain ` here`) or at its trailing edge right before one (plain `see `, the mark over
+ *  `Zed` and the symbol, plain `a here`). Each is named by its mark, symbol and edge, and has its
+ *  seed: every character of its plain and marked text a numeric character reference, and each
+ *  delimiter as it is. */
+const ASTRAL_ROWS = (["strong", "emphasis", "strikethrough"] as const).flatMap((mark) =>
+  [0x1f600, 0x1d11e].flatMap((point) => {
+    const symbol = String.fromCodePoint(point);
+    const edges = [
+      ["leading", "see a", `${symbol}Zed`, " here"],
+      ["trailing", "see ", `Zed${symbol}`, "a here"],
+    ] as const;
+    return edges.map(([edge, before, marked, after]) => {
+      const from = [...before].length;
+      const expected: Expected = {
+        name: `${mark} U+${point.toString(16).toUpperCase()} ${edge}`,
+        reading: {
+          marks: [[SCHEMA_MARK[mark], from, from + [...marked].length]],
+          text: before + marked + after,
+        },
+      };
+      const delimiter = DELIMITER[mark];
+      const seed =
+        references(before) + delimiter + references(marked) + delimiter + references(after);
+      return { expected, seed };
+    });
+  })
+);
+const ASTRAL_EDGES = ASTRAL_ROWS.map(({ expected }) => expected);
+/** The description of `astral symbol run edges keep their marks`: each row's seed as a
+ *  paragraph. */
+const ASTRAL_DESCRIPTION = `${ASTRAL_ROWS.map(({ seed }) => seed).join("\n\n")}\n`;
+
 /** What the person types into a new paragraph of an issue's document: two U+0020 and a word. */
 const SPACED_WORD = "  Zed";
 
@@ -190,12 +237,17 @@ function readingOf(runs: readonly Run[], block = "paragraph"): Reading {
 
 /** The reading of each top-level block of `doc`, a ProseMirror document as JSON: its text nodes in
  *  order, each under its marks' types, with an inline HTML node's value as text, which is what the
- *  editor draws for one. */
+ *  editor draws for one, and a hard break as one line feed. */
 function documentReadings(doc: DocumentJSON): Reading[] {
   return (doc.content ?? []).map((block) => {
     const runs: Run[] = [];
     const visit = (node: DocumentJSON): void => {
-      const text = node.type === "html" ? String(node.attrs?.value ?? "") : node.text;
+      const text =
+        node.type === "html"
+          ? String(node.attrs?.value ?? "")
+          : node.type === "hardbreak"
+            ? "\n"
+            : node.text;
       if (text !== undefined) {
         runs.push({ marks: (node.marks ?? []).map(({ type }) => type), text });
       }
@@ -213,10 +265,12 @@ function markdownBlocks(markdown: string): string[] {
 }
 
 /** The reading of each element `paragraphs` matches, as the editor draws it: its text nodes in
- *  order, each under the marks its elements up to the paragraph draw, `strong`, `em`, `del` and
- *  the authorship span (`[data-proof="authored"]`). Text in `contenteditable="false"` chrome, such
- *  as a collaborator's cursor label, is not the document's; ProseMirror's own
- *  `ProseMirror-trailingBreak` and `ProseMirror-separator` hold no text, so the walk passes them.
+ *  order, and each hard break as one line feed, each under the marks its elements up to the
+ *  paragraph draw, `strong`, `em`, `del` and the authorship span (`[data-proof="authored"]`). The
+ *  commonmark preset's `hardbreakSchema` draws a hard break as `br[data-type="hardbreak"]`;
+ *  ProseMirror's own `ProseMirror-trailingBreak`, a `br` of no type, and `ProseMirror-separator`,
+ *  an `img`, stand for nothing in the document, so the walk passes them. Text in
+ *  `contenteditable="false"` chrome, such as a collaborator's cursor label, is not the document's.
  *  A span with no `data-proof` is a decoration's, not a mark; any other element is named by its
  *  tag, so a mark no row expects shows in the reading. */
 async function paragraphReadings(paragraphs: Locator): Promise<Reading[]> {
@@ -228,8 +282,13 @@ async function paragraphReadings(paragraphs: Locator): Promise<Reading[]> {
         STRONG: "strong",
       };
       const runs: { marks: string[]; text: string }[] = [];
-      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      const walker = document.createTreeWalker(
+        element,
+        NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT
+      );
       for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        const hardBreak = node instanceof HTMLBRElement && node.dataset.type === "hardbreak";
+        if (node.nodeType !== Node.TEXT_NODE && !hardBreak) continue;
         const marks: string[] = [];
         let chrome = false;
         for (let at = node.parentElement; at !== null && at !== element; at = at.parentElement) {
@@ -241,7 +300,7 @@ async function paragraphReadings(paragraphs: Locator): Promise<Reading[]> {
             marks.push(tags[at.tagName] ?? at.tagName.toLowerCase());
           }
         }
-        if (!chrome) runs.push({ marks, text: node.textContent ?? "" });
+        if (!chrome) runs.push({ marks, text: hardBreak ? "\n" : (node.textContent ?? "") });
       }
       return runs;
     })
@@ -400,7 +459,7 @@ async function expectReloaded(
 
 // The live writer, with nothing saved, writes each member so that the browser's engine and Go each
 // read it back as declared, and the report holds each member's Markdown and both readings.
-// SLOW(>=2s): a priority of 97 paragraphs written and drawn, a Go rendering and two bun parses.
+// SLOW(>=2s): a priority of 193 paragraphs written and drawn, a Go rendering and two bun parses.
 test("inline Unicode boundary fixtures preserve live text and marks", async ({ browser }) => {
   expect(BOUNDARIES, "the shared inventory's members").toHaveLength(MEMBERS);
   const paragraphs = [...DECLARED, LAST_PARAGRAPH];
@@ -455,7 +514,7 @@ test("inline Unicode boundary fixtures preserve live text and marks", async ({ b
 // A person's save of the same description, one letter typed in its last paragraph, keeps every
 // member's text and mark as the engine reads the stored text and Go's rendering of it, as Go reads
 // its own rendering again, and as the page draws it after a reload.
-// SLOW(>=2s): 97 paragraphs drawn twice, a write awaited, three Go renderings and two bun parses.
+// SLOW(>=2s): 193 paragraphs drawn twice, a write awaited, three Go renderings and two bun parses.
 test("priority descriptions save inline Unicode boundary fixtures", async ({ browser }) => {
   expect(BOUNDARIES, "the shared inventory's members").toHaveLength(MEMBERS);
   const typed = [...DECLARED, ...typedAfter([LAST_PARAGRAPH])];
@@ -558,6 +617,43 @@ test("strikethrough opening on punctuation after a letter keeps its mark in both
         records.push({ engine, go, rendered, writer, written });
         expectReadings(engine, STRUCK_PUNCTUATION, `the engine's reading of the ${writer} writing`);
         expectReadings(go, STRUCK_PUNCTUATION, `Go's reading of the ${writer} writing`);
+      }
+      await test.info().attach("each writer's Markdown and readings", {
+        body: JSON.stringify(records, null, 2),
+        contentType: "application/json",
+      });
+    }
+  );
+});
+
+// A strong, emphasis or strikethrough run whose edge is a symbol outside the Basic Multilingual
+// Plane right beside a letter keeps its text and mark in both browser writers, the headless
+// engine's and the live editor's, as the engine and Go each read them, and the report holds each
+// writer's Markdown and both readings.
+// SLOW(>=2s): a priority of 12 paragraphs written and drawn, a copy, two Go renderings and five
+// bun runs.
+test("astral symbol run edges keep their marks", async ({ browser }) => {
+  await withPriority(
+    browser,
+    "Astral symbol run edges written",
+    ASTRAL_DESCRIPTION,
+    ASTRAL_EDGES,
+    async (page, editor) => {
+      // The clipboard's text/plain is the live serializer's output for the whole document.
+      await editor.focus();
+      await page.keyboard.press("ControlOrMeta+a");
+      const { text: live } = await copyFrom(editor);
+      const records = [];
+      for (const [writer, written] of [
+        ["headless", engineWriting(ASTRAL_DESCRIPTION)],
+        ["live", live],
+      ] as const) {
+        const rendered = (await markdownRoundTrip({ markdown: written })).markdown;
+        const engine = documentReadings(engineDocument(written));
+        const go = documentReadings(engineDocument(rendered));
+        records.push({ engine, go, rendered, writer, written });
+        expectReadings(engine, ASTRAL_EDGES, `the engine's reading of the ${writer} writing`);
+        expectReadings(go, ASTRAL_EDGES, `Go's reading of the ${writer} writing`);
       }
       await test.info().attach("each writer's Markdown and readings", {
         body: JSON.stringify(records, null, 2),

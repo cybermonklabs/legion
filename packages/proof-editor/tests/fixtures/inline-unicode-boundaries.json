@@ -73,6 +73,92 @@
       "seed": "**&#x9;&#x74;&#x65;&#x78;&#x74;**"
     },
     {
+      "name": "strong U+0009 leading after-break",
+      "mark": "strong",
+      "character": "U+0009",
+      "edge": "leading",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "\ttext",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\n\ttextOmega",
+      "range": [6, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n**&#x9;&#x74;&#x65;&#x78;&#x74;**&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strong U+0009 leading astral-neighbours",
+      "mark": "strong",
+      "character": "U+0009",
+      "edge": "leading",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "\ttext",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00\ttext\ud83d\ude00Omega",
+      "range": [6, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;**&#x9;&#x74;&#x65;&#x78;&#x74;**&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
       "name": "strong U+0009 trailing adjacent-letters",
       "mark": "strong",
       "character": "U+0009",
@@ -143,6 +229,92 @@
       "text": "Bold\t",
       "range": [0, 5],
       "seed": "**&#x42;&#x6F;&#x6C;&#x64;&#x9;**"
+    },
+    {
+      "name": "strong U+0009 trailing after-break",
+      "mark": "strong",
+      "character": "U+0009",
+      "edge": "trailing",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "Bold\t",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\nBold\tOmega",
+      "range": [6, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n**&#x42;&#x6F;&#x6C;&#x64;&#x9;**&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strong U+0009 trailing astral-neighbours",
+      "mark": "strong",
+      "character": "U+0009",
+      "edge": "trailing",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "Bold\t",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00Bold\t\ud83d\ude00Omega",
+      "range": [6, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;**&#x42;&#x6F;&#x6C;&#x64;&#x9;**&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
     },
     {
       "name": "strong U+0009 both adjacent-letters",
@@ -217,6 +389,92 @@
       "seed": "**&#x9;&#x74;&#x65;&#x78;&#x74;&#x9;**"
     },
     {
+      "name": "strong U+0009 both after-break",
+      "mark": "strong",
+      "character": "U+0009",
+      "edge": "both",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "\ttext\t",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\n\ttext\tOmega",
+      "range": [6, 12],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n**&#x9;&#x74;&#x65;&#x78;&#x74;&#x9;**&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strong U+0009 both astral-neighbours",
+      "mark": "strong",
+      "character": "U+0009",
+      "edge": "both",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "\ttext\t",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00\ttext\t\ud83d\ude00Omega",
+      "range": [6, 12],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;**&#x9;&#x74;&#x65;&#x78;&#x74;&#x9;**&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
       "name": "strong U+0009 only adjacent-letters",
       "mark": "strong",
       "character": "U+0009",
@@ -287,6 +545,92 @@
       "text": "\t",
       "range": [0, 1],
       "seed": "**&#x9;**"
+    },
+    {
+      "name": "strong U+0009 only after-break",
+      "mark": "strong",
+      "character": "U+0009",
+      "edge": "only",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "\t",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\n\tOmega",
+      "range": [6, 7],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n**&#x9;**&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strong U+0009 only astral-neighbours",
+      "mark": "strong",
+      "character": "U+0009",
+      "edge": "only",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "\t",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00\t\ud83d\ude00Omega",
+      "range": [6, 7],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;**&#x9;**&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
     },
     {
       "name": "strong U+00A0 leading adjacent-letters",
@@ -361,6 +705,92 @@
       "seed": "**&#xA0;&#x74;&#x65;&#x78;&#x74;**"
     },
     {
+      "name": "strong U+00A0 leading after-break",
+      "mark": "strong",
+      "character": "U+00A0",
+      "edge": "leading",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "\u00a0text",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\n\u00a0textOmega",
+      "range": [6, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n**&#xA0;&#x74;&#x65;&#x78;&#x74;**&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strong U+00A0 leading astral-neighbours",
+      "mark": "strong",
+      "character": "U+00A0",
+      "edge": "leading",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "\u00a0text",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00\u00a0text\ud83d\ude00Omega",
+      "range": [6, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;**&#xA0;&#x74;&#x65;&#x78;&#x74;**&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
       "name": "strong U+00A0 trailing adjacent-letters",
       "mark": "strong",
       "character": "U+00A0",
@@ -431,6 +861,92 @@
       "text": "Bold\u00a0",
       "range": [0, 5],
       "seed": "**&#x42;&#x6F;&#x6C;&#x64;&#xA0;**"
+    },
+    {
+      "name": "strong U+00A0 trailing after-break",
+      "mark": "strong",
+      "character": "U+00A0",
+      "edge": "trailing",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "Bold\u00a0",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\nBold\u00a0Omega",
+      "range": [6, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n**&#x42;&#x6F;&#x6C;&#x64;&#xA0;**&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strong U+00A0 trailing astral-neighbours",
+      "mark": "strong",
+      "character": "U+00A0",
+      "edge": "trailing",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "Bold\u00a0",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00Bold\u00a0\ud83d\ude00Omega",
+      "range": [6, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;**&#x42;&#x6F;&#x6C;&#x64;&#xA0;**&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
     },
     {
       "name": "strong U+00A0 both adjacent-letters",
@@ -505,6 +1021,92 @@
       "seed": "**&#xA0;&#x74;&#x65;&#x78;&#x74;&#xA0;**"
     },
     {
+      "name": "strong U+00A0 both after-break",
+      "mark": "strong",
+      "character": "U+00A0",
+      "edge": "both",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "\u00a0text\u00a0",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\n\u00a0text\u00a0Omega",
+      "range": [6, 12],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n**&#xA0;&#x74;&#x65;&#x78;&#x74;&#xA0;**&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strong U+00A0 both astral-neighbours",
+      "mark": "strong",
+      "character": "U+00A0",
+      "edge": "both",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "\u00a0text\u00a0",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00\u00a0text\u00a0\ud83d\ude00Omega",
+      "range": [6, 12],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;**&#xA0;&#x74;&#x65;&#x78;&#x74;&#xA0;**&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
       "name": "strong U+00A0 only adjacent-letters",
       "mark": "strong",
       "character": "U+00A0",
@@ -575,6 +1177,92 @@
       "text": "\u00a0",
       "range": [0, 1],
       "seed": "**&#xA0;**"
+    },
+    {
+      "name": "strong U+00A0 only after-break",
+      "mark": "strong",
+      "character": "U+00A0",
+      "edge": "only",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "\u00a0",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\n\u00a0Omega",
+      "range": [6, 7],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n**&#xA0;**&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strong U+00A0 only astral-neighbours",
+      "mark": "strong",
+      "character": "U+00A0",
+      "edge": "only",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "\u00a0",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00\u00a0\ud83d\ude00Omega",
+      "range": [6, 7],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;**&#xA0;**&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
     },
     {
       "name": "strong U+3000 leading adjacent-letters",
@@ -649,6 +1337,92 @@
       "seed": "**&#x3000;&#x74;&#x65;&#x78;&#x74;**"
     },
     {
+      "name": "strong U+3000 leading after-break",
+      "mark": "strong",
+      "character": "U+3000",
+      "edge": "leading",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "\u3000text",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\n\u3000textOmega",
+      "range": [6, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n**&#x3000;&#x74;&#x65;&#x78;&#x74;**&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strong U+3000 leading astral-neighbours",
+      "mark": "strong",
+      "character": "U+3000",
+      "edge": "leading",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "\u3000text",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00\u3000text\ud83d\ude00Omega",
+      "range": [6, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;**&#x3000;&#x74;&#x65;&#x78;&#x74;**&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
       "name": "strong U+3000 trailing adjacent-letters",
       "mark": "strong",
       "character": "U+3000",
@@ -719,6 +1493,92 @@
       "text": "Bold\u3000",
       "range": [0, 5],
       "seed": "**&#x42;&#x6F;&#x6C;&#x64;&#x3000;**"
+    },
+    {
+      "name": "strong U+3000 trailing after-break",
+      "mark": "strong",
+      "character": "U+3000",
+      "edge": "trailing",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "Bold\u3000",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\nBold\u3000Omega",
+      "range": [6, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n**&#x42;&#x6F;&#x6C;&#x64;&#x3000;**&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strong U+3000 trailing astral-neighbours",
+      "mark": "strong",
+      "character": "U+3000",
+      "edge": "trailing",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "Bold\u3000",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00Bold\u3000\ud83d\ude00Omega",
+      "range": [6, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;**&#x42;&#x6F;&#x6C;&#x64;&#x3000;**&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
     },
     {
       "name": "strong U+3000 both adjacent-letters",
@@ -793,6 +1653,92 @@
       "seed": "**&#x3000;&#x74;&#x65;&#x78;&#x74;&#x3000;**"
     },
     {
+      "name": "strong U+3000 both after-break",
+      "mark": "strong",
+      "character": "U+3000",
+      "edge": "both",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "\u3000text\u3000",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\n\u3000text\u3000Omega",
+      "range": [6, 12],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n**&#x3000;&#x74;&#x65;&#x78;&#x74;&#x3000;**&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strong U+3000 both astral-neighbours",
+      "mark": "strong",
+      "character": "U+3000",
+      "edge": "both",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "\u3000text\u3000",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00\u3000text\u3000\ud83d\ude00Omega",
+      "range": [6, 12],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;**&#x3000;&#x74;&#x65;&#x78;&#x74;&#x3000;**&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
       "name": "strong U+3000 only adjacent-letters",
       "mark": "strong",
       "character": "U+3000",
@@ -863,6 +1809,92 @@
       "text": "\u3000",
       "range": [0, 1],
       "seed": "**&#x3000;**"
+    },
+    {
+      "name": "strong U+3000 only after-break",
+      "mark": "strong",
+      "character": "U+3000",
+      "edge": "only",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "\u3000",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\n\u3000Omega",
+      "range": [6, 7],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n**&#x3000;**&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strong U+3000 only astral-neighbours",
+      "mark": "strong",
+      "character": "U+3000",
+      "edge": "only",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "\u3000",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00\u3000\ud83d\ude00Omega",
+      "range": [6, 7],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;**&#x3000;**&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
     },
     {
       "name": "strong U+FEFF leading adjacent-letters",
@@ -937,6 +1969,92 @@
       "seed": "**&#xFEFF;&#x74;&#x65;&#x78;&#x74;**"
     },
     {
+      "name": "strong U+FEFF leading after-break",
+      "mark": "strong",
+      "character": "U+FEFF",
+      "edge": "leading",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "\ufefftext",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\n\ufefftextOmega",
+      "range": [6, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n**&#xFEFF;&#x74;&#x65;&#x78;&#x74;**&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strong U+FEFF leading astral-neighbours",
+      "mark": "strong",
+      "character": "U+FEFF",
+      "edge": "leading",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "\ufefftext",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00\ufefftext\ud83d\ude00Omega",
+      "range": [6, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;**&#xFEFF;&#x74;&#x65;&#x78;&#x74;**&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
       "name": "strong U+FEFF trailing adjacent-letters",
       "mark": "strong",
       "character": "U+FEFF",
@@ -1007,6 +2125,92 @@
       "text": "Bold\ufeff",
       "range": [0, 5],
       "seed": "**&#x42;&#x6F;&#x6C;&#x64;&#xFEFF;**"
+    },
+    {
+      "name": "strong U+FEFF trailing after-break",
+      "mark": "strong",
+      "character": "U+FEFF",
+      "edge": "trailing",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "Bold\ufeff",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\nBold\ufeffOmega",
+      "range": [6, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n**&#x42;&#x6F;&#x6C;&#x64;&#xFEFF;**&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strong U+FEFF trailing astral-neighbours",
+      "mark": "strong",
+      "character": "U+FEFF",
+      "edge": "trailing",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "Bold\ufeff",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00Bold\ufeff\ud83d\ude00Omega",
+      "range": [6, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;**&#x42;&#x6F;&#x6C;&#x64;&#xFEFF;**&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
     },
     {
       "name": "strong U+FEFF both adjacent-letters",
@@ -1081,6 +2285,92 @@
       "seed": "**&#xFEFF;&#x74;&#x65;&#x78;&#x74;&#xFEFF;**"
     },
     {
+      "name": "strong U+FEFF both after-break",
+      "mark": "strong",
+      "character": "U+FEFF",
+      "edge": "both",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "\ufefftext\ufeff",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\n\ufefftext\ufeffOmega",
+      "range": [6, 12],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n**&#xFEFF;&#x74;&#x65;&#x78;&#x74;&#xFEFF;**&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strong U+FEFF both astral-neighbours",
+      "mark": "strong",
+      "character": "U+FEFF",
+      "edge": "both",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "\ufefftext\ufeff",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00\ufefftext\ufeff\ud83d\ude00Omega",
+      "range": [6, 12],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;**&#xFEFF;&#x74;&#x65;&#x78;&#x74;&#xFEFF;**&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
       "name": "strong U+FEFF only adjacent-letters",
       "mark": "strong",
       "character": "U+FEFF",
@@ -1151,6 +2441,92 @@
       "text": "\ufeff",
       "range": [0, 1],
       "seed": "**&#xFEFF;**"
+    },
+    {
+      "name": "strong U+FEFF only after-break",
+      "mark": "strong",
+      "character": "U+FEFF",
+      "edge": "only",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "\ufeff",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\n\ufeffOmega",
+      "range": [6, 7],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n**&#xFEFF;**&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strong U+FEFF only astral-neighbours",
+      "mark": "strong",
+      "character": "U+FEFF",
+      "edge": "only",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "\ufeff",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00\ufeff\ud83d\ude00Omega",
+      "range": [6, 7],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;**&#xFEFF;**&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
     },
     {
       "name": "emphasis U+0009 leading adjacent-letters",
@@ -1225,6 +2601,92 @@
       "seed": "*&#x9;&#x74;&#x65;&#x78;&#x74;*"
     },
     {
+      "name": "emphasis U+0009 leading after-break",
+      "mark": "emphasis",
+      "character": "U+0009",
+      "edge": "leading",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "\ttext",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\n\ttextOmega",
+      "range": [6, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n*&#x9;&#x74;&#x65;&#x78;&#x74;*&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "emphasis U+0009 leading astral-neighbours",
+      "mark": "emphasis",
+      "character": "U+0009",
+      "edge": "leading",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "\ttext",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00\ttext\ud83d\ude00Omega",
+      "range": [6, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;*&#x9;&#x74;&#x65;&#x78;&#x74;*&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
       "name": "emphasis U+0009 trailing adjacent-letters",
       "mark": "emphasis",
       "character": "U+0009",
@@ -1295,6 +2757,92 @@
       "text": "em\t",
       "range": [0, 3],
       "seed": "*&#x65;&#x6D;&#x9;*"
+    },
+    {
+      "name": "emphasis U+0009 trailing after-break",
+      "mark": "emphasis",
+      "character": "U+0009",
+      "edge": "trailing",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "em\t",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\nem\tOmega",
+      "range": [6, 9],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n*&#x65;&#x6D;&#x9;*&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "emphasis U+0009 trailing astral-neighbours",
+      "mark": "emphasis",
+      "character": "U+0009",
+      "edge": "trailing",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "em\t",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00em\t\ud83d\ude00Omega",
+      "range": [6, 9],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;*&#x65;&#x6D;&#x9;*&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
     },
     {
       "name": "emphasis U+0009 both adjacent-letters",
@@ -1369,6 +2917,92 @@
       "seed": "*&#x9;&#x74;&#x65;&#x78;&#x74;&#x9;*"
     },
     {
+      "name": "emphasis U+0009 both after-break",
+      "mark": "emphasis",
+      "character": "U+0009",
+      "edge": "both",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "\ttext\t",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\n\ttext\tOmega",
+      "range": [6, 12],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n*&#x9;&#x74;&#x65;&#x78;&#x74;&#x9;*&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "emphasis U+0009 both astral-neighbours",
+      "mark": "emphasis",
+      "character": "U+0009",
+      "edge": "both",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "\ttext\t",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00\ttext\t\ud83d\ude00Omega",
+      "range": [6, 12],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;*&#x9;&#x74;&#x65;&#x78;&#x74;&#x9;*&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
       "name": "emphasis U+0009 only adjacent-letters",
       "mark": "emphasis",
       "character": "U+0009",
@@ -1439,6 +3073,92 @@
       "text": "\t",
       "range": [0, 1],
       "seed": "*&#x9;*"
+    },
+    {
+      "name": "emphasis U+0009 only after-break",
+      "mark": "emphasis",
+      "character": "U+0009",
+      "edge": "only",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "\t",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\n\tOmega",
+      "range": [6, 7],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n*&#x9;*&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "emphasis U+0009 only astral-neighbours",
+      "mark": "emphasis",
+      "character": "U+0009",
+      "edge": "only",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "\t",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00\t\ud83d\ude00Omega",
+      "range": [6, 7],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;*&#x9;*&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
     },
     {
       "name": "emphasis U+00A0 leading adjacent-letters",
@@ -1513,6 +3233,92 @@
       "seed": "*&#xA0;&#x74;&#x65;&#x78;&#x74;*"
     },
     {
+      "name": "emphasis U+00A0 leading after-break",
+      "mark": "emphasis",
+      "character": "U+00A0",
+      "edge": "leading",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "\u00a0text",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\n\u00a0textOmega",
+      "range": [6, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n*&#xA0;&#x74;&#x65;&#x78;&#x74;*&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "emphasis U+00A0 leading astral-neighbours",
+      "mark": "emphasis",
+      "character": "U+00A0",
+      "edge": "leading",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "\u00a0text",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00\u00a0text\ud83d\ude00Omega",
+      "range": [6, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;*&#xA0;&#x74;&#x65;&#x78;&#x74;*&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
       "name": "emphasis U+00A0 trailing adjacent-letters",
       "mark": "emphasis",
       "character": "U+00A0",
@@ -1583,6 +3389,92 @@
       "text": "em\u00a0",
       "range": [0, 3],
       "seed": "*&#x65;&#x6D;&#xA0;*"
+    },
+    {
+      "name": "emphasis U+00A0 trailing after-break",
+      "mark": "emphasis",
+      "character": "U+00A0",
+      "edge": "trailing",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "em\u00a0",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\nem\u00a0Omega",
+      "range": [6, 9],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n*&#x65;&#x6D;&#xA0;*&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "emphasis U+00A0 trailing astral-neighbours",
+      "mark": "emphasis",
+      "character": "U+00A0",
+      "edge": "trailing",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "em\u00a0",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00em\u00a0\ud83d\ude00Omega",
+      "range": [6, 9],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;*&#x65;&#x6D;&#xA0;*&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
     },
     {
       "name": "emphasis U+00A0 both adjacent-letters",
@@ -1657,6 +3549,92 @@
       "seed": "*&#xA0;&#x74;&#x65;&#x78;&#x74;&#xA0;*"
     },
     {
+      "name": "emphasis U+00A0 both after-break",
+      "mark": "emphasis",
+      "character": "U+00A0",
+      "edge": "both",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "\u00a0text\u00a0",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\n\u00a0text\u00a0Omega",
+      "range": [6, 12],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n*&#xA0;&#x74;&#x65;&#x78;&#x74;&#xA0;*&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "emphasis U+00A0 both astral-neighbours",
+      "mark": "emphasis",
+      "character": "U+00A0",
+      "edge": "both",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "\u00a0text\u00a0",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00\u00a0text\u00a0\ud83d\ude00Omega",
+      "range": [6, 12],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;*&#xA0;&#x74;&#x65;&#x78;&#x74;&#xA0;*&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
       "name": "emphasis U+00A0 only adjacent-letters",
       "mark": "emphasis",
       "character": "U+00A0",
@@ -1727,6 +3705,92 @@
       "text": "\u00a0",
       "range": [0, 1],
       "seed": "*&#xA0;*"
+    },
+    {
+      "name": "emphasis U+00A0 only after-break",
+      "mark": "emphasis",
+      "character": "U+00A0",
+      "edge": "only",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "\u00a0",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\n\u00a0Omega",
+      "range": [6, 7],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n*&#xA0;*&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "emphasis U+00A0 only astral-neighbours",
+      "mark": "emphasis",
+      "character": "U+00A0",
+      "edge": "only",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "\u00a0",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00\u00a0\ud83d\ude00Omega",
+      "range": [6, 7],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;*&#xA0;*&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
     },
     {
       "name": "emphasis U+3000 leading adjacent-letters",
@@ -1801,6 +3865,92 @@
       "seed": "*&#x3000;&#x74;&#x65;&#x78;&#x74;*"
     },
     {
+      "name": "emphasis U+3000 leading after-break",
+      "mark": "emphasis",
+      "character": "U+3000",
+      "edge": "leading",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "\u3000text",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\n\u3000textOmega",
+      "range": [6, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n*&#x3000;&#x74;&#x65;&#x78;&#x74;*&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "emphasis U+3000 leading astral-neighbours",
+      "mark": "emphasis",
+      "character": "U+3000",
+      "edge": "leading",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "\u3000text",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00\u3000text\ud83d\ude00Omega",
+      "range": [6, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;*&#x3000;&#x74;&#x65;&#x78;&#x74;*&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
       "name": "emphasis U+3000 trailing adjacent-letters",
       "mark": "emphasis",
       "character": "U+3000",
@@ -1871,6 +4021,92 @@
       "text": "em\u3000",
       "range": [0, 3],
       "seed": "*&#x65;&#x6D;&#x3000;*"
+    },
+    {
+      "name": "emphasis U+3000 trailing after-break",
+      "mark": "emphasis",
+      "character": "U+3000",
+      "edge": "trailing",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "em\u3000",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\nem\u3000Omega",
+      "range": [6, 9],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n*&#x65;&#x6D;&#x3000;*&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "emphasis U+3000 trailing astral-neighbours",
+      "mark": "emphasis",
+      "character": "U+3000",
+      "edge": "trailing",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "em\u3000",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00em\u3000\ud83d\ude00Omega",
+      "range": [6, 9],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;*&#x65;&#x6D;&#x3000;*&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
     },
     {
       "name": "emphasis U+3000 both adjacent-letters",
@@ -1945,6 +4181,92 @@
       "seed": "*&#x3000;&#x74;&#x65;&#x78;&#x74;&#x3000;*"
     },
     {
+      "name": "emphasis U+3000 both after-break",
+      "mark": "emphasis",
+      "character": "U+3000",
+      "edge": "both",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "\u3000text\u3000",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\n\u3000text\u3000Omega",
+      "range": [6, 12],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n*&#x3000;&#x74;&#x65;&#x78;&#x74;&#x3000;*&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "emphasis U+3000 both astral-neighbours",
+      "mark": "emphasis",
+      "character": "U+3000",
+      "edge": "both",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "\u3000text\u3000",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00\u3000text\u3000\ud83d\ude00Omega",
+      "range": [6, 12],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;*&#x3000;&#x74;&#x65;&#x78;&#x74;&#x3000;*&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
       "name": "emphasis U+3000 only adjacent-letters",
       "mark": "emphasis",
       "character": "U+3000",
@@ -2015,6 +4337,92 @@
       "text": "\u3000",
       "range": [0, 1],
       "seed": "*&#x3000;*"
+    },
+    {
+      "name": "emphasis U+3000 only after-break",
+      "mark": "emphasis",
+      "character": "U+3000",
+      "edge": "only",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "\u3000",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\n\u3000Omega",
+      "range": [6, 7],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n*&#x3000;*&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "emphasis U+3000 only astral-neighbours",
+      "mark": "emphasis",
+      "character": "U+3000",
+      "edge": "only",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "\u3000",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00\u3000\ud83d\ude00Omega",
+      "range": [6, 7],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;*&#x3000;*&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
     },
     {
       "name": "emphasis U+FEFF leading adjacent-letters",
@@ -2089,6 +4497,92 @@
       "seed": "*&#xFEFF;&#x74;&#x65;&#x78;&#x74;*"
     },
     {
+      "name": "emphasis U+FEFF leading after-break",
+      "mark": "emphasis",
+      "character": "U+FEFF",
+      "edge": "leading",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "\ufefftext",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\n\ufefftextOmega",
+      "range": [6, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n*&#xFEFF;&#x74;&#x65;&#x78;&#x74;*&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "emphasis U+FEFF leading astral-neighbours",
+      "mark": "emphasis",
+      "character": "U+FEFF",
+      "edge": "leading",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "\ufefftext",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00\ufefftext\ud83d\ude00Omega",
+      "range": [6, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;*&#xFEFF;&#x74;&#x65;&#x78;&#x74;*&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
       "name": "emphasis U+FEFF trailing adjacent-letters",
       "mark": "emphasis",
       "character": "U+FEFF",
@@ -2159,6 +4653,92 @@
       "text": "em\ufeff",
       "range": [0, 3],
       "seed": "*&#x65;&#x6D;&#xFEFF;*"
+    },
+    {
+      "name": "emphasis U+FEFF trailing after-break",
+      "mark": "emphasis",
+      "character": "U+FEFF",
+      "edge": "trailing",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "em\ufeff",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\nem\ufeffOmega",
+      "range": [6, 9],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n*&#x65;&#x6D;&#xFEFF;*&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "emphasis U+FEFF trailing astral-neighbours",
+      "mark": "emphasis",
+      "character": "U+FEFF",
+      "edge": "trailing",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "em\ufeff",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00em\ufeff\ud83d\ude00Omega",
+      "range": [6, 9],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;*&#x65;&#x6D;&#xFEFF;*&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
     },
     {
       "name": "emphasis U+FEFF both adjacent-letters",
@@ -2233,6 +4813,92 @@
       "seed": "*&#xFEFF;&#x74;&#x65;&#x78;&#x74;&#xFEFF;*"
     },
     {
+      "name": "emphasis U+FEFF both after-break",
+      "mark": "emphasis",
+      "character": "U+FEFF",
+      "edge": "both",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "\ufefftext\ufeff",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\n\ufefftext\ufeffOmega",
+      "range": [6, 12],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n*&#xFEFF;&#x74;&#x65;&#x78;&#x74;&#xFEFF;*&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "emphasis U+FEFF both astral-neighbours",
+      "mark": "emphasis",
+      "character": "U+FEFF",
+      "edge": "both",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "\ufefftext\ufeff",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00\ufefftext\ufeff\ud83d\ude00Omega",
+      "range": [6, 12],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;*&#xFEFF;&#x74;&#x65;&#x78;&#x74;&#xFEFF;*&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
       "name": "emphasis U+FEFF only adjacent-letters",
       "mark": "emphasis",
       "character": "U+FEFF",
@@ -2305,6 +4971,92 @@
       "seed": "*&#xFEFF;*"
     },
     {
+      "name": "emphasis U+FEFF only after-break",
+      "mark": "emphasis",
+      "character": "U+FEFF",
+      "edge": "only",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "\ufeff",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\n\ufeffOmega",
+      "range": [6, 7],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n*&#xFEFF;*&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "emphasis U+FEFF only astral-neighbours",
+      "mark": "emphasis",
+      "character": "U+FEFF",
+      "edge": "only",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "\ufeff",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00\ufeff\ud83d\ude00Omega",
+      "range": [6, 7],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;*&#xFEFF;*&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
       "name": "strikethrough U+0009 leading adjacent-letters",
       "mark": "strikethrough",
       "character": "U+0009",
@@ -2369,6 +5121,86 @@
       "text": "\ttext",
       "range": [0, 5],
       "seed": "~~&#x9;&#x74;&#x65;&#x78;&#x74;~~"
+    },
+    {
+      "name": "strikethrough U+0009 leading after-break",
+      "mark": "strikethrough",
+      "character": "U+0009",
+      "edge": "leading",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "\ttext",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\n\ttextOmega",
+      "range": [6, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n~~&#x9;&#x74;&#x65;&#x78;&#x74;~~&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strikethrough U+0009 leading astral-neighbours",
+      "mark": "strikethrough",
+      "character": "U+0009",
+      "edge": "leading",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "\ttext",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00\ttext\ud83d\ude00Omega",
+      "range": [6, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;~~&#x9;&#x74;&#x65;&#x78;&#x74;~~&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
     },
     {
       "name": "strikethrough U+0009 trailing adjacent-letters",
@@ -2437,6 +5269,86 @@
       "seed": "~~&#x64;&#x65;&#x6C;&#x9;~~"
     },
     {
+      "name": "strikethrough U+0009 trailing after-break",
+      "mark": "strikethrough",
+      "character": "U+0009",
+      "edge": "trailing",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "del\t",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ndel\tOmega",
+      "range": [6, 10],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n~~&#x64;&#x65;&#x6C;&#x9;~~&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strikethrough U+0009 trailing astral-neighbours",
+      "mark": "strikethrough",
+      "character": "U+0009",
+      "edge": "trailing",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "del\t",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00del\t\ud83d\ude00Omega",
+      "range": [6, 10],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;~~&#x64;&#x65;&#x6C;&#x9;~~&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
       "name": "strikethrough U+0009 both adjacent-letters",
       "mark": "strikethrough",
       "character": "U+0009",
@@ -2501,6 +5413,86 @@
       "text": "\ttext\t",
       "range": [0, 6],
       "seed": "~~&#x9;&#x74;&#x65;&#x78;&#x74;&#x9;~~"
+    },
+    {
+      "name": "strikethrough U+0009 both after-break",
+      "mark": "strikethrough",
+      "character": "U+0009",
+      "edge": "both",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "\ttext\t",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\n\ttext\tOmega",
+      "range": [6, 12],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n~~&#x9;&#x74;&#x65;&#x78;&#x74;&#x9;~~&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strikethrough U+0009 both astral-neighbours",
+      "mark": "strikethrough",
+      "character": "U+0009",
+      "edge": "both",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "\ttext\t",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00\ttext\t\ud83d\ude00Omega",
+      "range": [6, 12],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;~~&#x9;&#x74;&#x65;&#x78;&#x74;&#x9;~~&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
     },
     {
       "name": "strikethrough U+0009 only adjacent-letters",
@@ -2569,6 +5561,86 @@
       "seed": "~~&#x9;~~"
     },
     {
+      "name": "strikethrough U+0009 only after-break",
+      "mark": "strikethrough",
+      "character": "U+0009",
+      "edge": "only",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "\t",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\n\tOmega",
+      "range": [6, 7],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n~~&#x9;~~&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strikethrough U+0009 only astral-neighbours",
+      "mark": "strikethrough",
+      "character": "U+0009",
+      "edge": "only",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "\t",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00\t\ud83d\ude00Omega",
+      "range": [6, 7],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;~~&#x9;~~&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
       "name": "strikethrough U+00A0 leading adjacent-letters",
       "mark": "strikethrough",
       "character": "U+00A0",
@@ -2633,6 +5705,86 @@
       "text": "\u00a0text",
       "range": [0, 5],
       "seed": "~~&#xA0;&#x74;&#x65;&#x78;&#x74;~~"
+    },
+    {
+      "name": "strikethrough U+00A0 leading after-break",
+      "mark": "strikethrough",
+      "character": "U+00A0",
+      "edge": "leading",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "\u00a0text",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\n\u00a0textOmega",
+      "range": [6, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n~~&#xA0;&#x74;&#x65;&#x78;&#x74;~~&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strikethrough U+00A0 leading astral-neighbours",
+      "mark": "strikethrough",
+      "character": "U+00A0",
+      "edge": "leading",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "\u00a0text",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00\u00a0text\ud83d\ude00Omega",
+      "range": [6, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;~~&#xA0;&#x74;&#x65;&#x78;&#x74;~~&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
     },
     {
       "name": "strikethrough U+00A0 trailing adjacent-letters",
@@ -2701,6 +5853,86 @@
       "seed": "~~&#x64;&#x65;&#x6C;&#xA0;~~"
     },
     {
+      "name": "strikethrough U+00A0 trailing after-break",
+      "mark": "strikethrough",
+      "character": "U+00A0",
+      "edge": "trailing",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "del\u00a0",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ndel\u00a0Omega",
+      "range": [6, 10],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n~~&#x64;&#x65;&#x6C;&#xA0;~~&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strikethrough U+00A0 trailing astral-neighbours",
+      "mark": "strikethrough",
+      "character": "U+00A0",
+      "edge": "trailing",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "del\u00a0",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00del\u00a0\ud83d\ude00Omega",
+      "range": [6, 10],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;~~&#x64;&#x65;&#x6C;&#xA0;~~&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
       "name": "strikethrough U+00A0 both adjacent-letters",
       "mark": "strikethrough",
       "character": "U+00A0",
@@ -2765,6 +5997,86 @@
       "text": "\u00a0text\u00a0",
       "range": [0, 6],
       "seed": "~~&#xA0;&#x74;&#x65;&#x78;&#x74;&#xA0;~~"
+    },
+    {
+      "name": "strikethrough U+00A0 both after-break",
+      "mark": "strikethrough",
+      "character": "U+00A0",
+      "edge": "both",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "\u00a0text\u00a0",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\n\u00a0text\u00a0Omega",
+      "range": [6, 12],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n~~&#xA0;&#x74;&#x65;&#x78;&#x74;&#xA0;~~&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strikethrough U+00A0 both astral-neighbours",
+      "mark": "strikethrough",
+      "character": "U+00A0",
+      "edge": "both",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "\u00a0text\u00a0",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00\u00a0text\u00a0\ud83d\ude00Omega",
+      "range": [6, 12],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;~~&#xA0;&#x74;&#x65;&#x78;&#x74;&#xA0;~~&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
     },
     {
       "name": "strikethrough U+00A0 only adjacent-letters",
@@ -2833,6 +6145,86 @@
       "seed": "~~&#xA0;~~"
     },
     {
+      "name": "strikethrough U+00A0 only after-break",
+      "mark": "strikethrough",
+      "character": "U+00A0",
+      "edge": "only",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "\u00a0",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\n\u00a0Omega",
+      "range": [6, 7],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n~~&#xA0;~~&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strikethrough U+00A0 only astral-neighbours",
+      "mark": "strikethrough",
+      "character": "U+00A0",
+      "edge": "only",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "\u00a0",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00\u00a0\ud83d\ude00Omega",
+      "range": [6, 7],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;~~&#xA0;~~&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
       "name": "strikethrough U+3000 leading adjacent-letters",
       "mark": "strikethrough",
       "character": "U+3000",
@@ -2897,6 +6289,86 @@
       "text": "\u3000text",
       "range": [0, 5],
       "seed": "~~&#x3000;&#x74;&#x65;&#x78;&#x74;~~"
+    },
+    {
+      "name": "strikethrough U+3000 leading after-break",
+      "mark": "strikethrough",
+      "character": "U+3000",
+      "edge": "leading",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "\u3000text",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\n\u3000textOmega",
+      "range": [6, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n~~&#x3000;&#x74;&#x65;&#x78;&#x74;~~&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strikethrough U+3000 leading astral-neighbours",
+      "mark": "strikethrough",
+      "character": "U+3000",
+      "edge": "leading",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "\u3000text",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00\u3000text\ud83d\ude00Omega",
+      "range": [6, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;~~&#x3000;&#x74;&#x65;&#x78;&#x74;~~&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
     },
     {
       "name": "strikethrough U+3000 trailing adjacent-letters",
@@ -2965,6 +6437,86 @@
       "seed": "~~&#x64;&#x65;&#x6C;&#x3000;~~"
     },
     {
+      "name": "strikethrough U+3000 trailing after-break",
+      "mark": "strikethrough",
+      "character": "U+3000",
+      "edge": "trailing",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "del\u3000",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ndel\u3000Omega",
+      "range": [6, 10],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n~~&#x64;&#x65;&#x6C;&#x3000;~~&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strikethrough U+3000 trailing astral-neighbours",
+      "mark": "strikethrough",
+      "character": "U+3000",
+      "edge": "trailing",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "del\u3000",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00del\u3000\ud83d\ude00Omega",
+      "range": [6, 10],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;~~&#x64;&#x65;&#x6C;&#x3000;~~&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
       "name": "strikethrough U+3000 both adjacent-letters",
       "mark": "strikethrough",
       "character": "U+3000",
@@ -3029,6 +6581,86 @@
       "text": "\u3000text\u3000",
       "range": [0, 6],
       "seed": "~~&#x3000;&#x74;&#x65;&#x78;&#x74;&#x3000;~~"
+    },
+    {
+      "name": "strikethrough U+3000 both after-break",
+      "mark": "strikethrough",
+      "character": "U+3000",
+      "edge": "both",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "\u3000text\u3000",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\n\u3000text\u3000Omega",
+      "range": [6, 12],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n~~&#x3000;&#x74;&#x65;&#x78;&#x74;&#x3000;~~&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strikethrough U+3000 both astral-neighbours",
+      "mark": "strikethrough",
+      "character": "U+3000",
+      "edge": "both",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "\u3000text\u3000",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00\u3000text\u3000\ud83d\ude00Omega",
+      "range": [6, 12],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;~~&#x3000;&#x74;&#x65;&#x78;&#x74;&#x3000;~~&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
     },
     {
       "name": "strikethrough U+3000 only adjacent-letters",
@@ -3097,6 +6729,86 @@
       "seed": "~~&#x3000;~~"
     },
     {
+      "name": "strikethrough U+3000 only after-break",
+      "mark": "strikethrough",
+      "character": "U+3000",
+      "edge": "only",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "\u3000",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\n\u3000Omega",
+      "range": [6, 7],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n~~&#x3000;~~&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strikethrough U+3000 only astral-neighbours",
+      "mark": "strikethrough",
+      "character": "U+3000",
+      "edge": "only",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "\u3000",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00\u3000\ud83d\ude00Omega",
+      "range": [6, 7],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;~~&#x3000;~~&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
       "name": "strikethrough U+FEFF leading adjacent-letters",
       "mark": "strikethrough",
       "character": "U+FEFF",
@@ -3161,6 +6873,86 @@
       "text": "\ufefftext",
       "range": [0, 5],
       "seed": "~~&#xFEFF;&#x74;&#x65;&#x78;&#x74;~~"
+    },
+    {
+      "name": "strikethrough U+FEFF leading after-break",
+      "mark": "strikethrough",
+      "character": "U+FEFF",
+      "edge": "leading",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "\ufefftext",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\n\ufefftextOmega",
+      "range": [6, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n~~&#xFEFF;&#x74;&#x65;&#x78;&#x74;~~&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strikethrough U+FEFF leading astral-neighbours",
+      "mark": "strikethrough",
+      "character": "U+FEFF",
+      "edge": "leading",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "\ufefftext",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00\ufefftext\ud83d\ude00Omega",
+      "range": [6, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;~~&#xFEFF;&#x74;&#x65;&#x78;&#x74;~~&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
     },
     {
       "name": "strikethrough U+FEFF trailing adjacent-letters",
@@ -3229,6 +7021,86 @@
       "seed": "~~&#x64;&#x65;&#x6C;&#xFEFF;~~"
     },
     {
+      "name": "strikethrough U+FEFF trailing after-break",
+      "mark": "strikethrough",
+      "character": "U+FEFF",
+      "edge": "trailing",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "del\ufeff",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ndel\ufeffOmega",
+      "range": [6, 10],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n~~&#x64;&#x65;&#x6C;&#xFEFF;~~&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strikethrough U+FEFF trailing astral-neighbours",
+      "mark": "strikethrough",
+      "character": "U+FEFF",
+      "edge": "trailing",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "del\ufeff",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00del\ufeff\ud83d\ude00Omega",
+      "range": [6, 10],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;~~&#x64;&#x65;&#x6C;&#xFEFF;~~&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
       "name": "strikethrough U+FEFF both adjacent-letters",
       "mark": "strikethrough",
       "character": "U+FEFF",
@@ -3295,6 +7167,86 @@
       "seed": "~~&#xFEFF;&#x74;&#x65;&#x78;&#x74;&#xFEFF;~~"
     },
     {
+      "name": "strikethrough U+FEFF both after-break",
+      "mark": "strikethrough",
+      "character": "U+FEFF",
+      "edge": "both",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "\ufefftext\ufeff",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\n\ufefftext\ufeffOmega",
+      "range": [6, 12],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n~~&#xFEFF;&#x74;&#x65;&#x78;&#x74;&#xFEFF;~~&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strikethrough U+FEFF both astral-neighbours",
+      "mark": "strikethrough",
+      "character": "U+FEFF",
+      "edge": "both",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "\ufefftext\ufeff",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00\ufefftext\ufeff\ud83d\ude00Omega",
+      "range": [6, 12],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;~~&#xFEFF;&#x74;&#x65;&#x78;&#x74;&#xFEFF;~~&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
       "name": "strikethrough U+FEFF only adjacent-letters",
       "mark": "strikethrough",
       "character": "U+FEFF",
@@ -3359,6 +7311,86 @@
       "text": "\ufeff",
       "range": [0, 1],
       "seed": "~~&#xFEFF;~~"
+    },
+    {
+      "name": "strikethrough U+FEFF only after-break",
+      "mark": "strikethrough",
+      "character": "U+FEFF",
+      "edge": "only",
+      "context": "after-break",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "\ufeff",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\n\ufeffOmega",
+      "range": [6, 7],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;\\\n~~&#xFEFF;~~&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strikethrough U+FEFF only astral-neighbours",
+      "mark": "strikethrough",
+      "character": "U+FEFF",
+      "edge": "only",
+      "context": "astral-neighbours",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha\ud83d\ude00"
+              },
+              {
+                "type": "text",
+                "text": "\ufeff",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "\ud83d\ude00Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ud83d\ude00\ufeff\ud83d\ude00Omega",
+      "range": [6, 7],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;&#x1F600;~~&#xFEFF;~~&#x1F600;&#x4F;&#x6D;&#x65;&#x67;&#x61;"
     }
   ]
 }

@@ -9,10 +9,13 @@
  *
  * `tests/fixtures/inline-unicode-boundaries.json` is the inventory: each mark, each of the four
  * characters, at the marked words' start, end or both, or alone as the marked text, beside letters
- * (`Alpha`, `Omega`) or at the paragraph's edges. The row holds it to the rule that prescribes it,
- * reads each fixture's seed - every character a numeric character reference - with the engine,
- * which must read it as the fixture, and then holds the headless writer's Markdown of each fixture
- * to the same reading. Go's `TestRenderInlineUnicodeBoundaryFixtures` (`pmdoc/render_readback_test.go`)
+ * (`Alpha`, `Omega`), at the paragraph's edges, right after a hard break (`Alpha`, a hard break,
+ * `Omega`), or beside a symbol outside the Basic Multilingual Plane (`Alpha` and U+1F600, U+1F600
+ * and `Omega`). A reading counts the hard break as one line feed. The row holds the inventory to
+ * the rule that prescribes it, reads each fixture's seed - every character a numeric character
+ * reference, the hard break a backslash before a line feed - with the engine, which must read it
+ * as the fixture, and then holds the headless writer's Markdown of each fixture to the same
+ * reading. Go's `TestRenderInlineUnicodeBoundaryFixtures` (`pmdoc/render_readback_test.go`)
  * reads the same inventory and reads this writer's Markdown, the live editor's and Go's own with
  * Go's reader and the engine's; `packages/dispatch/e2e/inline-writer-boundaries.e2e.ts` drives the
  * live editor and a priority's save in a browser over it.
@@ -27,8 +30,13 @@ import { serverBlockSchema } from "./block-schema-fixture";
 
 type MarkName = "strong" | "emphasis" | "strikethrough";
 type Edge = "leading" | "trailing" | "both" | "only";
-type Context = "adjacent-letters" | "paragraph-edges";
+type Context = "adjacent-letters" | "paragraph-edges" | "after-break" | "astral-neighbours";
 
+/** A member of the inventory: its name, its mark, character, edge and context, the paragraph as
+ *  a ProseMirror document, the paragraph's text with its hard break as a line feed, the mark's
+ *  range [from, to) over that text in code points, and its seed, the paragraph as Markdown with
+ *  every character a numeric character reference and the hard break a backslash before a line
+ *  feed. */
 interface Fixture {
   readonly name: string;
   readonly mark: MarkName;
@@ -41,8 +49,8 @@ interface Fixture {
   readonly seed: string;
 }
 
-/** A paragraph as a reader reads it: its text, and each mark's ranges over it in code points,
- *  adjacent runs of one mark joined. */
+/** A paragraph as a reader reads it: its text, a hard break a line feed, and each mark's ranges
+ *  over it in code points, adjacent runs of one mark joined. */
 interface Reading {
   readonly text: string;
   readonly marks: readonly (readonly [string, number, number])[];
@@ -69,15 +77,35 @@ const MARKED: Record<Edge, (space: string, leftWord: string) => string> = {
   both: (space) => `${space}text${space}`,
   only: (space) => space,
 };
-/** The plain text before and after the marked words. */
+/** The plain text before and after the marked words, a line feed standing for a hard break. */
 const CONTEXTS: Record<Context, readonly [string, string]> = {
   "adjacent-letters": ["Alpha", "Omega"],
   "paragraph-edges": ["", ""],
+  "after-break": ["Alpha\n", "Omega"],
+  "astral-neighbours": ["Alpha\u{1F600}", "\u{1F600}Omega"],
 };
+/** The hard break a backslash before a line feed reads as, in both readers. */
+const HARD_BREAK: DocumentJSON = { type: "hardbreak", attrs: { isInline: false } };
 
-/** Each code point of `text` as its hexadecimal numeric character reference. */
+/** The inline nodes of the plain text `text`: each of its lines as a text node, with a hard break
+ *  between each two. */
+function plainNodes(text: string): DocumentJSON[] {
+  return text
+    .split("\n")
+    .flatMap((line, at): DocumentJSON[] => [
+      ...(at > 0 ? [HARD_BREAK] : []),
+      ...(line ? [{ type: "text", text: line }] : []),
+    ]);
+}
+
+/** Each code point of `text` as its hexadecimal numeric character reference, and each line feed,
+ *  a hard break, as a backslash before a line feed. */
 function references(text: string): string {
-  return [...text].map((char) => `&#x${char.codePointAt(0)?.toString(16).toUpperCase()};`).join("");
+  return [...text]
+    .map((char) =>
+      char === "\n" ? "\\\n" : `&#x${char.codePointAt(0)?.toString(16).toUpperCase()};`
+    )
+    .join("");
 }
 
 /** The inventory the plan prescribes: every mark, character, edge and context, in that order. */
@@ -92,10 +120,11 @@ function prescribed(): Fixture[] {
         for (const context of Object.keys(CONTEXTS) as Context[]) {
           const marked = MARKED[edge](space, leftWord);
           const [before, after] = CONTEXTS[context];
-          const content: DocumentJSON[] = [];
-          if (before) content.push({ type: "text", text: before });
-          content.push({ type: "text", text: marked, marks: [schemaMark] });
-          if (after) content.push({ type: "text", text: after });
+          const content: DocumentJSON[] = [
+            ...plainNodes(before),
+            { type: "text", text: marked, marks: [schemaMark] },
+            ...plainNodes(after),
+          ];
           const start = [...before].length;
           out.push({
             name: `${mark} ${character} ${edge} ${context}`,
@@ -124,7 +153,8 @@ function declared(fixture: Fixture): Reading {
   };
 }
 
-/** `doc`'s reading where it is one paragraph, else what it holds instead. */
+/** `doc`'s reading where it is one paragraph, else what it holds instead. A hard break reads as
+ *  one line feed. */
 function readingOf(doc: ProseMirrorNode): Reading | string {
   if (doc.childCount !== 1 || doc.firstChild?.type.name !== "paragraph") {
     return `${doc.childCount} blocks: ${doc.content.content.map((child) => child.type.name)}`;
@@ -132,14 +162,15 @@ function readingOf(doc: ProseMirrorNode): Reading | string {
   let text = "";
   const marks: [string, number, number][] = [];
   doc.firstChild.forEach((child) => {
+    const value = child.type.name === "hardbreak" ? "\n" : (child.text ?? "");
     const from = [...text].length;
-    const to = from + [...(child.text ?? "")].length;
+    const to = from + [...value].length;
     for (const mark of child.marks) {
       const open = marks.find(([name, , end]) => name === mark.type.name && end === from);
       if (open) open[2] = to;
       else marks.push([mark.type.name, from, to]);
     }
-    text += child.text ?? "";
+    text += value;
   });
   return { text, marks };
 }

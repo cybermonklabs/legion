@@ -2,6 +2,7 @@ package pmdoc
 
 import (
 	"encoding/json"
+	"fmt"
 	"math/rand/v2"
 	"os"
 	"slices"
@@ -892,13 +893,15 @@ const inlineUnicodeBoundariesPath = "../../../../proof-editor/tests/fixtures/inl
 // whitespace, where CommonMark's flanking rules open or close no run: written as it is, the run
 // reads back as literal delimiters and the mark is lost. Each fixture of the shared inventory is
 // one paragraph of plain text, a marked text and plain text, whose marked text holds such a
-// character at its start, its end or both, or is that character alone, beside letters or at the
-// paragraph's edges. Its seed, every character written as a numeric character reference, must
-// first read in Go and in the engine as the fixture's tree, so the inventory is one both readers
-// can hold. Then each of this repository's three writers - Go's Render, the live Proof editor (the
-// engine's `serialize` answer) and its headless writer (`serialize-headless`) - must write the tree
-// as Markdown both read back as it: the same text, every whitespace character in place and inside
-// the mark.
+// character at its start, its end or both, or is that character alone, in one of four contexts:
+// beside letters, at the paragraph's edges, right after a hard break, or beside a symbol outside
+// the Basic Multilingual Plane (U+1F600). Its text counts the hard break as one line feed. Its
+// seed, every character written as a numeric character reference and the hard break as a
+// backslash before a line feed, must first read in Go and in the engine as the fixture's tree, so
+// the inventory is one both readers can hold. Then each of this repository's three writers - Go's
+// Render, the live Proof editor (the engine's `serialize` answer) and its headless writer
+// (`serialize-headless`) - must write the tree as Markdown both read back as it: the same text,
+// every whitespace character in place and inside the mark.
 func TestRenderInlineUnicodeBoundaryFixtures(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(inlineUnicodeBoundariesPath)
@@ -966,6 +969,67 @@ func everyWriterReadsBack(t *testing.T, names, sources []string, trees []*Node) 
 		from := (index + 1) * len(trees)
 		readsBackInBothParsers(t, writer.what, names, writer.writings, readings[from:from+len(trees)], trees)
 	}
+}
+
+// CommonMark's flanking rules read a symbol outside the Basic Multilingual Plane, such as U+1F600
+// or U+1D11E, as punctuation, so Go reads a delimiter run between such a symbol and a letter as
+// literal delimiters, where the browser editor's engine reads the mark: a run written as it is
+// there loses its mark for one reader. Each row is one paragraph whose strong, emphasis or
+// strikethrough run has such a symbol at an edge beside a letter: plain `see a`, the mark over the
+// symbol and `Zed`, plain ` here`; or plain `see `, the mark over `Zed` and the symbol, plain
+// `a here`. Its seed, every character of the plain and marked text written as a numeric character
+// reference and each delimiter as it is, must first read in Go and in the engine as the row's
+// tree. Then each of this repository's three writers must write the tree as Markdown both read
+// back as it (everyWriterReadsBack).
+func TestRenderAstralSymbolRunEdges(t *testing.T) {
+	t.Parallel()
+	marks := []struct {
+		name, delimiter string
+		mark            jsonMark
+	}{
+		{"strong", "**", jsonMark{Type: "strong", Attrs: map[string]any{"marker": "*"}}},
+		{"emphasis", "*", jsonMark{Type: "emphasis", Attrs: map[string]any{"marker": "*"}}},
+		{"strikethrough", "~~", jsonMark{Type: "strike_through"}},
+	}
+	var names, seeds []string
+	var trees []*Node
+	for _, mark := range marks {
+		for _, symbol := range []rune{0x1F600, 0x1D11E} {
+			edges := []struct{ name, before, marked, after string }{
+				{"leading", "see a", string(symbol) + "Zed", " here"},
+				{"trailing", "see ", "Zed" + string(symbol), "a here"},
+			}
+			for _, edge := range edges {
+				name := fmt.Sprintf("%s U+%X %s", mark.name, symbol, edge.name)
+				encoded, err := json.Marshal(&jsonNode{Type: "doc", Content: []*jsonNode{{Type: "paragraph", Content: []*jsonNode{
+					{Type: "text", Text: edge.before},
+					{Type: "text", Text: edge.marked, Marks: []jsonMark{mark.mark}},
+					{Type: "text", Text: edge.after},
+				}}}})
+				if err != nil {
+					t.Fatalf("%s: the input tree's JSON: %v", name, err)
+				}
+				doc, err := FromJSON(encoded)
+				if err != nil {
+					t.Fatalf("%s: the input tree: %v", name, err)
+				}
+				seed := characterReferences(edge.before) + mark.delimiter + characterReferences(edge.marked) +
+					mark.delimiter + characterReferences(edge.after)
+				names, seeds, trees = append(names, name), append(seeds, seed), append(trees, doc)
+			}
+		}
+	}
+	everyWriterReadsBack(t, names, seeds, trees)
+}
+
+// characterReferences writes each character of text as its hexadecimal numeric character
+// reference.
+func characterReferences(text string) string {
+	var out strings.Builder
+	for _, char := range text {
+		fmt.Fprintf(&out, "&#x%X;", char)
+	}
+	return out.String()
 }
 
 // A run whose words start or end with Unicode whitespace has the letter outside it written as a
