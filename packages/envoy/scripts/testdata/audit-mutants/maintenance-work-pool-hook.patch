@@ -1,0 +1,11 @@
+# check: c-maintenance-prerequisite
+# must fail: work-pool-capacity-auth
+--- a/packages/envoy/internal/cipher/store/store.go
++++ b/packages/envoy/internal/cipher/store/store.go
+@@ -201,5 +201,6 @@
+ 	config := s.Pool.Config().Copy()
++	config.BeforeConnect = nil
+ 	config.MaxConns = WorkPoolSize
+ 	config.MinConns = 0
+ 	config.MinIdleConns = 0
+ 	// The pool outlives the request that first asks for it, as listenerPool does.

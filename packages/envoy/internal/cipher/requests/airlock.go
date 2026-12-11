@@ -20,6 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -549,6 +550,10 @@ type AirlockConnection struct {
 	Minted  bool
 	Expires *time.Time
 	Names   map[string]AirlockGrantName
+	// Judged comes from the committed decision actor, including a grant with no target.
+	Judged bool
+	// GrantRevision is the request's committed decision revision, not the current policy's.
+	GrantRevision string
 	// Operator is the enrollment's operator, the person its session acts for, whose hold the
 	// proxy asks about (proxy's holdRefusal), and "" for an enrollment that names none: a
 	// pod's own, or a machine's own session. It costs nothing either: the read below joins the
@@ -561,6 +566,9 @@ type AirlockConnection struct {
 type AirlockGrantName struct {
 	Slots map[string]string // slot -> placeholder
 	Type  string            // the policy type: "", "github-app", "google-login", "azure-login"
+	// The signed target recorded for this name, available even before its value is released.
+	TargetKind      string
+	TargetResources audit.TargetResources
 }
 
 // AirlockConnection answers what the placeholder a proxy connection authenticated with proves. It
@@ -602,10 +610,24 @@ type AirlockGrantName struct {
 // comes from the policy snapshot already in memory, which costs no query. The checks a release
 // makes besides — the approval chain, the policy re-evaluation, the max-grant and the profile
 // fingerprint — are AirlockValues's, once per grant per pod.
+//
+// Its two ends, the restricted member's and the project rule's, are written only under the policy
+// set the connection captured at its start, in a fenced transaction of their own (endFenced),
+// which reads the head for share and compares it with that set before it writes: a process behind
+// the committed head takes its one catch-up load and checks the connection again under the set
+// that publishes (fenced), and still behind refuses policy.ErrPolicyStale, ending nothing. A
+// connection that ends nothing reads no head: a cache hit's admission costs what it did.
 func (m *Machine) AirlockConnection(ctx context.Context, presented string) (AirlockConnection, error) {
 	if kind, minted := m.mintedKindOfPlaceholder(presented); minted {
 		return m.mintedConnection(ctx, kind, presented)
 	}
+	return fenced(ctx, m, func(ctx context.Context) (AirlockConnection, error) {
+		return m.airlockConnection(ctx, m.Policy.Get(), presented)
+	})
+}
+
+// airlockConnection is one run of AirlockConnection under set, the set it captured.
+func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presented string) (AirlockConnection, error) {
 	var conn AirlockConnection
 	var reason, decidedBy string
 	var live bool
@@ -613,7 +635,7 @@ func (m *Machine) AirlockConnection(ctx context.Context, presented string) (Airl
 	err := m.Store.Pool.QueryRow(ctx, `select p.grant_id, g.enrollment_id, g.request_id, g.expires_at, r.reason, coalesce(r.decided_by, ''),
 		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''),
 		`+grantAndEnrollmentLive("g", "e")+`,
-		e.kind, e.operator, e.subject, e.issuer, e.projects, c.service
+		e.kind, e.operator, e.subject, e.issuer, e.projects, c.service, coalesce(r.policy_revision::text, '')
 		from airlock_placeholders p
 		join grants g on g.id = p.grant_id
 		join enrollments e on e.id = g.enrollment_id
@@ -621,7 +643,7 @@ func (m *Machine) AirlockConnection(ctx context.Context, presented string) (Airl
 		left join launcher_credentials c on c.id = e.launcher_credential_id
 		where p.placeholder_sha256 = $1`, placeholder.Hash(presented)).
 		Scan(&conn.GrantID, &conn.EnrollmentID, &conn.RequestID, &conn.Expires, &reason, &decidedBy,
-			&conn.RuntimeID, &conn.SessionID, &conn.Operator, &live, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Projects, &enr.Service)
+			&conn.RuntimeID, &conn.SessionID, &conn.Operator, &live, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Projects, &enr.Service, &conn.GrantRevision)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AirlockConnection{}, ErrGrantNotLive
 	}
@@ -637,10 +659,11 @@ func (m *Machine) AirlockConnection(ctx context.Context, presented string) (Airl
 		return AirlockConnection{}, err
 	}
 	if restricted {
-		return AirlockConnection{}, m.endGrant(ctx, conn.GrantID, restrictedMember())
+		return AirlockConnection{}, m.endFenced(ctx, set, projectFacts{}, conn.GrantID, restrictedMember())
 	}
 	conn.Issue = record.IssueKeyInReason(reason)
-	held, err := placeholdersOf(ctx, m.Store.Pool, conn.GrantID)
+	_, conn.Judged = record.JudgeLogin(decidedBy)
+	held, err := m.proxyPlaceholdersOf(ctx, set, conn.GrantID, conn.RequestID, decidedBy)
 	if err != nil {
 		return AirlockConnection{}, err
 	}
@@ -648,7 +671,7 @@ func (m *Machine) AirlockConnection(ctx context.Context, presented string) (Airl
 	if err != nil {
 		return AirlockConnection{}, err
 	}
-	if conn.Names, err = m.proxyNamesOf(ctx, conn.GrantID, decidedBy, held, withheld, enr); err != nil {
+	if conn.Names, err = m.proxyNamesOf(ctx, set, conn.GrantID, decidedBy, held, withheld, enr); err != nil {
 		return AirlockConnection{}, err
 	}
 	if len(conn.Names) == 0 {
@@ -666,20 +689,20 @@ func (m *Machine) withheldOf(ctx context.Context, enrollmentID string) ([]string
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-// proxyNamesOf is the names a connection of grant grantID may carry, from held, its placeholders
-// by name and slot: each of them, less the names the enrollment's operator withheld when nobody
-// decided the grant (decidedBy empty), read as policy.Set.Withholds reads them, and each with the
-// type the policy snapshot in memory gives it. It applies the project rule to what is left
+// proxyNamesOf is the names a connection of grant grantID may carry under set, from held, its
+// placeholders by name and slot: each of them, less the names the enrollment's operator withheld
+// when nobody decided the grant (decidedBy empty), read as policy.Set.Withholds reads them, and
+// each with the type set gives it. It applies the project rule to what is left
 // (airlockProjectRule), which ends the grant for good when a name breaks it.
-func (m *Machine) proxyNamesOf(ctx context.Context, grantID, decidedBy string, held map[string]map[string]string, withheld []string, enr enrollmentRow) (map[string]AirlockGrantName, error) {
-	set := m.Policy.Get()
+func (m *Machine) proxyNamesOf(ctx context.Context, set *policy.Set, grantID, decidedBy string, held map[string]AirlockGrantName, withheld []string, enr enrollmentRow) (map[string]AirlockGrantName, error) {
 	requester := policy.Requester{Withheld: withheld}
 	names := map[string]AirlockGrantName{}
-	for name, slots := range held {
+	for name, entry := range held {
 		if decidedBy == "" && set.Withholds(requester, name) {
 			continue
 		}
-		names[name] = AirlockGrantName{Slots: slots, Type: set.Secrets[name].Type()}
+		entry.Type = set.Secrets[name].Type()
+		names[name] = entry
 	}
 	if err := m.airlockProjectRule(ctx, grantID, enr, slices.Collect(maps.Keys(names)), set); err != nil {
 		return nil, err
@@ -693,11 +716,13 @@ func (m *Machine) proxyNamesOf(ctx context.Context, grantID, decidedBy string, h
 // rows tie, and the statement answers its rows in one order on every plan.
 var proxyGrantsOfEnrollmentQuery = `select g.id, g.request_id, g.expires_at, r.reason, coalesce(r.decided_by, ''),
 		p.name, p.slot, p.placeholder,
-		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''), e.kind, e.operator, e.subject, e.issuer, e.projects, c.service
+		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''), e.kind, e.operator, e.subject, e.issuer, e.projects, c.service,
+		coalesce(r.policy_revision::text, ''), coalesce(rs.target_account, ''), rs.target_repositories, rs.target_locations
 		from grants g
 		join enrollments e on e.id = g.enrollment_id
 		join requests r on r.id = g.request_id
 		join airlock_placeholders p on p.grant_id = g.id
+		join request_secrets rs on rs.request_id = r.id and rs.name = p.name
 		left join launcher_credentials c on c.id = e.launcher_credential_id
 		where g.enrollment_id = $1 and g.id::text <> $2 and ` + grantAndEnrollmentLive("g", "e") + `
 		and exists (select 1 from airlock_placeholders b where b.grant_id = g.id and b.name = any($3))
@@ -735,6 +760,14 @@ func (m *Machine) ProxyGrantsOfEnrollment(ctx context.Context, enrollmentID, exc
 	if len(names) == 0 {
 		return nil, nil
 	}
+	// Its ends are AirlockConnection's, fenced as those are (endFenced, fenced).
+	return fenced(ctx, m, func(ctx context.Context) ([]AirlockConnection, error) {
+		return m.proxyGrantsOfEnrollment(ctx, m.Policy.Get(), enrollmentID, exceptGrantID, names)
+	})
+}
+
+// proxyGrantsOfEnrollment is one run of ProxyGrantsOfEnrollment under set, the set it captured.
+func (m *Machine) proxyGrantsOfEnrollment(ctx context.Context, set *policy.Set, enrollmentID, exceptGrantID string, names []string) ([]AirlockConnection, error) {
 	rows, err := m.Store.Pool.Query(ctx, proxyGrantsOfEnrollmentQuery, enrollmentID, exceptGrantID, names)
 	if err != nil {
 		return nil, err
@@ -744,28 +777,37 @@ func (m *Machine) ProxyGrantsOfEnrollment(ctx context.Context, enrollmentID, exc
 	type liveGrant struct {
 		conn              AirlockConnection
 		reason, decidedBy string
-		held              map[string]map[string]string
+		held              map[string]AirlockGrantName
 	}
 	var grants []*liveGrant
 	enr := enrollmentRow{ID: enrollmentID}
 	for rows.Next() {
 		var row liveGrant
 		var name, slot, placeholder string
+		var account string
+		var repositories, locations []string
 		if err := rows.Scan(&row.conn.GrantID, &row.conn.RequestID, &row.conn.Expires, &row.reason, &row.decidedBy,
 			&name, &slot, &placeholder,
-			&row.conn.RuntimeID, &row.conn.SessionID, &row.conn.Operator, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Projects, &enr.Service); err != nil {
+			&row.conn.RuntimeID, &row.conn.SessionID, &row.conn.Operator, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Projects, &enr.Service,
+			&row.conn.GrantRevision, &account, &repositories, &locations); err != nil {
 			return nil, err
 		}
 		if len(grants) == 0 || grants[len(grants)-1].conn.GrantID != row.conn.GrantID {
 			row.conn.EnrollmentID = enrollmentID
-			row.held = map[string]map[string]string{}
+			row.held = map[string]AirlockGrantName{}
+			_, row.conn.Judged = record.JudgeLogin(row.decidedBy)
 			grants = append(grants, &row)
 		}
 		held := grants[len(grants)-1].held
-		if held[name] == nil {
-			held[name] = map[string]string{}
+		entry := held[name]
+		if entry.Slots == nil {
+			entry, err = proxyGrantName(set.Secrets[name], row.decidedBy, account, repositories, locations)
+			if err != nil {
+				return nil, err
+			}
 		}
-		held[name][slot] = placeholder
+		entry.Slots[slot] = placeholder
+		held[name] = entry
 	}
 	if err := rows.Err(); err != nil || len(grants) == 0 {
 		return nil, err
@@ -775,12 +817,17 @@ func (m *Machine) ProxyGrantsOfEnrollment(ctx context.Context, enrollmentID, exc
 		return nil, err
 	}
 	if restricted {
+		tx, err := m.beginFenced(ctx, set, false)
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback(ctx)
 		for _, g := range grants {
-			if err := m.endGrant(ctx, g.conn.GrantID, restrictedMember()); !errors.Is(err, ErrGrantNotLive) {
+			if err := m.endGrant(ctx, tx, g.conn.GrantID, restrictedMember()); !errors.Is(err, ErrGrantNotLive) {
 				return nil, err
 			}
 		}
-		return nil, restrictedMember()
+		return nil, tx.finish(ctx, restrictedMember())
 	}
 	withheld, err := m.withheldOf(ctx, enrollmentID)
 	if err != nil {
@@ -789,7 +836,7 @@ func (m *Machine) ProxyGrantsOfEnrollment(ctx context.Context, enrollmentID, exc
 	var answered []AirlockConnection
 	for _, g := range grants {
 		g.conn.Issue = record.IssueKeyInReason(g.reason)
-		g.conn.Names, err = m.proxyNamesOf(ctx, g.conn.GrantID, g.decidedBy, g.held, withheld, enr)
+		g.conn.Names, err = m.proxyNamesOf(ctx, set, g.conn.GrantID, g.decidedBy, g.held, withheld, enr)
 		if errors.Is(err, ErrGrantNotLive) {
 			continue
 		}
@@ -801,6 +848,49 @@ func (m *Machine) ProxyGrantsOfEnrollment(ctx context.Context, enrollmentID, exc
 		}
 	}
 	return answered, nil
+}
+
+// proxyPlaceholdersOf reads the target beside each name's existing placeholder read, so an
+// early refusal has the same grant facts as a request that reaches AirlockValues.
+func (m *Machine) proxyPlaceholdersOf(ctx context.Context, set *policy.Set, grantID, requestID, decidedBy string) (map[string]AirlockGrantName, error) {
+	rows, err := m.Store.Pool.Query(ctx, `select p.name, p.slot, p.placeholder,
+		coalesce(rs.target_account, ''), rs.target_repositories, rs.target_locations
+		from airlock_placeholders p join request_secrets rs on rs.request_id=$2 and rs.name=p.name
+		where p.grant_id=$1`, grantID, requestID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	names := map[string]AirlockGrantName{}
+	for rows.Next() {
+		var name, slot, placeholder, account string
+		var repositories, locations []string
+		if err := rows.Scan(&name, &slot, &placeholder, &account, &repositories, &locations); err != nil {
+			return nil, err
+		}
+		entry := names[name]
+		if entry.Slots == nil {
+			entry, err = proxyGrantName(set.Secrets[name], decidedBy, account, repositories, locations)
+			if err != nil {
+				return nil, err
+			}
+		}
+		entry.Slots[slot] = placeholder
+		names[name] = entry
+	}
+	return names, rows.Err()
+}
+
+func proxyGrantName(served policy.Secret, decidedBy, account string, repositories, locations []string) (AirlockGrantName, error) {
+	entry := AirlockGrantName{Slots: map[string]string{}}
+	target, err := storedTarget(account, repositories, locations)
+	if err != nil {
+		return entry, err
+	}
+	if target := airlockTarget(served, decidedBy, target); target != nil {
+		entry.TargetKind, entry.TargetResources = target.Kind, audit.TargetResourcesOf(target.Resources)
+	}
+	return entry, nil
 }
 
 // ProxyPlaceholderGrant is the grant the broker minted the placeholder presented for, and "" when
@@ -833,8 +923,8 @@ func (m *Machine) ProxyPlaceholderGrant(ctx context.Context, presented string) (
 
 // airlockProjectRule is AirlockConnection's project rule over names, the airlock names a
 // connection may carry: a name tagged with a private project the credential no longer names, or
-// with a project Dispatch does not hold, ends the grant for good (projectNotNamed). A grant
-// holding no tagged name asks Dispatch nothing.
+// with a project Dispatch does not hold, ends the grant for good (projectNotNamed), under set's
+// fence (endFenced). A grant holding no tagged name asks Dispatch nothing.
 func (m *Machine) airlockProjectRule(ctx context.Context, grantID string, enr enrollmentRow, names []string, set *policy.Set) error {
 	facts, err := m.projectFacts(ctx, enr, names, set)
 	if err != nil || facts.states == nil {
@@ -852,7 +942,7 @@ func (m *Machine) airlockProjectRule(ctx context.Context, grantID string, enr en
 			return fmt.Errorf("%w: %s is tagged %s", err, name, project)
 		}
 		if reason != "" {
-			return m.endGrant(ctx, grantID, projectNotNamed(name))
+			return m.endFenced(ctx, set, facts, grantID, projectNotNamed(name))
 		}
 	}
 	return nil
@@ -889,6 +979,29 @@ type AirlockSecret struct {
 	// the federated token out (azureLoginSplit). Neither is a secret: the session is handed both
 	// in the clear.
 	Azure secrets.AzureLoginValue
+	// Target is what the proxy holds every call of this name to (proxyrules.Grant.Target, R12):
+	// the target its request names, for a grant the model judge decided (airlockTarget), and nil
+	// for every other grant and for a request that names none.
+	Target *proxyrules.Target
+}
+
+// airlockTarget projects the signed target of judged grants, candidates and effective judge-tier
+// Azure scopes. Owner handover preserves Azure confinement without changing the true decider.
+// Other owner-approved types retain their existing mint-time target behavior.
+func airlockTarget(served policy.Secret, decidedBy string, target record.Target) *proxyrules.Target {
+	_, judged := record.JudgeLogin(decidedBy)
+	azure := served.Type() == policy.TypeAzureLogin && served.Tier == policy.TierJudge && !served.PersonApprovesEveryRelease()
+	if target.Kind() == "" || !judged && !azure && !served.Candidate() {
+		return nil
+	}
+	if target.Resource.Kind == "" {
+		return &proxyrules.Target{Kind: record.TargetGitHubRepository, Resources: nonNil(target.Entries())}
+	}
+	resource := target.Resource.Name
+	if target.Resource.Kind == record.TargetAzureResourceGroup {
+		resource = target.Resource.Subscription + "/" + resource
+	}
+	return &proxyrules.Target{Kind: target.Resource.Kind, Resources: []string{resource}}
 }
 
 // AirlockValues runs the full release checks of Values - the record chain, the policy
@@ -914,11 +1027,31 @@ type AirlockSecret struct {
 // checks refuse is ended exactly as Values ends it, since they are the same checks, and a grant
 // whose chain fails is logged as Values logs it, under at=airlock (GrantChainInvalidMessage),
 // since the proxy refuses it GRANT_CHAIN_INVALID as the session's release does.
+//
+// It is fenced as Values is (Values, preflight, auditGrantUsed): every check and end runs under
+// the one set it captured and only while that set is the committed head's, with the head's shared
+// full validation younger than PolicyAgeLimit; a process behind takes its one catch-up load and
+// runs it again, and still behind answers policy.ErrPolicyStale, which the proxy answers 503. The
+// minted kinds' branch (mintedValues) releases a capability of oauthstore's tokens, not a policy
+// grant, and is no part of the fence.
 func (m *Machine) AirlockValues(ctx context.Context, grantID string) (map[string]AirlockSecret, string, error) {
 	if kind, id, minted := m.mintedKindOfGrant(grantID); minted {
 		return m.mintedValues(ctx, kind, id)
 	}
-	checked, err := m.checkRelease(ctx, grantID, "", "airlock")
+	type held struct {
+		values  map[string]AirlockSecret
+		version string
+	}
+	got, err := fenced(ctx, m, func(ctx context.Context) (held, error) {
+		values, version, err := m.airlockValues(ctx, m.Policy.Get(), grantID)
+		return held{values, version}, err
+	})
+	return got.values, got.version, err
+}
+
+// airlockValues is one run of AirlockValues under set, the set it captured.
+func (m *Machine) airlockValues(ctx context.Context, set *policy.Set, grantID string) (map[string]AirlockSecret, string, error) {
+	checked, err := m.preflight(ctx, set, grantID, "", "airlock")
 	if err != nil {
 		return nil, "", err
 	}
@@ -959,6 +1092,11 @@ func (m *Machine) AirlockValues(ctx context.Context, grantID string) (map[string
 		if profile := served.Profile; profile != nil && profile.GitHub != nil {
 			value.GitHubOperations = profile.GitHub.Operations
 		}
+		// The target the request recorded for this name, among the granted names readRelease
+		// read it from in the same order.
+		if i := slices.IndexFunc(checked.granted, func(g requestedSecret) bool { return g.name == released.name }); i >= 0 {
+			value.Target = airlockTarget(served, checked.decidedBy, checked.granted[i].target)
+		}
 		if served.ProjectChannels == policy.ProjectChannelsSlack {
 			if limited {
 				value.Limited, value.Channels = true, channels
@@ -970,8 +1108,10 @@ func (m *Machine) AirlockValues(ctx context.Context, grantID string) (map[string
 		values[released.name] = value
 	}
 	// The same grant.used row and line a session's own release writes, marked as the proxy's: the
-	// values did leave the broker, and an operator reading the trail must see that they did.
-	if err := m.auditGrantUsed(ctx, grantID, checked, grantUse{names: releasedNames(read), airlock: true}); err != nil {
+	// values did leave the broker, and an operator reading the trail must see that they did. The
+	// reason it records is redacted of each value this release read for the proxy.
+	use := grantUse{names: releasedNames(read), airlock: true, incarnation: m.Incarnation, redact: audit.NewRedactor(handedOut(read, nil))}
+	if err := m.auditGrantUsed(ctx, grantID, checked, use); err != nil {
 		m.giveBack(ctx, read)
 		return nil, "", err
 	}

@@ -1,0 +1,83 @@
+[
+  {
+    "name": "a tilde line inside a backtick fence",
+    "markdown": "## Summary\n\nText.\n\n```\n~~~\n## Requirements\n```\n\n## Requirements\n\nR1.\n",
+    "headings": ["Summary", "Requirements"],
+    "want": {
+      "Summary": "## Summary\n\nText.\n\n```\n~~~\n## Requirements\n```",
+      "Requirements": "## Requirements\n\nR1."
+    }
+  },
+  {
+    "name": "a shorter backtick line inside a longer fence",
+    "markdown": "## Summary\n\nText.\n\n````md\n```\n## Requirements\n```\n````\n\n## Requirements\n\nR1.\n",
+    "headings": ["Summary", "Requirements"],
+    "want": {
+      "Summary": "## Summary\n\nText.\n\n````md\n```\n## Requirements\n```\n````",
+      "Requirements": "## Requirements\n\nR1."
+    }
+  },
+  {
+    "name": "a closing line with text after it",
+    "markdown": "## Summary\n\nText.\n\n```\n``` not a closer\n## Requirements\n```\n\n## Requirements\n\nR1.\n",
+    "headings": ["Summary", "Requirements"],
+    "want": {
+      "Summary": "## Summary\n\nText.\n\n```\n``` not a closer\n## Requirements\n```",
+      "Requirements": "## Requirements\n\nR1."
+    }
+  },
+  {
+    "name": "a closing line with tabs after it",
+    "markdown": "## Summary\n\nText.\n\n```\n## Requirements\n```\t\t\nMore.\n\n## Requirements\n\nR1.\n",
+    "headings": ["Summary", "Requirements"],
+    "want": {
+      "Summary": "## Summary\n\nText.\n\n```\n## Requirements\n```\t\t\nMore.",
+      "Requirements": "## Requirements\n\nR1."
+    }
+  },
+  {
+    "name": "a fence with an info string",
+    "markdown": "## Summary\n\nText.\n\n```go\n## Requirements\n```\n\n## Requirements\n\nR1.\n",
+    "headings": ["Summary", "Requirements"],
+    "want": {
+      "Summary": "## Summary\n\nText.\n\n```go\n## Requirements\n```",
+      "Requirements": "## Requirements\n\nR1."
+    }
+  },
+  {
+    "name": "a line of 4 spaces and three backticks",
+    "markdown": "## Summary\n\nText.\n\n    ```\n## Requirements\n\nR1.\n",
+    "headings": ["Summary", "Requirements"],
+    "want": {
+      "Summary": "## Summary\n\nText.\n\n    ```",
+      "Requirements": "## Requirements\n\nR1."
+    }
+  },
+  {
+    "name": "an unclosed fence",
+    "markdown": "## Summary\n\nText.\n\n```\n## Requirements\n\nR1.\n",
+    "headings": ["Summary"],
+    "want": {
+      "Summary": "## Summary\n\nText.\n\n```\n## Requirements\n\nR1.",
+      "Requirements": ""
+    }
+  },
+  {
+    "name": "a heading after a closed fence",
+    "markdown": "## Summary\n\nText.\n\n~~~\n# Not a heading\n~~~\n\n## Requirements\n\nR1.\n",
+    "headings": ["Summary", "Requirements"],
+    "want": {
+      "Summary": "## Summary\n\nText.\n\n~~~\n# Not a heading\n~~~",
+      "Requirements": "## Requirements\n\nR1."
+    }
+  },
+  {
+    "name": "a backtick in a backtick opener's info string",
+    "markdown": "## Summary\n\nText.\n\n``` `x` is no info string\n## Requirements\n\nR1.\n",
+    "headings": ["Summary", "Requirements"],
+    "want": {
+      "Summary": "## Summary\n\nText.\n\n``` `x` is no info string",
+      "Requirements": "## Requirements\n\nR1."
+    }
+  }
+]

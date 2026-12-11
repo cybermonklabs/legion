@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipherclient"
@@ -57,13 +58,13 @@ func init() {
 		{command{"secret list", "agent-secrets secret list [--json]",
 			"List every agent secret, under the environment's cloud credential: its name, owner, tier, type,\nproject, project channels, max grant, default grant, whether it has a value, and its deletion\nonce it is deleted, with the earliest purge beside it on Secrets Manager; --json also prints\neach one's store, secret name, github-owners, requesters, scopes, admin mark, proxy kind, proxy\nnarrowing, whether it carries the project tags' rollback guard and the kinds' rollback guard,\nand its created and last-changed times where the store gives them. Name the store the rows are\nin."}, cmdSecretList},
 		{command{"secret show", "agent-secrets secret show NAME [--json]",
-			"Print an agent secret's name, store, secret name, owner, tier, type, github-owners,\nrequesters, scopes, admin mark, project, project channels, whether it carries the project\ntags' rollback guard, max grant, default grant, its created and last-changed times, its judge\nand guidance, its proxy kind and proxy narrowing, whether it carries the kinds' rollback\nguard, its deletion once it is deleted, with the earliest purge beside it on Secrets Manager,\nand its versions; --json prints those and whether it has a value. Never print its value."}, cmdSecretShow},
-		{command{"secret create", "agent-secrets secret create NAME --owner me|shared|EMAIL|group:EMAIL --tier agent|human [--type " + strings.Join(policy.Types, "|") + "|none] [--github-owners LOGINS] [--requesters LIST] [--scopes LIST] [--admin true] [--project KEY] [--project-channels slack] [--max-grant DURATION] [--default-grant session] [--judge SECONDS] [--guidance TEXT] [--proxy KIND] [--proxy-narrowed true]",
-			"Create an agent secret under the environment's cloud credential, then ask the broker to serve it.\n--owner me is the email of the person that credential names, and is refused where it names\nnone; --owner EMAIL names the owning person by email; --owner group:EMAIL names the owning\nGoogle group by its lowercase email. --project KEY makes it a secret of that\nDispatch project: a private project's secret goes only to a session that names the project.\n--project-channels slack marks a Slack bot token: a session whose credential names a private\nproject posts with it only to the Slack channels that project's owner named. Beside either,\nthe requesters tag also holds " + policy.RequestersRollbackGuard + ", which a broker from before\nthose tags refuses rather than serve the secret to every session. --judge SECONDS (1 to 900)\nlets the model judge decide a request for it, granting at most that long, against --guidance\nTEXT; a person decides any other. --proxy KIND names a kind of the broker's profiles\nfile: a session then gets a placeholder, and the broker's proxy puts the credential\ninto the calls the kind allows. --proxy-narrowed true marks a secret served only through\nits one profile, whose allow narrows the kind's. Beside either, the requesters tag also\nholds " + policy.KindsRollbackGuard + ", which a broker from before the kinds refuses rather\nthan release the secret as its value. Read its value from standard input, or\ntype it at a prompt with echo off."}, cmdSecretCreate},
+			"Print an agent secret's name, store, secret name, owner, tier, type, github-owners,\nrequesters, scopes, admin mark, project, project channels, whether it carries the project\ntags' rollback guard, max grant, default grant, its created and last-changed times, its\nguidance and target kind, its proxy kind and proxy narrowing, whether it carries the kinds'\nrollback guard, its deletion once it is deleted, with the earliest purge beside it on\nSecrets Manager, and its versions; --json prints those and whether it has a value. Never\nprint its value."}, cmdSecretShow},
+		{command{"secret create", "agent-secrets secret create NAME --owner me|shared|EMAIL|group:EMAIL --tier agent|judge|human [--type " + strings.Join(policy.Types, "|") + "|none] [--github-owners LOGINS] [--requesters LIST] [--scopes LIST] [--admin true] [--project KEY] [--project-channels slack] [--max-grant DURATION] [--default-grant session] [--guidance TEXT] [--target-kind " + strings.Join(record.TargetKinds, "|") + "] [--proxy KIND] [--proxy-narrowed true]",
+			"Create an agent secret under the environment's cloud credential, then ask the broker to serve it.\n--owner me is the email of the person that credential names, and is refused where it names\nnone; --owner EMAIL names the owning person by email; --owner group:EMAIL names the owning\nGoogle group by its lowercase email. --project KEY makes it a secret of that\nDispatch project: a private project's secret goes only to a session that names the project.\n--project-channels slack marks a Slack bot token: a session whose credential names a private\nproject posts with it only to the Slack channels that project's owner named. Beside either,\nthe requesters tag also holds " + policy.RequestersRollbackGuard + ", which a broker from before\nthose tags refuses rather than serve the secret to every session. --tier judge requires\nnonblank --guidance TEXT and --max-grant from 1s through 15m.\n--target-kind KIND declares the kind of target a request for it names, which a secret\nthe judge decides needs. --proxy KIND names a kind of the broker's profiles file:\na session then gets a placeholder, and the broker's proxy puts the credential into the\ncalls the kind allows. --proxy-narrowed true marks a secret served through one profile,\nwhose allow narrows the kind's. Beside either, the requesters tag also holds " + policy.KindsRollbackGuard + ",\nwhich a broker from before the kinds refuses rather than release the secret as its value.\nRead its value from standard input, or type it at a prompt with echo off."}, cmdSecretCreate},
 		{command{"secret set", "agent-secrets secret set NAME",
 			"Set a new agent-secret value under the environment's cloud credential. Then ask the broker to\nserve it. Read the value from standard input, or type it at a prompt with echo off.\nWhen the store's answer leaves open whether the write landed, this form says so, asks the broker\nto reread the secret, and exits 1; run this set again to be sure the value is stored, since\nsecret show reads no values."}, cmdSecretSet},
-		{command{"secret retag", "agent-secrets secret retag NAME [--owner me|shared|EMAIL|group:EMAIL] [--tier agent|human] [--type " + strings.Join(policy.Types, "|") + "|none] [--github-owners LOGINS|none] [--requesters LIST|none] [--scopes LIST|none] [--admin true|none] [--project KEY|none] [--project-channels slack|none] [--max-grant DURATION|none] [--default-grant session|none] [--judge SECONDS|none] [--guidance TEXT|none] [--proxy KIND|none] [--proxy-narrowed true|none]",
-			"Change an agent secret's owner, tier, type, GitHub owners, requesters, scopes, admin mark,\nproject, project channels, max grant, default grant, judge, guidance, proxy kind or proxy\nnarrowing under the environment's cloud credential. Then ask the broker to reread it.\nnone removes a type, GitHub owners, requesters, scopes, the admin mark, a project,\nproject channels, a max grant, a default grant, the judge, the guidance, the proxy kind\nor the proxy narrowing, in a retag of its own.\nWhile the secret carries a project or project channels, the requesters tag holds\n" + policy.RequestersRollbackGuard + " after its list, and --requesters none keeps it; it goes with\nthe last of those two tags. While it carries a proxy kind or proxy narrowing, the requesters\ntag holds " + policy.KindsRollbackGuard + " after its list and that guard, kept and taken out\nthe same way. An administrator changes a shared secret's owner and tier. This\nCLI cannot tell whether a requesters entry naming a service is one the deployment registers: it\nholds no list of them, so the broker's answer to the reread is what catches an unregistered name,\nprinting its refusal and its reason, and the retag exits 1 with the tag written."}, cmdSecretRetag},
+		{command{"secret retag", "agent-secrets secret retag NAME [--owner me|shared|EMAIL|group:EMAIL] [--tier agent|judge|human] [--type " + strings.Join(policy.Types, "|") + "|none] [--github-owners LOGINS|none] [--requesters LIST|none] [--scopes LIST|none] [--admin true|none] [--project KEY|none] [--project-channels slack|none] [--max-grant DURATION|none] [--default-grant session|none] [--guidance TEXT|none] [--target-kind " + strings.Join(record.TargetKinds, "|") + "|none] [--proxy KIND|none] [--proxy-narrowed true|none]",
+			"Change an agent secret's owner, tier, type, GitHub owners, requesters, scopes, admin mark,\nproject, project channels, max grant, default grant, guidance, target kind, proxy\nkind or proxy narrowing under the environment's cloud credential. Then ask the broker to\nreread it. none removes a type, GitHub owners, requesters, scopes, the admin mark, a\nproject, project channels, a max grant, a default grant, the guidance, the\ntarget kind, the proxy kind or the proxy narrowing, in a retag of its own.\nWhile the secret carries a project or project channels, the requesters tag holds\n" + policy.RequestersRollbackGuard + " after its list, and --requesters none keeps it; it goes with\nthe last of those two tags. While it carries a proxy kind or proxy narrowing, the requesters\ntag holds " + policy.KindsRollbackGuard + " after its list and that guard, kept and taken out\nthe same way. An administrator changes a shared secret's owner and tier. This\nCLI cannot tell whether a requesters entry naming a service is one the deployment registers: it\nholds no list of them, so the broker's answer to the reread is what catches an unregistered name,\nprinting its refusal and its reason, and the retag exits 1 with the tag written."}, cmdSecretRetag},
 		{command{"secret delete", "agent-secrets secret delete NAME",
 			"Schedule the agent secret NAME's deletion, restorable for 30 days, under the environment's\ncloud credential, then ask the broker to stop serving it at once.\nWhen the store's answer leaves open whether the write landed, this form says so, asks the broker\nto reread the secret, and exits 1; read whether it is deleted now with secret show."}, cmdSecretDelete},
 		{command{"secret restore", "agent-secrets secret restore NAME",
@@ -216,7 +217,7 @@ func secretFail(stderr io.Writer, form string, err error) int {
 }
 
 // secretFlagValues are the secret forms' flags that take a value.
-var secretFlagValues = map[string]bool{"owner": true, "tier": true, "type": true, "github-owners": true, "requesters": true, "scopes": true, "admin": true, "project": true, "project-channels": true, "max-grant": true, "default-grant": true, "judge": true, "guidance": true, "proxy": true, "proxy-narrowed": true}
+var secretFlagValues = map[string]bool{"owner": true, "tier": true, "type": true, "github-owners": true, "requesters": true, "scopes": true, "admin": true, "project": true, "project-channels": true, "max-grant": true, "default-grant": true, "guidance": true, "target-kind": true, "proxy": true, "proxy-narrowed": true}
 
 // secretFlags is form's flag set. The store credential comes from the environment, never a flag
 // (cmdSecret refuses --profile), so no form registers one for it.
@@ -674,7 +675,8 @@ func (s *secretSession) askReread(ctx context.Context, name string) (r Reread, u
 // proof could not be signed (signError), the broker did not accept it (401, a lapsed enrollment
 // the sign-in could not register again among them), or the broker could not check it (503
 // DATABASE_UNAVAILABLE, which it answers before it reads anything). A reread that ran and failed
-// (500, 503 REQUEST_ENDED), a name no secret can carry (400), a spent reread limit (429) and a
+// (500, 503 REQUEST_ENDED), one a broker process behind the committed policy revision could not
+// use (503 POLICY_STALE), a name no secret can carry (400), a spent reread limit (429) and a
 // broker that could not be reached are not: an unsigned call would meet each of them too.
 func proofFailed(err error) bool {
 	var unsigned *signError
@@ -689,25 +691,10 @@ func proofFailed(err error) bool {
 		refused.Status == http.StatusServiceUnavailable && refused.Code == "DATABASE_UNAVAILABLE"
 }
 
-// whoDecides is secret show's decides line: who decides a request for the key, so an agent can
-// meet the guidance on its first request. It reads the key's own tags and the broker's judge_keys
-// (GET /v1/settings), the live policy's answer, which holds while the tags are unchanged:
-//
-//   - an administrator's key or an Anthropic federation key is a person's, on the broker page,
-//     whatever its judge tag says, since a person approves every release of one
-//     (policy.Secret.PersonApprovesEveryRelease);
-//   - a key whose judge tag gives the judge seconds of it is the model judge's, up to those
-//     seconds, against its guidance, and its person's only if the judge cannot decide;
-//   - a source the broker serves only through profiles of other names (always so for a GitHub
-//     App's key) is not in judge_keys by its own name: the judge decides the profiles judge_keys
-//     names as made from it (JudgeKey.Source), on this key's tags;
-//   - a key that carries a judge tag the broker gives nothing of is a person's, and the line says
-//     so: the broker may serve no name from it, or be older than the judge tags and read none;
-//   - any other key is a person's, on the broker page.
-//
-// An agent-tier key is granted at once to a session its tags allow, so for one of those the line
-// says nobody decides, and names who decides any other session's request. The profile names are
-// text of the broker's answer, so they print through settings.words, as every such text does.
+// whoDecides names the controller the broker's current settings report, beside the stored tier.
+// Administrator and Anthropic federation keys always need a person. An agent-tier source keeps
+// automatic uses even when the settings name judge profiles of it. Broker-provided names print
+// through settings.words, like every other field of that answer.
 func whoDecides(view secretView, settings Settings) string {
 	judged := settings.JudgeKeys
 	entry, hasJudge := judged[view.Name]
@@ -729,8 +716,8 @@ func whoDecides(view secretView, settings Settings) string {
 	case hasJudge:
 		decides = fmt.Sprintf("the model judge, up to %s, against its guidance; the key's person only if the judge cannot decide", time.Duration(entry.Seconds)*time.Second)
 	case len(profiles) > 0:
-		decides = fmt.Sprintf("the model judge, up to %s, for the profiles made from this key (%s), against its guidance; the key's person only if the judge cannot decide", time.Duration(profileSeconds)*time.Second, settings.words(strings.Join(profiles, ", ")))
-	case view.Judge != "":
+		decides = fmt.Sprintf("the model judge, up to %s, for the profiles made from this key (%s), against their guidance; the key's person only if the judge cannot decide", time.Duration(profileSeconds)*time.Second, settings.words(strings.Join(profiles, ", ")))
+	case view.Tier == policy.TierJudge:
 		decides = "a person, on the broker page: the broker gives the judge nothing of this key now"
 	default:
 		decides = "a person, on the broker page"
@@ -1144,11 +1131,12 @@ type secretView struct {
 	// the broker refuses the secret for (policy.ReasonAdminMalformed), instead of hiding it as
 	// not-admin.
 	Admin string `json:"admin"`
-	// Judge and Guidance are the judge and guidance tags as the store holds them, "" for a
-	// secret carrying none (policy.TagJudge, policy.TagGuidance). Who decides a request for the
-	// key is secret show's own line, which reads the broker's answer beside them (whoDecides).
-	Judge    string `json:"judge"`
+	// Guidance is the source instruction as the store holds it, never a credential value.
 	Guidance string `json:"guidance"`
+	// TargetKind is the target tag as the store holds it, "" for a secret carrying none
+	// (policy.TagTarget): the kind of target a request for the key names, which a key the model
+	// judge decides declares, and which its judged grants are held to.
+	TargetKind string `json:"target_kind"`
 	// Proxy and ProxyNarrowed are the proxy and proxy-narrowed tags as the store holds them, ""
 	// for a secret carrying none (policy.TagProxy, policy.TagProxyNarrowed): the kind of the
 	// broker's profiles file the secret is served behind, and "true" for a secret served through
@@ -1209,7 +1197,7 @@ func (v secretView) withTags(tags map[string]string) secretView {
 	v.Owner, v.Tier = tags[policy.TagOwner], tags[policy.TagTier]
 	v.Type, v.GitHubOwners, v.MaxGrant, v.DefaultGrant = policy.TypeFromTags(tags), tags[policy.TagGitHubOwners], tags[policy.TagMaxGrant], tags[policy.TagDefaultGrant]
 	v.Scopes, v.Admin = tags[policy.TagScopes], tags[policy.TagAdmin]
-	v.Judge, v.Guidance = tags[policy.TagJudge], tags[policy.TagGuidance]
+	v.Guidance, v.TargetKind = tags[policy.TagGuidance], tags[policy.TagTarget]
 	v.Proxy, v.ProxyNarrowed = tags[policy.TagProxy], tags[policy.TagProxyNarrowed]
 	v.Requesters, v.RollbackGuard, v.KindsRollbackGuard = policy.SplitGuards(tags[policy.TagRequesters])
 	if project, tagged := tags[policy.TagProject]; tagged {
@@ -1360,7 +1348,7 @@ func cmdSecretShow(opts secretstore.WriterOptions, args []string, stdout, stderr
 	}
 	fmt.Fprintf(stdout, "name: %s\nstore: %s\nsecret_name: %s\nowner: %s\ntier: %s\ntype: %s\ngithub_owners: %s\nrequesters: %s\nscopes: %s\nadmin: %s\nproject: %s\nproject_channels: %s\nrollback_guard: %s\nmax_grant: %s\ndefault_grant: %s\ncreated: %s\nlast_changed: %s\n",
 		view.Name, view.Store, view.SecretName, orDash(view.Owner), orDash(view.Tier), orDash(view.Type), orDash(view.GitHubOwners), orDash(view.Requesters), orDash(view.Scopes), orDash(view.Admin), orDashPtr(view.Project), orDashPtr(view.ProjectChannels), rollbackGuard, orDash(view.MaxGrant), orDash(view.DefaultGrant), formatTime(view.Created), formatTime(view.LastChanged))
-	fmt.Fprintf(stdout, "judge: %s\nguidance: %s\ndecides: %s\n", orDash(view.Judge), orDash(view.Guidance), whoDecides(view, s.settings))
+	fmt.Fprintf(stdout, "guidance: %s\ndecides: %s\ntarget_kind: %s\n", orDash(view.Guidance), whoDecides(view, s.settings), orDash(view.TargetKind))
 	fmt.Fprintf(stdout, "proxy: %s\nproxy_narrowed: %s\nkinds_rollback_guard: %s\n", orDash(view.Proxy), orDash(view.ProxyNarrowed), kindsGuard)
 	switch {
 	case view.EarliestPurge != nil:
@@ -1392,7 +1380,7 @@ func cmdSecretCreate(opts secretstore.WriterOptions, args []string, stdout, stde
 	flagArgs, positional := splitArgs(args, secretFlagValues)
 	flags := secretFlags(form, stderr)
 	owner := flags.String("owner", "", "me (the email of the person your AWS or Google sign-in names), shared, a person's email, or group: and a Google group's lowercase email")
-	tier := flags.String("tier", "", "agent (its owner's agents use it without asking) or human (a person approves each use)")
+	tier := flags.String("tier", "", "agent (its owner's agents use it without asking), judge (the bounded model judge decides), or human (a person approves each use)")
 	// f is every tag flag's value, each registered straight into its field, so the tags the create
 	// writes and the command line it prints read the flags themselves (tagFlagTable).
 	var f tagFlags
@@ -1405,8 +1393,8 @@ func cmdSecretCreate(opts secretstore.WriterOptions, args []string, stdout, stde
 	flags.StringVar(&f.ProjectChannels, "project-channels", "", "slack: the secret is a Slack bot token, which a session or pod whose credential names a private Dispatch project spends only through the airlock, on a Slack post to a channel that project's owner named. Unset, no project's owner limits it")
 	flags.StringVar(&f.MaxGrant, "max-grant", "", "the longest grant duration this secret allows")
 	flags.StringVar(&f.DefaultGrant, "default-grant", "", "session: a request with no --ttl lasts until its session ends, not 12 hours")
-	flags.StringVar(&f.Judge, "judge", "", "whole seconds from 1 to 900: the model judge decides a request for this secret, granting at most that long, against its --guidance. Unset, a person decides it")
 	flags.StringVar(&f.Guidance, "guidance", "", "the instruction the model judge follows when it decides a request for this secret: when to grant it, in at most 2000 characters; on AWS Secrets Manager at most 256, of letters, digits, spaces and _ . : / = + - @")
+	flags.StringVar(&f.TargetKind, "target-kind", "", "the kind of target a request for this secret names, one of "+strings.Join(record.TargetKinds, ", ")+": a secret the model judge decides declares one, and the judge's grant of it reaches only the target its request names")
 	flags.StringVar(&f.Proxy, "proxy", "", "the kind of the broker's profiles file this secret is served behind, one lowercase word such as github or anthropic: a session gets a placeholder and the broker's proxy puts the credential into the calls the kind allows. Unset, the secret is released as its value")
 	flags.StringVar(&f.ProxyNarrowed, "proxy-narrowed", "", "true: the secret is served only through its one profile, whose allow narrows its kind's")
 	if err := flags.Parse(flagArgs); err != nil {
@@ -1450,10 +1438,10 @@ func cmdSecretCreate(opts secretstore.WriterOptions, args []string, stdout, stde
 		err = checkDefaultGrant(f.DefaultGrant, false)
 	}
 	if err == nil {
-		err = checkJudge(f.Judge, false)
+		err = checkGuidance(f.Guidance, false)
 	}
 	if err == nil {
-		err = checkGuidance(f.Guidance, false)
+		err = checkTargetKind(f.TargetKind, false)
 	}
 	if err == nil {
 		err = checkProxy(f.Proxy, false)
@@ -1485,7 +1473,7 @@ func cmdSecretCreate(opts secretstore.WriterOptions, args []string, stdout, stde
 	// read, so they are checked here rather than beside the flags — still before the value is
 	// read and before anything is written. The owner and tier go into the map above, so the
 	// tags the check weighs are the tags this create sends and the broker then reads.
-	if err := checkTagsFor(tags); err != nil {
+	if err := checkTagsFor(name, tags); err != nil {
 		return secretFailIn(stderr, form, s, err)
 	}
 	// The store's own limit on a tag value, which on AWS is shorter and narrower than the tag

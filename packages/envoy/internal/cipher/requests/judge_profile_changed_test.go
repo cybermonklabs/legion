@@ -32,10 +32,10 @@ func TestAProfileChangedRefusalNamesTheSourcesTagsItsFingerprintHolds(t *testing
 	taggedStored := policytest.Proxied(policytest.Secret("TAGGED_KEY", fixtureOperator, policy.TierHuman, "v"), "example")
 	app := policytest.TypeSecret("APP_KEY", fixtureOperator, policy.TierHuman, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
 	set := policytest.ProfiledCurrent(t, memory.New(judgedSource, plainSource, taggedSource, taggedJudgedSource, stored, taggedStored, app), policytest.KindsFile(
-		`{"name": "RELEASE_READ", "source": "RELEASE_PAT", "proxy": "github"}`,
+		`{"name": "RELEASE_READ", "source": "RELEASE_PAT", "proxy": "github", "target":"github-repository"}`,
 		`{"name": "PLAIN_READ", "source": "PLAIN_PAT", "proxy": "github"}`,
 		`{"name": "TAGGED_READ", "source": "TAGGED_PAT"}`,
-		`{"name": "TAGGED_JUDGED_READ", "source": "TAGGED_JUDGED_PAT"}`,
+		`{"name": "TAGGED_JUDGED_READ", "source": "TAGGED_JUDGED_PAT", "target":"github-repository"}`,
 		`{"name": "APP_READ", "source": "APP_KEY", "github": {"accounts": ["acme"], "permissions": {"metadata": "read"}}}`,
 	)).Get()
 	const changed = "'s profile changed since this grant was decided"
@@ -44,11 +44,11 @@ func TestAProfileChangedRefusalNamesTheSourcesTagsItsFingerprintHolds(t *testing
 	for _, c := range []struct {
 		row, name, decidedBy, want string
 	}{
-		{"behind its own proxy string, a source tagged judge now, a person's grant", "RELEASE_READ", fixtureOperator, "RELEASE_READ" + entry + "judge tag of its source key RELEASE_PAT"},
-		{"behind its own proxy string, a source with no judge tag now, the judge's grant", "PLAIN_READ", judge, "PLAIN_READ" + entry + "judge tag of its source key PLAIN_PAT"},
+		{"behind its own proxy string, a judge-tier source now, a person's grant", "RELEASE_READ", fixtureOperator, "RELEASE_READ" + entry + "tier or max-grant tag of its source key RELEASE_PAT"},
+		{"behind its own proxy string, a human source now, the judge's grant", "PLAIN_READ", judge, "PLAIN_READ" + entry + "tier or max-grant tag of its source key PLAIN_PAT"},
 		{"behind its own proxy string, a source with no judge tag now, a person's grant", "PLAIN_READ", fixtureOperator, "PLAIN_READ" + changed},
 		{"behind its source's proxy tag, a person's grant", "TAGGED_READ", fixtureOperator, "TAGGED_READ" + entry + "proxy tag of its source key TAGGED_PAT"},
-		{"behind its source's proxy tag, a source tagged judge now, a person's grant", "TAGGED_JUDGED_READ", fixtureOperator, "TAGGED_JUDGED_READ" + entry + "proxy or judge tag of its source key TAGGED_JUDGED_PAT"},
+		{"behind its source's proxy tag, a judge-tier source now, a person's grant", "TAGGED_JUDGED_READ", fixtureOperator, "TAGGED_JUDGED_READ" + entry + "proxy or tier or max-grant tag of its source key TAGGED_JUDGED_PAT"},
 		{"behind no kind, the judge's grant", "APP_READ", judge, "APP_READ" + changed},
 		{"a secret served by its own name behind its own proxy tag", "TAGGED_KEY", judge, "TAGGED_KEY" + changed + ": its entry in the profiles file, or its own proxy tag"},
 		{"a secret served by its own name behind no kind, the judge's grant", "PLAIN_KEY", judge, "PLAIN_KEY" + changed},

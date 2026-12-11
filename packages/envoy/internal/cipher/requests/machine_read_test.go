@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -420,7 +421,7 @@ func TestAJudgedRecordAndItsGrantNameTheJudge(t *testing.T) {
 	judge := record.JudgeActor(judgeModel)
 
 	judged := pendingJudgeable(t, m, session, key, "INFRA-1353 wants it", 600, "DEEL_API_KEY")
-	byTheJudge, err := m.ApplyJudgeDecision(t.Context(), *judged.RecordID, judgeModel, map[string]any{"verdict": "grant"})
+	byTheJudge, err := m.ApplyJudgeDecision(t.Context(), *judged.RecordID, judgeModel, audit.Judged{Verdict: "grant"}, m.scopeForDecision(t.Context(), *judged.RecordID))
 	if err != nil || byTheJudge.GrantID == "" {
 		t.Fatalf("ApplyJudgeDecision = %+v, %v; want a grant", byTheJudge, err)
 	}

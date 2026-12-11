@@ -131,7 +131,7 @@ func read(t *testing.T, r StoreRig, source string) string {
 	if err != nil {
 		t.Fatalf("Read(%s): %v", source, err)
 	}
-	return value
+	return value.Text
 }
 
 // onKey is ls.OnKey's answer, failing t on an error.
@@ -145,6 +145,27 @@ func onKey(t *testing.T, ls secretstore.Listing) bool {
 }
 
 var storeCases = []storeCase{
+	{"Read answers the value and version together after a rotation", func(t *testing.T, r StoreRig) {
+		ctx := context.Background()
+		r.Put(t, fixture("rotating-key", "first-value"))
+		first := listed(t, r, secretstore.ReadOptions{}, "rotating-key")[r.Prefix+"rotating-key"]
+		value, err := r.Store.Read(ctx, first.Source, secretstore.ReadOptions{})
+		if err != nil || value.Text != "first-value" || value.Version != first.Version {
+			t.Fatalf("Read = %+v, %v; want the first value and version %s", value, err, first.Version)
+		}
+		r.Put(t, fixture("rotating-key", "second-value"))
+		value = settle(t, "Read to answer the rotated value", func() (secretstore.Value, bool) {
+			got, err := r.Store.Read(ctx, first.Source, secretstore.ReadOptions{})
+			return got, err == nil && got.Text == "second-value"
+		})
+		second, err := r.Store.Describe(ctx, first.ID, secretstore.ReadOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if value.Version != second.Version {
+			t.Errorf("Read of the rotated value answered version %q; want %q, not listing version %q", value.Version, second.Version, first.Version)
+		}
+	}},
 	{"List answers each secret under the prefix with its tags, value state and source", func(t *testing.T, r StoreRig) {
 		fixtures := []Fixture{fixture("deel-api-key", "deel-value"), fixture("other-key", "other-value")}
 		for _, f := range fixtures {
@@ -252,7 +273,7 @@ var storeCases = []storeCase{
 		r.Put(t, fixture("deel-api-key", "second-value"))
 		settle(t, "Read("+first.Source+") to answer the new value", func() (int, bool) {
 			value, err := r.Store.Read(ctx, first.Source, secretstore.ReadOptions{})
-			return len(value), err == nil && value == "second-value"
+			return len(value.Text), err == nil && value.Text == "second-value"
 		})
 		second, err := r.Store.Describe(ctx, id, secretstore.ReadOptions{})
 		if err != nil {
@@ -276,6 +297,16 @@ var storeCases = []storeCase{
 			if want := id != r.Prefix+"off-key"; onKey(t, ls) != want {
 				t.Errorf("%s: OnKey %t, want %t", id, !want, want)
 			}
+			described, err := r.Store.Describe(context.Background(), id, secretstore.ReadOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if described.KeyReference != ls.KeyReference {
+				t.Errorf("%s: Describe key reference %q, List %q", id, described.KeyReference, ls.KeyReference)
+			}
+		}
+		if r.OffKey && byID[r.Prefix+"on-key"].KeyReference == byID[r.Prefix+"off-key"].KeyReference {
+			t.Error("the on-key and off-key fixtures lost their distinct raw key references")
 		}
 	}},
 	{"Unfilled is a create that waits for its value", func(t *testing.T, r StoreRig) {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
@@ -22,8 +23,8 @@ func TestAJudgesApprovalWhoseCommitAnswerWasLostLeavesOneRow(t *testing.T) {
 	t.Parallel()
 	const reason = "INFRA-12: rotate the deploy key"
 	lost := errors.New("unexpected EOF: the COMMIT's answer was lost")
-	failureRow := func(applied any, err error) map[string]any {
-		return map[string]any{"verdict": "approve", "applied": applied, "not_applied": err.Error()}
+	failureRow := func(applied audit.Applied, err error) audit.Judged {
+		return audit.Judged{Verdict: "approve", Applied: applied, NotApplied: new(err.Error())}
 	}
 	readFails := func(uint32) error { return errors.New("the read of the approval's row failed") }
 
@@ -31,7 +32,7 @@ func TestAJudgesApprovalWhoseCommitAnswerWasLostLeavesOneRow(t *testing.T) {
 		m, enr, key := newJudgeFixture(t)
 		req := pendingJudgeable(t, m, enr, key, reason, 600, "DEEL_API_KEY")
 		m.testCommitCut = func() error { return lost }
-		_, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"})
+		_, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "approve"}, m.scopeForDecision(t.Context(), *req.RecordID))
 		m.testCommitCut = nil
 		if !errors.Is(err, lost) || !errors.Is(err, ErrCommitUncertain) {
 			t.Fatalf("ApplyJudgeDecision with its COMMIT's answer lost = %v; want ErrCommitUncertain wrapping the lost answer's error", err)
@@ -39,7 +40,7 @@ func TestAJudgesApprovalWhoseCommitAnswerWasLostLeavesOneRow(t *testing.T) {
 		if got := readDecided(t, m, *req.RecordID); got.state != "granted" {
 			t.Fatalf("the request after the cut = %+v; want granted: the COMMIT applied", got)
 		}
-		res, err := m.LogJudged(t.Context(), *req.RecordID, judgeModel, failureRow(AppliedUnknown, err))
+		res, err := m.LogJudged(t.Context(), *req.RecordID, judgeModel, failureRow(audit.AppliedUnknown, err))
 		if err != nil || res.Write != JudgedAlreadyApplied {
 			t.Fatalf("LogJudged(applied unknown) after an approval that applied = %q, %v; want %q and nothing written", res.Write, err, JudgedAlreadyApplied)
 		}
@@ -51,7 +52,7 @@ func TestAJudgesApprovalWhoseCommitAnswerWasLostLeavesOneRow(t *testing.T) {
 	t.Run("the commit failed and did not apply", func(t *testing.T) {
 		m, enr, key := newJudgeFixture(t)
 		req := pendingJudgeable(t, m, enr, key, reason, 600, "DEEL_API_KEY")
-		res, err := m.LogJudged(t.Context(), *req.RecordID, judgeModel, failureRow(AppliedUnknown, fmt.Errorf("%w: %w", ErrCommitUncertain, lost)))
+		res, err := m.LogJudged(t.Context(), *req.RecordID, judgeModel, failureRow(audit.AppliedUnknown, fmt.Errorf("%w: %w", ErrCommitUncertain, lost)))
 		if err != nil || res.Write != JudgedWritten {
 			t.Fatalf("LogJudged(applied unknown) with no approval applied = %q, %v; want %q", res.Write, err, JudgedWritten)
 		}
@@ -64,7 +65,7 @@ func TestAJudgesApprovalWhoseCommitAnswerWasLostLeavesOneRow(t *testing.T) {
 		m, enr, key := newJudgeFixture(t)
 		req := pendingJudgeable(t, m, enr, key, reason, 600, "DEEL_API_KEY")
 		m.testLandedRead = readFails
-		res, err := m.LogJudged(t.Context(), *req.RecordID, judgeModel, failureRow(AppliedUnknown, lost))
+		res, err := m.LogJudged(t.Context(), *req.RecordID, judgeModel, failureRow(audit.AppliedUnknown, lost))
 		if err != nil || res.Write != JudgedAppliedUnknown {
 			t.Fatalf("LogJudged(applied unknown) whose read failed = %q, %v; want %q", res.Write, err, JudgedAppliedUnknown)
 		}
@@ -89,7 +90,7 @@ func TestAJudgesApprovalWhoseCommitAnswerWasLostLeavesOneRow(t *testing.T) {
 			cancel()
 			return context.Canceled
 		}
-		_, err := m.LogJudged(ctx, *req.RecordID, judgeModel, failureRow(AppliedUnknown, lost))
+		_, err := m.LogJudged(ctx, *req.RecordID, judgeModel, failureRow(audit.AppliedUnknown, lost))
 		m.testLandedRead = nil
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("LogJudged whose run ended during the read = %v; want the row's own transaction refused for the ended run (context.Canceled)", err)
@@ -107,7 +108,7 @@ func TestAJudgesApprovalWhoseCommitAnswerWasLostLeavesOneRow(t *testing.T) {
 		req := pendingJudgeable(t, m, enr, key, reason, 600, "DEEL_API_KEY")
 		m.testLandedRead = readFails
 		refused := fmt.Errorf("%w: the request now belongs to a private project", record.ErrNotApprover)
-		res, err := m.LogJudged(t.Context(), *req.RecordID, judgeModel, failureRow(false, refused))
+		res, err := m.LogJudged(t.Context(), *req.RecordID, judgeModel, failureRow(audit.AppliedFalse, refused))
 		if err != nil || res.Write != JudgedWritten {
 			t.Fatalf("LogJudged(applied false) for a refused approval = %q, %v; want %q, with no read", res.Write, err, JudgedWritten)
 		}

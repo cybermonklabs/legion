@@ -1,0 +1,14 @@
+# check: c-maintenance-prerequisite
+# must fail: migration-runner-backend-disposal
+--- a/packages/envoy/internal/cipher/store/migrate.go
++++ b/packages/envoy/internal/cipher/store/migrate.go
+@@ -184,7 +184,8 @@
+ func closeMigrationRunner(ctx context.Context, conn *pgxpool.Conn) {
+ 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), pgmigrate.LockTimeout)
+ 	defer cancel()
+-	_ = conn.Hijack().Close(cleanup)
++	_ = cleanup
++	conn.Release()
+ }
+ 
+ // applyNonTransactional takes the boot-compatible key only around the pre-build

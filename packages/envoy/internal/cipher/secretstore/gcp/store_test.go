@@ -185,8 +185,8 @@ func TestGCPDescribeAndRead(t *testing.T) {
 			t.Fatalf("Describe(%s) = %v, want ErrNotFound", name, err)
 		}
 	}
-	if v, err := store.Read(ctx, fakePrefix+"served", secretstore.ReadOptions{}); err != nil || v != "hello" {
-		t.Fatalf("Read(served) = %q, %v", strings.ReplaceAll(v, "hello", "[ok]"), err)
+	if v, err := store.Read(ctx, fakePrefix+"served", secretstore.ReadOptions{}); err != nil || v.Text != "hello" {
+		t.Fatalf("Read(served) = %q, %v", strings.ReplaceAll(v.Text, "hello", "[ok]"), err)
 	}
 	if _, err := store.Read(ctx, fakePrefix+"missing", secretstore.ReadOptions{}); !errors.Is(err, secretstore.ErrNotFound) {
 		t.Fatalf("Read(missing) = %v, want ErrNotFound", err)
@@ -539,7 +539,7 @@ func TestGCPReadDoesNotCacheAFailedCheck(t *testing.T) {
 	if _, err := store.Read(ctx, fakePrefix+"a", secretstore.ReadOptions{}); err == nil || errors.Is(err, secretstore.ErrNotFound) {
 		t.Fatalf("first Read through an outage = %v, want its error", err)
 	}
-	if v, err := store.Read(ctx, fakePrefix+"a", secretstore.ReadOptions{}); err != nil || v != "v" {
+	if v, err := store.Read(ctx, fakePrefix+"a", secretstore.ReadOptions{}); err != nil || v.Text != "v" {
 		t.Fatalf("second Read = %q, %v; want a fresh check that succeeds", v, err)
 	}
 }

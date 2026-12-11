@@ -5,9 +5,9 @@ sidebar:
   order: 13
 ---
 
-`packages/envoy/scripts/dev-broker.sh` creates a Postgres database of its own, builds the broker,
-its clients, `dev-oidc-issuer` and `dev-airlock-stands`, and writes a memory secrets file and a
-profiles file with the `github` kind, the `demo` namespace and the stack's declared profiles.
+`packages/envoy/scripts/dev-broker.sh` creates a Postgres database of its own.
+It builds the broker, its clients, `cipher-judge`, `dev-oidc-issuer` and `dev-airlock-stands`.
+It writes a memory secrets file and a profiles file with the `github` kind, the `demo` namespace and the stack's declared profiles.
 It starts `dev-airlock-stands` to serve GitHub locally for installation-token mints and proxied calls.
 It starts `dev-oidc-issuer` as the cluster's ServiceAccount token issuer and the broker's sign-in provider.
 The broker runs on a free port, trusts that issuer for both uses, and serves its proxy behind a TCP
@@ -39,7 +39,9 @@ One of the two alone is refused (exit 2).
 
 ## Start the stack
 
-With Docker the command is the script alone; this run used a Postgres server of its own:
+With Docker the command is the script alone.
+The output below records an earlier build of the script and broker, using a Postgres server of its own.
+Current differences are described after this historical record:
 
 ```console
 $ DEV_BROKER_POSTGRES_URL='postgres://<user>@<host>:<port>/<database>' bash packages/envoy/scripts/dev-broker.sh
@@ -117,6 +119,10 @@ dev-broker: ready.
   export PATH=/tmp/agent-secrets-dev.nkqDjj/bin:$PATH
 ...
 ```
+
+The current script builds seven binaries, including `cipher-judge`, but starts no judge.
+The current broker refuses model settings because `cipher-judge` reads them instead.
+Its `model judge` line reports `state: off` because `BROKER_API_ACCOUNTS` names no caller `judge` in this stack.
 
 The JSON lines are the broker's own log, which the script also keeps in
 `$DEV_BROKER_DIR/broker.log` ([Read the log and the metrics](#read-the-log-and-the-metrics)). The
@@ -763,7 +769,7 @@ writes it, and a memory secrets file whose secrets each name their kind in a `pr
 broker processes on one database, each with an API port and a proxy port of its own, behind one TCP
 front over both API ports and one over both proxy ports; one enrolled pod session, whose key
 directory the exports name and whose lease an `agent-secrets renew` keeps alive for as long as the
-stack runs, as a Legion worker pod's is; and the model judge on both brokers
+stack runs, as a Legion worker pod's is; and one `cipher-judge serve` process beside both brokers
 ([let the judge decide a request](#let-the-judge-decide-a-request)). Each broker takes its
 proxy's intermediate from the `ca` stand of `cmd/dev-proxy-stands`, which answers the certificate
 request a pod sends Certificate Authority Service under a test root of its own, so every call
@@ -915,40 +921,66 @@ this script started, drops its database and prints the workdir it kept.
 
 ## Let the judge decide a request
 
-The stack of the first section runs no model judge. The airlock stack runs one, on both broker
-processes. Three more stand-ins of `cmd/dev-proxy-stands` serve it: a model endpoint, a
-Dispatch holding one open issue, one done one and one answered ask, and a Compute Engine metadata
-server, where the broker mints the identity token it presents to the model. Its memory store says
-who decides each human-tier secret, in each secret's own tags:
+The stack of the first section builds `cipher-judge` but starts no model judge.
+The airlock stack starts one `cipher-judge serve` process after its two brokers answer behind the
+API front.
+Both brokers list its account as the caller `judge` and hold requests for it; no broker gets a
+model setting or `BROKER_JUDGE_TEST_SKIP_CHECKS`.
+Three more stand-ins of `cmd/dev-proxy-stands` serve the judge: a model endpoint, a Dispatch
+holding an open and a done issue of `ACME`, an open issue of `OTHER`, and one answered ask, and a
+Compute Engine metadata server, where the judge obtains the identity token it presents to the model.
+The stack maps its pod's account to `ACME` through `BROKER_EXCHANGE_ACCOUNTS`, so a request naming
+`AIRLOCK_DISPATCH_OPEN_ISSUE` passes the fixed check `issue`.
+A request naming no issue, an unknown issue, `AIRLOCK_DISPATCH_DONE_ISSUE` or
+`AIRLOCK_DISPATCH_OTHER_ISSUE` hands over to the key's owner with no model call and no refusal;
+its row says `issue`, with detail starting `no-key`, `not-found`, `done` or `project`.
+This applies to the probe and RUM keys too.
+The script writes the judge's admitted-keys file, waits for its `judge serving` line and prints a
+banner line `judge: pid <pid>, log <file>`.
+It exports `AIRLOCK_JUDGE_PID`, `AIRLOCK_JUDGE_LOG`, `AIRLOCK_JUDGE_BIN`,
+`AIRLOCK_JUDGE_ADMITTED_FILE`, `AIRLOCK_JUDGE_TOKEN_FILE` and `AIRLOCK_REVIEW_TOKEN_FILE`.
+
+Its memory store says who decides each human-tier secret, in each secret's own tags:
 
 | Secret | Its tags | Who decides a request for it |
 | --- | --- | --- |
-| `AIRLOCK_JUDGED_TOKEN` | `judge: 900` with `guidance`, owned by `ada@example.com` | The judge, against that guidance, for up to 900 seconds. |
-| `AIRLOCK_SECOND_JUDGED_TOKEN` | `judge: 600` with `guidance` of its own, owned by `ada@example.com` | The judge, against that guidance, for up to 600 seconds; a request for it beside `AIRLOCK_JUDGED_TOKEN` is decided by the judge for both, each against its own guidance, for the shorter of the two. |
-| `AIRLOCK_SHARED_TOKEN` | `judge: 900`, `owner=shared` | The judge, in the place of anyone who signs in. |
+| `AIRLOCK_JUDGED_TOKEN` | `judge: 900`, `target: github-repository`, with `guidance`, owned by `ada@example.com` | The judge, for a repository target and up to 900 seconds. |
+| `AIRLOCK_SECOND_JUDGED_TOKEN` | `judge: 600`, `target: github-repository`, with its own `guidance`, owned by `ada@example.com` | The judge, for a repository target and up to 600 seconds. |
+| `AIRLOCK_SHARED_TOKEN` | `judge: 900`, `target: github-repository`, `owner=shared` | The judge, for a repository target, in the place of anyone who signs in. |
+| `AIRLOCK_JUDGE_PROBE` | `judge: 900`, with its own `guidance`, no target kind | The judge; this name is exempt from declaring a target kind. |
+| `DATADOG_DISPATCH_RUM_READ` | `judge: 600`, with its own `guidance`, no target kind | The judge; this name is the other target-kind exemption. |
 | `AIRLOCK_ADMIN_TOKEN` | `judge: 900`, `admin: "true"` | `ada@example.com` on the broker page: the judge never decides an administrator's key. |
 | `AIRLOCK_UNJUDGED_TOKEN` | no `judge`, owned by `ada@example.com` | `ada@example.com` on the broker page. |
 
-Each of them is behind the kind `judged`, which binds a host, by its `proxy` tag, so no value the
-judge grants leaves the airlock. To give the judge another key, or change what it may grant, tag the key:
-`agent-secrets secret retag <NAME> --judge 900 --guidance 'grant k14-grant'`, then ask with
-`--ttl 15m`.
+These keys are behind the kind `judged`, so a value the judge grants does not leave the airlock.
+Ask for a kinded key alone with `--target "$AIRLOCK_JUDGE_TARGET"` (`acme-org/widgets`).
+A request without a target, or for two kinded judge keys together, goes to its person without a
+model call, since a request of two names cannot sign a target.
+The target kind is exported as `AIRLOCK_JUDGE_TARGET_KIND`.
+For calls under a judged grant, use
+`$AIRLOCK_JUDGE_API_URL/repos/$AIRLOCK_JUDGE_TARGET/ok`.
+That API hostname resolves to S in this stack and S's certificate covers it, so the call exercises
+the target rule's real GitHub host and repository route without reaching GitHub.
+To change what a stack key's judge may grant, change its `judge` and `guidance` tags and its
+admitted-keys entry together; a changed guidance digest needs a new admission
+([the model judge](/legion/broker/concepts/#the-model-judge)).
 
 `agent-secrets secret show "$AIRLOCK_JUDGED_SECRET"` prints the same: its `decides:` line names the
 judge, and its `guidance:` line the text the judge decides on, `$AIRLOCK_JUDGE_GUIDANCE`. Ask for it
 with a reason that meets that guidance:
 
 ```sh
-agent-secrets request "$AIRLOCK_JUDGED_SECRET" --ttl 10m \
-  --reason "the stack check run k10 reaches s.airlock.test for $AIRLOCK_DISPATCH_OPEN_ISSUE" --wait 60s
+agent-secrets request "$AIRLOCK_JUDGED_SECRET" --target "$AIRLOCK_JUDGE_TARGET" --ttl 10m \
+  --reason "the stack check run k10 reaches the target for $AIRLOCK_DISPATCH_OPEN_ISSUE"
 ```
 
 While the judge decides, the request carries `judge_deciding` and no page, and it is on nobody's
 list. `agent-secrets status <request id>` then names the judge as the decider,
-`decided_by: judge:$AIRLOCK_JUDGE_MODEL`, and the broker that decided it logs one line,
+`decided_by: judge:$AIRLOCK_JUDGE_MODEL`, and the judge's own log (`AIRLOCK_JUDGE_LOG`) has
 `broker judge: wrote a verdict`, with the verdict — what became of the request: `granted`,
-`refused` or `handed to the person` — each key's call (`calls=<key>:granted|denied|failed`), the
-model's reason and, where a check stopped the run, the check that failed. The same verdict is one
+`refused` or `handed to the person` — each key's call (`calls=<key>:granted|denied|person|failed`),
+the model's reason and, where a check stopped the run, the check that failed. The broker logs
+`broker judge: committed a verdict` and writes the same verdict as one
 `request.judged` row in the `audit` table
 ([Concepts](/legion/broker/concepts/#the-model-judge)). What the model was sent is at its
 recording route, `$AIRLOCK_MODEL_RECORDS`, and what Dispatch was asked at
@@ -957,22 +989,26 @@ written.
 
 The model stand grants until something tells it otherwise. A `POST` to
 `$AIRLOCK_MODEL_ANSWER_URL` sets what it answers from then on:
-`{"verdict": "deny", "reason": "…"}` for the other verdict, which refuses the request for good,
-`{"text": "…"}` for a reply that is no such object, and `{"delay": "30s"}` for an answer that
-never arrives inside the judge's 20 seconds, alone or beside either of the others. A reply that is
-no verdict, and one that never arrives, hand the request to `ada@example.com` once, as an ordinary
-card.
+`{"verdict": "deny", "reason": "…"}` refuses the request for good,
+`{"verdict": "person", "reason": "…"}` leaves it to its person,
+`{"text": "…"}` gives a reply that is no verdict, and `{"delay": "30s"}` makes an answer miss the
+judge's 20-second bound, alone or beside either of the others.
+A reply that is no verdict, and one that never arrives, hand the request to `ada@example.com`
+once, as an ordinary card.
 
-Starting the stack with `--judge-skip-checks` sets `BROKER_JUDGE_TEST_SKIP_CHECKS`: the judge
-still makes every check and records each, and none of them holds a request back, so the model is
-asked about a request a check would have stopped. It is the negative control of those checks, and
-a broker refuses it on a production start. `packages/envoy/scripts/judge-check.sh --help` lists
+Starting the stack with `--judge-skip-checks` sets `BROKER_JUDGE_TEST_SKIP_CHECKS` on
+`cipher-judge`, not on a broker: the judge still makes every check and records each, and none
+holds a request back, apart from the admitted-keys gate.
+This is the negative control of those checks.
+The judge exits 1 beside a production store (`test_store: false`); the broker refuses that
+setting in its own environment on every start.
+`packages/envoy/scripts/judge-check.sh --help` lists
 the checks that script drives end to end, each on a stack of its own, printing what it observed
 beside what the check expected.
 
 ## Stop
 
-1. In the first shell, press Ctrl-C: the script stops the broker, its proxy's front, `dev-oidc-issuer` and the stand-ins, drops its
+1. In the first shell, press Ctrl-C: the script stops the broker (the airlock stack, both brokers and `cipher-judge`), its fronts, `dev-oidc-issuer` and the stand-ins, drops its
    database, and prints the workdir it kept. A token the issuer minted verifies nowhere else, and no
    longer verifies once it stops.
 2. In the second shell, leave the registered session (`exit`), then stop the helper: `kill %1`.
@@ -1005,13 +1041,14 @@ spent at, an AWS service that verifies Signature Version 4, and Anthropic's Admi
 `api.anthropic.com`. Each of S, T, the Microsoft and AWS stands is a `.test` name no resolver
 answers, and the Admin API stand stands in for Anthropic's own name; `BROKER_AIRLOCK_TEST_RESOLVE`
 and `BROKER_AIRLOCK_TEST_DIAL_ALLOW` point each at one loopback address of its own, so the proxy
-reaches those and refuses every other private address, as it does in production. The judge's own
-run — its six checks, its model call for each key and
-what it writes — is real as well, and three more of that command's stands serve it, on loopback
-addresses the broker reaches directly rather than through the proxy: a model endpoint that
-answers whatever was last set for it, a Dispatch holding one open issue, one done one and one
-answered ask on the open one, and a
-metadata server that mints the broker's identity token and answers its access token. Two more,
+reaches those and refuses every other private address, as it does in production.
+The judge's own process, its six checks, issue and target checks and admitted-keys gate, its model
+call for each key and its verdict post to the broker are real as well.
+The row records the six, `dispatch` on a failed read, `issue`, `target`, then `admitted`.
+Three more of that command's stands serve it, on loopback addresses the judge reaches directly
+rather than through the proxy: a model endpoint that answers whatever was last set for it, a
+Dispatch holding the three issues and answered ask above, and a metadata server that mints the
+judge's identity token and answers an access token. Two more,
 also reached directly, are where an `anthropic-federation` secret is minted: IAM's
 generateIdToken and Anthropic's token exchange. The profiles file the script writes stands in for
 the deployment's own, which lives in the deployment's repository. The `ca` stand stands in for the

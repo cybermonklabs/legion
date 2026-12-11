@@ -1,19 +1,28 @@
 package requests
 
 import (
+	"context"
+	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/audit"
+	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
 func TestAzureLoginReleaseIsDisabledWithoutConfiguredSecret(t *testing.T) {
@@ -35,7 +44,7 @@ func TestAzureLoginReleaseIsDisabledWithoutConfiguredSecret(t *testing.T) {
 		Minters: map[string]Minter{policy.TypeAzureLogin: (secrets.AzureLogin{TokenFile: file}).Mint},
 	}
 	secret := set.Secrets["AZURE_LOGIN"]
-	value, _, err := machine.release(t.Context(), requestedSecret{name: secret.Name, source: secret.Source, decision: policy.Approval}, secret)
+	value, _, _, err := machine.release(t.Context(), requestedSecret{name: secret.Name, source: secret.Source, decision: policy.Approval}, secret, secrets.AzureAuthHumanTier)
 	if value.Value != "" || !errors.Is(err, ErrMintFailed) || secrets.MintErrorClass(err) != "refused" {
 		t.Fatalf("release returned class %s, value present %t; want refused mint and no token", secrets.MintErrorClass(err), value.Value != "")
 	}
@@ -97,7 +106,11 @@ func TestAzureLoginReleaseUsesThePolicySecretNameAndTier(t *testing.T) {
 				Secrets: local,
 				Minters: map[string]Minter{policy.TypeAzureLogin: (secrets.AzureLogin{TokenFile: file, SecretName: "AZURE_LOGIN"}).Mint},
 			}
-			value, _, err := machine.release(t.Context(), granted, secret)
+			auth := secrets.AzureAuthNone
+			if secret.Tier == policy.TierHuman && granted.decision == policy.Approval {
+				auth = secrets.AzureAuthHumanTier
+			}
+			value, _, _, err := machine.release(t.Context(), granted, secret, auth)
 			if row.allowed {
 				var got map[string]string
 				if err != nil || json.Unmarshal([]byte(value.Value), &got) != nil || got["federated_token"] != token {
@@ -124,7 +137,7 @@ func TestAnAzureLoginSplitCarriesTheApplicationAndTenantItsDocumentNames(t *test
 		t.Fatal(err)
 	}
 	minted, err := (secrets.AzureLogin{TokenFile: file, SecretName: "AZURE_LOGIN"}).Mint(t.Context(), secrets.MintRequest{
-		Name: "AZURE_LOGIN", Source: "AZURE_LOGIN", HumanTier: true, Value: `{"tenant_id":"the-tenant","client_id":"the-application"}`,
+		Name: "AZURE_LOGIN", Source: "AZURE_LOGIN", AzureAuth: secrets.AzureAuthHumanTier, Value: `{"tenant_id":"the-tenant","client_id":"the-application"}`,
 	})
 	if err != nil {
 		t.Fatalf("Mint: %v", err)
@@ -195,6 +208,224 @@ func TestAnAzureLoginThatNamesNoApplicationOrTenantIsReleasedNowhere(t *testing.
 				if strings.Contains(words, held) {
 					t.Errorf("the refusal %q carries %q, which the document holds", words, held)
 				}
+			}
+		})
+	}
+}
+
+func TestAzureLoginMintAuthDerivation(t *testing.T) {
+	t.Parallel()
+	azure, err := record.ParseTarget([]string{azureRGA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := record.ParseTarget([]string{googlePA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name, tier, decider, way   string
+		target                     record.Target
+		narrowed, admin, automatic bool
+		want                       secrets.AzureAuth
+	}{
+		{name: "human approved", tier: policy.TierHuman, decider: fixtureOperator, want: secrets.AzureAuthHumanTier},
+		{name: "judge signed group", tier: policy.TierJudge, decider: record.JudgeActor(judgeModel), way: proxyrules.WayExchange, target: azure, want: secrets.AzureAuthScopedAirlock},
+		{name: "owner signed group", tier: policy.TierJudge, decider: fixtureOperator, way: proxyrules.WayExchange, target: azure, want: secrets.AzureAuthScopedAirlock},
+		{name: "owner with no target", tier: policy.TierJudge, decider: fixtureOperator, way: proxyrules.WayExchange, want: secrets.AzureAuthScopedAirlock},
+		{name: "direct agent", tier: policy.TierAgent, decider: fixtureOperator, way: proxyrules.WayExchange, target: azure},
+		{name: "unproxied judge", tier: policy.TierJudge, decider: fixtureOperator, target: azure},
+		{name: "non-exchange judge", tier: policy.TierJudge, decider: fixtureOperator, way: proxyrules.WaySwap, target: azure},
+		{name: "judge with no target", tier: policy.TierJudge, decider: record.JudgeActor(judgeModel), way: proxyrules.WayExchange},
+		{name: "non-Azure target", tier: policy.TierJudge, decider: fixtureOperator, way: proxyrules.WayExchange, target: other},
+		{name: "narrowed delivery", tier: policy.TierJudge, decider: fixtureOperator, way: proxyrules.WayExchange, target: azure, narrowed: true},
+		{name: "administrator", tier: policy.TierJudge, decider: fixtureOperator, way: proxyrules.WayExchange, target: azure, admin: true},
+		{name: "automatic decision", tier: policy.TierHuman, decider: fixtureOperator, automatic: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			const name = "AZURE_LOGIN"
+			set := policy.NewSet(map[string]policy.Secret{name: {Name: name, Source: policy.TypeSource(policy.TypeAzureLogin, "memory/source"), Tier: row.tier, MaxGrant: 15 * time.Minute, Admin: row.admin}})
+			g := requestedSecret{name: name, decision: policy.Approval, target: row.target}
+			if row.automatic {
+				g.decision = policy.Automatic
+			}
+			var binding *proxyrules.Binding
+			if row.way != "" {
+				binding = &proxyrules.Binding{Way: row.way}
+			}
+			want := releaseRead{}
+			if row.narrowed {
+				want.narrowing = &GitHubAppNarrowing{}
+			}
+			got := (&Machine{}).azureMintAuth(grantRelease{set: set, decidedBy: row.decider}, g, binding, want)
+			if got != row.want {
+				t.Fatalf("azureMintAuth = %d; want %d", got, row.want)
+			}
+		})
+	}
+}
+
+func signAzureReleaseRequest(t *testing.T, m *Machine, key *ecdsa.PrivateKey, name string, locations ...string) string {
+	t.Helper()
+	lifetime := 600
+	signed, err := record.Sign(key, m.Audience, record.SecretDetails([]string{name}, locations), "ACME-1353: read the resource group", "", &lifetime, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return signed
+}
+
+func TestAzureLoginReleaseMatrix(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, tier                                  string
+		profile, judged, noTarget, refused, pending bool
+	}{
+		{name: "human source", tier: policy.TierHuman},
+		{name: "human profile", tier: policy.TierAgent, profile: true},
+		{name: "direct agent", tier: policy.TierAgent, refused: true},
+		{name: "judge signed group", tier: policy.TierJudge, judged: true},
+		{name: "owner signed group", tier: policy.TierJudge},
+		{name: "owner with no target", tier: policy.TierJudge, noTarget: true},
+		{name: "judge profile signed group", tier: policy.TierAgent, profile: true, judged: true},
+		{name: "pending", tier: policy.TierJudge, pending: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			m, enr, key, _ := newFixture(t)
+			m.AirlockProxyURL, m.ProxyRoots = testProxyURL, func() string { return testCACertificate }
+			const sourceName = "AZURE_SOURCE"
+			name, owner := sourceName, fixtureOperator
+			if row.refused {
+				owner = otherPerson
+			}
+			source := policytest.TypeSecret(sourceName, owner, row.tier, policy.TypeAzureLogin, policytest.TypeValue(policy.TypeAzureLogin))
+			source.Tags[policy.TagProxy], source.Tags[policy.TagMaxGrant] = "azure", "15m"
+			if row.tier == policy.TierJudge {
+				source.Tags[policy.TagGuidance], source.Tags[policy.TagTarget] = "grant the resource read", record.TargetAzureResourceGroup
+			}
+			fixtureStore(m).Put(source)
+			var profiles []string
+			if row.profile {
+				name = "AZURE_PROFILE"
+				tier := policy.TierHuman
+				if row.judged {
+					tier = policy.TierJudge
+				}
+				profile := `{"name":"AZURE_PROFILE","source":"AZURE_SOURCE","tier":"` + tier + `"`
+				if row.judged {
+					profile += `,"guidance":"grant the resource read","target":"azure-resource-group"`
+				}
+				profiles = append(profiles, profile+`}`)
+			}
+			rollProfiles(t, m, policytest.KindsFileOf(`[{"name":"azure","hosts":["login.microsoftonline.com","management.azure.com"],"ways":["exchange"]}]`, profiles...))
+			m.JudgeRemote = true
+			file := filepath.Join(t.TempDir(), "azure-token")
+			const token = "ey" + "JhbGciOiJSUzI1NiJ9.ey" + "JleHAiOjQxMDI0NDQ4MDB9.c2lnbmF0dXJl"
+			if err := os.WriteFile(file, []byte(token), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			m.Minters = map[string]Minter{policy.TypeAzureLogin: func(ctx context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+				calls++
+				return (secrets.AzureLogin{TokenFile: file, SecretName: sourceName}).Mint(ctx, req)
+			}}
+			var locations []string
+			if !row.noTarget && (row.tier == policy.TierJudge || row.judged) {
+				locations = []string{azureRGA}
+			}
+			req, err := m.Create(t.Context(), enr, signAzureReleaseRequest(t, m, key, name, locations...), "")
+			if err != nil || req.RecordID == nil || req.State != "pending" {
+				t.Fatalf("Create = %+v, %v", req, err)
+			}
+			if row.pending {
+				if _, err := m.Values(t.Context(), req.ID, enr, ReleaseCall{}); err == nil {
+					t.Fatal("pending request released")
+				}
+				if _, _, err := m.AirlockValues(t.Context(), req.ID); err == nil {
+					t.Fatal("pending request released to airlock")
+				}
+				if calls != 0 {
+					t.Fatal("pending request reached minter")
+				}
+				return
+			}
+			var decision Decision
+			if row.judged {
+				decision, err = m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "grant"}, m.scopeForDecision(t.Context(), *req.RecordID))
+			} else {
+				if req.JudgeDeciding {
+					endHold(t, m, req.ID)
+				}
+				decision, err = m.ApplyDecision(t.Context(), *req.RecordID, true, owner)
+			}
+			if err != nil || decision.GrantID == "" {
+				t.Fatalf("approve = %+v, %v", decision, err)
+			}
+			released, err := m.Values(t.Context(), decision.GrantID, enr, ReleaseCall{})
+			if row.refused {
+				if !errors.Is(err, ErrMintFailed) {
+					t.Fatalf("agent release = %v; want mint refusal", err)
+				}
+				if _, _, err := m.AirlockValues(t.Context(), decision.GrantID); !errors.Is(err, ErrMintFailed) {
+					t.Fatalf("agent airlock release = %v", err)
+				}
+				return
+			}
+			if err != nil || released.Airlock == nil {
+				t.Fatalf("Values = %+v, %v", released, err)
+			}
+			var document map[string]string
+			wireValue := released.Airlock.Names[name].Value
+			if released.Values[name] != "" || json.Unmarshal([]byte(wireValue), &document) != nil || !strings.HasPrefix(document["federated_token"], placeholder.Prefix) || strings.Contains(wireValue, token) {
+				t.Fatal("session release must hold a federation placeholder, not the projected token")
+			}
+			password := released.Airlock.Names[name].Slots[SlotAzureFederated]
+			connection, err := m.AirlockConnection(t.Context(), password)
+			if err != nil {
+				t.Fatal(err)
+			}
+			others, err := m.ProxyGrantsOfEnrollment(t.Context(), enr, "", []string{name})
+			if err != nil || len(others) != 1 || !reflect.DeepEqual(others[0], connection) {
+				t.Fatalf("enrollment projection = %+v, %v; connection %+v", others, err, connection)
+			}
+			values, _, err := m.AirlockValues(t.Context(), decision.GrantID)
+			if err != nil || values[name].Slots[SlotAzureFederated] != token {
+				t.Fatalf("AirlockValues = %+v, %v", values, err)
+			}
+			var want *proxyrules.Target
+			if len(locations) > 0 {
+				want = &proxyrules.Target{Kind: record.TargetAzureResourceGroup, Resources: []string{"00000000-0000-4000-8000-000000000001/rg-a"}}
+			}
+			if !reflect.DeepEqual(values[name].Target, want) {
+				t.Fatalf("released target = %+v; want %+v", values[name].Target, want)
+			}
+			meta := connection.Names[name]
+			if connection.Judged != row.judged {
+				t.Fatalf("Judged = %t; want %t", connection.Judged, row.judged)
+			}
+			if want == nil {
+				if meta.TargetKind != "" || len(meta.TargetResources) != 0 {
+					t.Fatalf("fabricated target: %+v", meta)
+				}
+			} else if meta.TargetKind != want.Kind || !slices.Equal(meta.TargetResources, want.Resources) {
+				t.Fatalf("connection target = %+v; want %+v", meta, want)
+			}
+			if !row.judged && readDecided(t, m, *req.RecordID).decidedBy != owner {
+				t.Fatal("owner approval was relabeled as judged")
+			}
+			before := calls
+			forged := storetest.ForgeRequestSignature(t, m.Store, *req.RecordID)
+			if _, err := m.Store.Pool.Exec(t.Context(), `update requests set record_id=$2 where id=$1`, req.ID, forged); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.Values(t.Context(), decision.GrantID, enr, ReleaseCall{}); !errors.Is(err, ErrGrantChainInvalid) {
+				t.Fatalf("invalid chain Values = %v", err)
+			}
+			if _, _, err := m.AirlockValues(t.Context(), decision.GrantID); err == nil {
+				t.Fatal("invalid chain released to airlock")
+			}
+			if calls != before {
+				t.Fatal("invalid chain reached Azure authorization/minter")
 			}
 		})
 	}

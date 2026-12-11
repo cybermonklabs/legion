@@ -638,7 +638,7 @@ type deadlineRecordingReader struct {
 	left        time.Duration
 }
 
-func (r *deadlineRecordingReader) Read(ctx context.Context, source string, opts secretstore.ReadOptions) (string, error) {
+func (r *deadlineRecordingReader) Read(ctx context.Context, source string, opts secretstore.ReadOptions) (secretstore.Value, error) {
 	deadline, ok := ctx.Deadline()
 	r.mu.Lock()
 	r.hasDeadline = ok

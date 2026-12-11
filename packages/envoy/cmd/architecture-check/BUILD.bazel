@@ -19,7 +19,10 @@ go_binary(
 
 go_test(
     name = "architecture-check_test",
-    srcs = ["main_test.go"],
+    srcs = [
+        "coverage_harness_test.go",
+        "main_test.go",
+    ],
     data = [
         "//packages/envoy/internal/dispatch/architecture/notes:files_testdata_all",  # keep
     ],
@@ -29,6 +32,7 @@ go_test(
         "no-sandbox",
         "requires-network",
     ],  # keep
+    visibility = ["//.github/ci/jobs:__pkg__"],  # keep
     deps = [
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/architecture/notes",

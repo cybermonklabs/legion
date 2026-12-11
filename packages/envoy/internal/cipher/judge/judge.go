@@ -1,40 +1,57 @@
-// Package judge is the secrets broker's model judge: the background run that decides a pending
-// request for keys whose tags let it decide — every key that needs a decision carries a judge tag
-// (policy.TagJudge), and none an administrator's tag (requests.Machine.judgeDecides). A key the
-// session gets at once may stand beside them; it needs no decision, so the judge decides nothing
-// of it and its grant releases it with the rest. The broker holds such a request for the judge
-// (requests.judge_until): it is on no person's list and no person may decide it while the run
-// lasts. The judge grants it or refuses it, and a refusal is final; a run that cannot decide
-// hands the request to its person, once.
+// Package judge is the secrets broker's model judge, run as cipher-judge, a program of its own
+// beside cipherd (R1): the run that decides a pending request for effective judge-tier keys,
+// under their max-grant caps, never administrator keys. A key the
+// session gets at once may stand beside them; it needs no decision, so the judge decides nothing of
+// it and its grant releases it with the rest. cipherd holds such a request for the judge
+// (requests.judge_until): it is on no person's list and no person may decide it while the hold
+// lasts. The judge reads the requests cipherd holds, with the facts its checks read
+// (GET /v1/judge/held, Broker.Held), decides each, and posts one verdict for each run
+// (POST /v1/judge/verdicts, Broker.Verdict): cipherd grants it, refuses it, or hands it to its
+// person, in the decision's own transaction, and stays the only writer of grants (R2). A refusal is
+// final, and a run that cannot decide hands the request to its person, once.
 //
-// One run is one request. It makes six checks of its own before any model is asked — the judge
-// tag of every key it decides, the request's lifetime against each of those keys' judge
-// seconds, the tag policy re-read now (a key it decides must still need approval, and a key the
-// session got at once must still need none), whether a key has become an administrator's, what
-// the session has had withheld from it, and whether the request belongs to a private project —
-// and stops at the first that fails. Two of them refuse the request outright, since no grant could
-// follow: the policy now denies a key, or a key is withheld from the session. Every other failure
-// hands the request over. The judge never grants a private project's request, since its own token
-// names no person and may see no private project: the project check hands such a request to its
-// person, and the grant asks again (requests.Machine.decisionFacts). The refusal's own write asks
-// Dispatch nothing, so it stands whatever project the request belongs to; the checks that lead to
-// a refusal read Dispatch as every check does. A run whose checks pass reads what the reason
-// points at in Dispatch — the issue it names and the ask it cites — as data, and, if the machine
-// still shows the request pending (Runner.stillPending), puts each key it decides to one model
-// through packages/envoy/agentloop, in a call of its own (Runner.askEachKey): the call holds that
-// key's guidance as the instruction to follow, no other key's, and everything an agent wrote as
-// data to judge (D15). A request is granted only when every key's call grants; one that denies
-// refuses it. Grant is written with the approval itself, in one transaction, and deny with the
-// refusal itself; a model that gives no verdict for a key hands the request over.
+// One run is one request. It makes six checks of its own before any model is asked, each on the
+// facts the held answer gives of each name (wire.JudgeKeyChecks) — the eligibility of every key it
+// decides, the request's lifetime against each of those keys' judge seconds, the tag policy as
+// cipherd read it for the answer (a key it decides must still need approval, and a key the session
+// got at once must still need none), whether a key has become an administrator's, what the session
+// has had withheld from it, and whether the request belongs to a private project — and stops at the
+// first that fails. Two of them end the run with a refusal rather than a hand-over: the policy
+// now denies a key, or a key is withheld from the session. cipherd makes the judge's checks again
+// under its fenced policy before it commits that refusal: only a policy denial commits, as that
+// policy's own denial with its reason. A withheld key that policy leaves a person to approve goes
+// to its person instead. Every other failure hands the request over. The judge never grants a
+// private project's request, since its own token names no person and may see no private project:
+// the project check hands such a request to its person. A
+// run whose checks pass reads the issue the reason names in Dispatch, with its spec, plan and
+// recorded approvals, and makes the fixed check issue (R10): the reason names an issue key,
+// Dispatch holds that issue, it is not done, and its project is one the requester's credential
+// names (wire.JudgeHeldRecord.Projects). A request that fails it goes to its person with no model
+// call and no refusal; otherwise the run reads the cited ask as data. The target check (R12)
+// follows. The run then reads the request again
+// (Broker.Record), which a request cipherd no longer holds ends with nothing posted, and asks the
+// model only about keys the admitted-keys file names with their guidance digest, this judge's model
+// and its prompt digest (R8, the check admitted). It puts each key it decides to one model through
+// agentloop, in a call of its own (Runner.askEachKey): the call holds that key's guidance
+// as the instruction to follow, no other key's, and everything an agent wrote as data to judge
+// (D15). Each call answers one of three words (R9): a request is granted only when every key's call
+// grants; one that denies refuses it; and one that answers person, gives no verdict, or grants with
+// a reason that names no issue of the request's, hands the whole request to its person.
 //
-// Nothing a run does is on a caller's path. A run that goes past its budget, and a broker that
-// stops serving under one, write nothing at all, and the hold then runs out, which hands the
-// request to its person (requests.JudgeHold).
+// The runs of one process are bounded (R3, bound.go): at most eight model calls at once, two runs
+// for each requester, a queue of sixteen, and one run for a record while its hold lasts. A
+// request one of those bounds stops goes to its person at once, with a verdict that names the
+// bound.
+//
+// Nothing a run does is on a requester's path. A run that goes past its budget, and a judge that
+// stops under one, post nothing at all, and the hold then runs out, which hands the request to its
+// person (requests.JudgeHold).
 package judge
 
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -44,69 +61,84 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
-	"github.com/sjawhar/envoy/internal/cipher/policy"
-	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // runBudget is how long one run has, taken on the run's clock (Options.Clock) when the run starts
 // (D9): the Dispatch phase, bounded at dispatchBound; then the ask read, made only when the reason
-// cites an ask and bounded at a dispatchBound of its own; and the model calls, one for each key the
-// run decides, made side by side and each bounded at modelBound (model.go), so they take one
-// modelBound however many keys a request names; with room left over for everything else a run asks
-// of the request machine.
+// cites an ask and bounded at a dispatchBound of its own; the read of the request again; and the
+// model calls, one for each key the run decides, made side by side and each bounded at modelBound
+// (model.go), so they take one modelBound however many keys a request names; with room left over
+// for the verdict's post.
 const runBudget = 35 * time.Second
 
-// dispatchBound is how long one read of Dispatch has. The Dispatch phase is one: every read of
-// Dispatch before the ask — the policy check's (Requests.JudgePolicy reads what Dispatch holds of
-// a tagged name), the project check's (Requests.JudgeProject) and both of Runner.issue's GETs —
-// runs under one requests.JudgeDispatchOn, armed on the run's clock, so they share one bound. It
-// is requests.JudgeDispatchBound, the bound the decision's own reads of Dispatch run under too.
-// Runner.ask's own GET gets a bound of its own, because it is a second read and not part of the
-// first.
+// dispatchBound is how long one read of Dispatch has. The Dispatch phase is one: both of
+// Runner.issue's reads, the issue's own GET and then its spec, plan and asks side by side, run
+// under one dispatchPhase, armed on the run's clock, so they share one bound. It is the bound
+// cipherd's own reads of Dispatch for the judge run under (requests.JudgeDispatchBound), the held
+// answer's facts and the decision's reads alike. Runner.ask's own GET gets a bound of its own,
+// because it is a second read and not part of the first.
 //
 // The bounds sit together because they have to add up: two of 5 seconds and modelBound's 20 of
 // the 35 runBudget gives leave the run 5 seconds after the worst case, a Dispatch phase and an ask
 // read that each spend their whole bound and a model call that then times out. In those 5 seconds
-// the run reads the request's state (JudgeRequestState), and an approval makes its reads of
-// Dispatch before its transaction (ApplyJudgeDecision) under the same bound, which the machine
-// arms on its own clock (requests.Machine's decisionReads) and which ends them
-// requests.JudgeRowReserve before the run does, then its transaction. The request.judged row
-// is written on a context of its own (Runner.write), so neither a slow Dispatch at the decision
-// nor the run's own deadline can leave a run that asked the model without its row: the one
-// outcome the audit trail exists to prevent.
+// the run reads the request again and posts its verdict, which cipherd commits. The verdict is
+// posted on a context of its own (rowContext), so the run's own deadline cannot leave a run that
+// asked the model without its verdict: the one outcome the audit trail exists to prevent.
 //
-// The per-call bounds of the two clients are backstops under this and not the phase's bound:
-// cmd/cipherd's judgeDispatchTimeout is http.Client.Timeout, which is per Do, and Issue makes two
-// calls; the project-access client bounds each of its calls at 10 s, and a project read can make
-// one per project. Either client alone would let the phase run far past the arithmetic above, so
-// this deadline is the one that ends a stalled read of a run and the clients' are the backstops
-// behind it.
-const dispatchBound = requests.JudgeDispatchBound
+// The per-call bound of the Dispatch client (cmd/cipher-judge's dispatchTimeout,
+// http.Client.Timeout, which is per Do) is a backstop under this and not the phase's bound: Issue
+// makes four calls, so the client alone would let the phase run far past the arithmetic above.
+const dispatchBound = 5 * time.Second
 
-// maxJudgedLifetime is the longest grant lifetime the judge decides, whatever a key's judge tag
-// says: the bound of the class itself, which the policy load holds every judge tag to.
-const maxJudgedLifetime = policy.MaxJudgeSeconds * time.Second
+// rowReserve is the part of a run's time no read of Dispatch may spend: the Dispatch phase ends that
+// long before the run's end, so a read Dispatch is slow to answer fails while there is still time
+// to post the run's verdict, and the verdict's post has at least that long (rowContext). It is
+// cipherd's requests.JudgeRowReserve.
+const rowReserve = time.Second
+
+// maxJudgedLifetime is the class bound the policy loader holds every judge-tier cap to.
+// Keep this bound local: the standalone judge links neither broker policy nor its store.
+const maxJudgedLifetime = 15 * time.Minute
 
 // notFound is the state an issue or an ask is shown to the model in when Dispatch holds none
 // under the key or id the reason gave.
 const notFound = "not found"
 
-// The six checks a run makes before the model, in the order it makes them. These are the names
-// a request.judged row calls them by, so a reader of the row and a reader of this package see
-// one set of words.
+// The policy's answers for a name, as the held answer's facts spell them
+// (wire.JudgeKeyChecks.Outcome): policy.Automatic, policy.Approval and policy.Deny.
+const (
+	outcomeAutomatic = "automatic"
+	outcomeApproval  = "approval"
+	outcomeDeny      = "deny"
+)
+
+// The verdicts cipherd answers a committed verdict with (wire.JudgeVerdictResponse.Verdict) that a
+// run's line reads: requests.JudgedHandedOver and requests.AppliedUnknown.
+const (
+	answerHandedOver = "handed to the person"
+	answerUnknown    = "unknown"
+)
+
+// The six checks a run makes before the model, in the order it makes them, then the issue check of
+// R10 and the target check of R12. These are the names a request.judged row calls them by, so a
+// reader of the row and a reader of this package see one set of words.
 //
 // They read from the request outwards: what each key's tags give the judge, what the request
 // itself asks for, what the policy answers for each key now, what each key is, what this session has had
 // taken back, and the project each key belongs to. checkAdmin sits directly after checkPolicy
-// because the two are one read of the machine per key (Requests.JudgePolicy): the policy's
-// outcome and the key's admin tag come back together. Two of them refuse the request for good when
-// they fail — the policy denying a key, and a key withheld from the session — since no decision of
-// anyone's could grant it; the rest hand the request to its person, who may. checkProject comes
-// last, before the reads of what the reason points at, so that a private project's request costs
-// no Dispatch read of its issue or its ask: the judge leaves every such request to a person.
+// because the two are one read of cipherd's per key (wire.JudgeKeyChecks): the policy's
+// outcome and the key's admin tag come back together. Two of them end the run with a refusal when
+// they fail — the policy denying a key, and a key withheld from the session — which cipherd
+// commits only where its fenced policy denies one of the request's keys too, and never for a
+// withheld key that policy leaves a person to approve; the rest hand the request to its person.
+// checkProject comes last of the six, before the reads of what the reason points at, so that a
+// private project's request costs no Dispatch read of its issue or its ask. checkIssue and
+// checkTarget come after those reads and before the model: the judge decides only a request
+// naming an open issue of its requester's project and one target its keys can be held to.
+// The record's checks are the six, then dispatch (a failed read), issue and target, then admitted.
 const (
 	checkJudgeTag = "judge-tag"
 	checkLifetime = "lifetime"
@@ -114,164 +146,143 @@ const (
 	checkAdmin    = "admin"
 	checkWithheld = "withheld"
 	checkProject  = "project"
+	checkIssue    = wire.CheckIssue
+	checkTarget   = "target"
 	// checkDispatch is no check of the request: it is the run's read of what the reason points
 	// at, recorded as a failed check when a read fails, so the row says why the request went to
 	// its person.
 	checkDispatch = "dispatch"
 )
 
-// check is one check and what it found. Detail says what the check read, and is written for a
-// check that failed; a check that passed is its name and its result. Final is set on a failed
-// check that refuses the request for good, rather than handing it to its person.
-type check struct {
-	Check  string `json:"check"`
-	Passed bool   `json:"passed"`
-	Detail string `json:"detail,omitempty"`
-	Final  bool   `json:"final,omitempty"`
-}
-
-// Requests is what a run asks of the broker's request machine: the three questions it must ask
-// again before it decides, and the three writes a verdict makes. It is declared here, in the
-// consumer, so that this package depends on no concrete machine; *requests.Machine answers all
-// six, and requests imports nothing of this package.
-type Requests interface {
-	// JudgePolicy answers, for the enrollment that made a pending request, what the live
-	// policy says about one of its names at this moment: the decision policy.Set.Evaluate
-	// makes for that enrollment's requester, whether the name is withheld from the
-	// session, and whether a person approves every release of the secret
-	// (policy.Secret.PersonApprovesEveryRelease: true for a secret tagged admin: "true" and for an
-	// anthropic-federation secret). The judge asks the machine one question instead of reading the
-	// policy itself, because what a requester is — the person it acts for, the service its
-	// account still proves, and the names its operator took back from it — is read from the
-	// database and is the machine's to answer (requests.Machine.requester).
-	//
-	// The tag comes back beside the decision rather than from a read of the judge's own,
-	// because it is read off the very snapshot the decision was made against: a judge
-	// holding a policy.Set of its own could answer for one snapshot while deciding on
-	// another, and the promise an admin tag makes — that a person approves every release —
-	// is not one to leave to two reads that may disagree.
-	JudgePolicy(ctx context.Context, enrollmentID, name string) (now policy.Decision, withheld, admin bool, err error)
-
-	// JudgeProject answers whether the request of enrollmentID for name, signed with reason, is a
-	// private project's, which the judge must leave to a person: the secret's dispatch-project tag
-	// (policy.TagProject) names a private project or a key Dispatch holds no project for, or the
-	// credential that asked names a private project (a session's list, or the project a pod's
-	// operator entry maps it to), or any issue key the reason names is a private project's. Those
-	// are the private projects the person rule reads too (requests.Machine.HideUnseen), so the judge
-	// decides no request that rule hides from a full member. The rule is about private projects
-	// alone: a restricted member, who sees only the projects that list them, may still be unable to
-	// see a public project's request the judge decided. A request whose secret carries no tag,
-	// whose credential names no project and whose reason names no issue key answers false with no
-	// call to Dispatch, and a broker with no project-access client answers false for an untagged
-	// secret. The judge's own token names no person, so it may see no private project. ctx is the
-	// run's Dispatch phase, which dispatchBound bounds.
-	JudgeProject(ctx context.Context, enrollmentID, name, reason string) (private bool, err error)
-
-	// JudgeRequestState answers the state a decision would meet now for the record a run
-	// is judging: "pending" for a request still waiting, "expired" for one whose pending
-	// window has passed though the sweep has not written that yet, and the row's own word
-	// for one decided or cancelled. The run reads it immediately before the model call
-	// (Runner.stillPending), so a request that went away while the run was reading Dispatch
-	// costs no model call.
-	JudgeRequestState(ctx context.Context, recordID string) (state string, err error)
-
-	// ApplyJudgeDecision writes the approval and its request.judged row in one
-	// transaction, so a grant and the record of why it exists commit together or not at all.
-	ApplyJudgeDecision(ctx context.Context, recordID, modelID string, judged map[string]any) (requests.Decision, error)
-
-	// LogJudged writes the request.judged row of a run that decided nothing and hands the
-	// request to its person: it ends the judge's hold in the same transaction. That is a
-	// check that failed other than finally, a read of Dispatch that failed, a model that gave
-	// no verdict, and an approval the state machine then refused or could not make. It answers
-	// what it did: for a row saying an approval was not applied, nothing at all when that
-	// approval's own row is there (its COMMIT applied and only the answer was lost), and applied
-	// requests.AppliedUnknown when that could not be read. That last row ends no hold: the
-	// approval it could not read may still hold the request's row, so the hold runs out by
-	// itself (requests.JudgeHold) and only then is the request its person's. For a row it wrote,
-	// it answers the verdict it wrote, which it reads off the request's state as it writes.
-	LogJudged(ctx context.Context, recordID, modelID string, judged map[string]any) (requests.JudgedLog, error)
-
-	// DenyJudged ends a request the judge holds as the judge's refusal: the denial, why as
-	// its detail for the agent to read, and the request.judged row, in one transaction. It
-	// refuses a request the judge does not hold (requests.ErrJudgeHoldEnded).
-	DenyJudged(ctx context.Context, recordID, modelID string, judged map[string]any, why string) (requests.Decision, error)
-}
-
 // Options are what a Runner judges with.
 type Options struct {
-	// Policy is the broker's live policy, whose tags say which keys the judge may decide at all,
-	// for how long, and on what guidance (policy.Set.JudgeSeconds, policy.Secret.Guidance). A run
-	// reads it once, before the model (beforeTheModel), so the judge-tag and lifetime checks and
-	// the data the model is shown are of one snapshot.
-	Policy *policy.Current
+	// Broker is cipherd as the judge calls it: the requests it holds, the read of one again before
+	// the model, and the one verdict each run posts.
+	Broker Broker
 	// Dispatch is the read of what a request's reason points at, and Model the one model the
 	// run asks.
 	Dispatch Dispatch
 	Model    Model
-	// Requests is the machine a verdict is written through.
-	Requests Requests
-	// SkipChecks turns the six checks off as a bar: each is still made and still recorded,
-	// and none of them holds a request back, so the model is asked about a request a check
+	// Admitted is the admitted-keys file (JUDGE_ADMITTED_FILE): a run asks the model about a key
+	// only when it names the key with its guidance digest, Model's id and PromptDigest, and hands
+	// the request to its person otherwise (checkAdmitted). A nil Admitted admits no key.
+	Admitted *Admitted
+	// SkipChecks turns the six checks, issue and target off as a bar: each is still made and
+	// recorded, and none holds a request back, so the model is asked about a request a check
 	// would have stopped. It is the negative control of the judge's own checks and is for
-	// the broker's local stack alone (BROKER_JUDGE_TEST_SKIP_CHECKS).
+	// the broker's local stack alone (BROKER_JUDGE_TEST_SKIP_CHECKS): serve honours it only
+	// beside a development store (Serve). The admitted check is no check of the request and
+	// stays a bar. cipherd reads a check that failed for good in the verdict as a refusal
+	// whatever the model answered.
 	SkipChecks bool
 	// Clock is the time each bound the judge itself arms is armed on: the run's runBudget
-	// (Consider), its Dispatch phase (requests.JudgeDispatchOn), the ask read's dispatchBound
+	// (Runner.begin), the time a request's hold has left when the scheduler reads it
+	// (scheduler.offer), its Dispatch phase (dispatchPhase), the ask read's dispatchBound
 	// (Runner.ask), each model call's modelBound and its one retry's pause (Model.Ask, through
-	// agentloop.Request.Clock), and the deadline the run's request.judged row is written under
-	// (rowContext). The decision's own reads of Dispatch before its transaction
-	// (ApplyJudgeDecision) run under the same bound on the machine's own clock, which the machine
-	// arms (requests.Machine's decisionReads, on requests.Machine.Clock). A nil Clock is the wall
-	// clock.
+	// agentloop.Request.Clock), the deadline the run's verdict is posted under (rowContext), and
+	// serve's poll (Runner.Serve). A nil Clock is the wall clock.
 	Clock clock.Clock
 }
 
-// Runner judges the pending requests a broker hands it. New takes the broker's serving
-// lifetime, which every run hangs off, so the runs end when the broker does.
+// Runner judges the requests cipherd holds for the judge. New takes the program's serving
+// lifetime, which every run hangs off, so the runs end when the program does.
 type Runner struct {
 	ctx  context.Context
 	opts Options
+	// sched is the process's run scheduler (R3): every request Consider is handed goes through
+	// it, and it starts the runs, queues them or hands them over.
+	sched *scheduler
+	// runs is every run and hand-over in flight, which Serve waits for before it returns, so a
+	// verdict already being posted lands when the program stops.
+	runs sync.WaitGroup
 }
 
-// New is the runner for one broker. ctx is that broker's serving lifetime.
+// New is the runner of one judge process. ctx is that process's serving lifetime.
 func New(ctx context.Context, o Options) *Runner {
-	return &Runner{ctx: ctx, opts: o}
+	r := &Runner{ctx: ctx, opts: o}
+	r.sched = newScheduler(r.clock(), r.begin, r.handOver)
+	return r
 }
 
 // clock is the time a run's bounds are armed on: Options.Clock, or the wall clock when it is nil.
 func (r *Runner) clock() clock.Clock { return cmp.Or[clock.Clock](r.opts.Clock, clock.Real()) }
 
-// Consider starts one run for one pending request, on a goroutine of its own off the runner's
-// context, and returns at once: the request that created p is already answered, and nothing a run
-// does belongs on its path. The run ends runBudget from its start, or at the runner's own deadline
-// when that comes first, since the run's context ends there too, and its Dispatch phase and its
-// row's deadline are reckoned from that end. The end is armed on the run's clock and carried in
+// Consider offers one held request, as the held answer read it, to the process's scheduler and
+// returns at once. The scheduler starts its run, queues it, or hands it to its person with a
+// verdict that names the bound it met, and a record it has already taken while its hold lasts it
+// takes no more (scheduler.offer), however many polls answer it.
+func (r *Runner) Consider(rec wire.JudgeHeldRecord) {
+	r.sched.offer(newRequest(rec))
+}
+
+// begin starts one run of p on a goroutine of its own off the runner's context, under the
+// model-call slots the scheduler took for it, and calls done once the run has posted its verdict,
+// which frees them. The run ends runBudget from its start, or at the runner's own deadline when
+// that comes first, since the run's context ends there too, and its Dispatch phase and its
+// verdict's deadline are reckoned from that end. The end is armed on the run's clock and carried in
 // the run's context (runEnd), since a context a clock other than the wall clock made need not
 // report its deadline (a clocktest.Fake's does not).
 //
-// There is no bound on the runs in flight and no queue. A queue would leave a legitimate request
-// waiting while another request's model call ran, which is the wait the judge exists to take
-// away, and no load the broker has met needs one: a run is its Dispatch reads under two bounds,
-// one model call for each key it decides, made side by side, and one short transaction.
-func (r *Runner) Consider(p requests.PendingRequest) {
+// A request that waited in the queue is read again first (Broker.Record): one cipherd no longer
+// holds — its session cancelled it, a person decided it, its pending window or its hold passed
+// while it waited — leaves the queue with no run and no verdict, as one whose hold ended does
+// (scheduler.walk), and one it still holds is judged on its facts as cipherd reads them now. A
+// read that failed is no such answer, so the run goes on, on the facts it was offered with, and
+// its own read before the model records what it finds.
+func (r *Runner) begin(p request, queued bool, done func()) {
+	r.runs.Add(1)
 	go func() {
-		c := r.clock()
-		end := c.Now().Add(runBudget)
-		if deadline, ok := r.ctx.Deadline(); ok && deadline.Before(end) {
-			end = deadline
-		}
-		ctx, cancel := c.WithDeadline(r.ctx, end)
+		defer r.runs.Done()
+		defer done()
+		ctx, cancel := r.runContext(r.ctx)
 		defer cancel()
-		r.consider(context.WithValue(ctx, runEndKey{}, end), p)
+		if queued {
+			now, err := r.opts.Broker.Record(ctx, p.RecordID)
+			switch {
+			case errors.Is(err, ErrNotHolding):
+				slog.Info("broker judge: a queued request left the judge's hold before its run started; nothing is posted",
+					"record", p.RecordID, "request", p.RequestID, "reason", err)
+				return
+			case err == nil:
+				p = newRequest(now)
+			}
+		}
+		r.consider(ctx, p)
 	}()
 }
 
-// runEndKey is the key of the run's end in the context Consider gives the run.
+// runContext is the context one run is made under: parent's, ending runBudget from now on the
+// run's clock, or at parent's own deadline when that comes first, and carrying that end (runEnd).
+func (r *Runner) runContext(parent context.Context) (context.Context, context.CancelFunc) {
+	c := r.clock()
+	end := c.Now().Add(runBudget)
+	if deadline, ok := parent.Deadline(); ok && deadline.Before(end) {
+		end = deadline
+	}
+	ctx, cancel := c.WithDeadline(parent, end)
+	return context.WithValue(ctx, runEndKey{}, end), cancel
+}
+
+// handOver hands p to its person, on a goroutine of its own, with the verdict whose one failed
+// check is the process's bound p met (wire.CheckBound), its name as the check's detail. It asks
+// neither Dispatch nor the model.
+func (r *Runner) handOver(p request, bound string) {
+	r.runs.Add(1)
+	go func() {
+		defer r.runs.Done()
+		r.write(r.ctx, p, verdictRow{
+			checks: []wire.JudgeCheck{{Check: wire.CheckBound, Detail: bound}}, bound: bound, verdict: Verdict{Word: Deny},
+			scopeDigest: p.ScopeDigest, policyRevision: p.PolicyRevision,
+		})
+	}()
+}
+
+// runEndKey is the key of the run's end in the context begin gives the run.
 type runEndKey struct{}
 
-// runEnd is when the run whose context ctx is ends: the end Consider carries in it, on the run's
+// runEnd is when the run whose context ctx is ends: the end begin carries in it, on the run's
 // clock, which is runBudget from the run's start or the runner's own deadline when that comes
-// first; else the deadline ctx reports, as the context a caller other than Consider passes, such
+// first; else the deadline ctx reports, as the context a caller other than begin passes, such
 // as a test's own, does; else zero, for a run with no end of its own.
 func runEnd(ctx context.Context) time.Time {
 	if end, ok := ctx.Value(runEndKey{}).(time.Time); ok {
@@ -281,28 +292,127 @@ func runEnd(ctx context.Context) time.Time {
 	return end
 }
 
-// consider is one run, from the first check to the row it writes.
-func (r *Runner) consider(ctx context.Context, p requests.PendingRequest) {
+// dispatchPhase is the one bound a run's Dispatch phase runs under, armed on c for a run that ends
+// at end on c: ctx, ended dispatchBound from c's now or rowReserve before end, whichever comes
+// first; a zero end is a run with no end of its own. The run's end is given rather than read from
+// ctx, because a context a clock other than the wall clock made need not report its deadline (a
+// clocktest.Fake's does not).
+func dispatchPhase(ctx context.Context, c clock.Clock, end time.Time) (context.Context, context.CancelFunc) {
+	deadline := c.Now().Add(dispatchBound)
+	if !end.IsZero() && end.Add(-rowReserve).Before(deadline) {
+		deadline = end.Add(-rowReserve)
+	}
+	return c.WithDeadline(ctx, deadline)
+}
+
+// consider is one run, from the first check to the verdict it posts.
+func (r *Runner) consider(ctx context.Context, p request) {
 	if ctx.Err() != nil {
 		return
 	}
-	checks, data := r.beforeTheModel(ctx, p)
-	row := verdictRow{checks: checks, verdict: Verdict{Word: Deny}}
-	if firstFailure(checks) == nil || r.opts.SkipChecks {
-		if row.notPending = r.stillPending(ctx, p); row.notPending == "" {
-			row.asked = true
-			row.calls = r.askEachKey(ctx, data)
-			row.verdict, row.usage, row.raw, row.err = combine(row.calls)
-		}
-	}
-	r.write(ctx, p, row)
+	r.write(ctx, p, r.run(ctx, p, r.reread))
 }
 
-// What one key's call did, as the row's calls name it: the model granted the key, denied it, or
-// gave no verdict (a fault, a time-out, an answer outside the two words), which is no deny.
+// reread is the read of p again that a run of the judge's makes before the model: the record as
+// cipherd holds it now (Broker.Record), and ErrNotHolding where it holds it no longer.
+func (r *Runner) reread(ctx context.Context, p request) (request, error) {
+	now, err := r.opts.Broker.Record(ctx, p.RecordID)
+	if err != nil {
+		return request{}, err
+	}
+	return newRequest(now), nil
+}
+
+// run makes one run's checks and its model calls, and answers the verdict they make. It asks the
+// model only when every check passed, or the checks are off as a bar, and then only after reading
+// the request again (reread): a request cipherd no longer holds ends the run with nothing to post,
+// and one it holds is what the model is shown of each key, its seconds and its guidance, and what
+// the verdict's scope digest and policy revision name. The model's input is bounded on that data
+// (inputFits), and each key the run asks about must be admitted (checkAdmitted), so a request past
+// either goes to its person with no model call. A run a check stops names the scope the request
+// was offered with.
+func (r *Runner) run(ctx context.Context, p request, reread func(context.Context, request) (request, error)) verdictRow {
+	checks, data := r.beforeTheModel(ctx, p)
+	row := verdictRow{checks: checks, verdict: Verdict{Word: Deny}, scopeDigest: p.ScopeDigest, policyRevision: p.PolicyRevision}
+	if firstFailure(checks) != nil && !r.opts.SkipChecks {
+		return row
+	}
+	now, err := reread(ctx, p)
+	switch {
+	case errors.Is(err, ErrNotHolding):
+		row.gone = err.Error()
+		return row
+	case err != nil:
+		row.err = fmt.Errorf("the request could not be read again before the model: %w", err)
+		return row
+	}
+	row.scopeDigest, row.policyRevision = now.ScopeDigest, now.PolicyRevision
+	data.Keys = keysOf(now)
+	if ok, detail := inputFits(data); !ok {
+		row.checks = append(row.checks, wire.JudgeCheck{Check: checkDispatch, Detail: detail})
+		if !r.opts.SkipChecks {
+			return row
+		}
+	}
+	ok, detail := r.admitted(now)
+	admitted := wire.JudgeCheck{Check: checkAdmitted, Passed: ok}
+	if !ok {
+		admitted.Detail = detail
+	}
+	row.checks = append(row.checks, admitted)
+	if !ok {
+		return row
+	}
+	row.asked = true
+	row.calls = r.askEachKey(ctx, data)
+	row.verdict, row.usage, row.raw, row.err = combine(row.calls)
+	return row
+}
+
+// keysOf is what the model is shown of each key p's run decides, in p's order: its name, the
+// longest grant of it the judge may make, and its guidance, as the held answer gives them, and
+// nothing of a key the session gets at once beside them, which no guidance is about.
+func keysOf(p request) []KeyData {
+	keys := make([]KeyData, 0, len(p.decided))
+	for _, name := range p.decided {
+		key, _ := keyNamed(p, name)
+		keys = append(keys, KeyData{Name: name, JudgeSeconds: uint32(key.MaxGrantSeconds), Guidance: key.Guidance})
+	}
+	return keys
+}
+
+// keyNamed is the entry of p's keys for name, and whether the held answer gave one.
+func keyNamed(p request, name string) (wire.JudgeKey, bool) {
+	i := slices.IndexFunc(p.Keys, func(k wire.JudgeKey) bool { return k.Name == name })
+	if i < 0 {
+		return wire.JudgeKey{Name: name}, false
+	}
+	return p.Keys[i], true
+}
+
+// admitted is the admitted check of p, read again: whether each key its run decides is admitted
+// (Admitted.admits), and, for the first that is not, why.
+func (r *Runner) admitted(p request) (bool, string) {
+	for _, name := range p.decided {
+		key, given := keyNamed(p, name)
+		if !given {
+			return false, fmt.Sprintf("cipherd answered no data of %s", name)
+		}
+		if ok, why := r.opts.Admitted.admits(key, r.opts.Model.ID); !ok {
+			return false, why
+		}
+	}
+	return true, ""
+}
+
+// What one key's call did, as the row's calls name it: the model granted the key, denied it,
+// answered person, which sends the request to its person and is no deny, or gave no verdict (a
+// fault, a time-out, an answer outside the three words, a grant naming no issue of the
+// request's), which is no deny either.
 const (
 	callGranted = "granted"
 	callDenied  = "denied"
+	callPerson  = "person"
 	callFailed  = "failed"
 )
 
@@ -321,9 +431,20 @@ func (c keyCall) did() string {
 		return callFailed
 	case c.verdict.Word == Grant:
 		return callGranted
+	case c.verdict.Word == Person:
+		return callPerson
 	default:
 		return callDenied
 	}
+}
+
+// word is the call's word in the verdict (wire.JudgeVerdictKey.Word): the model's, and none for a
+// call that gave no verdict.
+func (c keyCall) word() string {
+	if c.err != nil {
+		return ""
+	}
+	return c.verdict.Word
 }
 
 // askEachKey decides each key of data in a model call of its own, all at once, each shown that
@@ -331,8 +452,9 @@ func (c keyCall) did() string {
 // nothing of any other key. One owner's guidance is an instruction only for that owner's key: a
 // guidance that tries to steer another key cannot reach that key's call, which never holds it.
 // The calls run side by side, each under modelBound, so a request of N judge keys makes N calls
-// and waits as long as the slowest of them, not their sum. The answers come back in data's key
-// order.
+// and waits as long as the slowest of them, not their sum. They run under the model-call slots
+// the scheduler took for the run before it began, one for each key (scheduler.tryStart), which
+// the run frees only at its end. The answers come back in data's key order.
 func (r *Runner) askEachKey(ctx context.Context, data Data) []keyCall {
 	calls := make([]keyCall, len(data.Keys))
 	// Each call's bounds are armed on the run's clock: the copy of the one Model carries it.
@@ -355,11 +477,15 @@ func (r *Runner) askEachKey(ctx context.Context, data Data) []keyCall {
 }
 
 // combine is the run's verdict from its calls: grant only when every call granted; deny, final,
-// when any call denied, with the first denying key's reason; and otherwise no verdict, handed to
-// the request's person, when a call failed to give one. A deny beats a failed call: a key's owner
-// said no, and asking the person would only ask past that. Usage is the sum of every call's. Where
+// when any call denied, with the first denying key's reason; and otherwise no grant, handed to the
+// request's person: when a call failed to give a verdict, with that call's error, and when a call
+// answered person, with its reason. A deny beats every other answer: a key's owner said no, and
+// asking the person would only ask past that. Until INFRA-7995, a person answer of one key hands
+// the whole request to its person, as a failed call does. Usage is the sum of every call's. Where
 // the run decided several keys, each reason and error it carries names its key; one key's reason
-// is the model's own words, as it always was.
+// is the model's own words, as it always was. cipherd reads the posted keys' words by the same
+// rule (requests' actOf), and this is the run's own reading of them, for its log line and for
+// Decide.
 func combine(calls []keyCall) (Verdict, agentloop.Usage, string, error) {
 	var usage agentloop.Usage
 	for _, c := range calls {
@@ -387,6 +513,11 @@ func combine(calls []keyCall) (Verdict, agentloop.Usage, string, error) {
 			return Verdict{Word: Deny}, usage, c.raw, fmt.Errorf("the call deciding %s: %w", c.key, c.err)
 		}
 	}
+	for _, c := range calls {
+		if c.verdict.Word == Person {
+			return Verdict{Word: Person, Reason: record.Sanitize(said(c), maxReasonRunes)}, usage, "", nil
+		}
+	}
 	reasons := make([]string, 0, len(calls))
 	for _, c := range calls {
 		reasons = append(reasons, said(c))
@@ -394,57 +525,22 @@ func combine(calls []keyCall) (Verdict, agentloop.Usage, string, error) {
 	return Verdict{Word: Grant, Reason: record.Sanitize(strings.Join(reasons, "; "), maxReasonRunes)}, usage, "", nil
 }
 
-// stillPending is the one read a run makes between its checks and the model call, and the last
-// thing standing between a request and a model call somebody pays for. It answers "" for a
-// request the machine still shows pending, and otherwise the sentence the row records for
-// having asked nothing.
-//
-// It is read again because nothing has said the request is still there since the hook handed it
-// over: the Dispatch phase above may spend the whole of dispatchBound, and in those seconds the
-// session can cancel the request or its pending window can pass. A cancelled request must not be
-// judged: the state machine refuses a decision on it, so the model call would buy nothing at all,
-// and the requester is told nothing by it either.
-//
-// What it does not do is bound how many model calls one session can start: each create makes a
-// request of its own, live for the milliseconds this run spends before the model calls, so a
-// session that loops create, cancel, create pays for one model call per judge key per round. D8
-// decides not to cap the runs in flight or limit a session's creates.
-//
-// A run stopped here still writes its row. No request row is ever deleted — a cancel and an
-// expiry are state changes — so LogJudged finds the request and the enrollment it hangs off,
-// and the trail says why a run that cost a Dispatch read decided nothing.
-//
-// It is a gate and not an entry in the checks array. The checks answer one question — may the
-// judge decide this request? — and a reader of a row reads them as that one list, which the
-// verification document's check k10 and scripts/judge-check.sh pin by name and in order. This
-// answers another question altogether: is there still a request to decide? Nothing is wrong
-// with a request that was cancelled, so no check of it failed, and the row says what happened in
-// a key of its own.
-func (r *Runner) stillPending(ctx context.Context, p requests.PendingRequest) string {
-	state, err := r.opts.Requests.JudgeRequestState(ctx, p.RecordID)
-	switch {
-	case err != nil:
-		// A state that could not be read is one that may have moved, and the model call
-		// is the expensive half of a run: the run fails closed and asks nothing.
-		return "the request's state could not be read: " + err.Error()
-	case state != "pending":
-		return "the request is no longer pending: it is " + state
-	}
-	return ""
-}
-
-// beforeTheModel makes the six checks, in order, then the reads of what the reason points at,
-// and builds the data the model would be shown. It stops at the first failure, so a request whose
-// keys' tags do not let the judge decide it costs no Dispatch read and no model call. Under
-// Options.SkipChecks it makes every check all the same, recording each, so the negative control
-// shows the model a request a check would have stopped.
-func (r *Runner) beforeTheModel(ctx context.Context, p requests.PendingRequest) ([]check, Data) {
-	var checks []check
+// beforeTheModel makes the six checks, in order, then the reads of what the reason points at, the
+// issue check and the target check, and builds the data the model would be shown but its keys,
+// which run reads off the request as it reads it again. The six read the facts cipherd gave of
+// each name in the held answer (wire.JudgeKeyChecks), so they ask nothing of cipherd or Dispatch.
+// It stops at the first failure, so a request whose keys' tags do not let the judge decide it
+// costs no Dispatch read and no model call. Under Options.SkipChecks it makes every check all the
+// same, recording each, so the negative control shows the model a request a check would have
+// stopped; a read of Dispatch that failed still ends the checks, since no check after it has what
+// it reads. A request that fails the issue check costs no ask read, unless the checks are off.
+func (r *Runner) beforeTheModel(ctx context.Context, p request) ([]wire.JudgeCheck, Data) {
+	var checks []wire.JudgeCheck
 	// add records one check and answers whether the run goes on: it stops at the first
 	// failure, unless the checks have been turned off as a bar. final marks a failure that
-	// refuses the request for good.
+	// ends the run with a refusal rather than a hand-over.
 	add := func(name string, ok bool, detail string, final bool) bool {
-		c := check{Check: name, Passed: ok}
+		c := wire.JudgeCheck{Check: name, Passed: ok}
 		if !ok {
 			c.Detail, c.Final = detail, final
 		}
@@ -452,41 +548,30 @@ func (r *Runner) beforeTheModel(ctx context.Context, p requests.PendingRequest) 
 		return ok || r.opts.SkipChecks
 	}
 
-	// The judge's own two checks and the data are read off one snapshot of the policy, so the
-	// seconds a check held the request to and the guidance the model is shown are the same tags.
-	// The model is shown the keys the judge decides and nothing of a key the session gets at
-	// once beside them, which no guidance is about.
-	set := r.opts.Policy.Get()
-	data := Data{Reason: p.Reason}
-	data.Keys = slices.Grow(data.Keys, len(p.Decided))
-	for _, name := range p.Decided {
-		seconds, _ := set.JudgeSeconds(name)
-		data.Keys = append(data.Keys, KeyData{Name: name, JudgeSeconds: seconds, Guidance: set.Secrets[name].Guidance})
+	facts := make(map[string]wire.JudgeKeyChecks, len(p.Checks))
+	for _, f := range p.Checks {
+		facts[f.Name] = f
 	}
+	data := Data{Reason: p.Reason, Target: targetData(p.Target)}
 
-	if ok, detail := judgeTags(set, p); !add(checkJudgeTag, ok, detail, false) {
+	if ok, detail := judgeTags(p, facts); !add(checkJudgeTag, ok, detail, false) {
 		return checks, data
 	}
-	if ok, detail := lifetimeAllowed(set, p); !add(checkLifetime, ok, detail, false) {
+	if ok, detail := lifetimeAllowed(p, facts); !add(checkLifetime, ok, detail, false) {
 		return checks, data
 	}
 
-	// The Dispatch phase: from here to the issue read, every read of Dispatch — the policy
-	// check's, the project check's and the issue's two GETs — runs under one
-	// requests.JudgeDispatchOn, armed on the run's clock and ended JudgeRowReserve before the
-	// run's end (runEnd) at the latest, so however slowly Dispatch answers, the ask read, the
-	// model call and the row's write keep the parts of runBudget the arithmetic gives them.
-	phase, cancel := requests.JudgeDispatchOn(ctx, r.clock(), runEnd(ctx))
-	defer cancel()
-
-	// One read of the machine per key answers the next three checks: the policy's outcome,
-	// the admin tag and the withheld names all come back together, off one snapshot. Each
-	// check names the first key it failed for. Every key of the request is read, the ones
-	// granted at once too, since the grant releases them all: a key the judge decides must
-	// still need approval, and a key the session got at once must still need none.
+	// One read of cipherd's per key answers the next three checks: the policy's outcome, the
+	// admin tag and the withheld names all come back together, off one snapshot. Each check names
+	// the first key it failed for. Every key of the request is read, the ones granted at once too,
+	// since the grant releases them all: a key the judge decides must still need approval, and a
+	// key the session got at once must still need none.
 	//
-	// A key the policy now denies, and a key withheld from the session, refuse the request for
-	// good whatever else the snapshot shows (R2: a refusal is final). So a deny outranks another
+	// A key the policy now denies, and a key withheld from the session, end the run with a
+	// refusal whatever else the snapshot shows; the machine commits it only where the policy it
+	// fences the decision under denies one of the request's keys too, and never for a withheld
+	// key that policy leaves a person to approve (requests.DeniedByCheck), whose request then goes
+	// to its person. So a deny outranks another
 	// key's failure of the policy check, a withheld key is judged by the withheld check alone —
 	// the policy folds a withheld name into an approval, which would otherwise read as a key
 	// that needs a decision now — and a failure of the policy or admin check that would hand the
@@ -494,29 +579,34 @@ func (r *Runner) beforeTheModel(ctx context.Context, p requests.PendingRequest) 
 	policyOK, policyDetail, policyFinal := true, "", false
 	adminOK, adminDetail := true, ""
 	withheldOK, withheldDetail := true, ""
-	for _, name := range p.Secrets {
-		now, withheld, admin, err := r.opts.Requests.JudgePolicy(phase, p.EnrollmentID, name)
-		if err != nil {
+	for _, name := range p.Names {
+		f, given := facts[name]
+		switch {
+		case !given:
 			if policyOK {
-				policyOK, policyDetail = false, "the policy could not be re-read: "+err.Error()
+				policyOK, policyDetail = false, fmt.Sprintf("the policy could not be re-read: cipherd answered no facts of %s", name)
+			}
+			continue
+		case f.PolicyError != "":
+			if policyOK {
+				policyOK, policyDetail = false, "the policy could not be re-read: "+f.PolicyError
 			}
 			continue
 		}
-		if admin && adminOK {
+		if f.Admin && adminOK {
 			adminOK, adminDetail = false, decidedByAPerson(name)
 		}
-		if withheld && withheldOK {
+		if f.Withheld && withheldOK {
 			withheldOK, withheldDetail = false, fmt.Sprintf("%s is withheld from this session", name)
 		}
-		decides := slices.Contains(p.Decided, name)
 		switch {
 		case policyFinal:
-		case now.Outcome == policy.Deny:
+		case f.Outcome == outcomeDeny:
 			policyOK, policyDetail, policyFinal = false, fmt.Sprintf("the policy denies %s to this session now", name), true
-		case withheld, !policyOK:
-		case decides && now.Outcome != policy.Approval:
-			policyOK, policyDetail = false, fmt.Sprintf("the policy answers %s for %s now, not approval", now.Outcome, name)
-		case !decides && now.Outcome != policy.Automatic:
+		case f.Withheld, !policyOK:
+		case f.Decided && f.Outcome != outcomeApproval:
+			policyOK, policyDetail = false, fmt.Sprintf("the policy answers %s for %s now, not approval", f.Outcome, name)
+		case !f.Decided && f.Outcome != outcomeAutomatic:
 			policyOK, policyDetail = false, fmt.Sprintf("%s needs a decision now, where the session got it at once when it asked", name)
 		}
 	}
@@ -536,12 +626,12 @@ func (r *Runner) beforeTheModel(ctx context.Context, p requests.PendingRequest) 
 	// may see no private project. A failed read hands the request over too; neither is a
 	// refusal, since a person may decide it.
 	projectOK, projectDetail := true, ""
-	for _, name := range p.Secrets {
-		private, err := r.opts.Requests.JudgeProject(phase, p.EnrollmentID, name, p.Reason)
+	for _, name := range p.Names {
+		f := facts[name]
 		switch {
-		case err != nil:
-			projectOK, projectDetail = false, fmt.Sprintf("whether the request for %s belongs to a private project (by the secret, the credential that asked, or an issue its reason names) could not be read: %v", name, err)
-		case private:
+		case f.ProjectError != "":
+			projectOK, projectDetail = false, fmt.Sprintf("whether the request for %s belongs to a private project (by the secret, the credential that asked, or an issue its reason names) could not be read: %s", name, f.ProjectError)
+		case f.Private:
 			projectOK, projectDetail = false, fmt.Sprintf("the request for %s belongs to a private project (by the secret, the credential that asked, or an issue its reason names), or the secret to one Dispatch does not hold, which a person decides", name)
 		}
 		if !projectOK {
@@ -552,30 +642,117 @@ func (r *Runner) beforeTheModel(ctx context.Context, p requests.PendingRequest) 
 		return checks, data
 	}
 
-	// What the reason points at, read as data. A key or an id Dispatch holds nothing under is
-	// shown to the model as that; a read that failed hands the request to its person, since
-	// the guidance may need what the read would have shown. The issue is read on the phase; the
-	// ask has a bound of its own.
-	if ok, detail := r.issue(phase, p, &data); !ok {
+	// What the reason points at, read from Dispatch. A read that failed hands the request to its
+	// person, since neither the issue check nor the guidance can be judged without what it would
+	// have shown. The issue's reads run under one dispatchPhase, armed on the run's clock and
+	// ended rowReserve before the run's end (runEnd) at the latest, so however slowly Dispatch
+	// answers, the ask read, the model call and the verdict's post keep the parts of runBudget the
+	// arithmetic gives them; the ask has a bound of its own. An ask id Dispatch holds nothing
+	// under is shown to the model as that.
+	phase, cancel := dispatchPhase(ctx, r.clock(), runEnd(ctx))
+	defer cancel()
+	key := record.IssueKeyInReason(p.Reason)
+	issue, ok, detail := r.issue(phase, key, &data)
+	if !ok {
 		add(checkDispatch, false, detail, false)
 		return checks, data
 	}
-	if ok, detail := r.ask(ctx, p, &data); !ok {
-		add(checkDispatch, false, detail, false)
+	// The issue check (R10): the judge decides only a request whose reason names an open issue of
+	// a project its requester's credential names. It is made on the issue read alone, so a request
+	// that fails it costs no ask read; it is recorded after a failed ask read, as the record's
+	// order (dispatch, then issue) has it.
+	issueOK, issueDetail := issueOpen(p, key, issue)
+	if issueOK || r.opts.SkipChecks {
+		if ok, detail := r.ask(ctx, p, &data); !ok {
+			add(checkDispatch, false, detail, false)
+			return checks, data
+		}
 	}
+	if !add(checkIssue, issueOK, issueDetail, false) {
+		return checks, data
+	}
+	// The target check (R12): a judged grant reaches only the target its request names, so a key
+	// that declares a target kind is decided only for a request that names one target of it.
+	ok, detail = targetNamed(p)
+	add(checkTarget, ok, detail, false)
 	return checks, data
 }
 
-// judgeTags is the first check: every key the judge decides carries a judge tag in the policy the
-// broker holds now. Create held the request for the judge on the policy it read then; a retag
-// since may have taken the tag away, and such a request is its person's to decide. A key the
-// session gets at once needs no decision, so no tag of it is asked for.
-func judgeTags(set *policy.Set, p requests.PendingRequest) (bool, string) {
-	if len(p.Decided) == 0 {
+// inputFits is whether each key's call of data fits maxInputBytes. R9 shows the model the whole
+// plan and every recorded approval, and cuts nothing: data past the bound hands the request to
+// its person with no model call, and the failed check's detail starts "input-bound".
+func inputFits(data Data) (bool, string) {
+	for _, key := range data.Keys {
+		one := data
+		one.Keys = []KeyData{key}
+		block, err := json.Marshal(one)
+		if err != nil {
+			return false, fmt.Sprintf("the data for the model could not be encoded: %v", err)
+		}
+		if len(block) > maxInputBytes {
+			return false, fmt.Sprintf("input-bound: the call deciding %s would show the model %d bytes, past the %d its input takes; nothing is cut", key.Name, len(block), maxInputBytes)
+		}
+	}
+	return true, ""
+}
+
+// targetNamed is the target check (R12): every key the run decides that declares a target kind
+// (wire.JudgeKey.TargetKind, its target tag) is decided only for a request whose signed locations
+// name a target of that kind (wire.JudgeHeldRecord.Target), and, for a GitHub repository, not
+// GitHub's account form, which names no one repository a grant could be held to. A request that
+// names none, the account form, a target of another kind, or locations no request could sign goes
+// to its person with no model call. A request of several names signs no target at all (record's
+// one-detail rule), so its words tell the requester to ask for each such name alone with --target.
+// A key that declares no kind, as AIRLOCK_JUDGE_PROBE and DATADOG_DISPATCH_RUM_READ declare none,
+// asks nothing of the target.
+func targetNamed(p request) (bool, string) {
+	var target record.Target
+	if p.Target != nil {
+		read, err := record.ParseTarget(p.Target.Locations)
+		switch {
+		case err != nil:
+			return false, fmt.Sprintf("the request's target %q could not be read: %v", p.Target.Locations, err)
+		case read.Kind() != p.Target.Kind:
+			return false, fmt.Sprintf("the request's target %q is of kind %s, not the %s cipherd named", p.Target.Locations, read.Kind(), p.Target.Kind)
+		}
+		target = read
+	}
+	for _, name := range p.decided {
+		key, _ := keyNamed(p, name)
+		switch {
+		case key.TargetKind == "":
+		case target.Kind() == "" && len(p.Names) > 1:
+			return false, fmt.Sprintf("%s takes a target of kind %s, and a request of several names names none: ask for %s alone, with --target naming its target", name, key.TargetKind, name)
+		case target.Kind() == "":
+			return false, fmt.Sprintf("%s takes a target of kind %s, and the request names none: ask again with --target naming its target", name, key.TargetKind)
+		case target.Kind() != key.TargetKind:
+			return false, fmt.Sprintf("%s takes a target of kind %s, and the request names %s, of kind %s", name, key.TargetKind, target.String(), target.Kind())
+		case target.AccountForm():
+			return false, fmt.Sprintf("%s takes a GitHub repository, and the request names the account %s whole: ask again with --target %s/REPOSITORY", name, target.Account, target.Account)
+		}
+	}
+	return true, ""
+}
+
+// targetData is the target the model is shown, as the held answer gives it, nil for none.
+func targetData(target *wire.JudgeTarget) *TargetData {
+	if target == nil {
+		return nil
+	}
+	return &TargetData{Kind: target.Kind, Locations: target.Locations}
+}
+
+// judgeTags is the first check: every key the judge decides carries a judge tag in the policy
+// cipherd serves now (wire.JudgeKeyChecks.JudgeSeconds). Create held the request for the judge on
+// the policy it read then; a retag since may have taken the tag away, and such a request is its
+// person's to decide. A key the session gets at once needs no decision, so no tag of it is asked
+// for.
+func judgeTags(p request, facts map[string]wire.JudgeKeyChecks) (bool, string) {
+	if len(p.decided) == 0 {
 		return false, "the request names no key that needs a decision"
 	}
-	for _, name := range p.Decided {
-		if _, judged := set.JudgeSeconds(name); !judged {
+	for _, name := range p.decided {
+		if facts[name].JudgeSeconds <= 0 {
 			return false, decidesNothingFor(name)
 		}
 	}
@@ -586,19 +763,19 @@ func judgeTags(set *policy.Set, p requests.PendingRequest) (bool, string) {
 // else the broker's default, which for a judge key is its judge seconds — within the class's 15
 // minutes and within the judge seconds of every key the judge decides. Create refuses a request
 // that asks for longer, so a failure here is a judge tag that moved under the request.
-func lifetimeAllowed(set *policy.Set, p requests.PendingRequest) (bool, string) {
+func lifetimeAllowed(p request, facts map[string]wire.JudgeKeyChecks) (bool, string) {
 	switch {
 	case p.LifetimeSeconds == nil:
 		return false, "the request signed no lifetime, and the judge decides none that lasts as long as the session"
 	case time.Duration(*p.LifetimeSeconds)*time.Second > maxJudgedLifetime:
 		return false, fmt.Sprintf("the request asks for %d seconds, past the %s the judge decides", *p.LifetimeSeconds, maxJudgedLifetime)
 	}
-	for _, name := range p.Decided {
-		seconds, judged := set.JudgeSeconds(name)
-		if !judged {
+	for _, name := range p.decided {
+		seconds := facts[name].JudgeSeconds
+		if seconds <= 0 {
 			return false, decidesNothingFor(name)
 		}
-		if !record.JudgeAllowsLifetime(seconds, *p.LifetimeSeconds) {
+		if !record.JudgeAllowsLifetime(uint32(seconds), *p.LifetimeSeconds) {
 			return false, fmt.Sprintf("the request asks for %d seconds of %s, past the %d its judge tag lets the judge decide", *p.LifetimeSeconds, name, seconds)
 		}
 	}
@@ -621,32 +798,83 @@ func decidedByAPerson(name string) string {
 	return fmt.Sprintf("%s is an administrator's secret or an Anthropic federation secret, and a person approves every release of one", name)
 }
 
-// issue reads the Dispatch issue the signed reason names, when it names one, into data, so the
-// model can read it against the keys' guidance. A key Dispatch holds no issue for is shown as not
-// found; a read that failed answers false, and the run hands the request over.
+// issue reads the Dispatch issue key names, the first issue key of the signed reason, when there
+// is one, into data, so the model can read the act against it: its spec extract, its whole plan,
+// and every approval it records, newest first. It answers the issue as Dispatch holds it, which
+// the issue check reads (issueOpen), and nil for no key and for a key Dispatch holds no issue for,
+// which data shows as not found; a read that failed answers false, and the run hands the request
+// over with no model call.
 //
-// ctx is the Dispatch phase's, which the policy and project checks' reads have already spent part
-// of: its two GETs share what is left of one dispatchBound, so the phase costs the run what
-// runBudget gave it however the reads go.
-func (r *Runner) issue(ctx context.Context, p requests.PendingRequest, data *Data) (bool, string) {
-	key := record.IssueKeyInReason(p.Reason)
+// ctx is the Dispatch phase's: the issue's reads share one dispatchBound, so the phase costs the
+// run what runBudget gave it however the reads go.
+func (r *Runner) issue(ctx context.Context, key string, data *Data) (*Issue, bool, string) {
 	if key == "" {
-		return true, ""
+		return nil, true, ""
 	}
 	issue, err := r.opts.Dispatch.Issue(ctx, key)
 	switch {
 	case errors.Is(err, ErrNoIssue):
 		data.Issue = &IssueData{Key: key, Status: notFound}
-		return true, ""
+		return nil, true, ""
 	case err != nil:
 		data.Issue = &IssueData{Key: key}
-		return false, fmt.Sprintf("issue %s could not be read: %v", key, err)
+		return nil, false, fmt.Sprintf("issue %s could not be read: %v", key, err)
 	}
 	data.Issue = &IssueData{
 		Key: issue.Key, Title: issue.Title, Status: issue.Status,
-		Spec: specExtract(issue.Spec), SpecPresent: issue.HasSpec, Found: true,
+		Spec: specExtract(issue.Spec), SpecPresent: issue.HasSpec,
+		Plan:      PlanData{Text: issue.Plan, Version: issue.PlanVersion, Present: issue.HasPlan},
+		Approvals: newestFirst(issue.Approvals),
+		Found:     true,
+	}
+	return &issue, true, ""
+}
+
+// doneStatus is the status Dispatch gives an issue whose work is over (model.IssueStatuses): a
+// request naming such an issue names no work the judge could hold it to.
+const doneStatus = "done"
+
+// issueOpen is the issue check (R10), on what the run's issue read found of key, the first issue
+// key of p's signed reason (record.IssueKeyInReason): it passes only when there is a key, Dispatch
+// holds an issue under it, the issue is not done, and its project is one of those the requester's
+// credential names (wire.JudgeHeldRecord.Projects, which cipherd reads as
+// requests.Machine.credentialProjects). A request that fails it goes to its person with no model
+// call and no refusal, since a person may decide it; the failed check's detail starts with what
+// failed: wire.IssueNoKey, wire.IssueNotFound, wire.IssueDone or wire.IssueProject. The first key
+// is the one read, as the model's grant must name it (Model.Ask): a reason whose first word of a
+// key's form is no issue, such as "SHA-256", names no issue Dispatch holds, and goes to its
+// person.
+func issueOpen(p request, key string, issue *Issue) (bool, string) {
+	switch {
+	case key == "":
+		return false, wire.IssueNoKey + ": the reason names no Dispatch issue key, and the judge decides only a request whose reason names an open issue of its requester's project"
+	case issue == nil:
+		return false, fmt.Sprintf("%s: Dispatch holds no issue %s, the first issue key the reason names", wire.IssueNotFound, key)
+	case issue.Status == doneStatus:
+		return false, fmt.Sprintf("%s: issue %s is done, so the request names no open work", wire.IssueDone, key)
+	case !slices.Contains(p.Projects, issue.Project):
+		named := "none"
+		if len(p.Projects) > 0 {
+			named = strings.Join(p.Projects, ", ")
+		}
+		return false, fmt.Sprintf("%s: issue %s belongs to project %q, which the requester's credential does not name (it names %s)", wire.IssueProject, key, issue.Project, named)
 	}
 	return true, ""
+}
+
+// newestFirst is every approval of an issue as the model is shown it, newest first, with who gave
+// it as Dispatch records it; an approval nobody gave yet (a document still a draft) has no time
+// and comes last. It is an empty list, never null, for an issue that records none, so the model
+// reads that no approval is recorded.
+func newestFirst(approvals []Approval) []ApprovalData {
+	shown := make([]ApprovalData, 0, len(approvals))
+	for _, a := range slices.SortedStableFunc(slices.Values(approvals), func(a, b Approval) int { return b.At.Compare(a.At) }) {
+		shown = append(shown, ApprovalData{
+			Document: a.Document, State: a.State, Version: a.Version,
+			By: a.By, AskID: a.AskID, Reason: a.Reason, Answer: a.Answer,
+		})
+	}
+	return shown
 }
 
 // ask reads the Dispatch ask the signed reason cites, when it cites one, into data: its issue,
@@ -655,7 +883,7 @@ func (r *Runner) issue(ctx context.Context, p requests.PendingRequest, data *Dat
 // the ask is real. An id Dispatch holds no ask for is shown as not found; a read that failed
 // answers false, and the run hands the request over. The read gets a dispatchBound of its own, on
 // the run's clock.
-func (r *Runner) ask(ctx context.Context, p requests.PendingRequest, data *Data) (bool, string) {
+func (r *Runner) ask(ctx context.Context, p request, data *Data) (bool, string) {
 	_, id := record.AskRefInReason(p.Reason)
 	if id == "" {
 		return true, ""
@@ -677,9 +905,16 @@ func (r *Runner) ask(ctx context.Context, p requests.PendingRequest, data *Data)
 	return true, ""
 }
 
-// verdictRow is one run's outcome, and what its request.judged row is written from.
+// verdictRow is one run's outcome, and what its verdict is made from (Runner.verdict).
 type verdictRow struct {
-	checks []check
+	checks []wire.JudgeCheck
+	// scopeDigest and policyRevision are the scope the verdict names: the request's as the run
+	// read it again before the model, else as it was offered.
+	scopeDigest    string
+	policyRevision int64
+	// bound is the process's bound a hand-over met before any run of it (scheduler.offer), ""
+	// for every run.
+	bound string
 	// asked is whether the model was asked at all: a run stopped by a check was not.
 	asked bool
 	// calls is each key's own model call, in the request's key order (askEachKey); verdict,
@@ -688,283 +923,141 @@ type verdictRow struct {
 	verdict Verdict
 	usage   agentloop.Usage
 	// raw is the model's reply when it did not parse, and err what failed when the call
-	// did; both are already clamped and filtered.
+	// did, or why the request could not be read again; raw is already clamped and filtered.
 	raw string
 	err error
-	// notPending is what stillPending answered: why a run whose checks all passed asked
-	// the model nothing. Empty for every other run.
-	notPending string
-	// notApplied is why a grant verdict's approval wrote nothing at all, and is what the
-	// row's applied is read off: a row this package writes on its own says applied false
-	// exactly when the machine refused the attempt. The row written inside the decision's
-	// own transaction carries an applied of that transaction's making, since only the
-	// transaction knows what it did (requests' decider.judgedRow).
-	notApplied error
-	// appliedUnknown is a row LogJudged wrote with applied requests.AppliedUnknown: the
-	// approval's answer was lost, and so was the read of whether it applied.
-	appliedUnknown bool
-	// written is the verdict LogJudged answered it wrote, for the log line; empty for every run
-	// whose row LogJudged did not write.
-	written string
-	// decided is the state that transaction left the request in — "granted", or "denied"
-	// where the approval committed and granted nothing, or where the judge refused it — for
-	// the log line alone, and is empty for every run that made no decision.
-	decided string
-	// refusal is what a refused request's agent was told (refusalOf), for the log line; empty
-	// for every run that refused nothing.
-	refusal string
+	// gone is why a run whose checks let it ask the model posts nothing: the read again answered
+	// that cipherd no longer holds the request (ErrNotHolding). Empty for every other run.
+	gone string
 }
 
-// detail is the row's detail object, the one place this package spells its keys. It carries no
-// verdict: the row's verdict is what became of the request, which the row's own transaction reads
-// and sets (requests' decider.judgedRow for a decision, LogJudged's read of the request for every
-// other row), never the model's answer, which is each call's.
-func (v verdictRow) detail(modelID string) map[string]any {
-	detail := map[string]any{
-		"checks": v.checks,
-		"model":  modelID,
-		"asked":  v.asked,
-		"reason": v.verdict.Reason,
-		// The judge sets no agentloop.Price, which is where every Usage.CostUSD comes
-		// from, so each of them is zero. A zero cost in the row would read as a call
-		// that was free, so the row keeps the counts and says it priced nothing (D13).
-		"priced": false,
+// verdict is the one verdict row's run posts: the scope it names, the run's model and prompt
+// digest, its checks, and for a run that asked the model each key's word and reason, each key's
+// call, the calls' usage and what failed. A run that asked the model decides, as does a run a
+// check refused for good; every other run, the bound's hand-over among them, hands the request to
+// its person. Under Options.SkipChecks no check is posted final, so none refuses the request in
+// cipherd (requests' actOf): a grant the model gave a request a check would have stopped meets
+// cipherd's own guard in the decision transaction, which refuses the approval and hands the request
+// to its person.
+func (r *Runner) verdict(p request, row verdictRow) wire.JudgeVerdict {
+	v := wire.JudgeVerdict{
+		RecordID: p.RecordID, ScopeDigest: row.scopeDigest, PolicyRevision: row.policyRevision,
+		Model: r.opts.Model.ID, PromptDigest: PromptDigest(), Outcome: wire.VerdictHandOver,
+		Checks: append([]wire.JudgeCheck{}, row.checks...), Keys: []wire.JudgeVerdictKey{}, Calls: []wire.JudgeCall{},
+		RawAnswer: row.raw, Bound: row.bound,
 	}
-	if v.asked {
-		detail["tokens"] = map[string]any{
-			"input": v.usage.Input, "output": v.usage.Output,
-			"cache_write": v.usage.CacheWrite, "cache_read": v.usage.CacheRead,
-			"reasoning": v.usage.Reasoning, "metered": v.usage.Metered,
+	if r.opts.SkipChecks {
+		for i := range v.Checks {
+			v.Checks[i].Final = false
 		}
-		// Each key's own call: the key, what the call did (callGranted, callDenied, or
-		// callFailed with its error where the model gave no verdict, which is no deny), its
-		// reason, so the row says which key's owner's guidance decided, and the raw answer of
-		// a call whose answer did not parse, whatever the other calls did.
-		calls := make([]map[string]any, 0, len(v.calls))
-		for _, c := range v.calls {
-			call := map[string]any{"key": c.key, "verdict": c.did(), "reason": c.verdict.Reason}
-			if c.err != nil {
-				call["error"] = record.Sanitize(c.err.Error(), maxRawAnswer)
-			}
-			if c.raw != "" {
-				call["raw_answer"] = c.raw
-			}
-			calls = append(calls, call)
-		}
-		detail["calls"] = calls
 	}
-	if v.raw != "" {
-		detail["raw_answer"] = v.raw
+	if row.err != nil {
+		v.Error = record.Sanitize(row.err.Error(), maxRawAnswer)
 	}
-	if v.err != nil {
-		detail["error"] = record.Sanitize(v.err.Error(), maxRawAnswer)
-	}
-	if v.notPending != "" {
-		detail["not_pending"] = v.notPending
-	}
-	if v.notApplied != nil {
-		// An approval the state machine refused before its COMMIT wrote nothing, so applied is
-		// false. One whose COMMIT failed may have applied, so applied is unknown, and
-		// requests.Machine.LogJudged reads what that COMMIT left before it writes the row.
-		detail["applied"] = false
-		if errors.Is(v.notApplied, requests.ErrCommitUncertain) {
-			detail["applied"] = requests.AppliedUnknown
-		}
-		detail["not_applied"] = record.Sanitize(v.notApplied.Error(), maxRawAnswer)
-	}
-	return detail
-}
-
-// write is the one place a run writes anything, and it chooses between the three ends a request
-// the judge holds can come to. A grant verdict goes through ApplyJudgeDecision, which commits the
-// approval and the row together. A deny verdict, and a check that fails finally, go through
-// DenyJudged, which refuses the request for good. Everything else — a check that fails other than
-// finally, a Dispatch read that failed, a model that gave no verdict, an approval the machine
-// then refused or could not make, and a request that is no longer pending — writes the row
-// through LogJudged, which hands the request to its person. That row is written on a context of
-// its own (rowContext), so the run's deadline cannot cancel the one write that records what the
-// judge was asked. What a failed approval's line says is decided once that row is written, since
-// only LogJudged can tell an approval that did not apply from one whose COMMIT applied and whose
-// answer was lost.
-func (r *Runner) write(ctx context.Context, p requests.PendingRequest, row verdictRow) {
-	if ctx.Err() != nil {
-		// The run's budget went, or the broker stopped serving, so nothing is written. The
-		// hold runs out at its own time and the request is then its person's
-		// (requests.JudgeHold).
-		slog.Info("broker judge: the run ended before it wrote anything", "record", p.RecordID,
-			"request", p.RequestID, "secrets", p.Secrets, "reason", ctx.Err())
-		return
-	}
-	modelID := r.opts.Model.ID
 	failed := decidingFailure(row.checks)
 	switch {
-	case row.notPending != "":
-		// Nothing is left to decide.
-	case failed != nil && failed.Final && !r.opts.SkipChecks:
-		if r.refuse(ctx, p, row) {
-			return
-		}
-	case failed != nil && !r.opts.SkipChecks:
-		// Handed over: the request is its person's.
-	case row.asked && row.err != nil:
-		// The model gave no verdict: handed over.
-	case row.asked && row.verdict.Word == Grant:
-		dec, err := r.opts.Requests.ApplyJudgeDecision(ctx, p.RecordID, modelID, row.detail(modelID))
-		if err == nil {
-			// The transaction wrote its own request.judged row and set that row's
-			// applied from what it did, so what is left for this line is the state
-			// it answered with: an approval the current policy turned into the
-			// request's own denial, or one whose enrollment had gone, commits and
-			// grants nothing.
-			row.decided = dec.State
-			r.logged(p, row)
-			return
-		}
-		// The request was decided or expired first, the hold ended under the run, or the
-		// current policy moved while the judge was reading; notApplied says which once the row
-		// below is written. Either way the approval wrote nothing it is known to have written;
-		// the row hands a request still pending to its person, and keeps the verdict as the
-		// record of what was asked.
-		row.notApplied = err
 	case row.asked:
-		if r.refuse(ctx, p, row) {
-			return
+		v.Outcome = wire.VerdictDecide
+		for _, c := range row.calls {
+			v.Keys = append(v.Keys, wire.JudgeVerdictKey{Name: c.key, Word: c.word(), Reason: c.verdict.Reason})
+			call := wire.JudgeCall{Key: c.key, Verdict: c.did(), Reason: c.verdict.Reason, RawAnswer: c.raw}
+			if c.err != nil {
+				call.Error = record.Sanitize(c.err.Error(), maxRawAnswer)
+			}
+			v.Calls = append(v.Calls, call)
 		}
+		// The judge sets no agentloop.Price, which is where every Usage.CostUSD comes from, so
+		// the verdict carries the counts and cipherd's row says it priced nothing (D13).
+		v.Usage = &wire.JudgeUsage{
+			Input: int64(row.usage.Input), Output: int64(row.usage.Output), CacheWrite: int64(row.usage.CacheWrite),
+			CacheRead: int64(row.usage.CacheRead), Reasoning: int64(row.usage.Reasoning), Metered: row.usage.Metered,
+		}
+	case row.bound == "" && failed != nil && failed.Final && !r.opts.SkipChecks:
+		v.Outcome = wire.VerdictDecide
 	}
-	rowCtx, cancel := rowContext(ctx, r.clock(), runEnd(ctx))
+	return v
+}
+
+// write is the one place a run writes anything: it posts the run's verdict (Runner.verdict) to
+// cipherd, which commits it in the decision's own transaction and answers what became of the
+// request. The verdict is posted on a context of its own (rowContext), so the run's deadline cannot
+// cancel the one write that records what the judge was asked. A run whose own context ended first,
+// and one that found cipherd no longer holds its request, post nothing.
+func (r *Runner) write(ctx context.Context, p request, row verdictRow) {
+	if ctx.Err() != nil {
+		// The run's budget went, or the judge stopped serving, so nothing is posted. The hold
+		// runs out at its own time and the request is then its person's (requests.JudgeHold).
+		slog.Info("broker judge: the run ended before it wrote anything", "record", p.RecordID,
+			"request", p.RequestID, "secrets", p.Names, "reason", ctx.Err())
+		return
+	}
+	if row.gone != "" {
+		slog.Info("broker judge: the request left the judge's hold before the model was asked; nothing is posted",
+			"record", p.RecordID, "request", p.RequestID, "reason", row.gone)
+		return
+	}
+	postCtx, cancel := rowContext(ctx, r.clock(), runEnd(ctx))
 	defer cancel()
-	wrote, err := r.opts.Requests.LogJudged(rowCtx, p.RecordID, modelID, row.detail(modelID))
+	answer, err := r.opts.Broker.Verdict(postCtx, r.verdict(p, row))
 	if err != nil {
-		attrs := []any{"record", p.RecordID, "request", p.RequestID, "model", modelID, "err", err}
-		if row.notApplied != nil {
-			attrs = append(attrs, "not_applied", row.notApplied)
-		}
-		slog.Error("broker judge: the verdict could not be written", attrs...)
+		r.notPosted(p, row, err)
 		return
 	}
-	if wrote.Write == requests.JudgedAlreadyApplied {
-		// The approval's own row is there, so its transaction committed: it may have granted,
-		// or recorded the request's own denial, and that row says which.
-		slog.Info("broker judge: the judge's approval committed, and only its answer was lost; its own row records what it did, so no second row was written",
-			"record", p.RecordID, "request", p.RequestID, "model", modelID, "err", row.notApplied)
-		return
-	}
-	if row.notApplied != nil {
-		r.notApplied(p, modelID, row.notApplied, wrote.Write)
-	}
-	row.appliedUnknown = wrote.Write == requests.JudgedAppliedUnknown
-	row.written = wrote.Verdict
-	r.logged(p, row)
+	r.logged(p, row, answer.Verdict)
 }
 
-// notApplied is the line for an approval that wrote nothing, err being what it answered and wrote
-// what LogJudged then did with the verdict's row, which is written by then. A person decided the
-// request first, it expired, the judge's hold ended under the run, or the current policy moved
-// while the judge was reading: the session's operator withheld a key or its owner tagged it an
-// administrator's (the two guards currentPolicyAdmits makes for the judge alone), the key's owner
-// changed, its max-grant fell below the request's lifetime, or the request became a private
-// project's, all of which answer record.ErrNotApprover; a profiles roll took the request's target
-// out of its profile, which the approval's own target check answers requests.ErrTargetRefused; or
-// the key's owner lowered its judge tag below the request's lifetime or took it off, which the
-// decision's live read of the tags answers record.JudgeTagRefusal. Each is the ordinary outcome of
-// losing a race and no fault of the judge's (D10). Only that typed refusal is one: a record the
-// judge may never decide whatever its tags say, also record.ErrNotJudgeable, is a judge that
-// reached a request it should not have. The broker stopping under the approval
-// (context.Canceled in what the approval answered), a COMMIT that failed and, by the row
-// LogJudged read, did not apply (requests.ErrCommitUncertain), Dispatch not answering the
-// approval's check, Dispatch not saying what kind of member the session's person is
-// (*projectaccess.MemberKindUncheckable), and the run's time running out before the approval
-// landed are no refusal either. Any other refusal is one the judge should not have reached at all,
-// and is an ERROR even while the broker stops.
-func (r *Runner) notApplied(p requests.PendingRequest, modelID string, err error, wrote requests.JudgedWrite) {
-	attrs := []any{"record", p.RecordID, "request", p.RequestID, "model", modelID, "err", err}
+// notPosted is the one line for a verdict cipherd did not commit as posted, err being what the
+// post answered, with the model's usage beside it for a run that asked the model, since nothing
+// else records what such a run cost. A record cipherd no longer holds (ErrNotHolding), a scope
+// that moved under the judge (ErrScopeChanged) and a grant whose reason names another issue
+// (ErrVerdictIssueMismatch) are the ordinary ends of a race or of a reason the judge read, and
+// are INFO: the request is its person's already, and the judge posts nothing more. A post cipherd
+// never answered (ErrNoAnswer) may have landed, so it is a WARN that says the hold runs out if it
+// did not. Any other refusal is one the judge should not have met, and is an ERROR.
+func (r *Runner) notPosted(p request, row verdictRow, err error) {
+	attrs := []any{"record", p.RecordID, "request", p.RequestID, "model", r.opts.Model.ID, "err", err}
+	if row.asked {
+		attrs = append(attrs, "input_tokens", row.usage.Input, "output_tokens", row.usage.Output,
+			"cache_write_tokens", row.usage.CacheWrite, "cache_read_tokens", row.usage.CacheRead,
+			"reasoning_tokens", row.usage.Reasoning, "metered", row.usage.Metered)
+	}
 	switch {
-	case wrote == requests.JudgedAppliedUnknown:
-		slog.Warn("broker judge: whether the judge's approval applied could not be read: its COMMIT failed, and so did the read of its own row; the row it wrote says applied unknown",
-			attrs...)
-	case errors.Is(err, requests.ErrTerminal) || errors.Is(err, requests.ErrExpired) ||
-		errors.Is(err, requests.ErrJudgeHoldEnded) || errors.Is(err, record.ErrNotApprover) ||
-		errors.Is(err, requests.ErrTargetRefused) || errors.As(err, new(record.JudgeTagRefusal)):
-		slog.Info("broker judge: the request was decided, expired, handed over or moved out of the judge's policy before the judge's grant landed",
-			attrs...)
-	case errors.Is(err, context.Canceled):
-		slog.Info("broker judge: the broker stopped while the judge's approval was being written; the approval was not applied, and the request waits for its person",
-			attrs...)
-	case errors.Is(err, requests.ErrCommitUncertain):
-		slog.Warn("broker judge: the judge's approval's COMMIT failed, and its own row shows it did not apply; the request waits for its person",
-			attrs...)
-	case errors.Is(err, requests.ErrProjectAccessUnavailable) || errors.Is(err, context.DeadlineExceeded):
-		slog.Warn("broker judge: the judge's approval was not applied: Dispatch could not be asked whether the request is still the judge's, or the run's time ran out; the request waits for its person",
-			attrs...)
-	case errors.As(err, new(*projectaccess.MemberKindUncheckable)):
-		slog.Warn("broker judge: the judge's approval was not applied: Dispatch could not say whether the session's person is a restricted member; the request waits for its person",
-			attrs...)
+	case errors.Is(err, ErrNotHolding):
+		slog.Info("broker judge: cipherd no longer holds the request for the judge, so the verdict changed nothing and nothing more is posted", attrs...)
+	case errors.Is(err, ErrScopeChanged):
+		slog.Info("broker judge: the request's scope or the committed policy revision moved since the judge read them, so cipherd took no decision and the request went to its person", attrs...)
+	case errors.Is(err, ErrVerdictIssueMismatch):
+		slog.Info("broker judge: cipherd took no grant, a key's reason naming another issue than the request's signed reason, and the request went to its person", attrs...)
+	case errors.Is(err, ErrNoAnswer):
+		slog.Warn("broker judge: cipherd did not answer the verdict, so whether it landed could not be read; if it did not, the hold runs out and the request goes to its person", attrs...)
 	default:
-		slog.Error("broker judge: the judge's grant was refused", attrs...)
+		slog.Error("broker judge: the verdict could not be written", attrs...)
 	}
 }
 
-// rowContext is the context a run's request.judged row is written on when nothing else wrote it:
-// ctx's values without its cancellation, so the run's deadline cannot cancel the write, and a
-// deadline of its own on c, the run's clock: the later of end, the run's end on c (runEnd), and
-// requests.JudgeRowReserve from now, so a write that cannot commit still ends. A zero end, a run
-// with no end of its own, leaves JudgeRowReserve from now.
+// rowContext is the context a run's verdict is posted on: ctx's values without its cancellation,
+// so the run's deadline cannot cancel the post, and a deadline of its own on c, the run's clock:
+// the later of end, the run's end on c (runEnd), and rowReserve from now, so a post that cannot
+// land still ends. A zero end, a run with no end of its own, leaves rowReserve from now.
 func rowContext(ctx context.Context, c clock.Clock, end time.Time) (context.Context, context.CancelFunc) {
-	deadline := c.Now().Add(requests.JudgeRowReserve)
+	deadline := c.Now().Add(rowReserve)
 	if end.After(deadline) {
 		deadline = end
 	}
 	return c.WithDeadline(context.WithoutCancel(ctx), deadline)
 }
 
-// refuse ends a request the judge holds with its refusal, the reason in its detail, and answers
-// whether it did. A refusal the machine declines — the request was decided, expired or handed over
-// in the meantime — leaves the verdict to be written alone; one that failed for another reason is
-// logged as an error and does the same, so the trail keeps the verdict and the request goes to its
-// person.
-func (r *Runner) refuse(ctx context.Context, p requests.PendingRequest, row verdictRow) bool {
-	modelID := r.opts.Model.ID
-	why := refusalOf(row)
-	if _, err := r.opts.Requests.DenyJudged(ctx, p.RecordID, modelID, row.detail(modelID), why); err != nil {
-		if errors.Is(err, requests.ErrTerminal) || errors.Is(err, requests.ErrExpired) || errors.Is(err, requests.ErrJudgeHoldEnded) {
-			slog.Info("broker judge: the request was decided, expired or handed over before the judge's refusal landed",
-				"record", p.RecordID, "request", p.RequestID, "model", modelID, "reason", err)
-		} else {
-			slog.Error("broker judge: the judge's refusal was refused", "record", p.RecordID,
-				"request", p.RequestID, "model", modelID, "err", err)
-		}
-		return false
-	}
-	row.decided = "denied"
-	row.refusal = why
-	r.logged(p, row)
-	return true
-}
-
-// refusalOf is the sentence a refused request's agent reads in the request's decision detail
-// (agent-secrets status, and the use command's own refusal): what the judge found, that this
-// request will not be granted, and to tell whoever gave it the work. It tells the agent to try
-// nothing again: a refusal is the end of the request. It holds the model's own words where the
-// model's answer is the reason, clamped and filtered as the row holds them (D12).
-func refusalOf(row verdictRow) string {
-	const end = ". This request will not be granted. Tell whoever gave you this work."
-	why := row.verdict.Reason
-	if failed := decidingFailure(row.checks); failed != nil && failed.Final {
-		why = failed.Detail
-	}
-	return "the model judge refused this request: " + record.Sanitize(why, maxRawAnswer-len(end)-40) + end
-}
-
-// logged is the one line a run that wrote a row leaves behind. It carries the model's own words
-// — the reason, and the raw answer where there was one — already clamped and filtered (D12), the
-// same strings the row holds and GET /v1/grant-log then serves. Its verdict is the row's: what
-// became of the request (outcome), never a deny the judge did not make; calls is each key's call
-// as key:what-it-did.
-func (r *Runner) logged(p requests.PendingRequest, row verdictRow) {
+// logged is the one line a run whose verdict cipherd committed leaves behind. It carries the
+// model's own words — the reason, and the raw answer where there was one — already clamped and
+// filtered (D12), the same strings the row holds and GET /v1/grant-log then serves. Its verdict is
+// cipherd's answer: what became of the request, never a deny the judge did not make; calls is each
+// key's call as key:what-it-did. A decision whose COMMIT cipherd could not read the end of
+// (answerUnknown) says so at WARN first.
+func (r *Runner) logged(p request, row verdictRow, verdict string) {
 	attrs := []any{
-		"record", p.RecordID, "request", p.RequestID, "session", p.SessionID,
-		"approver", p.Approver, "secrets", p.Secrets, "model", r.opts.Model.ID,
-		"asked", row.asked, "verdict", row.outcome(), "reason", row.verdict.Reason,
+		"record", p.RecordID, "request", p.RequestID, "session", p.Requester.SessionID,
+		"approver", p.Approver, "secrets", p.Names, "model", r.opts.Model.ID,
+		"asked", row.asked, "verdict", verdict, "reason", row.verdict.Reason,
 	}
 	if len(row.calls) > 0 {
 		calls := make([]string, 0, len(row.calls))
@@ -982,49 +1075,19 @@ func (r *Runner) logged(p requests.PendingRequest, row verdictRow) {
 	if row.err != nil {
 		attrs = append(attrs, "model_err", row.err)
 	}
-	if row.notPending != "" {
-		attrs = append(attrs, "not_pending", row.notPending)
-	}
-	// applied is the grant verdict's alone: what the decision transaction did where it ran,
-	// false where the machine refused the attempt outright, and unknown where the attempt's
-	// answer was lost and so was the read of whether it applied. A refusal is decided denied,
-	// and carries what its agent was told. handed_over is the row's own word: a row LogJudged
-	// wrote saying handed to the person.
-	handedOver := row.written == requests.JudgedHandedOver
-	switch {
-	case row.refusal != "":
-		attrs = append(attrs, "applied", false, "decided", row.decided, "refusal", row.refusal)
-	case row.decided != "":
-		attrs = append(attrs, "applied", row.decided == "granted", "decided", row.decided)
-	case row.appliedUnknown:
-		attrs = append(attrs, "applied", requests.AppliedUnknown)
-	case row.notApplied != nil && handedOver:
-		attrs = append(attrs, "applied", false, "handed_over", true)
-	case row.notApplied != nil:
-		attrs = append(attrs, "applied", false)
-	case handedOver:
+	switch verdict {
+	case answerHandedOver:
 		attrs = append(attrs, "handed_over", true)
+	case answerUnknown:
+		attrs = append(attrs, "applied", answerUnknown)
+		slog.Warn("broker judge: whether cipherd's commit of the judge's decision applied could not be read; its row says applied unknown",
+			"record", p.RecordID, "request", p.RequestID, "model", r.opts.Model.ID)
 	}
 	slog.Info("broker judge: wrote a verdict", attrs...)
 }
 
-// outcome is what became of the request, as the row this run wrote says it: for a row the
-// decision's own transaction wrote, the state that transaction left the request in, mapped as
-// decider.judgedRow maps the same state (requests.JudgedGranted, else JudgedRefused); for every
-// other row, the verdict LogJudged answered it wrote (written).
-func (v verdictRow) outcome() string {
-	switch {
-	case v.decided == "granted":
-		return requests.JudgedGranted
-	case v.decided != "":
-		return requests.JudgedRefused
-	default:
-		return v.written
-	}
-}
-
 // firstFailure is the first check that failed, and nil for a run every check passed.
-func firstFailure(checks []check) *check {
+func firstFailure(checks []wire.JudgeCheck) *wire.JudgeCheck {
 	for i := range checks {
 		if !checks[i].Passed {
 			return &checks[i]
@@ -1036,7 +1099,7 @@ func firstFailure(checks []check) *check {
 // decidingFailure is the check that decides how a run ends: the first that failed for good, which
 // refuses the request whatever failed before it, else the first that failed, which hands it over;
 // nil for a run every check passed.
-func decidingFailure(checks []check) *check {
+func decidingFailure(checks []wire.JudgeCheck) *wire.JudgeCheck {
 	for i := range checks {
 		if !checks[i].Passed && checks[i].Final {
 			return &checks[i]

@@ -1,0 +1,134 @@
+//go:build multiprocess
+
+package main
+
+import (
+	"context"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+var migrationDisposalTargets sync.Map
+
+func migrationDisposalTarget(t *testing.T, module string) string {
+	t.Helper()
+	entry, _ := migrationDisposalTargets.LoadOrStore(module, &cipherdTarget{})
+	target := entry.(*cipherdTarget)
+	target.Do(func() {
+		source := cmdtest.TempDir(t, "migration-disposal-target-")
+		copyRuntimeModule(t, module, source)
+		probe := "create table migration_unlock_probe(id integer); select pg_advisory_xact_lock(712300099)"
+		if err := os.WriteFile(filepath.Join(source, "internal/cipher/store/migrations/20261206000010_unlock_probe.up.sql"), []byte(probe), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// The path is kept only after the compile succeeded, so a later caller after a failed
+		// compile meets the incomplete-build refusal below.
+		target.path = compileCipherdTarget(t, source, "migration-disposal-binary-", "compile actual migrate target from "+module)
+	})
+	if target.path == "" {
+		t.Fatal("migration disposal target build incomplete")
+	}
+	return target.path
+}
+
+type migrationDisposalObservation struct {
+	PID                                                    uint32
+	Dropped                                                int64
+	ReachedBeforeOuterClose, ReportedUnlockError, Disposed bool
+	Error                                                  string
+}
+
+// observeMigrationDisposal runs a separately compiled target, not this driver's
+// imported Store. A bad-cleanup source therefore runs its actual bad cleanup.
+func observeMigrationDisposal(t *testing.T, module string) migrationDisposalObservation {
+	t.Helper()
+	if err := migrationDisposalChildRefusal(); err != nil {
+		t.Fatal(err)
+	}
+	target := migrationDisposalTarget(t, module)
+	dsn := storetest.URL(t)
+	db := connectToBroker(t, dsn)
+	observer := connectToBroker(t, dsn)
+	server, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal("test database URL does not parse")
+	}
+	relay := pgrelay.Start(t, server.Host)
+	through, err := relay.URL(runnerDSN(t, dsn, "migration-disposal-target"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := testwait.Context(t)
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(ctx, "select pg_advisory_xact_lock(712300099)"); err != nil {
+		t.Fatal(err)
+	}
+	cmd := migrationCommand(t, target, through)
+	cmd.Env = append(cmd.Env, migrationDisposalRoleEnv+"=1")
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer input.Close()
+	process := cmdtest.Start(t, "compiled migrate disposal target", cmd)
+	pid := testwait.Until(t, "the actual migrate target held before its last commit", func() (uint32, bool) {
+		var pid uint32
+		if err := observer.QueryRow(ctx, "select coalesce((select pid from pg_stat_activity where datname=current_database() and application_name='migration-disposal-target' and $1=any(pg_blocking_pids(pid)) limit 1),0)", int32(tx.Conn().PgConn().PID())).Scan(&pid); err != nil {
+			t.Fatal(err)
+		}
+		return pid, pid != 0
+	})
+	cut, err := relay.ArmAfterCommits(pid, pgrelay.NextDataRows, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fault := testwait.Receive(t, "the target's unlock DataRow suppression", cut)
+	process.WaitForOutput(t, migrationDisposalWriterReached)
+	observation := migrationDisposalObservation{PID: pid, Dropped: fault.Dropped, ReachedBeforeOuterClose: true, ReportedUnlockError: strings.Contains(process.Output.String(), "unlock the migration runner") && strings.Contains(process.Output.String(), "no rows")}
+	// The target remains inside io.Writer.Write for this entire observation.
+	// Neither its deferred Store.Close nor a relay/pgx transport close can pass
+	// this property for a bad-cleanup target: the suppression keeps sockets live.
+	observe, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for {
+		var alive bool
+		if err := db.QueryRow(observe, "select exists(select from pg_stat_activity where pid=$1)", pid).Scan(&alive); err != nil {
+			observation.Error = err.Error()
+			break
+		}
+		if !alive {
+			observation.Disposed = true
+			break
+		}
+		select {
+		case <-observe.Done():
+			observation.Error = "backend still alive before outer cleanup"
+		case <-time.After(20 * time.Millisecond):
+			continue
+		}
+		break
+	}
+	if _, err := fmt.Fprintln(input, "finish outer cleanup"); err != nil {
+		t.Fatal(err)
+	}
+	requireRunnerExit(t, process, 1)
+	return observation
+}

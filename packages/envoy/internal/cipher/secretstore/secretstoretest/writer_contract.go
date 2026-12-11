@@ -71,7 +71,7 @@ func readValue(t *testing.T, w secretstore.Writer, id string) string {
 	if err != nil {
 		t.Fatalf("Read(%s): %v", ls.Source, err)
 	}
-	return value
+	return value.Text
 }
 
 // held is how many secrets of id the store holds, those scheduled for deletion included.
@@ -263,8 +263,8 @@ var writerCases = []writerCase{
 		if err != nil {
 			t.Fatalf("CurrentTags: %v", err)
 		}
-		if value, err := r.Writer.Read(ctx, heldTags.Source, secretstore.ReadOptions{}); err != nil || value != "first-value" {
-			t.Errorf("Read(HeldTags.Source) = %d bytes, %v; want the value", len(value), err)
+		if value, err := r.Writer.Read(ctx, heldTags.Source, secretstore.ReadOptions{}); err != nil || value.Text != "first-value" {
+			t.Errorf("Read(HeldTags.Source) = %d bytes, %v; want the value", len(value.Text), err)
 		}
 		set := map[string]string{"judge": "600"}
 		if err := r.Writer.SetTags(ctx, id, heldTags, set, refuseUnheld(heldTags.Tags, set)); err != nil {

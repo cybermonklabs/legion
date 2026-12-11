@@ -65,10 +65,11 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // tells the next why their write is safe, and whoever adds an entry writes the reason the entry
 // above theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Nineteen entries take no owner lock - eight exceptions, since cmd/dispatch-seed's three loaders
+// Twenty-one entries take no owner lock - nine exceptions, since cmd/dispatch-seed's three loaders
 // share one, the boot rename pass's three statement builders share another, the migration
-// runners' four writers of their version tables share a third and the broker's hold store's five
-// writers share a fourth - and each says why. Everything else on the list holds the item's owner,
+// runners' four writers of their version tables share a third, the broker's hold store's five
+// writers share a fourth and the audit partition test helper's two functions share a fifth -
+// and each says why. Everything else on the list holds the item's owner,
 // which is what makes the advisory lock at refs.LockItemOwner enough: those that take it in a
 // transaction they open are rows of the lock table, which proves it by holding it
 // (item_row_owner_lock_test.go), and those that write inside a transaction their caller opened
@@ -88,6 +89,10 @@ var itemRowWriters = map[string]map[string]string{
 		"PutCutover":   holdTableException,
 		"PutRecord":    holdTableException,
 		"Restore":      holdTableException,
+	},
+	"internal/cipher/store/auditpartitiontest/keep.go": {
+		"mutationStatements":              auditPartitionTestException,
+		"RunNoStatementRemovesAnAuditRow": auditPartitionTestException,
 	},
 	"internal/dispatch/api/ask_asked_of.go": {
 		"handAskOn": "the ask's owner lock, taken with the read of the owner it guards " +
@@ -441,6 +446,14 @@ const holdTableException = "none, and none to take: the tables are the broker's 
 	"nats_cutover), which natshold.Store names at run time with its schema, never an item row, " +
 	"in the broker's database, which no item's owner lock reaches"
 
+// auditPartitionTestException is why the audit partition test helper's two functions need no
+// Dispatch owner lock. mutationStatements receives only auditRelations' audit table and its
+// pg_inherits partitions; RunNoStatementRemovesAnAuditRow names the default partition. Both are
+// confined to a test-owned Cipher database and reach no Dispatch item row.
+const auditPartitionTestException = "none, and none to take: these test-only statements reach " +
+	"only audit and its partitions (auditRelations and the default partition), never a Dispatch " +
+	"item row, in a test-owned Cipher database, which no Dispatch owner's lock reaches"
+
 // TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus holds the names half of the invariant the
 // advisory owner lock rests on: every writer of a comment, a message, an ask or one of their
 // block-state rows takes that item's owner lock (itemOwnerLockRule), and this half is that every
@@ -453,7 +466,7 @@ const holdTableException = "none, and none to take: the tables are the broker's 
 // without taking its owner. No writer a server runs is one: the lock table holds those that open
 // their own transaction behind a held owner lock (item_row_owner_lock_test.go), those that write
 // inside a transaction their caller opened rest on the lock that caller took, which that table
-// does not drive (itemRowLockNoRow names each with why), and the nineteen entries here that take
+// does not drive (itemRowLockNoRow names each with why), and the twenty-one entries here that take
 // no owner lock each say why they take none. What this test keeps out is a writer arriving unnamed:
 // a `delete from comments` added tomorrow (dispatch://INFRA-1523) reds here until its function is
 // on the census with the lock it takes.
@@ -624,6 +637,10 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"PutCutover":   itemRowNoOwnerLock,
 		"PutRecord":    itemRowNoOwnerLock,
 		"Restore":      itemRowNoOwnerLock,
+	},
+	"internal/cipher/store/auditpartitiontest/keep.go": {
+		"mutationStatements":              itemRowNoOwnerLock,
+		"RunNoStatementRemovesAnAuditRow": itemRowNoOwnerLock,
 	},
 	"internal/pgmigrate/identity.go": {
 		"Record":     itemRowNoOwnerLock,

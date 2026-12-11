@@ -1,0 +1,57 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "auditexport",
+    srcs = [
+        "archive.go",
+        "batch.go",
+        "copy.go",
+        "doc.go",
+        "export.go",
+        "gcs.go",
+        "verify.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/auditexport",
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],  # keep
+    deps = [
+        "//packages/envoy/internal/cipher/audit",
+        "//packages/envoy/internal/cipher/store",
+        "@com_github_jackc_pgx_v5//pgxpool",
+        "@org_golang_google_api//googleapi",
+        "@org_golang_google_api//option",
+        "@org_golang_google_api//storage/v1:storage",
+    ],
+)
+
+go_test(
+    name = "auditexport_test",
+    srcs = [
+        "archive_source_test.go",
+        "archive_test.go",
+        "copy_test.go",
+        "export_run_test.go",
+        "export_test.go",
+        "gcs_for_test_test.go",
+        "gcs_test.go",
+        "horizon_test.go",
+    ],
+    embed = [":auditexport"],
+    # Tests use the job-managed BROKER_TEST_DATABASE_URL server.
+    # Its state is not an action input, so a cached pass cannot be reused.
+    tags = ["external"],  # keep
+    deps = [
+        "//packages/envoy/internal/cipher/audit",
+        "//packages/envoy/internal/cipher/store",
+        "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/gcstest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+        "@org_golang_google_api//googleapi",
+        "@org_golang_google_api//option",
+    ],
+)

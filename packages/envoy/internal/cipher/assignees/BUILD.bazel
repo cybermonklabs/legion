@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "assignees",
+    srcs = ["assignees.go"],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/assignees",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/ciphertoken"],
+)
+
+go_test(
+    name = "assignees_test",
+    srcs = ["assignees_test.go"],
+    embed = [":assignees"],
+    deps = ["//packages/envoy/internal/ciphertoken"],
+)

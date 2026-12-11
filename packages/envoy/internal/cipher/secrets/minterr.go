@@ -6,16 +6,14 @@ import (
 	"time"
 )
 
-// MintRequest is one release's input to a minter: the secret's stored value, its name, the name
-// of the stored secret that value was read from, its type and whether the policy snapshot checked
-// for this release holds it as human tier.
+// MintRequest is one release's input to a minter: the stored value, requested and source names,
+// type, provider scope and the Azure authorization derived from the verified release.
 // Name is what the session asked for: a profile's name, or a stored secret's own.
 // Source is the policy name of the stored secret the value was read from: a profile's source, and
 // Name itself for a secret served by its own name. The deployment's settings that bind a minted
 // type name stored secrets (BROKER_SERVICE_ACCOUNT_SECRETS, BROKER_AZURE_LOGIN_SECRET), so the
 // google-service-account minter looks its binding up by Source, and the Azure minter requires
-// Source to be its configured secret, with HumanTier true: a profile of that secret mints under
-// its source's binding, whatever its own name.
+// Source to be its configured secret, with explicit AzureAuth: profiles use their source binding.
 // Type is the secret's type tag, which the HTTP minters count their attempts under
 // (broker_mint_attempts_total).
 // GitHub is a github-app profile's or access word's scope in effect for this release, which only
@@ -31,7 +29,7 @@ type MintRequest struct {
 	Name         string
 	Source       string
 	Type         string
-	HumanTier    bool
+	AzureAuth    AzureAuth
 	Value        string
 	GoogleScopes []string
 	GitHub       *GitHubScope
@@ -55,6 +53,16 @@ type MintRequest struct {
 	// anything on the release itself.
 	Check bool
 }
+
+// AzureAuth is authorization derived by the broker after verifying the grant and its chain.
+// Its zero value refuses a release; no other minter reads it.
+type AzureAuth uint8
+
+const (
+	AzureAuthNone AzureAuth = iota
+	AzureAuthHumanTier
+	AzureAuthScopedAirlock
+)
 
 // named is how a minter's refusal names the secret a release is for: its name, and, for a profile
 // of another name, the stored secret it is a profile of, whose name the deployment binds.

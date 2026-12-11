@@ -29,10 +29,11 @@ type refStore struct {
 	held    map[string]secretstoretest.Fixture
 	serial  int
 	version map[string]int
+	listed  map[string]string
 }
 
 func newRefStore(mutant string) *refStore {
-	return &refStore{mutant: mutant, held: map[string]secretstoretest.Fixture{}, version: map[string]int{}}
+	return &refStore{mutant: mutant, held: map[string]secretstoretest.Fixture{}, version: map[string]int{}, listed: map[string]string{}}
 }
 
 func (s *refStore) put(f secretstoretest.Fixture) {
@@ -68,11 +69,15 @@ func (s *refStore) listing(id string, opts secretstore.ReadOptions) secretstore.
 		ID: id, Source: source, Tags: tags, HasCurrentValue: f.Value != "",
 		Unfilled: f.Unfilled && f.Value == "",
 	}
+	if s.mutant != "missing-key-reference" {
+		ls.KeyReference = fmt.Sprint(f.OffKey)
+	}
 	off := f.OffKey && s.mutant != "off-key-on"
 	ls.OnKey = func(context.Context) (bool, error) { return !off, nil }
 	if ls.HasCurrentValue {
 		ls.Version = fmt.Sprintf("v%d", s.version[id])
 	}
+	s.listed[id] = ls.Version
 	if f.Deleted {
 		ls.Deleted = time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	}
@@ -112,15 +117,19 @@ func (s *refStore) Describe(_ context.Context, id string, opts secretstore.ReadO
 	return ls, nil
 }
 
-func (s *refStore) Read(_ context.Context, source string, opts secretstore.ReadOptions) (string, error) {
+func (s *refStore) Read(_ context.Context, source string, opts secretstore.ReadOptions) (secretstore.Value, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, id, _ := strings.Cut(source, ":")
 	held, ok := s.held[id]
 	if !ok || held.Value == "" || held.Deleted && !opts.IncludeDeleted && s.mutant != "reads-deleted" {
-		return "", secretstore.ErrNotFound
+		return secretstore.Value{}, secretstore.ErrNotFound
 	}
-	return held.Value, nil
+	version := fmt.Sprintf("v%d", s.version[id])
+	if s.mutant == "read-listing-version" {
+		version = s.listed[id]
+	}
+	return secretstore.Value{Text: held.Value, Version: version}, nil
 }
 
 func (s *refStore) ValidName(id string) error {
@@ -155,14 +164,16 @@ func TestStoreContractOnMutant(t *testing.T) {
 // and fails where it should.
 func TestStoreContractOnMutants(t *testing.T) {
 	for mutant, breaks := range map[string]string{
-		"none":              "",
-		"lists-deleted":     "a secret scheduled for deletion is absent unless the read asks for it",
-		"describes-deleted": "a secret scheduled for deletion is absent unless the read asks for it",
-		"reads-deleted":     "a secret scheduled for deletion is absent unless the read asks for it",
-		"version-stays":     "a new value moves Version",
-		"mint-source":       "no source starts with mint:",
-		"off-key-on":        "OnKey answers the agent-secrets key",
-		"describe-differs":  "Describe answers what List answers for one name",
+		"none":                  "",
+		"lists-deleted":         "a secret scheduled for deletion is absent unless the read asks for it",
+		"describes-deleted":     "a secret scheduled for deletion is absent unless the read asks for it",
+		"reads-deleted":         "a secret scheduled for deletion is absent unless the read asks for it",
+		"version-stays":         "a new value moves Version",
+		"read-listing-version":  "Read answers the value and version together after a rotation",
+		"mint-source":           "no source starts with mint:",
+		"off-key-on":            "OnKey answers the agent-secrets key",
+		"missing-key-reference": "OnKey answers the agent-secrets key",
+		"describe-differs":      "Describe answers what List answers for one name",
 	} {
 		t.Run(mutant, func(t *testing.T) {
 			cmd := exec.Command(os.Args[0], "-test.run", "^TestStoreContractOnMutant$", "-test.count=1")

@@ -1,14 +1,13 @@
-// Every read of Dispatch a run makes before the ask (the policy check's, the project check's and
-// the issue read's two GETs) is under the one bound of its Dispatch phase, requests.JudgeDispatchOn,
-// and the ask read has a dispatchBound of its own. The run's request.judged row is written on a
-// context of its own, so neither a slow Dispatch nor the run's own deadline can leave a run that
-// asked the model without its row.
+// Every read of Dispatch a run makes before the ask (the issue read's four GETs) is under the one
+// bound of its Dispatch phase (dispatchPhase), and the ask read has a dispatchBound of its own. The
+// policy and project checks read the held answer's facts, which cipherd read under its own bound,
+// so they read nothing of Dispatch here. The run's verdict is posted on a context of its own, so
+// neither a slow Dispatch nor the run's own deadline can leave a run that asked the model without
+// its verdict.
 package judge
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -16,154 +15,116 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// boundTransport records, for each HTTP request the judge's Dispatch client sends, whether its
-// context was under the judge's bound on Dispatch (requests.UnderJudgeDispatch).
+// boundTransport records, for each HTTP request the judge's Dispatch client sends, the deadline
+// its context carried, zero for none.
 type boundTransport struct {
-	inner   http.RoundTripper
-	mu      sync.Mutex
-	bounded []bool
+	inner     http.RoundTripper
+	mu        sync.Mutex
+	deadlines []time.Time
 }
 
 func (b *boundTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	deadline, _ := r.Context().Deadline()
 	b.mu.Lock()
-	b.bounded = append(b.bounded, requests.UnderJudgeDispatch(r.Context()))
+	b.deadlines = append(b.deadlines, deadline)
 	b.mu.Unlock()
 	return b.inner.RoundTrip(r)
 }
 
-func (b *boundTransport) calls() []bool {
+func (b *boundTransport) calls() []time.Time {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return append([]bool(nil), b.bounded...)
+	return append([]time.Time(nil), b.deadlines...)
 }
 
 // TestEveryDispatchReadOfARunIsUnderTheOneBound is the judge's half of the class test whose
-// machine half is requests' TestNoDispatchReadOnTheJudgesPathSkipsItsBound: the policy check
-// (JudgePolicy, which reads what Dispatch holds of a tagged name), the project check
-// (JudgeProject) and both of the issue read's GETs run under requests.JudgeDispatchOn, the one
-// bound the run's arithmetic gives its Dispatch phase. A run that made none of them, or no GET, is
-// a failure too: a list without them cannot say whether they are bounded. It runs on the broker's
-// own phase, JudgeDispatchOn on the wall clock as a Runner with no Options.Clock makes it, so it
-// also holds that phase's length: the deadline the phase's first read saw falls dispatchBound
-// after a moment inside the run, and a judge that cut the phase short before that read fails here.
+// machine half is requests' TestNoDispatchReadOnTheJudgesPathSkipsItsBound: every one of the
+// issue read's GETs runs under dispatchPhase, the one bound the run's arithmetic gives its
+// Dispatch phase, and none on the run's own 35-second context. A run that made no GET is a failure
+// too: a list without them cannot say whether they are bounded. It runs on the wall clock, as a
+// Runner with no Options.Clock makes its phase, so it also holds that phase's length: each GET's
+// deadline falls dispatchBound after a moment inside the run, and a judge that cut the phase short
+// fails here. The policy and project checks, which read Dispatch in-process, read the held answer's
+// facts now: cipherd reads them under the same bound at the answer (requests.Machine.JudgeHeld).
 func TestEveryDispatchReadOfARunIsUnderTheOneBound(t *testing.T) {
-	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
-	opts := testOptions(t, dispatch, model, machine)
+	dispatch, model, broker := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, grantReason)), newBroker()
+	opts := testOptions(t, dispatch, model, broker)
 	transport := &boundTransport{inner: opts.Dispatch.HTTP.Transport}
 	client := *opts.Dispatch.HTTP
 	client.Transport = transport
 	opts.Dispatch.HTTP = &client
+	request := broker.request(pending())
 	before := time.Now()
-	New(t.Context(), opts).consider(t.Context(), pending())
+	New(t.Context(), opts).consider(t.Context(), request)
 	after := time.Now()
-	switch seen := machine.phaseTimes().seen; {
-	case seen.IsZero():
-		t.Error("no read came under the run's Dispatch phase with a deadline on its context")
-	case seen.Before(before.Add(dispatchBound)) || seen.After(after.Add(dispatchBound)):
-		t.Errorf("the phase's first read saw a deadline %s after the run began (the run took %s); want dispatchBound, %s, after a moment inside the run", seen.Sub(before), after.Sub(before), dispatchBound)
-	}
 
-	if applied, _ := machine.rows(); len(applied) != 1 {
-		t.Fatalf("the run applied %d approvals; want 1, so every read was made", len(applied))
-	}
-	calls := machine.boundedCalls()
-	for _, want := range []string{"JudgePolicy", "JudgeProject"} {
-		found := false
-		for _, c := range calls {
-			if c.method == want {
-				found = true
-				if !c.bounded {
-					t.Errorf("%s was asked outside the judge's bound on Dispatch (requests.UnderJudgeDispatch)", want)
-				}
-			}
-		}
-		if !found {
-			t.Errorf("the run never called %s; want it called, under the bound", want)
-		}
+	if granted, _ := broker.rows(); len(granted) != 1 {
+		t.Fatalf("the run posted %d grants; want 1, so every read was made", len(granted))
 	}
 	gets := transport.calls()
-	if len(gets) != 2 {
-		t.Errorf("the issue check sent %d requests; want its 2 GETs", len(gets))
+	if len(gets) != 4 {
+		t.Errorf("the issue check sent %d requests; want its 4 GETs: the issue, its spec, its plan and its asks", len(gets))
 	}
-	for i, bounded := range gets {
-		if !bounded {
-			t.Errorf("the issue check's GET %d was sent outside the judge's bound on Dispatch (requests.UnderJudgeDispatch)", i+1)
+	for i, deadline := range gets {
+		if deadline.IsZero() || deadline.Before(before.Add(dispatchBound)) || deadline.After(after.Add(dispatchBound)) {
+			t.Errorf("the issue check's GET %d carried the deadline %s, %s after the run began (the run took %s); want dispatchBound, %s, after a moment inside the run", i+1, deadline, deadline.Sub(before), after.Sub(before), dispatchBound)
 		}
 	}
 }
 
-// TestTheJudgedRowIsWrittenOnAContextOfItsOwn: an approval that fails because the run's time ran
-// out still leaves its row. Here the run has 500 ms left and the approval's reads take an hour,
-// so only the run's deadline ends the approval, at 500 ms; the row is then written on a context of
-// its own, which the run's deadline does not cancel, with JudgeRowReserve to write in. A row
-// written on the run's context would find that context ended, and nothing would be written.
+// TestTheJudgedRowIsWrittenOnAContextOfItsOwn: a verdict whose post outlasts the run's time still
+// lands. Here the run has 500 ms left and the post takes 800 ms, so a post on the run's context
+// would be cut at 500 ms and nothing would land; the verdict is posted on a context of its own,
+// which the run's deadline does not cancel, with rowReserve to land in.
 func TestTheJudgedRowIsWrittenOnAContextOfItsOwn(t *testing.T) {
 	t.Parallel()
-	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
-	machine.applyTakes = time.Hour
-	runner := New(t.Context(), testOptions(t, dispatch, model, machine))
+	dispatch, model, broker := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, grantReason)), newBroker()
+	broker.postTakes = 800 * time.Millisecond
+	runner := New(t.Context(), testOptions(t, dispatch, model, broker))
+	request := broker.request(pending())
 	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
 	defer cancel()
-	runner.write(ctx, pending(), verdictRow{asked: true, verdict: Verdict{Word: Grant, Reason: "yes"}})
+	runner.write(ctx, request, grantRow())
 
-	applied, logged := machine.rows()
-	if len(applied) != 0 || len(logged) != 1 {
-		t.Fatalf("the run applied %d approvals and logged %d rows; want the failed approval's row logged on its own", len(applied), len(logged))
-	}
-	if logged[0]["applied"] != false {
-		t.Errorf("the row reads applied %v; want false: the approval wrote nothing", logged[0]["applied"])
+	if granted, _ := broker.rows(); len(granted) != 1 {
+		t.Fatalf("the run posted %d grants; want the grant, landed on a context of its own", len(granted))
 	}
 }
 
-// TestADispatchFailureAtTheApprovalIsNoRefusal: an approval that fails because Dispatch could not
-// be asked whether the request is still the judge's, or because the broker could not learn
-// whether Dispatch calls the session's person a restricted member
-// (*projectaccess.MemberKindUncheckable, requests.Machine.restrictedOperator), is logged as that,
-// at WARN, and never as the ERROR saying the judge's grant was refused, which is for a refusal the
-// judge should never have reached. A member-kind read that failed because the run itself gave up
-// (context.Canceled) says nothing of Dispatch: it is logged at INFO, on notApplied's line for the
-// broker stopping under the approval. The request waits for its person in each case.
+// TestADispatchFailureAtTheApprovalIsNoRefusal: cipherd's approval of the judge's grant reads
+// Dispatch before its transaction (whether the request is still the judge's, what kind of member
+// the session's person is), and a read that fails there hands the request to its person, which
+// cipherd answers 200, handed to the person, with a row saying why (requests' CommitVerdict). The
+// judge logs that answer at INFO as the verdict cipherd wrote, and never as an ERROR or a refusal.
+// (In-process, the judge classed the approval's own error; that error is cipherd's now, and the
+// judge reads only its answer.)
 func TestADispatchFailureAtTheApprovalIsNoRefusal(t *testing.T) {
-	for _, c := range []struct {
-		name    string
-		failure error
-		level   slog.Level
-	}{
-		{"Dispatch could not say whether the request is the judge's", fmt.Errorf("%w: dispatch answered 503", requests.ErrProjectAccessUnavailable), slog.LevelWarn},
-		{"Dispatch could not say the person's member kind", &projectaccess.MemberKindUncheckable{Person: "sami@example.com", Err: errors.New("projectaccess: dispatch answered /api/v1/access/person 503")}, slog.LevelWarn},
-		{"the run gave up on the member-kind read", &projectaccess.MemberKindUncheckable{Person: "sami@example.com", Err: fmt.Errorf("projectaccess: ask dispatch: %w", context.Canceled)}, slog.LevelInfo},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			var records logtest.Recorder
-			logtest.SetDefault(t, &records)
-			dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
-			machine.applyErr = c.failure
-			New(t.Context(), testOptions(t, dispatch, model, machine)).write(t.Context(), pending(), verdictRow{asked: true, verdict: Verdict{Word: Grant, Reason: "yes"}})
-			if _, logged := machine.rows(); len(logged) != 1 {
-				t.Fatalf("the run logged %d rows; want the failed approval's row", len(logged))
-			}
-			var found bool
-			for _, r := range records.Records() {
-				if r.Level >= slog.LevelError {
-					t.Errorf("the run wrote the ERROR line %q; want none: the approval was not refused", r.Message)
-				}
-				var namesRecord bool
-				r.Attrs(func(a slog.Attr) bool {
-					namesRecord = namesRecord || (a.Key == "record" && a.Value.String() == pending().RecordID)
-					return true
-				})
-				if namesRecord && strings.Contains(r.Message, "approval") && r.Level == c.level && !strings.Contains(r.Message, "refused") {
-					found = true
-				}
-			}
-			if !found {
-				t.Errorf("the run wrote no %v line naming the record's approval without calling it refused; want one", c.level)
-			}
+	var records logtest.Recorder
+	logtest.SetDefault(t, &records)
+	dispatch, model, broker := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, grantReason)), newBroker()
+	broker.answer = requests.JudgedHandedOver
+	runner := New(t.Context(), testOptions(t, dispatch, model, broker))
+	request := broker.request(pending())
+	runner.write(t.Context(), request, grantRow())
+	var found bool
+	for _, r := range records.Records() {
+		if r.Level >= slog.LevelError || strings.Contains(r.Message, "refused") {
+			t.Errorf("the run wrote the line %q at %v; want no ERROR and no refusal: the approval was handed over", r.Message, r.Level)
+		}
+		var handedOver bool
+		r.Attrs(func(a slog.Attr) bool {
+			handedOver = handedOver || (a.Key == "handed_over" && a.Value.Bool())
+			return true
 		})
+		if r.Level == slog.LevelInfo && strings.Contains(r.Message, "wrote a verdict") && handedOver {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("the run wrote no INFO verdict line saying the request was handed over; want one")
 	}
 }

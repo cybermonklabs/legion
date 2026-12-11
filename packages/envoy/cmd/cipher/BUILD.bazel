@@ -379,7 +379,10 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
+        "//:go_work",  # keep
         "//packages/contracts:fixtures/short-thumbprint.json",  # keep
+        # TestAgentloopSitsUnderTheJudge runs go list ./... over the module (its test files too).
+        "//packages/envoy:tree",  # keep
         "//packages/envoy/internal/cipher/api:all_files",  # keep
     ],
     embed = [":cipher_lib"],
@@ -565,13 +568,15 @@ go_test_part(
 )
 
 # The commands the tests build with the host go (this package and cmd/cipherd, through
-# cmdtest.BuildCommand / requireModules), as their sources (bazel/go:srcs.bzl): no test runs a
-# binary Bazel built, so a run of cipher_test or of a part of it compiles none of them.
+# cmdtest.BuildCommand / requireModules, and cmd/cipher-judge, through listDeps), as their sources
+# (bazel/go:srcs.bzl): no test runs a binary Bazel built, so a run of cipher_test or of a part of it
+# compiles none of them.
 # keep
 go_srcs(
     name = "commands_go_srcs",
     deps = [
         ":cipher",
+        "//packages/envoy/cmd/cipher-judge",
         "//packages/envoy/cmd/cipherd",
     ],
 )

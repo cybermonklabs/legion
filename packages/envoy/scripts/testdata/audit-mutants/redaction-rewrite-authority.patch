@@ -1,0 +1,12 @@
+# check: c-caller-text
+# must fail: authority-unchanged
+--- a/packages/envoy/internal/cipher/requests/machine_state.go
++++ b/packages/envoy/internal/cipher/requests/machine_state.go
+@@ -1702,6 +1702,7 @@
+ // own now() for a request the judge holds and null for every other. A pending row's record_id is
+ // filled in by createPending in the same transaction.
+ func (m *Machine) insertRequest(ctx context.Context, tx pgx.Tx, r newRequest, created audit.RequestCreatedDetail) error {
++	r.reason = (audit.Redactor{}).Text(r.reason).String()
+ 	var pendingExpires *time.Time
+ 	var holdSeconds *int
+ 	if r.state == "pending" {

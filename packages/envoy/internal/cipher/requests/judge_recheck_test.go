@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
@@ -50,7 +51,7 @@ func TestTheJudgesDecisionChecksTheProjectRuleAgain(t *testing.T) {
 			}
 			c.turn(t, m, enr, dispatch)
 
-			dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"})
+			dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "approve"}, m.scopeForDecision(t.Context(), *req.RecordID))
 			if !errors.Is(err, record.ErrNotApprover) {
 				t.Fatalf("the judge's approval once %s = %+v, %v; want record.ErrNotApprover", c.name, dec, err)
 			}
@@ -78,7 +79,7 @@ func TestTheJudgesDecisionChecksTheProjectRuleAgain(t *testing.T) {
 				m.Projects = nil
 			}
 			req := pendingJudgeable(t, m, enr, key, reason, 600, "DEEL_API_KEY")
-			dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"})
+			dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "approve"}, m.scopeForDecision(t.Context(), *req.RecordID))
 			if err != nil || dec.State != "granted" || dec.GrantID == "" {
 				t.Fatalf("the judge's approval, %s = %+v, %v; want it granted, as at the merge base", c.name, dec, err)
 			}

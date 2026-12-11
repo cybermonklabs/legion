@@ -541,9 +541,13 @@ func (m *Machine) secretProjects(ctx context.Context, names []string) ([]SecretP
 // credential names no project and whose reason names no issue key answers false and asks Dispatch
 // nothing (judge.Requests).
 func (m *Machine) JudgeProject(ctx context.Context, enrollmentID, name, reason string) (bool, error) {
+	return m.judgeProjectUnder(ctx, m.Policy.Get(), enrollmentID, name, reason)
+}
+
+// judgeProjectUnder is JudgeProject under the same set as a held answer's other policy inputs.
+func (m *Machine) judgeProjectUnder(ctx context.Context, set *policy.Set, enrollmentID, name, reason string) (bool, error) {
 	ctx, cancel := m.judgeDispatch(ctx)
 	defer cancel()
-	set := m.Policy.Get()
 	// The secret's projects, the enrollment and the person rule's reads are one decision, held to
 	// atDecision's bound together: a state read first ages while the rest are read.
 	may, err := atDecision(ctx, m.Projects, func(ctx context.Context, _ bool) (bool, time.Time, error) {

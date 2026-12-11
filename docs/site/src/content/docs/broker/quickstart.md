@@ -105,10 +105,11 @@ and two buttons, **Approve** and **Deny**. The broker records the decision under
 approver signed in to the broker as; [approving a request](/legion/broker/guides/approve-a-request/)
 covers the page in full.
 
-Some requests never reach that page. Where the deployment configures a model judge, a request for
-keys whose own `judge` tag lets the judge decide goes to a model in the background instead, and
-nobody sees it while the judge decides. The judge grants it or refuses it for good, each key against
-its owner's guidance; a request it cannot decide comes to this page once, as any other does. A
+Some requests never reach that page. Where the deployment runs `cipher-judge` and the broker lists
+its account as `judge`, the broker holds a request whose keys' tags let the judge decide, and
+nobody sees it while the separate judge process decides.
+For each key it answers `grant`, `deny` for a final refusal, or `person`, each against its owner's
+guidance. A request it leaves to a person comes to this page once, as any other does. A
 judged grant's **State** line names `judge:<model id>` as the decider, as
 `agent-secrets status <request id>` then does under `decided_by`
 ([Concepts](/legion/broker/concepts/#the-model-judge)). The local stack this page

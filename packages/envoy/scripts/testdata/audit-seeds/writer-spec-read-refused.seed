@@ -1,0 +1,8 @@
+# check: c-one-writer
+# must fail: judged-model-call
+# must pass: seed-fault-observed
+# seed: writer-spec-read-refused
+# The head driver's judged flows read a Dispatch that refuses every read of an issue's spec
+# document, the v2 artifact list of slug spec and the v1 spec text, 503, and counts each refusal.
+# The judge then hands each request over before its model, so no flow that means its request to
+# reach the model sees that request's own model call, which judged-model-call must fail.

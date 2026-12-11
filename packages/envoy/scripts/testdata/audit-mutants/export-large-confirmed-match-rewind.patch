@@ -1,0 +1,20 @@
+# check: c-export-large
+# must fail: confirmed-match-no-rewind
+--- a/packages/envoy/internal/cipher/audit/projection.go
++++ b/packages/envoy/internal/cipher/audit/projection.go
+@@ -624,6 +624,15 @@
+ 			n += wrote
+ 			s.emitOffset += wrote
+ 			if s.emitOffset == len(redactedMark) {
++				// Fault: once the mark is complete, read the matched payload back natively, its
++				// last byte and then its first, past the lookahead, before skipping it. The bytes
++				// read are dropped, so the projection's output is unchanged.
++				for _, at := range [2]int64{s.matches.end - 1, s.matches.start} {
++					p.outputReader.reset(ctx, &p.source, s.descriptor, at, nil)
++					if _, err := p.outputReader.readByte(); err != nil {
++						return 0, false, p.fail("source")
++					}
++				}
+ 				s.emitOffset = 0
+ 				s.offset = s.matches.end
+ 				s.matches.ready = false

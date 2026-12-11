@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The broker rechecks a refusal cipher-judge posts under the fenced policy before committing it.
+  A final check's refusal commits only when that policy denies a requested key; a withheld key a
+  person may approve goes to that person instead. The refusal's decision and typed
+  `request.judged` row commit together. A refusal whose COMMIT applied and whose answer was lost
+  keeps its original single row, `verdict=refused` and `applied=false`, with no second unknown row.
+  A refusal whose COMMIT did not apply records `not_applied` and goes to its person. A stop is
+  logged at INFO and a failed COMMIT or Dispatch read at WARN, not as an invalid refusal's ERROR.
+time: 2026-12-07T20:15:00Z
+custom:
+    Issue: INFRA-6454

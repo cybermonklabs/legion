@@ -1,0 +1,25 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "hostile",
+    srcs = ["hostile.go"],
+    embedsrcs = ["cases.json"],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/judge/hostile",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/judge",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/wire",
+    ],
+)
+
+go_test(
+    name = "hostile_test",
+    srcs = ["hostile_test.go"],
+    embed = [":hostile"],
+    deps = [
+        "//packages/envoy/agentloop",
+        "//packages/envoy/internal/cipher/judge",
+        "//packages/envoy/internal/cipher/record",
+    ],
+)

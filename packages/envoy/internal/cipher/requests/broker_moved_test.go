@@ -118,26 +118,28 @@ func requireStillPending(t *testing.T, m *Machine, req Request) {
 	}
 }
 
-// requireJudgedAlone fails t unless the judge was handed request id, once, and nothing else.
-func requireJudgedAlone(t *testing.T, watched *judged, id string) {
+// requireHeldAlone fails t unless the judge holds request id, once, and nothing else: the held
+// answer names it alone.
+func requireHeldAlone(t *testing.T, m *Machine, id string) {
 	t.Helper()
-	if len(watched.handed) != 1 || watched.handed[0].RequestID != id {
-		t.Fatalf("the judge was handed %+v; want request %s alone, once", watched.handed, id)
+	if held := heldRecords(t, m); len(held) != 1 || held[0].RequestID != id {
+		t.Fatalf("the judge holds %+v; want request %s alone, once", held, id)
 	}
 }
 
-// watchJudgeOf makes each of names a key the model judge decides on m — a judge tag of 900
-// seconds, as its owner's retag writes it — and watches the judge. Create hands the judge only a
-// request whose every key needing a decision is such a key (judgeDecides); every other pending
-// request is a person's from the start, so a test that reads whether the new request was judged
-// names its keys here. A request m wrote before the call, while m ran no judge, is a person's.
-func watchJudgeOf(t *testing.T, m *Machine, names ...string) *judged {
+// holdForJudgeOf makes each of names a key the model judge decides on m — a judge tag of 900
+// seconds, as its owner's retag writes it — and runs the judge beside m (JudgeRemote). Create
+// holds for the judge only a request whose every key needing a decision is such a key
+// (judgeDecides); every other pending request is a person's from the start, so a test that reads
+// whether the new request is held names its keys here. A request m wrote before the call, while
+// m ran no judge, is a person's.
+func holdForJudgeOf(t *testing.T, m *Machine, names ...string) {
 	t.Helper()
 	local := m.Secrets.(*memory.Store)
 	for _, name := range names {
 		policytest.JudgeTags(t, local, m.Policy, name, 900, "")
 	}
-	return watchJudge(m)
+	m.JudgeRemote = true
 }
 
 // pendingOf is the ids of the requests enrollment enr holds pending now.
@@ -154,21 +156,21 @@ func pendingOf(t *testing.T, m *Machine, enr string) []string {
 // TestAskingAgainWithTheSameNamesEndsARequestSignedForAnotherBroker: the session asks this broker
 // for the very names and lifetime of the request it left waiting on another broker. That request
 // is ended, with the broker's reason on its row, its audit row and its record's event, and the
-// session gets a new request of this broker, which is not coalesced onto the old one, is handed to
+// session gets a new request of this broker, which is not coalesced onto the old one, is held for
 // the judge, and, once the judge's hold has ended, is the one its approver's list shows here.
 func TestAskingAgainWithTheSameNamesEndsARequestSignedForAnotherBroker(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)
 	ctx := context.Background()
 	stale := askOfAnotherBroker(t, m, enr, key, "DEEL_API_KEY")
-	watched := watchJudgeOf(t, m, "DEEL_API_KEY")
+	holdForJudgeOf(t, m, "DEEL_API_KEY")
 
 	again, err := m.Create(ctx, enr, signRequest(t, m, key, "asked again on this broker", "DEEL_API_KEY"), "")
 	if err != nil || again.ID == stale.ID || again.Coalesced || again.State != "pending" || again.RecordID == nil {
 		t.Fatalf("Create(DEEL_API_KEY) again = %+v, %v; want a new pending request, not coalesced onto %s", again, err, stale.ID)
 	}
 	requireEndedAsBrokerMoved(t, m, stale)
-	requireJudgedAlone(t, watched, again.ID)
+	requireHeldAlone(t, m, again.ID)
 	// The judge holds the new request, and no person's list shows a request the judge holds. End
 	// the hold as one that runs out does, and the list shows the new request's record alone.
 	endHold(t, m, again.ID)
@@ -199,7 +201,7 @@ func TestAskingAgainWithOverlappingNamesEndsARequestSignedForAnotherBroker(t *te
 			m, enr, key, _ := newFixture(t)
 			retagStripeKey(t, m)
 			stale := askOfAnotherBroker(t, m, enr, key, "DEEL_API_KEY")
-			watched := watchJudgeOf(t, m, "DEEL_API_KEY", stripeKey)
+			holdForJudgeOf(t, m, "DEEL_API_KEY", stripeKey)
 
 			again, err := m.Create(context.Background(), enr, c.ask(t, m, key), "")
 			if err != nil || again.ID == stale.ID || again.Coalesced || again.State != "pending" || again.RecordID == nil {
@@ -209,21 +211,21 @@ func TestAskingAgainWithOverlappingNamesEndsARequestSignedForAnotherBroker(t *te
 				t.Fatalf("the new request names %+v; want %v", again.Secrets, c.names)
 			}
 			requireEndedAsBrokerMoved(t, m, stale)
-			requireJudgedAlone(t, watched, again.ID)
+			requireHeldAlone(t, m, again.ID)
 		})
 	}
 }
 
 // TestAskingAgainLeavesARequestSignedForThisBrokerAsItIs: the control. A request this broker
 // wrote, whose record verifies here, is the one-pending-request rule's as before: the same ask
-// coalesces onto it and is handed to no judge, an overlapping one is refused REQUEST_PENDING
+// coalesces onto it and is held for the judge once, an overlapping one is refused REQUEST_PENDING
 // naming it, and it stays pending, ended by nobody.
 func TestAskingAgainLeavesARequestSignedForThisBrokerAsItIs(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
 	retagStripeKey(t, m)
-	watched := watchJudgeOf(t, m, "DEEL_API_KEY", stripeKey)
+	holdForJudgeOf(t, m, "DEEL_API_KEY", stripeKey)
 	own, err := m.Create(ctx, enr, signRequest(t, m, key, "asked of this broker", "DEEL_API_KEY"), "")
 	if err != nil || own.State != "pending" || own.RecordID == nil {
 		t.Fatalf("Create(DEEL_API_KEY) = %+v, %v; want a pending request with a record", own, err)
@@ -242,7 +244,7 @@ func TestAskingAgainLeavesARequestSignedForThisBrokerAsItIs(t *testing.T) {
 		}
 	}
 	requireStillPending(t, m, own)
-	requireJudgedAlone(t, watched, own.ID)
+	requireHeldAlone(t, m, own.ID)
 }
 
 // TestAskingAgainEndsEveryStaleRequestItOverlaps: one enrollment can hold two pending requests of
@@ -256,7 +258,7 @@ func TestAskingAgainEndsEveryStaleRequestItOverlaps(t *testing.T) {
 	earlier, earlierKey := newEnrollment(t, m.Store, "session", "box-b-"+t.Name(), new(fixtureOperator), nil)
 	second := askOfAnotherBroker(t, m, earlier, earlierKey, stripeKey)
 	moveSession(t, m, earlier, enr)
-	watched := watchJudgeOf(t, m, "DEEL_API_KEY", stripeKey)
+	holdForJudgeOf(t, m, "DEEL_API_KEY", stripeKey)
 
 	again, err := m.Create(context.Background(), enr, signRequest(t, m, key, "asked again for both", "DEEL_API_KEY", stripeKey), "")
 	if err != nil || again.Coalesced || again.State != "pending" || again.ID == first.ID || again.ID == second.ID {
@@ -267,7 +269,7 @@ func TestAskingAgainEndsEveryStaleRequestItOverlaps(t *testing.T) {
 	if pending := pendingOf(t, m, enr); len(pending) != 1 || pending[0] != again.ID {
 		t.Fatalf("the enrollment holds %v pending; want the new request %s alone", pending, again.ID)
 	}
-	requireJudgedAlone(t, watched, again.ID)
+	requireHeldAlone(t, m, again.ID)
 }
 
 // TestAStaleRequestBeforeOneThatVerifies: one enrollment holds a request of another broker and,
@@ -299,7 +301,7 @@ func TestAStaleRequestBeforeOneThatVerifies(t *testing.T) {
 				t.Fatalf("Create(DEEL_API_KEY) on the earlier box = %+v, %v; want a pending request with a record", verifies, err)
 			}
 			moveSession(t, m, earlier, enr)
-			watched := watchJudgeOf(t, m, "DEEL_API_KEY")
+			holdForJudgeOf(t, m, "DEEL_API_KEY")
 
 			got, err := m.Create(ctx, enr, c.ask(t, m, key), "")
 			if c.coalesces {
@@ -311,8 +313,8 @@ func TestAStaleRequestBeforeOneThatVerifies(t *testing.T) {
 			}
 			requireEndedAsBrokerMoved(t, m, stale)
 			requireStillPending(t, m, verifies)
-			if len(watched.handed) != 0 {
-				t.Fatalf("the judge was handed %+v; want nothing, no request having been written", watched.handed)
+			if held := heldRecords(t, m); len(held) != 0 {
+				t.Fatalf("the judge holds %+v; want nothing, no request having been written", held)
 			}
 		})
 	}
@@ -327,7 +329,7 @@ func TestAStaleRequestDecidedOnTheOtherBrokerMeanwhile(t *testing.T) {
 	m, enr, key, approver := newFixture(t)
 	ctx := context.Background()
 	stale := askOfAnotherBroker(t, m, enr, key, "DEEL_API_KEY")
-	watched := watchJudgeOf(t, m, "DEEL_API_KEY")
+	holdForJudgeOf(t, m, "DEEL_API_KEY")
 
 	decision, err := m.Store.Pool.Begin(ctx)
 	if err != nil {
@@ -370,7 +372,7 @@ func TestAStaleRequestDecidedOnTheOtherBrokerMeanwhile(t *testing.T) {
 	if state != "granted" || ends != 0 || events != 0 {
 		t.Fatalf("request %s is %s, with %d request.cancelled audit rows and %d record events; want it granted by the other broker and ended by nobody", stale.ID, state, ends, events)
 	}
-	requireJudgedAlone(t, watched, got.req.ID)
+	requireHeldAlone(t, m, got.req.ID)
 }
 
 // staleAfterOneThatVerifies plants in enrollment enr, whose signing key is key, a pending request
@@ -418,7 +420,7 @@ func TestAStaleRequestAfterOneThatVerifies(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			m, enr, key, _ := newFixture(t)
 			verifies, stale := staleAfterOneThatVerifies(t, m, enr, key)
-			watched := watchJudgeOf(t, m, "DEEL_API_KEY")
+			holdForJudgeOf(t, m, "DEEL_API_KEY")
 
 			got, err := m.Create(context.Background(), enr, c.ask(t, m, key), "")
 			if c.coalesces {
@@ -430,8 +432,8 @@ func TestAStaleRequestAfterOneThatVerifies(t *testing.T) {
 			}
 			requireEndedAsBrokerMoved(t, m, stale)
 			requireStillPending(t, m, verifies)
-			if len(watched.handed) != 0 {
-				t.Fatalf("the judge was handed %+v; want nothing, no request having been written", watched.handed)
+			if held := heldRecords(t, m); len(held) != 0 {
+				t.Fatalf("the judge holds %+v; want nothing, no request having been written", held)
 			}
 		})
 	}
@@ -456,18 +458,20 @@ var askDecidedAtOnce = []struct {
 // TestAStaleRequestEndsWhenTheAskIsDecidedAtOnce: R5 v9's fifth case. The session asks this
 // broker again for a name of the request it left waiting on another broker, and the policy
 // decides the new ask at once. The stale request is ended all the same, and the new request is
-// written as today, granted or denied, and handed to no judge. A Create that ends stale requests
+// written as today, granted or denied, and held for no judge. A Create that ends stale requests
 // only for an ask that waits for a person leaves it pending, which the parent's check A7 fails.
+// DEEL_API_KEY is judge tier before each row's own change, with a judge beside the broker, and
+// the ask names 900 seconds, within the judge tier's max-grant, which caps every route.
 func TestAStaleRequestEndsWhenTheAskIsDecidedAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, c := range askDecidedAtOnce {
 		t.Run(c.name, func(t *testing.T) {
 			m, enr, key, _ := newFixture(t)
 			stale := askOfAnotherBroker(t, m, enr, key, "DEEL_API_KEY")
+			holdForJudgeOf(t, m, "DEEL_API_KEY")
 			c.prepare(t, m)
-			watched := watchJudgeOf(t, m, "DEEL_API_KEY")
 
-			got, err := m.Create(context.Background(), enr, signRequest(t, m, key, "asked again on this broker", c.names...), "")
+			got, err := m.Create(context.Background(), enr, signRequestFor(t, m, key, 900, c.names...), "")
 			if err != nil || got.ID == stale.ID || got.Coalesced || got.State != c.state {
 				t.Fatalf("Create(%v) again = %+v, %v; want a new request %s at once", c.names, got, err, c.state)
 			}
@@ -475,8 +479,8 @@ func TestAStaleRequestEndsWhenTheAskIsDecidedAtOnce(t *testing.T) {
 			if pending := pendingOf(t, m, enr); len(pending) != 0 {
 				t.Fatalf("the enrollment holds %v pending; want nothing, the stale request %s ended and the new ask decided at once", pending, stale.ID)
 			}
-			if len(watched.handed) != 0 {
-				t.Fatalf("the judge was handed %+v; want nothing, the new request decided at once", watched.handed)
+			if held := heldRecords(t, m); len(held) != 0 {
+				t.Fatalf("the judge holds %+v; want nothing, the new request decided at once", held)
 			}
 		})
 	}
@@ -511,7 +515,7 @@ func TestAStaleRequestEndsWhenALiveGrantAnswersTheAsk(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)
 	granted, grantID, stale := liveGrantBesideAStaleRequest(t, m, enr, key, approver)
-	watched := watchJudgeOf(t, m, "DEEL_API_KEY")
+	holdForJudgeOf(t, m, "DEEL_API_KEY")
 
 	got, err := m.Create(context.Background(), enr, signRequest(t, m, key, "asked again on this broker", "DEEL_API_KEY"), "")
 	if err != nil || got.ID != granted.ID || got.GrantID == nil || *got.GrantID != grantID {
@@ -521,8 +525,8 @@ func TestAStaleRequestEndsWhenALiveGrantAnswersTheAsk(t *testing.T) {
 	if pending := pendingOf(t, m, enr); len(pending) != 0 {
 		t.Fatalf("the enrollment holds %v pending; want nothing, the stale request %s ended", pending, stale.ID)
 	}
-	if len(watched.handed) != 0 {
-		t.Fatalf("the judge was handed %+v; want nothing, a live grant having answered the ask", watched.handed)
+	if held := heldRecords(t, m); len(held) != 0 {
+		t.Fatalf("the judge holds %+v; want nothing, a live grant having answered the ask", held)
 	}
 }
 

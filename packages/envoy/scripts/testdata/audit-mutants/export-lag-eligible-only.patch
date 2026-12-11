@@ -1,0 +1,16 @@
+# check: c-export-fence
+# must fail: lag-includes-held
+--- a/packages/envoy/internal/cipher/store/audit_export.go
++++ b/packages/envoy/internal/cipher/store/audit_export.go
+@@ -46,9 +46,9 @@
+ const (
+ 	auditLagLegacySQL = `select least(
+ 	(select min(at) from (select at from audit where source_generation = $1 and xact_id is null and id > $2 order by id offset 0) as legacy),
+-	(select min(at) from (select at from audit where source_generation = $1 and xact_id is not null order by xact_id, id offset 0) as xact))`
++	(select min(at) from (select at from audit where source_generation = $1 and xact_id is not null and xact_id < pg_snapshot_xmin(pg_current_snapshot()) order by xact_id, id offset 0) as xact))`
+ 	auditLagXactSQL = `select min(at) from (select at from audit
+-	where source_generation = $1 and xact_id is not null and (xact_id, id) > ($2::text::xid8, $3) order by xact_id, id offset 0) as tail`
++	where source_generation = $1 and xact_id is not null and xact_id < pg_snapshot_xmin(pg_current_snapshot()) and (xact_id, id) > ($2::text::xid8, $3) order by xact_id, id offset 0) as tail`
+ )
+ 
+ // boundIdleSource is the first statement of each read-only source transaction of the exporter,

@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"maps"
 	"net"
 	"net/http"
@@ -25,11 +26,12 @@ import (
 	"golang.org/x/net/http/httpguts"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/fold"
 )
 
 // mintAgainBefore is how close to its expiry a minted value may come before the proxy reads the
@@ -301,12 +303,20 @@ func removeConnectionHeaders(header http.Header) {
 // which take one of their own at the read; what it carries to the service, and the watch of that
 // call, run under none.
 func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
+	s.boundCalls.Add(1)
+	defer s.boundCalls.Done()
 	info, ok := r.Context().Value(connKey{}).(connInfo)
 	if !ok || info.target == "" {
 		// The connection was not registered, which only a drain racing a hand-over leaves.
 		// Nothing is forwarded: this request has no CONNECT target to check its Host against.
 		fail(w, http.StatusInternalServerError, codeTargetLost, "this connection's CONNECT target was lost, so nothing can be decided about this request")
 		return
+	}
+	if s.policy != nil {
+		info.policy = s.policy()
+		info.rules = info.policy.ProxyRules()
+	} else {
+		info.rules = s.grants.AirlockRules()
 	}
 	// A request for another protocol on this connection: what crosses after its answer is no
 	// request the proxy reads, so a decision made for it would let the value ride every byte
@@ -364,37 +374,12 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, info.callFor(pair{}), status, code, why)
 		return
 	}
-	request := &proxyrules.Request{
-		ConnectHost: info.host,
-		// The port the CONNECT named, which is 443 for every connection the proxy decrypts
-		// (serveConnect's candidates answer nothing on another port). The decision reads it
-		// all the same, so a connection that ever reached here on another port carries no
-		// value off it.
-		ConnectPort: info.port,
-		// The three names the decision compares are ASCII lower-cased, as a kind's hosts
-		// are: host names are case-insensitive and the model compares them exactly, so a
-		// client that wrote "API.example.com" in one of the three is not a mismatch. The fold
-		// is fold.ASCII, ASCII-only for the reason the proxyrules package gives.
-		SNI:        fold.ASCII(sniOf(r)),
-		HostHeader: fold.ASCII(hostHeaderOf(r.Host)),
-		Method:     r.Method,
-		Path:       r.URL.Path,
-		// The path as the command sent it, percent-encoding kept, which is the one form that
-		// tells an encoded "/" the decision refuses from a "/".
-		RawPath: r.URL.EscapedPath(),
-		Headers: headersOf(r.Header),
-		Query:   r.URL.RawQuery,
-		// The decision never reads the body. The airlock swaps headers alone, so nothing it
-		// decides depends on the body; reading one would mean holding every upload a command
-		// makes in the broker's memory before it could be forwarded, and the proxy streams
-		// instead. The one body this function reads is a Limited name's, which slackPostAllowed
-		// below reads, bounded, to tell which Slack channel it posts to.
-		Body: "",
-	}
+	request := ruleRequest(r, info.host, info.port)
+	info.request = request
 	// The airlock's rules once for this request, from the live policy: a secret's proxy tag can
 	// change between two requests of one connection, as a name can be withheld, and the candidates
 	// and decision below read this one copy.
-	rules := s.grants.AirlockRules()
+	rules := info.rules
 	// The grant and the (name, slot) pair this request is handled for, from the grants as they are
 	// now: a name the operator has withheld since the CONNECT is not among them, and its placeholder
 	// stops at this request while the grant's other names go on.
@@ -502,6 +487,11 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNoValue, "the broker released no value for "+chosen.name)
 		return
 	}
+	// The target the release holds this name's calls to (R12): a grant the model judge decided
+	// whose request names one, read with the values (requests.AirlockSecret.Target). The decision
+	// and the swap below read it; a minted capability's admission above has none to read, since
+	// no judge decides one.
+	grant.Target = secret.Target
 	if !slotReleased(secret, chosen.slot) {
 		// The grant holds a placeholder for a slot the broker's read of this name no longer
 		// fills: a github-app whose installation on that owner has gone since the release.
@@ -559,7 +549,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	refused := func() bool {
 		allowed, why := proxyrules.Decide(rules, grant, value, request)
 		if !allowed {
-			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNotAllowed, why)
+			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, notAllowedCode(why), why)
 		}
 		return !allowed
 	}
@@ -813,25 +803,25 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			// answer says Cipher-Proxy-Forwarded: unknown once the transport held a connection for it
 			// (leaving, ownAnswer).
 			refusedByCut = true
-			s.refuse(w, r, info.callFor(chosen), why.status, why.code, why.why)
+			c := info.callFor(chosen)
+			c.upstreamStatus = result.upstreamStatus
+			s.refuse(w, r, c, why.status, why.code, why.why)
 		},
 	}
 	// The service's answer, which the proxy carries and does not write: counted served whatever
 	// its status, unless the service could not be reached (badGateway) or the watcher ended the
 	// call before it answered (refuse).
 	answerOf(w).carry()
+	defer func() {
+		if refusedByCut {
+			return
+		}
+		line := s.airlockCall(id, info.callFor(chosen), r, served.status, "")
+		line.UpstreamStatus, line.Cache = result.upstreamStatus, result.cache
+		line.JudgeEvidence = s.callEvidence(w, info.callFor(chosen), r, served.status, result.upstreamStatus)
+		s.logCall(callMessage, line)
+	}()
 	proxy.ServeHTTP(served, out)
-	if refusedByCut {
-		return
-	}
-	fields := s.callFields(id, info.callFor(chosen), r, served.status, "")
-	if result.upstreamStatus != 0 {
-		fields = append(fields, "upstream_status", result.upstreamStatus)
-	}
-	if result.cache != "" {
-		fields = append(fields, "cache", result.cache)
-	}
-	s.log.Info(callMessage, fields...)
 }
 
 // webhookDeliveryAllowed checks the webhook operations selected in place of the default App scope.
@@ -978,8 +968,8 @@ const joinMessage = "airlock proxy: a joined connection its grant no longer carr
 // carrying logs: a streamed answer, a long poll, a gRPC call whose answers stream. It says why the
 // call was ended, as joinMessage does for a joined connection. A call cut before its service
 // answered is refused after it (serveBound's ErrorHandler), and its refusal record is its call's
-// one line; one cut while its answer streams logs this line alone, since ReverseProxy aborts the
-// handler that was copying it.
+// one line. A cut while its answer streams also logs the call's line from serveBound's defer,
+// even when ReverseProxy aborts the handler that was copying it.
 const cutMessage = "airlock proxy: a carried call its grant no longer carries"
 
 // cutCall is why the grant behind a carried call stopped carrying it: the status, the code and
@@ -1018,7 +1008,7 @@ func (s *Server) watchCarried(ctx context.Context, info connInfo, r *http.Reques
 		if why == nil {
 			continue
 		}
-		s.log.Info(message, s.callFields(id, info.callFor(chosen), r, why.status, why.why)...)
+		s.logCall(message, s.airlockCall(id, info.callFor(chosen), r, why.status, why.why))
 		// The end stops the call in both directions, so the ServeHTTP this watcher was
 		// started for returns, and its cancel would stop this goroutine.
 		end(why)
@@ -1178,8 +1168,8 @@ func (s *Server) carryRead(ctx context.Context, read string, err error) *cutCall
 }
 
 // callMessage is the message of the one line a call to a bound host logs that the airlock carried
-// or failed. A call it refused logs the refusal's line in its place (refuse), so every such call
-// still logs exactly one.
+// or failed (audit.AirlockCall). A call it refused logs the refusal's line in its place (refuse),
+// so every such call still logs exactly one.
 const callMessage = "airlock proxy: a call to a bound host"
 
 // call is what is known of a call when the proxy answers it, for the answer's line: the grant
@@ -1188,9 +1178,15 @@ const callMessage = "airlock proxy: a call to a bound host"
 // the first two at most; a request on a decrypted connection knows its connection's
 // (connInfo.callFor).
 type call struct {
-	grant  requests.AirlockConnection
-	host   string
-	chosen pair
+	grant          requests.AirlockConnection
+	host           string
+	chosen         pair
+	bound          bool
+	policy         *policy.Set
+	rules          proxyrules.Rules
+	request        *proxyrules.Request
+	upstreamStatus int
+	evidence       *audit.CallEvidence
 	// placeholderGrant is the grant a placeholder the request still carried after the swap was
 	// minted for (Server.placeholderGrant), which the refusal of such a request names, and "" for
 	// every other call and where the broker holds no such grant.
@@ -1199,7 +1195,8 @@ type call struct {
 
 // callFor is what a request on this connection knows of its call, once chosen is.
 func (info connInfo) callFor(chosen pair) call {
-	return call{grant: info.grant, host: info.host, chosen: chosen}
+	return call{grant: info.grant, host: info.host, chosen: chosen, policy: info.policy, bound: true,
+		rules: info.rules, request: info.request, upstreamStatus: info.upstreamStatus}
 }
 
 // refuse answers a call the airlock will not carry, and it is the one writer of this port's
@@ -1221,12 +1218,13 @@ func (s *Server) refuse(w http.ResponseWriter, r *http.Request, c call, status i
 	rec := answerOf(w)
 	rec.note(code)
 	ownAnswer(w, code)
+	c.evidence = s.callEvidence(w, c, r, status, c.upstreamStatus)
 	if !answer.Refused(status, code) {
-		s.log.Info(callMessage, s.callFields(rec.ID(), c, r, status, reason)...)
+		s.logCall(callMessage, s.airlockCall(rec.ID(), c, r, status, reason))
 		http.Error(w, "airlock: "+reason, status)
 		return
 	}
-	s.log.Warn(answer.RefusalMessage, s.refusalFields(rec.ID(), c, r, status, code, reason)...)
+	s.logEvidence(slog.LevelWarn, answer.RefusalMessage, s.refusalFields(rec.ID(), c, r, status, code, reason), c.evidence)
 	http.Error(w, "airlock: "+reason+" (answer "+rec.ID()+")", status)
 }
 
@@ -1262,53 +1260,44 @@ func (s *Server) refusalFields(id string, c call, r *http.Request, status int, c
 	if c.placeholderGrant != "" {
 		trailing = append(trailing, "placeholder_grant", c.placeholderGrant)
 	}
+	if c.evidence != nil {
+		trailing = append(trailing, "judge_evidence", c.evidence)
+	}
 	return line.Fields([]any{
 		"host", c.host,
 		"reason", reason,
-		// The path alone, as callFields: a query can carry anything a command put in it.
+		// The path alone, as a call's line: a query can carry anything a command put in it.
 		"path", r.URL.Path,
 	}, trailing...)
 }
 
-// callFields is what one call to a bound host logs when it was carried or failed, and what the
+// airlockCall is what one call to a bound host logs when it was carried or failed, and what the
 // end of a carried call its grant stopped carrying logs (watchCarried): its answer id, who made
-// it, which secret it was handled for, where it went, and how it ended. Never the placeholder and
-// never the value - the airlock exists so that neither is ever written down, and a log line is
-// the first place one would leak. The reason is there for a call that was not carried alone, so
-// a line reads as allowed, or as not and why. Every text field is cut by answer.ClipFields, as
+// it, which secret it was handled for, where it went, and how it ended (audit.AirlockCall). Never
+// the placeholder and never the value - the airlock exists so that neither is ever written down,
+// and a log line is the first place one would leak. The reason is there for a call that was not
+// carried alone, so a line reads as allowed, or as not and why.
+func (s *Server) airlockCall(id string, c call, r *http.Request, status int, reason string) audit.AirlockCall {
+	return audit.AirlockCall{
+		AnswerID: id, EnrollmentID: c.grant.EnrollmentID, GrantID: c.grant.GrantID,
+		Secret: c.chosen.name, Issue: c.grant.Issue, Host: c.host, Method: r.Method,
+		// The path alone: a query can carry anything a command put in it.
+		Path: r.URL.Path, Status: status, Reason: reason,
+		CheckRunID: c.grant.CheckRunID, Slot: c.chosen.namedSlot(),
+		// The way the name's credential went in, or would have: swap, mint, sign, exchange or
+		// dpop. A line of no name (a refusal before one was chosen) names none.
+		Way:            c.chosen.way,
+		JudgeEvidence:  c.evidence,
+		UpstreamStatus: c.upstreamStatus,
+	}
+}
+
+// logCall writes line at INFO under message: the call line (callMessage), or the line that ends a
+// joined or a cut call (joinMessage, cutMessage). Every text field is cut by answer.ClipFields, as
 // the refusal line's are, so whatever method and path the caller sent, the line stays one Cloud
 // Logging entry.
-func (s *Server) callFields(id string, c call, r *http.Request, status int, reason string) []any {
-	fields := []any{
-		"answer_id", id,
-		"enrollment", c.grant.EnrollmentID,
-		"grant", c.grant.GrantID,
-		"secret", c.chosen.name,
-		"issue", c.grant.Issue,
-		"host", c.host,
-		"method", r.Method,
-		// The path alone: a query can carry anything a command put in it.
-		"path", r.URL.Path,
-		"status", status,
-		"allowed", reason == "",
-	}
-	if c.grant.CheckRunID != "" {
-		// A CI run's result grant: the check run of the job whose write this is, which ties
-		// the line to the run Dispatch stores the result for.
-		fields = append(fields, "ci_check_run_id", c.grant.CheckRunID)
-	}
-	if slot := c.chosen.namedSlot(); slot != "" {
-		fields = append(fields, "slot", slot)
-	}
-	// The way the name's credential went in, or would have: swap, mint, sign, exchange or dpop.
-	// A line of no name (a refusal before one was chosen) names none.
-	if c.chosen.way != "" {
-		fields = append(fields, "way", c.chosen.way)
-	}
-	if reason != "" {
-		fields = append(fields, "reason", reason)
-	}
-	return answer.ClipFields(fields)
+func (s *Server) logCall(message string, line audit.AirlockCall) {
+	s.logEvidence(slog.LevelInfo, message, answer.ClipFields(line.Attrs()), line.JudgeEvidence)
 }
 
 // kindBinds is whether a kind binds host on port: port 443, a kind that exists and whose hosts

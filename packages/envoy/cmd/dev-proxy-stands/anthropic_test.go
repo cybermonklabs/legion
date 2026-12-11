@@ -58,7 +58,7 @@ func TestTheBrokersAnthropicMinterMintsAtTheStands(t *testing.T) {
 	}
 	mint := func() (secrets.Minted, error) {
 		return minter.Mint(testwait.Context(t), secrets.MintRequest{
-			Name: standsAnthropicSecret, Source: standsAnthropicSecret, Type: "anthropic-federation", HumanTier: true, Value: standsAnthropicValue,
+			Name: standsAnthropicSecret, Source: standsAnthropicSecret, Type: "anthropic-federation", Value: standsAnthropicValue,
 		})
 	}
 	minted, err := mint()

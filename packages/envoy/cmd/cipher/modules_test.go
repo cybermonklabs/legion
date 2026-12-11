@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -135,7 +136,6 @@ var brokerModules = []string{
 	"cloud.google.com/go/compute/metadata",
 	"cloud.google.com/go/iam",
 	"cloud.google.com/go/secretmanager",
-	"github.com/anthropics/anthropic-sdk-go",
 	"github.com/aws/aws-sdk-go-v2",
 	"github.com/aws/aws-sdk-go-v2/config",
 	"github.com/aws/aws-sdk-go-v2/credentials",
@@ -153,10 +153,7 @@ var brokerModules = []string{
 	"github.com/aws/aws-sdk-go-v2/service/ssooidc",
 	"github.com/aws/aws-sdk-go-v2/service/sts",
 	"github.com/aws/smithy-go",
-	"github.com/bahlo/generic-list-go",
-	"github.com/buger/jsonparser",
 	"github.com/cespare/xxhash/v2",
-	"github.com/coder/websocket",
 	"github.com/coreos/go-oidc/v3",
 	"github.com/dgraph-io/ristretto",
 	"github.com/dustin/go-humanize",
@@ -168,14 +165,8 @@ var brokerModules = []string{
 	"github.com/google/uuid",
 	"github.com/googleapis/enterprise-certificate-proxy",
 	"github.com/googleapis/gax-go/v2",
-	"github.com/grafana/ai-sdk",
-	"github.com/grafana/ai-sdk/providers/anthropic",
-	"github.com/grafana/ai-sdk/providers/azure",
-	"github.com/grafana/ai-sdk/providers/openai",
-	"github.com/grafana/ai-sdk/providers/openai-compatible",
 	"github.com/hashicorp/go-cleanhttp",
 	"github.com/hashicorp/go-retryablehttp",
-	"github.com/invopop/jsonschema",
 	"github.com/jackc/pgpassfile",
 	"github.com/jackc/pgservicefile",
 	"github.com/jackc/pgx/v5",
@@ -188,21 +179,12 @@ var brokerModules = []string{
 	"github.com/nats-io/nats.go",
 	"github.com/nats-io/nkeys",
 	"github.com/nats-io/nuid",
-	"github.com/openai/openai-go/v3",
-	"github.com/pb33f/go-yaml",
-	"github.com/pb33f/ordered-map/v2",
 	// The census's typed parse trees (internal/pgmigrate) bring in the pg_query types; the broker
 	// links them through internal/cipher/store's migrations.
 	"github.com/pganalyze/pg_query_go/v6",
 	"github.com/pkg/errors",
-	"github.com/santhosh-tekuri/jsonschema/v6",
-	"github.com/standard-webhooks/standard-webhooks/libraries",
 	"github.com/stretchr/testify",
 	"github.com/tetratelabs/wazero",
-	"github.com/tidwall/gjson",
-	"github.com/tidwall/match",
-	"github.com/tidwall/pretty",
-	"github.com/tidwall/sjson",
 	"github.com/wasilibs/go-pgquery",
 	"github.com/wasilibs/wazero-helpers",
 	"go.opentelemetry.io/auto/sdk",
@@ -264,6 +246,127 @@ func TestTheBrokerBinaryLinksItsListedModules(t *testing.T) {
 	requireModules(t, "the broker for linux", filepath.Join("..", "cipherd"), brokerModules, "CGO_ENABLED=0", "GOOS=linux")
 }
 
+// The model judge's code and the store's, as the two binaries' listings name them: the judge's
+// package tree, the model loop it asks its model through (agentloop), and the modules of the model
+// clients the loop links; and the broker's store, its secret store and the Postgres driver they
+// read through.
+const (
+	judgeTree      = "github.com/sjawhar/envoy/internal/cipher/judge"
+	modelLoop      = "github.com/sjawhar/envoy/agentloop"
+	storeTree      = "github.com/sjawhar/envoy/internal/cipher/store"
+	secretTree     = "github.com/sjawhar/envoy/internal/cipher/secretstore"
+	postgresModule = "github.com/jackc/pgx"
+)
+
+// modelModules are the modules of the model clients the judge's loop links: Anthropic's,
+// Bedrock's runtime, grafana's ai-sdk with its providers, and OpenAI's. A module is one of them
+// where it is one or lies under one (isSDKModule), so each ai-sdk provider is ai-sdk's.
+var modelModules = []string{
+	"github.com/anthropics/anthropic-sdk-go",
+	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime",
+	"github.com/grafana/ai-sdk",
+	"github.com/openai/openai-go/v3",
+}
+
+// TestTheBrokerBinaryLinksNoJudgeCode: the broker, ../cipherd, built for linux as its image builds
+// it, links no package of the judge's tree, no package at a model loop's path, and no module of a
+// model client, since the judge runs as cipher-judge, a program of its own (R1); and
+// brokerModules names none of those modules. Control: cipher-judge's own listing names the judge's
+// package and a model client's module, so a listing that read no imports fails here.
+func TestTheBrokerBinaryLinksNoJudgeCode(t *testing.T) {
+	t.Parallel()
+	var judgePackages, clientModules []string
+	for _, dep := range listDeps(t, "the broker for linux", filepath.Join("..", "cipherd")) {
+		switch {
+		case isSDKModule(dep.path, []string{judgeTree, modelLoop}) || path.Base(dep.path) == "agentloop" || strings.Contains(dep.path, "/agentloop/"):
+			judgePackages = append(judgePackages, dep.path)
+		case isSDKModule(dep.module, modelModules) && !slices.Contains(clientModules, dep.module):
+			clientModules = append(clientModules, dep.module)
+		}
+	}
+	if len(judgePackages) > 0 {
+		t.Errorf("the broker links packages of the model judge's code: %q", judgePackages)
+	}
+	if len(clientModules) > 0 {
+		t.Errorf("the broker links modules of model clients: %q", clientModules)
+	}
+	for _, module := range brokerModules {
+		if isSDKModule(module, modelModules) {
+			t.Errorf("brokerModules names %s, a model client's module, which the broker must not link", module)
+		}
+	}
+	judgeDeps := listDeps(t, "cipher-judge for linux", filepath.Join("..", "cipher-judge"))
+	if !slices.ContainsFunc(judgeDeps, func(dep linkedPackage) bool { return dep.path == judgeTree }) ||
+		!slices.ContainsFunc(judgeDeps, func(dep linkedPackage) bool { return isSDKModule(dep.module, modelModules) }) {
+		t.Fatalf("control: cipher-judge's listing names no %s or no model client's module, so the listing read no imports: %v", judgeTree, judgeDeps)
+	}
+}
+
+// TestTheJudgeBinaryLinksNoStore: cipher-judge, ../cipher-judge, built for linux, links no package
+// of the broker's store or secret store and no module of the Postgres driver: it reads cipherd's
+// API and nothing of the broker's own (R1). Control: the broker's listing names each of the three,
+// so a listing that read no imports fails here.
+func TestTheJudgeBinaryLinksNoStore(t *testing.T) {
+	t.Parallel()
+	stores := []string{storeTree, secretTree}
+	var linked []string
+	for _, dep := range listDeps(t, "cipher-judge for linux", filepath.Join("..", "cipher-judge")) {
+		if isSDKModule(dep.path, stores) || isSDKModule(dep.module, []string{postgresModule}) {
+			linked = append(linked, dep.path)
+		}
+	}
+	if len(linked) > 0 {
+		t.Errorf("cipher-judge links packages of the broker's store, its secret store or %s: %q", postgresModule, linked)
+	}
+	brokerDeps := listDeps(t, "the broker for linux", filepath.Join("..", "cipherd"))
+	for _, want := range []func(linkedPackage) bool{
+		func(dep linkedPackage) bool { return dep.path == storeTree },
+		func(dep linkedPackage) bool { return dep.path == secretTree },
+		func(dep linkedPackage) bool { return isSDKModule(dep.module, []string{postgresModule}) },
+	} {
+		if !slices.ContainsFunc(brokerDeps, want) {
+			t.Fatalf("control: the broker's listing names no %s, %s or %s module, so the listing read no imports", storeTree, secretTree, postgresModule)
+		}
+	}
+}
+
+// linkedPackage is one package a command's build compiles, by import path, with the path of its
+// module, "" for the standard library's.
+type linkedPackage struct{ path, module string }
+
+// listDeps is every package the command in dir compiles when built for linux with CGO_ENABLED=0,
+// as its image builds it, read with `go list -deps -f '{{.ImportPath}} {{with
+// .Module}}{{.Path}}{{end}}'` as listModules reads a command's modules.
+func listDeps(t *testing.T, what, dir string) []linkedPackage {
+	t.Helper()
+	args := []string{"list", "-deps", "-f", "{{.ImportPath}} {{with .Module}}{{.Path}}{{end}}"}
+	if overlay := os.Getenv("ENVOY_TEST_GO_OVERLAY"); overlay != "" {
+		args = append(args, "-overlay", overlay)
+	}
+	list := exec.Command("go", append(args, ".")...)
+	list.Dir = testcheckout.In(t, dir)
+	list.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux")
+	out, err := list.Output()
+	if err != nil {
+		stderr := ""
+		if exit, ok := err.(*exec.ExitError); ok {
+			stderr = string(exit.Stderr)
+		}
+		t.Fatalf("go list -deps of %s in %s: %v\n%s", what, dir, err, stderr)
+	}
+	var deps []linkedPackage
+	for line := range strings.Lines(string(out)) {
+		importPath, module, _ := strings.Cut(strings.TrimSpace(line), " ")
+		if importPath != "" {
+			deps = append(deps, linkedPackage{importPath, module})
+		}
+	}
+	if len(deps) == 0 {
+		t.Fatalf("go list -deps of %s in %s listed no package", what, dir)
+	}
+	return deps
+}
+
 // TestABuildWithoutAStoreLinksNoneOfItsSDK builds agent-secrets for linux once per registered
 // store with that store's tag (cipher_no_<id>), which leaves its registry file out, and holds that
 // no module the binary links is or lies under one of the store's ServiceSDKs: a deployment that
@@ -323,6 +426,68 @@ func isSDKModule(path string, sdks []string) bool {
 func TestTheAgentSecretsBinaryWithoutAWSLinksItsListedModules(t *testing.T) {
 	t.Parallel()
 	requireModules(t, "agent-secrets for linux without AWS", ".", agentSecretsModulesWithoutAWS, "CGO_ENABLED=0", "GOOS=linux", "GOFLAGS=-tags=cipher_no_aws")
+}
+
+// TestAgentloopSitsUnderTheJudge holds the model loop to the judge's own tree: the module has no
+// package at agentloop's old path and one at internal/cipher/judge/internal/agentloop, which Go's
+// internal rule lets only packages under internal/cipher/judge import. It lists every package of
+// the module with its imports, its tests' and its external tests' among them, as go list ./...
+// in the module's root prints them, and holds each package that imports the loop to the judge's
+// tree. Control: the judge itself imports the loop, so a listing that read no imports fails here
+// rather than finding no importer outside the tree.
+func TestAgentloopSitsUnderTheJudge(t *testing.T) {
+	t.Parallel()
+	const (
+		module = "github.com/sjawhar/envoy"
+		judge  = module + "/internal/cipher/judge"
+		loop   = judge + "/internal/agentloop"
+		old    = module + "/agentloop"
+	)
+	args := []string{"list", "-f", `{{.ImportPath}} {{join .Imports " "}} {{join .TestImports " "}} {{join .XTestImports " "}}`}
+	if overlay := os.Getenv("ENVOY_TEST_GO_OVERLAY"); overlay != "" {
+		args = append(args, "-overlay", overlay)
+	}
+	list := exec.Command("go", append(args, "./...")...)
+	list.Dir = filepath.Join("..", "..")
+	out, err := list.Output()
+	if err != nil {
+		stderr := ""
+		if exit, ok := err.(*exec.ExitError); ok {
+			stderr = string(exit.Stderr)
+		}
+		t.Fatalf("go list ./... in %s: %v\n%s", list.Dir, err, stderr)
+	}
+	listed := false
+	var importers, outside []string
+	for line := range strings.Lines(string(out)) {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		pkg := fields[0]
+		switch pkg {
+		case old:
+			t.Errorf("the module still has a package at %s, agentloop's old path", old)
+		case loop:
+			listed = true
+		}
+		if !slices.Contains(fields[1:], loop) {
+			continue
+		}
+		importers = append(importers, pkg)
+		if pkg != judge && !strings.HasPrefix(pkg, judge+"/") {
+			outside = append(outside, pkg)
+		}
+	}
+	if !listed {
+		t.Errorf("go list ./... lists no package %s", loop)
+	}
+	if !slices.Contains(importers, judge) {
+		t.Errorf("control: %s does not import %s, so the listing read no import of the loop; it found these importers: %q", judge, loop, importers)
+	}
+	if len(outside) > 0 {
+		t.Errorf("packages outside %s import %s: %q", judge, loop, outside)
+	}
 }
 
 // requireModules fails t unless the dependency modules listed by go list -deps for the command

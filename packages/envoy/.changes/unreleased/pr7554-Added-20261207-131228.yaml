@@ -1,0 +1,25 @@
+kind: Added
+body: |-
+    With `BROKER_AUDIT_EXPORT_BUCKET` set, the broker exports each committed audit row once to that
+    Cloud Storage bucket, at start and then every 60 seconds, on its work pool: batch indexes of at
+    most 10,000 rows and 8 MiB of redacted projections, a row above that cut into 4-MiB fragments
+    under a manifest, each object created only where its key is free and checked by its content
+    before export progress advances. Progress is kept per source generation, whose rows go out by
+    transaction id compared as a number, then by id, so transaction 10 follows 9 and a range a
+    batch index claims holds exactly the rows between its ends. A restart, a second exporter, a
+    transaction id that gains a digit, or a database move followed by
+    `envoy-broker audit-generation rotate`, neither skips nor repeats a row.
+    `cipher_audit_export_enabled` and `cipher_audit_export_lag_seconds` report it on the metrics
+    port. `envoy-broker audit-export verify` checks one batch index by its content with no
+    database. Unset, the broker exports nothing and makes no storage request.
+    Each archive create and GET has a 60-second deadline, including streamed response bodies.
+    A timeout fails the export round for retry or makes the verifier report UNKNOWN.
+    Per-row audit projection fills reuse one bounded, cleared payload buffer.
+    Projection v1 redacts detail and facts.raw by the grant-log's per-kind rules. A grant.used
+    command keeps its first 32 arguments, each clipped to 256 bytes on a UTF-8 boundary,
+    redacted with the command's credential-prefix rule at the cut, NUL replaced by U+FFFD, and
+    clipped again. Null list items become empty arguments; other command shapes keep the
+    legacy string-leaf fallback. Transport cuts do not activate the command's suffix rule.
+time: 2026-12-07T13:12:28Z
+custom:
+  Issue: pr7554

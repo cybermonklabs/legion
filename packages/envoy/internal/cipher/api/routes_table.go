@@ -79,6 +79,15 @@ const (
 	// grants nothing: it decides no request, releases no secret value and writes no row, so a
 	// caller holding it alone can read the broker's history and change none of it.
 	readsGrantLog
+	// judgesRequests is the model judge's: reading each request the judge holds, with the facts
+	// its checks read and no secret value, reading one key's facts as the judge reads them, and
+	// posting a verdict on a held request, which cipherd commits as a grant, a refusal or a
+	// hand-over to its person in the decision's own transaction. It decides only requests the
+	// judge holds, at the scope the judge read, so it is no approval credential over any other
+	// request, and it is its caller's alone: Dispatch's server holds approval authority over
+	// every person's secrets already, and a judge that can be fooled into a grant must reach
+	// nothing past the requests it holds.
+	judgesRequests
 )
 
 // Account is a caller of the accountAuth routes: the name BROKER_API_ACCOUNTS gives its
@@ -103,15 +112,20 @@ func (a Account) may(p power) bool { return p != noPower && a.powers&p == p }
 // give a ServiceAccount, and what that name may do. dispatch is Dispatch's server, which relays a
 // person's decisions and reads tokens back; listener is the Envoy listener, which reads a token
 // back and relays no decision; access-review is the identity a quarterly access review calls as,
-// which reads the grant log and nothing else. The review is a third name rather than another of
-// Dispatch's powers because Dispatch's server already holds approval authority over every
-// person's secrets: giving the whole audit trail to that same name would widen what one stolen
-// token reads, while the review identity decides nothing and so is safe to hand to whoever runs
-// the review. A new caller is a deliberate row here, since a name is an authority and not a
-// label: a name this table does not know refuses the broker's boot.
+// which reads the grant log and nothing else; judge is cipher-judge, the model judge's own
+// program, which reads the requests it holds and posts its verdicts and does nothing else. The
+// review is a third name rather than another of Dispatch's powers because Dispatch's server
+// already holds approval authority over every person's secrets: giving the whole audit trail to
+// that same name would widen what one stolen token reads, while the review identity decides
+// nothing and so is safe to hand to whoever runs the review. The judge is a name of its own for
+// the same reason, the other way round: its one power is no other row's, so neither Dispatch's
+// token nor the review's posts a verdict, and the judge's token relays no person's decision and
+// reads no grant log. A new caller is a deliberate row here, since a name is an authority and not
+// a label: a name this table does not know refuses the broker's boot.
 var accountPowers = map[string]power{
 	"access-review": readsGrantLog,
 	"dispatch":      readsTokensBack | relaysDecisions,
+	"judge":         judgesRequests,
 	"listener":      readsTokensBack,
 }
 
@@ -636,9 +650,44 @@ func routes() []apiRoute {
 		// verified, the secrets asked for and their decisions, the state, the approver and who
 		// decided. ?after resumes after an id and ?limit bounds the page, which is a thousand
 		// rows at most. ?until must be at least an hour before now, so that every row of the
-		// period has committed before the review reads it. It is the one route readsGrantLog
-		// reaches: the review reads the broker's record and changes nothing in it.
+		// period has committed before the review reads it. One broker process builds no more than
+		// GrantLogPageBound pages at a time. A page that waits 2 seconds for a place in vain is refused
+		// 429 RATE_LIMITED as a spent address bucket refuses a listed caller (listGrantLog). It is
+		// the one route readsGrantLog reaches: the review reads the broker's record and changes
+		// nothing in it.
 		{http.MethodGet, "/v1/grant-log", accountAuth(readsGrantLog, (*server).listGrantLog)},
+		// List the requests the model judge holds now, for cipher-judge, the caller judge: each
+		// pending request whose judge_until lies ahead, in record id order, with its names, its
+		// signed reason, its requester and the projects the requester's credential names, its
+		// lifetime, when its hold ends, each name's tier, guidance, guidance digest and longest
+		// judged grant, the facts the judge's six checks read of each name, and the record's scope
+		// digest and policy revision, which a verdict gives back; no secret value. An answer is one
+		// page of at most 16: ?after= names the record id the page starts after, the next_after of
+		// the page before, which is empty once a page is the set's last, so a poll each second
+		// reads the whole set; ?record= answers that one record, read again before the model is
+		// asked, or 404 JUDGE_NOT_HOLDING once the judge no longer holds it. It is one of the three
+		// routes judgesRequests reaches.
+		{http.MethodGet, "/v1/judge/held", accountAuth(judgesRequests, (*server).listJudgeHeld)},
+		// Commit cipher-judge's verdict on one request the judge holds, in the decision's own
+		// transaction: a grant or a refusal only where the verdict's scope digest and policy
+		// revision are the record's current digest and the latest committed revision, else the
+		// request goes to its person in that transaction, with one request.judged row, and the
+		// answer is 409 SCOPE_CHANGED; a grant only where the issue key of every granted key's
+		// reason is that of the request's signed reason, else the whole request goes to its
+		// person the same way, 409 VERDICT_ISSUE_MISMATCH; and the word person, a word outside
+		// grant, deny and person, a hand-over before the model and an approval the state machine
+		// refuses, to its person with one request.judged row, 200. A verdict for a record the
+		// judge does not hold — decided, cancelled, expired, its hold ended, or a verdict sent again
+		// after one landed — writes nothing and is 409 JUDGE_NOT_HOLDING. cipherd stays the only
+		// writer of grants. It is one of the three routes judgesRequests reaches.
+		{http.MethodPost, "/v1/judge/verdicts", accountAuth(judgesRequests, (*server).postJudgeVerdict)},
+		// Answer one key's facts as the judge reads them, ?name=: the keys entry of GET
+		// /v1/judge/held for that name, and for a profile the stored secret it is made from, as
+		// the broker resolves it, for a name of tier judge; 404 NO_JUDGE_SCOPE for any other name,
+		// one a person decides, an administrator's and one the broker does not serve alike.
+		// cipher-judge replay reads it for each key it replays. It is one of the three routes
+		// judgesRequests reaches.
+		{http.MethodGet, "/v1/judge/scopes", accountAuth(judgesRequests, (*server).readJudgeScope)},
 		// Answer an edge listener the repositories the issues of one project resolve to,
 		// ?project=<KEY>, as Dispatch answers them (GET /api/v1/access/projects/{key}/repositories
 		// at BROKER_PROJECT_ACCESS_URL), read from Dispatch on every call and never kept:

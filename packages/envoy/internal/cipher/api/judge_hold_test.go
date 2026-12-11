@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
-	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
@@ -37,11 +36,12 @@ func judgeTags(t *testing.T, d *api.Deps) {
 	tagJudge(t, d, "SHARED_KEY", 300, "")
 }
 
-// withJudge wires a judge to the server's machine, with the tags judgeTags writes.
+// withJudge runs the judge beside the server's machine (requests.Machine.JudgeRemote), with the
+// tags judgeTags writes.
 func withJudge(t *testing.T) func(*api.Deps) {
 	return func(d *api.Deps) {
 		judgeTags(t, d)
-		d.Machine.Judge = func(requests.PendingRequest) {}
+		d.Machine.JudgeRemote = true
 	}
 }
 
@@ -174,11 +174,12 @@ func TestTheDecisionRoutesRefuseARecordOfAnotherAudienceAsBefore(t *testing.T) {
 	}
 }
 
-// TestTheSettingsNameEachJudgeKeyAndItsGuidance: GET /v1/settings names each key whose judge tag
+// TestTheSettingsNameEachJudgeKeyAndItsGuidance: GET /v1/settings names each key whose judge tier
 // gives the judge seconds of it, with those seconds and its guidance tag, so an agent reads before
-// it asks who decides a request for it and what the judge will want. It is the policy's answer: a
-// broker with the same tags and no judge names the same keys, and one whose keys carry no judge
-// tag names none.
+// it asks who decides a request for it and what the judge will want. SHARED_KEY, tagged with no
+// guidance of the test's own, carries the fixture's (policytest.JudgedGuidance), since a judge-tier
+// key carries guidance. It is the policy's answer: a broker with the same tags and no judge names
+// the same keys, and one whose keys carry no judge tier names none.
 func TestTheSettingsNameEachJudgeKeyAndItsGuidance(t *testing.T) {
 	t.Parallel()
 	type judgeKey struct {
@@ -195,8 +196,8 @@ func TestTheSettingsNameEachJudgeKeyAndItsGuidance(t *testing.T) {
 		ts := newTestServerWith(t, adjust)
 		code, body := ts.req(t, http.MethodGet, "/v1/settings", nil, nil)
 		got := decode[settings](t, body).JudgeKeys
-		if code != http.StatusOK || len(got) != 2 || got["DEEL_API_KEY"] != (judgeKey{900, "grant for the payroll export job"}) || got["SHARED_KEY"] != (judgeKey{Seconds: 300}) {
-			t.Errorf("GET /v1/settings on %s = %d %s; want judge_keys DEEL_API_KEY at 900 with its guidance and SHARED_KEY at 300", name, code, body)
+		if code != http.StatusOK || len(got) != 2 || got["DEEL_API_KEY"] != (judgeKey{900, "grant for the payroll export job"}) || got["SHARED_KEY"] != (judgeKey{300, policytest.JudgedGuidance}) {
+			t.Errorf("GET /v1/settings on %s = %d %s; want judge_keys DEEL_API_KEY at 900 with its guidance and SHARED_KEY at 300 with the fixture's guidance", name, code, body)
 		}
 	}
 	unjudged := newTestServer(t)
@@ -208,8 +209,9 @@ func TestTheSettingsNameEachJudgeKeyAndItsGuidance(t *testing.T) {
 // TestTheSettingsNameTheSourceOfAJudgedProfile: a profile made from a stored secret of another
 // name is served under the profile's name, and the source is served only through it, so judge_keys
 // names the profile, at its source's seconds and guidance, and says which source those are
-// (source), for `secret show` of that source to name its judged profiles. A name served as itself
-// carries no source.
+// (source), for `secret show` of that source to name its judged profiles. The profile declares its
+// own target kind, as every judge-tier profile does (policy.ReasonJudgeScopeNoTarget). A name
+// served as itself carries no source.
 func TestTheSettingsNameTheSourceOfAJudgedProfile(t *testing.T) {
 	t.Parallel()
 	type judgeKey struct {
@@ -221,7 +223,7 @@ func TestTheSettingsNameTheSourceOfAJudgedProfile(t *testing.T) {
 		JudgeKeys map[string]judgeKey `json:"judge_keys"`
 	}
 	ts := newProfiledTestServer(t, policytest.KindsFile(
-		`{"name": "DEEL_READ", "source": "DEEL_API_KEY", "proxy": "example"}`,
+		`{"name": "DEEL_READ", "source": "DEEL_API_KEY", "proxy": "example", "target": "github-repository"}`,
 	), func(d *api.Deps) {
 		store := d.Machine.Secrets.(*memory.Store)
 		judged := policytest.Judged(policytest.Secret("DEEL_API_KEY", testApprover, policy.TierHuman, "deel-v1"), 900, "grant for the payroll export job")
@@ -233,7 +235,7 @@ func TestTheSettingsNameTheSourceOfAJudgedProfile(t *testing.T) {
 	})
 	code, body := ts.req(t, http.MethodGet, "/v1/settings", nil, nil)
 	got := decode[settings](t, body).JudgeKeys
-	if code != http.StatusOK || got["DEEL_READ"] != (judgeKey{900, "grant for the payroll export job", "DEEL_API_KEY"}) || got["SHARED_KEY"] != (judgeKey{Seconds: 300}) {
-		t.Errorf("GET /v1/settings = %d %s; want DEEL_READ at its source DEEL_API_KEY's 900 seconds and guidance, naming that source, and SHARED_KEY at 300 with none", code, body)
+	if code != http.StatusOK || got["DEEL_READ"] != (judgeKey{900, "grant for the payroll export job", "DEEL_API_KEY"}) || got["SHARED_KEY"] != (judgeKey{300, policytest.JudgedGuidance, ""}) {
+		t.Errorf("GET /v1/settings = %d %s; want DEEL_READ at its source DEEL_API_KEY's 900 seconds and guidance, naming that source, and SHARED_KEY at 300 with the fixture's guidance and no source", code, body)
 	}
 }

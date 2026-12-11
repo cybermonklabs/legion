@@ -173,9 +173,9 @@ func TestGrantAndTypeReadsTheTagsInTheLoadsOrder(t *testing.T) {
 
 // TestSecretOfTagsIsTheLoadsReading: SecretOfTags reads a secret's store tags as the load does,
 // row by row over one store: for a secret the load serves, the same kind, way, proxy-narrowed tag,
-// max-grant, type, fingerprint and source; for one it refuses for a tag SecretOfTags reads, the
-// same reason and detail. The two share grantAndType and proxyTags today; this is the check that
-// catches them drifting apart. The rows cover each way (swap, sign, mint), a narrowed secret, two
+// max-grant, type, scopes, judge seconds, fingerprint and source; for one it refuses for a tag
+// SecretOfTags reads, the same reason and detail. The shared tag readers are held to the load.
+// The rows cover each way (swap, sign, mint), a narrowed secret, two
 // typed secrets, a secret behind no kind, a cap within a kind's max_grant, and a refusal for each
 // tag SecretOfTags reads: an unknown kind, a way the kind does not hold, a malformed
 // proxy-narrowed tag, a malformed max-grant, a malformed default-grant and an unknown type. Two
@@ -208,6 +208,11 @@ func TestSecretOfTagsIsTheLoadsReading(t *testing.T) {
 		tag(policytest.TypeSecret("LOGIN_KEY", appOwner, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)), map[string]string{policy.TagProxy: "gcp"}),
 		tag(plain("SESSION_KEY"), map[string]string{policy.TagProxy: "slack", policy.TagDefaultGrant: policy.DefaultGrantSession}),
 		plain("BARE_KEY"),
+		tag(policytest.TypeSecret("SCOPED_KEY", appOwner, policy.TierAgent, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount)),
+			map[string]string{policy.TagScopes: "devstorage.read_only cloud-platform", policy.TagProxy: "gcp"}),
+		policytest.Judged(plain("JUDGED_KEY"), 900, "grant the checks"),
+		tag(plain("SCOPES_BAD_KEY"), map[string]string{policy.TagScopes: "not/a/scope"}),
+		tag(plain("JUDGE_BAD_KEY"), map[string]string{policy.TagTier: policy.TierJudge, policy.TagMaxGrant: "forever"}),
 		tag(federation("CAP_KEY"), map[string]string{policy.TagProxy: "anthropic", policy.TagMaxGrant: "1h"}),
 		tag(plain("UNKNOWN_KEY"), map[string]string{policy.TagProxy: "gitlab"}),
 		tag(plain("WAY_KEY"), map[string]string{policy.TagProxy: "anthropic", policy.TagMaxGrant: "1h"}),
@@ -221,8 +226,8 @@ func TestSecretOfTagsIsTheLoadsReading(t *testing.T) {
 		policytest.Secret("slack.spend", policy.OwnerShared, policy.TierAgent, "v1"),
 		policytest.Secret("github.carol.read", "carol@example.com", policy.TierAgent, "v1"),
 	}
-	wantServed := []string{"SWAP_KEY", "SIGN_KEY", "NARROW_KEY", "FED_KEY", "LOGIN_KEY", "SESSION_KEY", "BARE_KEY", "CAP_KEY", "github.legion"}
-	wantRefused := []string{"UNKNOWN_KEY", "WAY_KEY", "NARROWED_BAD_KEY", "GRANT_BAD_KEY", "DEFAULT_BAD_KEY", "TYPE_BAD_KEY", "slack.legion", "github.alice", "slack.spend", "github.carol.read"}
+	wantServed := []string{"SWAP_KEY", "SIGN_KEY", "NARROW_KEY", "FED_KEY", "LOGIN_KEY", "SESSION_KEY", "BARE_KEY", "CAP_KEY", "SCOPED_KEY", "JUDGED_KEY", "github.legion"}
+	wantRefused := []string{"UNKNOWN_KEY", "WAY_KEY", "NARROWED_BAD_KEY", "GRANT_BAD_KEY", "DEFAULT_BAD_KEY", "TYPE_BAD_KEY", "SCOPES_BAD_KEY", "JUDGE_BAD_KEY", "slack.legion", "github.alice", "slack.spend", "github.carol.read"}
 	loader := policytest.Loader(memory.New(rows...), daemonService)
 	loader.Profiles = profiles
 	set, err := loader.Load(t.Context())
@@ -254,7 +259,8 @@ func TestSecretOfTagsIsTheLoadsReading(t *testing.T) {
 			continue
 		}
 		if got.Proxy != served.Proxy || got.Way != served.Way || got.ProxyNarrowed != served.ProxyNarrowed || got.MaxGrant != served.MaxGrant ||
-			got.SessionDefault != served.SessionDefault || got.Type() != served.Type() || got.ProfileDigest != served.ProfileDigest || got.Source != served.Source {
+			got.SessionDefault != served.SessionDefault || got.Type() != served.Type() || got.ProfileDigest != served.ProfileDigest || got.Source != served.Source ||
+			got.Scopes != served.Scopes || got.Tier != served.Tier || got.MaxGrant != served.MaxGrant {
 			t.Errorf("SecretOfTags(%s) = %+v; the load serves %+v", name, got, served)
 		}
 	}

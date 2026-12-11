@@ -1,0 +1,14 @@
+# check: c-export-large
+# must fail: sentinel-across-cuts
+--- a/packages/envoy/internal/cipher/audit/streamredact.go
++++ b/packages/envoy/internal/cipher/audit/streamredact.go
+@@ -71,6 +71,9 @@
+ 	return err
+ }
+ func (r *scalarReader) ReadRune() (rune, int, error) {
++	if r.position > 0 && r.position%ProjectionFragmentBytes == 0 {
++		return 0, 0, io.EOF
++	}
+ 	b, err := r.readByte()
+ 	if err != nil {
+ 		return 0, 0, err

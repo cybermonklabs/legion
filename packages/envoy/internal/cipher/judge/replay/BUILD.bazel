@@ -1,0 +1,50 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "replay",
+    srcs = ["replay.go"],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/judge/replay",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/judge",
+        "//packages/envoy/internal/cipher/judge/hostile",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/wire",
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/clock",
+    ],
+)
+
+go_test(
+    name = "replay_test",
+    srcs = [
+        "export_test.go",
+        "replay_test.go",
+    ],
+    embed = [":replay"],
+    # Tests use the job-managed BROKER_TEST_DATABASE_URL server.
+    # Its state is not an action input, so a cached pass cannot be reused.
+    tags = ["external"],  # keep
+    deps = [
+        "//packages/envoy/agentloop",
+        "//packages/envoy/internal/cipher/api",
+        "//packages/envoy/internal/cipher/ciphertest",
+        "//packages/envoy/internal/cipher/enroll",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/judge",
+        "//packages/envoy/internal/cipher/judge/hostile",
+        "//packages/envoy/internal/cipher/judge/replay/replaytest",
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/policy/policytest",
+        "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/requests",
+        "//packages/envoy/internal/cipher/secretstore/memory",
+        "//packages/envoy/internal/cipher/store",
+        "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/cipher/wire",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/oidc/oidctest",
+    ],
+)

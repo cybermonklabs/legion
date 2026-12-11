@@ -33,7 +33,7 @@ func TestAzureLoginMintReleasesTheCurrentProjectedToken(t *testing.T) {
 		if err := os.WriteFile(file, []byte("\n "+token+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		minted, err := minter.Mint(t.Context(), secrets.MintRequest{Name: "AZURE_LOGIN", Source: "AZURE_LOGIN", HumanTier: true, Value: azureLoginValue})
+		minted, err := minter.Mint(t.Context(), secrets.MintRequest{Name: "AZURE_LOGIN", Source: "AZURE_LOGIN", AzureAuth: secrets.AzureAuthHumanTier, Value: azureLoginValue})
 		if err != nil {
 			t.Fatalf("Mint: %v", err)
 		}
@@ -58,7 +58,7 @@ func TestAzureLoginMintRefusesMalformedStoredIdentities(t *testing.T) {
 		`{"client_id":"client-id"}`, `{"tenant_id":" ","client_id":"client-id"}`,
 		`{"tenant_id":"tenant-id","client_id":" "}`, `{"tenant_id":123,"client_id":"client-id"}`,
 	} {
-		got, err := (secrets.AzureLogin{SecretName: "AZURE_LOGIN"}).Mint(t.Context(), secrets.MintRequest{Name: "AZURE_LOGIN", Source: "AZURE_LOGIN", HumanTier: true, Value: value})
+		got, err := (secrets.AzureLogin{SecretName: "AZURE_LOGIN"}).Mint(t.Context(), secrets.MintRequest{Name: "AZURE_LOGIN", Source: "AZURE_LOGIN", AzureAuth: secrets.AzureAuthHumanTier, Value: value})
 		if got.Value != "" || secrets.MintErrorClass(err) != "stored-value" {
 			t.Fatalf("Mint of malformed identity returned class %s, value present %t; want stored-value and no value", secrets.MintErrorClass(err), got.Value != "")
 		}
@@ -70,7 +70,7 @@ func TestAzureLoginMintRefusesMalformedStoredIdentities(t *testing.T) {
 
 func TestAzureLoginMintRefusesUnreadableProjectedTokens(t *testing.T) {
 	for _, file := range []string{filepath.Join(t.TempDir(), "do-not-print-this-token"), t.TempDir()} {
-		got, err := (secrets.AzureLogin{TokenFile: file, SecretName: "AZURE_LOGIN"}).Mint(t.Context(), secrets.MintRequest{Name: "AZURE_LOGIN", Source: "AZURE_LOGIN", HumanTier: true, Value: azureLoginValue})
+		got, err := (secrets.AzureLogin{TokenFile: file, SecretName: "AZURE_LOGIN"}).Mint(t.Context(), secrets.MintRequest{Name: "AZURE_LOGIN", Source: "AZURE_LOGIN", AzureAuth: secrets.AzureAuthHumanTier, Value: azureLoginValue})
 		if got.Value != "" || secrets.MintErrorClass(err) != "upstream" {
 			t.Fatalf("Mint of unreadable file returned class %s, value present %t; want upstream and no value", secrets.MintErrorClass(err), got.Value != "")
 		}
@@ -104,7 +104,7 @@ func TestAzureLoginMintRefusesInvalidOrExpiredProjectedTokensWithoutDisclosingTh
 			if err := os.WriteFile(file, []byte(token), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			got, err := (secrets.AzureLogin{TokenFile: file, SecretName: "AZURE_LOGIN", Now: func() time.Time { return now }}).Mint(t.Context(), secrets.MintRequest{Name: "AZURE_LOGIN", Source: "AZURE_LOGIN", HumanTier: true, Value: azureLoginValue})
+			got, err := (secrets.AzureLogin{TokenFile: file, SecretName: "AZURE_LOGIN", Now: func() time.Time { return now }}).Mint(t.Context(), secrets.MintRequest{Name: "AZURE_LOGIN", Source: "AZURE_LOGIN", AzureAuth: secrets.AzureAuthHumanTier, Value: azureLoginValue})
 			if got.Value != "" || secrets.MintErrorClass(err) != "upstream" {
 				t.Fatalf("Mint returned class %s, value present %t; want upstream and no value", secrets.MintErrorClass(err), got.Value != "")
 			}
@@ -115,12 +115,8 @@ func TestAzureLoginMintRefusesInvalidOrExpiredProjectedTokensWithoutDisclosingTh
 	}
 }
 
-// TestAzureLoginMintRequiresTheConfiguredHumanTierSecret: the token is released only for the
-// stored secret BROKER_AZURE_LOGIN_SECRET names, held human tier. The minter compares that setting
-// with the stored secret the value was read from (MintRequest.Source), so a profile of the
-// configured secret under a name of its own releases it, and a profile of another secret does not,
-// whatever it is called.
-func TestAzureLoginMintRequiresTheConfiguredHumanTierSecret(t *testing.T) {
+// The minter trusts explicit broker authorization, not a decider or target absent from its input.
+func TestAzureLoginMintRequiresConfiguredAuthorizedRelease(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "token")
 	token := azureProjectedToken(`{"exp":4102444800}`)
 	if err := os.WriteFile(file, []byte(token), 0o600); err != nil {
@@ -128,21 +124,23 @@ func TestAzureLoginMintRequiresTheConfiguredHumanTierSecret(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name, configured, requested, source string
-		human, allowed                      bool
+		auth                                secrets.AzureAuth
+		allowed                             bool
 	}{
-		{"disabled by default", "", "AZURE_LOGIN", "AZURE_LOGIN", true, false},
-		{"another human secret", "AZURE_LOGIN", "OTHER_LOGIN", "OTHER_LOGIN", true, false},
-		{"another agent secret", "AZURE_LOGIN", "OTHER_LOGIN", "OTHER_LOGIN", false, false},
-		{"configured agent secret", "AZURE_LOGIN", "AZURE_LOGIN", "AZURE_LOGIN", false, false},
-		{"missing name", "AZURE_LOGIN", "", "", true, false},
-		{"configured human secret", "AZURE_LOGIN", "AZURE_LOGIN", "AZURE_LOGIN", true, true},
-		{"a human profile of the configured secret", "AZURE_LOGIN", "AZURE_LOGIN_PROXIED", "AZURE_LOGIN", true, true},
-		{"an agent profile of the configured secret", "AZURE_LOGIN", "AZURE_LOGIN_PROXIED", "AZURE_LOGIN", false, false},
-		{"a profile of another secret named as the configured one", "AZURE_LOGIN", "AZURE_LOGIN", "OTHER_LOGIN", true, false},
+		{"disabled by default", "", "AZURE_LOGIN", "AZURE_LOGIN", secrets.AzureAuthHumanTier, false},
+		{"another human secret", "AZURE_LOGIN", "OTHER_LOGIN", "OTHER_LOGIN", secrets.AzureAuthHumanTier, false},
+		{"unauthorized source", "AZURE_LOGIN", "AZURE_LOGIN", "AZURE_LOGIN", secrets.AzureAuthNone, false},
+		{"unknown authorization", "AZURE_LOGIN", "AZURE_LOGIN", "AZURE_LOGIN", secrets.AzureAuth(255), false},
+		{"missing source", "AZURE_LOGIN", "", "", secrets.AzureAuthHumanTier, false},
+		{"configured human secret", "AZURE_LOGIN", "AZURE_LOGIN", "AZURE_LOGIN", secrets.AzureAuthHumanTier, true},
+		{"human profile", "AZURE_LOGIN", "AZURE_LOGIN_PROXIED", "AZURE_LOGIN", secrets.AzureAuthHumanTier, true},
+		{"scoped airlock source", "AZURE_LOGIN", "AZURE_LOGIN", "AZURE_LOGIN", secrets.AzureAuthScopedAirlock, true},
+		{"scoped airlock profile", "AZURE_LOGIN", "AZURE_LOGIN_PROXIED", "AZURE_LOGIN", secrets.AzureAuthScopedAirlock, true},
+		{"a profile of another secret named as the configured one", "AZURE_LOGIN", "AZURE_LOGIN", "OTHER_LOGIN", secrets.AzureAuthScopedAirlock, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			minted, err := (secrets.AzureLogin{TokenFile: file, SecretName: row.configured}).Mint(t.Context(), secrets.MintRequest{
-				Name: row.requested, Source: row.source, HumanTier: row.human, Value: azureLoginValue,
+				Name: row.requested, Source: row.source, AzureAuth: row.auth, Value: azureLoginValue,
 			})
 			if row.allowed {
 				var got map[string]string
@@ -154,4 +152,7 @@ func TestAzureLoginMintRequiresTheConfiguredHumanTierSecret(t *testing.T) {
 			}
 		})
 	}
+	t.Run("malformed identity", TestAzureLoginMintRefusesMalformedStoredIdentities)
+	t.Run("unreadable projected token", TestAzureLoginMintRefusesUnreadableProjectedTokens)
+	t.Run("invalid or expired projected token", TestAzureLoginMintRefusesInvalidOrExpiredProjectedTokensWithoutDisclosingThem)
 }

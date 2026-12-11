@@ -11,13 +11,13 @@ import (
 	"fmt"
 	"log"
 	"math/big"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -38,20 +38,32 @@ func Secret(name, owner, tier, value string) memory.Secret {
 	}
 }
 
-// Judged is s with a judge tag of seconds (policy.TagJudge), which makes it a key the model judge
-// decides for that long, and a guidance tag of guidance (policy.TagGuidance) unless guidance is "".
+// JudgedGuidance is the guidance tag Judged writes when its caller names none: the fixture's
+// ordinary instruction, since a judge-tier key carries nonblank guidance
+// (policy.ReasonGuidanceRequired).
+const JudgedGuidance = "grant the work described in the reason"
+
+// Judged gives s judge-tier metadata with an explicit cap. Empty guidance uses the fixture's
+// ordinary instruction (JudgedGuidance); tests of absent guidance remove the tag explicitly.
 func Judged(s memory.Secret, seconds int, guidance string) memory.Secret {
-	s.Tags[policy.TagJudge] = strconv.Itoa(seconds)
-	if guidance != "" {
-		s.Tags[policy.TagGuidance] = guidance
+	if s.Tags[policy.TagAdmin] != policy.AdminTrue && policy.TypeFromTags(s.Tags) != policy.TypeAnthropicFederation {
+		s.Tags[policy.TagTier] = policy.TierJudge
+		s.Tags[policy.TagMaxGrant] = (time.Duration(seconds) * time.Second).String()
 	}
+	if guidance == "" {
+		guidance = JudgedGuidance
+	}
+	if _, tagged := s.Tags[policy.TagTarget]; !tagged {
+		s.Tags[policy.TagTarget] = record.TargetGitHubRepository
+	}
+	s.Tags[policy.TagGuidance] = guidance
 	return s
 }
 
-// JudgeTags puts a judge tag of seconds on the secret store holds as name, and a guidance tag of
-// guidance unless it is "", as its owner's `agent-secrets secret retag --judge --guidance` does,
-// and has cur read the namespace again, so the policy a test's broker holds gives the judge that
-// key from here on.
+// JudgedTarget is the signed GitHub repository used by ordinary judge fixtures.
+const JudgedTarget = "https://github.com/acme-org/widgets"
+
+// JudgeTags writes effective judge-tier metadata and refreshes the live policy.
 func JudgeTags(t testing.TB, store *memory.Store, cur *policy.Current, name string, seconds int, guidance string) {
 	t.Helper()
 	secret, ok := store.Get(ID(name))
@@ -221,9 +233,10 @@ func mustSlug(name string) string {
 	return slug
 }
 
-// Loader is the policy.Loader over store, with services registered.
+// Loader is the policy.Loader over store, its configuration the namespace under Prefix with
+// services registered.
 func Loader(store secretstore.Store, services ...string) policy.Loader {
-	return policy.Loader{Store: store, Prefix: Prefix, Services: services}
+	return policy.Loader{Store: store, Configuration: policy.Configuration{Prefix: Prefix, RegisteredServices: services}}
 }
 
 // Current loads store's policy, as the broker does at boot; Refresh rereads it after store
@@ -324,10 +337,11 @@ func Narrowed(s memory.Secret) memory.Secret {
 	return s
 }
 
-// MeteredCurrent is Current with the policy's two metrics on registry, as cmd/cipherd/main.go
+// MeteredCurrent is Current with the policy's metrics on registry, as cmd/cipherd/main.go
 // registers them: broker_policy_store_reads_total counted from the first load on
-// (policy.NewStoreReads), and broker_unservable_secrets once that load answered
-// (policy.NewUnservableSecrets).
+// (policy.NewStoreReads), and broker_policy_revision, broker_policy_age_seconds and
+// broker_unservable_secrets once that load answered (policy.NewPolicyGauges,
+// policy.NewUnservableSecrets).
 func MeteredCurrent(t testing.TB, store secretstore.Store, registry *metrics.Registry, services ...string) *policy.Current {
 	t.Helper()
 	return MeteredProfiledCurrent(t, store, registry, "", services...)
@@ -344,13 +358,14 @@ func MeteredProfiledCurrent(t testing.TB, store secretstore.Store, registry *met
 	return Metered(t, loader, registry)
 }
 
-// Metered is loader's policy with the policy's two metrics on registry, as MeteredCurrent says,
+// Metered is loader's policy with the policy's metrics on registry, as MeteredCurrent says,
 // for a caller that sets more of the loader than Loader does, as cmd/cipherd/main.go sets its
 // ProjectChecks.
 func Metered(t testing.TB, loader policy.Loader, registry *metrics.Registry) *policy.Current {
 	t.Helper()
 	loader.StoreReads = policy.NewStoreReads(registry)
 	cur := current(t, loader)
+	policy.NewPolicyGauges(registry, cur)
 	policy.NewUnservableSecrets(registry, cur)
 	return cur
 }

@@ -26,6 +26,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
@@ -295,6 +296,36 @@ type SessionBinder interface {
 	PairedWith(principal string) []string
 }
 
+// PendingEnder ends the requests still pending under an enrollment whose end revokes what it held
+// (endEnrollment): an approval must never land on a session that has ended. The requests package
+// is the one writer of the credential-request tables and implements it (requests.PendingEnder),
+// which cmd/cipherd wires; this package declares it because requests imports this package, which
+// therefore cannot import requests.
+type PendingEnder interface {
+	// EndPendingRequests cancels, in tx, the caller's transaction, every request still pending
+	// under enrollment enrollmentID, as actor, for reason, the reason the enrollment ended, writing
+	// each one's audit row and, for one with a credential-request record, the record's cancelled
+	// event, and answers how many it cancelled. It commits nothing, so the requests end with the
+	// enrollment or not at all.
+	EndPendingRequests(ctx context.Context, tx pgx.Tx, enrollmentID, actor, reason string) (int, error)
+}
+
+// errNoPendingEnder is New's refusal of a nil PendingEnder.
+var errNoPendingEnder = errors.New("enroll: a Service ends an enrollment's pending requests through a PendingEnder, and none was given")
+
+// New answers s ending each ended enrollment's pending requests through pending, the requests
+// package's PendingEnder where cmd/cipherd builds it. It refuses a nil pending
+// (errNoPendingEnder): every end of an enrollment that revokes what it holds cancels its pending
+// requests through it, so a Service without one is never built.
+// It initializes and returns the supplied service without copying its state.
+func New(s *Service, pending PendingEnder) (*Service, error) {
+	if pending == nil {
+		return nil, errNoPendingEnder
+	}
+	s.pending = pending
+	return s, nil
+}
+
 // ServiceLogin is one BROKER_SERVICE_LOGINS entry, which Service.ServiceLogins keys by its
 // ServiceAccount subject: the service the account logs in as, and the names, in
 // BROKER_K8S_OIDC_ISSUER, of the issuers its token is taken from.
@@ -422,6 +453,10 @@ type Service struct {
 	// so a test can deterministically reproduce the race where the next release's migration
 	// drops the index that read saw; no production caller sets it.
 	testSchemaReadHook func()
+
+	// pending cancels the pending requests of each enrollment an end revokes (PendingEnder), set
+	// by New and by nothing else.
+	pending PendingEnder
 }
 
 // execer is satisfied by both *pgxpool.Pool (via Store.Pool) and pgx.Tx, so Replay can run either
@@ -641,11 +676,11 @@ func (s *Service) IssueTokenLoginTx(ctx context.Context, tx pgx.Tx, login TokenL
 		uuid.New(), operator, login.Service, login.Host, login.Thumbprint, []byte(login.JWK), login.Subject, login.PodUID, login.Issuer, login.Expires).Scan(&id); err != nil {
 		return uuid.Nil, err
 	}
-	if _, err := tx.Exec(ctx, `insert into audit (kind, actor, detail) values ('launcher_credential.token_login',$1,
-		jsonb_strip_nulls(jsonb_build_object('credential_id',$2::text,'service',$3::text,'subject',$4::text,'pod_uid',nullif($5::text,''),
-			'operator',nullif($6::text,''),'issuer',nullif($7::text,''),'key_thumbprint',$8::text,'expires_at',$9::timestamptz,'token_expires_at',$10::timestamptz)))`,
-		record.LauncherActor(id.String()), id.String(), login.Service, login.Subject, login.PodUID, login.Operator, login.Issuer,
-		login.Thumbprint, login.Expires, login.TokenExpires); err != nil {
+	if err := store.AppendAudit(ctx, tx, audit.TokenLogin{
+		Actor: record.LauncherActor(id.String()), CredentialID: id.String(), Service: login.Service, Subject: login.Subject,
+		PodUID: login.PodUID, Operator: login.Operator, Issuer: login.Issuer, KeyThumbprint: login.Thumbprint,
+		Expires: login.Expires, TokenExpires: login.TokenExpires,
+	}); err != nil {
 		return uuid.Nil, err
 	}
 	return id, nil
@@ -1131,9 +1166,10 @@ func (s *Service) createAttempt(ctx context.Context, cred Credential, in Enrollm
 	if err != nil {
 		return Enrollment{}, false, err
 	}
-	if _, err := tx.Exec(ctx, `insert into audit (kind, enrollment_id, actor, detail) values ('enrollment.created',$1,$2,
-		jsonb_strip_nulls(jsonb_build_object('kind',$3::text,'runtime_id',$4::text,'thumbprint',$5::text,'slot',nullif($6::text,''),'claim',nullif($7::text,''))))`,
-		in.ID, record.LauncherActor(cred.ID.String()), in.Kind, in.RuntimeID, in.Thumbprint, in.Slot, in.Claim); err != nil {
+	if err := store.AppendAudit(ctx, tx, audit.EnrollmentCreated{
+		EnrollmentID: in.ID.String(), Actor: record.LauncherActor(cred.ID.String()), EnrollmentKind: in.Kind,
+		RuntimeID: in.RuntimeID, Thumbprint: in.Thumbprint, Slot: in.Slot, Claim: in.Claim,
+	}); err != nil {
 		return Enrollment{}, false, err
 	}
 	// The accounts paired with the one the enrollment's name is held under: either account of a
@@ -1579,9 +1615,9 @@ func (s *Service) adopt(ctx context.Context, tx pgx.Tx, in Enrollment, paired []
 		return err
 	}
 	for _, from := range predecessors {
-		rule := "session"
+		rule := audit.RuleSession
 		if !from.Session {
-			rule = "claim"
+			rule = audit.RuleClaim
 		}
 		var grants, requests, withheld int64
 		if from.Carries || !from.Session {
@@ -1609,7 +1645,7 @@ func (s *Service) adopt(ctx context.Context, tx pgx.Tx, in Enrollment, paired []
 				return err
 			}
 		}
-		if err := auditAdoption(ctx, tx, from.ID, in.ID, actor, from.Dormant, rule, grants, requests, withheld); err != nil {
+		if err := store.AppendAudit(ctx, tx, auditAdoption(from.ID, in.ID, actor, from.Dormant, rule, grants, requests, withheld)); err != nil {
 			return err
 		}
 	}
@@ -1618,8 +1654,8 @@ func (s *Service) adopt(ctx context.Context, tx pgx.Tx, in Enrollment, paired []
 
 // moveHeld moves every grant and every request of enrollment from onto enrollment to inside tx,
 // writing one grant.moved audit row per grant, naming the grant, the enrollment it hangs off now
-// and the one it came from, and answers how many grants and requests moved. One statement per
-// table, each writing its own trail, so the insert's own count is how many grants moved.
+// and the one it came from, and answers how many grants and requests moved. The grants' update
+// answers the grants it moved, whose rows are then appended together.
 //
 // byClaim is a move by the claim rule, adopt's or a hand-over's (handOver), which moves a
 // request onto a pod running under a session of its own. A pending request that named a session
@@ -1630,13 +1666,19 @@ func (s *Service) adopt(ctx context.Context, tx pgx.Tx, in Enrollment, paired []
 // decided request keeps the session it named, which no wake reads again. The session rule moves
 // a request to an enrollment of the same session, so it renames nothing.
 func moveHeld(ctx context.Context, tx pgx.Tx, from, to uuid.UUID, actor string, byClaim bool, session *string) (grants, requests int64, err error) {
-	movedGrants, err := tx.Exec(ctx, `with moved as (
-			update grants set enrollment_id=$2 where enrollment_id=$1 returning id
-		)
-		insert into audit (kind, enrollment_id, grant_id, actor, detail)
-		select 'grant.moved', $2, id, $3, jsonb_build_object('from',$1::uuid,'to',$2::uuid) from moved`,
-		from, to, actor)
+	rows, err := tx.Query(ctx, `update grants set enrollment_id=$2 where enrollment_id=$1 returning id::text`, from, to)
 	if err != nil {
+		return 0, 0, err
+	}
+	moved, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return 0, 0, err
+	}
+	events := make([]audit.Event, len(moved))
+	for i, grant := range moved {
+		events[i] = audit.GrantMoved{GrantID: grant, Actor: actor, From: from.String(), To: to.String()}
+	}
+	if err := store.AppendAudit(ctx, tx, events...); err != nil {
 		return 0, 0, err
 	}
 	movedRequests, err := tx.Exec(ctx, `update requests set enrollment_id=$2,
@@ -1645,18 +1687,17 @@ func moveHeld(ctx context.Context, tx pgx.Tx, from, to uuid.UUID, actor string, 
 	if err != nil {
 		return 0, 0, err
 	}
-	return movedGrants.RowsAffected(), movedRequests.RowsAffected(), nil
+	return int64(len(moved)), movedRequests.RowsAffected(), nil
 }
 
-// auditAdoption writes the enrollment.adopted row on enrollment to: the predecessor it took from,
+// auditAdoption is the enrollment.adopted row on enrollment to: the predecessor it took from,
 // whether that predecessor was dormant, the rule it moved by (session or claim) and how many
 // grants, requests and withheld names moved.
-func auditAdoption(ctx context.Context, tx pgx.Tx, from, to uuid.UUID, actor string, dormant bool, rule string, grants, requests, withheld int64) error {
-	_, err := tx.Exec(ctx, `insert into audit (kind, enrollment_id, actor, detail) values ('enrollment.adopted',$1,$2,
-		jsonb_build_object('from',$3::uuid,'to',$1::uuid,'dormant',$4::boolean,'rule',$8::text,
-			'grants',$5::bigint,'requests',$6::bigint,'withheld_secrets',$7::bigint))`,
-		to, actor, from, dormant, grants, requests, withheld, rule)
-	return err
+func auditAdoption(from, to uuid.UUID, actor string, dormant bool, rule audit.AdoptionRule, grants, requests, withheld int64) audit.EnrollmentAdopted {
+	return audit.EnrollmentAdopted{
+		EnrollmentID: to.String(), Actor: actor, From: from.String(), Dormant: dormant, Rule: rule,
+		Grants: grants, Requests: requests, WithheldSecrets: withheld,
+	}
 }
 
 // recoverConflict resolves an insert that collided with an unrevoked enrollment of the same
@@ -1683,7 +1724,7 @@ func (s *Service) recoverConflict(ctx context.Context, cred Credential, in Enrol
 		return Enrollment{}, false, err
 	}
 	if !live {
-		if _, err := endLapsed(ctx, tx, existing.ID.String()); err != nil {
+		if _, err := s.endLapsed(ctx, tx, existing.ID.String()); err != nil {
 			return Enrollment{}, false, err
 		}
 		return Enrollment{}, true, tx.Commit(ctx)
@@ -1747,7 +1788,7 @@ type endedEnrollment struct {
 // endEnrollment ends enrollment id inside tx: it is marked revoked, every live grant under it is
 // revoked, and every request still pending under it is cancelled — an approval must never land
 // on a session that has ended — with its audit row and its record's cancelled event
-// (store.EndPendingRequests, so no approver's pending list keeps showing it), and one kind row
+// (PendingEnder, so no approver's pending list keeps showing it), and one kind row
 // for the enrollment. It reports how many grants it revoked and requests it cancelled. The caller
 // holds the enrollment row's lock.
 //
@@ -1800,7 +1841,7 @@ type endedEnrollment struct {
 // and requests.Machine's own grant read all answer on exactly that. What it holds is reachable
 // only through the next enrollment of its session name, and is revoked by EndCarried once
 // BROKER_SESSION_CARRY_SECONDS has passed with no such enrollment.
-func endEnrollment(ctx context.Context, tx pgx.Tx, id, actor, kind, reason string, mode endMode) (endedEnrollment, error) {
+func (s *Service) endEnrollment(ctx context.Context, tx pgx.Tx, id, actor string, kind audit.Kind, reason string, mode endMode) (endedEnrollment, error) {
 	var dormant bool
 	var owner *string
 	if mode == endMayCarry {
@@ -1835,8 +1876,7 @@ func endEnrollment(ctx context.Context, tx pgx.Tx, id, actor, kind, reason strin
 		// The end's own audit row, with the one fact that makes it different: nothing under it was
 		// revoked. An operator reading the trail of a session that moved sees which end left the
 		// session's grants standing and when the window on them started.
-		if _, err := tx.Exec(ctx, `insert into audit (kind, enrollment_id, actor, detail) values ($1,$2,$3,
-			jsonb_build_object('reason',$4::text,'dormant',true))`, kind, id, actor, reason); err != nil {
+		if err := store.AppendAudit(ctx, tx, audit.EnrollmentEnded{Kind: kind, EnrollmentID: id, Actor: actor, Reason: reason, Dormant: true}); err != nil {
 			return endedEnrollment{}, err
 		}
 		return endedEnrollment{Dormant: true}, nil
@@ -1852,17 +1892,14 @@ func endEnrollment(ctx context.Context, tx pgx.Tx, id, actor, kind, reason strin
 	if err != nil {
 		return endedEnrollment{}, err
 	}
-	detail := "the requesting enrollment ended: " + reason
-	cancelled, err := store.EndPendingRequests(ctx, tx, store.RequestsOfEnrollment, id, store.RequestEnd{
-		State: "cancelled", Actor: actor, DecidedBy: &actor, Detail: detail, AuditDetail: map[string]any{"reason": detail},
-	})
+	cancelled, err := s.pending.EndPendingRequests(ctx, tx, id, actor, reason)
 	if err != nil {
 		return endedEnrollment{}, err
 	}
-	if _, err := tx.Exec(ctx, `insert into audit (kind, enrollment_id, actor, detail) values ($1,$2,$3, jsonb_build_object('reason',$4::text))`, kind, id, actor, reason); err != nil {
+	if err := store.AppendAudit(ctx, tx, audit.EnrollmentEnded{Kind: kind, EnrollmentID: id, Actor: actor, Reason: reason}); err != nil {
 		return endedEnrollment{}, err
 	}
-	return endedEnrollment{GrantsRevoked: tag.RowsAffected(), RequestsCancelled: len(cancelled)}, nil
+	return endedEnrollment{GrantsRevoked: tag.RowsAffected(), RequestsCancelled: cancelled}, nil
 }
 
 // handOver is endEnrollment's end of enrollment id, a row of claim owner that would otherwise go
@@ -1879,7 +1916,7 @@ func endEnrollment(ctx context.Context, tx pgx.Tx, id, actor, kind, reason strin
 // its renewal — is passed over (skip locked): two pods of one claim ending at once would each
 // otherwise wait on the other's row. enrollments_claim_owner_live (migration 0035) serves the
 // lookup, which spells its predicate.
-func handOver(ctx context.Context, tx pgx.Tx, id, owner, actor, kind, reason string) (endedEnrollment, error) {
+func handOver(ctx context.Context, tx pgx.Tx, id, owner, actor string, kind audit.Kind, reason string) (endedEnrollment, error) {
 	var to uuid.UUID
 	var session *string
 	err := tx.QueryRow(ctx, `select e.id, e.session_id from enrollments e
@@ -1903,11 +1940,10 @@ func handOver(ctx context.Context, tx pgx.Tx, id, owner, actor, kind, reason str
 	if _, err := tx.Exec(ctx, `update enrollments set revoked_at=now(), dormant_since=null where id=$1`, id); err != nil {
 		return endedEnrollment{}, err
 	}
-	if err := auditAdoption(ctx, tx, from, to, actor, false, "claim", grants, requests, 0); err != nil {
-		return endedEnrollment{}, err
-	}
-	if _, err := tx.Exec(ctx, `insert into audit (kind, enrollment_id, actor, detail) values ($1,$2,$3,
-		jsonb_build_object('reason',$4::text,'handed_to',$5::uuid))`, kind, id, actor, reason, to); err != nil {
+	if err := store.AppendAudit(ctx, tx,
+		auditAdoption(from, to, actor, false, audit.RuleClaim, grants, requests, 0),
+		audit.EnrollmentEnded{Kind: kind, EnrollmentID: id, Actor: actor, Reason: reason, HandedTo: to.String()},
+	); err != nil {
 		return endedEnrollment{}, err
 	}
 	return endedEnrollment{HandedTo: to.String()}, nil
@@ -1916,8 +1952,8 @@ func handOver(ctx context.Context, tx pgx.Tx, id, owner, actor, kind, reason str
 // endLapsed ends an enrollment whose lease lapsed: endEnrollment with actor broker and an
 // enrollment.expired audit row, for recoverConflict and the sweep alike. A lapse is an end of the
 // box (endMayCarry), since a renewer that stopped is what a replaced box looks like from here.
-func endLapsed(ctx context.Context, tx pgx.Tx, id string) (endedEnrollment, error) {
-	return endEnrollment(ctx, tx, id, "broker", "enrollment.expired", "its lease lapsed", endMayCarry)
+func (s *Service) endLapsed(ctx context.Context, tx pgx.Tx, id string) (endedEnrollment, error) {
+	return s.endEnrollment(ctx, tx, id, "broker", audit.KindEnrollmentExpired, "its lease lapsed", endMayCarry)
 }
 
 // LapsedEnrollment is one enrollment EndLapsed ended.
@@ -1991,7 +2027,7 @@ func (s *Service) endLapsedBatch(ctx context.Context) ([]LapsedEnrollment, error
 		return nil, err
 	}
 	for i := range batch {
-		ended, err := endLapsed(ctx, tx, batch[i].ID)
+		ended, err := s.endLapsed(ctx, tx, batch[i].ID)
 		if err != nil {
 			return nil, err
 		}
@@ -2066,7 +2102,7 @@ func (s *Service) endCarriedBatch(ctx context.Context, carry time.Duration) ([]D
 		return nil, err
 	}
 	for i := range batch {
-		ended, err := endEnrollment(ctx, tx, batch[i].ID, "broker", "enrollment.carry_expired",
+		ended, err := s.endEnrollment(ctx, tx, batch[i].ID, "broker", audit.KindEnrollmentCarryExpired,
 			"no enrollment of its session took what it held before the carry window passed", endTerminal)
 		if err != nil {
 			return nil, err
@@ -2632,7 +2668,7 @@ func (s *Service) Revoke(ctx context.Context, cred Credential, id, by string) er
 	if revokedAt != nil {
 		return ErrNotLive
 	}
-	if _, err := endEnrollment(ctx, tx, id, by, "enrollment.revoked", "revoked by its launcher", endMayCarry); err != nil {
+	if _, err := s.endEnrollment(ctx, tx, id, by, audit.KindEnrollmentRevoked, "revoked by its launcher", endMayCarry); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -2898,7 +2934,7 @@ func (s *Service) revokeCredential(ctx context.Context, id, person, actor string
 	if revokedAt != nil {
 		return nil
 	}
-	if _, err := endCredential(ctx, tx, id, host, service, actor, "its machine login was revoked"); err != nil {
+	if _, err := s.endCredential(ctx, tx, id, host, service, actor, "its machine login was revoked"); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -2944,8 +2980,7 @@ func (s *Service) RetireCredential(ctx context.Context, id, actor string) error 
 	if err := oauthstore.DeleteCredentialTokens(ctx, tx, id); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `insert into audit (kind, actor, detail) values ('launcher_credential.retired',$1,
-		jsonb_strip_nulls(jsonb_build_object('credential_id',$2::text,'host',$3::text,'service',$4::text)))`, actor, id, host, service); err != nil {
+	if err := store.AppendAudit(ctx, tx, audit.CredentialRetired{Actor: actor, CredentialID: id, Host: host, Service: service}); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -2961,8 +2996,8 @@ const ReuseActor = "broker:refresh-token-reuse"
 // until the credential itself ends. Every row it writes names ReuseActor. It takes the
 // credential's row first, as RevokeCredential does. A credential already revoked, or unknown,
 // changes nothing. It is the broker's oauthstore.Store.Reused.
-func RevokeReusedCredential(ctx context.Context, tx pgx.Tx, id string) error {
-	_, err := endLiveCredential(ctx, tx, id, ReuseActor, "its machine login's refresh token was reused")
+func (s *Service) RevokeReusedCredential(ctx context.Context, tx pgx.Tx, id string) error {
+	_, err := s.endLiveCredential(ctx, tx, id, ReuseActor, "its machine login's refresh token was reused")
 	return err
 }
 
@@ -2990,7 +3025,7 @@ func (s *Service) RevokePersonSignIn(ctx context.Context, id, person, actor stri
 		return 0, err
 	}
 	defer tx.Rollback(ctx)
-	_, ended, err := endSignIn(ctx, tx, id, person, actor, "the person revoked this machine's sign-in")
+	_, ended, err := s.endSignIn(ctx, tx, id, person, actor, "the person revoked this machine's sign-in")
 	if err != nil {
 		return 0, err
 	}
@@ -3002,12 +3037,12 @@ func (s *Service) RevokePersonSignIn(ctx context.Context, id, person, actor stri
 // ended it (false for a sign-in already revoked, which changes nothing) and how many live access
 // tokens ended with it: those its trades minted, and any other naming the credential it held.
 // An id no sign-in of that person has is store.ErrNoSignIn.
-func endSignIn(ctx context.Context, tx pgx.Tx, id, person, actor, reason string) (bool, int, error) {
+func (s *Service) endSignIn(ctx context.Context, tx pgx.Tx, id, person, actor, reason string) (bool, int, error) {
 	thumbprint, ended, err := store.RevokePersonSignInTx(ctx, tx, id, person)
 	if err != nil || thumbprint == "" {
 		return false, 0, err
 	}
-	more, err := endKeyCredential(ctx, tx, thumbprint, nil, actor, reason)
+	more, err := s.endKeyCredential(ctx, tx, thumbprint, nil, actor, reason)
 	if err != nil {
 		return false, 0, err
 	}
@@ -3030,12 +3065,12 @@ const NoAccountSignInActor = "broker:sign-in-recording-no-account"
 // sign-in on this machine with this key, which the identity provider of the trade's subject token
 // spells (oauth.PersonSignIn.CredentialSubject): the credential the sign-in's own trades minted
 // and no other credential that came to hold the key. Every refusal is store's, unchanged.
-func RecordPersonSignIn(ctx context.Context, tx pgx.Tx, in store.SignInTrade, credentialSubject string) (store.SignInState, error) {
+func (s *Service) RecordPersonSignIn(ctx context.Context, tx pgx.Tx, in store.SignInTrade, credentialSubject string) (store.SignInState, error) {
 	state, err := store.RecordPersonSignIn(ctx, tx, in)
 	if err != nil || !state.Ended {
 		return state, err
 	}
-	_, err = endKeyCredential(ctx, tx, in.Thumbprint, &credentialSubject, NoAccountSignInActor,
+	_, err = s.endKeyCredential(ctx, tx, in.Thumbprint, &credentialSubject, NoAccountSignInActor,
 		"a trade ended the sign-in that held it, which recorded no account")
 	if err != nil {
 		return store.SignInState{}, err
@@ -3049,7 +3084,7 @@ func RecordPersonSignIn(ctx context.Context, tx pgx.Tx, in store.SignInTrade, cr
 // not nil, ends only the credential that subject names, and leaves one of any other subject that
 // holds the key. The row is read `for no key update`, which is the hold endCredential asks of its
 // caller.
-func endKeyCredential(ctx context.Context, tx pgx.Tx, thumbprint string, subject *string, actor, reason string) (int, error) {
+func (s *Service) endKeyCredential(ctx context.Context, tx pgx.Tx, thumbprint string, subject *string, actor, reason string) (int, error) {
 	var credential, host string
 	var service *string
 	err := tx.QueryRow(ctx, `select id, host, service from launcher_credentials
@@ -3061,7 +3096,7 @@ func endKeyCredential(ctx context.Context, tx pgx.Tx, thumbprint string, subject
 	case err != nil:
 		return 0, err
 	}
-	return endCredential(ctx, tx, credential, host, service, actor, reason)
+	return s.endCredential(ctx, tx, credential, host, service, actor, reason)
 }
 
 // endLiveCredential is endKeyCredential's twin keyed by the credential's id: it ends, in tx, the
@@ -3070,7 +3105,7 @@ func endKeyCredential(ctx context.Context, tx pgx.Tx, thumbprint string, subject
 // credential has. The row is read `for no key update`, which is the hold endCredential asks of its
 // caller, so of two such ends of one credential the second waits on the first and then ends
 // nothing. RevokeReusedCredential and revokeDispatchSignIn call it.
-func endLiveCredential(ctx context.Context, tx pgx.Tx, id, actor, reason string) (bool, error) {
+func (s *Service) endLiveCredential(ctx context.Context, tx pgx.Tx, id, actor, reason string) (bool, error) {
 	var host string
 	var service *string
 	err := tx.QueryRow(ctx, `select host, service from launcher_credentials where id = $1 and revoked_at is null for no key update`, id).
@@ -3081,7 +3116,7 @@ func endLiveCredential(ctx context.Context, tx pgx.Tx, id, actor, reason string)
 	if err != nil {
 		return false, err
 	}
-	if _, err := endCredential(ctx, tx, id, host, service, actor, reason); err != nil {
+	if _, err := s.endCredential(ctx, tx, id, host, service, actor, reason); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -3099,7 +3134,7 @@ func endLiveCredential(ctx context.Context, tx pgx.Tx, id, actor, reason string)
 // and still holds its session's grants, and leaving them would let the next enrollment of that
 // session name, on a box the person has not revoked, adopt a grant the person has just taken
 // back.
-func endCredential(ctx context.Context, tx pgx.Tx, id, host string, service *string, actor, reason string) (int, error) {
+func (s *Service) endCredential(ctx context.Context, tx pgx.Tx, id, host string, service *string, actor, reason string) (int, error) {
 	if _, err := tx.Exec(ctx, `update launcher_credentials set revoked_at=now() where id=$1`, id); err != nil {
 		return 0, err
 	}
@@ -3117,13 +3152,11 @@ func endCredential(ctx context.Context, tx pgx.Tx, id, host string, service *str
 		return 0, err
 	}
 	for _, enrollment := range ended {
-		if _, err := endEnrollment(ctx, tx, enrollment, actor, "enrollment.revoked", reason, endTerminal); err != nil {
+		if _, err := s.endEnrollment(ctx, tx, enrollment, actor, audit.KindEnrollmentRevoked, reason, endTerminal); err != nil {
 			return 0, err
 		}
 	}
-	if _, err := tx.Exec(ctx, `insert into audit (kind, actor, detail) values ('launcher_credential.revoked',$1,
-		jsonb_strip_nulls(jsonb_build_object('credential_id',$2::text,'host',$3::text,'service',$4::text,'enrollments',coalesce(to_jsonb($5::text[]),'[]'::jsonb))))`,
-		actor, id, host, service, ended); err != nil {
+	if err := store.AppendAudit(ctx, tx, audit.CredentialRevoked{Actor: actor, CredentialID: id, Host: host, Service: service, Enrollments: ended}); err != nil {
 		return 0, err
 	}
 	return tokens, nil

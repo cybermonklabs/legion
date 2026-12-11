@@ -7,9 +7,13 @@ go_library(
         "constexpr.go",
         "sweep_other.go",
         "sweep_unix.go",
+        "tempdir.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cmdtest",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],  # keep
     deps = [
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/procgroup",

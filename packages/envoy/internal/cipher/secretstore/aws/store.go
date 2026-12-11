@@ -195,9 +195,10 @@ type awsSecret struct {
 func (a Store) listing(s awsSecret, keys *keyIdentifiers, opts secretstore.ReadOptions) secretstore.Listing {
 	version := currentVersion(s.versions)
 	tags := TagMap(s.tags)
+	keyID := aws.ToString(s.kmsKeyID)
 	ls := secretstore.Listing{
 		ID: aws.ToString(s.name), Source: aws.ToString(s.arn), Tags: tags,
-		OnKey: a.onKey(aws.ToString(s.kmsKeyID), keys), HasCurrentValue: version != "", Version: version,
+		KeyReference: keyID, OnKey: a.onKey(keyID, keys), HasCurrentValue: version != "", Version: version,
 		Created: aws.ToTime(s.created), Unfilled: unfilled(tags, s.versions),
 		LastChanged: aws.ToTime(s.lastChanged), Deleted: aws.ToTime(s.deleted),
 	}
@@ -302,18 +303,18 @@ func (a Store) onKey(kmsKeyID string, keys *keyIdentifiers) func(context.Context
 // is no non-empty SecretString - one stored as SecretBinary - wraps ErrValueNotText. Since
 // Secrets Manager serves no value of a secret scheduled for deletion, ReadOptions change nothing
 // here: an IncludeDeleted read is refused the same way.
-func (a Store) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (string, error) {
+func (a Store) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (secretstore.Value, error) {
 	out, err := a.Client.GetSecretValue(ctx, &secretsmanager.GetSecretValueInput{SecretId: aws.String(source)})
 	var notFound *types.ResourceNotFoundException
 	var deleting *types.InvalidRequestException
 	if errors.As(err, &notFound) || errors.As(err, &deleting) {
-		return "", a.words().Missing(err)
+		return secretstore.Value{}, a.words().Missing(err)
 	}
 	if err != nil {
-		return "", a.words().Failed("secrets manager "+source, err)
+		return secretstore.Value{}, a.words().Failed("secrets manager "+source, err)
 	}
 	if out.SecretString == nil || *out.SecretString == "" {
-		return "", a.words().NotText("secrets manager "+source, "a non-empty string")
+		return secretstore.Value{}, a.words().NotText("secrets manager "+source, "a non-empty string")
 	}
-	return *out.SecretString, nil
+	return secretstore.Value{Text: *out.SecretString, Version: aws.ToString(out.VersionId)}, nil
 }

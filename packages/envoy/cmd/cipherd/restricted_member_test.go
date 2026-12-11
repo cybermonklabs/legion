@@ -57,7 +57,11 @@ const (
 // TestARestrictedMembersMachineLoginEnrollsNothing drives two broker processes on one database
 // and one BROKER_PUBLIC_URL: one with no project-access check, as every broker ran before this
 // change and as one runs while BROKER_PROJECT_ACCESS_URL is unset, and one that asks the Dispatch
-// stand-in what kind of member each person is. It proves, through the binary's own routes:
+// stand-in what kind of member each person is. The setting is a policy setting, so the broker that
+// asks starts at the next profile generation, as a deployment that turns the check on must; from
+// then on the committed head is its own, and the broker that does not ask decides nothing more. So
+// what sessions enrolled on the broker that did not ask hold is made before the one that asks
+// starts. It proves, through the binary's own routes:
 //
 //   - a full member's machine login enrolls a session that is given and released the shared
 //     agent-tier secret at once, as it was before (the control);
@@ -74,6 +78,14 @@ const (
 func TestARestrictedMembersMachineLoginEnrollsNothing(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.DatabaseURL(t)
+	binary := buildBroker(t)
+	// The head broker's full migration operation first, as every serving row of
+	// multiprocess_test.go runs it (startBrokerFleet): a serving boot applies no migration from
+	// the first non-transactional one on (store.Migrate), and both brokers read columns of later
+	// migrations.
+	if out, err := migrationCommand(t, binary, databaseURL, migrateCommand).CombinedOutput(); err != nil {
+		t.Fatalf("migrate the brokers' database: %v\n%s", err, out)
+	}
 	cluster := oidctest.New(t)
 	uiToken := accountToken(t, cluster, cluster.PublishKey(t, "cluster-key"), apiAccount)
 	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{
@@ -82,13 +94,35 @@ func TestARestrictedMembersMachineLoginEnrollsNothing(t *testing.T) {
 		unaskedMember: projectaccess.MemberFull,
 	})
 	env := restrictedMemberEnv(t, databaseURL, cluster)
-	unchecked := startBroker(t, brokerOptions{Binary: buildBroker(t), Env: env})
+	unchecked := startBroker(t, brokerOptions{Binary: binary, Env: env})
 	unchecked.AwaitRecord(t, "project access check", map[string]any{"state": "off"})
+	before := restrictedMemberClient(t, unchecked.Addr, uiToken)
+
+	// The sessions enrolled on the broker that does not ask, each with the shared secret granted
+	// there: a restricted member's and a full member's, which the third row releases through the
+	// broker that asks, and a full member's whom that broker has never asked about, which the
+	// fourth row asks for while Dispatch is down.
+	type heldBefore struct {
+		machineKey, sessionKey *ecdsa.PrivateKey
+		credential, enrollment string
+		grant                  string
+	}
+	enrolledBefore := func(person, host, why string) heldBefore {
+		t.Helper()
+		var h heldBefore
+		h.machineKey, h.credential = machineLogin(t, before, person, host)
+		h.enrollment, h.sessionKey = before.EnrollSession(t, h.machineKey, h.credential, host+"-1")
+		h.grant = before.RequestAgentSecret(t, h.sessionKey, h.enrollment, why, sharedSecret)
+		return h
+	}
+	outsider := enrolledBefore(outsideMember, "outsider-desktop", "an outside member's agent")
+	insider := enrolledBefore(insideMember, "ines-laptop", "the control")
+	unasked := enrolledBefore(unaskedMember, "uma-devbox", "before Dispatch goes down")
+
 	checkedEnv := append(slices.Clone(env), projectAccessSettings(t, dispatch)...)
-	checkedEnv = append(checkedEnv, "BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=50ms")
+	checkedEnv = append(checkedEnv, "BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=50ms", emptyProfilesAt(t, 1))
 	checked := startBroker(t, brokerOptions{Binary: buildBrokerWithTestTimeUnit(t), Env: checkedEnv})
 	checked.AwaitRecord(t, "project access check", map[string]any{"state": "on"})
-	before := restrictedMemberClient(t, unchecked.Addr, uiToken)
 	after := restrictedMemberClient(t, checked.Addr, uiToken)
 
 	t.Run("a full member's machine login enrolls and is released the shared agent-tier secret", func(t *testing.T) {
@@ -124,25 +158,18 @@ func TestARestrictedMembersMachineLoginEnrollsNothing(t *testing.T) {
 	})
 
 	t.Run("a session enrolled before the broker asked is released nothing", func(t *testing.T) {
-		key, credential := machineLogin(t, before, outsideMember, "outsider-desktop")
-		enrollment, sessionKey := before.EnrollSession(t, key, credential, "outsider-desktop-1")
-		grant := before.RequestAgentSecret(t, sessionKey, enrollment, "an outside member's agent", sharedSecret)
-
-		status, body := after.Session(t, sessionKey, enrollment, http.MethodPost, "/v1/grants/"+grant+"/values", nil)
+		status, body := after.Session(t, outsider.sessionKey, outsider.enrollment, http.MethodPost, "/v1/grants/"+outsider.grant+"/values", nil)
 		if code, _ := brokerRefusal(body); status != http.StatusForbidden || code != "GRANT_NOT_LIVE" {
-			t.Fatalf("the release of %s's grant %s = %d %s, want 403 GRANT_NOT_LIVE", outsideMember, grant, status, strings.TrimSpace(string(body)))
+			t.Fatalf("the release of %s's grant %s = %d %s, want 403 GRANT_NOT_LIVE", outsideMember, outsider.grant, status, strings.TrimSpace(string(body)))
 		}
-		answer := after.AskForAgentSecret(t, sessionKey, enrollment, "an outside member's agent, again", sharedSecret)
+		answer := after.AskForAgentSecret(t, outsider.sessionKey, outsider.enrollment, "an outside member's agent, again", sharedSecret)
 		if detail := requestDetail(t, answer); answer.Status != http.StatusOK || answer.State != "denied" || answer.GrantID != nil ||
 			!strings.Contains(detail, sharedSecret+": "+restrictedMemberDenial) {
 			t.Fatalf("%s's session's next ask for %s = %d %s, want 200 denied naming %s: %s", outsideMember, sharedSecret, answer.Status, answer.Body, sharedSecret, restrictedMemberDenial)
 		}
 
 		// The control: a full member's session enrolled the same way is released its grant.
-		key, credential = machineLogin(t, before, insideMember, "ines-laptop")
-		enrollment, sessionKey = before.EnrollSession(t, key, credential, "ines-laptop-1")
-		grant = before.RequestAgentSecret(t, sessionKey, enrollment, "the control", sharedSecret)
-		if got := after.GrantValues(t, sessionKey, enrollment, grant)[sharedSecret]; got != sharedSecretValue {
+		if got := after.GrantValues(t, insider.sessionKey, insider.enrollment, insider.grant)[sharedSecret]; got != sharedSecretValue {
 			t.Fatalf("%s's session was released %s = %q by the broker that asks, want %q", insideMember, sharedSecret, got, sharedSecretValue)
 		}
 	})
@@ -150,9 +177,7 @@ func TestARestrictedMembersMachineLoginEnrollsNothing(t *testing.T) {
 	t.Run("while Dispatch cannot be asked nothing is enrolled, decided or released", func(t *testing.T) {
 		// The session and its grant come from the broker that does not ask, so the broker that
 		// does has kept no answer about this person when Dispatch goes down.
-		key, credential := machineLogin(t, before, unaskedMember, "uma-devbox")
-		enrollment, sessionKey := before.EnrollSession(t, key, credential, "uma-devbox-1")
-		grant := before.RequestAgentSecret(t, sessionKey, enrollment, "before Dispatch goes down", sharedSecret)
+		key, credential, enrollment, sessionKey, grant := unasked.machineKey, unasked.credential, unasked.enrollment, unasked.sessionKey, unasked.grant
 		dispatch.SetDown(true)
 		t.Cleanup(func() { dispatch.SetDown(false) })
 		uncheckable := func(what string, status int, body []byte) {

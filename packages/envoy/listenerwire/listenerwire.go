@@ -35,7 +35,6 @@ package listenerwire
 
 import (
 	"encoding/json"
-	"net/http"
 
 	"github.com/sjawhar/envoy/httpoutage"
 )
@@ -57,7 +56,12 @@ const MaxSessionQueryIDs = 200
 // other than a refill, which is their 503. Its bus failing, which asking again can clear, it
 // answers 503 with Retry-After: 1, never this. The listener writes it through this constant, and
 // Outage excepts it.
-const FaultStatus = http.StatusInternalServerError
+const FaultStatus = statusInternalServerError
+
+// statusInternalServerError is RFC 9110's 500, http.StatusInternalServerError, spelled here so
+// that a package that links this one, as the broker's audit evidence projector does through
+// internal/contracts, links no net/http.
+const statusInternalServerError = 500
 
 // Outage reports whether status, the answer of a route of the listener's API to a caller that
 // presents the listener's bearer token, is the listener not answering now, which asking again a

@@ -266,14 +266,19 @@ func (g *graph) localStruct(name string) (structRef, error) {
 
 var pathParams = regexp.MustCompile(`\{([a-z_]+)\}`)
 
-// configPage is the configuration reference.
+// configPage is the configuration reference: the broker's variables, those it refuses, and
+// cipher-judge's.
 func configPage(root string) (string, error) {
 	vars, err := readConfig(root)
 	if err != nil {
 		return "", err
 	}
+	judgeVars, err := readJudgeConfig(root)
+	if err != nil {
+		return "", err
+	}
 	var b strings.Builder
-	b.WriteString(frontMatter("Configuration", "Every environment variable the secrets broker reads, with its default and accepted values.", configDir+" and "+brokerMain))
+	b.WriteString(frontMatter("Configuration", "Every environment variable the secrets broker and its model judge, cipher-judge, read, with its default and accepted values.", configDir+", "+brokerMain+" and "+judgeConfigDir))
 	b.WriteString("The broker reads its configuration from the environment and refuses to start, naming the variable, when one is missing, malformed or out of range.\n\n")
 	b.WriteString("## Variables the broker reads\n\n| Variable | Default | Accepted values | What it sets |\n| --- | --- | --- | --- |\n")
 	// Variables one comment documents together (a value and its _FILE, a URL and the password it
@@ -319,6 +324,10 @@ func configPage(root string) (string, error) {
 		if v.Removed {
 			fmt.Fprintf(&b, "| `%s` | %s |\n", v.Name, cell(capitalize(v.Doc)))
 		}
+	}
+	b.WriteString("\n## Variables cipher-judge reads\n\n`cipher-judge`, the model judge's own program, reads these from its environment. `serve` and `replay` each refuse to start, naming the variable, when one they need is missing or malformed; the broker refuses the model's settings and the skip-checks switch (above), and reads its own `BROKER_JUDGE_DISPATCH_URL` and `BROKER_JUDGE_DISPATCH_TOKEN_FILE` for a Legion pod's issue's assignee.\n\n| Variable | What it sets |\n| --- | --- |\n")
+	for _, v := range judgeVars {
+		fmt.Fprintf(&b, "| `%s` | %s |\n", v.Name, cell(capitalize(v.Doc)))
 	}
 	return b.String(), nil
 }

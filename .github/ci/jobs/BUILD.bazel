@@ -437,17 +437,53 @@ job_steps_test(
     ],
 )
 
+# The native audit build compiles runtime binaries and controls, and inventories architecture
+# packages, including their test-only imports.
+go_srcs(
+    name = "broker_multiprocess_go_srcs",
+    testonly = True,
+    deps = [
+        "//packages/envoy/cmd/architecture-check",
+        "//packages/envoy/cmd/architecture-check:architecture-check_test",
+        "//packages/envoy/cmd/cipher",
+        "//packages/envoy/cmd/cipher-judge",
+        "//packages/envoy/cmd/cipherd",
+        "//packages/envoy/cmd/cipherd:cipherd_test",
+        "//packages/envoy/internal/cipher/audit",
+        "//packages/envoy/internal/cipher/auditexport",
+        "//packages/envoy/internal/cipher/store:store_test",
+        "//packages/envoy/internal/cipher/store/advisory:advisory_test",
+        "//packages/envoy/internal/cipher/store/auditpartitiontest",
+        "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/files",
+        "//packages/envoy/internal/dispatch/files/filestest",
+        "//packages/envoy/internal/gcstest",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/internal/testpg",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/migrationid",
+    ],
+)
+
 # broker-multiprocess: .github/workflows/ci-job-broker-multiprocess.yaml.
 job_steps_test(
     name = "broker-multiprocess_steps",
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_go_test_events_upload",
         ":action_setup_bazel",
+        ":broker_multiprocess_go_srcs",
         ":postgres_service_settings",
         "//:.github/workflows/ci-job-broker-multiprocess.yaml",
+        "//:dispatch_architecture",
+        "//.github/scripts:edited-migrations-base.sh",
+        "//.github/scripts:fetch-depth-if-shallow.sh",
         "//.github/scripts:go-tagged-tests.sh",
-        "//packages/envoy:go.mod",
+        "//:go_work",
+        "//packages/envoy:tree",
     ],
 )
 

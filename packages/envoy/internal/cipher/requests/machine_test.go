@@ -159,7 +159,7 @@ func newAppFixture(t testing.TB, apps ...string) (m *Machine, enrollmentID strin
 
 	m = &Machine{
 		Store:             st,
-		Policy:            appCurrent(t, local, apps...),
+		Policy:            appCurrent(t, local, st, apps...),
 		Secrets:           local,
 		PendingTTL:        12 * time.Hour,
 		Audience:          testAudience,
@@ -174,16 +174,16 @@ func newAppFixture(t testing.TB, apps ...string) (m *Machine, enrollmentID strin
 
 // appCurrent is the live policy of local with fixtureService registered and, for each of apps, a
 // profile of that github-app secret's own name; with none, a deployment with no profiles file.
-func appCurrent(t testing.TB, local *memory.Store, apps ...string) *policy.Current {
+func appCurrent(t testing.TB, local *memory.Store, st *store.Store, apps ...string) *policy.Current {
 	t.Helper()
 	if len(apps) == 0 {
-		return policytest.Current(t, local, fixtureService)
+		return policytest.BoundCurrent(t, local, st, fixtureService)
 	}
 	profiles := make([]string, len(apps))
 	for i, app := range apps {
 		profiles[i] = policytest.AppProfile(app)
 	}
-	return policytest.ProfiledCurrent(t, local, policytest.ProfilesFile(profiles...), fixtureService)
+	return policytest.BoundProfiled(t, local, st, policytest.ProfilesFile(profiles...), fixtureService)
 }
 
 // signRequest signs an agent_secret request object over names, ready for Machine.Create.
@@ -532,17 +532,17 @@ func TestCreateServesASecretCreatedAfterTheLastReload(t *testing.T) {
 // `agent-secrets secret create` waits for the person to type the value of a secret it has made but
 // not filled (policy.ReasonPendingValue): the name is refused policy.ErrPendingValue (400
 // PENDING_VALUE), a refusal of its own that says the secret exists and waits for its first value,
-// never UNKNOWN_SECRET, which an agent takes as final; with no request, no record and no judge
-// call, so no approver is asked to approve a secret that holds nothing. Once the value lands, the
-// same name is served: the next request goes to its owner for approval, as any human-tier
-// secret's does, and is never handed to the model judge, since no rules entry gives the key a
-// judge; the grant that approval mints releases the value.
+// never UNKNOWN_SECRET, which an agent takes as final; with no request, no record and nothing held
+// for the judge, so no approver is asked to approve a secret that holds nothing. Once the value
+// lands, the same name is served: the next request goes to its owner for approval, as any
+// human-tier secret's does, and is never held for the model judge, though the judge runs beside
+// the broker, since no judge tag gives the key a judge; the grant that approval mints releases the
+// value.
 func TestCreateRefusesASecretPendingItsFirstValueUntilTheValueLands(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)
 	ctx := context.Background()
-	var judged []PendingRequest
-	m.Judge = func(p PendingRequest) { judged = append(judged, p) }
+	m.JudgeRemote = true
 	created := time.Now()
 	waiting := policytest.Secret("TYPED_KEY", fixtureOperator, policy.TierHuman, "")
 	waiting.Tags[secretstore.CreateLabel] = "0123456789abcdef0123456789abcdef"
@@ -557,16 +557,16 @@ func TestCreateRefusesASecretPendingItsFirstValueUntilTheValueLands(t *testing.T
 		t.Fatalf("the policy holds TYPED_KEY as %+v; want it waiting for its value (pending-value), the reason the request was refused", pending)
 	}
 	var requests, records int
-	if err := m.Store.Pool.QueryRow(ctx, `select (select count(*) from requests where enrollment_id=$1), (select count(*) from credential_requests)`, enr).Scan(&requests, &records); err != nil || requests != 0 || records != 0 || len(judged) != 0 {
-		t.Fatalf("after the refusal: %d requests, %d records, %d judge calls, %v; want none of each, no approver asked", requests, records, len(judged), err)
+	if err := m.Store.Pool.QueryRow(ctx, `select (select count(*) from requests where enrollment_id=$1), (select count(*) from credential_requests)`, enr).Scan(&requests, &records); err != nil || requests != 0 || records != 0 || len(heldRecords(t, m)) != 0 {
+		t.Fatalf("after the refusal: %d requests, %d records, %d held for the judge, %v; want none of each, no approver asked", requests, records, len(heldRecords(t, m)), err)
 	}
 
 	filled := policytest.Secret("TYPED_KEY", fixtureOperator, policy.TierHuman, "typed-v1")
 	filled.CreatedAt = &created
 	fixtureStore(m).Put(filled)
 	req, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "TYPED_KEY"), "")
-	if err != nil || req.State != "pending" || req.RecordID == nil || req.Approver == nil || *req.Approver != approver || len(judged) != 0 {
-		t.Fatalf("Create(TYPED_KEY) once its value landed = %+v, %v, %d judge calls; want pending on %s's approval, never handed to the judge", req, err, len(judged), approver)
+	if err != nil || req.State != "pending" || req.RecordID == nil || req.Approver == nil || *req.Approver != approver || req.JudgeDeciding || len(heldRecords(t, m)) != 0 {
+		t.Fatalf("Create(TYPED_KEY) once its value landed = %+v, %v, %d held for the judge; want pending on %s's approval, never held for the judge", req, err, len(heldRecords(t, m)), approver)
 	}
 	decision, err := m.ApplyDecision(ctx, *req.RecordID, true, approver)
 	if err != nil || decision.GrantID == "" {
@@ -587,6 +587,7 @@ func TestMissRereadsAreBoundedPerEnrollment(t *testing.T) {
 	m.MissRereads = &ratelimit.Limit{Every: time.Hour, Burst: 2}
 	count := &secretstoretest.Counting{Store: fixtureStore(m)}
 	loader := policytest.Loader(count, fixtureService) // the fixture's services, as newFixture registers them
+	loader = policytest.Bind(loader, m.Store)
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -637,6 +638,7 @@ func TestARereadItsCallerAbandonedLogsNoLoadFailure(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	loader := policytest.Loader(abandoningDescriber{Store: fixtureStore(m), cancel: cancel}, fixtureService)
+	loader = policytest.Bind(loader, m.Store)
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -676,6 +678,7 @@ func TestAnOrdinaryRereadFailureLogsOneLoadFailure(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	loader := policytest.Loader(secretstoretest.Failing{Store: fixtureStore(m), DescribeErr: errors.New("throttled")}, fixtureService)
+	loader = policytest.Bind(loader, m.Store)
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -1005,7 +1008,7 @@ type gatedReader struct {
 	gate    chan struct{}
 }
 
-func (g gatedReader) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (string, error) {
+func (g gatedReader) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (secretstore.Value, error) {
 	g.entered <- struct{}{}
 	<-g.gate
 	return g.Reader.Read(ctx, source, secretstore.ReadOptions{})
@@ -1518,7 +1521,7 @@ func TestAGoogleProfileReleaseAsksForTheProfilesScopes(t *testing.T) {
 	source := policytest.TypeSecret("GCP_FLEET", fixtureOperator, policy.TierAgent, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
 	source.Tags[policy.TagScopes] = "bigquery cloud-platform"
 	fixtureStore(machine).Put(source)
-	machine.Policy = policytest.ProfiledCurrent(t, fixtureStore(machine),
+	machine.Policy = policytest.Roll(t, machine.Policy, fixtureStore(machine), machine.Store,
 		policytest.ProfilesFile(`{"name": "GCP_FLEET_BIGQUERY", "source": "GCP_FLEET", "google": {"scopes": ["bigquery"]}}`), fixtureService)
 	var asked [][]string
 	machine.Minters = map[string]Minter{
@@ -1554,7 +1557,7 @@ func TestAGoogleProfileUnderAnotherNameMintsUnderItsSourcesBinding(t *testing.T)
 	source := policytest.TypeSecret("GCP_FLEET", fixtureOperator, policy.TierAgent, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
 	source.Tags[policy.TagScopes] = "bigquery cloud-platform"
 	fixtureStore(machine).Put(source)
-	machine.Policy = policytest.ProfiledCurrent(t, fixtureStore(machine),
+	machine.Policy = policytest.Roll(t, machine.Policy, fixtureStore(machine), machine.Store,
 		policytest.ProfilesFile(`{"name": "GCP_FLEET_BIGQUERY", "source": "GCP_FLEET", "google": {"scopes": ["bigquery"]}}`), fixtureService)
 	// The account policytest.TypeValue's google-service-account value names.
 	const account = "robot-1@acme-deployment.iam.gserviceaccount.com"

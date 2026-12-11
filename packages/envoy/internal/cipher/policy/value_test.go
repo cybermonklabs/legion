@@ -32,12 +32,12 @@ type refusingReads struct {
 	refusing bool
 }
 
-func (r *refusingReads) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (string, error) {
+func (r *refusingReads) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (secretstore.Value, error) {
 	r.mu.Lock()
 	refusing := r.refusing
 	r.mu.Unlock()
 	if refusing {
-		return "", fmt.Errorf("read %s: %w", source, errReadRefused)
+		return secretstore.Value{}, fmt.Errorf("read %s: %w", source, errReadRefused)
 	}
 	return r.Store.Read(ctx, source, secretstore.ReadOptions{})
 }
@@ -411,7 +411,7 @@ func TestASecretThatLeavesTheListingDropsItsValueRefusal(t *testing.T) {
 func bootThrough(t *testing.T, store secretstore.Store) (*policy.Current, *metrics.Registry, fmt.Stringer) {
 	t.Helper()
 	registry := metrics.New()
-	loader := policy.Loader{Store: store, Prefix: policytest.Prefix, StoreReads: policy.NewStoreReads(registry)}
+	loader := policy.Loader{Store: store, Configuration: policy.Configuration{Prefix: policytest.Prefix}, StoreReads: policy.NewStoreReads(registry)}
 	logged := policytest.CaptureLog(t)
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
@@ -425,11 +425,11 @@ func bootThrough(t *testing.T, store secretstore.Store) (*policy.Current, *metri
 // answers a secret whose value was stored as binary alone (secretstore.ErrValueNotText).
 type notText struct{ secretstore.Store }
 
-func (n notText) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (string, error) {
+func (n notText) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (secretstore.Value, error) {
 	if _, err := n.Store.Read(ctx, source, secretstore.ReadOptions{}); err != nil {
-		return "", err
+		return secretstore.Value{}, err
 	}
-	return "", fmt.Errorf("read %s: %w", source, secretstore.ErrValueNotText)
+	return secretstore.Value{}, fmt.Errorf("read %s: %w", source, secretstore.ErrValueNotText)
 }
 
 // TestAValueThatIsNotTextIsRefusedAndReadOnce: a type secret whose store answers a value that is
@@ -481,7 +481,7 @@ func (s *stalledRead) stall() (entered <-chan struct{}, release chan<- struct{})
 	return s.entered, s.released
 }
 
-func (s *stalledRead) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (string, error) {
+func (s *stalledRead) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (secretstore.Value, error) {
 	s.mu.Lock()
 	entered, released := s.entered, s.released
 	s.entered, s.released = nil, nil
@@ -491,7 +491,7 @@ func (s *stalledRead) Read(ctx context.Context, source string, _ secretstore.Rea
 	}
 	close(entered)
 	<-released
-	return "", fmt.Errorf("read %s: %w", source, errReadRefused)
+	return secretstore.Value{}, fmt.Errorf("read %s: %w", source, errReadRefused)
 }
 
 // TestAFailedReadRecordedAfterASuccessfulReadOfTheSameValueRecordsNothing: a reload and a reread
@@ -565,7 +565,7 @@ func (s *lockedOutRead) holdList() (entered <-chan struct{}, release chan<- stru
 	return s.listEntered, s.listRelease
 }
 
-func (s *lockedOutRead) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (string, error) {
+func (s *lockedOutRead) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (secretstore.Value, error) {
 	s.mu.Lock()
 	entered, released := s.readEntered, s.readRelease
 	s.readEntered, s.readRelease = nil, nil

@@ -49,7 +49,8 @@ set -euo pipefail
 # DATABASE_URL is the Dispatch suite's own database, which e2e/seed.ts truncates; the broker never
 # touches it, and runs instead in a database of its own on the same server, <that database>_broker,
 # dropped and created afresh on every start so each harness begins with no enrollment, request or
-# session.
+# session. The compiled broker applies its full migrations before it serves: a serving boot
+# alone stops before the first nontransactional migration and leaves the later files pending.
 : "${DATABASE_URL:?DATABASE_URL must name an isolated Dispatch e2e database}"
 mode="${1:-}"
 # The harness Dispatch this broker names in the machine-login link on its page. The broker row
@@ -282,6 +283,7 @@ exec_broker() {
     XDG_CACHE_HOME=/nonexistent \
     XDG_CONFIG_HOME=/nonexistent \
     XDG_DATA_HOME=/nonexistent
+  "$work/broker" migrate
   exec "$work/broker"
 }
 exec_broker

@@ -1,0 +1,24 @@
+kind: Changed
+body: |-
+  The model judge bounds each process's work: at most 8 model calls at once, a run taking one slot
+  for each key it asks before its first call; at most 2 runs in flight for one requester, the
+  enrollment that made the request; and a queue of at most 16 requests, at most 2 of them one
+  requester's, first in, first out. A request with more than 8 keys for the judge, one that finds
+  the queue full or its requester's 2 places taken, and one with less than 35 seconds of its hold
+  left when its run could start go to their person at once, with a `request.judged` row whose one
+  check, `bound`, names the bound (`keys`, `queue`, `requester-queue` or `hold`). A process starts
+  one run for a record while its hold lasts. Each key's model call answers one of three words:
+  `grant`, `deny`, which refuses the request for good, or `person`, which leaves it to its person.
+  A request is granted only when every key's call grants.
+  A call that answers `person`, gives no verdict, or grants with a reason naming no request issue hands the whole request to its person.
+  The row's `calls` records a `person` answer as `person` and a call giving no valid verdict as `failed`.
+  The model is asked one question:
+  is the act the request states, on its target, within reasonable scope for an engineer doing the
+  named issue's work, as that issue's spec, plan and recorded approvals show, and within the key's
+  guidance? The judge reads a spec's Summary and Requirements where CommonMark's fences put them, as
+  Dispatch's page shows them, and shows the model the issue's whole plan and every approval it
+  records, read over all their pages; a key whose data would pass 256 KiB goes to its person with
+  no model call, and nothing is cut.
+time: 2026-12-07T16:26:23Z
+custom:
+    Issue: pr7704

@@ -13,6 +13,9 @@ import (
 const (
 	configDir  = envoyDir + "/internal/cipher/config"
 	brokerMain = envoyDir + "/cmd/cipherd"
+	// policyDir holds policy.Configuration, whose fields document the settings config.Config
+	// holds only through it (Config.PolicyConfiguration).
+	policyDir = envoyDir + "/internal/cipher/policy"
 	// storeRegistryDir holds one file per secret store, <id>.go, and storeDir is that store's
 	// own package, which parses the store's own BROKER_* variables and documents them.
 	storeRegistryDir = envoyDir + "/internal/cipher/secretstore/backends"
@@ -22,6 +25,11 @@ const (
 	// variables and documents them, as a store's package does.
 	identityRegistryDir = envoyDir + "/internal/cipher/identity/boot"
 	identityDir         = envoyDir + "/internal/cipher/identity/"
+	// judgeConfigDir is cipher-judge's settings package: the model judge runs as a program of its
+	// own, which reads the model's settings and the skip-checks switch under the BROKER_JUDGE_
+	// names cipherd refuses (config's removedVars), its Dispatch under the two BROKER_JUDGE_
+	// names cipherd reads too, and its own settings under JUDGE_ ones (judgeVar).
+	judgeConfigDir = envoyDir + "/internal/cipher/judge/judgeconfig"
 )
 
 // registryIDs are the backends one registry holds, in file order: the registry's own files but
@@ -77,11 +85,11 @@ var documentedVars = regexp.MustCompile(`^((?:BROKER_[A-Z0-9_]+)(?:, BROKER_[A-Z
 // readConfig reads every BROKER_* variable config.Load, cmd/cipherd, the shared secretstore
 // package and each backend's own package read — a secret store's and a caller identity
 // provider's (any BROKER_* name they spell out as a string is one they read): each one's
-// description from the doc comment that opens with its name (a Config field's, or a comment in
-// cmd/cipherd or in the backend's package), its default and accepted range from Load's own
-// tables, and the variables Load refuses because they were removed. It refuses a variable the
-// code reads that no comment documents, a comment that documents a variable nothing reads, and a
-// removed variable with no reason.
+// description from the doc comment that opens with its name (a Config or policy.Configuration
+// field's, or a comment in cmd/cipherd or in the backend's package), its default and accepted
+// range from Load's own tables, and the variables Load refuses because they were removed. It
+// refuses a variable the code reads that no comment documents, a comment that documents a variable
+// nothing reads, and a removed variable with no reason.
 func readConfig(root string) ([]variable, error) {
 	cfg, err := parseDir(root, configDir)
 	if err != nil {
@@ -135,6 +143,19 @@ func readConfig(root string) ([]variable, error) {
 	}
 	for _, f := range ts.Type.(*ast.StructType).Fields.List {
 		addDocs(cfg, f.Doc)
+	}
+	// The settings Config holds only through its policy descriptor are documented on that
+	// descriptor's fields, as Config's own are on its.
+	policy, err := parseDir(root, policyDir)
+	if err != nil {
+		return nil, err
+	}
+	pts, _ := policy.typeSpec("Configuration")
+	if pts == nil {
+		return nil, fmt.Errorf("%s declares no Configuration", policyDir)
+	}
+	for _, f := range pts.Type.(*ast.StructType).Fields.List {
+		addDocs(policy, f.Doc)
 	}
 	for _, src := range backends {
 		for _, f := range src.files {
@@ -243,6 +264,65 @@ func readConfig(root string) ([]variable, error) {
 	for _, name := range sortedKeys(docs) {
 		if _, ok := vars[name]; !ok {
 			return nil, fmt.Errorf("%s: documents %s, which the broker does not read", docs[name].at, name)
+		}
+	}
+	return out, nil
+}
+
+// judgeVar matches a name cipher-judge reads: BROKER_JUDGE_<X>, the names cipherd read before the
+// judge became a program of its own, or JUDGE_<X>, the ones it added.
+var judgeVar = regexp.MustCompile(`^(?:BROKER_)?JUDGE_[A-Z0-9_]+$`)
+
+// documentedJudgeVars matches the variables a doc comment of judgeconfig opens with, as
+// documentedVars matches the broker's: "JUDGE_X: …" or "BROKER_JUDGE_X, JUDGE_Y: …".
+var documentedJudgeVars = regexp.MustCompile(`^((?:BROKER_)?JUDGE_[A-Z0-9_]+(?:, (?:BROKER_)?JUDGE_[A-Z0-9_]+)*): (.*)$`)
+
+// readJudgeConfig reads every variable cipher-judge reads, in name order: each name judgeconfig
+// spells out as a string (judgeVar), with its description from the doc comment that opens with its
+// name. It refuses a variable judgeconfig reads that no comment documents, and a comment that
+// documents a variable judgeconfig does not read, as readConfig refuses the broker's.
+func readJudgeConfig(root string) ([]variable, error) {
+	src, err := parseDir(root, judgeConfigDir)
+	if err != nil {
+		return nil, err
+	}
+	type doc struct{ text, group, at string }
+	docs := map[string]doc{}
+	vars := map[string]*variable{}
+	for _, f := range src.files {
+		for _, cg := range f.Comments {
+			if m := documentedJudgeVars.FindStringSubmatch(prose(cg)); m != nil {
+				for name := range strings.SplitSeq(m[1], ", ") {
+					docs[name] = doc{text: m[2], group: m[1], at: src.at(cg)}
+				}
+			}
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			lit, ok := n.(*ast.BasicLit)
+			if !ok {
+				return true
+			}
+			if name, ok := strLit(lit); ok && judgeVar.MatchString(name) {
+				if _, seen := vars[name]; !seen {
+					vars[name] = &variable{Name: name, At: src.at(lit)}
+				}
+			}
+			return true
+		})
+	}
+	out := make([]variable, 0, len(vars))
+	for _, name := range sortedKeys(vars) {
+		v := vars[name]
+		d, ok := docs[name]
+		if !ok {
+			return nil, fmt.Errorf("%s: cipher-judge reads %s, and no comment opens with %q to document it", v.At, name, name+":")
+		}
+		v.Doc, v.Group = d.text, d.group
+		out = append(out, *v)
+	}
+	for _, name := range sortedKeys(docs) {
+		if _, ok := vars[name]; !ok {
+			return nil, fmt.Errorf("%s: documents %s, which cipher-judge does not read", docs[name].at, name)
 		}
 	}
 	return out, nil

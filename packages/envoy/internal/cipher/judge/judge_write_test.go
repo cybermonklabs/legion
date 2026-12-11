@@ -1,7 +1,8 @@
 // packages/envoy/internal/cipher/judge/judge_write_test.go
-// Round 5's minors on cybermonklabs/legion#4135, on the judge's write path: what a run logs when
-// its approval does not answer — the broker stopping under it, a COMMIT whose answer was lost after
-// it applied, and one where whether it applied could not be read.
+// The judge's write path, its one post of a verdict (Runner.write): what a run logs when cipherd's
+// answer to it is not a plain commit — the judge stopping while the post is in flight, a post
+// cipherd never answered, a grant whose COMMIT cipherd could not read the end of, and a refusal the
+// judge should never have met.
 package judge
 
 import (
@@ -42,168 +43,153 @@ func lineWith(lines []string, words ...string) string {
 	return ""
 }
 
-// TestAShutdownDuringTheApprovalIsNoRefusal: the broker stopping while the judge's approval is in
-// its transaction ends it with context.Canceled, which is the broker going away, not the state
-// machine refusing the judge. It is logged as that, at INFO, and never as the ERROR "refused"; the
-// verdict's row is still written, on its own context, saying the approval was not applied.
-func TestAShutdownDuringTheApprovalIsNoRefusal(t *testing.T) {
-	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
-	machine.commitTakes = 3 * time.Second
-	runner := New(t.Context(), testOptions(t, dispatch, model, machine))
+// grantRow is the row of a run whose one key's call granted.
+func grantRow() verdictRow {
+	return verdictRow{
+		asked: true, verdict: Verdict{Word: Grant, Reason: "yes"},
+		calls: []keyCall{{key: testSecret, verdict: Verdict{Word: Grant, Reason: "yes"}}},
+	}
+}
+
+// TestAStopDuringThePostIsNoRefusal: the judge stopping while a verdict's post is in flight does
+// not cut the post, which is made on a context of its own (rowContext): cipherd answers it, the
+// verdict lands, and the run's line says what became of it. Nothing in the trail reads as a
+// refusal. (In-process, a stop cut the approval's own transaction and left a row saying it was not
+// applied; the post is the judge's one write now, and it is the one the stop must not lose.)
+func TestAStopDuringThePostIsNoRefusal(t *testing.T) {
+	dispatch, model, broker := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, grantReason)), newBroker()
+	broker.postTakes = 500 * time.Millisecond
+	runner := New(t.Context(), testOptions(t, dispatch, model, broker))
+	request := broker.request(pending())
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	stop := time.AfterFunc(200*time.Millisecond, cancel)
 	defer stop.Stop()
 
-	lines := capturedLog(t, func() {
-		runner.write(ctx, pending(), verdictRow{asked: true, verdict: Verdict{Word: Grant, Reason: "yes"}})
-	})
-	if line := lineWith(lines, "record=record-1", "the broker stopped"); !strings.Contains(line, "level=INFO") {
-		t.Errorf("the approval's line is %q; want an INFO line saying the broker stopped under it (lines: %q)", line, lines)
+	lines := capturedLog(t, func() { runner.write(ctx, request, grantRow()) })
+	if line := lineWith(lines, "record=record-1", "wrote a verdict"); !strings.Contains(line, `verdict=granted`) {
+		t.Errorf("the run's line is %q; want the verdict cipherd committed, granted, though the judge stopped under the post (lines: %q)", line, lines)
 	}
 	if line := lineWith(lines, "refused"); line != "" {
-		t.Errorf("a line says %q; want no refusal: the broker stopped, nothing refused the judge", line)
+		t.Errorf("a line says %q; want no refusal: the judge stopped, nothing refused it", line)
 	}
-	if applied, logged := machine.rows(); len(applied) != 0 || len(logged) != 1 || logged[0]["applied"] != false {
-		t.Errorf("the run applied %d approvals and logged %+v; want the row alone, applied false", len(applied), logged)
-	}
-}
-
-// TestAnApprovalWhoseAnswerWasLostWritesNoSecondRow: an approval whose COMMIT applied and whose
-// answer was lost errors here, and LogJudged then finds the approval's own row and writes nothing
-// (requests.JudgedAlreadyApplied). The run says the approval applied, at INFO, and no line calls
-// it refused or not applied. Where LogJudged could not read whether it applied
-// (requests.JudgedAppliedUnknown), the run says so at WARN and its verdict line reads applied
-// unknown, never false.
-func TestAnApprovalWhoseAnswerWasLostWritesNoSecondRow(t *testing.T) {
-	for _, c := range []struct {
-		wrote       requests.JudgedWrite
-		level, says string
-		verdictLine string
-	}{
-		{requests.JudgedAlreadyApplied, "level=INFO", "its answer was lost", ""},
-		{requests.JudgedAppliedUnknown, "level=WARN", "could not be read", "applied=" + requests.AppliedUnknown},
-	} {
-		t.Run(string(c.wrote), func(t *testing.T) {
-			dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
-			machine.applyErr = errors.New("unexpected EOF")
-			machine.wrote = c.wrote
-			runner := New(t.Context(), testOptions(t, dispatch, model, machine))
-			lines := capturedLog(t, func() {
-				runner.write(t.Context(), pending(), verdictRow{asked: true, verdict: Verdict{Word: Grant, Reason: "yes"}})
-			})
-			if line := lineWith(lines, "record=record-1", c.says); !strings.Contains(line, c.level) {
-				t.Errorf("the approval's line is %q; want a %s line saying %q (lines: %q)", line, c.level, c.says, lines)
-			}
-			if line := lineWith(lines, "refused"); line != "" {
-				t.Errorf("a line says %q; want no refusal", line)
-			}
-			verdict := lineWith(lines, "wrote a verdict")
-			switch {
-			case c.verdictLine == "" && verdict != "":
-				t.Errorf("the run logged %q; want no verdict line: it wrote no row", verdict)
-			case c.verdictLine != "" && !strings.Contains(verdict, c.verdictLine):
-				t.Errorf("the verdict line is %q; want it to read %s", verdict, c.verdictLine)
-			}
-		})
+	if posted := broker.verdicts(); len(posted) != 1 {
+		t.Errorf("the run posted %d verdicts; want the one", len(posted))
 	}
 }
 
-// TestTheVerdictLineIsTheVerdictTheRowHolds: a row LogJudged writes takes its verdict from the
-// request's state in its own transaction, and the run gives it no verdict of its own to write. A
-// request its person decided after the run's last read is not pending by the time of that row, so
-// the row says not pending, and the run's verdict line says what the row says, with no
-// handed_over beside it. The control is the same run on a request still pending: handed to the
-// person, and handed_over=true.
+// TestAVerdictWhoseAnswerWasLostIsPostedOnce: a post cipherd never answered (ErrNoAnswer) may have
+// landed, and a second post of a verdict that landed would be refused 409 JUDGE_NOT_HOLDING, so the
+// judge posts it once: the run says at WARN that whether it landed could not be read, and that the
+// hold runs out if it did not; no line calls it refused, and no verdict line claims what cipherd
+// did with it.
+func TestAVerdictWhoseAnswerWasLostIsPostedOnce(t *testing.T) {
+	dispatch, model, broker := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, grantReason)), newBroker()
+	broker.postErr = fmt.Errorf("%w POST /v1/judge/verdicts: unexpected EOF", ErrNoAnswer)
+	runner := New(t.Context(), testOptions(t, dispatch, model, broker))
+	request := broker.request(pending())
+	lines := capturedLog(t, func() { runner.write(t.Context(), request, grantRow()) })
+	if line := lineWith(lines, "record=record-1", "did not answer"); !strings.Contains(line, "level=WARN") || !strings.Contains(line, "hold runs out") {
+		t.Errorf("the post's line is %q; want a WARN line saying cipherd did not answer and the hold runs out (lines: %q)", line, lines)
+	}
+	if line := lineWith(lines, "refused"); line != "" {
+		t.Errorf("a line says %q; want no refusal", line)
+	}
+	if line := lineWith(lines, "wrote a verdict"); line != "" {
+		t.Errorf("the run logged %q; want no verdict line: cipherd answered nothing", line)
+	}
+	if posted := broker.verdicts(); len(posted) != 1 {
+		t.Errorf("the run posted %d verdicts; want the one, never sent again", len(posted))
+	}
+}
+
+// TestTheVerdictLineIsTheVerdictTheRowHolds: the run's line takes its verdict from cipherd's
+// answer, which its own transaction reads off the request as it commits, and the judge gives it no
+// word of its own. A grant the current policy turned into the request's own denial is refused, and
+// the line says refused with no handed_over beside it. The control is a run whose model gave no
+// verdict: handed to the person, and handed_over=true.
 func TestTheVerdictLineIsTheVerdictTheRowHolds(t *testing.T) {
-	for _, c := range []struct{ state, verdict, handedOver string }{
-		{"denied", requests.JudgedNotPending, ""},
-		{"pending", requests.JudgedHandedOver, "handed_over=true"},
+	for _, c := range []struct {
+		name, answer string
+		row          verdictRow
+		handedOver   bool
+	}{
+		{"a grant cipherd turned into a refusal", requests.JudgedRefused, grantRow(), false},
+		{"a model that gave no verdict", requests.JudgedHandedOver, verdictRow{
+			asked: true, err: errors.New("the model did not answer"),
+			calls: []keyCall{{key: testSecret, err: errors.New("the model did not answer")}},
+		}, true},
 	} {
-		t.Run(c.state, func(t *testing.T) {
-			dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
-			machine.state = c.state
-			runner := New(t.Context(), testOptions(t, dispatch, model, machine))
-			lines := capturedLog(t, func() {
-				runner.write(t.Context(), pending(), verdictRow{asked: true, err: errors.New("the model did not answer")})
-			})
-			_, logged := machine.rows()
-			if len(logged) != 1 || logged[0]["verdict"] != c.verdict {
-				t.Fatalf("the rows LogJudged wrote are %v; want one, verdict %q", logged, c.verdict)
-			}
-			if given := machine.givenVerdicts(); len(given) != 0 {
-				t.Errorf("the run gave the machine the verdicts %q; want none, since the row's own transaction reads the outcome", given)
-			}
+		t.Run(c.name, func(t *testing.T) {
+			dispatch, model, broker := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, grantReason)), newBroker()
+			broker.answer = c.answer
+			runner := New(t.Context(), testOptions(t, dispatch, model, broker))
+			request := broker.request(pending())
+			lines := capturedLog(t, func() { runner.write(t.Context(), request, c.row) })
 			line := lineWith(lines, "wrote a verdict")
-			if !strings.Contains(line, `verdict="`+c.verdict+`"`) {
-				t.Errorf("the verdict line is %q; want it to say %q, the verdict the row holds", line, c.verdict)
+			if !strings.Contains(line, `verdict="`+c.answer+`"`) && !strings.Contains(line, "verdict="+c.answer+" ") {
+				t.Errorf("the verdict line is %q; want it to say %q, the verdict cipherd answered", line, c.answer)
 			}
-			if got := strings.Contains(line, "handed_over=true"); got != (c.handedOver != "") {
-				t.Errorf("the verdict line is %q; want handed_over=true exactly when the row says handed to the person", line)
+			if got := strings.Contains(line, "handed_over=true"); got != c.handedOver {
+				t.Errorf("the verdict line is %q; want handed_over=true exactly when cipherd says handed to the person", line)
 			}
 		})
 	}
 }
 
-// TestAnApprovalWhoseCommitGotNoAnswerIsNoRefusal is the tester's minor on cybermonklabs/legion#4135
-// at 032301a2c4: a judge approval whose COMMIT the database never answered — its connection lost
-// mid-commit — is no refusal, and the row LogJudged then wrote says whether it applied. One that
-// did not apply is logged at WARN as that, and never as the ERROR "refused".
-func TestAnApprovalWhoseCommitGotNoAnswerIsNoRefusal(t *testing.T) {
-	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
-	machine.applyErr = fmt.Errorf("%w: conn closed", requests.ErrCommitUncertain)
-	runner := New(t.Context(), testOptions(t, dispatch, model, machine))
-	lines := capturedLog(t, func() {
-		runner.write(t.Context(), pending(), verdictRow{asked: true, verdict: Verdict{Word: Grant, Reason: "yes"}})
-	})
-	if line := lineWith(lines, "record=record-1", "COMMIT"); !strings.Contains(line, "level=WARN") {
-		t.Errorf("the approval's line is %q; want a WARN line saying its COMMIT got no answer (lines: %q)", line, lines)
+// TestAGrantWhoseCommitCipherdCouldNotReadIsNoRefusal: cipherd's COMMIT of the judge's grant got no
+// answer from its database, and its own read of the row could not say whether it applied, so it
+// answers unknown. That is no refusal: the run says so at WARN, and its verdict line reads applied
+// unknown, never false, and never the ERROR "refused".
+func TestAGrantWhoseCommitCipherdCouldNotReadIsNoRefusal(t *testing.T) {
+	dispatch, model, broker := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, grantReason)), newBroker()
+	broker.answer = requests.AppliedUnknown
+	runner := New(t.Context(), testOptions(t, dispatch, model, broker))
+	request := broker.request(pending())
+	lines := capturedLog(t, func() { runner.write(t.Context(), request, grantRow()) })
+	if line := lineWith(lines, "record=record-1", "could not be read"); !strings.Contains(line, "level=WARN") {
+		t.Errorf("the grant's line is %q; want a WARN line saying whether its COMMIT applied could not be read (lines: %q)", line, lines)
+	}
+	if line := lineWith(lines, "wrote a verdict"); !strings.Contains(line, "applied="+requests.AppliedUnknown) {
+		t.Errorf("the verdict line is %q; want it to read applied=%s", line, requests.AppliedUnknown)
 	}
 	if line := lineWith(lines, "refused"); line != "" {
 		t.Errorf("a line says %q; want no refusal: nothing refused the judge, its COMMIT got no answer", line)
 	}
-	if _, logged := machine.rows(); len(logged) != 1 {
-		t.Errorf("the run logged %d rows; want the verdict's row", len(logged))
-	}
 }
 
-// TestAnUnexpectedRefusalDuringAStopIsStillAnError is round 6's m-e on cybermonklabs/legion#4135:
-// a refusal the judge should not have reached is an ERROR even when the broker stops while the
-// approval runs. Only the approval's own answer says whether the stop cut it (context.Canceled in
-// that error); the run's context being cancelled says nothing of why this approval failed.
+// TestAnUnexpectedRefusalDuringAStopIsStillAnError: a refusal the judge should not have met is an
+// ERROR even when the judge stops while the post runs. Only cipherd's answer says what went wrong;
+// the run's context being cancelled says nothing of why this verdict was refused.
 func TestAnUnexpectedRefusalDuringAStopIsStillAnError(t *testing.T) {
-	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
+	dispatch, model, broker := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, grantReason)), newBroker()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	machine.onApply = cancel
-	machine.applyErr = errors.New("the state machine refused the approval for a reason the judge never meets")
-	runner := New(t.Context(), testOptions(t, dispatch, model, machine))
-	lines := capturedLog(t, func() {
-		runner.write(ctx, pending(), verdictRow{asked: true, verdict: Verdict{Word: Grant, Reason: "yes"}})
-	})
-	if line := lineWith(lines, "record=record-1", "refused"); !strings.Contains(line, "level=ERROR") {
-		t.Errorf("the approval's line is %q; want the ERROR \"refused\": the stop did not cause it (lines: %q)", line, lines)
+	broker.onPost = cancel
+	broker.postErr = errors.New("cipherd answered POST /v1/judge/verdicts with 500 INTERNAL: commit the judge's verdict")
+	runner := New(t.Context(), testOptions(t, dispatch, model, broker))
+	request := broker.request(pending())
+	lines := capturedLog(t, func() { runner.write(ctx, request, grantRow()) })
+	if line := lineWith(lines, "record=record-1", "could not be written"); !strings.Contains(line, "level=ERROR") {
+		t.Errorf("the post's line is %q; want the ERROR that the verdict could not be written: the stop did not cause it (lines: %q)", line, lines)
 	}
-	if line := lineWith(lines, "the broker stopped"); line != "" {
-		t.Errorf("a line says %q; want none: the approval's own error names no stop", line)
+	if line := lineWith(lines, "stopped"); line != "" {
+		t.Errorf("a line says %q; want none: cipherd's answer names no stop", line)
 	}
 }
 
-// TestTheVerdictLineWaitsForTheRowItNames is round 6's m-e on cybermonklabs/legion#4135: an
-// approval's not-applied line describes the row LogJudged wrote, so a row that could not be written
-// gets the one ERROR saying so, with the approval's error beside it, and no line that claims a row.
+// TestTheVerdictLineWaitsForTheRowItNames: a verdict cipherd refused to write gets the one ERROR
+// saying so, with cipherd's answer beside it, and no line that claims a row.
 func TestTheVerdictLineWaitsForTheRowItNames(t *testing.T) {
-	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
-	machine.applyErr = fmt.Errorf("%w: unexpected EOF", requests.ErrCommitUncertain)
-	machine.logErr = errors.New("the database refused the row")
-	runner := New(t.Context(), testOptions(t, dispatch, model, machine))
-	lines := capturedLog(t, func() {
-		runner.write(t.Context(), pending(), verdictRow{asked: true, verdict: Verdict{Word: Grant, Reason: "yes"}})
-	})
-	if line := lineWith(lines, "record=record-1", "could not be written"); !strings.Contains(line, "level=ERROR") || !strings.Contains(line, "not_applied=") {
-		t.Errorf("the line is %q; want the ERROR that the verdict could not be written, naming the approval's error", line)
+	dispatch, model, broker := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, grantReason)), newBroker()
+	broker.postErr = errors.New("cipherd answered POST /v1/judge/verdicts with 500 INTERNAL: the database refused the row")
+	runner := New(t.Context(), testOptions(t, dispatch, model, broker))
+	request := broker.request(pending())
+	lines := capturedLog(t, func() { runner.write(t.Context(), request, grantRow()) })
+	if line := lineWith(lines, "record=record-1", "could not be written"); !strings.Contains(line, "level=ERROR") || !strings.Contains(line, "the database refused the row") {
+		t.Errorf("the line is %q; want the ERROR that the verdict could not be written, naming cipherd's answer", line)
 	}
-	if line := lineWith(lines, "its own row shows"); line != "" {
-		t.Errorf("a line says %q; want none: no row was written to show anything", line)
+	if line := lineWith(lines, "wrote a verdict"); line != "" {
+		t.Errorf("a line says %q; want none: no row was written", line)
 	}
 }

@@ -165,6 +165,26 @@ list without it and a `rollback_guard: yes|-` line, and `--json` a `rollback_gua
 written in the store's own console carries no guard: the rule for a rollback is in the broker's
 operate guide, "Rolling back past the project tags".
 
+A secret the model judge decides declares, in its `target` tag, the kind of target a request for
+it names: `github-repository`, `azure-resource-group`, `google-project` or `tailscale-device`.
+`agent-secrets secret create --target-kind KIND` writes the tag, `secret retag --target-kind
+KIND|none` changes it or removes it, `secret show` prints it as a `target_kind:` line after the
+`guidance:` and `decides:` lines, and `--json` carries it as `target_kind`, `""` for a
+secret without it. Any other value, and `none` on create, is refused before anything is written,
+naming `target-malformed`. A create or retag that would leave a judge-tier secret with no
+kind is refused before anything is written too, naming `--target-kind` and
+`judge-scope-no-target`, as the broker refuses such a secret: `AIRLOCK_JUDGE_PROBE` and
+`DATADOG_DISPATCH_RUM_READ`, which the broker exempts by name, and an administrator's or an
+`anthropic-federation` secret, which the judge never decides, need none.
+
+Judge authority comes only from `--tier judge`, nonblank `--guidance` and an explicit
+`--max-grant` from 1s through 15m; the old numeric tag is ignored and `--judge` is not a flag.
+An Azure judge-tier scope also needs `--proxy KIND --target-kind azure-resource-group`.
+The CLI checks those tags' presence and shape; the broker resolves the kind and requires its
+exchange way.
+Human Azure approvals still release; judge-tier Azure releases keep federation material in the
+airlock, preserving a signed group through owner handover or carrying no target if none was named.
+
 A secret can be served behind the broker's proxy. Its `proxy` tag names a kind of the broker's
 profiles file, one lowercase word such as `github` or `anthropic`. A session then gets a
 placeholder in place of the value, and the broker's proxy puts the credential into the calls the

@@ -111,9 +111,15 @@ type Rules struct {
 	Names []Binding `json:"names"`
 }
 
+// Grant is the grant one request is decided under: the secret the request is handled for, the
+// placeholder the command holds for it, and the target its calls are held to (R12), nil for a
+// grant that is held to none. The proxy port sets Target for a grant the model judge decided whose
+// request names a target (requests.AirlockSecret.Target), and Admit then carries a call only on
+// that target's resource and on a route that confines it (targetRefusal).
 type Grant struct {
-	Secret      string `json:"secret"`
-	Placeholder string `json:"placeholder"`
+	Secret      string  `json:"secret"`
+	Placeholder string  `json:"placeholder"`
+	Target      *Target `json:"target"`
 }
 
 type Request struct {
@@ -371,16 +377,20 @@ func HostShapeOK(host string) bool {
 	return strings.Trim(labels[len(labels)-1], "0123456789") != ""
 }
 
-func allowOK(allow []Allow, r *Request) bool {
-	if allow == nil {
-		return true
-	}
-	for _, a := range allow {
-		if a.Method == r.Method && (a.Host == "" || fold.ASCII(a.Host) == r.ConnectHost) && prefixOK(a.PathPrefix, r.Path) {
-			return true
+func allowRow(allow []Allow, r *Request) *Allow {
+	var best *Allow
+	for i := range allow {
+		a := &allow[i]
+		if a.Method == r.Method && (a.Host == "" || fold.ASCII(a.Host) == r.ConnectHost) && prefixOK(a.PathPrefix, r.Path) &&
+			(best == nil || len(a.PathPrefix) > len(best.PathPrefix)) {
+			best = a
 		}
 	}
-	return false
+	return best
+}
+
+func allowOK(allow []Allow, r *Request) bool {
+	return allow == nil || allowRow(allow, r) != nil
 }
 
 // AllowHosts is the hosts an allow narrows its kind's to, and whether it narrows them, by
@@ -619,6 +629,8 @@ func hasDoubleEncoding(path string) bool {
 // exists, so a request it refuses mints nothing. check asks it first and reads the one rule left,
 // a header already carrying the value, after it, so Decide and Rewrite refuse every value with
 // the same reason. The reasons, and the order they are reported in, are the Lean model's.
+// Its second answer is the longest matching profile allow row, or the kind's effective row
+// when the profile has no list, retained when a later rule refuses the call.
 //
 // The name's binding gives its kind, whose hosts and allow bind every secret of the kind, and its
 // profile's own allow, which narrows that one name: a request goes through only when both allow
@@ -652,54 +664,72 @@ func hasDoubleEncoding(path string) bool {
 // which services read them is not something the rules say. With neither list every method is
 // allowed already, so they take nothing away and are not refused. They are read directly below
 // the allow lists, for the same reason the path rules are read directly above them.
-func Admit(rules Rules, g Grant, r *Request) (*Kind, string) {
+//
+// A grant with a target (Grant.Target) is held to the path rules and the override refusals as a
+// listed one is, whatever lists its kind and its profile have, since the target rule reads the
+// path too and a reader that reads another path than the literal one would read another resource.
+// The target rule (targetRefusal) is read last, below the overrides: under such a grant a request
+// goes through only when the resource its path names is the target's and its route is one of the
+// kind's confinedRoutes, or its path names none and its route is one of them that reaches none.
+func Admit(rules Rules, g Grant, r *Request) (*Kind, *Allow, string) {
 	if g.Placeholder == "" {
-		return nil, "empty placeholder"
+		return nil, nil, "empty placeholder"
 	}
 	b := rules.Lookup(g.Secret)
 	if b == nil {
-		return nil, "unknown secret"
+		return nil, nil, "unknown secret"
 	}
 	k := rules.KindOf(b)
 	if k == nil || len(k.Hosts) == 0 {
-		return nil, "secret not behind airlock"
+		return nil, nil, "secret not behind airlock"
 	}
-	listed := k.Allow != nil || b.Allow != nil
+	listed := k.Allow != nil || b.Allow != nil || g.Target != nil
 	switch {
 	case !HostBound(k.Hosts, r.ConnectHost):
-		return nil, "host not bound"
+		return nil, nil, "host not bound"
 	case r.ConnectPort != 443:
-		return nil, "connect port is not 443"
+		return nil, nil, "connect port is not 443"
 	case r.SNI != r.ConnectHost:
-		return nil, "sni mismatch"
+		return nil, nil, "sni mismatch"
 	case r.HostHeader != r.ConnectHost:
-		return nil, "host header mismatch"
+		return nil, nil, "host header mismatch"
 	case hasDotSegment(r.Path):
-		return nil, "path has a dot segment"
+		return nil, nil, "path has a dot segment"
 	case listed && hasEmptySegment(r.Path):
-		return nil, "path has an empty segment"
+		return nil, nil, "path has an empty segment"
 	case listed && hasEncodedSlash(r.RawPath):
-		return nil, "path has an encoded slash"
+		return nil, nil, "path has an encoded slash"
 	case listed && hasBackslash(r.RawPath):
-		return nil, "path has a backslash"
+		return nil, nil, "path has a backslash"
 	case listed && hasDotSegmentParameter(r.Path):
-		return nil, "path has a parameter on a dot segment"
+		return nil, nil, "path has a parameter on a dot segment"
 	case listed && hasDoubleEncoding(r.Path):
-		return nil, "path has a double-encoded character"
+		return nil, nil, "path has a double-encoded character"
 	case !allowOK(k.Allow, r):
-		return nil, "not allowed by rule"
-	case !allowOK(b.Allow, r):
-		return nil, "not allowed by the profile's rule"
-	case listed && hasMethodOverride(r):
-		return nil, "request carries a method override header"
-	case listed && hasMethodOverrideParameter(r.Query):
-		return nil, "request carries a method override parameter"
+		return nil, nil, "not allowed by rule"
 	}
-	return k, ""
+	row := allowRow(b.Allow, r)
+	if b.Allow != nil && row == nil {
+		return nil, nil, "not allowed by the profile's rule"
+	}
+	// With no profile list, the kind's row is the effective allow of this name.
+	if b.Allow == nil {
+		row = allowRow(k.Allow, r)
+	}
+	switch {
+	case listed && hasMethodOverride(r):
+		return nil, row, "request carries a method override header"
+	case listed && hasMethodOverrideParameter(r.Query):
+		return nil, row, "request carries a method override parameter"
+	}
+	if why := targetWhy(g, r); why != "" {
+		return nil, row, why
+	}
+	return k, row, ""
 }
 
 func check(rules Rules, g Grant, value string, r *Request) (*Kind, string) {
-	k, why := Admit(rules, g, r)
+	k, _, why := Admit(rules, g, r)
 	if k == nil {
 		return nil, why
 	}

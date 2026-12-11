@@ -1,0 +1,16 @@
+# check: c-maintenance-prerequisite
+# must fail: test-page-bound-cluster-refused
+# must pass: test-page-bound-ordinary-refused
+# must pass: test-page-bound-store-refused
+--- a/packages/envoy/internal/cipher/config/config.go
++++ b/packages/envoy/internal/cipher/config/config.go
+@@ -2844,9 +2844,6 @@
+ 			return Config{}, err
+ 		}
+ 	}
+-	if getenv("BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND") != "" && cfg.kubernetesServiceHost != "" {
+-		return Config{}, errors.New("BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND is for tests alone and KUBERNETES_SERVICE_HOST is set, so this broker runs in a cluster; take it out")
+-	}
+ 	if cfg.HoldRequiresDeadline, err = onOffSetting("BROKER_HOLD_REQUIRES_DEADLINE", getenv("BROKER_HOLD_REQUIRES_DEADLINE")); err != nil {
+ 		return Config{}, err
+ 	}

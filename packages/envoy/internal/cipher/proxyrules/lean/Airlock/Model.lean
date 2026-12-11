@@ -10,7 +10,8 @@ only in the request headers `S`'s kind names, only on a CONNECT host that kind b
 when the TLS name and the Host header equal that host, and only when both the kind's `allow`
 and the binding's own `allow` allow the request, so a profile narrows its kind and never
 widens it. The query and the body are never touched, and every `Cipher-Repository` header
-is removed.
+is removed. A grant with a target (R12) carries a call only on its target's resource and on a
+route of the target's kind that confines it.
 
 Strings are Lean `String`s (valid UTF-8); the Go side refuses to send anything else.
 Basic credentials are decoded in the model itself (base64, Go `StdEncoding` semantics:
@@ -66,9 +67,20 @@ structure Rules where
   names : List Binding
   deriving Repr
 
+/-- The target a grant's calls are held to (R12): the kind of its request's target and each
+resource of that kind the target names, in the form `targetResources` reads one from a path.
+Go's `Target`. -/
+structure GrantTarget where
+  kind : String
+  resources : List String
+  deriving Repr
+
+/-- The grant one request is decided under. `target` is `none` for a grant held to no target,
+which Go's nil `Target` reaches this model as (`null`). -/
 structure Grant where
   secret : String
   placeholder : String
+  target : Option GrantTarget := none
   deriving Repr
 
 structure Request where
@@ -419,11 +431,175 @@ def validate (rules : Rules) : Bool :=
     | some k => b.kind.isEmpty && hostsOK k.hosts
     | none => declared.contains b.kind
 
+/-! ## The target rule (R12)
+
+A grant with a target carries a call only when the resource its target's kind reads from the
+call's path is the target's own, and the call is on a route of that kind whose path fixes every
+resource it affects. Each definition here is the Go function of the same name in
+`packages/envoy/internal/cipher/proxyrules/target.go`. -/
+
+/-- The words each refusal of the target rule opens with: Go's `ReasonNoResource`,
+`ReasonTwoResources`, `ReasonOtherResource` and `ReasonNotConfined`. -/
+def reasonNoResource : String := "the path names no resource of the target's kind "
+def reasonTwoResources : String := "the path names more than one resource of the target's kind: "
+def reasonOtherResource : String := "the path names a resource that is not the target's: "
+def reasonNotConfined : String := "no confined route of the target's kind holds "
+
+/-- A GitHub repository and an Azure resource group are compared without regard to case: the
+path is read after `lowerAscii`, and so are the target's resources. -/
+def targetFolds (kind : String) : Bool :=
+  kind == "github-repository" || kind == "azure-resource-group"
+
+/-- A segment that is a repository's name and `.git`, as git's smart HTTP names a repository. -/
+def gitSuffixed (seg : String) : Bool :=
+  ".git".toList.reverse.isPrefixOf seg.toList.reverse && seg.toList.length > 4
+
+/-- The repository a path names: `/repos/{owner}/{repo}` of the API, else git's
+`/{owner}/{repo}.git`, each at the start of the path alone, as `owner/repo`. -/
+def gitHubRepositories : List String → List String
+  | "" :: "repos" :: owner :: repo :: _ => [owner ++ "/" ++ repo]
+  | "" :: owner :: repo :: _ =>
+    if gitSuffixed repo then [owner ++ "/" ++ String.ofList (repo.toList.take (repo.toList.length - 4))]
+    else []
+  | _ => []
+
+/-- Each `resourcegroups` segment with one after it, as the subscription two segments before it
+(where the segment before that is `subscriptions`), `/` and the group. -/
+def azureGroups (segs : List String) : List String :=
+  (List.range segs.length).filterMap fun i =>
+    if segs[i]?.getD "" == "resourcegroups" && i + 1 < segs.length then
+      let subscription :=
+        if 2 ≤ i && segs[i - 2]?.getD "" == "subscriptions" then segs[i - 1]?.getD "" else ""
+      some (subscription ++ "/" ++ segs[i + 1]?.getD "")
+    else none
+
+/-- The segment after each segment that is `marker`. -/
+def markedResources (marker : String) (segs : List String) : List String :=
+  (List.range segs.length).filterMap fun i =>
+    if segs[i]?.getD "" == marker && i + 1 < segs.length then some (segs[i + 1]?.getD "") else none
+
+/-- Every resource of `kind` a path's segments name; none for a kind that is none of the four. -/
+def targetResources (kind : String) (segs : List String) : List String :=
+  if kind == "github-repository" then gitHubRepositories segs
+  else if kind == "azure-resource-group" then azureGroups segs
+  else if kind == "google-project" then markedResources "projects" segs
+  else if kind == "tailscale-device" then markedResources "device" segs
+  else []
+
+/-- One route of a kind's `confinedRoutes` or `unconfinedRoutes`: its one host, its methods and
+its path, a word for each segment after the leading `/`; a word that opens with `{}` holds any
+segment ending in the rest of the word and longer than it. An `under` route holds the paths below
+its own too. A `noResource` route is one whose path names no resource of its kind, since a call on
+it reaches none (Go's `NoResource`): a call on it is carried only where its path names none. -/
+structure Route where
+  host : String
+  methods : List String
+  path : List String
+  under : Bool := false
+  noResource : Bool := false
+  deriving Repr
+
+def everyMethod : List String := ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]
+def gitMethods : List String := ["GET", "HEAD", "POST"]
+def readMethods : List String := ["GET", "HEAD"]
+
+/-- For each target kind, the closed list of routes whose path fixes every resource a call on it
+affects: Go's `confinedRoutes`, route for route. The two `noResource` routes of an Azure resource
+group are the kind's own token exchange at Microsoft's token authority, which reaches no
+resource. -/
+def confinedRoutes (kind : String) : List Route :=
+  if kind == "github-repository" then
+    [{ host := "api.github.com", methods := everyMethod, path := ["repos", "{}", "{}"], under := true },
+     { host := "github.com", methods := gitMethods, path := ["{}", "{}.git"], under := true }]
+  else if kind == "azure-resource-group" then
+    [{ host := "management.azure.com", methods := readMethods,
+       path := ["subscriptions", "{}", "resourcegroups", "{}"], under := true },
+     { host := "login.microsoftonline.com", methods := ["POST"], path := ["{}", "oauth2", "v2.0", "token"],
+       noResource := true },
+     { host := "login.microsoftonline.com", methods := ["POST"], path := ["{}", "oauth2", "token"],
+       noResource := true }]
+  else if kind == "google-project" then
+    [{ host := "compute.googleapis.com", methods := readMethods, path := ["compute", "v1", "projects", "{}"],
+       under := true },
+     { host := "cloudresourcemanager.googleapis.com", methods := readMethods, path := ["v1", "projects", "{}"] },
+     { host := "bigquery.googleapis.com", methods := readMethods, path := ["bigquery", "v2", "projects", "{}"],
+       under := true }]
+  else if kind == "tailscale-device" then
+    [{ host := "api.tailscale.com", methods := ["GET", "DELETE"], path := ["api", "v2", "device", "{}"] },
+     { host := "api.tailscale.com", methods := ["GET"], path := ["api", "v2", "device", "{}", "routes"] }]
+  else []
+
+/-- For each target kind, the routes under one of its `confinedRoutes` that the rule refuses
+although their path names the resource: Go's `unconfinedRoutes`, route for route. -/
+def unconfinedRoutes (kind : String) : List Route :=
+  if kind == "github-repository" then
+    [{ host := "api.github.com", methods := ["POST"], path := ["repos", "{}", "{}", "forks"], under := true },
+     { host := "api.github.com", methods := ["POST"], path := ["repos", "{}", "{}", "transfer"], under := true },
+     { host := "api.github.com", methods := ["POST"], path := ["repos", "{}", "{}", "generate"], under := true },
+     { host := "api.github.com", methods := ["POST"], path := ["repos", "{}", "{}", "dispatches"], under := true },
+     { host := "api.github.com", methods := ["POST"],
+       path := ["repos", "{}", "{}", "actions", "workflows", "{}", "dispatches"], under := true }]
+  else if kind == "azure-resource-group" then
+    [{ host := "management.azure.com", methods := everyMethod,
+       path := ["subscriptions", "{}", "resourcegroups", "{}", "providers", "microsoft.resources", "deployments"],
+       under := true },
+     { host := "management.azure.com", methods := everyMethod,
+       path := ["subscriptions", "{}", "resourcegroups", "{}", "moveresources"], under := true },
+     { host := "management.azure.com", methods := everyMethod,
+       path := ["subscriptions", "{}", "resourcegroups", "{}", "validatemoveresources"], under := true }]
+  else []
+
+/-- One segment of a path is one a route's word holds. -/
+def segmentOK (word seg : String) : Bool :=
+  match word.toList with
+  | '{' :: '}' :: suffix => suffix.reverse.isPrefixOf seg.toList.reverse && seg.toList.length > suffix.length
+  | _ => seg == word
+
+/-- A call of `method` to `host` whose path's segments are `segs` is on `rt`. -/
+def routeOK (rt : Route) (method host : String) (segs : List String) : Bool :=
+  match segs with
+  | "" :: rest =>
+    rt.host == host && rt.methods.contains method && rt.path.length ≤ rest.length &&
+      (rt.under || rt.path.length == rest.length) &&
+      (rt.path.zip rest).all fun p => segmentOK p.1 p.2
+  | _ => false
+
+/-- A call is on one of its kind's `confinedRoutes` whose `noResource` is `noResource`, and on
+none of its `unconfinedRoutes`. -/
+def confined (kind method host : String) (segs : List String) (noResource : Bool) : Bool :=
+  (confinedRoutes kind).any (fun rt => rt.noResource == noResource && routeOK rt method host segs) &&
+    !(unconfinedRoutes kind).any (fun rt => routeOK rt method host segs)
+
+/-- The target rule's refusal of `r` under `t`, `none` for a call whose path names exactly one
+resource of `t`'s kind, one of `t`'s, on a route that confines it, and for a call whose path names
+none on a route of its kind that reaches none. -/
+def targetRefusal (t : GrantTarget) (r : Request) : Option String :=
+  let folds := targetFolds t.kind
+  let segs := (if folds then lowerAscii r.path else r.path).splitOn "/"
+  match targetResources t.kind segs with
+  | [] =>
+    if confined t.kind r.method r.connectHost segs true then none
+    else some (reasonNoResource ++ t.kind)
+  | [res] =>
+    if !t.resources.any (fun x => (if folds then lowerAscii x else x) == res) then
+      some (reasonOtherResource ++ res)
+    else if !confined t.kind r.method r.connectHost segs false then
+      some (reasonNotConfined ++ r.method ++ " on " ++ res)
+    else none
+  | named => some (reasonTwoResources ++ ", ".intercalate named)
+
+/-- The target rule's refusal of `r` under `g`: `none` for a grant with no target (Go's `""`). -/
+def targetWhy (g : Grant) (r : Request) : Option String :=
+  match g.target with
+  | some t => targetRefusal t r
+  | none => none
+
 /-! ## Decision and rewrite -/
 
-/-- The kind or the binding has an `allow` list: the rules that keep a list meaning what it
-says are read under one. -/
-def listed (k : Kind) (b : Binding) : Bool := k.allow.isSome || b.allow.isSome
+/-- The kind or the binding has an `allow` list, or the grant a target: the rules that keep a
+list meaning what it says are read under one, and a target reads the path as a list does. -/
+def listed (k : Kind) (b : Binding) (g : Grant) : Bool :=
+  k.allow.isSome || b.allow.isSome || g.target.isSome
 
 /-- The one decision both `decideReq` and `rewriteReq` take: the binding and the kind the
 request is carried under, or the reason it may not be. The reasons and the order they are
@@ -457,6 +633,12 @@ a list allowing `{POST, /prefix}` would carry the value on a PATCH or a DELETE u
 prefix. With neither list every method is allowed already, so they take nothing away and are
 not refused. They are read directly below the `allow` tests.
 
+A grant with a target is `listed` whatever lists its kind and its profile have, so the path rules
+and the override refusals hold under it as under a list. The target rule (`targetWhy`) is read
+below the overrides: under such a grant a request goes through only when the resource its path
+names is the target's and its route is one of the kind's `confinedRoutes`, or its path names none
+and its route is one of them that reaches none.
+
 The last test reads **every** header of the request, not only the ones the kind names, and
 no way is exempt: a request that already carries the real value learnt it somewhere other
 than this swap, so the airlock refuses it. -/
@@ -475,19 +657,20 @@ def check (rules : Rules) (g : Grant) (value : String) (r : Request) :
       else if r.sni != r.connectHost then .error "sni mismatch"
       else if r.hostHeader != r.connectHost then .error "host header mismatch"
       else if hasDotSegment r.path then .error "path has a dot segment"
-      else if listed k b && hasEmptySegment r.path then .error "path has an empty segment"
-      else if listed k b && hasEncodedSlash r.rawPath then .error "path has an encoded slash"
-      else if listed k b && hasBackslash r.rawPath then .error "path has a backslash"
-      else if listed k b && hasDotSegmentParameter r.path then
+      else if listed k b g && hasEmptySegment r.path then .error "path has an empty segment"
+      else if listed k b g && hasEncodedSlash r.rawPath then .error "path has an encoded slash"
+      else if listed k b g && hasBackslash r.rawPath then .error "path has a backslash"
+      else if listed k b g && hasDotSegmentParameter r.path then
         .error "path has a parameter on a dot segment"
-      else if listed k b && hasDoubleEncoding r.path then
+      else if listed k b g && hasDoubleEncoding r.path then
         .error "path has a double-encoded character"
       else if !allowOK k.allow r then .error "not allowed by rule"
       else if !allowOK b.allow r then .error "not allowed by the profile's rule"
-      else if listed k b && hasMethodOverride r then
+      else if listed k b g && hasMethodOverride r then
         .error "request carries a method override header"
-      else if listed k b && hasMethodOverrideParameter r.query then
+      else if listed k b g && hasMethodOverrideParameter r.query then
         .error "request carries a method override parameter"
+      else if (targetWhy g r).isSome then .error ((targetWhy g r).getD "")
       else if r.headers.any (fun h => carries value h.2) then
         .error "request already carries the value"
       else .ok (b, k)

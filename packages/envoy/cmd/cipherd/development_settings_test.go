@@ -11,7 +11,7 @@ import (
 )
 
 // TestDevelopmentSettings: the broker's development-only settings - a port-0 public URL, the
-// edge's http URLs, and the nine test settings of the airlock and the judge - start with a
+// edge's http URLs, and the local stack's test settings (airlockTestSettings) - start with a
 // development store, the memory store, and are each refused with every other store, naming the
 // setting and that the store is no development store. A start that still sets
 // BROKER_FAKE_SECRETS_FILE, which the memory store replaced, is refused naming what replaces it.
@@ -56,7 +56,7 @@ func TestDevelopmentSettings(t *testing.T) {
 			}
 			if development {
 				if err := refuseAirlockTestSettingsInProduction(everyTestSetting, b); err != nil {
-					t.Errorf("all nine test settings with %s = %v, want them accepted", b.Name(), err)
+					t.Errorf("every test setting at once with %s = %v, want them accepted", b.Name(), err)
 				}
 			}
 		})

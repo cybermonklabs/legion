@@ -1,0 +1,42 @@
+kind: Added
+body: |-
+  Each judged grant and each call under it leave evidence of schema version 1, which
+  `envoy-broker audit-evidence project` checks offline. A judged grant's `request.granted` row
+  records `judge_evidence`: the grant and its request, the policy head's identity in force, the
+  scope digest, the issue key of the verdict reason the broker committed, the model, the prompt
+  digest, and for each name who decided it (`judge` or `automatic`), its delivery, its profile
+  fingerprint and its target's `target_resources`.
+  Per-name person decisions and mixed person/judge grants have no producer.
+  A `grant.used` row records the store version of each released value
+  (`values`) and, for an airlock release, the process's `incarnation`. The airlock's call and
+  refusal lines under such a grant carry `judge_evidence`: the call's sequence number, its policy
+  identity, the `allow` row that admitted it, the resource its path names, its confined route and
+  its outcome (`forwarded`, `unknown`, `refused`, `failed` or `answered`); each airlock process
+  logs `airlock proxy: evidence start`, a mark every 60 seconds and a stop at a clean stop. The
+  exporter logs `audit export: horizon`, how far a generation's archive is complete, each time it
+  confirms a generation's drain in a round, and `envoy-broker profiles check` prints each name's
+  fingerprint.
+  The horizon test waits until PostgreSQL's xmin covers the prior discovery snapshot before
+  it requires progress, so a transaction in another test database cannot invalidate that premise.
+  The export burst serializes each relay hook's launch with its release, so a hook that runs
+  after the release starts no read.
+  An airlock process schedules its evidence marks on a clock of its own, the wall clock, apart
+  from the clock its connections' idle limits and its decisions read.
+  `envoy-broker audit-evidence project --archive DIR --calls FILE --classes FILE --from T --to T
+  [--lookback D] [--padding P]` reads a local copy of the audit archive beside its `listing.txt`,
+  the broker's log entries as `gcloud logging read --format=json` writes them and a classification
+  of the routes and permissions, and writes one JSON report of schema `judge-evidence/1`. It opens
+  no network connection and no database. It exits 0 for complete evidence with no finding, 1 for a
+  finding (a call off its target, on a row of a reserved class or one the classification does not
+  hold, or a record that disagrees with its grant or its revision), 2 for missing evidence (a lost
+  call line, an edge of the window no process line covers, a copied object missing, unreadable or
+  failing its check, named by its key and kind, or no horizon line that fences the window), 3 for
+  an input outside its form, and 4 for a usage error, a `--from` or `--to` of the zero time among
+  them. A missing or unreadable input file exits 2, and so does a report of exit 0 whose write to
+  standard output fails; a report of exit 1, 2 or 3 whose write fails keeps its exit.
+  `--lookback`, 24 hours unless given, must be at least the longest `max_grant` of a judge-tier
+  scope; `--padding` is 5 minutes unless given. `packages/envoy/cmd/cipherd/README.md` gives the
+  classification's form, the copy's layout and each exit.
+time: 2026-12-08T03:12:02Z
+custom:
+    Issue: pr7704

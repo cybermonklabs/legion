@@ -66,24 +66,29 @@ theorem no_widen {rules : Rules} {g : Grant} {value : String} {r : Request} {b :
 /-- Everything `check` establishes when it accepts: the binding and the kind, that the kind
 names a host and binds the CONNECT host, that the CONNECT port is 443, that the TLS name and
 the Host header are that host, that the path holds no dot segment, that a request under either
-`allow` list (`listed`) holds no empty segment, no dot segment with a `;` parameter and no
-escaped `/`, `.`, `\` or `%` in its decoded path and, as the command sent it, no encoded slash and
-no backslash, that the kind's `allow` and the binding's `allow` both allow the request (read from
-`no_widen`), that a request under either `allow` list carries no method override header and no
-method override parameter, and that no header of the incoming request carries the value. -/
+`allow` list or under a grant with a target (`listed`) holds no empty segment, no dot segment
+with a `;` parameter and no escaped `/`, `.`, `\` or `%` in its decoded path and, as the command
+sent it, no encoded slash and no backslash, that the kind's `allow` and the binding's `allow` both
+allow the request (read from `no_widen`), that a request under either `allow` list or a target
+carries no method override header and no method override parameter, that the target rule refuses
+nothing (`targetWhy`: under a grant with a target, the path names exactly one resource of the
+target's kind, one of the target's, on a route of the kind that confines it, or names none on a
+route of the kind that reaches none), and that no header
+of the incoming request carries the value. -/
 theorem check_ok {rules : Rules} {g : Grant} {value : String} {r : Request} {b : Binding}
     {k : Kind} (h : check rules g value r = .ok (b, k)) :
     lookup rules g.secret = some b ∧ kindOf rules b = some k ∧ k.hosts ≠ [] ∧
       hostBound k.hosts r.connectHost = true ∧ r.connectPort = 443 ∧
       r.sni = r.connectHost ∧ r.hostHeader = r.connectHost ∧
-      hasDotSegment r.path = false ∧ (listed k b && hasEmptySegment r.path) = false ∧
-      (listed k b && hasEncodedSlash r.rawPath) = false ∧
-      (listed k b && hasBackslash r.rawPath) = false ∧
-      (listed k b && hasDotSegmentParameter r.path) = false ∧
-      (listed k b && hasDoubleEncoding r.path) = false ∧
+      hasDotSegment r.path = false ∧ (listed k b g && hasEmptySegment r.path) = false ∧
+      (listed k b g && hasEncodedSlash r.rawPath) = false ∧
+      (listed k b g && hasBackslash r.rawPath) = false ∧
+      (listed k b g && hasDotSegmentParameter r.path) = false ∧
+      (listed k b g && hasDoubleEncoding r.path) = false ∧
       allowOK k.allow r = true ∧ allowOK b.allow r = true ∧
-      (listed k b && hasMethodOverride r) = false ∧
-      (listed k b && hasMethodOverrideParameter r.query) = false ∧
+      (listed k b g && hasMethodOverride r) = false ∧
+      (listed k b g && hasMethodOverrideParameter r.query) = false ∧
+      (targetWhy g r).isSome = false ∧
       ∀ hd ∈ r.headers, carries value hd.2 = false := by
   obtain ⟨hl, hk, hka, hba⟩ := no_widen h
   unfold check at h
@@ -99,7 +104,7 @@ theorem check_ok {rules : Rules} {g : Grant} {value : String} {r : Request} {b :
   have hok : (Except.ok (b', k') : Except String (Binding × Kind)) = .ok (b, k) := by
     ok_of_refusals h
   cases hok
-  refine ⟨hl, hk, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, hka, hba, ?_, ?_, ?_⟩ <;>
+  refine ⟨hl, hk, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, hka, hba, ?_, ?_, ?_, ?_⟩ <;>
     (simp_all; try ok_of_refusals h)
 
 /-- `rewriteReq` succeeds exactly when `decideReq` allows: a swap happens exactly when the
@@ -179,7 +184,7 @@ theorem T1 {rules : Rules} {g : Grant} {value : String} {r r' : Request}
   split at h
   · rename_i bk hc
     cases h
-    obtain ⟨hl, hk, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, hfresh⟩ := check_ok hc
+    obtain ⟨hl, hk, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, hfresh⟩ := check_ok hc
     refine ⟨bk.1, bk.2, hl, hk, rfl, rfl, ?_⟩
     intro hd hm hcar
     obtain ⟨h0, hm0, rfl⟩ := List.mem_map.mp hm
@@ -193,11 +198,14 @@ theorem T1 {rules : Rules} {g : Grant} {value : String} {r r' : Request}
 
 /-- T2: a rewrite happens only on a CONNECT host the name's kind binds, only on port 443 of
 that host, only when the TLS name and the Host header both equal that host, and only on a path
-that holds no dot segment. When the kind or the binding has an `allow` list (`listed`), it also
-happens only on a path that holds no empty segment, no dot segment with a `;` parameter and no
-escaped `/`, `.`, `\` or `%` once decoded, and that the command sent with no encoded slash and no
-backslash, and only on a request that carries no method override header and no method override
-parameter.
+that holds no dot segment. When the kind or the binding has an `allow` list, or the grant a
+target (`listed`), it also happens only on a path that holds no empty segment, no dot segment with
+a `;` parameter and no escaped `/`, `.`, `\` or `%` once decoded, and that the command sent with no
+encoded slash and no backslash, and only on a request that carries no method override header and
+no method override parameter. Under a grant with a target it happens only where the target rule
+refuses nothing (`targetWhy`): on a path that names exactly one resource of the target's kind, one
+of the target's, on a route of the kind that confines it, or on a path that names none on a route
+of the kind that reaches none (R12).
 The answer goes to the same host, port, TLS name and Host, on the same path as the command sent
 it, with the same query.
 
@@ -207,19 +215,21 @@ bounds the path the service will read, and a path a reader resolves, merges or d
 another path is one the airlock carries none of under a list. The method override header and
 parameter are part of it because `allowOK` reads the method on the request line, and a service
 that reads either acts on another method; with neither `allow` list every path and every method
-is allowed already. -/
+is allowed already. The target rule is part of it because the path it reads is the one the
+answer goes to. -/
 theorem T2 {rules : Rules} {g : Grant} {value : String} {r r' : Request}
     (h : rewriteReq rules g value r = some r') :
     ∃ b k, lookup rules g.secret = some b ∧ kindOf rules b = some k ∧
       hostBound k.hosts r.connectHost = true ∧
       r.connectPort = 443 ∧ r.sni = r.connectHost ∧ r.hostHeader = r.connectHost ∧
-      hasDotSegment r.path = false ∧ (listed k b && hasEmptySegment r.path) = false ∧
-      (listed k b && hasEncodedSlash r.rawPath) = false ∧
-      (listed k b && hasBackslash r.rawPath) = false ∧
-      (listed k b && hasDotSegmentParameter r.path) = false ∧
-      (listed k b && hasDoubleEncoding r.path) = false ∧
-      (listed k b && hasMethodOverride r) = false ∧
-      (listed k b && hasMethodOverrideParameter r.query) = false ∧
+      hasDotSegment r.path = false ∧ (listed k b g && hasEmptySegment r.path) = false ∧
+      (listed k b g && hasEncodedSlash r.rawPath) = false ∧
+      (listed k b g && hasBackslash r.rawPath) = false ∧
+      (listed k b g && hasDotSegmentParameter r.path) = false ∧
+      (listed k b g && hasDoubleEncoding r.path) = false ∧
+      (listed k b g && hasMethodOverride r) = false ∧
+      (listed k b g && hasMethodOverrideParameter r.query) = false ∧
+      (targetWhy g r).isSome = false ∧
       r'.connectHost = r.connectHost ∧ r'.connectPort = r.connectPort ∧ r'.sni = r.sni ∧
       r'.hostHeader = r.hostHeader ∧ r'.path = r.path ∧ r'.rawPath = r.rawPath ∧
       r'.query = r.query := by
@@ -227,8 +237,8 @@ theorem T2 {rules : Rules} {g : Grant} {value : String} {r r' : Request}
   split at h
   · rename_i bk hc
     cases h
-    obtain ⟨hl, hk, -, hb, hp, hs, hh, hd, he, hx, hbs, hdp, hde, -, -, hm, hq, -⟩ := check_ok hc
-    exact ⟨bk.1, bk.2, hl, hk, hb, hp, hs, hh, hd, he, hx, hbs, hdp, hde, hm, hq, rfl, rfl, rfl,
+    obtain ⟨hl, hk, -, hb, hp, hs, hh, hd, he, hx, hbs, hdp, hde, -, -, hm, hq, ht, -⟩ := check_ok hc
+    exact ⟨bk.1, bk.2, hl, hk, hb, hp, hs, hh, hd, he, hx, hbs, hdp, hde, hm, hq, ht, rfl, rfl, rfl,
       rfl, rfl, rfl, rfl⟩
   · cases h
 

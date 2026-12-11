@@ -1,0 +1,5 @@
+kind: Fixed
+body: Bazel executes the PostgreSQL-backed judge, replay, audit-export and advisory-lock tests on every invocation instead of reusing results that do not cover the current database state.
+time: 2026-12-11T05:58:20.676760007Z
+custom:
+    Issue: pr7704

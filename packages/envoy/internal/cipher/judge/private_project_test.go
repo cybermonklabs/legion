@@ -1,6 +1,8 @@
 // packages/envoy/internal/cipher/judge/private_project_test.go
 // The judge's project check: a secret of a private project, or of a project Dispatch does not
 // hold, is left to a person, and an untagged request is judged as it was before the check existed.
+// The check reads the held answer's project facts, which cipherd reads at the answer
+// (requests.Machine.JudgeProject, with the request's signed reason).
 package judge
 
 import (
@@ -10,83 +12,70 @@ import (
 	"testing"
 )
 
-// TestTheJudgeLeavesAPrivateProjectsSecretToItsPerson: a request for a secret whose
-// dispatch-project tag names a private project, or a project Dispatch does not hold, stops at the
-// project check and is handed to its person: no refusal, since a person may decide it. The model
-// is never asked and Dispatch is never read. A project whose state could not be read hands the
-// request over too: the judge fails closed.
+// TestTheJudgeLeavesAPrivateProjectsSecretToItsPerson: a request for a secret whose held facts say
+// it belongs to a private project, or to a project Dispatch does not hold, stops at the project
+// check and is handed to its person: no refusal, since a person may decide it. The model is never
+// asked and Dispatch is never read. A project whose state cipherd could not read hands the request
+// over too: the judge fails closed.
 func TestTheJudgeLeavesAPrivateProjectsSecretToItsPerson(t *testing.T) {
 	for _, c := range []struct {
 		name, wantDetail string
-		machine          func(*fakeRequests)
+		broker           func(*fakeBroker)
 	}{
-		{"a private project's secret", "belongs to a private project", func(f *fakeRequests) { f.private = true }},
-		{"a project whose state could not be read", "could not be read", func(f *fakeRequests) { f.projectErr = errors.New("dispatch answered 503") }},
+		{"a private project's secret", "belongs to a private project", func(f *fakeBroker) { f.private = true }},
+		{"a project whose state could not be read", "could not be read", func(f *fakeBroker) { f.projectErr = errors.New("dispatch answered 503") }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
-			c.machine(machine)
-			New(t.Context(), testOptions(t, dispatch, model, machine)).consider(t.Context(), pending())
+			dispatch, model, broker := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, grantReason)), newBroker()
+			opts := testOptions(t, dispatch, model, broker)
+			c.broker(broker)
+			New(t.Context(), opts).consider(t.Context(), broker.request(pending()))
 
-			row := theOneRow(t, machine)
-			if got := failedCheck(t, row); got != checkProject {
-				t.Fatalf("the row names %q as the check that failed; want %q: the judge decided a private project's secret", got, checkProject)
+			v := theOneRow(t, broker)
+			if got := failedCheck(t, v); got != checkProject {
+				t.Fatalf("the verdict names %q as the check that failed; want %q: the judge decided a private project's secret", got, checkProject)
 			}
-			if detail := failedDetail(t, row); !strings.Contains(detail, testSecret) || !strings.Contains(detail, c.wantDetail) {
+			if detail := failedDetail(t, v); !strings.Contains(detail, testSecret) || !strings.Contains(detail, c.wantDetail) {
 				t.Errorf("the project check reads %q; want it to name %s and say %q", detail, testSecret, c.wantDetail)
 			}
-			if row["asked"] != false || model.asked() != 0 {
-				t.Errorf("the row reads asked %v, and the model got %d requests; want a hand-over the model was never asked for", row["asked"], model.asked())
+			if asked(v) || model.asked() != 0 {
+				t.Errorf("the verdict holds calls %v, and the model got %d requests; want a hand-over the model was never asked for", v.Calls, model.asked())
 			}
-			if denied, _ := machine.refused(); len(denied) != 0 {
-				t.Errorf("the judge refused the request (%v); want it handed to its person, who may decide it", denied)
+			if refused := broker.refused(); len(refused) != 0 {
+				t.Errorf("the judge refused the request (%+v); want it handed to its person, who may decide it", refused)
 			}
 			if len(dispatch.got()) != 0 {
 				t.Errorf("Dispatch got %v; want no read: the project check stops the run before the issue", dispatch.got())
-			}
-			if got := machine.projectsAsked(); !slices.Equal(got, []string{testSecret}) {
-				t.Errorf("the judge asked the project of %v; want %s alone", got, testSecret)
-			}
-			if got := machine.reasonsAsked(); !slices.Equal(got, []string{pending().Reason}) {
-				t.Errorf("the judge asked the project with reasons %q; want the request's own signed reason, whose issue keys can make it a private project's", got)
 			}
 		})
 	}
 }
 
 // TestTheJudgeOfAnUntaggedRequestAsksDispatchNothingNew: a request for a secret of no private
-// project passes the project check and goes on exactly as before it existed — the six checks
-// in their order, the issue and spec reads it always made and no other Dispatch route, and the
-// model's grant applied.
+// project passes the project check and goes on exactly as before it existed — the six checks in
+// their order, then the issue check (R10) and the target check (R12), then the admitted check, the
+// issue read's four GETs (the issue, its spec, its plan and its asks) and no other Dispatch route,
+// and the model's grant posted.
 func TestTheJudgeOfAnUntaggedRequestAsksDispatchNothingNew(t *testing.T) {
-	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
-	New(t.Context(), testOptions(t, dispatch, model, machine)).consider(t.Context(), pending())
+	dispatch, model, broker := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, grantReason)), newBroker()
+	New(t.Context(), testOptions(t, dispatch, model, broker)).consider(t.Context(), broker.request(pending()))
 
-	applied, logged := machine.rows()
-	if len(applied) != 1 || len(logged) != 0 {
-		t.Fatalf("the run applied %d decisions and logged %d rows; want the approval applied", len(applied), len(logged))
-	}
-	checks, ok := applied[0]["checks"].([]check)
-	if !ok {
-		t.Fatalf("the row's checks are %T", applied[0]["checks"])
+	granted, handedOver := broker.rows()
+	if len(granted) != 1 || len(handedOver) != 0 {
+		t.Fatalf("the run posted %d grants and %d hand-overs; want the grant", len(granted), len(handedOver))
 	}
 	var names []string
-	for _, c := range checks {
+	for _, c := range granted[0].Checks {
 		names = append(names, c.Check)
 		if !c.Passed {
 			t.Errorf("check %s failed: %s", c.Check, c.Detail)
 		}
 	}
-	want := []string{checkJudgeTag, checkLifetime, checkPolicy, checkAdmin, checkWithheld, checkProject}
+	want := []string{checkJudgeTag, checkLifetime, checkPolicy, checkAdmin, checkWithheld, checkProject, checkIssue, checkTarget, checkAdmitted}
 	if !slices.Equal(names, want) {
-		t.Errorf("the run made the checks %v; want %v, the project check after withheld and before the Dispatch reads", names, want)
+		t.Errorf("the run made the checks %v; want %v: the six, then the issue and target checks after the Dispatch reads, and the admitted check last", names, want)
 	}
-	for _, call := range dispatch.got() {
-		if !strings.HasPrefix(call.path, "/api/v1/issues/") {
-			t.Errorf("Dispatch got %s %s; want only the issue and spec reads the judge always made", call.method, call.path)
-		}
-	}
-	if len(dispatch.got()) != 2 {
-		t.Errorf("Dispatch got %d requests; want the issue read and the spec read: %v", len(dispatch.got()), dispatch.got())
+	if got, want := sortedCalls(dispatch.got()), issueReads("Bearer projected-token"); !slices.Equal(got, want) {
+		t.Errorf("Dispatch got %+v; want only the issue read's four GETs, %+v", got, want)
 	}
 }

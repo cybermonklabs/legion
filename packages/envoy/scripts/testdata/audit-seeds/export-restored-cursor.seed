@@ -1,0 +1,4 @@
+# check: c-export-fence
+# must pass: replay-reconciles
+# must pass: seed-fault-observed
+# seed: export-restored-cursor

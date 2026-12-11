@@ -1,0 +1,15 @@
+# check: c-export-fence
+# must fail: page-bound-holds
+--- a/packages/envoy/internal/cipher/api/handlers_grantlog.go
++++ b/packages/envoy/internal/cipher/api/handlers_grantlog.go
+@@ -118,7 +118,9 @@
+ 	if wait < 0 {
+ 		panic(fmt.Sprintf("api: a grant-log page wait of %s: it is zero or more", wait))
+ 	}
+-	return &grantLogPages{places: make(chan struct{}, bound), wait: wait, timers: timers, series: series}
++	// Fault: one place more than the bound, so one page more than the bound builds at once; the
++	// exported bound the driver reads is unchanged.
++	return &grantLogPages{places: make(chan struct{}, bound+1), wait: wait, timers: timers, series: series}
+ }
+ 
+ // errNoGrantLogPlace is take's answer for a page whose wait ended with every place still taken.

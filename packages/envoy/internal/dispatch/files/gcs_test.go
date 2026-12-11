@@ -12,13 +12,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/gcstest"
 )
 
 // gcsStore serves a fake bucket and opens the store over it with files.NewGCS, the constructor a
 // deployment runs, pointed at the fake.
-func gcsStore(t *testing.T, bucket string) (*files.GCS, *filestest.GCS) {
+func gcsStore(t *testing.T, bucket string) (*files.GCS, *gcstest.GCS) {
 	t.Helper()
-	fake := filestest.ServeGCS(t, testBucket)
+	fake := gcstest.ServeGCS(t, testBucket)
 	store, err := files.NewGCS(context.Background(), bucket, fake.ClientOptions()...)
 	if err != nil {
 		t.Fatalf("NewGCS: %v", err)

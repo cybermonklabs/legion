@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `envoy-broker` commits each complete observed policy snapshot as a revision under one database head (migration `0059_policy_revisions`) before it serves that policy, and records `policy_revision` on each request's creation, terminal decision, `grant.used` row and `broker: released a grant` line. Each committed revision writes one `policy.changed` audit row for each served name whose owner, tier, requesters, max-grant or judge changed, holding every changed field of that name, with JSON null for the absent side of an added or removed name. Each adoption of a revision logs `broker: policy revision` with one `identity` field, the canonical head identity, and `broker_policy_revision` reports the adopted revision. At boot a pod checks its profile generation, file digest and configuration digest against the head: a lower generation, or an equal one with a different file or configuration, fails startup naming both identities. A first load whose start head moves on three attempts fails startup with `broker: the policy head moved on all three initial loads`.
+time: 2026-12-07T00:32:50Z
+custom:
+  Issue: INFRA-6454

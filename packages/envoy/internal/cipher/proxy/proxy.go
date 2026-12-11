@@ -42,13 +42,17 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
 	"golang.org/x/sync/semaphore"
 
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
@@ -139,6 +143,11 @@ type Options struct {
 	// Grants is the broker's own reads, in production a *requests.Machine: the grant behind a
 	// connection, its values, the policy version and the airlock's rules.
 	Grants GrantSource
+	// Incarnation is the broker process's UUID, shared with its grant.used releases.
+	Incarnation string
+	// Policy captures the immutable snapshot whose rules decide each bound call and whose
+	// identity and fingerprints its evidence records. The broker supplies Current.Get.
+	Policy func() *policy.Set
 	// Hold is the check of whether Dispatch holds a person's credentials until they sign in
 	// again (hold.Gate.Decide). Nil is a broker with no Dispatch to ask, which holds nobody.
 	Hold *hold.Gate
@@ -180,7 +189,14 @@ type Options struct {
 	// certificate authority its own (AuthorityOptions.Clock), by which it signs leaves and renews
 	// its intermediate. Nil is clock.Real. A test hands it a clocktest.Fake and moves it, rather
 	// than waiting out a token's life, an idle window or the watch interval.
+	// The process evidence marks are scheduled on a clock of their own (evidenceClock).
 	Clock clock.Clock
+	// evidenceClock is the clock the process evidence marks are scheduled on (startEvidence),
+	// one every evidenceMarkInterval from the start. Nil is clock.Real whatever Clock is: the
+	// marks are the process's own, not a connection's or a decision's, so a test that waits
+	// for the timers armed on Clock sees none of theirs. It is no setting of the broker's:
+	// only this package's tests set it (newEvidenceRig).
+	evidenceClock clock.Clock
 	// Resolve answers the addresses a host has: the ones the refusal reads and the ones the
 	// dial opens a socket to (checkedAddresses); nil is net.DefaultResolver's lookup. So a
 	// host that resolves here reaches whatever this answers for it, and nothing below looks
@@ -250,14 +266,26 @@ type Options struct {
 // Server is the broker's proxy port: one HTTP CONNECT proxy whose password is a placeholder of a
 // live grant.
 type Server struct {
-	grants GrantSource
-	hold   *hold.Gate
-	ca     *Authority
-	idle   time.Duration
-	watch  time.Duration
-	log    *slog.Logger
-	dial   func(ctx context.Context, network, addr string) (net.Conn, error)
-	clock  clock.Clock
+	grants          GrantSource
+	policy          func() *policy.Set
+	incarnation     string
+	seq             atomic.Int64
+	evidenceStop    chan struct{}
+	evidenceDone    chan struct{}
+	stopEvidence    sync.Once
+	evidenceStarted atomic.Bool
+	evidenceMu      sync.Mutex
+	boundCalls      sync.WaitGroup
+	hold            *hold.Gate
+	ca              *Authority
+	idle            time.Duration
+	watch           time.Duration
+	log             *slog.Logger
+	dial            func(ctx context.Context, network, addr string) (net.Conn, error)
+	clock           clock.Clock
+	// evidenceClock is Options.evidenceClock, and clock.Real for a proxy given none: what the
+	// process evidence marks are scheduled on (startEvidence), never clock.
+	evidenceClock clock.Clock
 	// dpopKey is Options.DPoPKey.
 	dpopKey *ecdsa.PrivateKey
 	// grantReadBound is how long the grant reads and the hold check of one proxied request may
@@ -368,6 +396,11 @@ type connInfo struct {
 	// reads, serveBound replaces it with the grant that request is handled for (handledFor),
 	// which the call's line, its dials and its watcher read.
 	grant requests.AirlockConnection
+	// These belong to the copy of one bound request, not the connection shared by its streams.
+	policy         *policy.Set
+	rules          proxyrules.Rules
+	request        *proxyrules.Request
+	upstreamStatus int
 	// handledBy is a placeholder of the grant one request on this connection is handled for,
 	// when that is another live grant of the connection's enrollment than the one password
 	// proves (handledFor), and "" otherwise: the watcher of the call reads that grant again by it
@@ -393,6 +426,10 @@ type decryptedKey struct{}
 func New(o Options) *Server {
 	s := &Server{
 		grants:         o.Grants,
+		policy:         o.Policy,
+		incarnation:    o.Incarnation,
+		evidenceStop:   make(chan struct{}),
+		evidenceDone:   make(chan struct{}),
 		hold:           o.Hold,
 		ca:             o.CA,
 		idle:           o.Idle,
@@ -401,6 +438,7 @@ func New(o Options) *Server {
 		answers:        o.Answers,
 		dial:           o.Dial,
 		clock:          o.Clock,
+		evidenceClock:  o.evidenceClock,
 		dpopKey:        o.DPoPKey,
 		resolve:        o.Resolve,
 		clusterRanges:  o.ClusterRanges,
@@ -412,6 +450,9 @@ func New(o Options) *Server {
 		open:           map[io.Closer]struct{}{},
 		values:         map[string]*grantValues{},
 		access:         map[accessKey]*accessHeld{},
+	}
+	if s.incarnation == "" {
+		s.incarnation = uuid.NewString()
 	}
 	if o.HashBudget <= 0 {
 		o.HashBudget = hashedBodyBudget
@@ -429,6 +470,9 @@ func New(o Options) *Server {
 	}
 	if s.clock == nil {
 		s.clock = clock.Real()
+	}
+	if s.evidenceClock == nil {
+		s.evidenceClock = clock.Real()
 	}
 	if s.watch <= 0 {
 		s.watch = watchInterval
@@ -546,6 +590,7 @@ func innerProtocols() *http.Protocols {
 // http.Server.Serve returns, http.ErrServerClosed for a drained proxy among it.
 func (s *Server) Serve(ln net.Listener) error {
 	s.serveOne.Do(func() {
+		s.startEvidence()
 		go func() {
 			// The inner server ends with the channel listener the drain closes, so its own
 			// ErrServerClosed and net.ErrClosed are the drain and say nothing.
@@ -565,6 +610,27 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		err = innerErr
 	}
 	s.closeOpen()
+	if err == nil {
+		finished := make(chan struct{})
+		go func() {
+			s.boundCalls.Wait()
+			close(finished)
+		}()
+		select {
+		case <-finished:
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
+	}
+	if s.evidenceStarted.Load() {
+		s.stopEvidence.Do(func() {
+			close(s.evidenceStop)
+			<-s.evidenceDone
+			if err == nil {
+				s.logProcessEvidence(audit.EvidenceStopMessage)
+			}
+		})
+	}
 	return err
 }
 
@@ -673,6 +739,12 @@ func (s *Server) grantReads(ctx context.Context) (context.Context, context.Cance
 // failure says the grant has ended.
 const grantUnreadable = "the broker could not read this grant just now; make the call again"
 
+// policyStale is what a command is told when the broker process that read its grant could not
+// use the committed policy revision (policy.ErrPolicyStale): nothing of the grant was decided or
+// released, and the call can be made again. It names no revision or digest, which the WARN line
+// holds.
+const policyStale = "the broker's policy is behind the committed policy revision, so nothing was released; make the call again shortly"
+
 // The codes of a grant read's answers (grantRefusal): the API port's own code where it answers
 // the same refusal of a grant's release (api's grantValues), and one of this port's own for a
 // refusal the API port names no code for and for a read that did not happen.
@@ -689,6 +761,7 @@ const (
 	codeMintedOnly         = "MINTED_ONLY"
 	codeGrantRefused       = "GRANT_REFUSED"
 	codeGrantUnreadable    = "GRANT_UNREADABLE"
+	codePolicyStale        = "POLICY_STALE"
 )
 
 // grantRefusal is the status, the code and the words one failed grant read is answered with,
@@ -719,6 +792,12 @@ const (
 //     session's person a restricted member (*projectaccess.MemberKindUncheckable) is 503 in its
 //     own fixed words under the code the API port answers it with: nothing is released while
 //     that cannot be told, and the call can be made again.
+//   - A read of a broker process that could not use the committed policy revision, after the one
+//     catch-up load it may take (policy.ErrPolicyStale), is 503 POLICY_STALE, the API port's
+//     code, in fixed words, with the error in a WARN line: nothing about the grant was decided or
+//     released, and the call can be made again, on this process once it has the revision or on
+//     another. It is no refusal of the grant (requests.IsRefusal leaves it out), so it is never
+//     the 403 a refusal is.
 //   - Everything left is a read that did not happen - a database that did not answer, most of
 //     them - and is 503 and grantUnreadable, with the error itself in the log, where it is
 //     wanted: a failed read is no proof that a grant ended, and a database failover must not
@@ -741,6 +820,9 @@ func (s *Server) grantRefusal(ctx context.Context, read string, err error) (int,
 				"read", read, "person", uncheckable.Person, "error", uncheckable.Err)
 		}
 		return http.StatusServiceUnavailable, projectaccess.UncheckableCode, uncheckable.Error()
+	case errors.Is(err, policy.ErrPolicyStale):
+		s.log.Warn("airlock proxy: the broker's policy is behind the committed revision, so the grant was not read", "read", read, "error", err)
+		return http.StatusServiceUnavailable, codePolicyStale, policyStale
 	case errors.Is(err, requests.ErrGrantNotLive):
 		return http.StatusProxyAuthRequired, codeGrantNotLive, err.Error()
 	case errors.Is(err, requests.ErrAirlockNoNames):

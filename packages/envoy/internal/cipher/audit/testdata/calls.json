@@ -1,0 +1,119 @@
+[
+  {
+    "insertId": "0000000000000001",
+    "jsonPayload": {
+      "allowed": true,
+      "answer_id": "00000000000000000000000000000001",
+      "enrollment": "00000000-0000-4000-8000-000000000001",
+      "grant": "00000000-0000-4000-8000-000000000002",
+      "host": "api.github.com",
+      "issue": "ACME-1",
+      "message": "airlock proxy: a call to a bound host",
+      "method": "POST",
+      "path": "/graphql",
+      "secret": "ACME_GITHUB_READ",
+      "status": 200,
+      "time": "2026-12-07T18:08:40.895351585Z",
+      "upstream_status": 200,
+      "way": "mint"
+    },
+    "labels": {
+      "compute.googleapis.com/resource_name": "gk3-example-cluster-pool-00000000-0000",
+      "k8s-pod/app": "envoy-broker",
+      "k8s-pod/pod-template-hash": "0000000000",
+      "k8s-pod/topology_kubernetes_io/region": "example-region1",
+      "k8s-pod/topology_kubernetes_io/zone": "example-region1-a",
+      "logging.gke.io/top_level_controller_name": "envoy-broker",
+      "logging.gke.io/top_level_controller_type": "Deployment"
+    },
+    "logName": "projects/example-project/logs/stderr",
+    "receiveTimestamp": "2026-12-07T18:08:41.819259735Z",
+    "resource": {
+      "labels": {
+        "cluster_name": "example-cluster",
+        "container_name": "envoy-broker",
+        "location": "example-region1",
+        "namespace_name": "example-namespace",
+        "pod_name": "envoy-broker-0000000000-aaaaa",
+        "project_id": "example-project"
+      },
+      "type": "k8s_container"
+    },
+    "severity": "INFO",
+    "timestamp": "2026-12-07T18:08:40.895651096Z"
+  },
+  {
+    "insertId": "0000000000000002",
+    "jsonPayload": {
+      "message": "broker: edge request",
+      "method": "GET",
+      "path": "/healthz",
+      "protocol": "HTTP/1.1",
+      "status": 200,
+      "time": "2026-12-07T18:08:38.306222392Z",
+      "user_agent": "GoogleHC/1.0",
+      "x_forwarded_for": ""
+    },
+    "labels": {
+      "compute.googleapis.com/resource_name": "gk3-example-cluster-pool-00000000-0000",
+      "k8s-pod/app": "envoy-broker",
+      "k8s-pod/pod-template-hash": "0000000000",
+      "k8s-pod/topology_kubernetes_io/region": "example-region1",
+      "k8s-pod/topology_kubernetes_io/zone": "example-region1-a",
+      "logging.gke.io/top_level_controller_name": "envoy-broker",
+      "logging.gke.io/top_level_controller_type": "Deployment"
+    },
+    "logName": "projects/example-project/logs/stderr",
+    "receiveTimestamp": "2026-12-07T18:08:41.819259735Z",
+    "resource": {
+      "labels": {
+        "cluster_name": "example-cluster",
+        "container_name": "envoy-broker",
+        "location": "example-region1",
+        "namespace_name": "example-namespace",
+        "pod_name": "envoy-broker-0000000000-aaaaa",
+        "project_id": "example-project"
+      },
+      "type": "k8s_container"
+    },
+    "severity": "INFO",
+    "timestamp": "2026-12-07T18:08:38.306409518Z"
+  },
+  {
+    "insertId": "0000000000000003",
+    "jsonPayload": {
+      "message": "broker: edge request",
+      "method": "GET",
+      "path": "/healthz",
+      "protocol": "HTTP/1.1",
+      "status": 200,
+      "time": "2026-12-07T18:08:36.615481303Z",
+      "user_agent": "GoogleHC/1.0",
+      "x_forwarded_for": ""
+    },
+    "labels": {
+      "compute.googleapis.com/resource_name": "gk3-example-cluster-pool-00000000-0000",
+      "k8s-pod/app": "envoy-broker",
+      "k8s-pod/pod-template-hash": "0000000000",
+      "k8s-pod/topology_kubernetes_io/region": "example-region1",
+      "k8s-pod/topology_kubernetes_io/zone": "example-region1-a",
+      "logging.gke.io/top_level_controller_name": "envoy-broker",
+      "logging.gke.io/top_level_controller_type": "Deployment"
+    },
+    "logName": "projects/example-project/logs/stderr",
+    "receiveTimestamp": "2026-12-07T18:08:37.376202543Z",
+    "resource": {
+      "labels": {
+        "cluster_name": "example-cluster",
+        "container_name": "envoy-broker",
+        "location": "example-region1",
+        "namespace_name": "example-namespace",
+        "pod_name": "envoy-broker-0000000000-aaaaa",
+        "project_id": "example-project"
+      },
+      "type": "k8s_container"
+    },
+    "severity": "INFO",
+    "timestamp": "2026-12-07T18:08:36.615806553Z"
+  }
+]

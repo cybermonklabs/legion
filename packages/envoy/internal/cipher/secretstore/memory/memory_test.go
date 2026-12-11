@@ -72,7 +72,7 @@ func TestFailHoldsUntilCleared(t *testing.T) {
 		}
 	}
 	store.Fail("read", nil)
-	if value, err := store.Read(ctx, source, secretstore.ReadOptions{}); err != nil || value != "v" {
+	if value, err := store.Read(ctx, source, secretstore.ReadOptions{}); err != nil || value.Text != "v" {
 		t.Fatalf("Read after Fail(read, nil) = %q, %v; want the value", value, err)
 	}
 	if got := store.Calls("read"); got != 4 {

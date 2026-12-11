@@ -11,12 +11,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/assignees"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
-	"github.com/sjawhar/envoy/internal/cipher/judge"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -115,9 +115,8 @@ func localCluster(t *testing.T) *oidctest.Issuer {
 // TestTheRequestMachineCarriesWhoIsResponsible pins the two things the broker hands the request
 // decisions to find the person a shared secret's request is listed for: each fleet's person by
 // account (BROKER_VM_EXCHANGE_ACCOUNTS, read through the identity registry's policy), an entry
-// that names none naming nobody, and the broker's one read of Dispatch (judgeDispatch), which
-// answers a Legion pod's issue's assignee, only where BROKER_JUDGE_DISPATCH_URL is set, and is
-// the very read main gives the model judge.
+// that names none naming nobody, and the broker's read of a Legion pod's issue's assignee
+// (assigneesReader, internal/cipher/assignees), only where BROKER_JUDGE_DISPATCH_URL is set.
 func TestTheRequestMachineCarriesWhoIsResponsible(t *testing.T) {
 	t.Parallel()
 	const otherAccount = "example-other@example-project.iam.gserviceaccount.com"
@@ -125,8 +124,8 @@ func TestTheRequestMachineCarriesWhoIsResponsible(t *testing.T) {
 		"BROKER_VM_SERVICES":          "example-fleet=" + exampleVMAccount + " example-fleet=" + otherAccount,
 		"BROKER_VM_EXCHANGE_ACCOUNTS": exampleVMAccount + "=ACME=ada@example.com",
 	})
-	if dispatch := judgeDispatch(cfg); dispatch != nil {
-		t.Fatalf("judgeDispatch = %#v with no BROKER_JUDGE_DISPATCH_URL; want none", dispatch)
+	if reader := assigneesReader(cfg); reader != nil {
+		t.Fatalf("assigneesReader = %#v with no BROKER_JUDGE_DISPATCH_URL; want none", reader)
 	}
 	policy := openIdentities(t, cfg).Policy()
 	for account, want := range map[string]string{exampleVMAccount: "ada@example.com", otherAccount: ""} {
@@ -134,20 +133,20 @@ func TestTheRequestMachineCarriesWhoIsResponsible(t *testing.T) {
 			t.Fatalf("the policy's person of %s = %q, want %q", account, person, want)
 		}
 	}
-	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, judgeDispatch(cfg), nil)
+	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, assigneesReader(cfg), nil)
 	if m.Assignees != nil {
 		t.Fatalf("request Machine's Assignees = %#v with no BROKER_JUDGE_DISPATCH_URL; want none", m.Assignees)
 	}
 
 	cfg.JudgeDispatchURL = "https://dispatch.internal.example"
 	cfg.JudgeDispatchTokenFile = filepath.Join(t.TempDir(), "dispatch-token")
-	dispatch := judgeDispatch(cfg)
-	if dispatch == nil || dispatch.BaseURL != cfg.JudgeDispatchURL || dispatch.Account == nil {
-		t.Fatalf("judgeDispatch = %#v; want a read of Dispatch at %s", dispatch, cfg.JudgeDispatchURL)
+	reader := assigneesReader(cfg)
+	if reader == nil || reader.BaseURL != cfg.JudgeDispatchURL || reader.Account == nil {
+		t.Fatalf("assigneesReader = %#v; want a read of Dispatch at %s", reader, cfg.JudgeDispatchURL)
 	}
-	m = newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, dispatch, nil)
-	if got, ok := m.Assignees.(*judge.Dispatch); !ok || got != dispatch {
-		t.Fatalf("request Machine's Assignees = %#v; want the one read of Dispatch judgeDispatch built, %p", m.Assignees, dispatch)
+	m = newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, reader, nil)
+	if got, ok := m.Assignees.(*assignees.Reader); !ok || got != reader {
+		t.Fatalf("request Machine's Assignees = %#v; want the assignee reader assigneesReader built, %p", m.Assignees, reader)
 	}
 }
 

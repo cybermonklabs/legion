@@ -34,7 +34,7 @@ type slowStore struct {
 	reads *atomic.Int64
 }
 
-func (s slowStore) Read(ctx context.Context, source string, options secretstore.ReadOptions) (string, error) {
+func (s slowStore) Read(ctx context.Context, source string, options secretstore.ReadOptions) (secretstore.Value, error) {
 	s.reads.Add(1)
 	s.clock.Advance(s.took)
 	return s.Reader.Read(ctx, source, options)

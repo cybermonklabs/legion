@@ -36,6 +36,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -77,7 +78,11 @@ func TestTheApproverRoutesGiveARestrictedMemberNothing(t *testing.T) {
 	judgedGrant := func(t *testing.T, box string) string {
 		t.Helper()
 		held := ts.askPrivate(t, box, "SHARED_KEY")
-		judged, err := ts.machine.ApplyJudgeDecision(t.Context(), *held.RecordID, hiddenJudgeModel, map[string]any{"verdict": "grant"})
+		_, digest, err := ts.machine.RecordScope(t.Context(), *held.RecordID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		judged, err := ts.machine.ApplyJudgeDecision(t.Context(), *held.RecordID, hiddenJudgeModel, audit.Judged{Verdict: "grant"}, digest)
 		if err != nil || judged.GrantID == "" {
 			t.Fatalf("the judge's approval of SHARED_KEY on %s while PRIV is public = %+v, %v; want a grant", box, judged, err)
 		}
@@ -106,7 +111,11 @@ func TestTheApproverRoutesGiveARestrictedMemberNothing(t *testing.T) {
 		req := ts.askPrivate(t, "box-"+name, name)
 		secret := name + "-" + t.Name()
 		ts.pageSession(t, person, secret, &store.IssuerSubject{Issuer: "https://accounts.google.com", Subject: "sub-" + person})
-		decision, err := ts.machine.ApplyPageDecision(t.Context(), *req.RecordID, true, store.BrowserSessionRef{Hash: sha256.Sum256([]byte(secret)), Login: person})
+		_, digest, err := ts.machine.RecordScope(t.Context(), *req.RecordID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decision, err := ts.machine.ApplyPageDecision(t.Context(), *req.RecordID, true, store.BrowserSessionRef{Hash: sha256.Sum256([]byte(secret)), Login: person}, digest)
 		if err != nil || decision.GrantID == "" {
 			t.Fatalf("the existing approval by %s = %+v, %v; want a grant", person, decision, err)
 		}

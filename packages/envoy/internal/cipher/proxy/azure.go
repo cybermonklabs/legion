@@ -313,6 +313,7 @@ func (s *Server) exchangeToken(w http.ResponseWriter, info connInfo, r *http.Req
 		s.refuse(w, r, info.callFor(chosen), http.StatusBadGateway, codeExchangeFailed, "the exchange of this grant's federated token could not be made at "+x.Endpoint+": "+err.Error())
 		return
 	}
+	info.upstreamStatus = status
 	if status != http.StatusOK {
 		// The endpoint's own status, with the broker's own words: the endpoint's answer to a
 		// refused exchange names the tenant and the application, and none of it is read out.
@@ -351,7 +352,10 @@ func (s *Server) exchangeToken(w http.ResponseWriter, info connInfo, r *http.Req
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(document)
-	s.log.Info(callMessage, s.callFields(answerOf(w).ID(), info.callFor(chosen), r, http.StatusOK, "")...)
+	line := s.airlockCall(answerOf(w).ID(), info.callFor(chosen), r, http.StatusOK, "")
+	line.UpstreamStatus = status
+	line.JudgeEvidence = s.callEvidence(w, info.callFor(chosen), r, http.StatusOK, status)
+	s.logCall(callMessage, line)
 }
 
 // azureAccess is the real access token behind an azure-access slot: the one this pod holds for

@@ -1,0 +1,13 @@
+-- packages/envoy/internal/cipher/store/migrations/20261207193644_request_secrets_target_locations.up.sql
+-- A request may name a target of a kind beyond GitHub's (R12): an Azure resource group, a Google
+-- project or a Tailscale device, each the one location its signed request names
+-- (record.AuthorizationDetail.Target). Each name a request names records that location as the
+-- request was made, as 0041's columns record a GitHub target: a release answers it as the grant's
+-- locations, and a live grant or a pending request is used again only for a request of the same
+-- target (requests.sameTarget).
+--
+-- target_locations is that one location, and null for a GitHub target, which target_account and
+-- target_repositories hold, for a name that names no target, and for every row written before
+-- this migration. The column is nullable and has no default, so adding it rewrites no row and the
+-- release before this one, which writes none, still inserts as it did.
+alter table request_secrets add column if not exists target_locations text[] null;

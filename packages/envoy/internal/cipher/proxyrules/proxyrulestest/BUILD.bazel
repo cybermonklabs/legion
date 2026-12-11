@@ -8,12 +8,14 @@ go_library(
         "github.go",
         "model.go",
         "stands.go",
+        "targets.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/placeholder",
+        "//packages/envoy/internal/cipher/record",
     ],
 )
 
@@ -23,10 +25,10 @@ go_test(
         "airlocktest_test.go",
         "castand_test.go",
         "github_test.go",
+        "targets_test.go",
     ],
     embed = [":proxyrulestest"],
     deps = [
-        "//packages/envoy/agentloop",
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/judge",
         "//packages/envoy/internal/cipher/secrets",

@@ -1,9 +1,10 @@
 // packages/envoy/internal/cipher/requests/target.go
-// A request's target (record.Target) against the GitHub profile it narrows: the scope a release
-// of the profile mints for it (gitHubScope), the refusal Create and an approval make of a target
-// the profile cannot serve (checkTarget), and the words such a refusal names the profile in
-// (profileWords). The release (machine_read.go), Create and an approval (machine_state.go) and
-// Create's check mint (profile_check.go) all read a target through these.
+// A request's target (record.Target) against the name it narrows: the kind of target the name
+// declares (policy.Secret.TargetKind), the scope a release of a GitHub profile mints for it
+// (gitHubScope), the refusal Create and an approval make of a target the name cannot take
+// (checkTarget), and the words such a refusal names the profile in (profileWords). The release
+// (machine_read.go), Create and an approval (machine_state.go) and Create's check mint
+// (profile_check.go) all read a target through these.
 package requests
 
 import (
@@ -38,22 +39,29 @@ import (
 // profile's without regard to case, as GitHub matches repository names (secrets' heldBy), and the
 // scope names it as the profiles file writes it, so the minter is asked for the profile's own
 // words; for a profile that names no repository it names it as the target does. A target outside
-// the profile and a target on a name with no github block are refused (ErrTargetRefused), naming
+// the profile and a GitHub target on a name with no github block that declares no GitHub target
+// kind are refused (ErrTargetRefused), naming
 // the target (record.Target.String) and the profile's accounts and repositories: Create answers
 // that refusal before anybody is asked (checkTarget), and a release mints nothing for it. A
 // profile served from a github-installations secret (policy.TypeGitHubInstallations) hands over
 // tokens a minter made ahead of the request, which cannot be cut once they are minted, so a
 // target of it names its account alone, and one naming repositories is refused
-// (ErrTargetRepositoriesRefused).
+// (ErrTargetRepositoriesRefused). A name with no github block that declares the kind
+// github-repository (policy.TagTarget) takes a GitHub target and mints no scope for it: what it
+// releases is held to the target where it is spent. A target of another kind than GitHub's mints
+// no GitHub scope, so a profile with a github block refuses it rather than mint its whole scope.
 func gitHubScope(name string, served policy.Secret, target record.Target) (*secrets.GitHubScope, error) {
 	profile := served.Profile
 	if profile == nil || profile.GitHub == nil {
-		if target.Account != "" {
+		if target.Account != "" && served.TargetKind != record.TargetGitHubRepository {
 			return nil, fmt.Errorf("%w: %s has no github block, so it names no GitHub account or repository a target could narrow", ErrTargetRefused, name)
 		}
 		return nil, nil
 	}
 	block := profile.GitHub
+	if target.Resource.Kind != "" {
+		return nil, fmt.Errorf("%w: %s mints GitHub tokens, and a target of kind %s narrows none of them", ErrTargetRefused, name, target.Resource.Kind)
+	}
 	if block.Value == githubname.ValueApp && target.Account != "" {
 		return nil, fmt.Errorf("%w: %s: the App's JSON Web Token is the whole App's, and no target narrows it", ErrTargetRefused, name)
 	}
@@ -119,14 +127,28 @@ func gitHubScope(name string, served policy.Secret, target record.Target) (*secr
 // served with it. target is the target the request's signed locations name, the zero
 // record.Target for none; set is the snapshot Create or the approval evaluates names against. A
 // name set does not serve is passed over, since the evaluation answers it with the policy's own
-// error. Every refusal is gitHubScope's, the rule the release mints by: a target outside a name's
-// profile, a target on a name with no github block or on an app profile, and no target on a
-// value-token profile of several accounts. Nobody is asked to approve a release that rule refuses.
+// error. A name that declares a target kind (policy.Secret.TargetKind) takes a target of that
+// kind alone, and a name that declares none takes no target of a kind beyond GitHub's; no target
+// at all is refused nowhere here, since the judge hands such a request for a judged name to its
+// person. Every other refusal is gitHubScope's, the rule the release mints by: a target outside a
+// name's profile, a GitHub target on a name that has no github block and declares no GitHub
+// kind, a target on an app profile, and no target on a value-token profile of several accounts.
+// Nobody is asked to approve a release that rule refuses.
 func checkTarget(set *policy.Set, names []string, target record.Target) error {
 	for _, name := range names {
 		served, ok := set.Secrets[name]
 		if !ok {
 			continue
+		}
+		if served.Candidate() && target.Kind() == "" {
+			return fmt.Errorf("%w: %s is a candidate and requires its signed target", ErrTargetRequired, name)
+		}
+		switch kind := target.Kind(); {
+		case kind == "":
+		case served.TargetKind != "" && kind != served.TargetKind:
+			return fmt.Errorf("%w: %s takes a target of kind %s, and the request names %s, of kind %s", ErrTargetRefused, name, served.TargetKind, target.String(), kind)
+		case served.TargetKind == "" && kind != record.TargetGitHubRepository:
+			return fmt.Errorf("%w: %s declares no target kind, so it takes no target of kind %s", ErrTargetRefused, name, kind)
 		}
 		if _, err := gitHubScope(name, served, target); err != nil {
 			return err

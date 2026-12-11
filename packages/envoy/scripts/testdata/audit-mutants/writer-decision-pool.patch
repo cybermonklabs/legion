@@ -1,0 +1,32 @@
+# check: c-one-writer
+# scenario: head
+# must fail: decision-atomic
+# must pass: source-one-writer
+# must pass: release-no-value-session
+# must pass: release-no-value-airlock
+--- a/packages/envoy/internal/cipher/requests/machine_state.go
++++ b/packages/envoy/internal/cipher/requests/machine_state.go
+@@ -2879,9 +2879,22 @@
+ 		judged = who.judgedRow(next)
+ 		events = append(events, audit.RequestJudged{EnrollmentID: enr.ID, RequestID: requestID, GrantID: grantID, Actor: who.actor(), Judged: judged})
+ 	}
+-	if err := store.AppendAudit(ctx, tx, events...); err != nil {
++	auditTx := tx
++	if !who.isJudge() {
++		auditTx, err = m.Store.Pool.Begin(ctx)
++		if err != nil {
++			return Decision{}, false, err
++		}
++		defer auditTx.Rollback(ctx)
++	}
++	if err := store.AppendAudit(ctx, auditTx, events...); err != nil {
+ 		return Decision{}, false, err
+ 	}
++	if !who.isJudge() {
++		if err := auditTx.Commit(ctx); err != nil {
++			return Decision{}, false, err
++		}
++	}
+ 	if m.testHoldCommit != nil {
+ 		if err := m.testHoldCommit(tx.Conn().PgConn().PID()); err != nil {
+ 			return Decision{}, false, err

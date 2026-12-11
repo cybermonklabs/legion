@@ -42,12 +42,12 @@ import (
 //     that is no proxy request, and the reason in both its forms that quote the host - a CONNECT
 //     target that is no host and port (r.Host), and a name that does not resolve
 //     (checkedAddresses' error), on a CONNECT and on a plain proxy request;
-//   - of a call's line (callFields), the method of a call whose grant read did not happen and the
+//   - of a call's line (logCall), the method of a call whose grant read did not happen and the
 //     path of a call the proxy carried;
-//   - of a joined connection's line (watchCarried, through callFields), the method of an upgrade
+//   - of a joined connection's line (watchCarried, through logCall), the method of an upgrade
 //     whose entry allows any method (Allow nil) and the path of one under the allowed prefix,
 //     each joined and then closed by a grant that stopped carrying it;
-//   - of a cut call's line (watchCarried, through callFields), the method and the path of a call
+//   - of a cut call's line (watchCarried, through logCall), the method and the path of a call
 //     whose answer streams, under the same two entries, each cut by a grant that stopped
 //     carrying it;
 //   - of a tunnel's line (logTunnel, through dialFields), the host of a CONNECT whose name
@@ -65,14 +65,15 @@ import (
 //
 // The cut is for the caller's text, never for the server's own. One row more panics a handler of
 // the inner server (serveBound, through the clock the rig hands the proxy, whose first reading
-// panics: panicsOnce), which net/http recovers and logs with the stack of the goroutine that
-// panicked. That line is the one record of where the panic happened, so it holds the first line
-// of net/http's text as its error, cut as every other error is, and the stack after it whole in
-// its stack field, which must name the handler that panicked; net/http bounds the stack it
-// writes, so the line still fits the entry. No other row's line holds a stack. That reading is
-// the one the read of the grant's values takes before it locks the proxy's held values
-// (valuesFor), so the row then makes a second call to the bound host, which must be answered: a
-// clock that panicked under that lock would leave it held, and every later call behind it.
+// once the row arms it panics: panicsOnce), which net/http recovers and logs with the stack of
+// the goroutine that panicked. That line is the one record of where the panic happened, so it
+// holds the first line of net/http's text as its error, cut as every other error is, and the
+// stack after it whole in its stack field, which must name the handler that panicked; net/http
+// bounds the stack it writes, so the line still fits the entry. No other row's line holds a
+// stack. That reading is the one the read of the grant's values takes before it locks the
+// proxy's held values (valuesFor), so the row then makes a second call to the bound host, which
+// must be answered: a clock that panicked under that lock would leave it held, and every later
+// call behind it.
 //
 // Each row writes its line through the broker's own JSON handler (logging.NewCloudHandler), reads
 // its length, and reads the field back as the first answer.FieldBytes bytes of the text it held,
@@ -182,6 +183,9 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 	// net/http's text for it, which names the client's address as handshakeError does.
 	const panicked = "the clock the panic row hands the proxy panicked"
 	var panicError string
+	// panicClock is the panic row's clock, which the row's send arms once the proxy has answered
+	// its CONNECT.
+	panicClock := &panicsOnce{Clock: clock.Real(), value: panicked}
 	// fields is every field of each line that holds the caller's text, each of which a row drives.
 	fields := map[string][]string{
 		answer.RefusalMessage: {"method", "host", "path", "correlation_id", "reason"},
@@ -312,9 +316,13 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 			}},
 		{name: "Go's HTTP server's error: a handler of the inner server that panics, whose stack the line keeps whole", message: netHTTPMessage, field: "error",
 			heldBy: func() string { return panicError }, frame: "github.com/sjawhar/envoy/internal/cipher/proxy.(*Server).serveBound(",
-			status: http.StatusOK, options: Options{Clock: &panicsOnce{Clock: clock.Real(), value: panicked}},
+			status: http.StatusOK, options: Options{Clock: panicClock},
 			send: func(t *testing.T, r *rig) *http.Response {
 				response, conn, _ := r.connectRaw(boundHost+":443", basic(workerPlaceholder))
+				// The row arms the clock the proxy decides by once the outer server has answered
+				// the CONNECT, so the clock's next reading, the one armed to panic, is the bound
+				// call's, in a handler of the inner server.
+				panicClock.arm()
 				// net/http names the client as the handshake row's line does, and the value the
 				// handler panicked with beside it.
 				panicError = fmt.Sprintf("http: panic serving %s: %s", conn.LocalAddr(), panicked)
@@ -440,18 +448,24 @@ func clientHelloOffering(suites []uint16) []byte {
 	return append(record, message...)
 }
 
-// panicsOnce is the panic row's clock: the clock under it, but for its first reading of the time,
-// which panics with value. On a bound call the proxy's first reading is the one valuesFor takes
-// before it locks the proxy's held values, so it is a handler of the inner server that panics,
-// and every later reading, a second call's among them, is the clock's own.
+// panicsOnce is the panic row's clock: the clock under it, but for its first reading of the time
+// once the row arms it, which panics with value. It is the clock the proxy decides by
+// (Options.Clock), and the row arms it once the proxy has answered its CONNECT, so no reading on
+// the way to that answer panics. On a bound call the proxy's first reading after that is the one
+// valuesFor takes before it locks the proxy's held values, so it is a handler of the inner server
+// that panics, and every later reading, a second call's among them, is the clock's own.
 type panicsOnce struct {
 	clock.Clock
 	value    any
+	armed    atomic.Bool
 	panicked atomic.Bool
 }
 
+// arm makes the clock's next reading of the time panic.
+func (c *panicsOnce) arm() { c.armed.Store(true) }
+
 func (c *panicsOnce) Now() time.Time {
-	if c.panicked.CompareAndSwap(false, true) {
+	if c.armed.Load() && c.panicked.CompareAndSwap(false, true) {
 		panic(c.value)
 	}
 	return c.Clock.Now()

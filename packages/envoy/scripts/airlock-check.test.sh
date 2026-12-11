@@ -160,6 +160,38 @@ for slug in gcloud-example-login gws-example-view-2 gws-example-admin-2; do
   grep -qFx "k7-fixture-$slug" "$work/k7-names"
 done
 jq -e -s 'length == 3 and all(.[]; type == "object" and .type == "authorized_user" and (.client_id | type == "string") and (.client_secret | type == "string") and (.refresh_token | type == "string"))' "$work/k7-google-logins" >/dev/null
+# k7's broker runs on the stack's database, where the stack's brokers committed the stack's file at
+# its generation, and one generation names one file: at that same generation the broker's first
+# load of its changed file is refused (policyrev.ErrConfiguration) and it ends before it listens. So
+# its file is the stack's at the next generation: 1 after a stack file that writes none, as
+# dev-airlock.sh's does, and 5 after one at 4.
+status=0
+output="generation $(jq -c '.generation' "$work/k7/profiles.json")"
+label="k7's profiles file is at generation 1, the one after a stack file that writes no generation (generation 0)"
+check test "$output" = "generation 1"
+output="$(
+  add_fake_secret() { :; }
+  jq '.generation = 4' "$AIRLOCK_PROFILES_FILE" >"$work/k7-profiles-4.json"
+  AIRLOCK_PROFILES_FILE="$work/k7-profiles-4.json" K7_CONSUMER_WORK_DIR="$work/k7-generation-4" k7_consumer_add_fixtures
+  printf 'generation %s, kinds %s' "$(jq -c '.generation' "$work/k7-generation-4/profiles.json")" "$(jq -c '[.kinds[].name]' "$work/k7-generation-4/profiles.json")"
+)"
+label="k7's profiles file is at generation 5 after a stack file at 4, with the consumers' kinds added"
+check test "$output" = 'generation 5, kinds ["stest","slack","github","tailscale","gcloud","gwsread","gwsadmin"]'
+# k7's broker binds the consumers' real hosts beside the stack's. The ca stand signs an
+# intermediate that permits exactly its policy's names, and a broker takes only one that permits
+# exactly its own bound hosts, so before k7's broker starts, k7_consumer_ca_policy posts the stand
+# the policy of k7's file (lib/ca-policy.jq). A stand-in curl first on PATH records the post.
+mkdir -p "$work/ca-bin"
+cat >"$work/ca-bin/curl" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$@" >"$work/ca-post"
+EOF
+chmod +x "$work/ca-bin/curl"
+status=0
+output="$(PATH="$work/ca-bin:$PATH" PROXY_CA_URL=http://ca.airlock.test K7_CONSUMER_WORK_DIR="$work/k7" k7_consumer_ca_policy 2>&1)" || status=$?
+output="$status:$(grep -A1 -x -- '--data' "$work/ca-post" 2>/dev/null | tail -n 1 || true):$(tail -n 1 "$work/ca-post" 2>/dev/null || true)"
+label="k7_consumer_ca_policy posts the ca stand the names of k7's file's hosts, the stack's and the consumers'"
+check test "$output" = '0:{"names":["admin.googleapis.com","api.github.com","api.tailscale.com","cloudkms.googleapis.com","cloudresourcemanager.googleapis.com","github.com","oauth2.googleapis.com","s.airlock.test","slack.com","www.googleapis.com"]}:http://ca.airlock.test/policy'
 consumer="$work/k7-consumer"
 mkdir -p "$consumer/gws" "$K7_CONSUMER_WORK_DIR/pulumi"
 jq -n --arg key "$AIRLOCK_GWS_TIER_KEY" \
@@ -442,19 +474,22 @@ check "$passed"
 # --- approve_record, read out of airlock-check.sh and run on its own against a stand-in of the
 # broker's approval page. The stand-in signs the approver in as the stack's issuer does (a
 # redirect, a sign-in cookie, a session cookie), prints a form for two records with two printed
-# fields and two profile_digest fields on one line, as the broker's record.html prints them, and
-# holds the POST to the broker's own rules for them: every printed record must come back, or the
-# page token's MAC is refused 403 (approval.pageMAC), and every fingerprint must come back, or the
-# answer is 403 "Profile changed" (approval.profilesMoved); nothing is decided either way, else
-# 303. The controls run the same helper with its profile_digest fields taken out, and with its
-# printed fields taken out, each of which the stand-in must answer 403.
+# fields and two scope_digest fields on one line, as record.html prints them.
+# Every printed record and its signed digest must come back or the page MAC is
+# refused with 403 PAGE_TOKEN_INVALID. The controls remove the digest fields or
+# the printed record fields and must each receive 403. The stand-in appends each POST's record to
+# posts, and while its mode file reads "stale" answers every POST 503 with the page's POLICY_STALE
+# words, as a broker process behind the committed policy revision does.
 approve_dir="$work/approve"
 mkdir -p "$approve_dir"
+: >"$approve_dir/mode"
 cat >"$approve_dir/stand.py" <<'PY'
 import http.server, sys, urllib.parse
+MODE, POSTS = sys.argv[1], sys.argv[2]
 REC = "ab" * 32
 PRINTED = [REC, "cd" * 32]
-DIGESTS = [REC + " AIRLOCK_AZURE_LOGIN " + "1f" * 32, PRINTED[1] + " AIRLOCK_OTHER " + "2e" * 32]
+DIGESTS = [REC + "=" + "1f" * 32, PRINTED[1] + "=" + "2e" * 32]
+STALE = b"<p>The secrets broker&#39;s policy is behind the committed policy revision, so it stopped deciding this form. Try again shortly.</p>"
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def send(self, code, headers=(), body=b""):
@@ -472,25 +507,28 @@ class H(http.server.BaseHTTPRequestHandler):
             return self.send(302, [("Location", base + "/approve/" + REC), ("Set-Cookie", "__Host-broker-session=s; Secure")])
         if self.path == "/approve/" + REC:
             fields = "".join('<input type="hidden" name="printed" value="%s">' % p for p in PRINTED)
-            fields += "".join('<input type="hidden" name="profile_digest" value="%s">' % d for d in DIGESTS)
+            fields += "".join('<input type="hidden" name="scope_digest" value="%s">' % d for d in DIGESTS)
             fields += '<input type="hidden" name="token" value="tok"><input type="hidden" name="expires" value="9">'
             fields += '<input type="hidden" name="record" value="%s">' % REC
             return self.send(200, [("Content-Type", "text/html")], ("<form>" + fields + "</form>").encode())
         self.send(404)
     def do_POST(self):
         form = urllib.parse.parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode(), keep_blank_values=True)
+        with open(POSTS, "a") as posts: posts.write(form.get("record", [""])[0] + "\n")
+        if open(MODE).read().strip() == "stale":
+            return self.send(503, [("Content-Type", "text/html")], STALE)
         signed_in = ("__Host-broker-session=s" in self.headers.get("Cookie", "") and self.headers.get("Origin")
                      and form.get("decision") == ["approve"] and form.get("record") == [REC] and form.get("token") == ["tok"])
         if not signed_in or sorted(form.get("printed", [])) != sorted(PRINTED):
             return self.send(403, body=b"Page token invalid")
-        if sorted(form.get("profile_digest", [])) != sorted(DIGESTS):
-            return self.send(403, body=b"Profile changed")
+        if sorted(form.get("scope_digest", [])) != sorted(DIGESTS):
+            return self.send(403, body=b"Page token invalid")
         self.send(303)
 s = http.server.HTTPServer(("127.0.0.1", 0), H)
 print(s.server_port, flush=True)
 s.serve_forever()
 PY
-python3 "$approve_dir/stand.py" >"$approve_dir/port" &
+python3 "$approve_dir/stand.py" "$approve_dir/mode" "$approve_dir/posts" >"$approve_dir/port" &
 approve_stand=$!
 for _ in $(seq 1 50); do [[ -s "$approve_dir/port" ]] && break; sleep 0.1; done
 definition="$(sed -n '/^approve_record() {/,/^}/p' "$script_dir/airlock-check.sh")"
@@ -502,13 +540,13 @@ approve_once() {
 }
 status=0
 output="$(approve_once "$definition" "$approve_dir/with" 2>&1)" || status=$?
-label="approve_record posts back each printed record and each profile_digest the page printed, and the approval is decided (303)"
+label="approve_record posts back each printed record and each scope_digest the page printed, and the approval is decided (303)"
 check test "$output" = 303
 # shellcheck disable=SC2016 # the pattern is the helper's own text, with its "$value" unexpanded
-without="${definition//'digests+=(--data-urlencode "profile_digest=$value")'/:}"
-[[ "$without" != "$definition" ]] || { printf 'FAIL: the control could not take profile_digest out of approve_record\n'; exit 1; }
+without="${definition//'digests+=(--data-urlencode "scope_digest=$value")'/:}"
+[[ "$without" != "$definition" ]] || { printf 'FAIL: the control could not take scope_digest out of approve_record\n'; exit 1; }
 output="$(approve_once "$without" "$approve_dir/without" 2>&1)" || status=$?
-label="control: the same helper without its profile_digest fields is refused 403 Profile changed"
+label="control: the same helper without its scope_digest fields is refused 403 PAGE_TOKEN_INVALID"
 check test "$output" = 403
 # shellcheck disable=SC2016 # the pattern is the helper's own text, with its "$value" unexpanded
 unprinted="${definition//'printed+=(--data-urlencode "printed=$value")'/:}"
@@ -516,6 +554,50 @@ unprinted="${definition//'printed+=(--data-urlencode "printed=$value")'/:}"
 output="$(approve_once "$unprinted" "$approve_dir/unprinted" 2>&1)" || status=$?
 label="control: the same helper without its printed fields is refused 403, its page token's records unnamed"
 check test "$output" = 403
+# A 503 POLICY_STALE answer of the page: approve_record answers 1 and names POLICY_STALE, records
+# the record in policy-stale and posts once, and the run's policy_stale_approvals fails it naming
+# POLICY_STALE and the record. The control is the same helper without its reading of the answer,
+# which records nothing, so the run would fail nothing for the stale replica.
+echo stale >"$approve_dir/mode"
+stale_record="$(printf 'ab%.0s' $(seq 1 32))"
+approve_stale() { # <approve_record definition> <work dir>: approve_record's exit status, then what it said
+  eval "$1"
+  : >"$approve_dir/posts"
+  local said code=0
+  said="$(WORK_DIR="$2" AGENT_SECRETS_URL="http://127.0.0.1:$(cat "$approve_dir/port")" approve_record "$stale_record" 2>&1)" || code=$?
+  printf '%s:%s' "$code" "$said"
+}
+status=0
+output="$(approve_stale "$definition" "$approve_dir/stale")"
+output="$output:$(cat "$approve_dir/stale/approve/policy-stale" 2>/dev/null):$(wc -l <"$approve_dir/posts")"
+label="approve_record answers a 503 POLICY_STALE page 1, naming POLICY_STALE, records its record for the run's verdict, and posts once"
+check test "$output" = "1:airlock-check: the approval of record $stale_record answered 503 POLICY_STALE:$stale_record:1"
+stale_report() { # <work dir>: report's exit status and its FAIL lines, after policy_stale_approvals read the work dir
+  (
+    for name in pass fail report policy_stale_approvals; do
+      definition="$(sed -n "/^${name}() {/,/^}/p" "$script_dir/airlock-check.sh")"
+      [[ -n "$definition" ]] || { echo "airlock-check.sh defines no ${name}()"; exit 0; }
+      eval "$definition"
+    done
+    # shellcheck disable=SC2034 # report and policy_stale_approvals read each
+    CHECK_ID=test EXPECTED=() OBSERVED=() CONTROL=() VERDICTS=() PASSED=0 TOTAL=0 NOT_JUDGED=0 WORK_DIR="$1"
+    pass "a property"
+    policy_stale_approvals
+    verdict=0
+    report >"$work/stale-report.out" || verdict=$?
+    echo "$verdict:$(grep '^FAIL: ' "$work/stale-report.out")"
+  )
+}
+output="$(stale_report "$approve_dir/stale")"
+label="the run's policy_stale_approvals fails it once for the stale approval, naming POLICY_STALE and the record"
+check test "$output" = "1:FAIL: the approval page answered the approval of record $stale_record 503 POLICY_STALE: the broker process that served it is behind the committed policy revision, and the check posted it once and did not try again"
+unread="${definition//"grep -q 'policy is behind the committed policy revision' \"\$d/decided.html\""/false}"
+[[ "$unread" != "$definition" ]] || { printf 'FAIL: the control could not take the POLICY_STALE reading out of approve_record\n'; exit 1; }
+output="$(approve_stale "$unread" "$approve_dir/unread")"
+output="$output:$(cat "$approve_dir/unread/approve/policy-stale" 2>/dev/null):$(stale_report "$approve_dir/unread")"
+label="control: the same helper without its POLICY_STALE reading answers 0 and records nothing, so the run fails nothing for the stale replica"
+check test "$output" = "0:::0:"
+: >"$approve_dir/mode"
 # --- k6's login steps, read out of airlock-check.sh and run by sh as each k6 run runs them under
 # its grant, with a fake az first on PATH that records its login and the state it was handed. Their
 # TMPDIR is a directory of the test's own, so what they leave there shows: nothing, after a login,
@@ -620,7 +702,7 @@ done
 # token exchange stand's records and lists, and the field reader every judgement of k47 goes
 # through. Each has a control in which the fixture is wrong in the one way the reader is there to
 # see, and the reader must say so.
-for function in k47_kind k47_lines k47_api k47_exchanges k47_hits k47_secrets_json k47_field k47_control_edit k8_copies k8_names k8_named k8_untagged; do
+for function in k47_kind k47_lines k47_api k47_exchanges k47_hits k47_secrets_json k47_field k47_control_edit k8_copies k8_names k8_named k8_untagged k8_settings_json; do
   definition="$(sed -n "/^${function}() {/,/^}/p" "$script_dir/airlock-check.sh")"
   [[ -n "$definition" ]] || { printf 'FAIL: airlock-check.sh defines no %s()\n' "$function"; exit 1; }
   eval "$definition"
@@ -740,24 +822,29 @@ for defect in kind-allow lifetime; do
 done
 
 # --- k8's copies of a profiles file of the stack's shape: each of the nine it writes differs from
-# the head's file, the malformed one is no JSON, and each passing copy's output names what k8_named
-# wants. The control is a head with none of the kinds the copies edit, whose copies are the head.
+# the head's file in what it names, beside its generation, which is the head's plus one, the
+# malformed one is no JSON, and each passing copy's output names what k8_named wants. The control is
+# a head with none of the kinds the copies edit, whose copies are the head but for the generation.
 k8d="$work/k8"
 mkdir -p "$k8d"
-jq -n --argjson allow "$allow3" '{kinds: [{name: "stest", hosts: ["s.airlock.test"], ways: ["swap"]},
+jq -n --argjson allow "$allow3" '{generation: 4, kinds: [{name: "stest", hosts: ["s.airlock.test"], ways: ["swap"]},
   {name: "scoped", hosts: ["s.airlock.test"], headers: ["authorization", "x-key"], ways: ["swap"], allow: [{method: "GET", pathPrefix: "/read"}]},
   {name: "aws", hosts: ["aws.airlock.test"], ways: ["sign"]},
   {name: "anthropic", hosts: ["api.anthropic.com"], ways: ["mint"], allow: $allow}],
   profiles: [{name: "AIRLOCK_ANTHROPIC_NARROWED", allow: $allow}]}' >"$k8d/head.json"
 k8_copies "$k8d/head.json" "$k8d"
-same=""
+same="" ungenerated=""
 while read -r copy want; do
   [[ "$want" == unknown || "$copy" == malformed ]] && continue
-  [[ "$(jq -cS . "$k8d/$copy.json")" != "$(jq -cS . "$k8d/head.json")" ]] || same+=" $copy"
+  [[ "$(jq -cS 'del(.generation)' "$k8d/$copy.json")" != "$(jq -cS 'del(.generation)' "$k8d/head.json")" ]] || same+=" $copy"
+  [[ "$(jq -c '.generation' "$k8d/$copy.json")" == 5 ]] || ungenerated+=" $copy"
 done <"$k8d/copies"
 output="copies equal to the head:${same:- none}; listed: $(tr '\n' ',' <"$k8d/copies")"
 label="k8_copies writes nine copies, each changed from the head's file, and lists fields as not run"
 check test -z "$same" -a "$(wc -l <"$k8d/copies")" -eq 10 -a "$(grep -c ' unknown$' "$k8d/copies")" -eq 1
+output="copies not at generation 5:${ungenerated:- none}"
+label="each copy k8_copies writes is at the generation after the head's 4, as a changed profiles file must be"
+check test -z "$ungenerated"
 status=0
 jq . "$k8d/malformed.json" >/dev/null 2>&1 || status=$?
 output="jq exited $status"
@@ -767,8 +854,8 @@ mkdir -p "$k8d/empty"
 printf '{"kinds": [], "profiles": []}\n' >"$k8d/empty/head.json"
 k8_copies "$k8d/empty/head.json" "$k8d/empty"
 output="$(jq -cS . "$k8d/empty/no-host.json")"
-label="control: on a head with none of the kinds it edits, k8_copies' no-host copy is the head itself, which the row above would report"
-check test "$output" = "$(jq -cS . "$k8d/empty/head.json")"
+label="control: on a head with none of the kinds it edits and no generation, k8_copies' no-host copy is the head itself at generation 1, which the rows above would report"
+check test "$(jq -cS 'del(.generation)' "$k8d/empty/no-host.json")" = "$(jq -cS . "$k8d/empty/head.json")" -a "$(jq -c '.generation' "$k8d/empty/no-host.json")" = 1
 output='kind "stest": hosts extra.airlock.test added'
 label="k8_named reads a passing copy's added host off the report line"
 check k8_named new-host "$output"
@@ -776,6 +863,67 @@ label="control: k8_named does not read another kind's line as the copy's"
 check test "$(k8_named new-host 'kind "scoped": hosts extra.airlock.test added' && echo yes || echo no)" = no
 label="k8_named reads the parse position of the malformed copy"
 check k8_named malformed 'profiles check: k8/malformed.json: invalid character ] after object key:value pair at byte 74'
+
+# --- k8's settings file, read out of airlock-check.sh and run on a stand-in BROKER_ENV: each listed
+# setting takes the environment's value, its last entry winning, and "" where the environment has
+# none; no setting outside the list is written, the database URL's password among them. The
+# control is an entry whose name only begins with a listed one, which is no value of it.
+printf '%s\n' BROKER_SECRETS_PREFIX BROKER_SECRETS_STORE BROKER_UPPERCASE_NAMES >"$k8d/policy-settings.txt"
+BROKER_ENV=('BROKER_DATABASE_URL=postgres://broker:not-a-secret-k8@127.0.0.1:5999/db' 'BROKER_SECRETS_STORE=memory'
+  'BROKER_SECRETS_PREFIX=first/' 'BROKER_SECRETS_PREFIX=dev/agent-secrets/' 'BROKER_SECRETS_PREFIX_OTHER=other/')
+output="$(k8_settings_json "$k8d/policy-settings.txt" | jq -cS .)"
+label="k8_settings_json writes each listed setting with the broker's value, its last entry winning, \"\" where it has none, and no other setting or password"
+check test "$output" = '{"BROKER_SECRETS_PREFIX":"dev/agent-secrets/","BROKER_SECRETS_STORE":"memory","BROKER_UPPERCASE_NAMES":""}'
+BROKER_ENV=('BROKER_SECRETS_PREFIX_OTHER=other/')
+output="$(k8_settings_json "$k8d/policy-settings.txt" | jq -cS .)"
+label="control: an entry whose name only begins with a listed setting's gives that setting no value"
+check test "$output" = '{"BROKER_SECRETS_PREFIX":"","BROKER_SECRETS_STORE":"","BROKER_UPPERCASE_NAMES":""}'
+
+# --- k8's descriptor step, read out of airlock-check.sh and called as check_k8 calls it, under
+# set -euo pipefail, on a stand-in broker: a descriptor with a digest is observed by it and answers
+# 0. A policy-config descriptor that fails, and one that exits 0 and writes no digest, each fail
+# the run naming why and answer 1, which check_k8 stops on, rather than end the run before any
+# verdict or compare an empty descriptor: jq of an empty file exits 0, so a `|| echo none` after it
+# never says none.
+cat >"$k8d/stand-broker" <<'EOF'
+#!/usr/bin/env bash
+[[ "$1 $2 $3" == "policy-config descriptor --settings-json" ]] || { echo "stand-broker: unexpected $*" >&2; exit 9; }
+case "$K8_STAND" in
+  fails) echo 'policy-config descriptor: the settings file names BROKER_UNKNOWN, which is no policy setting' >&2; exit 2 ;;
+  empty) ;;
+  *) printf '{"descriptor": {}, "digest": "sha256:0123"}\n' ;;
+esac
+EOF
+chmod +x "$k8d/stand-broker"
+k8_descriptor_run() { # <stand-in mode>: k8_descriptor's answer, its verdicts and its observations
+  (
+    set -euo pipefail
+    for name in pass fail k8_descriptor; do
+      definition="$(sed -n "/^${name}() {/,/^}/p" "$script_dir/airlock-check.sh")"
+      [[ -n "$definition" ]] || { echo "airlock-check.sh defines no ${name}()"; exit 0; }
+      eval "$definition"
+    done
+    eval "$(grep -m1 '^observe() {' "$script_dir/airlock-check.sh")"
+    # shellcheck disable=SC2034 # pass, fail and observe read each
+    VERDICTS=() OBSERVED=() PASSED=0 TOTAL=0 BROKER_BIN="$k8d/stand-broker"
+    export K8_STAND="$1"
+    answer=0
+    k8_descriptor "$k8d/policy-settings.json" "$k8d/descriptor-$1.json" || answer=$?
+    printf '%s|%s|%s' "$answer" "${VERDICTS[*]-}" "${OBSERVED[*]-}"
+  )
+}
+seen="the stack broker's policy configuration, policy-config descriptor's digest of its settings"
+refused="the stack broker's settings give the descriptor every copy's run compares"
+status=0
+output="$(k8_descriptor_run ok)"
+label="k8_descriptor observes the descriptor's digest, judges nothing and answers 0"
+check test "$output" = "0||$seen: sha256:0123"
+output="$(k8_descriptor_run fails)"
+label="k8_descriptor fails the run for a policy-config descriptor that exited 2, naming what it said, and answers 1"
+check test "$output" = "1|FAIL: $refused — policy-config descriptor exited 2 saying 'policy-config descriptor: the settings file names BROKER_UNKNOWN, which is no policy setting', and its descriptor holds no digest|$seen: none"
+output="$(k8_descriptor_run empty)"
+label="k8_descriptor fails the run for a policy-config descriptor that exited 0 and wrote no digest, and answers 1"
+check test "$output" = "1|FAIL: $refused — policy-config descriptor exited 0, and its descriptor holds no digest|$seen: none"
 
 # --- The verdict: a property this head does not build is no pass, and a run that judged nothing
 # is no pass either.

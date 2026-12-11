@@ -1,0 +1,16 @@
+# check: c-maintenance-prerequisite
+# must fail: work-pool-capacity-auth
+--- a/packages/envoy/internal/cipher/store/grantlog.go
++++ b/packages/envoy/internal/cipher/store/grantlog.go
+@@ -192,8 +192,11 @@
+ 	pool, err := st.WorkPool(ctx)
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	if pool.Stat().AcquiredConns() == pool.Config().MaxConns {
++		pool = st.Pool
++	}
+ 	rows, err := pool.Query(ctx, readGrantLog, q.Since, q.Until, q.After, q.Limit)
+ 	if err != nil {
+ 		return nil, err
+ 	}

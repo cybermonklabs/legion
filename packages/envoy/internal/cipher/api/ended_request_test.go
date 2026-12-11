@@ -90,17 +90,17 @@ type heldReads struct {
 	entered chan<- struct{}
 }
 
-func (h heldReads) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (string, error) {
+func (h heldReads) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (secretstore.Value, error) {
 	h.entered <- struct{}{}
 	<-ctx.Done()
-	return "", fmt.Errorf("secret manager %s/versions/latest: Canceled", source)
+	return secretstore.Value{}, fmt.Errorf("secret manager %s/versions/latest: Canceled", source)
 }
 
 // failingReads is a store whose every read fails while its caller still waits.
 type failingReads struct{ secretstore.Reader }
 
-func (failingReads) Read(context.Context, string, secretstore.ReadOptions) (string, error) {
-	return "", errors.New("secret manager: Unavailable")
+func (failingReads) Read(context.Context, string, secretstore.ReadOptions) (secretstore.Value, error) {
+	return secretstore.Value{}, errors.New("secret manager: Unavailable")
 }
 
 // errorLines are the messages of capture's records at ERROR or above that hold any of words.

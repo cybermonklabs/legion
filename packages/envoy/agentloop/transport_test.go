@@ -67,7 +67,7 @@ func TestRetryableBoundsTheWaitTheEndpointNames(t *testing.T) {
 			if !retry || wait != row.want {
 				t.Errorf("retryable = %s (retry %t), want %s and a retry", wait, retry, row.want)
 			}
-			if again := waitable(t.Context(), wait, c, end); again != row.again {
+			if again := runLeavesWait(t.Context(), wait, c, end); again != row.again {
 				t.Errorf("a run with two minutes left makes the call again after %s: %t, want %t", wait, again, row.again)
 			}
 		})
@@ -77,12 +77,12 @@ func TestRetryableBoundsTheWaitTheEndpointNames(t *testing.T) {
 	}
 }
 
-// TestARetryWaitsOnlyWhereTheCallersDeadlineAndTheRunsEndBothLeaveTheWait: waitable answers
+// TestARetryWaitsOnlyWhereTheCallersDeadlineAndTheRunsEndBothLeaveTheWait: runLeavesWait answers
 // whether a call waits out a retry's wait: not where its context is done, and otherwise only
 // where the deadline its context reports, if it reports one, is more than the wait off on the wall
 // clock, as a caller's own deadline is, and the run's end is more than the wait past now on the
 // run's clock. The earlier of the two decides. Each deadline a row's context reports is an input
-// waitable reads, and nothing waits on it.
+// runLeavesWait reads, and nothing waits on it.
 func TestARetryWaitsOnlyWhereTheCallersDeadlineAndTheRunsEndBothLeaveTheWait(t *testing.T) {
 	t.Parallel()
 	const wait = time.Hour
@@ -106,8 +106,8 @@ func TestARetryWaitsOnlyWhereTheCallersDeadlineAndTheRunsEndBothLeaveTheWait(t *
 		{name: "a deadline two hours off and the run's end thirty minutes off", ctx: reporting(2 * time.Hour), end: 30 * time.Minute, want: false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if got := waitable(row.ctx, wait, clocktest.New(fakeStart), fakeStart.Add(row.end)); got != row.want {
-				t.Errorf("waitable for a wait of %s = %t, want %t", wait, got, row.want)
+			if got := runLeavesWait(row.ctx, wait, clocktest.New(fakeStart), fakeStart.Add(row.end)); got != row.want {
+				t.Errorf("runLeavesWait for a wait of %s = %t, want %t", wait, got, row.want)
 			}
 		})
 	}
@@ -138,7 +138,7 @@ func TestWaitableReadsTheRunsEndOnItsClock(t *testing.T) {
 			if deadline, reported := ctx.Deadline(); reported {
 				t.Fatalf("the run's context on the fake reports the deadline %s; want none, so the run's end is read on its clock alone", deadline)
 			}
-			if again := waitable(ctx, wait, fake, fake.Now().Add(row.left)); again != row.again {
+			if again := runLeavesWait(ctx, wait, fake, fake.Now().Add(row.left)); again != row.again {
 				t.Errorf("a run %s from its end waits out the %s the response names: %t, want %t", row.left, wait, again, row.again)
 			}
 		})
@@ -148,9 +148,9 @@ func TestWaitableReadsTheRunsEndOnItsClock(t *testing.T) {
 // TestARetryPastTheCallersDeadlineIsNotWaitedFor: a run whose call is answered with a 503 asking
 // an hour's wait, whose own bound leaves it two hours on its clock, and whose caller's context has
 // a deadline ten minutes off on the wall clock does not wait for the retry: the caller's earlier
-// deadline decides (waitable). The run returns the 503's fault with the endpoint called once, and
-// never arms the hour's wait on its clock; once it has returned, its clock holds neither that
-// wait nor its own bound. The caller's deadline is an input the transport reads, and the row
+// deadline decides (runLeavesWait). The run returns the 503's fault with the endpoint called
+// once, and never arms the hour's wait on its clock; once it has returned, its clock holds neither
+// that wait nor its own bound. The caller's deadline is an input the transport reads, and the row
 // never waits on it.
 func TestARetryPastTheCallersDeadlineIsNotWaitedFor(t *testing.T) {
 	t.Parallel()

@@ -15,7 +15,7 @@ import (
 // secret's proxy and proxy-narrowed tags beside its owner and tier and the kinds' rollback guard,
 // which a requesters tag of the guard alone carries, and nothing else, on each store. Retag writes
 // each beside every tag the secret already holds, a type, its GitHub owners and rollback guard,
-// requesters, an admin mark, a max grant, a default grant, a judge and a guidance among them, and
+// requesters, an admin mark, a max grant, a default grant and guidance among them, and
 // changes none of those but the requesters tag, which holds the kinds' guard after its list while
 // either proxy tag remains; --proxy none and --proxy-narrowed none each remove their own tag and
 // leave the rest, the last of them the guard too, and a removal beside another change is refused
@@ -48,7 +48,6 @@ func TestCreateAndRetagWriteTheProxyTags(t *testing.T) {
 		held[policy.TagAdmin] = policy.AdminTrue
 		held[policy.TagMaxGrant] = "1h"
 		held[policy.TagDefaultGrant] = policy.DefaultGrantSession
-		held[policy.TagJudge] = "600"
 		held[policy.TagGuidance] = "grant for the release job"
 		store.put(t, "API_KEY", held, policytest.TypeValue(policy.TypeGitHubApp))
 		// with is the tags held, with tags written over them and the kinds' guard after the
@@ -83,7 +82,7 @@ func TestCreateAndRetagWriteTheProxyTags(t *testing.T) {
 		before := store.tags(t, "API_KEY")
 		for _, args := range [][]string{
 			{"retag", "API_KEY", "--proxy", "none", "--tier", "agent"},
-			{"retag", "API_KEY", "--proxy-narrowed", "none", "--judge", "300"},
+			{"retag", "API_KEY", "--proxy-narrowed", "none", "--guidance", "grant the release"},
 			{"retag", "API_KEY", "--proxy", "none", "--proxy-narrowed", "true"},
 			{"retag", "API_KEY", "--proxy-narrowed", "none", "--proxy", "anthropic"},
 		} {

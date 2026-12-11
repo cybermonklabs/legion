@@ -74,6 +74,83 @@ func TestTargetIsSentAsLocations(t *testing.T) {
 	}
 }
 
+// TestTargetLocationsTakesEachKind: --target takes OWNER/REPOSITORY for GitHub, as before, and the
+// full location of each of R12's other kinds, in the exec form and in request alike, and signs the
+// location in its lower-case form: an Azure group's subscription, group and fixed words matched
+// without regard to case, a Google project lowered whole, a Tailscale device as typed. A
+// Tailscale nodeId in its own mixed case, a location of no kind, and a second target beside a
+// target of a kind that is one location alone each exit 2 before the broker is asked anything.
+func TestTargetLocationsTakesEachKind(t *testing.T) {
+	t.Parallel()
+	binary := buildAgentSecrets(t)
+	b := newCommandBroker(t, knowsEveryField)
+	keyDir := newKeyDir(t)
+	const (
+		azure     = "https://management.azure.com/subscriptions/00000000-0000-4000-8000-00000000000a/resourceGroups/rg-a"
+		google    = "https://cloudresourcemanager.googleapis.com/projects/p-a"
+		tailscale = "https://api.tailscale.com/api/v2/device/1234567890123"
+	)
+	flagsOf := func(targets []string) []string {
+		var flags []string
+		for _, target := range targets {
+			flags = append(flags, "--target", target)
+		}
+		return flags
+	}
+	for _, form := range []struct {
+		name string
+		args func(targets []string) []string
+		out  string
+	}{
+		{"the exec form", func(targets []string) []string {
+			return slices.Concat([]string{"APP"}, flagsOf(targets), []string{"--", "sh", "-c", `echo "ran $APP"`})
+		}, "ran APP-v1\n"},
+		{"request", func(targets []string) []string {
+			return slices.Concat([]string{"request", "APP"}, flagsOf(targets), []string{"--json"})
+		}, ""},
+	} {
+		for _, row := range []struct {
+			name, typed, signed string
+		}{
+			{"github", "Acme-Org/widgets", "https://github.com/acme-org/widgets"},
+			{"azure", "https://management.azure.com/subscriptions/00000000-0000-4000-8000-00000000000A/resourcegroups/RG-A", azure},
+			{"google", "https://cloudresourcemanager.googleapis.com/projects/P-A", google},
+			{"tailscale", tailscale, tailscale},
+		} {
+			t.Run(form.name+"/"+row.name, func(t *testing.T) {
+				stdout, stderr, exit := runAgentSecrets(t, binary, b.srv.URL, keyDir, noSessionEnv, form.args([]string{row.typed})...)
+				if exit != 0 || form.out != "" && stdout != form.out {
+					t.Fatalf("exit %d, stdout %q, stderr %q; want exit 0", exit, stdout, stderr)
+				}
+				_, _, objects := b.takeRequests()
+				b.take()
+				if len(objects) != 1 || len(objects[0].Details) != 1 || !slices.Equal(objects[0].Details[0].Locations, []string{row.signed}) {
+					t.Fatalf("the broker verified %+v; want one request object for APP signing %q", objects, row.signed)
+				}
+			})
+		}
+		for _, row := range []struct {
+			name    string
+			targets []string
+			says    string
+		}{
+			{"a tailscale nodeId in its own case", []string{"https://api.tailscale.com/api/v2/device/nTRXgsNCNTRL"}, "--target names no location of a target kind"},
+			{"a location of no kind", []string{"https://example.com/projects/p-a"}, "--target names no location of a target kind"},
+			{"two google projects", []string{google, "https://cloudresourcemanager.googleapis.com/projects/p-b"}, "--target names a target of kind google-project beside another target"},
+			{"an azure group beside a github repository", []string{azure, "acme-org/widgets"}, "--target names a target of kind azure-resource-group beside another target"},
+		} {
+			t.Run(form.name+"/"+row.name, func(t *testing.T) {
+				args := form.args(row.targets)
+				stdout, stderr, exit := runAgentSecrets(t, binary, b.srv.URL, keyDir, noSessionEnv, args...)
+				calls, _, _ := b.takeRequests()
+				if exit != 2 || stdout != "" || !strings.Contains(stderr, row.says) || calls != 0 {
+					t.Fatalf("%q: exit %d, stdout %q, stderr %q, broker calls %d; want exit 2 saying %q and the broker asked nothing", args, exit, stdout, stderr, calls, row.says)
+				}
+			})
+		}
+	}
+}
+
 // requireNothingAsked fails t unless the run exited 2 with stderr exactly line and nothing run,
 // and the broker received no call at all.
 func requireNothingAsked(t *testing.T, b *commandBroker, args []string, stdout, stderr string, exit int, line string) {

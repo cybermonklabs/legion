@@ -182,15 +182,15 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   letter is refused before anything is written. **`--owner shared`**
   makes the secret everyone's. GCP stores owner and tier as the secret's **annotations**, never
   labels, so they never collide with a label someone else applies.
-- **`--tier agent`** lets the owner's own sessions use it without asking, and **`--tier human`**
-  sends every use to a person for approval. Both flags are required.
+- **`--tier agent`** lets the owner's own sessions use it without asking; **`--tier judge`** uses the bounded model judge under guidance; **`--tier human`** sends every use to a person for approval.
+  Both `--owner` and `--tier` are required.
 - **`--type`** is optional. Use `github-app` for a GitHub App key, `github-installations` for the
   installation tokens a minter outside the broker stores again every few minutes, which a
   deployment writes and no person types ([Concepts](/legion/broker/concepts/#requests-and-grants)),
   `google-login` for an
   authorized-user Google login, `azure-login` for the Entra ids of the one secret the deployment
   names in `BROKER_AZURE_LOGIN_SECRET`, whose stored value is
-  `{"tenant_id": "<tenant>", "client_id": "<client>"}` and which is `--tier human` alone,
+  `{"tenant_id": "<tenant>", "client_id": "<client>"}`; human approvals release it as before, and eligible judge-tier grants release only through an exchange airlock,
   `google-service-account` for one Google service account the
   broker mints an access token as, whose stored value names that account:
   `{"service_account": "<id>@<project>.iam.gserviceaccount.com"}`, and `anthropic-federation` for
@@ -254,19 +254,20 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   `--max-grant` of an hour or less, so a person approves every release, only someone it names may
   ask, and the grant is short enough to review while it is live. A person approves every release
   of one even where a deployment runs a model judge: the judge refuses an administrator's
-  secret, so no `--judge` can move one of its requests off the person who approves it
+  secret, so no tier change can move one of its requests off the person who approves it
   ([The model judge](/legion/broker/concepts/#the-model-judge)). Any value but `true` is refused.
-- **`--judge SECONDS`** is optional. It lets the model judge, where the deployment runs one,
-  decide a request for the secret in its owner's place, granting at most that many seconds, from
-  1 to 900 (`--judge 900` is 15 minutes); a request that names no `--ttl` gets that long. Any
-  other value is refused before anything is written, as the broker refuses it
-  (`judge-out-of-range`). Without it a person decides every request that needs a decision. A
-  profile is decided by its source's tag, so tag the stored secret. `retag --judge none` gives
-  the decision back to a person, and ends each live grant the judge made of the secret at its
-  next release; lowering the seconds below a live judged grant's lifetime ends that grant the
-  same way, and putting the tag back does not bring an ended grant back. Any change of the
-  seconds also ends the live grants of each profile of it that is behind a kind, since the
-  seconds are in the profile's fingerprint.
+- **`--tier judge`** lets the deployment's model judge decide a request under nonblank `--guidance` and an explicit `--max-grant` from 1s through 15m.
+  A judge-tier secret also declares `--target-kind`, except the broker's two exempt source names.
+  The old numeric tag is ignored, and `--judge` is not a flag.
+  `retag --tier human` gives decisions back to a person and ends live judged grants at their next release.
+  Lowering the cap below a judged grant's lifetime ends it too; restoring the cap never restores an ended grant.
+  A judge profile's effective tier and cap are in its fingerprint, so changing that authority ends its grants.
+  A judge profile of a human source needs its own guidance, target and genuine provider/proxy narrowing.
+  A human candidate carries the same guidance and target but every request still goes to the owner with no model call.
+  An Azure judge-tier source or profile also needs a proxy kind with the exchange way and `azure-resource-group` target kind.
+  CLI writes check `--proxy` and `--target-kind azure-resource-group`; the broker resolves the kind.
+  A verified owner handover preserves the signed group, or carries none where none was named and uses the scope's configured rules.
+  Federation material stays in the airlock; sessions receive placeholders, and the real approver stays recorded.
 - **`--guidance TEXT`** is optional: your instruction to the judge, saying when it should grant a
   request for the secret, for example
   `--guidance 'grant for the release job when the reason names its run'`. On Google Secret
@@ -277,10 +278,21 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   anything is written, naming the limit and, for a character, the first one that fails. The judge
   shows it to
   its model with each request, and anyone who can reach the broker can read it
-  (`GET /v1/settings`), so write nothing in it you would not show them. A profile is decided on its
-  source's guidance, so the judge shows one guidance for every profile made from that source; to
-  give them different rules, name each profile in it with its own. `retag --guidance none`
-  removes it; writing it ends no grant.
+  (`GET /v1/settings`), so write nothing in it you would not show them.
+  Profiles may declare their own guidance; a human-source judge profile must do so.
+  Candidate guidance is read only by scopes and replay, never by a model deciding a live candidate request.
+  `retag --guidance none` removes a source tag when the remaining tags are valid; writing guidance ends no grant.
+- **`--target-kind KIND`** declares the kind of target a request for the secret names:
+  `github-repository`, `azure-resource-group`, `google-project` or `tailscale-device`
+  ([A judged request's target](/legion/broker/concepts/#a-judged-requests-target)). The judge's
+  grant of the secret then reaches only the one target its request names. A secret the judge
+  decides needs it, so a tag change that would leave a judge-tier secret without one is refused before
+  anything is written, as the broker refuses such a secret (`judge-scope-no-target`);
+  `AIRLOCK_JUDGE_PROBE` and `DATADOG_DISPATCH_RUM_READ` are exempt by name, and an `--admin true`
+  or `anthropic-federation` secret, which the judge never decides, needs none. Any other value,
+  and on `create` the word `none`, is refused before anything is written (`target-malformed`). A
+  profile declares its own `target` in the profiles file. `retag --target-kind none` removes
+  the source tag only when the remaining tags are valid.
 - **`--project`** is optional. It names the one Dispatch project the secret belongs to, by its
   key as Dispatch writes it: `--project PRIV`. A secret of a **private** project goes only to a
   session or pod whose credential names that project; every other one is denied
@@ -640,9 +652,9 @@ max_grant: -
 default_grant: -
 created: 2026-10-06T20:31:08Z
 last_changed: 2026-10-06T20:31:08Z
-judge: -
 guidance: -
 decides: nobody, for a session its tags allow; otherwise a person, on the broker page
+target_kind: -
 version: 8ae2ea20-8e93-4f1a-b3d1-2e5396ecef72 AWSCURRENT
 ```
 
@@ -787,8 +799,9 @@ Where you must convert, before you store an App key or a Google login:
 - If you cannot read the log, wait at least five minutes after exit 0. That is the pod's own
   reload interval, and the wait is **the right action rather than a guarantee**: the reload is
   another listing read, and a store's listing lags a write by up to five minutes on Secrets
-  Manager and up to six hours on Secret Manager, so on Secret Manager five minutes is not a bound
-  at all. `dispatch://INFRA-375` tracks that
+  Manager and, on Secret Manager, usually by minutes and possibly by a few hours, with no maximum
+  Google states (the broker's Google driver takes six hours as its window), so on Secret Manager
+  five minutes is not a bound at all. `dispatch://INFRA-375` tracks that
   lag and the two ways to close it.
 
 Waiting costs nothing; storing early can hand the raw key to an agent through a process that still

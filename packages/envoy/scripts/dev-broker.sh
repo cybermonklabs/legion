@@ -4,7 +4,8 @@
 # The local dev surface a human can drive without AWS, Dispatch or a cluster. Boots Postgres
 # (the dispatch-pg container, through dev-postgres.sh), builds the
 # broker, its three clients (agent-secrets, agent-secrets-helper and agent-secrets-devrelay),
-# dev-oidc-issuer and dev-airlock-stands, writes a memory secrets file the broker reads as its
+# the model judge cipher-judge, dev-oidc-issuer and dev-airlock-stands, writes a memory secrets
+# file the broker reads as its
 # store (BROKER_SECRETS_STORE=memory; DEMO_READ_TOKEN,
 # tagged owner=APPROVER_LOGIN tier=agent, so APPROVER_LOGIN's sessions get it without asking,
 # DEMO_API_KEY, tagged tier=human, which APPROVER_LOGIN approves, DEMO_SERVICE_TOKEN, tagged
@@ -102,25 +103,31 @@
 # namespaces list reads no file that declares it (its profiles check refuses the member), so the
 # control that swaps one in sets DEV_BROKER_PROFILES_WITHOUT_NAMESPACES=1 as well: with it, set to
 # any non-empty value, the profiles file is written without the namespaces list and without
-# github.demo.app, the profile of the App's own token.
+# github.demo.app, the profile of the App's own token. DEV_BROKER_JUDGE_BIN names a cipher-judge
+# binary this script copies into its bin directory in place of building one, as
+# DEV_BROKER_BROKER_BIN does the broker; this script starts no judge, and dev-airlock.sh starts
+# the one it copied.
 #
 # The broker's approval routes, and its introspection route, take the calling service's own
 # Kubernetes ServiceAccount token (BROKER_API_ACCOUNTS, verified against BROKER_K8S_OIDC_ISSUER),
 # and so does the RFC 8693 token exchange's subject token. With no cluster to mint one, this
 # script starts cmd/dev-oidc-issuer, the Go tests' local issuer (internal/oidc/oidctest) served on
-# a loopback port, which keeps seven tokens in WORK_DIR and rewrites each before it lapses, as a
+# a loopback port, which keeps nine tokens in WORK_DIR and rewrites each before it lapses, as a
 # kubelet does a pod's projected token: account-token, for API_ACCOUNT, the caller "dispatch" the
 # broker lists, which agent-secrets-devrelay presents in Dispatch's place to decide a machine
 # login; listener-token, for LISTENER_ACCOUNT, the caller "listener", which the broker lists for
 # introspection alone, so a person can see a listed caller refused a route its name does not
-# carry (403 ACCOUNT_LACKS_POWER); exchange-token, for EXCHANGE_ACCOUNT's pod, which the broker's
+# carry (403 ACCOUNT_LACKS_POWER); judge-token, for JUDGE_ACCOUNT, and review-token, for
+# REVIEW_ACCOUNT, which this script's broker lists for nothing and dev-airlock.sh's brokers list
+# as the callers "judge" (cipher-judge's) and "access-review" (the grant log's reader, which
+# cipher-judge replay calls as); exchange-token, for EXCHANGE_ACCOUNT's pod, which the broker's
 # exchange takes for a Dispatch access token; read-token, for READ_ACCOUNT's pod, which the
 # broker's exchange takes for a Dispatch access token that only reads; job-token, for
 # JOB_ACCOUNT's pod, which the broker's exchange takes for a job's Dispatch access token (below);
 # pod-token, EXCHANGE_ACCOUNT's pod's token for the broker's own audience, which names it in its
 # registration; and registrar-token, for REGISTRAR_ACCOUNT, the service login
 # (BROKER_SERVICE_LOGINS) that stands in for the deployment's daemon and registers the pod under
-# the session name it writes as. The broker trusts that issuer for all seven. A login alone
+# the session name it writes as. The broker trusts that issuer for all nine. A login alone
 # registers nothing: BROKER_POD_REGISTRARS pairs REGISTRAR_ACCOUNT with EXCHANGE_ACCOUNT, the one
 # registrar and pod account pair this stack's registration needs, and a broker whose list holds
 # no such entry (or is unset) refuses that registration 403 POD_REGISTRAR_NOT_LISTED.
@@ -267,6 +274,10 @@ if [ -n "${DEV_BROKER_BROKER_BIN:-}" ] && { [ ! -f "$DEV_BROKER_BROKER_BIN" ] ||
   echo "dev-broker: DEV_BROKER_BROKER_BIN ($DEV_BROKER_BROKER_BIN) is no executable file" >&2
   exit 2
 fi
+if [ -n "${DEV_BROKER_JUDGE_BIN:-}" ] && { [ ! -f "$DEV_BROKER_JUDGE_BIN" ] || [ ! -x "$DEV_BROKER_JUDGE_BIN" ]; }; then
+  echo "dev-broker: DEV_BROKER_JUDGE_BIN ($DEV_BROKER_JUDGE_BIN) is no executable file" >&2
+  exit 2
+fi
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/agent-secrets-dev.XXXXXX")"
 BIN_DIR="$WORK_DIR/bin"
@@ -334,7 +345,8 @@ GITHUB_READ_PROFILE="DEMO_GITHUB_READ"
 GITHUB_ADMIN_READ_PROFILE="DEMO_GITHUB_ADMIN_READ"
 # The local issuer and what it mints for (above): the audience every enrolment and listed caller's
 # token carries, the exchange's own audience, and the four accounts, as internal/cipher/ciphertest's
-# rig names them, beside the read entry's account below. The exchange entry fixes no session, so
+# rig names them, beside the judge's and the grant log reader's (the two callers dev-airlock.sh's
+# brokers list) and the read entry's account below. The exchange entry fixes no session, so
 # a pod names its own — and a pod of such an entry exchanges only under a name its deployment
 # registered for it, which here is the registrar account's one call below. The pod's two token
 # files are one pod: dev-oidc-issuer binds one pod uid per service account, as a pod's projected
@@ -345,6 +357,8 @@ BROKER_AUDIENCE="legion-broker-pod"
 EXCHANGE_AUDIENCE="legion-broker-exchange"
 API_ACCOUNT="system:serviceaccount:example-ns:example-dispatch"
 LISTENER_ACCOUNT="system:serviceaccount:example-ns:example-listener"
+JUDGE_ACCOUNT="system:serviceaccount:example-ns:example-judge"
+REVIEW_ACCOUNT="system:serviceaccount:example-ns:example-access-review"
 EXCHANGE_ACCOUNT="system:serviceaccount:example-ns:example-worker"
 REGISTRAR_ACCOUNT="system:serviceaccount:example-ns:example-daemon"
 # The one registered service this stack has, under both halves a service needs: the name the
@@ -378,6 +392,8 @@ WORKFLOW_SESSION="example-workflow-session"
 WORKFLOW_AUDIENCE="legion-broker-github"
 ACCOUNT_TOKEN_FILE="$WORK_DIR/account-token"
 LISTENER_TOKEN_FILE="$WORK_DIR/listener-token"
+JUDGE_TOKEN_FILE="$WORK_DIR/judge-token"
+REVIEW_TOKEN_FILE="$WORK_DIR/review-token"
 EXCHANGE_TOKEN_FILE="$WORK_DIR/exchange-token"
 READ_TOKEN_FILE="$WORK_DIR/read-token"
 JOB_TOKEN_FILE="$WORK_DIR/job-token"
@@ -478,26 +494,37 @@ fi
 # The banner names the database without any password the URL carries.
 DISPLAY_URL="$(pg_url_without_password "$POSTGRES_URL")"
 
-# --- Build the broker, the local issuer, the stand-ins, and the clients a second shell drives it
-# with. Each entry is <binary>=<command directory under cmd/>. ---
-echo "dev-broker: building broker, dev-oidc-issuer, dev-airlock-stands, agent-secrets, agent-secrets-helper and agent-secrets-devrelay..." >&2
+# --- Build the broker, the model judge, the local issuer, the stand-ins, and the clients a second
+# shell drives it with. Each entry is <binary>=<command directory under cmd/>. ---
+echo "dev-broker: building broker, cipher-judge, dev-oidc-issuer, dev-airlock-stands, agent-secrets, agent-secrets-helper and agent-secrets-devrelay..." >&2
 mkdir -p "$BIN_DIR"
-for entry in broker=cipherd dev-oidc-issuer=dev-oidc-issuer dev-airlock-stands=dev-proxy-stands \
+BUILT=0
+COPIES=()
+for entry in broker=cipherd cipher-judge=cipher-judge dev-oidc-issuer=dev-oidc-issuer dev-airlock-stands=dev-proxy-stands \
   agent-secrets=cipher agent-secrets-helper=cipher-helper agent-secrets-devrelay=cipher-devrelay; do
-  # DEV_BROKER_BROKER_BIN stands in for the broker's build.
-  if [ "${entry%%=*}" = broker ] && [ -n "${DEV_BROKER_BROKER_BIN:-}" ]; then
-    cp "$DEV_BROKER_BROKER_BIN" "$BROKER_BIN"
+  # DEV_BROKER_BROKER_BIN stands in for the broker's build, and DEV_BROKER_JUDGE_BIN for the
+  # judge's.
+  stand_in=""
+  case "${entry%%=*}" in
+    broker) stand_in="${DEV_BROKER_BROKER_BIN:-}" setting=DEV_BROKER_BROKER_BIN ;;
+    cipher-judge) stand_in="${DEV_BROKER_JUDGE_BIN:-}" setting=DEV_BROKER_JUDGE_BIN ;;
+  esac
+  if [ -n "$stand_in" ]; then
+    cp "$stand_in" "$BIN_DIR/${entry%%=*}"
+    COPIES+=("${entry%%=*} is a copy of $setting ($stand_in)")
     continue
   fi
   ( cd "$ENVOY_DIR" && GOTOOLCHAIN=go1.27.3 go build -o "$BIN_DIR/${entry%%=*}" "./cmd/${entry#*=}" )
+  BUILT=$((BUILT + 1))
 done
 # The end of the build, which github-profile-check.sh waits for under a bound of its own: on a
-# cold build cache the six builds take far longer than the start of what they built.
-if [ -n "${DEV_BROKER_BROKER_BIN:-}" ]; then
-  echo "dev-broker: built five into $BIN_DIR, and the broker is a copy of DEV_BROKER_BROKER_BIN ($DEV_BROKER_BROKER_BIN)" >&2
-else
-  echo "dev-broker: built all six into $BIN_DIR" >&2
-fi
+# cold build cache the seven builds take far longer than the start of what they built.
+BUILT_WORDS=(none one two three four five six seven)
+case "${#COPIES[@]}" in
+  0) echo "dev-broker: built all seven into $BIN_DIR" >&2 ;;
+  1) echo "dev-broker: built ${BUILT_WORDS[BUILT]} into $BIN_DIR, and the ${COPIES[0]}" >&2 ;;
+  *) echo "dev-broker: built ${BUILT_WORDS[BUILT]} into $BIN_DIR, and the ${COPIES[0]} and the ${COPIES[1]}" >&2 ;;
+esac
 
 # await <what> <seconds> <log file> <grep -E pattern> [pid to watch]
 # Waits for a line one process logs, and fails the run the moment that process dies instead of
@@ -669,6 +696,8 @@ echo "dev-broker: starting dev-oidc-issuer..." >&2
 "$ISSUER_BIN" \
   --token "$BROKER_AUDIENCE=$API_ACCOUNT=$ACCOUNT_TOKEN_FILE" \
   --token "$BROKER_AUDIENCE=$LISTENER_ACCOUNT=$LISTENER_TOKEN_FILE" \
+  --token "$BROKER_AUDIENCE=$JUDGE_ACCOUNT=$JUDGE_TOKEN_FILE" \
+  --token "$BROKER_AUDIENCE=$REVIEW_ACCOUNT=$REVIEW_TOKEN_FILE" \
   --token "$EXCHANGE_AUDIENCE=$EXCHANGE_ACCOUNT=$EXCHANGE_TOKEN_FILE" \
   --token "$EXCHANGE_AUDIENCE=$READ_ACCOUNT=$READ_TOKEN_FILE" \
   --token "$EXCHANGE_AUDIENCE=$JOB_ACCOUNT=$JOB_TOKEN_FILE" \
@@ -774,6 +803,14 @@ fi
 # dying of SIGPIPE before it drained. tee ends once the broker exits and closes the pipe. ---
 echo "dev-broker: starting broker..." >&2
 : >"$BROKER_LOG"
+# The database is migrated first, as a rollout runs `envoy-broker migrate` before it serves a
+# release that holds a non-transactional migration (cmd/cipherd/README.md): a serving boot stops at
+# the first such file and leaves it, and every file after it, pending.
+echo "dev-broker: migrating the database..." >&2
+if ! BROKER_DATABASE_URL="$POSTGRES_URL" "$BROKER_BIN" migrate >>"$BROKER_LOG" 2>&1; then
+  echo "dev-broker: envoy-broker migrate failed (see $BROKER_LOG)" >&2
+  exit 1
+fi
 # BROKER_MACHINE_LOGIN_URL is a placeholder: no Dispatch runs here, and devrelay stands in for it
 # (it approves a login by its code without a page). BROKER_DRAIN_SECONDS=0 turns the drain off
 # (see the header). The BROKER_AIRLOCK_* block is the proxy the profiles file's kind needs
@@ -975,7 +1012,7 @@ dev-broker: ready.
   export DEV_BROKER_PROXY_URL=$PROXY_URL
   export PATH=$(printf %q "$BIN_DIR"):\$PATH
 
-  binaries:            $BIN_DIR  (broker, dev-oidc-issuer, dev-airlock-stands, agent-secrets, agent-secrets-helper, agent-secrets-devrelay)
+  binaries:            $BIN_DIR  (broker, cipher-judge, dev-oidc-issuer, dev-airlock-stands, agent-secrets, agent-secrets-helper, agent-secrets-devrelay)
   secret store:        $STORE_LINE
   memory secrets file: ${MEMORY_SECRETS_FILE:-none  (the store is $SECRETS_STORE)}  (each secret's tags and value, for confirming a released grant)
   approver login:      $APPROVER_LOGIN (whom the issuer signs in to approve a secret, and whom devrelay names deciding a machine login)
@@ -985,6 +1022,8 @@ dev-broker: ready.
   sign-in:             $ISSUER_URL  (the broker's client $SIGNIN_CLIENT_ID, hd $SIGNIN_DOMAIN; secret in $SIGNIN_SECRET_FILE)
   caller token:        $ACCOUNT_TOKEN_FILE  ($API_ACCOUNT, the caller "dispatch")
   listener token:      $LISTENER_TOKEN_FILE  ($LISTENER_ACCOUNT, the caller "listener")
+  judge token:         $JUDGE_TOKEN_FILE  ($JUDGE_ACCOUNT, which this broker lists for nothing; dev-airlock.sh's list it as the caller "judge")
+  review token:        $REVIEW_TOKEN_FILE  ($REVIEW_ACCOUNT, which this broker lists for nothing; dev-airlock.sh's list it as the caller "access-review")
   exchange token:      $EXCHANGE_TOKEN_FILE  ($EXCHANGE_ACCOUNT's pod, audience $EXCHANGE_AUDIENCE)
   pod token:           $POD_TOKEN_FILE  (the same pod, audience $BROKER_AUDIENCE: what its registration named it by)
   read token:          $READ_TOKEN_FILE  ($READ_ACCOUNT's pod, audience $EXCHANGE_AUDIENCE: exchanges under $READ_SESSION for a token of the scope read alone, which Dispatch serves on its read and caller-introspection routes)

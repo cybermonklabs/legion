@@ -1,0 +1,32 @@
+# check: c-export-large
+# must fail: no-partial-progress
+--- a/packages/envoy/internal/cipher/auditexport/batch.go
++++ b/packages/envoy/internal/cipher/auditexport/batch.go
+@@ -45,6 +45,7 @@
+ 	// among them.
+ 	verifier  verifier
+ 	oversized chan struct{}
++	afterPart func(audit.Cursor)
+ }
+ 
+ // NewArchive returns the archive in gcs's bucket.
+@@ -225,6 +226,7 @@
+ 				return err
+ 			}
+ 			part++
++			if part == 1 && a.afterPart != nil { a.afterPart(c) }
+ 			fill = copy(buf, buf[fragmentBytes:fill])
+ 		}
+ 		if done {
+--- a/packages/envoy/internal/cipher/auditexport/export.go
++++ b/packages/envoy/internal/cipher/auditexport/export.go
+@@ -164,6 +164,9 @@
+ 		return nil, errors.New("audit exporter: a pool, an archive, a row source and a run source are required")
+ 	}
+ 	log := cfg.Log
++	cfg.Archive.afterPart = func(c audit.Cursor) {
++		_, _ = store.AdvanceAuditExport(context.Background(), cfg.Pool, audit.GenerationStart(c.Generation), c, "premature-part", 1)
++	}
+ 	if log == nil {
+ 		log = slog.Default()
+ 	}

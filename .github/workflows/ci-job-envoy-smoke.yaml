@@ -138,6 +138,10 @@ jobs:
             /usr/share/doc/legion/THIRD_PARTY_NOTICES /srv/dispatch-web/THIRD_PARTY_NOTICES.txt
           docker run --rm --entrypoint grep "$ENVOY_SMOKE_IMAGE" -F -A 4 'ce-noslop' \
             /usr/share/doc/legion/THIRD_PARTY_NOTICES
+      # The image ships the model judge as cipher-judge, a program of its own beside envoy-broker
+      # (packages/envoy/docker/Dockerfile): it runs in the image and prints its usage.
+      - name: Run cipher-judge in the image
+        run: docker run --rm --entrypoint cipher-judge "$ENVOY_SMOKE_IMAGE" --help
       # 5m bounds only what the test does: pull NATS, start both containers behind the test's
       # own 60 s health wait, and assert.
       - name: Container smoke test (testcontainers)

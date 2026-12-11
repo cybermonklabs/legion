@@ -1,0 +1,65 @@
+{
+  "items": [
+    {
+      "id": "00000000-0000-4000-8000-000000000003",
+      "issue_key": "ACME-1",
+      "project": "ACME",
+      "session_id": null,
+      "ref_key": "ACME-1/plan-md",
+      "slug": "plan-md",
+      "name": "plan.md",
+      "kind": "doc",
+      "primary": false,
+      "role": "plan",
+      "created_by": {
+        "kind": "session",
+        "id": "00000000-0000-4000-8000-000000000001",
+        "origin": {
+          "host": "stand-in host",
+          "machine": "stand-in machine",
+          "cwd": "stand-in cwd",
+          "session_title": "stand-in session_title"
+        }
+      },
+      "created_at": "2026-12-01T06:50:17.724446Z",
+      "latest_version": 30,
+      "latest_version_at": "2026-12-07T01:45:02.622998Z",
+      "latest_version_size": 206848,
+      "version_count": 30,
+      "approval": {
+        "state": "approved",
+        "latest_version": 30,
+        "version": 30,
+        "by": {
+          "kind": "session",
+          "id": "00000000-0000-4000-8000-000000000002",
+          "origin": {
+            "host": "stand-in host",
+            "machine": "stand-in machine",
+            "cwd": "stand-in cwd",
+            "session_title": "stand-in session_title"
+          },
+          "owner": "person@example.com",
+          "project": "ACME",
+          "act": {
+            "session": "00000000-0000-4000-8000-000000000002",
+            "session_proven": true
+          },
+          "proven": true
+        },
+        "at": "2026-12-07T01:45:17.049877Z",
+        "seq": 220,
+        "content_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "content_sha256_source": "insert",
+        "kind": "plan_review"
+      },
+      "markdown": "# Plan\n\n:::plan_task{#t1}\n**Commit 1: the widget writes each record once.**\n:::\n",
+      "token": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "version": 30,
+      "unsettled": false
+    }
+  ],
+  "total": 1,
+  "limit": 20,
+  "offset": 0
+}

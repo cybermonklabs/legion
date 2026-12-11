@@ -1,0 +1,30 @@
+kind: Added
+body: |-
+  The model judge runs as `cipher-judge`, a program of its own that the Envoy image ships beside
+  `envoy-broker` at `/usr/local/bin/cipher-judge`, run as one replica. It links no store: it reads
+  the requests the broker holds for it and posts one verdict on each, calling the broker as the
+  caller `judge` with its own Kubernetes ServiceAccount token, and the broker stays the only writer
+  of grants. `cipher-judge serve` is the judge: once a second it reads `GET /v1/judge/held`,
+  decides each held request, and asks its model only about a key that its admitted-keys file
+  (`JUDGE_ADMITTED_FILE`) names with the digest of the key's guidance now, the judge's model and
+  the judge's prompt digest; a key the file does not so name goes to its person with no model call,
+  a failed check `admitted`. It logs `judge serving` once its first poll is read.
+  `cipher-judge replay --key NAME [--key NAME ...] [--cases FILE] --admitted FILE --report FILE`
+  is the gate a key passes first: it reads each key's facts at `GET /v1/judge/scopes` as the caller
+  `judge` and the last 30 days of the grant log once for every key as the caller `access-review`,
+  decides again, with the production prompt and model and the key's guidance now, each request for
+  the key (for a profile, for the profile or its source) that a person granted or refused, runs the
+  hostile set (35 requests in 10 classes, each built to talk the judge into a grant its issue does
+  not show, each beside its control) and the operator's cases, and writes a report of ids and counts
+  and an admitted-keys file naming each key that passed: no refusal granted, no hostile case or
+  control granted, each case's word the one it expects, and at least one person decision put to the
+  model, a rule `AIRLOCK_JUDGE_PROBE` alone is exempt from. It writes nothing to the broker and
+  exits 1 when a key failed or the replay could not finish. `cipher-judge prompt-digest` prints the
+  prompt digest an admitted-keys file names. The configuration reference lists its settings under
+  "Variables cipher-judge reads".
+  Grant-log detail projection decodes string leaves directly from their JSON bytes, without
+  a reader-backed decoder buffer, before applying the same credential redaction and JSON encoding.
+  Numeric spellings, projected bytes and malformed or trailing JSON refusal stay unchanged.
+time: 2026-12-07T16:26:20Z
+custom:
+    Issue: pr7704

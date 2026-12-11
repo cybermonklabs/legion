@@ -1,6 +1,6 @@
 // Package policy decides who may have an agent secret from two tags on the secret itself in the
 // secret store (AWS Secrets Manager's tags, or Google Secret Manager's annotations): owner
-// (shared, a person's email, or a registered service) and tier (agent or human). Loader reads every secret under the namespace prefix into a Set, refusing by name each one
+// (shared, a person's email, or a registered service) and tier (agent, judge or human). Loader reads every secret under the namespace prefix into a Set, refusing by name each one
 // whose tags or key the policy cannot serve, or reads one name alone (LoadOne); Current keeps the
 // latest Set, rereads it on a ticker, and merges a single name's reread into it (RefreshOne);
 // Set.Evaluate answers one requester's ask for one name.
@@ -19,6 +19,24 @@
 //   - a secret a person withheld from a session, by revoking a grant of it the session got
 //     without asking, is human tier to that session: it asks its owner, or anyone for a shared
 //     secret, and a service's own secret is refused.
+//
+// A bound Current commits each complete observed snapshot before publishing it. Postgres orders
+// these commits, including profile generations and the canonical boot configuration; it does not
+// order the secret store's writes. List and Describe can both return older metadata on Google
+// Secret Manager. A stale observed view can therefore commit as another revision, indistinguishable
+// from a console rollback. Each committed change of a served name's owner, tier, requesters,
+// max-grant or judge writes one policy.changed row across the fleet, not one row per provider edit.
+// Unseen intermediate edits cannot be recovered.
+//
+// A full load re-describes its local reread anchors and each source whose listing differs from
+// the head, including additions, removals and refusals, before rebuilding the configured set.
+// Each differing source costs one Describe (two Google metadata reads); a matching source costs
+// none unless anchored. These reads narrow a lagging observation but establish no provider order.
+// Google's convergence time has no stated maximum; the driver's six-hour ListLag is its own
+// operational choice. While replicas disagree, the head can alternate on each catch-up operation,
+// each flip writing change rows and costing other replicas a full inline listing. The shared
+// validation pair records only a successful full load's listing start for its resulting revision.
+// Partial rereads, matching follower reads and failed or conflicting commits refresh no observation.
 package policy
 
 import (
@@ -28,12 +46,12 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
@@ -46,7 +64,8 @@ const (
 	// as group:<its lowercase email> (ValidGroupOwner), whose members each decide as the one owner
 	// does, or a registered service's name.
 	TagOwner = "owner"
-	// TagTier is TierAgent or TierHuman.
+	// TagTier is TierAgent, TierJudge or TierHuman. Judge tier requires nonblank guidance and
+	// an explicit max-grant from 1s through MaxJudgeGrant. A stale numeric judge tag is ignored.
 	TagTier = "tier"
 	// TagType selects the token type a secret mints on release. An absent or empty tag leaves the
 	// secret's stored value unchanged.
@@ -134,18 +153,22 @@ const (
 	// loader refuses every other value (ReasonAdminMalformed), and `agent-secrets` holds --admin
 	// to it before it writes, so the two cannot drift on what the tag says.
 	AdminTrue = "true"
-	// TagJudge makes a key one the model judge decides: whole seconds from 1 to MaxJudgeSeconds
-	// (ParseJudge), the longest grant of it the judge makes, and the lifetime a request for it
-	// that names none gets. Any other value refuses the key (ReasonJudgeOutOfRange). A key with
-	// the tag and an admin tag is no judge key: a person approves every release of an
-	// administrator's credential (Secret.PersonApprovesEveryRelease). A key without it is never
-	// the judge's.
-	TagJudge = "judge"
 	// TagGuidance is the key owner's instruction to the model judge: when to grant a request for
 	// the key. The judge shows it to its model whole, so a value longer than MaxGuidanceRunes
 	// refuses the key (ReasonGuidanceTooLong). It decides nothing a live grant may do, so it is
 	// in no policy version.
 	TagGuidance = "guidance"
+	// TagTarget declares the kind of target a request for the key names (R12): one of
+	// record.TargetKinds, github-repository, azure-resource-group, google-project or
+	// tailscale-device. Any other value refuses the key (ReasonTargetMalformed). A key the model
+	// judge decides must carry it (ReasonJudgeScopeNoTarget, JudgeScopeLacksTarget), but for the
+	// two names judgeScopesWithNoTarget lists, by their own names alone. A profile declares its
+	// own target. `agent-secrets secret create|retag --target-kind` writes the source tag and refuses
+	// a write that would leave a key the judge decides without one.
+	// A request for a key that declares a kind takes a target of that kind alone (requests'
+	// checkTarget), and the judge hands one that names none to its person. It decides nothing a
+	// live grant may do, so it is in no policy version.
+	TagTarget = "target"
 	// TagProject names the one Dispatch project the secret belongs to, by its key as written
 	// (ParseProject): a secret of a private project goes only to a credential that names that
 	// project (Evaluate, ReasonProjectNotNamed), and one whose tag names a project Dispatch does
@@ -153,7 +176,7 @@ const (
 	// and is decided by owner and tier alone, as before the tag existed. It is not "project",
 	// which AWS accounts commonly use as a cost-allocation tag and which the loader would then
 	// refuse as malformed. Only a broker that can ask Dispatch whether a project is private
-	// serves a tagged secret (Loader.ProjectChecks, ReasonProjectUnchecked).
+	// serves a tagged secret (Configuration.ProjectChecks, ReasonProjectUnchecked).
 	TagProject = "dispatch-project"
 	// TagProjectChannels marks a secret whose use a private project's owner limits to the places
 	// they named. Its one value is ProjectChannelsSlack: the Legion Slack bot token, which a
@@ -189,6 +212,9 @@ const (
 	// it (ReasonProfileAllowNotNarrowed), so no narrowing is in force that the store does not also
 	// hold, and taking it off takes a change of the file and a change of the tag. Any other value
 	// refuses the secret (ReasonProxyNarrowedMalformed).
+	// A human source whose type releases without a profile keeps its whole own-name delivery
+	// beside one judge or candidate profile; only that profile's calls take its own allow.
+	// ServesGitHubTokens sources retain profile-only delivery instead.
 	TagProxyNarrowed = "proxy-narrowed"
 	// ProxyNarrowedTrue is TagProxyNarrowed's one value, as AdminTrue is TagAdmin's.
 	ProxyNarrowedTrue = "true"
@@ -241,6 +267,8 @@ const (
 	OwnerShared = "shared"
 	// TierAgent is a secret its owner's agents use without asking.
 	TierAgent = "agent"
+	// TierJudge is a secret whose approval requests the model judge may decide under its guidance.
+	TierJudge = "judge"
 	// TierHuman is a secret every request for which a person approves.
 	TierHuman = "human"
 )
@@ -305,30 +333,14 @@ func ParseMaxGrant(raw string) (time.Duration, error) {
 	return maxGrant, nil
 }
 
-// MaxJudgeSeconds is the longest grant the model judge makes of any key, and the most a judge tag
-// may name (ParseJudge): 15 minutes, the class's bound.
-const MaxJudgeSeconds = 900
+// MaxJudgeGrant is the greatest max-grant a judge-tier key may carry.
+const MaxJudgeGrant time.Duration = 15 * time.Minute
 
 // MaxGuidanceRunes is the longest guidance tag a key may carry (TagRules,
 // ReasonGuidanceTooLong). The judge shows the whole text to its model beside the request's reason
 // and what Dispatch holds of it, all within one bounded prompt, so a text past this would be cut
 // rather than read; the key is refused instead, and `agent-secrets secret` refuses the write.
 const MaxGuidanceRunes = 2000
-
-// ErrJudgeOutOfRange is a judge tag that is not a whole number of seconds from 1 to
-// MaxJudgeSeconds.
-var ErrJudgeOutOfRange = fmt.Errorf("judge is a whole number of seconds from 1 to %d", MaxJudgeSeconds)
-
-// ParseJudge reads a judge tag: decimal digits alone, no sign, unit or white space, naming whole
-// seconds from 1 to MaxJudgeSeconds, so 0 is free to mean that a key has no judge. Every other
-// value is ErrJudgeOutOfRange, which the loader answers as ReasonJudgeOutOfRange.
-func ParseJudge(raw string) (uint32, error) {
-	seconds, err := strconv.ParseUint(raw, 10, 32)
-	if err != nil || seconds < 1 || seconds > MaxJudgeSeconds {
-		return 0, ErrJudgeOutOfRange
-	}
-	return uint32(seconds), nil
-}
 
 // ErrProjectMalformed is a dispatch-project tag that is not one Dispatch project key.
 var ErrProjectMalformed = errors.New("dispatch-project names one Dispatch project key: " + contracts.ProjectKeyRule)
@@ -493,6 +505,8 @@ type TagSet struct {
 	// "" for a secret that lists nobody; Scopes its scopes tag as ParseScopes answered it, "" for
 	// a secret that names none.
 	Type, Owner, Tier, Requesters, Scopes string
+	// Proxy and TargetKind are raw tags, before the broker resolves the proxy kind.
+	Proxy, TargetKind string
 	// BoundAccount is the account email the deployment's BROKER_SERVICE_ACCOUNT_SECRETS binds to
 	// this secret, and "" when it binds none. It is "" as well for a caller that does not hold
 	// the setting — `agent-secrets`, which never sees it, exactly as it never sees BROKER_SERVICES
@@ -539,10 +553,15 @@ type TagSet struct {
 //     flag that fixes the write.
 //   - ReasonGuidanceTooLong: the guidance tag is longer than MaxGuidanceRunes. The judge shows it
 //     whole to its model, and a cut instruction is not the one its owner wrote.
+//   - ReasonServiceOwnerHumanTier: only agent tier can have a service owner.
+//   - ReasonGuidanceRequired: judge tier needs nonblank guidance.
+//   - ReasonJudgeMaxGrantRequired: judge tier needs a max-grant from 1s through 15m.
 //
-// The rules above are weighed in the order they are written, so a secret several of them refuse
-// is refused by the first.
+// The first matching condition below determines the refusal.
 func TagRules(t TagSet) string {
+	if t.Owner != "" && ownershipOf(t.Owner) == ownerService && t.Tier != TierAgent {
+		return ReasonServiceOwnerHumanTier
+	}
 	if t.Scopes != "" && t.Type != TypeGoogleServiceAccount {
 		return ReasonScopesType
 	}
@@ -555,6 +574,14 @@ func TagRules(t TagSet) string {
 	if t.Type == TypeAnthropicFederation && t.Tier != TierHuman {
 		return ReasonTypeHumanTier
 	}
+	// Judge-tier Azure releases keep federation material inside an exchange binding.
+	if t.Type == TypeAzureLogin && t.Tier == TierJudge &&
+		(t.Proxy == "" || t.TargetKind != record.TargetAzureResourceGroup) {
+		return ReasonAzureLoginJudgeTier
+	}
+	if t.Tier == TierJudge && (t.MaxGrant < time.Second || t.MaxGrant > MaxJudgeGrant) {
+		return ReasonJudgeMaxGrantRequired
+	}
 	if (t.Admin || t.Type == TypeGoogleServiceAccount || t.Type == TypeAnthropicFederation) && (t.MaxGrant == 0 || t.MaxGrant > time.Hour) {
 		return ReasonMaxGrantRequired
 	}
@@ -564,7 +591,19 @@ func TagRules(t TagSet) string {
 	if utf8.RuneCountInString(t.Guidance) > MaxGuidanceRunes {
 		return ReasonGuidanceTooLong
 	}
+	if t.Tier == TierJudge && strings.TrimSpace(t.Guidance) == "" {
+		return ReasonGuidanceRequired
+	}
 	return ""
+}
+
+// tagSet is the shared tag rules' input for one effective source or profile.
+func (s Secret) tagSet() TagSet {
+	return TagSet{
+		Type: s.Type(), Owner: s.Owner, Tier: s.Tier, Requesters: s.Requesters,
+		Scopes: s.Scopes, Admin: s.Admin, MaxGrant: s.MaxGrant, Guidance: s.Guidance,
+		Proxy: s.Proxy, TargetKind: s.TargetKind,
+	}
 }
 
 // ServesGitHubTokens reports whether a secret of type is released as GitHub installation tokens:
@@ -699,7 +738,7 @@ type Secret struct {
 	// Owner is OwnerShared, a person's email, a group as group:<its email>, or a registered
 	// service.
 	Owner string
-	// Tier is TierAgent or TierHuman.
+	// Tier is TierAgent, TierJudge or TierHuman.
 	Tier string
 	// MaxGrant is the greatest grant lifetime a request may sign for this secret, or 0 when it sets
 	// none (ParseMaxGrant refuses anything under a second). A value, never a pointer, so a Secret
@@ -734,29 +773,14 @@ type Secret struct {
 	// administrator's, which the rules hold to human tier, a requesters list and an hour's cap
 	// (TagRules).
 	Admin bool
-	// Judge is the secret's judge tag as ParseJudge answers it, whole seconds from 1 to
-	// MaxJudgeSeconds, and 0 for a secret carrying none, which the model judge never decides
-	// (Set.JudgeSeconds). A value, never a pointer, for the same reason as MaxGrant. It is in
-	// Version, so a judge tag added, changed or removed makes the broker check each live judged
-	// grant of the secret again at its next release (requests' judgeStillDecides).
-	Judge uint32
 	// Guidance is the secret's guidance tag (TagGuidance) as written, "" for a secret carrying
 	// none: the instruction the model judge follows when it decides a request for the secret. It
 	// is not in Version: it tells the judge how to decide requests to come and changes nothing a
 	// live grant may do, so writing it ends no grant.
 	Guidance string
-	// ProfileDigest is the fingerprint of what a name is served as, for each name a grant of which
-	// a tag or the profiles file can widen:
-	// a profile's entry's, with the kind it is behind, its source's proxy-narrowed tag and, behind
-	// the proxy, its source's judge seconds, and its source's scopes tag where it has no google
-	// block of its own (Profiles.servedDigest); a stored secret's served by its own name behind the
-	// proxy, its proxy, proxy-narrowed and scopes tags (proxyDigest); a stored secret's served by
-	// its own name behind no proxy, its scopes tag (scopesDigest); and "" for such a secret with no
-	// scopes tag. A string, not a pointer, for the same reason as MaxGrant. A request records it
-	// (request_secrets.airlock_digest), and a release ends a grant whose name's fingerprint moved
-	// (requests.Machine's checkRelease), so an edit of one profile's entry, or a change of the
-	// proxy, proxy-narrowed, judge or scopes tag it reads, ends the grants of that name and no
-	// others, across a restart too. It is in Version.
+	// TargetKind is the source's target tag, or the profile's own target kind.
+	TargetKind string
+	// ProfileDigest fingerprints the profile and effective authority, never guidance.
 	ProfileDigest string
 	// Profile is the profiles file's entry this secret is served as, and nil for a stored secret
 	// served by its own name. It points into the one Profiles the boot read, which never changes,
@@ -807,7 +831,7 @@ func (secret Secret) Type() string {
 }
 
 // PersonApprovesEveryRelease reports whether a person approves every release of the secret, so
-// the model judge decides none of its requests whatever its judge tag says: a secret tagged admin
+// the model judge decides none of its requests: a secret tagged admin
 // (TagAdmin), and an anthropic-federation secret (TypeAnthropicFederation, read from its Source
 // with ParseTypeSource), whose token can be an organization administrator's whether or not the
 // tag says so. Each of the judge's gates reads it (requests' judgeKey, judgeStillDecides,
@@ -851,6 +875,12 @@ func (secret Secret) approver() string {
 
 // Set is the policy as one load read it, or as a single name's reread left it (NewSet builds both).
 type Set struct {
+	// Head is the committed complete identity. Revision zero means this set has no committed
+	// revision and cannot be used by a serving request machine.
+	Head policyrev.Head
+	// observed is every source's raw metadata, including refused and pending sources. It
+	// excludes value versions and local value-read outcomes.
+	observed map[string]*sourceMetadata
 	// Version is the SHA-256 of every served secret's name, owner, tier, source, max-grant,
 	// github-owners, requesters, scopes, admin, project, project-channels and judge, and of the
 	// fingerprint of each profile it serves and of each name it serves behind the proxy
@@ -981,27 +1011,28 @@ type Pending struct {
 	SupersededBy string
 }
 
-// setOf is NewSet(secrets) carrying refused, pending and versions, which NewSet's Version leaves
-// out, the proxy rules of profiles' kinds over the secrets it serves (Profiles.proxyRules), and
-// the kinds the profiles file declares (Profiles.Kinds).
-func setOf(profiles Profiles, secrets map[string]Secret, refused map[string]Refusal, pending map[string]Pending, versions map[string]string) *Set {
-	set := NewSet(secrets)
-	set.Refused, set.Pending, set.versions = refused, pending, versions
-	set.rules, set.kinds = profiles.proxyRules(secrets), profiles.Kinds()
+// setOf rebuilds from: NewSet(from.Secrets) carrying from's Refused, Pending and versions, which
+// NewSet's Version leaves out, its raw source observations and its committed head, with the proxy
+// rules of profiles' kinds over the secrets it serves (Profiles.proxyRules) and the kinds the
+// profiles file declares (Profiles.Kinds). It reads no other field of from.
+func setOf(profiles Profiles, from *Set) *Set {
+	set := NewSet(from.Secrets)
+	set.Head, set.observed = from.Head, from.observed
+	set.Refused, set.Pending, set.versions = from.Refused, from.Pending, from.versions
+	set.rules, set.kinds = profiles.proxyRules(from.Secrets), profiles.Kinds()
 	return set
 }
 
 // NewSet builds the one Set shape both Load and the single-name merges produce, keeping secrets
 // (keyed by Name) as its Secrets. A secret with no max-grant, no github-owners, no requesters, no
-// scopes, no admin, no project, no project-channels and no judge tag writes the pre-type digest
+// scopes, no admin, no project and no project-channels writes the pre-type digest
 // bytes, "<Name>\t<Owner>\t<Tier>\t<Source>\n" (a type secret's type is in its Source); one with
 // any of them adds the first two, as a fifth field (time.Duration's form, 0s for none) and a sixth
 // (empty for none), and then ends its line with "\trequesters=<list>", "\tscopes=<list>",
-// "\tadmin=true", "\tproject=<KEY>", "\tproject-channels=slack" and "\tjudge=<seconds>", in that
-// order, for each of those six it carries. The project, project-channels and judge tags are
-// written only by a secret that carries one, so the secrets of a deployment that tags none write
-// the bytes they wrote before the tag existed and no deployed version shifts. The guidance tag is
-// in no line (Secret.Guidance). A secret served as a profile, or by its own name behind the proxy,
+// "\tadmin=true", "\tproject=<KEY>" and "\tproject-channels=slack", in that order, for each
+// it carries. Optional fields are written only when present, so unrelated deployed versions stay
+// unchanged. The guidance tag is in no line (Secret.Guidance).
+// A secret served as a profile, or by its own name behind the proxy,
 // adds one line more, "<Name>\tprofile=<digest>\n" (Secret.ProfileDigest), rather than a field of
 // the line above it, so every line a stored secret served by its own name behind no proxy writes
 // is byte-identical to the one it wrote before profiles existed, and its Version does not shift.
@@ -1044,17 +1075,13 @@ func NewSet(secrets map[string]Secret) *Set {
 		if s.secret.ProjectChannels != "" {
 			projectTags += "\tproject-channels=" + s.secret.ProjectChannels
 		}
-		judge := ""
-		if s.secret.Judge != 0 {
-			judge = fmt.Sprintf("\tjudge=%d", s.secret.Judge)
-		}
 		switch {
-		case s.secret.MaxGrant == 0 && s.secret.GitHubOwners == "" && !s.secret.SessionDefault && s.secret.Requesters == "" && s.secret.Scopes == "" && !s.secret.Admin && projectTags == "" && judge == "":
+		case s.secret.MaxGrant == 0 && s.secret.GitHubOwners == "" && !s.secret.SessionDefault && s.secret.Requesters == "" && s.secret.Scopes == "" && !s.secret.Admin && projectTags == "":
 			fmt.Fprintf(digest, "%s\t%s\t%s\t%s\n", s.secret.Name, s.secret.Owner, s.secret.Tier, s.secret.Source)
 		case s.secret.SessionDefault:
-			fmt.Fprintf(digest, "%s\t%s\t%s\t%s\t%s\t%s\tdefault-grant=session%s%s%s%s%s\n", s.secret.Name, s.secret.Owner, s.secret.Tier, s.secret.Source, s.secret.MaxGrant, s.secret.GitHubOwners, requesters, scopes, admin, projectTags, judge)
+			fmt.Fprintf(digest, "%s\t%s\t%s\t%s\t%s\t%s\tdefault-grant=session%s%s%s%s\n", s.secret.Name, s.secret.Owner, s.secret.Tier, s.secret.Source, s.secret.MaxGrant, s.secret.GitHubOwners, requesters, scopes, admin, projectTags)
 		default:
-			fmt.Fprintf(digest, "%s\t%s\t%s\t%s\t%s\t%s%s%s%s%s%s\n", s.secret.Name, s.secret.Owner, s.secret.Tier, s.secret.Source, s.secret.MaxGrant, s.secret.GitHubOwners, requesters, scopes, admin, projectTags, judge)
+			fmt.Fprintf(digest, "%s\t%s\t%s\t%s\t%s\t%s%s%s%s%s\n", s.secret.Name, s.secret.Owner, s.secret.Tier, s.secret.Source, s.secret.MaxGrant, s.secret.GitHubOwners, requesters, scopes, admin, projectTags)
 		}
 		if s.secret.ProfileDigest != "" && (s.secret.Profile != nil || s.secret.Proxy != "") {
 			fmt.Fprintf(digest, "%s\tprofile=%s\n", s.secret.Name, s.secret.ProfileDigest)
@@ -1070,15 +1097,13 @@ func (s *Set) ServiceOwned(name string) bool {
 	return s.Secrets[name].ownership == ownerService
 }
 
-// JudgeSeconds is the longest grant the model judge may make of name, and whether its key lets the
-// judge decide it at all: the judge tag of the secret s serves as name (Secret.Judge), a profile's
-// being its source's, and (0, false) for a name s does not serve or whose secret carries no judge
-// tag. It reads the tag alone: whether a person approves every release of the secret all the same
-// (Secret.PersonApprovesEveryRelease) is each caller's to weigh, since a judged grant of a secret
-// tagged an administrator's later is ended by the release (requests' judgeStillDecides) and not
-// refused as a broken chain. Every reader of the bound goes through it, and what it answers is at
-// most MaxJudgeSeconds, since the loader refuses a judge tag above that (ReasonJudgeOutOfRange).
+// JudgeSeconds reads a served key's effective tier and cap, in whole seconds for the runtime.
+// The loader validates the cap without rounding; fractional metadata remains in MaxGrant.
+// This is the one tier-eligibility read every judge authority reader calls.
 func (s *Set) JudgeSeconds(name string) (uint32, bool) {
-	seconds := s.Secrets[name].Judge
-	return seconds, seconds != 0
+	secret, served := s.Secrets[name]
+	if !served || secret.Tier != TierJudge {
+		return 0, false
+	}
+	return uint32(secret.MaxGrant / time.Second), true
 }

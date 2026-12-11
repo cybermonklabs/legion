@@ -313,10 +313,11 @@ func WithSecondCluster(second *oidctest.Issuer) ProviderOption {
 // of its own over google, a machine's identity token taken for GoogleMachineAudience and a
 // person's for GooglePersonAudience, and beside them the two writers oauth.ExchangeConfig requires
 // of such a broker, the machine's launcher credential (enroll.Service.MachineCredentials) and the
-// person's sign-in (enroll.PersonSignIns), each writing in the exchange's own transaction, as the
-// oauth package's person fixture wires them. It lists one fleet, GoogleMachineAccount's, and no
-// sign-in domain, so no person's trade is admitted past its tokens' checks. NewOAuthProvider fails
-// t when it is given beside a registry NewRig built, which holds no Google issuer.
+// person's sign-in (enroll.Service.PersonSignIns), each writing in the exchange's own
+// transaction, as the oauth package's person fixture wires them. It lists one fleet,
+// GoogleMachineAccount's, and no sign-in domain, so no person's trade is admitted past its tokens'
+// checks. NewOAuthProvider fails t when it is given beside a registry NewRig built, which holds no
+// Google issuer.
 func WithGoogleIssuer(google *oidctest.Issuer) ProviderOption {
 	return func(c *providerConfig) { c.google = google }
 }
@@ -463,7 +464,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	// The policy's metrics as main wires them: the store-read counter before the first load,
 	// which NewCurrent takes, and the gauge of unservable secrets once NewCurrent has answered.
 	// The loader serves a secret tagged with a project only where the broker can ask Dispatch
-	// whether that project is private, as main's does (policy.Loader.ProjectChecks).
+	// whether that project is private, as main's does (policy.Configuration.ProjectChecks).
 	// Its profiles are WithProfiles's file, or none.
 	registry := metrics.New()
 	// The Dispatch client keeps each person answer in this rig's store and counts on its registry,
@@ -472,11 +473,11 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		config.projectAccess.Keep(st, slog.Default(), registry)
 	}
 	loader := policytest.Loader(secretStore)
-	loader.ProjectChecks = config.projectAccess != nil
+	loader.Configuration.ProjectChecks = config.projectAccess != nil
 	if config.profiles != "" {
 		loader.Profiles = policytest.Profiles(t, config.profiles)
 	}
-	cur := policytest.Metered(t, loader, registry)
+	cur := policytest.BoundMetered(t, loader, st, registry, nil)
 
 	mux := http.NewServeMux()
 	srv := httptest.NewServer(mux)
@@ -526,10 +527,13 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	// exchange trades through the same one, as cmd/cipherd gives all three the one registry.
 	booted := newIdentities(t, issuer, nil, nil)
 	identities := booted.Registry
-	enr := &enroll.Service{
+	enr, err := enroll.New(&enroll.Service{
 		Store: st, Lease: config.lease, Pod: booted.Pods, Issuers: booted.Issuers,
 		ServiceLogins: serviceLogins, ServicesByAccount: servicesByAccount, PodOperators: podOperators,
 		Subjects: identities, Policy: identities.Policy(),
+	}, requests.PendingEnder{})
+	if err != nil {
+		t.Fatalf("enroll.New: %v", err)
 	}
 	enr.Chain = enroll.NewChainVerifier(st, srv.URL, time.Minute)
 	enr.Chain.EdgeAudience = edgeURL
@@ -581,11 +585,14 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		c.accessLifetime, c.dispatchSignIn = config.accessLifetime, !config.dispatchSignInOff
 	})
 	provider := NewOAuthProvider(t, st, issuer, providerOptions...)
-	mach := &machine.Service{
+	mach, err := machine.New(machine.Service{
 		Store: st, Enroll: enr, Policy: cur,
 		Audience: srv.URL, EdgeAudience: edgeURL, Skew: time.Minute, PendingTTL: 15 * time.Minute, CredentialLifetime: 7 * 24 * time.Hour,
 		OAuth: provider, Replay: enr.Replay,
 		ApprovalsWithoutGeneration: machine.NewApprovalsWithoutGeneration(registry),
+	}, requests.RecordWriter{})
+	if err != nil {
+		t.Fatalf("machine.New: %v", err)
 	}
 	// The listed callers are Kubernetes service accounts, the kind of the registry's pod provider.
 	pods := identities.Pods().Kind()
@@ -774,12 +781,6 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	if accessLifetime == 0 {
 		accessLifetime = 15 * time.Minute
 	}
-	oauthStore := oauthstore.New(st.Pool)
-	oauthStore.Reused = enroll.RevokeReusedCredential
-	secret, err := oauthStore.Secret(context.Background())
-	if err != nil {
-		t.Fatalf("OAuth secret: %v", err)
-	}
 	if config.identities != nil && (config.google != nil || config.secondCluster != nil) {
 		t.Fatal("ciphertest.WithGoogleIssuer or WithSecondCluster beside a registry NewRig built: that registry holds neither")
 	}
@@ -787,14 +788,27 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	if identities == nil {
 		identities = newIdentities(t, issuer, config.google, config.secondCluster).Registry
 	}
+	// The enrollment service the provider revokes a reused login's credential through and, given
+	// WithGoogleIssuer, mints a machine's credential and records a person's sign-in through, as
+	// cmd/cipherd's own one is: its ends cancel pending requests through requests.PendingEnder.
+	enrollments, err := enroll.New(&enroll.Service{Store: st, Subjects: identities, Policy: identities.Policy()}, requests.PendingEnder{})
+	if err != nil {
+		t.Fatalf("enroll.New: %v", err)
+	}
+	oauthStore := oauthstore.New(st.Pool)
+	oauthStore.Reused = enrollments.RevokeReusedCredential
+	secret, err := oauthStore.Secret(context.Background())
+	if err != nil {
+		t.Fatalf("OAuth secret: %v", err)
+	}
 	exchangeConfig := oauth.ExchangeConfig{
 		Registry: identities,
 		Projects: config.projectAccess,
 		Hold:     config.hold,
 	}
 	if config.google != nil {
-		exchangeConfig.MachineCredentials = (&enroll.Service{Store: st, Subjects: identities, Policy: identities.Policy()}).MachineCredentials()
-		exchangeConfig.PersonSignIns = enroll.PersonSignIns(true)
+		exchangeConfig.MachineCredentials = enrollments.MachineCredentials()
+		exchangeConfig.PersonSignIns = enrollments.PersonSignIns(true)
 	}
 	provider, err := oauth.New(oauth.Config{
 		Secret: secret, DeviceLifetime: DeviceLifetime, AccessLifetime: accessLifetime,

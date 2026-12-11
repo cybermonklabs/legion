@@ -144,7 +144,7 @@ func (r *federationRig) advance(d time.Duration) {
 
 func (r *federationRig) mint(t *testing.T, value string) (secrets.Minted, error) {
 	t.Helper()
-	return r.minter.Mint(t.Context(), secrets.MintRequest{Name: "FED_ADMIN", Source: "FED_ADMIN", Type: "anthropic-federation", HumanTier: true, Value: value})
+	return r.minter.Mint(t.Context(), secrets.MintRequest{Name: "FED_ADMIN", Source: "FED_ADMIN", Type: "anthropic-federation", Value: value})
 }
 
 // TestTheFederationGrantMintsTheBoundAccountsIdentityToken: the grant asks generateIdToken for the
@@ -363,7 +363,7 @@ func TestTwoConcurrentFederationMintsPresentTwoIdentityTokens(t *testing.T) {
 	var done sync.WaitGroup
 	for range 2 {
 		done.Go(func() {
-			if _, err := minter.Mint(context.Background(), secrets.MintRequest{Name: "FED_ADMIN", Source: "FED_ADMIN", Type: "anthropic-federation", HumanTier: true, Value: federationValue(federationAccount, "")}); err != nil {
+			if _, err := minter.Mint(context.Background(), secrets.MintRequest{Name: "FED_ADMIN", Source: "FED_ADMIN", Type: "anthropic-federation", Value: federationValue(federationAccount, "")}); err != nil {
 				t.Errorf("Mint: %v", err)
 			}
 		})
@@ -430,7 +430,7 @@ func TestAnAnthropicFederationProfileMintsUnderItsSourcesBinding(t *testing.T) {
 		{Name: "FED_ADMIN", Source: "FED_ADMIN"},
 		{Name: "FED_ADMIN_READ", Source: "FED_ADMIN"},
 	} {
-		req.Type, req.HumanTier, req.Value = "anthropic-federation", true, federationValue(federationAccount, "")
+		req.Type, req.Value = "anthropic-federation", federationValue(federationAccount, "")
 		if minted, err := r.minter.Mint(t.Context(), req); err != nil || minted.Value != federationToken {
 			t.Fatalf("Mint of %s, of %s = %+v, %v; want the token, minted under %s's binding", req.Name, req.Source, minted, err, req.Source)
 		}
@@ -440,7 +440,7 @@ func TestAnAnthropicFederationProfileMintsUnderItsSourcesBinding(t *testing.T) {
 		{Name: "UNBOUND_READ", Source: "UNBOUND"},
 		{Name: "FED_ADMIN", Source: "UNBOUND"},
 	} {
-		req.Type, req.HumanTier, req.Value = "anthropic-federation", true, federationValue(federationAccount, "")
+		req.Type, req.Value = "anthropic-federation", federationValue(federationAccount, "")
 		_, err := r.minter.Mint(t.Context(), req)
 		if !errors.Is(err, secrets.ErrMintNotBound) || !strings.Contains(err.Error(), req.Name) || !strings.Contains(err.Error(), "UNBOUND") {
 			t.Fatalf("Mint of %s, of %s = %v; want ErrMintNotBound naming both", req.Name, req.Source, err)

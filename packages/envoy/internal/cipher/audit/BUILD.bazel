@@ -1,0 +1,65 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "audit",
+    srcs = [
+        "airlock.go",
+        "audit.go",
+        "cursor.go",
+        "events.go",
+        "facts.go",
+        "jsonstream.go",
+        "judge_evidence.go",
+        "judge_evidence_capture.go",
+        "judge_evidence_classes.go",
+        "judge_evidence_decode.go",
+        "judge_evidence_log.go",
+        "judge_evidence_project.go",
+        "judged.go",
+        "project.go",
+        "projection.go",
+        "redact.go",
+        "spans.go",
+        "streamanchors.go",
+        "streamredact.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/audit",
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],  # keep
+    deps = [
+        "//packages/envoy/internal/cipher/proxyrules",
+        "//packages/envoy/internal/cipher/record",
+    ],
+)
+
+go_test(
+    name = "audit_test",
+    srcs = [
+        "cursor_test.go",
+        "export_test.go",
+        "facts_test.go",
+        "jsonstream_test.go",
+        "judge_evidence_capture_test.go",
+        "judge_evidence_edges_test.go",
+        "judge_evidence_log_test.go",
+        "judge_evidence_test.go",
+        "judge_evidence_world_test.go",
+        "judged_test.go",
+        "projection_source_test.go",
+        "projection_test.go",
+        "redact_command_test.go",
+        "redact_scan_test.go",
+        "redact_test.go",
+        "streamanchors_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":audit"],
+    deps = [
+        "//packages/envoy/internal/cipher/proxyrules",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/store",
+        "//packages/envoy/internal/logtest",
+    ],
+)

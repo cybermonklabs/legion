@@ -5,9 +5,11 @@ import (
 	"compress/gzip"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -978,6 +980,11 @@ func TestGitHubConditionalStoreConcurrentRevalidation(t *testing.T) {
 	}
 }
 
+// TestGitHubConditionalLogOutcomes reads the call line (audit.AirlockCall) of each call: the
+// service's status and the cache's outcome where each is set, and neither where it is not, after
+// every other attribute, in the line's own order with each value of its own type. A call whose
+// grant could not be read reached no service and no cache, and writes the line all the same, at
+// INFO, as not allowed and why.
 func TestGitHubConditionalLogOutcomes(t *testing.T) {
 	r := newGitHubConditionalRig(t, Options{})
 	client := r.client(workerPlaceholder)
@@ -1002,6 +1009,8 @@ func TestGitHubConditionalLogOutcomes(t *testing.T) {
 		conditionalValidator(t, r, "", "")
 	}
 	lines := r.logs.callsAtLeast(t, 7)
+	order := callLineKeys(r)
+	carried := []string{"answer_id", "enrollment", "grant", "secret", "issue", "host", "method", "path", "status", "allowed", "way", "upstream_status"}
 	for i, want := range []struct {
 		upstream, status int64
 		cache            string
@@ -1020,7 +1029,45 @@ func TestGitHubConditionalLogOutcomes(t *testing.T) {
 		} else if fields["cache"] != want.cache {
 			t.Errorf("call %d cache = %v, want %s", i, fields["cache"], want.cache)
 		}
+		wantOrder := carried
+		if want.cache != "" {
+			wantOrder = append(slices.Clone(carried), "cache")
+		}
+		if !slices.Equal(order[i], wantOrder) || fields["allowed"] != true || lines[i].level != slog.LevelInfo {
+			t.Errorf("call %d wrote %v at %s, allowed %v; want %v at INFO, allowed true", i, order[i], lines[i].level, fields["allowed"], wantOrder)
+		}
 	}
+
+	failed := newGitHubConditionalRig(t, Options{})
+	failed.grants.refuseValues(databaseDown)
+	answer, _ := failed.get(failed.client(workerPlaceholder), "https://"+conditionalHost+"/logs", "Authorization", "Bearer "+workerPlaceholder)
+	if answer.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("a call whose grant could not be read = %d, want 503", answer.StatusCode)
+	}
+	line := failed.logs.callsAtLeast(t, 1)[0]
+	wantOrder := []string{"answer_id", "enrollment", "grant", "secret", "issue", "host", "method", "path", "status", "allowed", "way", "reason"}
+	if got := callLineKeys(failed)[0]; !slices.Equal(got, wantOrder) || line.fields["status"] != int64(http.StatusServiceUnavailable) ||
+		line.fields["allowed"] != false || line.level != slog.LevelInfo {
+		t.Errorf("the call line of a call whose grant could not be read wrote %v at %s, status %v, allowed %v; want %v at INFO, status 503, allowed false, and neither upstream_status nor cache",
+			got, line.level, line.fields["status"], line.fields["allowed"], wantOrder)
+	}
+}
+
+// callLineKeys is the keys of each call line r's proxy wrote, in the order the line wrote them.
+func callLineKeys(r *rig) [][]string {
+	var lines [][]string
+	for _, record := range r.logs.Records() {
+		if record.Message != callMessage {
+			continue
+		}
+		var keys []string
+		record.Attrs(func(a slog.Attr) bool {
+			keys = append(keys, a.Key)
+			return true
+		})
+		lines = append(lines, keys)
+	}
+	return lines
 }
 
 func TestGitHubConditionalLogTransportError(t *testing.T) {

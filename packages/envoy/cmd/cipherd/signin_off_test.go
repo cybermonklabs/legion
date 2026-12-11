@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -62,9 +63,9 @@ func signInOffEnv() []string {
 	}
 }
 
-// signInOnJudgeDetail is the model judge's boot line on a broker that signs people in and has no
-// judge, as main logs it: the sign-in-off change leaves that broker's line as it was.
-const signInOnJudgeDetail = "none of BROKER_JUDGE_MODEL_URL, BROKER_JUDGE_MODEL, BROKER_JUDGE_MODEL_AUDIENCE, BROKER_JUDGE_DISPATCH_URL, BROKER_JUDGE_DISPATCH_TOKEN_FILE is set, so every human-tier request waits for the person who decides it today"
+// signInOnJudgeDetail is the model judge's boot line on a broker that signs people in and lists no
+// caller judge, as main logs it: the sign-in-off change leaves that broker's line as it was.
+const signInOnJudgeDetail = "BROKER_API_ACCOUNTS names no caller judge, so every human-tier request waits for the person who decides it today"
 
 // TestTheBinaryWithSignInOffServesNoApprovalPageAndRefusesWhatAPersonWouldApprove drives the
 // REAL compiled broker on a real Postgres. First with the switch unset and the four sign-in
@@ -126,7 +127,9 @@ func TestTheBinaryWithSignInOffServesNoApprovalPageAndRefusesWhatAPersonWouldApp
 		t.Fatalf("the sign-in-on broker exited with %v, want 0:\n%s", err, on.Log())
 	}
 
-	off := f.start(t, databaseURL, base, signInOffEnv()...)
+	// BROKER_SIGNIN=off is a policy setting of its own, so the broker that turns it on the head the
+	// first one committed comes at the next profile generation, as a deployment's must.
+	off := f.start(t, databaseURL, base, append(signInOffEnv(), emptyProfilesAt(t, 1))...)
 	public.route(t, off)
 	if len(recordsWith(off.Boot, "approval sign-in off", nil)) != 1 || strings.Contains(off.Boot, "approval sign-in on") {
 		t.Fatalf("the boot log does not say the approval sign-in is off, and that alone:\n%s", off.Boot)
@@ -205,4 +208,24 @@ func TestTheBinaryWithSignInOffServesNoApprovalPageAndRefusesWhatAPersonWouldApp
 			}
 		}
 	})
+}
+
+// TestTheBinaryRefusesSignInOffBesideTheJudge drives the real binary with BROKER_SIGNIN=off and
+// BROKER_API_ACCOUNTS naming the caller judge: with sign-in off no request waits for a person, so
+// the judge, which decides only such a request, would never be given one, and the broker refuses
+// to start naming both settings, as config.Load refuses the pair, before it opens the database it
+// is given, which nothing can reach.
+func TestTheBinaryRefusesSignInOffBesideTheJudge(t *testing.T) {
+	t.Parallel()
+	cluster := oidctest.New(t)
+	out := runRefusedBroker(t, buildBroker(t), append(signInOffEnv(),
+		"BROKER_DATABASE_URL=postgres://nonexistent-host-this-test-must-never-reach/db",
+		"BROKER_PUBLIC_URL=https://secrets.internal.example",
+		"BROKER_K8S_OIDC_ISSUER="+cluster.URL(),
+		"BROKER_K8S_OIDC_AUDIENCE="+enrolmentAudience,
+		"BROKER_API_ACCOUNTS=judge="+judgeAccount,
+	)...)
+	if !strings.Contains(out, "BROKER_SIGNIN=off") || !strings.Contains(out, "take the caller judge out of BROKER_API_ACCOUNTS") {
+		t.Fatalf("the broker refused, but its output does not name BROKER_SIGNIN=off and the caller judge in BROKER_API_ACCOUNTS:\n%s", out)
+	}
 }

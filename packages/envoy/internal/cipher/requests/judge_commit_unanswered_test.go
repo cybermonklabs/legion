@@ -3,6 +3,8 @@ package requests
 import (
 	"errors"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 )
 
 // TestADecisionWhoseCommitGotNoAnswerSaysSo is the tester's minor on cybermonklabs/legion#4135 at
@@ -21,7 +23,7 @@ func TestADecisionWhoseCommitGotNoAnswerSaysSo(t *testing.T) {
 	m.testHoldCommit = func(backend uint32) error {
 		return m.Store.Pool.QueryRow(t.Context(), `select pg_terminate_backend($1)`, int64(backend)).Scan(&ended)
 	}
-	_, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"})
+	_, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "approve"}, m.scopeForDecision(t.Context(), *req.RecordID))
 	m.testHoldCommit = nil
 	if !ended {
 		t.Fatal("the hook ended no backend, so the COMMIT did not lose its connection and this proves nothing")
@@ -32,7 +34,7 @@ func TestADecisionWhoseCommitGotNoAnswerSaysSo(t *testing.T) {
 	if got := readDecided(t, m, *req.RecordID); got.state != "pending" || got.events != 0 {
 		t.Fatalf("the request after the lost COMMIT = %+v; want it untouched and pending", got)
 	}
-	res, err := m.LogJudged(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve", "applied": AppliedUnknown, "not_applied": err.Error()})
+	res, err := m.LogJudged(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "approve", Applied: audit.AppliedUnknown, NotApplied: new(err.Error())})
 	if err != nil || res.Write != JudgedWritten {
 		t.Fatalf("LogJudged(applied unknown) after a COMMIT that did not apply = %q, %v; want %q, resolved to false", res.Write, err, JudgedWritten)
 	}

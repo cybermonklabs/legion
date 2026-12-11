@@ -141,7 +141,7 @@ func TestRequestMachineReleasesAzureLoginFromTheConfiguredFile(t *testing.T) {
 	if mint == nil {
 		t.Fatal("request machine has no Azure login minter")
 	}
-	got, err := mint(t.Context(), secrets.MintRequest{Name: "AZURE_LOGIN", Source: "AZURE_LOGIN", HumanTier: true, Value: `{"tenant_id":"tenant","client_id":"client"}`})
+	got, err := mint(t.Context(), secrets.MintRequest{Name: "AZURE_LOGIN", Source: "AZURE_LOGIN", AzureAuth: secrets.AzureAuthHumanTier, Value: `{"tenant_id":"tenant","client_id":"client"}`})
 	if err != nil {
 		t.Fatalf("Mint: %v", err)
 	}

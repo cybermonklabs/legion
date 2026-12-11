@@ -1,7 +1,8 @@
 // Command broker-refgen writes the secrets broker's generated reference pages from its Go source:
 // api.md, the HTTP API from the route table and its handlers; config.md, the configuration from
-// config.Load and cmd/cipherd; and errors.md, every refusal the API, the host helper and the
-// agent-secrets CLI can answer. It parses the source with go/ast and runs none of it.
+// config.Load and cmd/cipherd, and the model judge's, cipher-judge's, from judgeconfig; and
+// errors.md, every refusal the API, the host helper and the agent-secrets CLI can answer. It parses
+// the source with go/ast and runs none of it.
 //
 //	broker-refgen <repository root> <out dir>
 //	broker-refgen --refusals <repository root>

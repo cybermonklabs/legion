@@ -1,0 +1,30 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "auditpartitiontest",
+    srcs = [
+        "keep.go",
+        "partition.go",
+        "runtime.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/store/auditpartitiontest",
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],  # keep
+    deps = [
+        "//packages/envoy/internal/cipher/audit",
+        "//packages/envoy/internal/cipher/store",
+        "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+go_test(
+    name = "auditpartitiontest_test",
+    srcs = ["partition_test.go"],
+    embed = [":auditpartitiontest"],
+)

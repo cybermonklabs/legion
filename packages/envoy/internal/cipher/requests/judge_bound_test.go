@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -69,6 +70,17 @@ func judgeRun(t *testing.T, run time.Duration) (*clocktest.Fake, context.Context
 	return clocktest.New(end.Add(-run)), ctx
 }
 
+// onTheRunsClock sets fake as m's clock, as judgeRun's machine reads it, and gives m a policy on
+// the same clock, as cmd/cipherd gives the machine and its Current one clock: an approval's age
+// bound (PolicyAgeLimit) reads the policy's full-validation time on m's clock, and the fake stands
+// nearly an hour ahead of the wall clock the fixture's first policy loaded on. The new policy's
+// first load finds the fixture's revision unchanged and only validates it, at fake's time.
+func onTheRunsClock(t *testing.T, m *Machine, fake *clocktest.Fake) {
+	t.Helper()
+	m.Clock = fake
+	m.Policy = policytest.Bound(t, policytest.Loader(fixtureStore(m), fixtureService), m.Store, fake)
+}
+
 // TestTheJudgedRowIsWrittenWhenTheDecisionsDispatchReadIsSlow: the judge's approval asks Dispatch
 // again before its transaction, and the judge writes its request.judged row on what is left of its
 // run when that approval fails. The run is 2 seconds long (judgeRun): its end is its context's
@@ -100,12 +112,12 @@ func TestTheJudgedRowIsWrittenWhenTheDecisionsDispatchReadIsSlow(t *testing.T) {
 			const reason = "TEAM-7: rotate the deploy key"
 			req := pendingJudgeable(t, m, enr, key, reason, 600, "DEEL_API_KEY")
 			fake, ctx := judgeRun(t, run)
-			m.Clock = fake
+			onTheRunsClock(t, m, fake)
 			if private, err := m.JudgeProject(t.Context(), enr, "DEEL_API_KEY", reason); err != nil || private {
 				t.Fatalf("JudgeProject = %v, %v; want false: the run's own check passed", private, err)
 			}
 			approve := func() (Decision, error) {
-				return m.ApplyJudgeDecision(ctx, *req.RecordID, judgeModel, map[string]any{"verdict": "approve"})
+				return m.ApplyJudgeDecision(ctx, *req.RecordID, judgeModel, audit.Judged{Verdict: "approve"}, m.scopeForDecision(ctx, *req.RecordID))
 			}
 
 			var approval callAnswer[Decision]
@@ -131,9 +143,9 @@ func TestTheJudgedRowIsWrittenWhenTheDecisionsDispatchReadIsSlow(t *testing.T) {
 			// unknown, so the row is written through the read that resolves it too, on what the
 			// approval left of the run. The fast case writes a referral's row, beside the
 			// approval's own.
-			row := map[string]any{"verdict": "approve"}
+			row := audit.Judged{Verdict: "approve"}
 			if !c.granted {
-				row = map[string]any{"verdict": "approve", "applied": AppliedUnknown, "not_applied": err.Error()}
+				row = audit.Judged{Verdict: "approve", Applied: audit.AppliedUnknown, NotApplied: new(err.Error())}
 			}
 			logged := testwait.Receive(t, "LogJudged's answer on the run's context", onItsOwn(func() (JudgedLog, error) {
 				return m.LogJudged(ctx, *req.RecordID, judgeModel, row)
@@ -206,13 +218,13 @@ const teamJudgeReason = "TEAM-7: rotate the deploy key"
 // that session's pending request for TEAM_HUMAN, a human-tier secret tagged TEAM that the judge
 // may decide, for teamJudgeReason: a request each of the judge's methods asks Dispatch about. A
 // broker that runs a judge holds a judge key's request for it (judge_until), and only a request
-// the judge holds takes its approval.
+// the judge holds takes its approval. TEAM_HUMAN is behind the example kind by a profile of its
+// own name, which declares its target kind, as a judge-tier profile does (judgedProxied).
 func judgeHeldTeamRequest(t *testing.T) (m *Machine, enrollmentID string, req Request) {
 	t.Helper()
-	rules := bound(rule("TEAM_HUMAN", "example"))
-	m, enrollmentID, key, _ := newProjectFixture(t, rules, publicTeam)
+	m, enrollmentID, key, _ := newProfiledProjectFixture(t, judgedProxied("example", "TEAM_HUMAN"), publicTeam)
 	retag(t, m, policytest.Judged(taggedSecret("TEAM_HUMAN", fixtureOperator, policy.TierHuman, teamProject, "team-human-v1"), 900, ""))
-	m.Judge = func(PendingRequest) {}
+	m.JudgeRemote = true
 	return m, enrollmentID, pendingJudgeable(t, m, enrollmentID, key, teamJudgeReason, 600, "TEAM_HUMAN")
 }
 
@@ -243,7 +255,7 @@ func TestNoDispatchReadOnTheJudgesPathSkipsItsBound(t *testing.T) {
 		t.Fatalf("JudgeRequestState = %q, %v; want pending", state, err)
 	}
 	log.during("ApplyJudgeDecision")
-	if dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"}); err != nil || dec.State != "granted" {
+	if dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "approve"}, m.scopeForDecision(t.Context(), *req.RecordID)); err != nil || dec.State != "granted" {
 		t.Fatalf("ApplyJudgeDecision = %+v, %v; want granted", dec, err)
 	}
 
@@ -273,7 +285,7 @@ func TestAnApprovalAsksTheMemberKindFirstUnderTheDecisionsOneBound(t *testing.T)
 	log := &boundLog{inner: m.Projects}
 	m.Projects = log
 	log.during("ApplyJudgeDecision")
-	if dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"}); err != nil || dec.State != "granted" {
+	if dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "approve"}, m.scopeForDecision(t.Context(), *req.RecordID)); err != nil || dec.State != "granted" {
 		t.Fatalf("ApplyJudgeDecision = %+v, %v; want granted", dec, err)
 	}
 	asked := log.questions()

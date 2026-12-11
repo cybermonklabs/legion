@@ -73,14 +73,21 @@ const DefaultName = "aws-secrets-manager"
 // internal/cipher/api divides it among the pods (RereadOverallFor), and says why it is this rate.
 var DefaultRereadBudget = ratelimit.Limit{Every: 250 * time.Millisecond, Burst: 10}
 
+// Value is the text and the store's version id returned by the same value read.
+// Version is never metadata read before or after that value.
+type Value struct {
+	Text    string
+	Version string
+}
+
 // Reader answers a granted secret's value: what releasing a grant needs, and nothing more.
 type Reader interface {
-	// Read answers the current value of the secret source names (Listing.Source): ErrNotFound
+	// Read answers the current value and its version from the same store response: ErrNotFound
 	// for one the store no longer holds, one with no current value and, unless opts.IncludeDeleted
 	// asks for it where the store's service still serves one, one scheduled for deletion; and an
 	// error wrapping ErrValueNotText for a current value that is not text. The broker sets no
 	// option; the agent-secrets CLI's retag reads with IncludeDeleted, as main's did.
-	Read(ctx context.Context, source string, opts ReadOptions) (string, error)
+	Read(ctx context.Context, source string, opts ReadOptions) (Value, error)
 }
 
 // ReadOptions asks List, Describe and Read for more than the policy reads. The broker sets
@@ -110,9 +117,9 @@ type Store interface {
 	// one past its length limit, or outside its character set. The error names the rule and never
 	// wraps a lookup's failure.
 	ValidName(id string) error
-	// ListLag is how long the store documents its metadata reads may answer a write's previous
-	// state: the policy keeps what a single-name read settled, and re-describes it on every
-	// reload, for that long.
+	// ListLag is the driver's operational window for keeping and re-describing single-name
+	// reread anchors. It is not a provider-order guarantee; a provider may state no maximum
+	// convergence time.
 	ListLag() time.Duration
 }
 
@@ -126,11 +133,16 @@ type Listing struct {
 	Source string
 	// Tags carry the policy's owner and tier, and every other tag the policy reads.
 	Tags map[string]string
+	// KeyReference is the key evidence already returned with this metadata: AWS's KmsKeyId,
+	// GCP's current version's key-version name (or replication key without a version), or the
+	// memory store's OffKey state. It causes no key lookup. The loader separately records the
+	// actual lazy OnKey result, since an AWS alias can retarget without changing this string.
+	KeyReference string
 	// OnKey answers whether the secret is encrypted with the agent-secrets key the store was
 	// built with; a store with no key of its own answers true but for a secret its writer marked
 	// off the key. It may make a call (the AWS store resolves the key's aliases, at most once per
-	// List or Describe), so the policy asks it only after every tag check, and a failed call fails
-	// the whole load.
+	// List or Describe). The policy asks after its name, owner, namespace and tier checks and
+	// before later tag rules; a failed call fails the whole load.
 	OnKey func(ctx context.Context) (bool, error)
 	// HasCurrentValue is whether a read would answer a value.
 	HasCurrentValue bool

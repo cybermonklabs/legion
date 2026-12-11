@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  A human-tier source can carry one judge-tier profile that narrows it, or a human-tier
+  candidate profile with its own guidance and target kind; a request for a candidate goes to
+  its owner with no model call and must name its signed target. The source keeps its own name
+  at human tier, except a github-app or github-installations source, which stays served only
+  through its profiles. A judge-tier or candidate profile that takes its source's name is
+  refused as judge-profile-takes-source-name. An eligible judge-tier azure-login source or
+  profile releases only through an exchange airlock, held to the request's signed resource
+  group, and an owner's approval after a hand-over keeps that group without changing the tier
+  or the approver.
+time: 2026-12-09T11:12:26Z
+custom:
+  Issue: INFRA-7129

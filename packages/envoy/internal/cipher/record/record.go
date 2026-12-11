@@ -131,9 +131,9 @@ const (
 )
 
 // AuthorizationDetail is one entry of a request object's RFC 9396 authorization_details.
-// Locations is RFC 9396's field of the resources the request is for: on an agent_secret detail
-// naming a GitHub profile, the target that narrows it (validateLocations, Target), and nil for
-// every other request.
+// Locations is RFC 9396's field of the resources the request is for: on an agent_secret detail,
+// the target that narrows the one name it asks for (validateLocations, Target), and nil for every
+// other request.
 type AuthorizationDetail struct {
 	Type       string   `json:"type"` // "agent_secret" | "launcher_credential"
 	Identifier string   `json:"identifier"`
@@ -142,41 +142,77 @@ type AuthorizationDetail struct {
 	Locations  []string `json:"locations,omitempty"`
 }
 
-// Target is the GitHub target a request's signed locations narrow its one GitHub profile to
-// (AuthorizationDetail.Target): an account and, for the repository form, the repositories' names
-// without it, sorted and each once. The zero value is no target, and nil Repositories is the
-// account form. request_secrets records it beside the name it narrows (target_account and
-// target_repositories), and a release and the reuse of a grant read it back from there.
+// Target is the target a request's signed locations narrow its one name to
+// (AuthorizationDetail.Target), of one kind (Kind): a GitHub one, an account and, for the
+// repository form, the repositories' names without it, sorted and each once; or the one resource
+// of a kind beyond GitHub's (Resource). The zero value is no target, and a GitHub target with nil
+// Repositories is the account form. request_secrets records it beside the name it narrows
+// (target_account and target_repositories for GitHub, target_locations for the other kinds), and a
+// release and the reuse of a grant read it back from there.
 type Target struct {
 	Account      string
 	Repositories []string
+	// Resource is a target of a kind beyond GitHub's, the zero Resource for a GitHub target and
+	// for none.
+	Resource Resource
 }
 
-// Target is the GitHub target d's locations name, which validateDetails holds to one account: that
-// account and, for the repository form, the repositories' names without it, sorted and each once.
-// It answers the zero Target for a detail that names no location, and nil repositories for the
-// account form. The record embeds the signed object (Body.Canonical), so the record a person
-// approves holds the target it narrows to.
+// Target is the target d's locations name, which validateDetails holds to one kind: a GitHub
+// account and, for the repository form, the repositories' names without it, sorted and each once;
+// or the one resource of another kind's one location. It answers the zero Target for a detail that
+// names no location, and nil repositories for the account form. The record embeds the signed
+// object (Body.Canonical), so the record a person approves holds the target it narrows to.
 func (d AuthorizationDetail) Target() Target {
 	var target Target
 	for _, location := range d.Locations {
-		owner, repository, _ := parseLocation(location)
-		target.Account = owner
-		if repository != "" {
-			target.Repositories = append(target.Repositories, repository)
+		part, _ := parseLocation(location)
+		if part.Resource.Kind != "" {
+			return part
 		}
+		target.Account = part.Account
+		target.Repositories = append(target.Repositories, part.Repositories...)
 	}
 	slices.Sort(target.Repositories)
 	target.Repositories = slices.Compact(target.Repositories)
 	return target
 }
 
+// ParseTarget is the target locations name, as a request signs them and request_secrets and the
+// judge's held answer carry them, held to the rules a signed request is held to
+// (validateLocations): the zero Target for none, and an error naming the rule for locations no
+// request could sign.
+func ParseTarget(locations []string) (Target, error) {
+	if err := validateLocations(locations); err != nil {
+		return Target{}, err
+	}
+	return AuthorizationDetail{Locations: locations}.Target(), nil
+}
+
+// Kind is t's kind (TargetKinds): TargetGitHubRepository for a GitHub target, its account form
+// included, its resource's kind for any other, and "" for no target.
+func (t Target) Kind() string {
+	if t.Account != "" {
+		return TargetGitHubRepository
+	}
+	return t.Resource.Kind
+}
+
+// AccountForm reports whether t is GitHub's account form: an account with no repository, which
+// names no one repository a judged grant could be held to.
+func (t Target) AccountForm() bool {
+	return t.Account != "" && len(t.Repositories) == 0
+}
+
 // Locations is t as the request signed it, AuthorizationDetail.Target's inverse: one
-// https://github.com/<account> for the account form, or one
-// https://github.com/<account>/<repository> for each repository, in repository order, and nil for
-// no target. A release answers it from what request_secrets recorded of the target, so a client
-// that signed a target reads back the one the broker applied.
+// https://github.com/<account> for the account form, one
+// https://github.com/<account>/<repository> for each repository, in repository order, the one
+// location of a resource of another kind (Resource.Location), and nil for no target. A release
+// answers it from what request_secrets recorded of the target, so a client that signed a target
+// reads back the one the broker applied.
 func (t Target) Locations() []string {
+	if t.Resource.Kind != "" {
+		return []string{t.Resource.Location()}
+	}
 	if t.Account == "" {
 		return nil
 	}
@@ -191,24 +227,13 @@ func (t Target) Locations() []string {
 	return locations
 }
 
-// Entries is t's repositories as account/name entries (githubname.Entry), the form the profiles
-// file and a minter's scope name them in, in t's order; nil for the account form and for no
-// target.
-func (t Target) Entries() []string {
-	if len(t.Repositories) == 0 {
-		return nil
-	}
-	entries := make([]string, len(t.Repositories))
-	for i, repository := range t.Repositories {
-		entries[i] = githubname.Entry(t.Account, repository)
-	}
-	return entries
-}
-
-// String is t as a refusal of a target and the approval page name it: its account, or each of its
-// repositories as account/name, joined with ", "; "" for no target. It holds nothing but the
-// signed locations' own words.
+// String is t as a refusal of a target and the approval page name it: its account, each of its
+// repositories as account/name, joined with ", ", or the one location of a target of another
+// kind; "" for no target. It holds nothing but the signed locations' own words.
 func (t Target) String() string {
+	if t.Resource.Kind != "" {
+		return t.Resource.Location()
+	}
 	if len(t.Repositories) == 0 {
 		return t.Account
 	}
@@ -217,27 +242,46 @@ func (t Target) String() string {
 
 // Equal reports whether t and other are the same target: the same account and the same
 // repositories in the same order, which AuthorizationDetail.Target and request_secrets both keep
-// sorted. The account form and no target each equal only themselves.
+// sorted, and the same resource. The account form and no target each equal only themselves.
 func (t Target) Equal(other Target) bool {
-	return t.Account == other.Account && slices.Equal(t.Repositories, other.Repositories)
+	return t.Account == other.Account && slices.Equal(t.Repositories, other.Repositories) && t.Resource == other.Resource
 }
 
 // MaxTargetLocations is the most entries one detail's locations hold: one for each repository of
 // its target, as many as a GitHub profile's token names.
 const MaxTargetLocations = githubname.MaxNarrowedRepositories
 
-// gitHubLocationPrefix opens every entry of a target's locations.
+// gitHubLocationPrefix opens every entry of a GitHub target's locations.
 const gitHubLocationPrefix = "https://github.com/"
 
-// parseLocation reads one entry of a target's locations, https://github.com/<account> or
-// https://github.com/<account>/<repository>: the account, the repository or "" for the account
-// form, and false for every other string. The account is a GitHub login (githubname.ValidLogin)
-// in lowercase alone, the form GitHub compares logins in and the form the profiles file holds them
-// in, and the repository a name GitHub can hold (githubname.ValidRepositoryName). A name a location
-// cannot hold is refused here rather than left to the profile it is compared with, since the
-// approval page prints the record's target and a rune such as a bidi override would change what
-// a person reads.
-func parseLocation(location string) (account, repository string, ok bool) {
+// parseLocation reads one entry of a target's locations as the part of a Target it is: a GitHub
+// one (parseGitHubLocation), as an account and the one repository it names, none for the account
+// form; or the one location of a kind beyond GitHub's (parseResource), as its resource. It answers
+// false for every other string.
+func parseLocation(location string) (Target, bool) {
+	if resource, ok := parseResource(location); ok {
+		return Target{Resource: resource}, true
+	}
+	account, repository, ok := parseGitHubLocation(location)
+	if !ok {
+		return Target{}, false
+	}
+	target := Target{Account: account}
+	if repository != "" {
+		target.Repositories = []string{repository}
+	}
+	return target, true
+}
+
+// parseGitHubLocation reads one entry of a GitHub target's locations,
+// https://github.com/<account> or https://github.com/<account>/<repository>: the account, the
+// repository or "" for the account form, and false for every other string. The account is a
+// GitHub login (githubname.ValidLogin) in lowercase alone, the form GitHub compares logins in and
+// the form the profiles file holds them in, and the repository a name GitHub can hold
+// (githubname.ValidRepositoryName). A name a location cannot hold is refused here rather than
+// left to the profile it is compared with, since the approval page prints the record's target
+// and a rune such as a bidi override would change what a person reads.
+func parseGitHubLocation(location string) (account, repository string, ok bool) {
 	rest, found := strings.CutPrefix(location, gitHubLocationPrefix)
 	if !found {
 		return "", "", false
@@ -254,9 +298,10 @@ func parseLocation(location string) (account, repository string, ok bool) {
 	return account, repository, true
 }
 
-// validateLocations enforces a target's shape: at most MaxTargetLocations entries, each one
-// parseLocation reads, all of one account, and either the account form alone or repository forms
-// alone.
+// validateLocations enforces a target's shape, which holds one kind for each request: at most
+// MaxTargetLocations entries, each one parseLocation reads; a target of a kind beyond GitHub's is
+// its one location alone; and a GitHub target's entries are all of one account, and either the
+// account form alone or repository forms alone.
 func validateLocations(locations []string) error {
 	if len(locations) > MaxTargetLocations {
 		return fmt.Errorf("locations hold %d entries, more than %d", len(locations), MaxTargetLocations)
@@ -264,15 +309,20 @@ func validateLocations(locations []string) error {
 	var account string
 	accountForm := false
 	for i, location := range locations {
-		owner, repository, ok := parseLocation(location)
-		if !ok {
-			return fmt.Errorf("location %q is no GitHub target: a target is %s<account> or %s<account>/<repository>, the account in lowercase", location, gitHubLocationPrefix, gitHubLocationPrefix)
+		part, ok := parseLocation(location)
+		switch {
+		case !ok:
+			return fmt.Errorf("location %q is no GitHub target and no target of another kind: a target is %s<account> or %s<account>/<repository>, the account in lowercase, or one location of an Azure resource group (%s<subscription>%s<group>), a Google project (%s<project id>) or a Tailscale device (%s<device id>), each in lowercase",
+				location, gitHubLocationPrefix, gitHubLocationPrefix, azureLocationPrefix, azureGroupSegment, googleLocationPrefix, tailscaleLocationPrefix)
+		case part.Resource.Kind != "" && len(locations) > 1:
+			return fmt.Errorf("location %s is a target of kind %s, which is its one location alone, and locations hold %d entries", location, part.Resource.Kind, len(locations))
+		case part.Resource.Kind != "":
+			continue
+		case i > 0 && part.Account != account:
+			return fmt.Errorf("locations name two accounts, %s and %s; a target is one account's", account, part.Account)
 		}
-		if i > 0 && owner != account {
-			return fmt.Errorf("locations name two accounts, %s and %s; a target is one account's", account, owner)
-		}
-		account = owner
-		accountForm = accountForm || repository == ""
+		account = part.Account
+		accountForm = accountForm || len(part.Repositories) == 0
 	}
 	if accountForm && len(locations) > 1 {
 		return fmt.Errorf("locations mix the account form %s<account> with other entries", gitHubLocationPrefix)
@@ -280,17 +330,34 @@ func validateLocations(locations []string) error {
 	return nil
 }
 
-// TargetLocations reads the targets a run names for its secrets, each ACCOUNT or
-// ACCOUNT/REPOSITORY as a person types it, as the locations of the request's one detail: the
-// account lowered (fold.ASCII), since a caller passes a login in whatever case GitHub gives it,
-// then each location held to parseLocation, the rule the broker reads it by; the locations
-// sorted, as Target sorts a record's repositories, and each once, so two runs of one target sign
-// the same locations and match the same grant. It answers nil for no target. Each refusal names
-// the rule a target breaks: the account or the repository a location cannot hold, a target
-// narrows one secret, all targets name one account, the account form stands alone, and there are
-// at most MaxTargetLocations once each is folded. A value a location cannot hold is not printed,
-// since a value in the wrong flag may be a pasted credential; the accounts and repositories the
-// other refusals name have passed GitHub's rules first.
+// Entries is t's repositories as account/name entries (githubname.Entry), the form the profiles
+// file and a minter's scope name them in, in t's order; nil for the account form, for a target of
+// another kind and for no target.
+func (t Target) Entries() []string {
+	if len(t.Repositories) == 0 {
+		return nil
+	}
+	entries := make([]string, len(t.Repositories))
+	for i, repository := range t.Repositories {
+		entries[i] = githubname.Entry(t.Account, repository)
+	}
+	return entries
+}
+
+// TargetLocations reads the targets a run names for its secrets as the locations of the
+// request's one detail: for GitHub, each ACCOUNT or ACCOUNT/REPOSITORY as a person types it, the
+// account lowered (fold.ASCII), since a caller passes a login in whatever case GitHub gives it;
+// for a kind beyond GitHub's, the full location as R12 writes it (anything with "://" in it is
+// read as one), in its lower-case form where its kind compares without regard to case
+// (canonicalLocation). Each location is then held to parseLocation, the rule the broker reads it
+// by; the locations sorted, as Target sorts a record's repositories, and each once, so two runs of
+// one target sign the same locations and match the same grant. It answers nil for no target. Each
+// refusal names the rule a target breaks: the account, the repository or the location a target
+// cannot hold, a target narrows one secret, all GitHub targets name one account, the account form
+// stands alone, a target of another kind is its one location alone, and there are at most
+// MaxTargetLocations once each is folded. A value a location cannot hold is not printed, since a
+// value in the wrong flag may be a pasted credential; the accounts, repositories and kinds the
+// other refusals name have passed their rules first.
 func TargetLocations(names, targets []string) ([]string, error) {
 	if len(targets) == 0 {
 		return nil, nil
@@ -298,31 +365,45 @@ func TargetLocations(names, targets []string) ([]string, error) {
 	if len(names) != 1 {
 		return nil, fmt.Errorf("--target narrows a run of one secret name, and this run names %d: %s", len(names), strings.Join(names, ", "))
 	}
-	var account string
-	accountForm := false
+	var account, kind string
+	gitHub, accountForm := false, false
 	locations := make([]string, 0, len(targets))
-	for i, target := range targets {
+	for _, target := range targets {
+		if strings.Contains(target, "://") {
+			location := canonicalLocation(target)
+			resource, ok := parseResource(location)
+			if !ok {
+				return nil, fmt.Errorf("--target names no location of a target kind: %s<subscription>%s<group>, %s<project id> or %s<device id>, the device by its numeric id, or OWNER/REPOSITORY for GitHub (the value is not printed)",
+					azureLocationPrefix, azureGroupSegment, googleLocationPrefix, tailscaleLocationPrefix)
+			}
+			kind = resource.Kind
+			locations = append(locations, location)
+			continue
+		}
 		owner, repository, named := githubname.SplitEntry(target)
 		owner = fold.ASCII(owner)
 		location := gitHubLocationPrefix + owner
 		if named {
 			location = gitHubLocationPrefix + githubname.Entry(owner, repository)
 		}
-		_, _, ok := parseLocation(location)
+		_, _, ok := parseGitHubLocation(location)
 		switch {
 		case !ok && !githubname.ValidLogin(owner):
 			return nil, errors.New("--target names no GitHub login as its account: 1 to 39 letters, digits, '-' and '_', the first a letter or a digit (the value is not printed)")
 		case !ok:
 			return nil, errors.New("--target names no repository name GitHub can hold: 1 to 100 letters, digits, '.', '-' and '_', neither . nor .. (the value is not printed)")
-		case i > 0 && owner != account:
+		case gitHub && owner != account:
 			return nil, fmt.Errorf("--target names two accounts, %s and %s: all targets of one run name one account", account, owner)
 		}
-		account = owner
+		account, gitHub = owner, true
 		accountForm = accountForm || !named
 		locations = append(locations, location)
 	}
 	slices.Sort(locations)
 	locations = slices.Compact(locations)
+	if kind != "" && len(locations) > 1 {
+		return nil, fmt.Errorf("--target names a target of kind %s beside another target: a target of that kind is its one location alone", kind)
+	}
 	if accountForm && len(locations) > 1 {
 		return nil, fmt.Errorf("--target mixes the account form %s with repository forms of it: give ACCOUNT alone, or ACCOUNT/REPOSITORY for each repository", account)
 	}
@@ -420,7 +501,7 @@ func ValidLifetime(seconds int) bool {
 // iss == thumbprint(jwk), aud == audience, iat within skew, exp in (now, iat+10m], reason ≤400 runes
 // with categories Cc/Cf/Cs/Co/Zl/Zp refused, details non-empty and single-typed, launcher
 // identifiers matching the contract hostname pattern, service matching [a-z0-9-]{1,64}, locations
-// only as one GitHub target on a request for one agent secret (validateLocations), and a lifetime,
+// only as one target of one kind on a request for one agent secret (validateLocations), and a lifetime,
 // when named, on a request for agent secrets alone and ValidLifetime. A new request is also held to
 // what the store can keep: those rune categories are refused in its login_hint, jti and every
 // string of its details (validateStoredText), before anything is written. A record already stored
@@ -626,7 +707,7 @@ func ClampRunes(s string, n int) string {
 }
 
 // MaxCommandArguments and MaxCommandArgumentBytes bound the command a release of a grant records
-// (requests.loggedCommand): its first 32 arguments, each cut to 256 bytes. The agent-secrets
+// (audit.Redactor.Command): its first 32 arguments, each cut to 256 bytes. The agent-secrets
 // client sends no more than that (ClipCommand), which keeps a release's body far under the
 // broker's 1 MiB cap whatever the command, and the broker holds every body to the same bounds
 // again, since a session may send any body.
@@ -661,7 +742,7 @@ func ClipArgument(arg string) string {
 
 // ReachesTheCut reports whether arg is as long as an argument ClipArgument cut, so that its end
 // may be where a secret was cut through: the rule a release's redaction applies to such an end
-// (requests.redactArgument).
+// (audit's redactArgument).
 func ReachesTheCut(arg string) bool {
 	return len(arg) > MaxCommandArgumentBytes-utf8.UTFMax
 }

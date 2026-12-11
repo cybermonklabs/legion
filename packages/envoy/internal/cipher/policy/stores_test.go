@@ -3,46 +3,10 @@ package policy_test
 import (
 	"context"
 	"strings"
-	"testing"
-	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
-
-// listLag is the lag a lagging store of these tests documents (staleStore.ListLag): AWS Secrets
-// Manager's five minutes, the window the reload rows here were written against.
-const listLag = 5 * time.Minute
-
-// staleStore is store whose List answers listed, a listing taken earlier, and first runs fetched
-// when it is set, while Describe and Read stay live: a store's documented list lag, reproduced.
-// Its ListLag is lag.
-type staleStore struct {
-	secretstore.Store
-	listed  []secretstore.Listing
-	lag     time.Duration
-	fetched func()
-}
-
-// stale is store as staleStore, its listing taken now under policytest.Prefix and its lag listLag.
-func stale(t *testing.T, store secretstore.Store) *staleStore {
-	t.Helper()
-	listed, err := store.List(context.Background(), policytest.Prefix, secretstore.ReadOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return &staleStore{Store: store, listed: listed, lag: listLag}
-}
-
-func (s *staleStore) List(context.Context, string, secretstore.ReadOptions) ([]secretstore.Listing, error) {
-	if s.fetched != nil {
-		s.fetched()
-	}
-	return s.listed, nil
-}
-
-func (s *staleStore) ListLag() time.Duration { return s.lag }
 
 // localARN is the ARN prefix the AWS store's fake gave every secret when the version-digest
 // goldens of these tests were taken. The version digests each secret's source, so a golden holds
@@ -70,10 +34,10 @@ func (a arnSourced) Describe(ctx context.Context, id string, opts secretstore.Re
 	return ls, err
 }
 
-func (a arnSourced) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (string, error) {
+func (a arnSourced) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (secretstore.Value, error) {
 	id, ok := strings.CutPrefix(source, localARN)
 	if !ok {
-		return "", secretstore.ErrNotFound
+		return secretstore.Value{}, secretstore.ErrNotFound
 	}
 	return a.Store.Read(ctx, memory.Source(id), secretstore.ReadOptions{})
 }

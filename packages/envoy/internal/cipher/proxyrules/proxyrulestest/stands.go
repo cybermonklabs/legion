@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -276,12 +277,16 @@ type AzureResourceOptions struct {
 // a signed-in client reads before it does anything - the tenant's subscriptions, and one
 // subscription's resource groups - each answered as the Resource Manager answers them, so a
 // client that reached this stand with a token is a client that signed in and ran a command
-// rather than one that stopped at a body it could not read.
+// rather than one that stopped at a body it could not read; and the reads an
+// azure-resource-group target is held to (R12), GET on /subscriptions/{s}/resourceGroups/{rg} and
+// under it, answered with the group, or with an empty list for anything under it, each leaving a
+// receipt naming the group as {s}/{rg} in lower case, as Azure compares both.
 //
 // It answers those routes alone and leaves every other request to the service's own body,
 // which is what lets one Service play the authority and the Resource Manager at once
 // (Answers).
 type AzureResourceStand struct {
+	receipts
 	options AzureResourceOptions
 }
 
@@ -306,12 +311,12 @@ func (a *AzureResourceStand) Tenant() string {
 	return a.options.Tenant
 }
 
-// Answer is the Resource Manager's answer to those two routes, and false for every other
-// request.
+// Answer is the Resource Manager's answer to those routes, and false for every other request.
 func (a *AzureResourceStand) Answer(w http.ResponseWriter, _ *http.Request, seen Request) bool {
 	if seen.Method != http.MethodGet {
 		return false
 	}
+	segs := strings.Split(seen.Path, "/")
 	var doc map[string]any
 	switch {
 	case seen.Path == "/subscriptions":
@@ -322,8 +327,17 @@ func (a *AzureResourceStand) Answer(w http.ResponseWriter, _ *http.Request, seen
 			"displayName":    "the stand-in subscription",
 			"state":          "Enabled",
 		}}}
+	case len(segs) >= 5 && segs[0] == "" && strings.EqualFold(segs[1], "subscriptions") && segs[2] != "" &&
+		strings.EqualFold(segs[3], "resourceGroups") && segs[4] != "":
+		group := "/subscriptions/" + segs[2] + "/resourceGroups/" + segs[4]
+		doc = map[string]any{"value": []any{}}
+		if len(segs) == 5 {
+			doc = map[string]any{"id": group, "name": segs[4], "location": "westeurope",
+				"properties": map[string]string{"provisioningState": "Succeeded"}}
+		}
+		a.add("resource-group.get", http.StatusOK, strings.ToLower(segs[2]+"/"+segs[4]))
 	case strings.HasPrefix(seen.Path, "/subscriptions/"):
-		// Everything under one subscription - its resource groups, its providers - is empty:
+		// Everything else under one subscription - its resource groups, its providers - is empty:
 		// what a check drives here is the call and the token it carried, never a resource.
 		doc = map[string]any{"value": []any{}}
 	default:
@@ -596,15 +610,20 @@ func (u *UpgradeStand) Answer(w http.ResponseWriter, r *http.Request, seen Reque
 
 // DispatchIssue is one issue a DispatchStand holds.
 type DispatchIssue struct {
-	// Key is the issue's own key, the {key} both routes name it by.
+	// Key is the issue's own key, the {key} every issue route names it by.
 	Key string
-	// Title and Status are the other two fields the issue read answers of it. A reader of
-	// these two routes treats the status done as work that is over, so a fixture holding one
-	// such issue is how a check drives that case.
-	Title, Status string
-	// Spec is the markdown of the issue's spec document, and "" is an issue holding no such
-	// document: the text route answers 404 for it, as Dispatch answers an issue with no spec.
-	Spec string
+	// Project, Title and Status are the other fields the issue read answers of it. A reader of
+	// these routes treats the status done as work that is over, and the broker's model judge
+	// decides only a request naming an open issue of a project its requester's credential names,
+	// so a fixture holding a done issue, or one of another project, is how a check drives those
+	// cases. Project is the project's key, the part of Key before its hyphen for an issue of
+	// Dispatch's.
+	Project, Title, Status string
+	// Spec and Plan are the markdown of the issue's spec document and of its plan document
+	// (plan.md), and "" is an issue holding no such document: the artifact list answers no row
+	// for its slug, as Dispatch answers an issue with no spec or no plan. A document the stand
+	// holds is at version 1, and no review has approved it.
+	Spec, Plan string
 }
 
 // DispatchAsk is one ask a DispatchStand holds, as the judge's third read answers it.
@@ -628,24 +647,32 @@ type DispatchAsk struct {
 
 // DispatchOptions is the fixture a DispatchStand answers from.
 type DispatchOptions struct {
-	// Issues are the issues it holds. A key none of them carries is 404 on both issue routes.
+	// Issues are the issues it holds. A key none of them carries is 404 on every issue route.
 	Issues []DispatchIssue
 	// Asks are the asks it holds. An id none of them carries is 404 on the ask route.
 	Asks []DispatchAsk
 }
 
-// DispatchStand is the three reads the broker's model judge makes of Dispatch: GET
-// /api/v1/issues/{key}, which answers the issue, GET
-// /api/v1/issues/{key}/artifacts/spec/text, which answers that issue's spec document, and GET
-// /api/v1/asks/{id}, which answers one ask of an issue. It answers all three from a fixture,
-// since a Dispatch of its own would want Postgres and a sign-in, and it keeps the one thing of
-// the real API a fixture could quietly lose: a request carrying no bearer is refused 401 before
-// any route is read (api.requireAuthenticated), so a caller that presented no token reads that
-// refusal rather than an issue.
+// DispatchStand is the reads the broker's model judge makes of Dispatch: GET
+// /api/v1/issues/{key}, which answers the issue; GET /api/v2/issues/{key}/artifacts with
+// slug=spec or slug=plan-md and include=text, which answers that issue's spec or plan document
+// with its approval; GET /api/v2/issues/{key}/asks, which answers the asks on the issue in the
+// state its state names (all when it names none); and GET /api/v1/asks/{id}, which answers one
+// ask. It also answers GET /api/v1/issues/{key}/artifacts/spec/text, the spec read the judge of a
+// release whose broker judges in its own process makes, which Dispatch still serves: the
+// document's markdown, token, unsettled and version, and 404 ARTIFACT_NOT_FOUND for an issue with
+// no spec. Each v2 list answers the page its limit and offset name, as {items, total, limit, offset},
+// and refuses a limit past 20 with include=text 400 INVALID_LIMIT, as Dispatch does
+// (api.includedPageMax). It answers all of them from a fixture, since a Dispatch of its own would
+// want Postgres and a sign-in, and it keeps the one thing of the real API a fixture could quietly
+// lose: a request carrying no bearer is refused 401 before any route is read
+// (api.requireAuthenticated), so a caller that presented no token reads that refusal rather than
+// an issue.
 //
 // Each answer carries the fields of the real one that a reader of those routes reads — key,
-// title and status of api.getIssue's issue, the markdown of api.getArtifactText's document, and
-// the id, issue, state, question, options and answer of api.getAsk's ask — and none of the
+// project, title and status of api.getIssue's issue; the name, markdown, version and approval of
+// api.artifactV2's document row; the id, issue, state, question, options and answer of
+// api.getAsk's ask, which the issue's asks list answers as its rows — and none of the
 // artifacts, children, open asks, progress, replies, edits and followers those reads also
 // answer: a caller that needs one of those is reading a route this stand does not stand in for.
 type DispatchStand struct {
@@ -666,7 +693,7 @@ func NewDispatchStand(o DispatchOptions) *DispatchStand {
 	return &DispatchStand{issues: issues, asks: asks}
 }
 
-// Answer is Dispatch's answer to the three reads, and false for every other request, which
+// Answer is Dispatch's answer to the judge's reads, and false for every other request, which
 // leaves the service its own body: a caller that asked for a route this stand does not serve has
 // not asked Dispatch anything.
 func (d *DispatchStand) Answer(w http.ResponseWriter, _ *http.Request, seen Request) bool {
@@ -685,28 +712,85 @@ func (d *DispatchStand) Answer(w http.ResponseWriter, _ *http.Request, seen Requ
 			dispatchError(w, http.StatusNotFound, "NOT_FOUND", "the stand-in Dispatch holds no ask "+name)
 			return true
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"ask": askBody(ask), "replies": []any{}})
+		dispatchJSON(w, map[string]any{"ask": askBody(ask), "replies": []any{}})
 		return true
 	}
 	issue, held := d.issues[name]
-	switch {
-	case !held:
+	if !held {
 		dispatchError(w, http.StatusNotFound, "NOT_FOUND", "the stand-in Dispatch holds no issue "+name)
-	case kind == dispatchSpecRoute && issue.Spec == "":
-		dispatchError(w, http.StatusNotFound, "ARTIFACT_NOT_FOUND", "issue "+name+" holds no spec document")
-	case kind == dispatchSpecRoute:
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"markdown": issue.Spec, "version": 1, "token": "sha256:the-stand-in-document-token",
-		})
+		return true
+	}
+	query, _ := url.ParseQuery(seen.Query)
+	if limit, err := strconv.Atoi(query.Get("limit")); err == nil && query.Get("include") == "text" && limit > includedPageMax {
+		dispatchError(w, http.StatusBadRequest, "INVALID_LIMIT", "limit must be one integer from 1 to 20 with include=text, which renders each listed row")
+		return true
+	}
+	switch kind {
+	case dispatchSpecTextRoute:
+		if issue.Spec == "" {
+			dispatchError(w, http.StatusNotFound, "ARTIFACT_NOT_FOUND", "the stand-in Dispatch holds no spec document of issue "+name)
+			return true
+		}
+		dispatchJSON(w, map[string]any{"markdown": issue.Spec, "token": "sha256:the-stand-in-document-token", "unsettled": false, "version": 1})
+	case dispatchDocumentsRoute:
+		markdown := map[string]string{"spec": issue.Spec, "plan-md": issue.Plan}[query.Get("slug")]
+		items := []any{}
+		if markdown != "" {
+			items = append(items, documentBody(issue.Key, query.Get("slug"), markdown))
+		}
+		dispatchJSON(w, listPage(items, query))
+	case dispatchAsksRoute:
+		rows := []any{}
+		state := query.Get("state")
+		for _, id := range slices.Sorted(maps.Keys(d.asks)) {
+			if ask := d.asks[id]; ask.IssueKey == issue.Key && (state == "" || state == "all" || ask.State == state) {
+				rows = append(rows, askBody(ask))
+			}
+		}
+		dispatchJSON(w, listPage(rows, query))
 	default:
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"key": issue.Key, "title": issue.Title, "status": issue.Status,
-		})
+		dispatchJSON(w, map[string]any{"key": issue.Key, "project": issue.Project, "title": issue.Title, "status": issue.Status})
 	}
 	return true
+}
+
+// includedPageMax is the largest page a v2 list answers with include=text, which renders each
+// listed row whole (api.includedPageMax), and the page it answers when the read names no limit.
+const includedPageMax = 20
+
+// listPage is the page of items a v2 list answers for query's limit and offset: 50 items when it
+// names no limit (includedPageMax with include=text), and from the start when it names no offset.
+func listPage(items []any, query url.Values) map[string]any {
+	limit, err := strconv.Atoi(query.Get("limit"))
+	if err != nil || limit < 1 {
+		limit = 50
+		if query.Get("include") == "text" {
+			limit = includedPageMax
+		}
+	}
+	offset, err := strconv.Atoi(query.Get("offset"))
+	if err != nil || offset < 0 {
+		offset = 0
+	}
+	page := items[min(offset, len(items)):min(offset+limit, len(items))]
+	return map[string]any{"items": page, "total": len(items), "limit": limit, "offset": offset}
+}
+
+// dispatchJSON writes body as a 200 answer.
+func dispatchJSON(w http.ResponseWriter, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+// documentBody is one document of an issue as the artifact list's row answers it with
+// include=text: at version 1, and in draft, since no review has approved it.
+func documentBody(key, slug, markdown string) map[string]any {
+	name := map[string]string{"spec": "spec.md", "plan-md": "plan.md"}[slug]
+	return map[string]any{
+		"issue_key": key, "slug": slug, "name": name, "kind": "doc",
+		"markdown": markdown, "version": 1, "token": "sha256:the-stand-in-document-token", "unsettled": false,
+		"approval": map[string]any{"state": "draft", "latest_version": 1},
+	}
 }
 
 // askBody is one ask as the read answers it: the options as the labelled objects the API sends,
@@ -733,15 +817,17 @@ func askBody(ask DispatchAsk) map[string]any {
 	return body
 }
 
-// The three routes this stand serves, which dispatchRoute tells apart.
+// The routes this stand serves, which dispatchRoute tells apart.
 const (
 	dispatchIssueRoute = iota
-	dispatchSpecRoute
+	dispatchSpecTextRoute
+	dispatchDocumentsRoute
+	dispatchAsksRoute
 	dispatchAskRoute
 )
 
-// dispatchRoute reads which of the three routes a request is and the issue key or ask id it
-// names: the issue read itself, the text of that issue's spec document, and one ask. All three
+// dispatchRoute reads which of the routes a request is and the issue key or ask id it names: the
+// issue read itself, the list of that issue's documents, the asks on that issue, and one ask. All
 // are GETs, and every other request is no route of this stand's.
 func dispatchRoute(seen Request) (name string, kind int, ok bool) {
 	if seen.Method != http.MethodGet {
@@ -750,14 +836,18 @@ func dispatchRoute(seen Request) (name string, kind int, ok bool) {
 	if id, found := strings.CutPrefix(seen.Path, "/api/v1/asks/"); found {
 		return id, dispatchAskRoute, id != "" && !strings.Contains(id, "/")
 	}
+	if rest, found := strings.CutPrefix(seen.Path, "/api/v2/issues/"); found {
+		if key, found := strings.CutSuffix(rest, "/asks"); found {
+			return key, dispatchAsksRoute, key != "" && !strings.Contains(key, "/")
+		}
+		key, found := strings.CutSuffix(rest, "/artifacts")
+		return key, dispatchDocumentsRoute, found && key != "" && !strings.Contains(key, "/")
+	}
 	rest, found := strings.CutPrefix(seen.Path, "/api/v1/issues/")
-	if !found {
-		return "", 0, false
+	if key, text := strings.CutSuffix(rest, "/artifacts/spec/text"); found && text {
+		return key, dispatchSpecTextRoute, key != "" && !strings.Contains(key, "/")
 	}
-	if key, found := strings.CutSuffix(rest, "/artifacts/spec/text"); found {
-		return key, dispatchSpecRoute, key != "" && !strings.Contains(key, "/")
-	}
-	return rest, dispatchIssueRoute, rest != "" && !strings.Contains(rest, "/")
+	return rest, dispatchIssueRoute, found && rest != "" && !strings.Contains(rest, "/")
 }
 
 // dispatchError is a refusal in the shape the API writes one (api.writeError), so a caller that

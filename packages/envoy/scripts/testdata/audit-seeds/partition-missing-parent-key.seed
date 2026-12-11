@@ -1,0 +1,7 @@
+# check: c-keep-rows
+# must fail: partition-parent-key
+# must pass: seed-fault-observed
+# seed: partition-missing-parent-key
+# The head driver writes a scratch copy of the head's conversion fixture whose parent loses its
+# (at, id) primary key right after its create (auditpartitiontest.SeededSQL), and the real
+# conversion completes; the catalog assertion partition-parent-key then fails.

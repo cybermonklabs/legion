@@ -57,11 +57,12 @@
 # outside any cluster although the run was started as a pod's, and stops that front on exit; (l)
 # DEV_BROKER_PROXIED_GITHUB_IP puts the proxied GitHub on that address's port 443 and points the
 # proxy at it, and DEV_BROKER_GITHUB_PERMISSIONS reaches the stands one owner at a time; (m)
-# DEV_BROKER_BROKER_BIN is the broker started, and no broker is built, and
+# DEV_BROKER_BROKER_BIN is the broker started, and no broker is built, DEV_BROKER_JUDGE_BIN is
+# the cipher-judge copied, and no judge is built, and
 # DEV_BROKER_PROFILES_WITHOUT_NAMESPACES writes the profiles file without the namespaces list and
-# without github.demo.app; (n) a DEV_BROKER_PROXIED_GITHUB_IP outside loopback and a
-# DEV_BROKER_BROKER_BIN that is no executable file are each refused with exit 2 before anything is
-# created; (o) lib/pg-url.sh
+# without github.demo.app; (n) a DEV_BROKER_PROXIED_GITHUB_IP outside loopback, and a
+# DEV_BROKER_BROKER_BIN or a DEV_BROKER_JUDGE_BIN that is no executable file, are each refused with
+# exit 2 before anything is created; (o) lib/pg-url.sh
 # gives psql a URL without its password and the password, decoded, in PGPASSWORD, so a
 # DEV_BROKER_POSTGRES_URL run's password is in no argument of any call it makes and no line it
 # prints; and (p) on a dispatch-pg that dev-postgres.sh has just created, the run's create
@@ -212,7 +213,7 @@ for arg in "$@"; do
   prev="$arg"
 done
 case "$pkg" in
-  */cipher|*/cipher-helper|*/cipher-devrelay)
+  */cipher|*/cipher-helper|*/cipher-devrelay|*/cipher-judge)
     cat >"$out" <<'DEVRELAY'
 #!/usr/bin/env bash
 exit 0
@@ -342,6 +343,11 @@ STANDS
   */cipherd)
     cat >"$out" <<'BROKER'
 #!/usr/bin/env bash
+# dev-broker.sh migrates the database before it serves: the stub answers that run at once.
+if [[ $# -eq 1 && $1 == migrate ]]; then
+  echo "fake broker: migrated" >&2
+  exit 0
+fi
 if [[ $# -ne 0 ]]; then
   echo "fake broker: unexpected arguments: $*" >&2
   exit 2
@@ -1260,6 +1266,7 @@ printf 'PASS: DEV_BROKER_PROXIED_GITHUB_IP serves the proxied GitHub on that add
 override_broker="${temporary_dir}/override-broker"
 cat >"$override_broker" <<'OVERRIDE'
 #!/usr/bin/env bash
+[[ $# -eq 1 && $1 == migrate ]] && exit 0
 echo "override broker: started with profiles=${BROKER_PROFILES_FILE:-}" >&2
 printf '{"time":"2026-01-01T00:00:00Z","severity":"INFO","message":"broker listening","addr":"127.0.0.1:%s"}\n' "$$" >&2
 printf '{"time":"2026-01-01T00:00:00Z","severity":"INFO","message":"airlock proxy listening","addr":"127.0.0.1:1%s"}\n' "$$" >&2
@@ -1277,8 +1284,8 @@ override_workdir="$(grep -o 'dev-broker: workdir .*' "$log1" | head -n1 | cut -d
 built="$(sort "${docker_calls1}.go" | tr '\n' ' ')"
 if ! grep -qF "override broker: started with profiles=${override_workdir}/profiles.json" "$log1" \
   || grep -q '^fake broker:' "$log1" \
-  || [[ "$built" != "./cmd/cipher ./cmd/cipher-devrelay ./cmd/cipher-helper ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands " ]] \
-  || ! grep -qF "dev-broker: built five into ${override_workdir}/bin, and the broker is a copy of DEV_BROKER_BROKER_BIN (${override_broker})" "$log1"; then
+  || [[ "$built" != "./cmd/cipher ./cmd/cipher-devrelay ./cmd/cipher-helper ./cmd/cipher-judge ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands " ]] \
+  || ! grep -qF "dev-broker: built six into ${override_workdir}/bin, and the broker is a copy of DEV_BROKER_BROKER_BIN (${override_broker})" "$log1"; then
   cat "$log1" >&2
   echo "FAIL: a DEV_BROKER_BROKER_BIN run did not start that broker in place of a built one (built: ${built:-nothing})" >&2
   exit 1
@@ -1286,7 +1293,32 @@ fi
 kill -TERM "${instance_pid[1]}"
 wait "${instance_pid[1]}" 2>/dev/null || true
 instance_pid[1]=""
-printf 'PASS: DEV_BROKER_BROKER_BIN is the broker the stack starts, and the other five are built as before\n'
+printf 'PASS: DEV_BROKER_BROKER_BIN is the broker the stack starts, and the other six are built as before\n'
+
+# --- DEV_BROKER_JUDGE_BIN is the cipher-judge copied into the stack's bin directory, and no judge
+# is built: every other binary is, and the stack comes up as on its own build. ---
+override_judge="${temporary_dir}/override-judge"
+printf '#!/usr/bin/env bash\necho "override judge: $*"\n' >"$override_judge"
+chmod +x "$override_judge"
+DEV_BROKER_JUDGE_BIN="$override_judge" run_instance 1 "$log1" "$docker_calls1" "$curl_calls1"
+if ! wait_for_ready "$log1"; then
+  cat "$log1" >&2
+  echo "FAIL: a DEV_BROKER_JUDGE_BIN run never reached ready" >&2
+  exit 1
+fi
+override_workdir="$(grep -o 'dev-broker: workdir [^ ]*' "$log1" | head -n1 | cut -d' ' -f3 || true)"
+built="$(sort "${docker_calls1}.go" | tr '\n' ' ')"
+if ! cmp -s "$override_judge" "${override_workdir}/bin/cipher-judge" \
+  || [[ "$built" != "./cmd/cipher ./cmd/cipher-devrelay ./cmd/cipher-helper ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands " ]] \
+  || ! grep -qF "dev-broker: built six into ${override_workdir}/bin, and the cipher-judge is a copy of DEV_BROKER_JUDGE_BIN (${override_judge})" "$log1"; then
+  cat "$log1" >&2
+  echo "FAIL: a DEV_BROKER_JUDGE_BIN run did not copy that judge in place of a built one (built: ${built:-nothing})" >&2
+  exit 1
+fi
+kill -TERM "${instance_pid[1]}"
+wait "${instance_pid[1]}" 2>/dev/null || true
+instance_pid[1]=""
+printf 'PASS: DEV_BROKER_JUDGE_BIN is the cipher-judge the stack holds, and the other six are built as before\n'
 
 # --- DEV_BROKER_PROFILES_WITHOUT_NAMESPACES writes the profiles file without the namespaces list and
 # without github.demo.app, the two things a broker from before the namespaces list cannot read,
@@ -1314,9 +1346,10 @@ wait "${instance_pid[1]}" 2>/dev/null || true
 instance_pid[1]=""
 printf 'PASS: DEV_BROKER_PROFILES_WITHOUT_NAMESPACES writes a profiles file without the namespaces list and without github.demo.app\n'
 
-# --- A DEV_BROKER_PROXIED_GITHUB_IP outside loopback, and a DEV_BROKER_BROKER_BIN that is no
-# executable file, are each refused with exit 2 before anything is created. ---
-for refused in "DEV_BROKER_PROXIED_GITHUB_IP=10.0.0.9" "DEV_BROKER_BROKER_BIN=${temporary_dir}/no-such-broker"; do
+# --- A DEV_BROKER_PROXIED_GITHUB_IP outside loopback, and a DEV_BROKER_BROKER_BIN or a
+# DEV_BROKER_JUDGE_BIN that is no executable file, are each refused with exit 2 before anything is
+# created. ---
+for refused in "DEV_BROKER_PROXIED_GITHUB_IP=10.0.0.9" "DEV_BROKER_BROKER_BIN=${temporary_dir}/no-such-broker" "DEV_BROKER_JUDGE_BIN=${temporary_dir}/no-such-judge"; do
   : >"$docker_calls1"
   refused_status=0
   env "$refused" PATH="${fake_bin_dir}:${PATH}" \
@@ -1328,4 +1361,4 @@ for refused in "DEV_BROKER_PROXIED_GITHUB_IP=10.0.0.9" "DEV_BROKER_BROKER_BIN=${
     exit 1
   fi
 done
-printf 'PASS: a DEV_BROKER_PROXIED_GITHUB_IP outside loopback and a DEV_BROKER_BROKER_BIN that is no executable file are refused with exit 2 before anything is created\n'
+printf 'PASS: a DEV_BROKER_PROXIED_GITHUB_IP outside loopback, and a DEV_BROKER_BROKER_BIN or a DEV_BROKER_JUDGE_BIN that is no executable file, are refused with exit 2 before anything is created\n'

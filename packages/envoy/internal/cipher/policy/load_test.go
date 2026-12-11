@@ -177,7 +177,7 @@ func (f *failingSecrets) List(ctx context.Context, prefix string, opts secretsto
 func TestReloadKeepsThePolicyWhenSecretsManagerFails(t *testing.T) {
 	testwait.Bubble(t, func(t testing.TB) {
 		store := &failingSecrets{Store: memory.New(policytest.Secret("DEEL_API_KEY", owner, policy.TierAgent, "v"))}
-		loader := policy.Loader{Store: store, Prefix: policytest.Prefix}
+		loader := policy.Loader{Store: store, Configuration: policy.Configuration{Prefix: policytest.Prefix}}
 		logged := policytest.CaptureLog(t)
 		cur, err := policy.NewCurrent(t.Context(), loader, 10*time.Millisecond)
 		if err != nil {
@@ -535,7 +535,7 @@ func samplesOf(t *testing.T, registry *metrics.Registry, metric string) string {
 func TestLoadCountsEachStoreReadByWhatItRead(t *testing.T) {
 	store := &failingSecrets{Store: memory.New(policytest.Secret("SERVED", owner, policy.TierAgent, "v"))}
 	registry := metrics.New()
-	loader := policy.Loader{Store: store, Prefix: policytest.Prefix, StoreReads: policy.NewStoreReads(registry)}
+	loader := policy.Loader{Store: store, Configuration: policy.Configuration{Prefix: policytest.Prefix}, StoreReads: policy.NewStoreReads(registry)}
 	ctx := context.Background()
 
 	for _, step := range []struct {
@@ -681,6 +681,17 @@ func TestRequestersLoad(t *testing.T) {
 // services beside that owner only at human tier and only where the deployment binds it to an
 // account that is not one person's own dev-<name> one. The scopes tag is read on that type alone.
 func TestAdminCap(t *testing.T) {
+	t.Run("judge", func(t *testing.T) {
+		s := judgeSource("judge")
+		s.Tags[policy.TagAdmin], s.Tags[policy.TagRequesters] = "true", owner
+		set, err := policytest.Loader(memory.New(s)).Load(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := set.Refused[policytest.ID("JUDGED_KEY")]; got.Reason != policy.ReasonAdminTier {
+			t.Fatalf("judge admin refusal = %+v; want %s", got, policy.ReasonAdminTier)
+		}
+	})
 	const (
 		person       = "person@example.com"
 		other        = "other@example.com"
@@ -774,7 +785,7 @@ func TestAdminCap(t *testing.T) {
 		store.Put(r.secret)
 	}
 	loader := policytest.Loader(store, daemon)
-	loader.ServiceAccounts = map[string]string{"ACCOUNT_DAEMON": fleetAccount, "ACCOUNT_DEV_BOUND": devAccount}
+	loader.Configuration.ServiceAccounts = map[string]string{"ACCOUNT_DAEMON": fleetAccount, "ACCOUNT_DEV_BOUND": devAccount}
 
 	set, err := loader.Load(context.Background())
 	if err != nil {
@@ -966,12 +977,12 @@ func TestAFirstLabelThatIsNotTheKindIsRefused(t *testing.T) {
 
 // TestAnUppercaseNameLoadsWhileTheMoveRuns: a loader that sets nothing serves each uppercase name,
 // a stored secret and a file profile alike. With uppercase names off
-// (Loader.UppercaseNamesOff, BROKER_UPPERCASE_NAMES=off), each load refuses each stored secret of
-// an uppercase name, name-malformed, under its own id, a reread of it answers the same, and each
-// file profile of an uppercase name is refused name-malformed too, one the narrowed rule would
-// refuse as well included, while the dotted secret and the dotted profile beside them are still
-// served. A dpop profile is a capability the broker mints and no name the policy serves, so its
-// uppercase name is no refusal either way.
+// (Configuration.UppercaseNamesOff, BROKER_UPPERCASE_NAMES=off), each load refuses each stored
+// secret of an uppercase name, name-malformed, under its own id, a reread of it answers the same,
+// and each file profile of an uppercase name is refused name-malformed too, one the narrowed rule
+// would refuse as well included, while the dotted secret and the dotted profile beside them are
+// still served. A dpop profile is a capability the broker mints and no name the policy serves, so
+// its uppercase name is no refusal either way.
 //
 // The dotted fixtures are of the namespaces acme and legion, the deployment's own, which the
 // test's profiles files declare, and are owned by shared.
@@ -982,7 +993,7 @@ func TestAnUppercaseNameLoadsWhileTheMoveRuns(t *testing.T) {
 		t.Helper()
 		loader := policytest.Loader(store)
 		loader.Profiles = policytest.Profiles(t, file)
-		loader.UppercaseNamesOff = off
+		loader.Configuration.UppercaseNamesOff = off
 		cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 		if err != nil {
 			t.Fatalf("NewCurrent: %v", err)

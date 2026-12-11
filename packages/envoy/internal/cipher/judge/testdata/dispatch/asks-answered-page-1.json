@@ -1,0 +1,199 @@
+{
+  "items": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "issue_key": "ACME-1",
+      "artifact_id": null,
+      "block_id": null,
+      "author": {
+        "kind": "session",
+        "id": "00000000-0000-4000-8000-000000000002",
+        "origin": {
+          "host": "stand-in host",
+          "machine": "stand-in machine",
+          "cwd": "stand-in cwd",
+          "session_title": "stand-in session_title"
+        }
+      },
+      "kind": "approval",
+      "question": "Approve spec.md (version 3) and verification.md (version 2)? The widget now writes each record once.",
+      "multiple": false,
+      "urgency": "high",
+      "anchor": null,
+      "state": "answered",
+      "created_at": "2026-12-01T08:07:02.552729Z",
+      "referenced_by_count": 3,
+      "revision": 2,
+      "edited_at": null,
+      "approval": {
+        "artifact_id": "00000000-0000-4000-8000-000000000003",
+        "name": "spec.md",
+        "version": 3,
+        "requested_version": 3,
+        "documents": [
+          {
+            "artifact_id": "00000000-0000-4000-8000-000000000003",
+            "name": "spec.md",
+            "version": 3,
+            "requested_version": 3
+          },
+          {
+            "artifact_id": "00000000-0000-4000-8000-000000000004",
+            "name": "verification.md",
+            "version": 2,
+            "requested_version": 2
+          }
+        ]
+      },
+      "approval_artifact": {
+        "project": "ACME",
+        "slug": "spec",
+        "name": "spec.md",
+        "primary": true
+      },
+      "asked_of": null,
+      "asked_of_by": null,
+      "asked_of_at": null,
+      "waiting_on_person": "person@example.com",
+      "options": [
+        {
+          "id": "b2",
+          "label": "Approve",
+          "description": "One option the ask offered."
+        },
+        {
+          "id": "b3",
+          "label": "Request changes",
+          "description": "One option the ask offered."
+        }
+      ],
+      "answer": {
+        "id": "b4",
+        "user": "person@example.com",
+        "selected": ["Request changes"],
+        "text": "Yes, as the plan says.",
+        "at": "2026-12-01T08:27:23.816701Z",
+        "act": {
+          "token_id": "00000000-0000-4000-8000-000000000006",
+          "token_name": "approver-token",
+          "scopes": ["person", "approve"]
+        }
+      },
+      "opened_event_id": 1696471,
+      "ref": "dispatch://ACME-1/ask/00000000-0000-4000-8000-000000000001",
+      "issue": {
+        "key": "ACME-1",
+        "title": "The widget writes each record once",
+        "assignee": "person@example.com"
+      },
+      "document": null,
+      "priority": 1,
+      "last_reply": {
+        "author": {
+          "kind": "session",
+          "id": "00000000-0000-4000-8000-000000000002",
+          "origin": {
+            "host": "stand-in host",
+            "machine": "stand-in machine",
+            "cwd": "stand-in cwd",
+            "session_title": "stand-in session_title"
+          }
+        },
+        "created_at": "2026-12-01T23:08:53.843768Z"
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000007",
+      "issue_key": "ACME-1",
+      "artifact_id": null,
+      "block_id": null,
+      "author": {
+        "kind": "session",
+        "id": "00000000-0000-4000-8000-000000000002",
+        "origin": {
+          "host": "stand-in host",
+          "machine": "stand-in machine",
+          "cwd": "stand-in cwd",
+          "session_title": "stand-in session_title"
+        }
+      },
+      "kind": "approval",
+      "question": "Approve spec.md (version 4) and verification.md (version 3)? The widget now writes each record once.",
+      "multiple": false,
+      "urgency": "high",
+      "anchor": null,
+      "state": "answered",
+      "created_at": "2026-12-01T08:57:09.073578Z",
+      "referenced_by_count": 1,
+      "revision": 2,
+      "edited_at": null,
+      "approval": {
+        "artifact_id": "00000000-0000-4000-8000-000000000003",
+        "name": "spec.md",
+        "version": 4,
+        "requested_version": 4,
+        "documents": [
+          {
+            "artifact_id": "00000000-0000-4000-8000-000000000003",
+            "name": "spec.md",
+            "version": 4,
+            "requested_version": 4
+          },
+          {
+            "artifact_id": "00000000-0000-4000-8000-000000000004",
+            "name": "verification.md",
+            "version": 3,
+            "requested_version": 3
+          }
+        ]
+      },
+      "approval_artifact": {
+        "project": "ACME",
+        "slug": "spec",
+        "name": "spec.md",
+        "primary": true
+      },
+      "asked_of": null,
+      "asked_of_by": null,
+      "asked_of_at": null,
+      "waiting_on_person": "person@example.com",
+      "options": [
+        {
+          "id": "b2",
+          "label": "Approve",
+          "description": "One option the ask offered."
+        },
+        {
+          "id": "b3",
+          "label": "Request changes",
+          "description": "One option the ask offered."
+        }
+      ],
+      "answer": {
+        "id": "b4",
+        "user": "person@example.com",
+        "selected": ["Approve"],
+        "text": "Yes, as the plan says.",
+        "at": "2026-12-01T09:07:25.918047Z",
+        "act": {
+          "token_id": "00000000-0000-4000-8000-000000000006",
+          "token_name": "approver-token",
+          "scopes": ["person", "approve"]
+        }
+      },
+      "opened_event_id": 1701211,
+      "ref": "dispatch://ACME-1/ask/00000000-0000-4000-8000-000000000007",
+      "issue": {
+        "key": "ACME-1",
+        "title": "The widget writes each record once",
+        "assignee": "person@example.com"
+      },
+      "document": null,
+      "priority": 1,
+      "last_reply": null
+    }
+  ],
+  "total": 4,
+  "limit": 2,
+  "offset": 0
+}

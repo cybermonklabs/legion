@@ -21,14 +21,17 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
 // MintMessage is logged, at INFO, once for each credential the broker mints for a grant: each
@@ -135,22 +138,24 @@ func (m *Machine) logMinted(grantID, enrollmentID, name, way string, released re
 }
 
 // ReleasedMessage is logged, at INFO, once for each release of a grant, once its grant.used row
-// is written, followed by grant=, request=, enrollment= and the fields grantUse.recorded answers,
-// which the row's detail holds too: names=<the names it released>, reason=<the reason the grant's
+// is written, followed by grant=, request=, enrollment= and the fields of that row's detail
+// (audit.GrantUsed.Attrs): names=<the names it released>, reason=<the reason the grant's
 // request gave> and then, for the session's release (Values), call_reason=<the reason the
 // session's own call gave, as record.Sanitize leaves it> where that says something the grant's
 // reason does not, and command=<the argument vector the session said the release starts, as
-// loggedCommand records it: empty from a client from before the field>; or, for the proxy's
-// (AirlockValues), airlock=true, since that release starts no command. It is the operator's line
-// for what each grant was spent on and why.
+// audit.Redactor.Command records it: empty from a client from before the field>; or, for the
+// proxy's (AirlockValues), airlock=true, since that release starts no command; then
+// policy_revision=<the committed policy revision the release ran under>, where it ran under one.
+// It is the operator's line for what each grant was spent on and why.
 //
-// What the command does not hold is what loggedCommand redacts (redact.go): each value this
-// release handed out of eight bytes or more, each string of eight bytes or more inside a stored
-// JSON value, each token inside a minted document, each airlock placeholder, and every credential
-// of a shape knownCredential matches, whatever its source. A secret that is none of these — a
-// value from another store, a password typed in, a token of a shape not listed — is logged as
-// the session typed it. A session passes its secrets in the command's environment, as the exec
-// form does, and never on its command line.
+// What the reason, the call's reason and the command do not hold is what the release's redactor
+// redacts (audit.NewRedactor, with the values redact.go hands it): each value this release handed
+// out of eight bytes or more, each string of eight bytes or more inside a stored JSON value, each
+// token inside a minted document, each airlock placeholder, and every credential of a well-known
+// shape, whatever its source. The request keeps its reason as it was signed. A secret that is
+// none of these — a value from another store, a password typed in, a token of a shape not listed
+// — is logged as the session typed it. A session passes its secrets in the command's
+// environment, as the exec form does, and never on its command line.
 const ReleasedMessage = "broker: released a grant"
 
 // ReleaseCall is what a session says of one release of its grant (Values): the command the
@@ -167,36 +172,51 @@ type ReleaseCall struct {
 // the reason of the grant's request, which checkRelease read: the names it released and what its
 // caller adds.
 type grantUse struct {
-	names []string
+	names  []string
+	values []audit.ReleasedValue
 	// airlock marks the proxy's release (AirlockValues), which starts no command; command and
 	// callReason are the session's release's (Values) alone.
-	airlock bool
-	// command is the argument vector the session's release starts, as loggedCommand records it.
+	airlock     bool
+	incarnation string
+	// redact is the release's redactor (audit.NewRedactor of the values it handed out, handedOut),
+	// which every text of the row and the line passes through.
+	redact audit.Redactor
+	// command is the argument vector the session's release starts, as the session sent it.
 	command []string
 	// callReason is the reason the session's own call gave, as callReasonOf records it: "" when
 	// it gave none or gave the grant's own.
 	callReason string
 }
 
-// recordedField is one key and value a release records, in its grant.used row's detail and in
-// its ReleasedMessage line alike.
-type recordedField struct {
-	key   string
-	value any
-}
-
-// recorded is every field this release of a grant whose request gave reason records, in the
-// order the line writes them. The row and the line both write exactly these, so a field added
-// here reaches both.
-func (u grantUse) recorded(reason string) []recordedField {
-	fields := []recordedField{{"names", u.names}, {"reason", reason}}
+// event is this release of grantID, which checked read, as its grant.used row, whose detail
+// names the reason of the grant's request beside what use records, each text redacted by the
+// release's redactor. Its ReleasedMessage line writes the same fields (audit.GrantUsed.Attrs,
+// which writes the field list Row writes), redacted alike. A call's reason that
+// record.Sanitize may have cut, at its whole length, is held to the rule at the cut
+// (audit.Redactor.CutText); the request's own reason was signed whole. The event carries the
+// redactor itself too, which redacts the reason and the decision's detail the row's facts freeze
+// (audit.FreezeFacts). Its policy revision is the committed revision the release captured its set
+// under, none where it captured none.
+func (u grantUse) event(grantID string, checked grantRelease) audit.GrantUsed {
+	used := audit.GrantUsed{
+		EnrollmentID: checked.enrollmentID, RequestID: checked.requestID, GrantID: grantID,
+		Actor: "session:" + checked.enrollmentID, Names: u.names, Reason: u.redact.Text(checked.reason),
+		Redactor: u.redact,
+		Values:   u.values,
+	}
 	if u.airlock {
-		return append(fields, recordedField{"airlock", true})
+		used.Incarnation = u.incarnation
+	} else {
+		redactCall := u.redact.Text
+		if utf8.RuneCountInString(u.callReason) == record.MaxReasonRunes {
+			redactCall = u.redact.CutText
+		}
+		used.Session = &audit.SessionRelease{CallReason: redactCall(u.callReason), Command: u.redact.Command(u.command)}
 	}
-	if u.callReason != "" {
-		fields = append(fields, recordedField{"call_reason", u.callReason})
+	if checked.set.Head.Revision != 0 {
+		used.PolicyRevision = checked.set.Head.RevisionString()
 	}
-	return append(fields, recordedField{"command", u.command})
+	return used
 }
 
 // callReasonOf is the reason a session's call gave (said) as its release records it, beside
@@ -230,6 +250,8 @@ type releasedName struct {
 	// name the airlock does not hold back, and goes no further than the loop for one it does,
 	// which the session holds placeholders for instead.
 	value string
+	// valueVersion is the version returned with the stored value read for this name.
+	valueVersion string
 	// split is how that value takes apart into slots, for a name the airlock holds back: the
 	// real value behind each slot, which the proxy swaps into a request, and how the shape the
 	// session holds is filled with those slots' placeholders. airlockSplitOf always answers a
@@ -259,12 +281,14 @@ func (r releasedName) behindAirlock() bool { return r.split.values != nil }
 
 // readRelease reads every name checked found granted — or, for the proxy, the names behind the
 // airlock alone — in the grant's own name order, and takes the split of each name the airlock
-// holds back. Once every value is read, each stored one is checked against the policy as it
-// stands then (recheckStoredSources), so a retag that lands during the reads never releases
-// what the secret stores once it is a type. A read that fails after it minted a value for an
-// earlier name, or for this one, hands that value to nobody, so it starts each such value's
-// give-back (giveBack) before it answers the failure; the give-back runs in the background, and a
-// broker that stops first cuts it short and leaves the token to lapse.
+// holds back. It runs with no transaction open: no Secrets Manager read, no mint and no wait on
+// Current's writer lock (RefuseValue) holds the head's share lock. A read that fails after it
+// minted a value for an earlier name, or for this one, hands that value to nobody, so it starts
+// each such value's give-back (giveBack) before it answers the failure; the give-back runs in the
+// background, and a broker that stops first cuts it short and leaves the token to lapse. Each
+// stored value it read is checked against the policy as it stands once the reads are done in the
+// transaction that records the release (auditGrantUsed, recheckStoredSources), so a retag that
+// lands during the reads never releases what the secret stores once it is a type.
 func (m *Machine) readRelease(ctx context.Context, grantID string, checked grantRelease, want releaseRead) (_ []releasedName, err error) {
 	read := make([]releasedName, 0, len(checked.granted))
 	defer func() {
@@ -277,7 +301,8 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 		// The name's binding, nil for a name whose secret's proxy tag names no kind. Every kind
 		// binds at least one host (proxyrules.Validate), so a binding is a name the airlock holds
 		// back.
-		entry := rules.Lookup(g.name)
+		binding := rules.Lookup(g.name)
+		entry := binding
 		// A name bound by a dpop block is a capability the broker mints and holds, and never a
 		// stored secret's release: it is refused before anything of it is read.
 		if entry != nil && entry.Way == proxyrules.WayDPoP {
@@ -300,13 +325,14 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 		if want.narrowing != nil {
 			served = narrowedServed(served, *want.narrowing)
 		}
-		minted, from, err := m.readValue(ctx, grantID, checked.enrollmentID, g, served)
+		azureAuth := m.azureMintAuth(checked, g, binding, want)
+		minted, from, version, err := m.readValue(ctx, grantID, checked.enrollmentID, g, served, azureAuth)
 		if err != nil {
 			return nil, err
 		}
 		// Held for the give-back as soon as it is read, so a split that refuses this value gives
 		// it back as well as every value before it.
-		read = append(read, releasedName{name: g.name, value: minted.Value, expires: minted.Expires, secretType: served.Type(),
+		read = append(read, releasedName{name: g.name, value: minted.Value, valueVersion: version, expires: minted.Expires, secretType: served.Type(),
 			gitHubValue: gitHubValueOf(served), leftOut: minted.LeftOut, from: from})
 		released := &read[len(read)-1]
 		way := ""
@@ -320,10 +346,32 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 			m.logMinted(grantID, checked.enrollmentID, g.name, cmp.Or(way, proxyrules.WayMint), *released)
 		}
 	}
-	if err := m.recheckStoredSources(ctx, grantID, checked.granted); err != nil {
-		return nil, err
-	}
 	return read, nil
+}
+
+// azureMintAuth consumes only a release that checkRelease has verified, never a decider marker
+// as a substitute for approval-chain verification. It changes neither the tier nor the approver.
+func (m *Machine) azureMintAuth(checked grantRelease, g requestedSecret, entry *proxyrules.Binding, want releaseRead) secrets.AzureAuth {
+	served := checked.set.Secrets[g.name]
+	if served.Type() != policy.TypeAzureLogin || g.decision != policy.Approval {
+		return secrets.AzureAuthNone
+	}
+	if served.Tier == policy.TierHuman {
+		return secrets.AzureAuthHumanTier
+	}
+	if _, eligible := m.judgeKey(checked.set, g.name); !eligible ||
+		entry == nil || entry.Way != proxyrules.WayExchange || want.narrowing != nil {
+		return secrets.AzureAuthNone
+	}
+	if g.target.Kind() == "" {
+		if _, judged := record.JudgeLogin(checked.decidedBy); judged {
+			return secrets.AzureAuthNone
+		}
+	} else if g.target.Resource.Kind != record.TargetAzureResourceGroup ||
+		g.target.Resource.Subscription == "" || g.target.Resource.Name == "" {
+		return secrets.AzureAuthNone
+	}
+	return secrets.AzureAuthScopedAirlock
 }
 
 // gitHubValueOf is the served profile's github.value, including app, or empty for a name
@@ -421,9 +469,31 @@ func releasedNames(read []releasedName) []string {
 	return names
 }
 
+// releasedVersions names the store version read for each name the session received, never a
+// placeholder. The store supplied each version in the same call as its value.
+func releasedVersions(read []releasedName) []audit.ReleasedValue {
+	count := 0
+	for _, released := range read {
+		if !released.behindAirlock() {
+			count++
+		}
+	}
+	if count == 0 {
+		return nil
+	}
+	values := make([]audit.ReleasedValue, 0, count)
+	for _, released := range read {
+		if !released.behindAirlock() {
+			values = append(values, audit.ReleasedValue{Name: released.name, ValueVersion: released.valueVersion})
+		}
+	}
+	slices.SortFunc(values, func(a, b audit.ReleasedValue) int { return strings.Compare(a.Name, b.Name) })
+	return values
+}
+
 // auditGrantUsed writes the one grant.used row a release writes and then its ReleasedMessage
-// line, both holding the fields use records beside the reason of the grant's request
-// (grantUse.recorded). The row says the values did leave the broker, so each caller writes it
+// line, both holding what use records beside the reason of the grant's request (grantUse.event,
+// audit.GrantUsed.Attrs). The row says the values did leave the broker, so each caller writes it
 // last, once everything that release hands over is minted and recorded.
 //
 // checkRelease found the grant live before the reads, which can take seconds and may not hold a
@@ -443,22 +513,26 @@ func releasedNames(read []releasedName) []string {
 // end of a claim's pod hands what it held to a live pod of the claim that no other transaction
 // holds (enroll's handOver), and a pod in the middle of a release must stay one it can hand to.
 // The line follows the commit, so a release whose row or commit failed logs nothing.
+//
+// The transaction's first read takes the policy head for share and compares it with the set the
+// release captured, needing its shared full validation too (fence): a head that moved while the
+// values were read or minted, or an observation PolicyAgeLimit old, writes no row and answers
+// errPolicyBehind or policy.ErrPolicyStale, and the caller gives back what it minted before it
+// runs again or refuses. Then the stored values are checked against the live policy
+// (recheckStoredSources), whose end of the grant commits in this transaction.
 func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked grantRelease, use grantUse) error {
-	fields := use.recorded(checked.reason)
-	detail := make(auditDetail, len(fields))
-	attrs := make([]any, 0, 6+2*len(fields))
-	attrs = append(attrs, "grant", grantID, "request", checked.requestID, "enrollment", checked.enrollmentID)
-	for _, field := range fields {
-		detail[field.key] = field.value
-		attrs = append(attrs, field.key, field.value)
-	}
-	// READ COMMITTED whatever the pool's default: the read after the lock must see what a writer
-	// the lock waited for committed, where REPEATABLE READ would fail the lock itself with 40001.
-	tx, err := m.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	used := use.event(grantID, checked)
+	// READ COMMITTED, as beginFenced begins every fenced transaction whatever the pool's default: the
+	// read after the grant's lock must see what a writer the lock waited for committed, where
+	// REPEATABLE READ would fail the lock itself with 40001.
+	tx, err := m.beginFenced(ctx, checked.set, true)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if err := m.recheckStoredSources(ctx, tx, grantID, checked.granted); err != nil {
+		return tx.finish(ctx, err)
+	}
 	if _, err := tx.Exec(ctx, `select 1 from grants where id=$1 for share`, grantID); err != nil {
 		return err
 	}
@@ -472,12 +546,12 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	if err != nil {
 		return err
 	}
-	if err := audit(ctx, tx, "grant.used", checked.enrollmentID, checked.requestID, &grantID, "session:"+checked.enrollmentID, detail); err != nil {
+	if err := store.AppendAudit(ctx, tx.Tx, used); err != nil {
 		return err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := tx.commit(ctx); err != nil {
 		return err
 	}
-	m.logger().Info(ReleasedMessage, attrs...)
+	m.logger().Info(ReleasedMessage, used.Attrs()...)
 	return nil
 }

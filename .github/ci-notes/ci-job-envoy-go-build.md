@@ -32,3 +32,13 @@ Four of the job's plain or pooled steps also have a Bazel target each, which the
 
 The first two run in the checkout with the host tools (`step_test`); the last two run sandboxed in a copy of their runfiles (`//bazel/sh:harness.sh`), so a run whose inputs did not change reuses their result.
 The steps stay until the job's checks run as Bazel targets alone.
+
+## Why the job limit is 23 minutes
+
+The job's `timeout-minutes` is half again the longest run it is sized for, rounded up to a whole minute.
+Over 695 successful pull-request runs of 2026-11-22, the steps of envoy-go-checks but its script tests took 5.9 minutes at the median, 6.8 at p90 and 9.6 at most, and half again of that was 15.
+The darwin vet re-vets every changed package and every package that imports one, under each of the eight tag sets that `.github/scripts/go_build_tags.py` prints, so its time grows with how widely the changed packages are imported.
+On 2026-12-09, run 48347044243 of a pull request that changed the pgmigrate, cipher/wire, cipher/policy and cipher/store packages of the envoy module reached the 15-minute limit: its job started at 16:48:04Z, the darwin vet passed after 583.4 seconds at 17:03:08.30Z, and GitHub cancelled the job 0.04 seconds later, so that run never finished.
+Its need is estimated at 15.3 minutes: the 15.07 minutes to the vet's pass, and the 13 seconds that the job's steps after the vet took when an earlier head of the same pull request finished.
+A comparison of package source and import hashes between that run's head and the main commit its Go cache came from found 799 of 2131 package identities (one package under one tag set) that differ; it counts package identities, not the compile and vet actions the run executed.
+Half again of 15.3 minutes is 22.95, so the limit is 23 minutes, which still leaves room for the pmdoc differential's 3-minute limit after a 15.3-minute run.

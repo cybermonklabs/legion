@@ -76,12 +76,12 @@ func TestParseProfilesRefusesEachMalformedField(t *testing.T) {
 		{"a dotted name whose label holds an underscore", `{"name": "github.leg_ion", "proxy": "github"}`, "name", []string{"not an agent secret name"}},
 		{"a dotted name of 201 characters", `{"name": "` + dottedOfLength(policy.MaxDottedName+1) + `", "proxy": "github"}`, "name", []string{"not an agent secret name", "200"}},
 		{"a dotted source whose label holds an underscore", `{"name": "github.legion.read-all", "source": "github.leg_ion", "proxy": "github"}`, "source", []string{"not an agent secret name"}},
-		{"a tier that is neither agent nor human", `{"name": "GITHUB_WRITE", "tier": "admin", "proxy": "github"}`, "tier", []string{`"admin"`}},
+		{"a tier outside the three valid tiers", `{"name": "GITHUB_WRITE", "tier": "admin", "proxy": "github"}`, "tier", []string{"agent, judge or human"}},
 		{"requesters present and empty", `{"name": "GITHUB_WRITE", "requesters": [], "proxy": "github"}`, "requesters", []string{"nobody"}},
 		{"a requester in upper case", `{"name": "GITHUB_WRITE", "requesters": ["Ada@Example.com"], "proxy": "github"}`, "requesters[0]", []string{"Ada@Example.com"}},
 		{"two requesters in one entry", `{"name": "GITHUB_WRITE", "requesters": ["ada@example.com", "bob@example.com legion-daemon"], "proxy": "github"}`, "requesters[1]", []string{"one entry"}},
 		{"a requester list with a comma", `{"name": "GITHUB_WRITE", "requesters": ["ada@example.com,bob@example.com"], "proxy": "github"}`, "requesters[0]", []string{"comma"}},
-		{"a maxGrant that is no duration", `{"name": "GITHUB_WRITE", "maxGrant": "a day", "proxy": "github"}`, "maxGrant", []string{`"a day"`}},
+		{"a maxGrant that is no duration", `{"name": "GITHUB_WRITE", "maxGrant": "a day", "proxy": "github"}`, "maxGrant", []string{"duration of at least 1s"}},
 		{"a maxGrant under a second", `{"name": "GITHUB_WRITE", "maxGrant": "500ms", "proxy": "github"}`, "maxGrant", []string{"1s"}},
 		{"a github block with no accounts", githubWrite(`{"permissions": {"contents": "read"}}`), "github.accounts", []string{"required"}},
 		{"an empty accounts list", githubWrite(`{"accounts": [], "permissions": {"contents": "read"}}`), "github.accounts", []string{"required"}},
@@ -133,6 +133,10 @@ func TestParseProfilesRefusesEachMalformedField(t *testing.T) {
 			}
 			if strings.Contains(err.Error(), "profiles[0]") && c.want[0] != "profiles[0]" {
 				t.Errorf("the refusal %q names the file's first profile, which is valid", err)
+			}
+			if c.field == "tier" && strings.Contains(err.Error(), `"admin"`) ||
+				c.field == "maxGrant" && strings.Contains(err.Error(), `"a day"`) {
+				t.Errorf("the refusal %q echoes rejected policy text", err)
 			}
 		})
 	}

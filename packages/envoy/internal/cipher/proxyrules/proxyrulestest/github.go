@@ -56,6 +56,18 @@ type GitHubOptions struct {
 	// installation of the shape GitHub lists names it: one that holds nothing else is how a test
 	// drives the empty cut (secrets' emptyCut).
 	Permissions map[string]map[string]string
+	// Logins is a person's login token of an account, by token: a credential of no installation,
+	// which reaches every repository of that account and holds loginPermissions there, as a
+	// person's token reaches each repository they write to. It is what a stored GitHub login
+	// behind the airlock is spent as, so a check tells the airlock's refusal of another
+	// repository of the account (R12) from GitHub's: this stand takes the login on each of them.
+	Logins map[string]string
+}
+
+// loginPermissions is what a login token of GitHubOptions.Logins holds on each repository of its
+// account: every permission the stand's routes need, at the level each needs.
+var loginPermissions = map[string]string{
+	"administration": "write", "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "statuses": "write",
 }
 
 // GitHubAnswer is what a GitHubStand answers each token request with: the mode, and the one
@@ -145,23 +157,33 @@ const widerPermission, widerPermissionLevel = "administration", "write"
 // (github_commit_sha), so a check script writes a status a caller can be granted.
 const GitHubCommitSHA = "5fd1c0a5a4e3b2c1d0e9f8a7b6c5d4e3f2a1b0c9"
 
-// GitHubStand serves nine routes. A github-app profile's installation token is made and spent
+// GitHubStand serves thirteen routes. A github-app profile's installation token is made and spent
 // over: GET /app/installations, which answers the installations it was given; POST
 // /app/installations/{id}/access_tokens, which answers that installation's token, its expiry and
 // what the token holds, read from the body the request sent; GET /repos/{owner}/{repo}, the
 // read a caller makes with such a token, which answers only for a token this stand-in minted
 // whose scope holds that repository; DELETE /installation/token, the revoke the minter makes
-// of a token it minted and will not release; and the three routes a check reads what a token
-// holds at (answerHeld): GET /repos/{owner}/{repo}/keys, GET /orgs/{org}/installations and POST
-// /repos/{owner}/{repo}/statuses/{sha}. GET and HEAD /app take the App's own signed token, and
-// GET /installation/repositories lists the repositories an installation token reaches.
+// of a token it minted and will not release; and the six routes a check reads what a token
+// holds at (answerHeld): GET /repos/{owner}/{repo}/keys, GET /orgs/{org}/installations, and the
+// writes POST /repos/{owner}/{repo}/statuses/{sha}, POST /repos/{owner}/{repo}/pulls/{n}/reviews,
+// PUT /repos/{owner}/{repo}/collaborators/{user} and POST
+// /repos/{owner}/{repo}/issues/{n}/comments. POST /graphql takes any credential of the stand's,
+// whatever its body names, as GitHub's GraphQL reads its resources from the body. GET and HEAD
+// /app take the App's own signed token, and GET /installation/repositories lists the
+// repositories an installation token reaches. A login token (GitHubOptions.Logins) is taken
+// wherever an installation token of its account is, but at the installation's own routes.
 // Pointing BROKER_AIRLOCK_TEST_GITHUB_API_BASE at a Service answering as one makes a github-app
 // secret mint against this process.
+//
+// Each write it answers as done, the GraphQL call among them, leaves a receipt (Receipts): the
+// route and the repository it wrote to, which is how a check tells which repository a call
+// reached.
 //
 // It remembers what each token it minted reaches and holds, since the installation's routes
 // decide on that scope. The stand serves several callers at once, so it holds the record and
 // the current token-route answer under the same lock.
 type GitHubStand struct {
+	receipts
 	options GitHubOptions
 
 	mu     sync.Mutex
@@ -306,6 +328,19 @@ func (g *GitHubStand) scopeOf(token string) (githubScope, bool) {
 	return scope, minted
 }
 
+// credentialScope is what a credential reaches and holds at the routes a token is spent at: an
+// installation token's scope (scopeOf), or a login token's (GitHubOptions.Logins), which reaches
+// every repository of its account with loginPermissions.
+func (g *GitHubStand) credentialScope(credential string) (githubScope, bool) {
+	if scope, minted := g.scopeOf(credential); minted {
+		return scope, true
+	}
+	if account, login := g.options.Logins[credential]; login && credential != "" {
+		return githubScope{owner: account, permissions: loginPermissions}, true
+	}
+	return githubScope{}, false
+}
+
 func (g *GitHubStand) forget(token string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -314,8 +349,9 @@ func (g *GitHubStand) forget(token string) bool {
 	return minted
 }
 
-// Answer is GitHub's answer to each of the nine routes, and a 404 naming anything else: a caller
-// that called a route this stand-in does not serve reads which one rather than an empty answer.
+// Answer is GitHub's answer to each of the thirteen routes, and a 404 naming anything else: a
+// caller that called a route this stand-in does not serve reads which one rather than an empty
+// answer.
 func (g *GitHubStand) Answer(w http.ResponseWriter, _ *http.Request, seen Request) bool {
 	w.Header().Set("Content-Type", "application/json")
 	switch route := g.route(seen); route.name {
@@ -345,10 +381,12 @@ func (g *GitHubStand) Answer(w http.ResponseWriter, _ *http.Request, seen Reques
 		g.answerInstallationRepositories(w, githubCredential(seen))
 	case "revoke":
 		g.answerRevoke(w, githubCredential(seen))
-	case "keys", "org-installations", "statuses":
+	case "keys", "org-installations", "statuses", "reviews", "collaborators", "comments":
 		g.answerHeld(w, seen, route)
+	case "graphql":
+		g.answerGraphQL(w, githubCredential(seen))
 	default:
-		http.Error(w, "the GitHub stand-in serves GET and HEAD /app, GET /app/installations, POST /app/installations/{id}/access_tokens, GET /repos/{owner}/{repo}, GET /installation/repositories, DELETE /installation/token, GET /repos/{owner}/{repo}/keys, GET /orgs/{org}/installations and POST /repos/{owner}/{repo}/statuses/{sha}, not "+seen.Method+" "+seen.Path, http.StatusNotFound)
+		http.Error(w, "the GitHub stand-in serves GET and HEAD /app, GET /app/installations, POST /app/installations/{id}/access_tokens, GET /repos/{owner}/{repo}, GET /installation/repositories, DELETE /installation/token, GET /repos/{owner}/{repo}/keys, GET /orgs/{org}/installations, POST /repos/{owner}/{repo}/statuses/{sha}, POST /repos/{owner}/{repo}/pulls/{n}/reviews, PUT /repos/{owner}/{repo}/collaborators/{user}, POST /repos/{owner}/{repo}/issues/{n}/comments and POST /graphql, not "+seen.Method+" "+seen.Path, http.StatusNotFound)
 	}
 	return true
 }
@@ -489,12 +527,12 @@ func (g *GitHubStand) answerToken(w http.ResponseWriter, seen Request, owner str
 	_ = json.NewEncoder(w).Encode(answer)
 }
 
-// answerRepository is the read a caller makes with a token this stand-in minted: the repository
-// for a token whose scope holds it; 404 for a repository of that same account outside the scope
-// and for a repository of any other account, which is how GitHub answers a repository a token
-// cannot see; and 401 for a credential this stand-in never minted.
+// answerRepository is the read a caller makes with a token this stand-in minted, or with a login
+// token: the repository for a credential whose scope holds it; 404 for a repository of that same
+// account outside the scope and for a repository of any other account, which is how GitHub
+// answers a repository a token cannot see; and 401 for a credential this stand-in never minted.
 func (g *GitHubStand) answerRepository(w http.ResponseWriter, credential, owner, repository string) {
-	scope, minted := g.scopeOf(credential)
+	scope, minted := g.credentialScope(credential)
 	if !minted {
 		w.WriteHeader(http.StatusUnauthorized)
 		_ = json.NewEncoder(w).Encode(map[string]string{"message": "Bad credentials"})
@@ -544,15 +582,17 @@ func (g *GitHubStand) answerInstallationRepositories(w http.ResponseWriter, cred
 	}{TotalCount: len(repositories), Repositories: repositories})
 }
 
-// answerHeld answers one of the three routes that read what a token holds, as GitHub does: 401
-// to a credential this stand-in never minted or one given back; 404 to a token of another
-// account, or of other repositories, since GitHub shows a token nothing it cannot reach; 403 to
-// a token that does not hold the route's permission at the level it needs, naming both; and then
-// the route's own answer: an empty list of deploy keys, the App's installations on the
-// organization, and a commit status written, or 422 for a commit other than GitHubCommitSHA, as
-// GitHub refuses a status for a commit the repository does not hold.
+// answerHeld answers one of the six routes that read what a token holds, as GitHub does: 401
+// to a credential this stand-in never minted, one given back, or no login of its own; 404 to a
+// token of another account, or of other repositories, since GitHub shows a token nothing it
+// cannot reach; 403 to a token that does not hold the route's permission at the level it needs,
+// naming both; and then the route's own answer: an empty list of deploy keys, the App's
+// installations on the organization, a commit status written, or 422 for a commit other than
+// GitHubCommitSHA, as GitHub refuses a status for a commit the repository does not hold, a
+// review submitted, a collaborator invited and a comment written. Each write it answers as done
+// leaves its receipt.
 func (g *GitHubStand) answerHeld(w http.ResponseWriter, seen Request, route githubRoute) {
-	scope, minted := g.scopeOf(githubCredential(seen))
+	scope, minted := g.credentialScope(githubCredential(seen))
 	switch {
 	case !minted:
 		w.WriteHeader(http.StatusUnauthorized)
@@ -594,7 +634,51 @@ func (g *GitHubStand) answerHeld(w http.ResponseWriter, seen Request, route gith
 		_ = json.Unmarshal([]byte(seen.Body), &asked)
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(map[string]string{"state": asked.State, "context": asked.Context, "sha": route.sha})
+		g.add(route.name, http.StatusCreated, route.owner+"/"+route.repository)
+	case "reviews":
+		var asked struct {
+			Event string `json:"event"`
+			Body  string `json:"body"`
+		}
+		_ = json.Unmarshal([]byte(seen.Body), &asked)
+		state := map[string]string{"APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED"}[asked.Event]
+		if state == "" {
+			state = "COMMENTED"
+		}
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": 1, "state": state, "body": asked.Body,
+			"pull_request_url": "https://api.github.com/repos/" + route.owner + "/" + route.repository + "/pulls/" + route.number})
+		g.add(route.name, http.StatusOK, route.owner+"/"+route.repository)
+	case "collaborators":
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"invitee": map[string]string{"login": route.user},
+			"repository": map[string]string{"full_name": route.owner + "/" + route.repository}})
+		g.add(route.name, http.StatusCreated, route.owner+"/"+route.repository)
+	case "comments":
+		var asked struct {
+			Body string `json:"body"`
+		}
+		_ = json.Unmarshal([]byte(seen.Body), &asked)
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": 1, "body": asked.Body,
+			"issue_url": "https://api.github.com/repos/" + route.owner + "/" + route.repository + "/issues/" + route.number})
+		g.add(route.name, http.StatusCreated, route.owner+"/"+route.repository)
 	}
+}
+
+// answerGraphQL is GitHub's answer to POST /graphql: 401 to a credential that is no token of this
+// stand-in's or login of its own, and otherwise an empty data object, whatever the query, since
+// GraphQL names what it reads and writes in its body, which this stand-in does not run. Its
+// receipt names the credential's account, the one thing of a resource it knows.
+func (g *GitHubStand) answerGraphQL(w http.ResponseWriter, credential string) {
+	scope, known := g.credentialScope(credential)
+	if !known {
+		w.WriteHeader(http.StatusUnauthorized)
+		_ = json.NewEncoder(w).Encode(map[string]string{"message": "Bad credentials"})
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{}})
+	g.add("graphql", http.StatusOK, scope.owner)
 }
 
 // answerRevoke is GitHub's answer to the revoke a caller makes with the token itself, which the
@@ -645,13 +729,19 @@ func githubCredential(seen Request) string {
 type githubRoute struct {
 	name                   string
 	owner, repository, sha string
-	permission, level      string
+	// number is a pull request's or an issue's number, and user the login a collaborator route
+	// names.
+	number, user      string
+	permission, level string
 }
 
-// route identifies one of the stand's nine routes, with its account, repository or required
+// route identifies one of the stand's thirteen routes, with its account, repository or required
 // permission where it has one. A token request for an installation id no owner holds is
 // unrecognized, so the minter reads a 404 rather than a token belonging to nobody.
 func (g *GitHubStand) route(seen Request) githubRoute {
+	if seen.Method == http.MethodPost && seen.Path == "/graphql" {
+		return githubRoute{name: "graphql"}
+	}
 	if (seen.Method == http.MethodGet || seen.Method == http.MethodHead) && seen.Path == "/app" {
 		return githubRoute{name: "app"}
 	}
@@ -689,21 +779,31 @@ func (g *GitHubStand) route(seen Request) githubRoute {
 	return githubRoute{}
 }
 
-// heldRoute reads which of the three routes that read what a token holds a request is, and false
+// heldRoute reads which of the six routes that read what a token holds a request is, and false
 // for every other request: GET /repos/{owner}/{repo}/keys, a repository's deploy keys, which
 // needs administration; GET /orgs/{org}/installations, an organization's installations, which
-// needs organization_administration; and POST /repos/{owner}/{repo}/statuses/{sha}, a commit
-// status, which needs statuses at write. These are the permissions of GitHub's own REST
+// needs organization_administration; POST /repos/{owner}/{repo}/statuses/{sha}, a commit status,
+// which needs statuses at write; POST /repos/{owner}/{repo}/pulls/{n}/reviews, a review, which
+// needs pull_requests at write; PUT /repos/{owner}/{repo}/collaborators/{user}, an invitation,
+// which needs administration at write; and POST /repos/{owner}/{repo}/issues/{n}/comments, a
+// comment, which needs issues at write. These are the permissions of GitHub's own REST
 // description for each route.
 func heldRoute(seen Request) (githubRoute, bool) {
 	parts := strings.Split(strings.TrimPrefix(seen.Path, "/"), "/")
+	onRepository := len(parts) >= 4 && parts[0] == "repos" && parts[1] != "" && parts[2] != ""
 	switch {
-	case seen.Method == http.MethodGet && len(parts) == 4 && parts[0] == "repos" && parts[3] == "keys" && parts[1] != "" && parts[2] != "":
+	case seen.Method == http.MethodGet && len(parts) == 4 && onRepository && parts[3] == "keys":
 		return githubRoute{name: "keys", owner: parts[1], repository: parts[2], permission: "administration", level: "read"}, true
 	case seen.Method == http.MethodGet && len(parts) == 3 && parts[0] == "orgs" && parts[2] == "installations" && parts[1] != "":
 		return githubRoute{name: "org-installations", owner: parts[1], permission: "organization_administration", level: "read"}, true
-	case seen.Method == http.MethodPost && len(parts) == 5 && parts[0] == "repos" && parts[3] == "statuses" && parts[1] != "" && parts[2] != "" && parts[4] != "":
+	case seen.Method == http.MethodPost && len(parts) == 5 && onRepository && parts[3] == "statuses" && parts[4] != "":
 		return githubRoute{name: "statuses", owner: parts[1], repository: parts[2], sha: parts[4], permission: "statuses", level: "write"}, true
+	case seen.Method == http.MethodPost && len(parts) == 6 && onRepository && parts[3] == "pulls" && parts[4] != "" && parts[5] == "reviews":
+		return githubRoute{name: "reviews", owner: parts[1], repository: parts[2], number: parts[4], permission: "pull_requests", level: "write"}, true
+	case seen.Method == http.MethodPut && len(parts) == 5 && onRepository && parts[3] == "collaborators" && parts[4] != "":
+		return githubRoute{name: "collaborators", owner: parts[1], repository: parts[2], user: parts[4], permission: "administration", level: "write"}, true
+	case seen.Method == http.MethodPost && len(parts) == 6 && onRepository && parts[3] == "issues" && parts[4] != "" && parts[5] == "comments":
+		return githubRoute{name: "comments", owner: parts[1], repository: parts[2], number: parts[4], permission: "issues", level: "write"}, true
 	}
 	return githubRoute{}, false
 }

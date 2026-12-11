@@ -1,0 +1,212 @@
+{
+  "items": [
+    {
+      "id": "00000000-0000-4000-8000-000000000008",
+      "issue_key": "ACME-1",
+      "artifact_id": null,
+      "block_id": null,
+      "author": {
+        "kind": "session",
+        "id": "00000000-0000-4000-8000-000000000002",
+        "origin": {
+          "host": "stand-in host",
+          "machine": "stand-in machine",
+          "cwd": "stand-in cwd",
+          "session_title": "stand-in session_title"
+        }
+      },
+      "kind": "approval",
+      "question": "Approve spec.md (version 5) and verification.md (version 4)? The widget now writes each record once.",
+      "multiple": false,
+      "urgency": "high",
+      "anchor": null,
+      "state": "answered",
+      "created_at": "2026-12-01T23:09:26.317857Z",
+      "referenced_by_count": 3,
+      "revision": 2,
+      "edited_at": null,
+      "approval": {
+        "artifact_id": "00000000-0000-4000-8000-000000000003",
+        "name": "spec.md",
+        "version": 5,
+        "requested_version": 5,
+        "approved": {
+          "version": 4,
+          "at": "2026-12-01T09:07:25.918047Z",
+          "by": {
+            "kind": "user",
+            "id": "person@example.com",
+            "act": {
+              "token_id": "00000000-0000-4000-8000-000000000006",
+              "token_name": "approver-token",
+              "scopes": ["person", "approve"]
+            },
+            "proven": true
+          }
+        },
+        "documents": [
+          {
+            "artifact_id": "00000000-0000-4000-8000-000000000003",
+            "name": "spec.md",
+            "version": 5,
+            "requested_version": 5
+          },
+          {
+            "artifact_id": "00000000-0000-4000-8000-000000000004",
+            "name": "verification.md",
+            "version": 4,
+            "requested_version": 4
+          }
+        ]
+      },
+      "approval_artifact": {
+        "project": "ACME",
+        "slug": "spec",
+        "name": "spec.md",
+        "primary": true
+      },
+      "asked_of": null,
+      "asked_of_by": null,
+      "asked_of_at": null,
+      "waiting_on_person": "person@example.com",
+      "options": [
+        {
+          "id": "b2",
+          "label": "Approve",
+          "description": "One option the ask offered."
+        },
+        {
+          "id": "b3",
+          "label": "Request changes",
+          "description": "One option the ask offered."
+        }
+      ],
+      "answer": {
+        "id": "b4",
+        "user": "person@example.com",
+        "selected": ["Approve"],
+        "text": null,
+        "at": "2026-12-01T23:17:35.430748Z"
+      },
+      "opened_event_id": 1771856,
+      "ref": "dispatch://ACME-1/ask/00000000-0000-4000-8000-000000000008",
+      "issue": {
+        "key": "ACME-1",
+        "title": "The widget writes each record once",
+        "assignee": "person@example.com"
+      },
+      "document": null,
+      "priority": 1,
+      "last_reply": null
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000009",
+      "issue_key": "ACME-1",
+      "artifact_id": null,
+      "block_id": null,
+      "author": {
+        "kind": "session",
+        "id": "00000000-0000-4000-8000-000000000002",
+        "origin": {
+          "host": "stand-in host",
+          "machine": "stand-in machine",
+          "cwd": "stand-in cwd",
+          "session_title": "stand-in session_title"
+        }
+      },
+      "kind": "approval",
+      "question": "Approve spec.md (version 6) and verification.md (version 5)? The widget now writes each record once.",
+      "multiple": false,
+      "urgency": "high",
+      "anchor": null,
+      "state": "answered",
+      "created_at": "2026-12-05T14:19:31.486418Z",
+      "referenced_by_count": 10,
+      "revision": 2,
+      "edited_at": null,
+      "approval": {
+        "artifact_id": "00000000-0000-4000-8000-000000000003",
+        "name": "spec.md",
+        "version": 6,
+        "requested_version": 6,
+        "approved": {
+          "version": 5,
+          "at": "2026-12-01T23:17:35.430748Z",
+          "by": {
+            "kind": "user",
+            "id": "person@example.com",
+            "proven": true
+          }
+        },
+        "documents": [
+          {
+            "artifact_id": "00000000-0000-4000-8000-000000000003",
+            "name": "spec.md",
+            "version": 6,
+            "requested_version": 6
+          },
+          {
+            "artifact_id": "00000000-0000-4000-8000-000000000004",
+            "name": "verification.md",
+            "version": 5,
+            "requested_version": 5
+          }
+        ]
+      },
+      "approval_artifact": {
+        "project": "ACME",
+        "slug": "spec",
+        "name": "spec.md",
+        "primary": true
+      },
+      "asked_of": null,
+      "asked_of_by": null,
+      "asked_of_at": null,
+      "waiting_on_person": "person@example.com",
+      "options": [
+        {
+          "id": "b2",
+          "label": "Approve",
+          "description": "One option the ask offered."
+        },
+        {
+          "id": "b3",
+          "label": "Request changes",
+          "description": "One option the ask offered."
+        }
+      ],
+      "answer": {
+        "id": "b4",
+        "user": "person@example.com",
+        "selected": ["Request changes"],
+        "text": "Yes, as the plan says.",
+        "at": "2026-12-05T18:12:38.53845Z"
+      },
+      "opened_event_id": 2213164,
+      "ref": "dispatch://ACME-1/ask/00000000-0000-4000-8000-000000000009",
+      "issue": {
+        "key": "ACME-1",
+        "title": "The widget writes each record once",
+        "assignee": "person@example.com"
+      },
+      "document": null,
+      "priority": 1,
+      "last_reply": {
+        "author": {
+          "kind": "session",
+          "id": "00000000-0000-4000-8000-000000000011",
+          "origin": {
+            "host": "stand-in host",
+            "machine": "stand-in machine",
+            "cwd": "stand-in cwd",
+            "session_title": "stand-in session_title"
+          }
+        },
+        "created_at": "2026-12-05T18:39:25.277508Z"
+      }
+    }
+  ],
+  "total": 4,
+  "limit": 2,
+  "offset": 2
+}

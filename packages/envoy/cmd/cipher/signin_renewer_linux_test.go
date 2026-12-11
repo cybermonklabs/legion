@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -119,10 +120,15 @@ func (r *renewalRig) setEnrollmentLease(enrollmentID string, lease time.Duration
 }
 
 // sweep runs the broker's sweep once, as BROKER_SWEEP_SECONDS runs it: it ends every enrollment
-// whose lease has lapsed, revoking its grants and cancelling its pending requests.
+// whose lease has lapsed, revoking its grants and cancelling its pending requests through the
+// requests package's PendingEnder, as the broker's own enrollment service does.
 func (r *renewalRig) sweep() {
 	r.t.Helper()
-	if _, err := (&enroll.Service{Store: r.broker.Store}).EndLapsed(context.Background()); err != nil {
+	enrollments, err := enroll.New(&enroll.Service{Store: r.broker.Store}, requests.PendingEnder{})
+	if err != nil {
+		r.t.Fatalf("enroll.New: %v", err)
+	}
+	if _, err := enrollments.EndLapsed(context.Background()); err != nil {
 		r.t.Fatalf("the broker's sweep: %v", err)
 	}
 }

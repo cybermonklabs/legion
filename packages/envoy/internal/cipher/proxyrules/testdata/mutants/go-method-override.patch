@@ -1,4 +1,4 @@
-# go-method-override: check drops the refusal of a method override header under an allow
+# go-method-override: Admit drops the refusal of a method override header under an allow
 # list, so an allow of {GET, /prefix} carries the value on a request whose
 # X-HTTP-Method-Override names DELETE and the service acts on that. Caught by the comparison
 # fuzz test: the model still answers "request carries a method override header". Applied with
@@ -6,14 +6,14 @@
 
 --- a/packages/envoy/internal/cipher/proxyrules/airlock.go
 +++ b/packages/envoy/internal/cipher/proxyrules/airlock.go
-@@ -707,8 +707,8 @@
- 		return nil, "not allowed by rule"
- 	case !allowOK(b.Allow, r):
- 		return nil, "not allowed by the profile's rule"
+@@ -717,8 +717,8 @@
+ 		row = allowRow(k.Allow, r)
+ 	}
+ 	switch {
 -	case listed && hasMethodOverride(r):
--		return nil, "request carries a method override header"
+-		return nil, row, "request carries a method override header"
 +	// MUTANT: an allow of {GET, /prefix} alone now carries the value on a request whose
 +	// X-HTTP-Method-Override says DELETE, which the service acts on.
  	case listed && hasMethodOverrideParameter(r.Query):
- 		return nil, "request carries a method override parameter"
+ 		return nil, row, "request carries a method override parameter"
  	}

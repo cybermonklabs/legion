@@ -12,7 +12,10 @@
 # bazel/affected.sh compares the head with
 # (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). The text-checks job runs it
 # too (.github/workflows/ci-job-text-checks.yaml, the step "Point origin/main at the commit this
-# run's tree lands onto"), for tools/moves/registry's TestRegistryMoves. On a merge group the
+# run's tree lands onto"), for tools/moves/registry's TestRegistryMoves. The broker-multiprocess
+# job runs it too (.github/workflows/ci-job-broker-multiprocess.yaml, the step "Select the lock
+# compatibility baseline"), for the lock/schema compatibility baseline its audit build and its
+# tagged tests read as BASELINE_SHA. On a merge group the
 # lint job's step "Find main's commit under this merge group" runs it once for the daemon API
 # contract check and the ShellCheck step, the tool-fallback job checks the base it prints out for
 # its negative control, dispatch-ui's clone gate (packages/dispatch/web/scripts/clone-gate.ts)

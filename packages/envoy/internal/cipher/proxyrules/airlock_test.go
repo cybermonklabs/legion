@@ -1167,7 +1167,9 @@ func basic(payload string) string {
 // value and for no value at all; and a request Admit lets through, Decide lets through with no
 // value, and with the case's value lets through or refuses for that value alone. It needs no
 // model, so it runs in every `go test`. The run must reach each of Admit's seventeen refusals and
-// the value's own, so that each rule is one a disagreement could show on.
+// the value's own, so that each rule is one a disagreement could show on; and the target rule's
+// four, counted by the words each opens with since each goes on to name what it read, and a
+// request carried under a grant with a target.
 func TestAdmitIsTheDecisionBeforeTheValue(t *testing.T) {
 	const carries = "request already carries the value"
 	var cases [][]byte
@@ -1203,12 +1205,20 @@ func TestAdmitIsTheDecisionBeforeTheValue(t *testing.T) {
 	reached := map[string]int{}
 	for _, data := range cases {
 		c := genCase(data)
-		kind, admitted := Admit(c.Rules, c.Grant, c.Request)
+		kind, _, admitted := Admit(c.Rules, c.Grant, c.Request)
 		_, decided := Decide(c.Rules, c.Grant, c.Value, c.Request)
 		_, valueless := Decide(c.Rules, c.Grant, "", c.Request)
 		reached[admitted]++
 		if decided == carries {
 			reached[carries]++
+		}
+		for _, opens := range targetReasons {
+			if strings.HasPrefix(admitted, opens) {
+				reached[opens]++
+			}
+		}
+		if admitted == "" && c.Grant.Target != nil {
+			reached[carriedUnderTarget]++
 		}
 		switch {
 		case (kind == nil) != (admitted != ""):
@@ -1227,12 +1237,38 @@ func TestAdmitIsTheDecisionBeforeTheValue(t *testing.T) {
 		"path has an encoded slash", "path has a backslash", "path has a parameter on a dot segment",
 		"path has a double-encoded character", "not allowed by rule", "not allowed by the profile's rule",
 		"request carries a method override header", "request carries a method override parameter", carries,
+		ReasonNoResource, ReasonTwoResources, ReasonOtherResource, ReasonNotConfined, carriedUnderTarget,
 	} {
 		if reached[why] == 0 {
 			t.Errorf("no case of the %d reached the answer %q, so a disagreement on its rule could not show", len(cases), why)
 		}
 	}
 }
+
+func TestAdmitAnswersTheLongestAllowRow(t *testing.T) {
+	rules := Rules{Kinds: []Kind{{Name: "github", Hosts: []string{"api.github.com"}}},
+		Names: []Binding{{Name: "TOKEN", Kind: "github", Allow: []Allow{
+			{Method: "POST", Host: "API.GitHub.com", PathPrefix: "/repos"},
+			{Method: "POST", Host: "API.GitHub.com", PathPrefix: "/repos/o/a"},
+		}}}}
+	request := &Request{ConnectHost: "api.github.com", ConnectPort: 443, SNI: "api.github.com", HostHeader: "api.github.com", Method: "POST", Path: "/repos/o/a/statuses/1"}
+	kind, row, why := Admit(rules, Grant{Secret: "TOKEN", Placeholder: "placeholder"}, request)
+	want := rules.Names[0].Allow[1]
+	if kind == nil || why != "" || row == nil || *row != want {
+		t.Fatalf("Admit = %v, %+v, %q; want longest profile row %+v", kind, row, why, want)
+	}
+	request.Method = "DELETE"
+	if _, row, why := Admit(rules, Grant{Secret: "TOKEN", Placeholder: "placeholder"}, request); row != nil || why == "" {
+		t.Fatalf("unmatched method = %+v, %q; want no row and a refusal", row, why)
+	}
+}
+
+// targetReasons is the words each of the target rule's refusals opens with.
+var targetReasons = []string{ReasonNoResource, ReasonTwoResources, ReasonOtherResource, ReasonNotConfined}
+
+// carriedUnderTarget is how TestAdmitIsTheDecisionBeforeTheValue counts a request Admit lets
+// through under a grant with a target: a key no reason is.
+const carriedUnderTarget = "(carried under a target)"
 
 func TestRewrite(t *testing.T) {
 	t.Run("the named header, and no other", func(t *testing.T) {

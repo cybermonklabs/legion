@@ -7,7 +7,7 @@
 // Each test's database is a file copy of a template migrated once per login and migration set on
 // the server (template), so a test pays one create database, not the broker's whole migration set.
 // A database of its own also gives each test its own copy of the broker's database-wide advisory
-// locks: Migrate's lock (store.go's lockAndPin) and the serving beat's (enroll's servingLock). In
+// locks: advisory.Migrate and the serving beat's advisory.Serving class. In
 // one shared database, every test's migration, every broker's boot and every beat waited for those
 // of every other test of every package of the run, and the tests of a package could not run at
 // once.
@@ -29,7 +29,7 @@
 //     CI gives each job a server of its own. A server that outlives runs (a dev box's) keeps one
 //     template per login and migration set, which drop database reclaims when no run is using it.
 //     The name comes from the embedded migration files (store.MigrationsDigest) and the login
-//     alone, so a change to how Migrate applies them that leaves the files as they are reuses the
+//     alone, so a change to how MigrateAll applies them that leaves the files as they are reuses the
 //     template the earlier code built; drop it there to build it again.
 //   - A test drops its own database in its own cleanup and waits for the drop's checkpoint, where
 //     Dispatch's drops run in the background and its TestMain waits for them: no package of the
@@ -69,6 +69,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/advisory"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -177,7 +178,7 @@ func loginKey(login string) string {
 // answers its name. It has no t: template calls it once per server URL (templates) for every test
 // that asks, so it answers what failed as an error, which template fails its test with, the
 // give-up of its wait for templateLockKey (takeTemplateLock) among them.
-func makeTemplate(raw string) (string, error) {
+func makeTemplate(raw string) (_ string, resultErr error) {
 	digest, err := store.MigrationsDigest()
 	if err != nil {
 		return "", err
@@ -226,12 +227,19 @@ func makeTemplate(raw string) (string, error) {
 	if found, err := find(); err != nil || found != "" {
 		return found, err
 	}
-	if err := takeTemplateLock(conn); err != nil {
+	release, err := takeTemplateLock(conn)
+	if err != nil {
 		return "", err
 	}
-	// The lock is the connection's: closing the connection releases it whatever happens below.
-	// Another process of the login may have finished the template between the look above and the
-	// lock.
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := release(cleanup); err != nil {
+			resultErr = errors.Join(resultErr, fmt.Errorf("release the template lock: %w", err))
+		}
+	}()
+	// Another process of the login may have finished the template between the
+	// look above and the lock. The deferred unlock runs before conn closes.
 	if found, err := find(); err != nil || found != "" {
 		return found, err
 	}
@@ -333,8 +341,8 @@ func finishFailure(ctx context.Context, conn *pgx.Conn, build string, failure er
 var templateLockWait = fmt.Sprintf("the template lock (session advisory lock hashtext('%s') on the server's %s database)", templateLockKey, lockDatabase)
 
 // takeTemplateLock takes templateLockKey on conn, makeTemplate's connection to the server's
-// lockDatabase, which then holds it until it closes. makeTemplate has no t, so the wait for the
-// lock goes through the shared wait's form for a helper with none (testwait.ReceiveInHelper),
+// lockDatabase. makeTemplate releases it before closing conn. It has no t, so the
+// lock wait uses the shared form for a helper with none (testwait.ReceiveInHelper),
 // whose one bound is the test binary's deadline less the margin: the lock statement runs on a
 // goroutine of its own, and when the wait gives up the statement is cancelled, and its goroutine
 // has returned, before the wait's give-up is returned. That text names the lock, so the failure of
@@ -344,26 +352,30 @@ var templateLockWait = fmt.Sprintf("the template lock (session advisory lock has
 // wait on the cancel request pgx sends from a goroutine of its own once the statement has
 // returned, so a process that exits at once can leave its backend waiting on the server until the
 // holder lets the lock go.
-func takeTemplateLock(conn *pgx.Conn) error {
+func takeTemplateLock(conn *pgx.Conn) (func(context.Context) error, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	taken := make(chan error, 1)
+	type result struct {
+		release func(context.Context) error
+		err     error
+	}
+	taken := make(chan result, 1)
 	go func() {
-		_, err := conn.Exec(ctx, "select pg_advisory_lock(hashtext($1))", templateLockKey)
-		taken <- err
+		release, err := advisory.Hold(ctx, conn, advisory.StoretestTemplate())
+		taken <- result{release, err}
 	}()
-	err, gaveUp := testwait.ReceiveInHelper("storetest", templateLockWait, taken)
+	got, gaveUp := testwait.ReceiveInHelper("storetest", templateLockWait, taken)
 	if gaveUp != nil {
-		// A cancelled statement returns at once: pgx stops reading and closes conn, so this
-		// receive waits on nothing the server holds.
+		// Cancellation closes this owned connection. No ambiguous acquisition
+		// can return a possibly locked backend to a pool.
 		cancel()
 		<-taken
-		return gaveUp
+		return nil, gaveUp
 	}
-	if err != nil {
-		return fmt.Errorf("take the template lock: %w", err)
+	if got.err != nil {
+		return nil, fmt.Errorf("take the template lock: %w", got.err)
 	}
-	return nil
+	return got.release, nil
 }
 
 // migrateTemplate makes testSchema in the database build and migrates it there, closing every
@@ -383,7 +395,7 @@ func migrateTemplate(ctx context.Context, server *url.URL, build string) error {
 		return fmt.Errorf("open the template build: %w", err)
 	}
 	defer st.Close()
-	if err := st.Migrate(ctx); err != nil {
+	if err := st.MigrateAll(ctx); err != nil {
 		return fmt.Errorf("migrate the template build: %w", err)
 	}
 	return nil
@@ -536,6 +548,17 @@ func Exec(statements ...string) func(t testing.TB, st *store.Store, recordID str
 				t.Fatalf("%s changed %d rows, want 1", statement, tag.RowsAffected())
 			}
 		}
+	}
+}
+
+// RejectRevisions makes every insert into st's policy_revisions fail, by a trigger of the test's
+// own that raises 'fixture insert refused', so a commit that would write a revision fails at that
+// insert and rolls back whole.
+func RejectRevisions(t testing.TB, st *store.Store) {
+	t.Helper()
+	if _, err := st.Pool.Exec(context.Background(), `create function reject_revision() returns trigger language plpgsql as $$ begin raise exception 'fixture insert refused'; end $$;
+		create trigger reject_revision before insert on policy_revisions for each row execute function reject_revision()`); err != nil {
+		t.Fatalf("refuse every policy revision insert: %v", err)
 	}
 }
 

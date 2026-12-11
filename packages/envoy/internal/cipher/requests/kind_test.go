@@ -40,7 +40,7 @@ func TestAMalformedMintedSourceIsNamedAndReleasesNothing(t *testing.T) {
 	t.Parallel()
 	machine, _, _, _ := newFixture(t)
 	for _, source := range []string{"mint:github-app", "mint::" + policytest.ID("X")} {
-		value, _, err := machine.release(t.Context(), requestedSecret{name: "X", source: source}, policy.Secret{})
+		value, _, _, err := machine.release(t.Context(), requestedSecret{name: "X", source: source}, policy.Secret{}, secrets.AzureAuthNone)
 		if !errors.Is(err, policy.ErrTypeSourceMalformed) || value.Value != "" {
 			t.Fatalf("release(%q) = %q, %v; want ErrTypeSourceMalformed and no value", source, value.Value, err)
 		}

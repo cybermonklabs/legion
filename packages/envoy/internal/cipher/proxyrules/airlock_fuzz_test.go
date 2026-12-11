@@ -238,7 +238,49 @@ var (
 	piecePool  = []string{"user", "token ", " ", "\t", "x"}
 	schemePool = []string{"Basic ", "basic ", "BASIC ", "Basic  ", "Basic\t", "Basi "}
 	tailPool   = []string{"\v", " ", "\t", "\n", "\u00a0", "\u0085"}
+	// The grant's target, drawn after everything above (genCase): the four kinds and a word that is
+	// none of them; resources of each kind in a target's form, with near misses in case and in
+	// account, an empty one and one of no "/"; the hosts the confined routes are on and two they are
+	// not; and paths that name a target's resource on a confined route, under one of the routes the
+	// rule refuses, in another case, with two resources, with none, and with another, so each
+	// refusal of the rule and its carry are reached on requests every rule above it lets through.
+	targetKindPool     = []string{"github-repository", "azure-resource-group", "google-project", "tailscale-device", "other"}
+	targetResourcePool = []string{"o/a", "o/b", "O/A", "s/rg-a", "s/RG-B", "p-a", "p-b", "d-a", "", "o"}
+	targetHostPool     = []string{"api.github.com", "github.com", "management.azure.com", "compute.googleapis.com",
+		"cloudresourcemanager.googleapis.com", "bigquery.googleapis.com", "api.tailscale.com", "uploads.github.com", "storage.googleapis.com"}
+	targetPathPool = []string{"/repos/o/a", "/repos/o/a/statuses/x", "/repos/O/A/pulls", "/repos/o/b/issues/1/comments", "/repos/o/a/forks",
+		"/repos/o/a/FORKS/", "/repos/o/a/actions/workflows/7/dispatches", "/repos/o", "/graphql", "/repositories/1/issues", "/o/a.git/info/refs",
+		"/o/b.git/git-receive-pack", "/.git/x", "/subscriptions/s/resourceGroups/rg-a", "/SUBSCRIPTIONS/s/resourcegroups/RG-A/providers/x",
+		"/subscriptions/s/resourceGroups/rg-a/providers/Microsoft.Resources/deployments/d", "/subscriptions/s/resourceGroups/rg-a/x/resourceGroups/rg-b",
+		"/subscriptions/s/resourcegroups", "/batch", "/compute/v1/projects/p-a/zones", "/compute/v1/projects/p-a", "/v1/projects/p-a",
+		"/bigquery/v2/projects/p-a/jobs", "/compute/v1/projects/p-a/x/projects/p-b", "/v1/projects/-", "/api/v2/device/d-a",
+		"/api/v2/device/d-a/routes", "/api/v2/device/d-a/tags", "/api/v2/device/d-b", "/api/v2/tailnet/t/devices", "/", ""}
 )
+
+// target draws the grant's target, or none: the case's last draws (genCase), opened by a byte that
+// draws one only when it is 1 modulo 8. So a byte string that has run out there, which answers 0,
+// draws none, and so does every seed committed before the rule: nine of them hold bytes past the
+// draws before this one, and none of those opens with 1 modulo 8 (128, 53, 198, 50, 15, 165, 165,
+// 184 and 27), so each keeps its meaning. A drawn target lists none to two resources, never nil,
+// since the model reads a list and JSON null is none. Half the time the request is put on a host
+// of targetHostPool, its CONNECT host, TLS name and Host header alike, and half the time on a path
+// of targetPathPool, sent as it is decoded.
+func (s *src) target(r *Request) *Target {
+	if s.u8()%8 != 1 {
+		return nil
+	}
+	t := &Target{Kind: targetKindPool[int(s.u8())%len(targetKindPool)]}
+	t.Resources = s.list(int(s.u8()%3), func() string { return s.pick(targetResourcePool) })
+	if s.u8()%2 == 0 {
+		host := s.pick(targetHostPool)
+		r.ConnectHost, r.SNI, r.HostHeader = host, host, host
+	}
+	if s.u8()%2 == 0 {
+		r.Path = s.pick(targetPathPool)
+		r.RawPath = r.Path
+	}
+	return t
+}
 
 func (s *src) list(n int, f func() string) []string {
 	out := []string{}
@@ -408,7 +450,7 @@ func genCase(data []byte) wireCase {
 	// One request in four carries a method override header, and one in four a method override
 	// parameter in its query, before or after what the query held, so check's refusal of each
 	// under a kind or a profile with an allow list is reached from both sides. These draws are
-	// the last of the case: a byte string that has run out answers 0 here, and 0 adds nothing.
+	// the last but the target's: a byte string that has run out answers 0 here, and 0 adds nothing.
 	if s.u8()%4 == 1 {
 		r.Headers = append(r.Headers, [2]string{s.pick(overridePool), s.compose(g, value, false)})
 	}
@@ -418,6 +460,9 @@ func genCase(data []byte) wireCase {
 	case 2:
 		r.Query += "&" + s.pick(methodParameterPool)
 	}
+	// The grant's target comes last of all, after the draws above that were the last before it,
+	// so every committed seed that ran out by then draws none (target).
+	g.Target = s.target(r)
 	return wireCase{Rules: rules, Grant: g, Value: value, Request: r}
 }
 

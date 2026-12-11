@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  The model judge asks its model only when a request's signed reason names an open Dispatch issue
+  of a project the requester's credential names. Its fixed check `issue` hands every other request
+  to the key's owner with no model call and no refusal, including requests for `AIRLOCK_JUDGE_PROBE`
+  and `DATADOG_DISPATCH_RUM_READ`. One `request.judged` row records `issue`, with its detail starting
+  `no-key`, `not-found`, `done` or `project`. A failed Dispatch read stays `dispatch`; the ask stays
+  data and is not read for a request the issue check stops. The recorded checks are the six, then
+  `dispatch` on a failed read, `issue`, `target`, and `admitted`. Replay reads the projects frozen
+  in each past request's `request.created` row: no frozen projects or no open issue of those
+  projects means a hand-over and no model decision counted. Each hostile case and its control
+  names an open issue of its requester's project, served by its Dispatch stand.
+time: 2026-12-07T18:18:27Z
+custom:
+    Issue: pr7704

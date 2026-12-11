@@ -18,9 +18,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
@@ -72,14 +72,15 @@ func hiddenServerOn(t *testing.T, clk clock.Clock, adjust ...func(*api.Deps)) (*
 	}), access
 }
 
-// sharedKeyJudged wires a judge to the server's machine and tags SHARED_KEY alone with a judge of
-// sharedKeyJudgeSeconds, as withJudge does without DEEL_API_KEY, which stays testApprover's to
-// approve. Its hook does nothing, so a request for SHARED_KEY is held for the test to decide as the
-// judge (requests.Machine.ApplyJudgeDecision).
+// sharedKeyJudged runs the judge beside the server's machine (requests.Machine.JudgeRemote) and
+// tags SHARED_KEY alone with a judge of sharedKeyJudgeSeconds, as withJudge does without
+// DEEL_API_KEY, which stays testApprover's to approve. No judge reads the held answer, so a
+// request for SHARED_KEY is held for the test to decide as the judge
+// (requests.Machine.ApplyJudgeDecision).
 func sharedKeyJudged(t *testing.T) func(*api.Deps) {
 	return func(d *api.Deps) {
 		tagJudge(t, d, "SHARED_KEY", sharedKeyJudgeSeconds, "")
-		d.Machine.Judge = func(requests.PendingRequest) {}
+		d.Machine.JudgeRemote = true
 	}
 }
 
@@ -256,7 +257,11 @@ func TestARevokeAnswersAPersonAPrivateGrantIsHiddenFromAsForAGrantIDNoGrantHas(t
 		"PRIV": {Visibility: "public", Owner: testApprover},
 	}, nil))
 	held := ts.askPrivate(t, "box-anyone", "SHARED_KEY")
-	judged, err := ts.machine.ApplyJudgeDecision(t.Context(), *held.RecordID, hiddenJudgeModel, map[string]any{"verdict": "grant"})
+	_, digest, err := ts.machine.RecordScope(t.Context(), *held.RecordID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	judged, err := ts.machine.ApplyJudgeDecision(t.Context(), *held.RecordID, hiddenJudgeModel, audit.Judged{Verdict: "grant"}, digest)
 	if err != nil || judged.GrantID == "" {
 		t.Fatalf("the judge's approval of SHARED_KEY while PRIV is public = %+v, %v; want a grant", judged, err)
 	}

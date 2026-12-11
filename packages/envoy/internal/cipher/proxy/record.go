@@ -18,9 +18,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"strings"
 	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -68,8 +70,18 @@ const (
 	// grant of the session swaps here, or one outside the headers its kind names
 	// (leftoverPlaceholder). It scans the default prefix and every kind's placeholder_prefix.
 	codePlaceholderLeft = "PLACEHOLDER_NOT_SWAPPED"
-	// serveBound: a request proxyrules.Decide refuses, in its own words.
+	// serveBound: a request proxyrules.Decide refuses, in its own words, for every refusal but the
+	// target rule's three below (notAllowedCode).
 	codeNotAllowed = "REQUEST_NOT_ALLOWED"
+	// serveBound: under a grant held to a target (R12), a request whose path names no resource of
+	// the target's kind (proxyrules.ReasonNoResource).
+	codeTargetNoResource = "TARGET_NO_RESOURCE"
+	// serveBound: under a grant held to a target, a request whose path names another resource
+	// than the target's, or more than one (proxyrules.ReasonOtherResource, ReasonTwoResources).
+	codeTargetMismatch = "TARGET_MISMATCH"
+	// serveBound: under a grant held to a target, a request on its target's resource that no
+	// confined route of the target's kind holds (proxyrules.ReasonNotConfined).
+	codeRouteNotConfined = "ROUTE_NOT_CONFINED"
 	// serveBound: a request to a host a dpop block binds that does not carry the grant's
 	// placeholder as its one Authorization header, DPoP <placeholder>.
 	codeNoPlaceholder = "NO_PLACEHOLDER"
@@ -100,6 +112,22 @@ const (
 	// serveBound: a request carrying an App token's placeholder outside its GitHub API routes.
 	codeAppTokenRefused = "APP_TOKEN_REFUSED"
 )
+
+// notAllowedCode is the code of a refusal of the decision (proxyrules.Decide and Admit) by its
+// reason: the target rule's refusals by the words each opens with, and REQUEST_NOT_ALLOWED for
+// every other. The reason itself is the decision's, which for the target rule names the resource
+// the path named, so the refusal line that names the grant names the resource too.
+func notAllowedCode(why string) string {
+	switch {
+	case strings.HasPrefix(why, proxyrules.ReasonNoResource):
+		return codeTargetNoResource
+	case strings.HasPrefix(why, proxyrules.ReasonOtherResource), strings.HasPrefix(why, proxyrules.ReasonTwoResources):
+		return codeTargetMismatch
+	case strings.HasPrefix(why, proxyrules.ReasonNotConfined):
+		return codeRouteNotConfined
+	}
+	return codeNotAllowed
+}
 
 // answerWriter is one answer of the proxy port as it is written: its id, which it sets in the
 // answer's header as the status goes, the status, the code the proxy's own writer named, and

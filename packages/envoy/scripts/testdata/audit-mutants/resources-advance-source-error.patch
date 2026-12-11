@@ -1,0 +1,14 @@
+# check: c-reader-resources
+# must fail: source-error-no-progress
+--- a/packages/envoy/internal/cipher/auditexport/export.go
++++ b/packages/envoy/internal/cipher/auditexport/export.go
+@@ -332,6 +332,9 @@
+ 	for _, candidate := range found.Candidates {
+ 		added, err := e.batch.Add(ctx, Row{Cursor: candidate.Cursor, Open: e.opener(candidate)})
+ 		if err != nil {
++			// Fault: acknowledge the unfinished row after its source failed.
++			_, _ = e.pool.Exec(ctx, `update audit_export_cursor set phase = 'xid', xact_id = $2::text::xid8, last_id = $3 where source_generation = $1::uuid`,
++				candidate.Cursor.Generation.String(), fmt.Sprint(candidate.Cursor.XactID), candidate.Cursor.AuditID)
+ 			return audit.Cursor{}, false, err
+ 		}
+ 		if !added {

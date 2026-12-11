@@ -37,4 +37,5 @@ go_test(
         "//packages/envoy:tree",  # keep
     ],
     embed = [":cipher-refgen_lib"],
+    deps = ["//packages/envoy/internal/cipher/judge/judgeconfig"],
 )

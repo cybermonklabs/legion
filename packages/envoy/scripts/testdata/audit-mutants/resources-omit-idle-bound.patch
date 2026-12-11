@@ -1,0 +1,22 @@
+# check: c-reader-resources
+# must fail: idle-orphan-bounded
+--- a/packages/envoy/internal/cipher/store/audit_export.go
++++ b/packages/envoy/internal/cipher/store/audit_export.go
+@@ -56,7 +56,7 @@
+ // ends after idleInTransactionTimeout, whatever the pool's own default or the database URL says,
+ // rather than when TCP keepalive notices. A live transaction is never idle that long. It adds no
+ // statement timeout; the lag sample sets its own in the same statement (SampleAuditExportLag).
+-const boundIdleSource = `select set_config('idle_in_transaction_session_timeout', '` + idleInTransactionTimeout + `', true)`
++const boundIdleSource = `select 1`
+ 
+ var (
+ 	// ErrAuditExportCursorAhead is an active generation whose committed cursor names a
+@@ -394,7 +394,7 @@
+ 		return 0, fmt.Errorf("begin the audit export lag sample: %w", err)
+ 	}
+ 	defer tx.Rollback(ctx)
+-	if _, err := tx.Exec(ctx, boundIdleSource+`, set_config('statement_timeout', $1, true)`, auditLagStatementTimeout); err != nil {
++	if _, err := tx.Exec(ctx, `select set_config('statement_timeout', $1, true)`, auditLagStatementTimeout); err != nil {
+ 		return 0, fmt.Errorf("bound the audit export lag sample: %w", err)
+ 	}
+ 	rows, err := tx.Query(ctx, `select source_generation, phase, xact_id::text, last_id from audit_export_cursor`)

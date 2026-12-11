@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/shellword"
 )
@@ -55,24 +56,24 @@ func tagPairs(tags map[string]string) string {
 }
 
 // cmdSecretRetag changes a secret's owner, tier, type, GitHub owners, requesters, scopes, admin
-// mark, project, project channels, max grant, default grant, judge, guidance, proxy kind or
-// proxy narrowing, in one cloud write; a removal that moves the project tags' rollback guard
-// writes the requesters tag in a second write after it (guardRetag, writeGuardRewrite). A retag
-// that names none (--type none, --github-owners none, --requesters none, --scopes none, --admin
-// none, --project none, --project-channels none, --max-grant none, --default-grant none, --judge
-// none, --guidance none, --proxy none, --proxy-narrowed none) removes those tags and sets none of
-// the user's; --type none also removes the old kind tag and the rollback guard written with the
-// type. Any other retag sets tags. A retag that does both is refused before anything is read or
-// written: AWS removes tags only with UntagResource, so it would be two calls, and a refused
-// second call would leave it half applied.
+// mark, project, project channels, max grant, default grant, guidance, target kind, proxy
+// kind or proxy narrowing, in one cloud write; a removal that moves the project tags' rollback
+// guard writes the requesters tag in a second write after it (guardRetag, writeGuardRewrite). A
+// retag that names none (--type none, --github-owners none, --requesters none, --scopes none,
+// --admin none, --project none, --project-channels none, --max-grant none, --default-grant none,
+// --guidance none, --target-kind none, --proxy none, --proxy-narrowed none) removes
+// those tags and sets none of the user's; --type none also removes the old kind tag and the
+// rollback guard written with the type. Any other retag sets tags. A retag that does both is
+// refused before anything is read or written: AWS removes tags only with UntagResource, so it
+// would be two calls, and a refused second call would leave it half applied.
 //
 // Either kind of retag reads the tags the secret holds, builds from them the tags it will hold
 // once the write lands (after), and checks the github-owners rule and the broker's cross-tag
 // rules against those once (checkGitHubOwnersFor, checkTagsFor), so it leaves no github-app
 // secret without GitHub owners, names no owners for a type that does not read them, and leaves
-// no secret the broker would then refuse for its scopes, its admin mark, its max
-// grant or who may ask for it. Whether an entry naming a service is one the deployment
-// registers is the one thing neither check can answer, since this CLI holds no list of
+// no secret the broker would then refuse for its scopes, its admin mark, its max grant, who may
+// ask for it, or a judge tag with no target kind. Whether an entry naming a service is one the
+// deployment registers is the one thing neither check can answer, since this CLI holds no list of
 // registered services: the broker's answer to the reread below is what catches it, and the
 // retag exits 1 with the tag written. The write is made against that read (secretstore.HeldTags),
 // and a write another writer raced answers secretstore.ErrTagsChanged, which the retag prints,
@@ -100,7 +101,7 @@ func cmdSecretRetag(opts secretstore.WriterOptions, args []string, stdout, stder
 	flagArgs, positional := splitArgs(args, secretFlagValues)
 	flags := secretFlags(form, stderr)
 	newOwner := flags.String("owner", "", "the new owner: me (the email of the person your AWS or Google sign-in names), shared, a person's email, or group: and a Google group's lowercase email")
-	newTier := flags.String("tier", "", "the new tier: agent or human")
+	newTier := flags.String("tier", "", "the new tier: agent, judge or human")
 	// f is every tag flag's value, each registered straight into its field, so the tags the retag
 	// sets and removes read the flags themselves (tagFlagTable), and the checks below write each
 	// value's canonical form back into it.
@@ -114,8 +115,8 @@ func cmdSecretRetag(opts secretstore.WriterOptions, args []string, stdout, stder
 	flags.StringVar(&f.ProjectChannels, "project-channels", "", "slack (a session or pod whose credential names a private Dispatch project spends the secret only through the airlock, on a Slack post to a channel that project's owner named) or none")
 	flags.StringVar(&f.MaxGrant, "max-grant", "", "the longest grant duration this secret allows, or none")
 	flags.StringVar(&f.DefaultGrant, "default-grant", "", "session (no --ttl lasts until the session ends) or none (12 hours)")
-	flags.StringVar(&f.Judge, "judge", "", "whole seconds from 1 to 900, the longest grant the model judge makes of this secret when it decides a request for it against its guidance, or none: a person decides it")
 	flags.StringVar(&f.Guidance, "guidance", "", "the instruction the model judge follows when it decides a request for this secret, in at most 2000 characters (on AWS Secrets Manager at most 256, of letters, digits, spaces and _ . : / = + - @), or none")
+	flags.StringVar(&f.TargetKind, "target-kind", "", "the kind of target a request for this secret names, one of "+strings.Join(record.TargetKinds, ", ")+", which a secret the model judge decides declares, or none")
 	flags.StringVar(&f.Proxy, "proxy", "", "the kind of the broker's profiles file this secret is served behind, one lowercase word such as github or anthropic, or none: the secret is then released as its value")
 	flags.StringVar(&f.ProxyNarrowed, "proxy-narrowed", "", "true (the secret is served only through its one profile, whose allow narrows its kind's) or none")
 	if err := flags.Parse(flagArgs); err != nil {
@@ -156,10 +157,10 @@ func cmdSecretRetag(opts secretstore.WriterOptions, args []string, stdout, stder
 		err = checkDefaultGrant(f.DefaultGrant, true)
 	}
 	if err == nil {
-		err = checkJudge(f.Judge, true)
+		err = checkGuidance(f.Guidance, true)
 	}
 	if err == nil {
-		err = checkGuidance(f.Guidance, true)
+		err = checkTargetKind(f.TargetKind, true)
 	}
 	if err == nil {
 		err = checkProxy(f.Proxy, true)
@@ -211,7 +212,7 @@ func cmdSecretRetag(opts secretstore.WriterOptions, args []string, stdout, stder
 	if err := checkGitHubOwnersFor(policy.TypeFromTags(after), after[policy.TagGitHubOwners], named); err != nil {
 		return secretFailIn(stderr, form, s, err)
 	}
-	if err := checkTagsFor(after); err != nil {
+	if err := checkTagsFor(name, after); err != nil {
 		return secretFailIn(stderr, form, s, err)
 	}
 	owner, tier := after[policy.TagOwner], after[policy.TagTier]
@@ -371,7 +372,7 @@ func checkRetagValue(s *secretSession, name string, held secretstore.HeldTags, a
 	value, err := s.backend.Read(s.ctx, held.Source, secretstore.ReadOptions{IncludeDeleted: true})
 	switch {
 	case err == nil:
-		return "", checkValueFor(secretType, value)
+		return "", checkValueFor(secretType, value.Text)
 	case s.backend.AccessDenied(err):
 		return fmt.Sprintf("the tags are written, but %s's value was not checked as %s secret's: the store refused this sign-in the read, which needs %s. The broker refuses a value its decoder refuses, and reports %s unservable with the decoder's reason", name, withArticle(secretType), s.backend.ValueReadPermission(), name), nil
 	default:

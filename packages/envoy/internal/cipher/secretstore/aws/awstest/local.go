@@ -252,7 +252,7 @@ func (l *Local) GetSecretValue(_ context.Context, in *secretsmanager.GetSecretVa
 	if s.Value == "" {
 		return nil, &types.ResourceNotFoundException{Message: aws.String("Secrets Manager can't find the specified secret value for staging label: AWSCURRENT")}
 	}
-	return &secretsmanager.GetSecretValueOutput{Name: aws.String(s.Name), ARN: aws.String(ARN(s.Name)), SecretString: aws.String(s.Value)}, nil
+	return &secretsmanager.GetSecretValueOutput{Name: aws.String(s.Name), ARN: aws.String(ARN(s.Name)), SecretString: aws.String(s.Value), VersionId: aws.String(l.versionID(s.Name))}, nil
 }
 
 // CreateSecret holds a new secret named Name with KmsKeyId, Tags and SecretString as its value,

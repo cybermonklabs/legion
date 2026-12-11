@@ -1,5 +1,578 @@
 # Envoy diagnostic scripts
 
+## audit-check.sh
+
+Builds the audit, maintenance and advisory-registry runtime inputs once.
+The shared runner uses the same real-process driver for the head and its causal controls.
+Its modes are `build`, `writer`, `judged`, `redaction`, `facts`, `backfill`, `generation-lock`, `partitions`, `architecture`, `maintenance`, `locks`, `schema`, `export`, `export-large` and `reader-resources`.
+
+Run the full build and real-process scenarios in `broker-multiprocess` CI, not an issue pod.
+Set `BROKER_TEST_DATABASE_URL` to an isolated PostgreSQL 18 test server for every mode but `build` and `architecture`, which need no database.
+`DEV_BROKER_POSTGRES_URL`, when set, supplies that test URL instead.
+`export`, `export-large` and `reader-resources` also need Docker, which their rigs reach through testcontainers-go, and their contained rigs need `AUDIT_PG_SERVICE_CONTAINER`, the PostgreSQL service container whose address they route to.
+All path arguments are absolute.
+
+```bash
+BASELINE_SHA=$(git merge-base origin/main HEAD)
+export BASELINE_SHA
+bash packages/envoy/scripts/audit-check.sh build \
+  --source-root "$PWD" --head "$(git rev-parse HEAD)" \
+  --integration-base "$BASELINE_SHA" --out "$TMPDIR/audit-build"
+bash packages/envoy/scripts/audit-check.sh writer \
+  --binaries "$TMPDIR/audit-build/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
+  --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/writer"
+bash packages/envoy/scripts/audit-check.sh judged \
+  --binaries "$TMPDIR/audit-build/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
+  --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/judged"
+bash packages/envoy/scripts/audit-check.sh redaction \
+  --binaries "$TMPDIR/audit-build/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
+  --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/redaction" \
+  --previous-broker "$TMPDIR/audit-build/previous/broker"
+bash packages/envoy/scripts/audit-check.sh facts \
+  --binaries "$TMPDIR/audit-build/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
+  --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/facts" \
+  --previous-broker "$TMPDIR/audit-build/previous/broker"
+bash packages/envoy/scripts/audit-check.sh backfill \
+  --binaries "$TMPDIR/audit-build/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
+  --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/backfill" \
+  --previous-broker "$TMPDIR/audit-build/previous/broker"
+bash packages/envoy/scripts/audit-check.sh generation-lock \
+  --binaries "$TMPDIR/audit-build/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
+  --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/generation-lock"
+bash packages/envoy/scripts/audit-check.sh partitions \
+  --binaries "$TMPDIR/audit-build/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
+  --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/partitions"
+bash packages/envoy/scripts/audit-check.sh architecture \
+  --binaries "$TMPDIR/audit-build/head" --out "$TMPDIR/audit-evidence/architecture"
+bash packages/envoy/scripts/audit-check.sh maintenance \
+  --binaries "$TMPDIR/audit-build/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
+  --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/maintenance" \
+  --previous-broker "$TMPDIR/audit-build/previous/broker"
+bash packages/envoy/scripts/audit-check.sh export \
+  --binaries "$TMPDIR/audit-build/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
+  --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/export"
+bash packages/envoy/scripts/audit-check.sh export-large \
+  --binaries "$TMPDIR/audit-build/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
+  --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/export-large"
+bash packages/envoy/scripts/audit-check.sh reader-resources \
+  --binaries "$TMPDIR/audit-build/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
+  --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/reader-resources"
+```
+
+`build --broker-only` builds only the ordinary broker and agent-secrets, without a tagged broker, driver or controls.
+`--integration-base SHA` explicitly archives and builds the integration base.
+`build --checks CHECK[,CHECK...]` builds and declares only the controls whose `# check:` header the list names; without it, the build makes every control.
+`build --checks c-reader-resources --part PART` subdivides that check with the same builder, making only the named part's controls.
+`--part` accepts `fixtures-a`, `fixtures-b`, `fixtures-c` or `lifecycle`, and requires that single check in build mode; other scenario modes refuse it.
+The matching scenario invocation is `reader-resources --part PART`.
+The head manifest records the part, and the scenario checks its part marker and exact reader-control label set before running any head group.
+A partial build cannot stand for a full run or another part, nor a full build for a part run.
+Omit `--part` from both commands to build and run the full unpartitioned reader proof: all five head groups and all 18 controls, as in the commands above.
+For a reader-only unpartitioned build, use `build --checks c-reader-resources` with no `--part`.
+
+For example, run one part in a CI runner with Docker and its isolated PostgreSQL service:
+
+```bash
+bash packages/envoy/scripts/audit-check.sh build \
+  --source-root "$PWD" --head "$(git rev-parse HEAD)" \
+  --checks c-reader-resources --part fixtures-a --out "$TMPDIR/audit-build-fixtures-a"
+bash packages/envoy/scripts/audit-check.sh reader-resources --part fixtures-a \
+  --binaries "$TMPDIR/audit-build-fixtures-a/head" \
+  --driver "$TMPDIR/audit-build-fixtures-a/driver/cipherd.test" \
+  --control-manifest "$TMPDIR/audit-build-fixtures-a/controls/manifest.json" \
+  --out "$TMPDIR/audit-evidence/reader-resources-fixtures-a"
+```
+
+A list of `c-export-fence`, `c-export-large` and `c-reader-resources` alone also skips what only the other modes read: the source-invariant test, the architecture checker, its helper and inventory, the previous serving broker's extraction and the release captures.
+A scenario other than `schema` whose check has no control in the manifest is UNKNOWN.
+An unrelated mode does not build a baseline merely because `BASELINE_SHA` is set.
+The build extracts both previous-release binaries from `testdata/audit-previous-broker-image`.
+Their image digest is independent of the integration-base commit.
+Every binary manifest records its source identity, SHA-256, supplied flags and embedded Go build information.
+The head manifest keeps `broker` ordinary.
+It adds `capacity_broker`, a separate `cipher_test_time_unit` build from the same source, only when the selected checks need it.
+The tagged head is built when `--checks` is absent or includes `c-maintenance-prerequisite`, `c-export-fence` or `c-reader-resources`.
+Other selective builds, including backfill-only and export-large-only, omit it.
+Each applicable code control keeps its ordinary `binary` and its own tagged `capacity_binary`, built from the same patched tree.
+Both records include the source/head, flags, hash and patch hash.
+The seven applicable must-fail property IDs are:
+
+- `replay-reconciles`
+- `no-source-during-output`
+- `page-bound-before-connection`
+- `work-pool-capacity-auth`
+- `test-page-bound-ordinary-refused`
+- `test-page-bound-cluster-refused`
+- `test-page-bound-store-refused`
+
+Seeds that name these IDs in either fail or pass declarations keep the matching head `capacity_binary`, not a separate build.
+The runner refuses missing, inapplicable or mismatched variants instead of substituting clean head.
+The four stdout build keys do not change.
+Only children receive `AUDIT_CAPACITY_BROKER`, selected from those records, while `AUDIT_BROKER` stays ordinary.
+The build also compiles the canonical source-invariant test once.
+That test scans each control's actual retained source, not the unmodified checkout.
+Local callers without supplied binaries share one fallback build until `cmdtest.Main` ends; `writer` and `backfill` share a second one that also builds their integration base.
+Children inherit `AUDIT_BINARIES`, so generic fixtures reuse the supplied broker instead of building an unused head.
+Copied probe modules omit only `internal/cipher/proxyrules/lean/.lake`, as the control build does, and keep each symbolic link as a link.
+
+The normal compiled page bound is 1, with the two-second wait and maximum of three.
+These are the adopted values, measured by this driver in [CI run 48073437478](https://github.com/cybermonklabs/legion/actions/runs/48073437478): both two-minute delivery cases passed at them.
+Timed ordinary and writer-produced large-row cases, their bursts, no-load memory/native-piece/fill-budget groups, boot, prior-broker, migration and token-redial cases use ordinary binaries with the override absent.
+Only `exportNetwork`, the reader-resource `connections` family and maintenance's `runtimeGrantLogCapacity` use the tagged binary with `BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND=3`.
+An unset variable or `NAME=` is absent.
+Every nonempty value must be an integer from 1 through 3.
+Ordinary builds, Kubernetes and each nondevelopment store independently refuse the input before database access.
+It has no Dispatch or TTL dependency and changes no wait or pool.
+Ordinary starts and release captures clear inherited overrides.
+Capacity rigs append their explicit override last, never to a whole mode's environment.
+
+`writer` drives the independent catalog in `internal/cipher/store/audit_writer_test.go`.
+It covers all 19 kinds and every declared call-site/detail variant through real HTTP, CLI and broker-command flows.
+Each captured row records the site its flow names and every catalog variant it claims.
+`writer-catalog` fails a head row that claims no variant, by its case, and a variant that no real row of a finished run claims.
+It includes the independent optional-field combinations and placeholder-only session releases, and each step places every side-effect row at its producer.
+It checks decision atomicity with a deferred COMMIT failure.
+Both session and airlock COMMIT-failure cases observe no released value and the minted token's actual upstream give-back.
+Real proxy calls check the log-only AirlockCall path, including `upstream_status` and conditional-cache fields.
+Each writer control, patch or seed, declares `# scenario: head` and so runs the head's whole writer scenario: every head property, and a seed's `seed-fault-observed` too.
+Its declared properties judge the result, as any control's do.
+The outside-writer, pool-owned-decision and ignored-release-COMMIT mutants must fail their declared properties.
+Two more mutants and a seed hold the comparison itself.
+`writer-variant-extra-key.patch` adds a key to every `request.created` detail under its unchanged variants and must fail `writer-compatibility`.
+`writer-unlisted-shape.patch` writes a `grant.moved` detail that no variant names and must fail `writer-catalog`.
+The `writer-missing-held-case` seed compares the head with a private copy of the base capture, beside its run's evidence, that lacks the first case whose head rows the base holds while other base cases still claim its variants.
+It must fail `writer-compatibility`, and its `seed-fault-observed` passes only when the copy lacks that case, the published slot still holds it unchanged, and the comparison found the base lacking it.
+Each judged flow that means its request to reach the judge's model holds that request to its own model call, `judged-model-call`: the model stand answered a call naming the request's own key, so a run that handed the request over before its model, at a failed Dispatch read among others, fails it; the bound and cancelled flows end before the model by design.
+The `writer-spec-read-refused` seed has the judged flows' Dispatch refuse every spec read, the v2 artifact list of slug `spec` and the v1 spec text, 503, and must fail `judged-model-call`; its `seed-fault-observed` passes only when that Dispatch refused a spec read of the judge's.
+The head property `writer-comparison-controls` judges the named controls of the approved exception below, which the comparison runs on private copies of the real base and previous captures of the `request-judged/not-pending` case of the `writer-judged-not-pending` flow.
+Each control records `exception-control/<name>` under `writer-comparison-controls`, with the `writer-compatibility` status it requires, the status it observed, and its cause: the release rows the exception omitted and the head rows its guard rejected.
+The positive twin compares both release cases as captured with a head case of the base's rows 0 and 1 and their claims, and must pass with row 2 of each release omitted.
+Each other control changes one thing and must fail for its own cause: the catalog naming the exception's variant, the omitted row added to the head, one predicate condition changed in both releases' row 2 (and in the head's row where the head keeps the row it changes), the cancellation only in an earlier other case, or the head's cancellation row removed.
+A missing input, another status, UNKNOWN or another cause fails `writer-comparison-controls`.
+No writer patch or seed declares that property, so such a failure leaves each writer control UNKNOWN rather than caught, and never stands in for a declared `writer-compatibility` failure.
+These controls test the comparator; their passes are not a pass of the head's own comparison.
+
+Before judging the head, `writer` and `backfill` take the integration-base and pinned-production producer captures of the build, made with the same head catalog and driver.
+Each capture is held to its release's producer inventory.
+The build records with git, in order, the release's own `audit_writer_test.go` (the integration base's at the base commit, and the pinned image's at the commit its `org.opencontainers.image.revision` label names), the file at each commit of `origin/main`'s first-parent line that changed it, oldest first, and the head's.
+The driver holds the capture to the first of these files that declares `everyAuditRow`, as its Go parser (`writerCatalog`) reads it: the release's own, or for a source that predates it, the stand-in of the earliest commit of main that declares it, or the head's own while no commit of main does.
+A file that names `everyAuditRow` only in a comment or a string declares none, and the next file is read.
+In a shallow checkout the build fetches a release commit through `.github/scripts/fetch-depth-if-shallow.sh` and main's whole history without file contents, so no earlier commit's file goes unread.
+A missing label, a commit git cannot read, a file it cannot read or parse and an incomplete history of main are UNKNOWN.
+The release manifest's `inventory` records the release commit and each file's origin (`own`, `earliest-main` or `head`), commit and SHA-256; each capture and the head's evidence record the release commit, the commit of the file the driver chose, its SHA-256 and its origin.
+A capture is complete when every flow passes, ending or stopping at a step its release's own route refused with a 4xx answer, and its rows claim every variant that both its inventory and the head's catalog name.
+While a step's action runs, the rig keeps the release's last answer to the operation running: its front's broker answer, CLI and browser requests included, and the airlock proxy's own answer to a CONNECT or, when the upstream service saw no request, inside the tunnel.
+Only a capture stops a flow there, at a failed check bound to that answer: a status check to the answer it judged, a CLI run's exit to the run's own requests, and the browser to the answer it received; the step records that refusal as its case.
+An answer a check accepts, such as refresh reuse's expected 400 or release-recheck's refused value, is never a refusal, and a database wait, the `revoke-dispatch-signins` subcommand and setup outside a step have none.
+A flow that stops otherwise (a failed expectation, a transport error, a 5xx answer, the front's own 502 or a crash), or that ends after a failed expectation, fails `writer-compatibility`, and the capture is never published.
+Each release's slot has a lock (`flock`), which a run takes before it looks at the slot: of runs of one build beside each other, one captures and the others wait for it, so a build captures each release once, and again only after a capture that failed.
+The run that holds the lock and finds no slot captures the release in its own `captures/base` or `captures/previous` evidence directory, and publishes the passed corpus into the build's `captures` directory by one atomic rename.
+A run reuses that corpus only when its record names the release's manifest source, binary hashes and recorded inventory files and this run's catalog and driver hashes, and the corpus still hashes as recorded, is a complete version-2 corpus and names the same source, broker and catalog, the release commit and one of those inventory files; that run's evidence directory then holds `reused.json`, naming the corpus it used.
+A failed or incomplete capture is never published, and the build clears its `captures` directory, so no other head's capture is reused.
+Each corpus records the actual broker hash, source commit or image digest, SQL and explicit identity/time substitutions.
+Partial captures are normalized too.
+Normalization preserves absent versus null fields, primitive types, array order and SQL timestamp spelling.
+
+The comparison matches cases by name.
+A release holds a head row when its inventory names, or its own capture claims, every variant the row claims.
+Under a stand-in, a head row the release does not hold leaves nothing out and makes that release's comparison UNKNOWN, in a case the release lacks as in one it has.
+Under its own inventory, the release's rows of the case align with the head's in order: each head row the release holds takes the release's next row, and each other head row pairs with the release's next row of its kind and site, which both leave out, or takes none, a row the release never wrote.
+Every release row is taken, a head row pairs only with a row no held head row needs, before or after it, and no value decides the alignment, so a held row that changed is compared with the row it takes.
+A head row that one release alone holds equals its aligned row there; the head rows both releases hold equal, together, the aligned rows of one release, the same one for the whole case, and a case both hold whole equals one release's case.
+A release may lack a case only when it holds none of its head rows and its own route refused an earlier or the same step of that flow; coverage of the same variant in another case never stands in for a held row.
+Each case's evidence records, for each release, the held, paired and unheld head rows, the refusal, and the release the rows both hold equal; no file of expected differences is read or written.
+Head row indices are original, and a paired release row is named by its comparison-view index.
+The comparison retains differences between the two releases and refuses a head self-comparison.
+Existing real captures can be supplied with `--compat-base FILE` and `--compat-previous FILE`.
+Neither capture can replace the other.
+
+One approved exception, `historical-cancelled-not-pending`, applies only while the head catalog does not name `request.judged | requests.Machine.LogJudged | with not_pending`.
+While the catalog names that variant, the comparison is the one above.
+The exception recognizes a row from its captured fields, never from its claims: kind `request.judged`, site `requests.Machine.LogJudged`, a detail of exactly `asked`, `checks`, `model`, `not_pending`, `priced`, `reason` and `verdict`, with `asked` the JSON boolean false, `not_pending` a non-empty JSON string and `verdict` the JSON string `not pending`, and an earlier `request.cancelled` row in the same captured case with the same non-empty `request_id`.
+An expiry, an expired judge hold and a cancellation in another case are not such a cancellation.
+A head row that the exception recognizes fails `writer-compatibility`, by its case and original row index, before a stand-in's UNKNOWN and before the whole-case rule.
+Each release's completeness, inventory coverage, provenance and held variants are read from its original capture.
+For the comparison alone, each release case is read as a view without the rows the exception recognizes: the retained rows in order, with the case's claims made of their claims in order, repetitions included.
+Alignment and the whole-case rule read the same view, and the raw captures and their hashes do not change.
+The evidence records each omission with its release, case, original zero-based row index and rule.
+
+To generate captures separately, use the built binaries and the head's catalog:
+
+```bash
+bash packages/envoy/scripts/audit-check.sh writer \
+  --binaries "$TMPDIR/audit-build/base/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
+  --writer-catalog "$PWD/packages/envoy/internal/cipher/store/audit_writer_test.go" \
+  --capture-baseline "$TMPDIR/audit-evidence/captures/base" --out "$TMPDIR/audit-evidence/capture-base"
+bash packages/envoy/scripts/audit-check.sh writer \
+  --binaries "$TMPDIR/audit-build/previous" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
+  --writer-catalog "$PWD/packages/envoy/internal/cipher/store/audit_writer_test.go" \
+  --capture-baseline "$TMPDIR/audit-evidence/captures/previous" --out "$TMPDIR/audit-evidence/capture-previous"
+```
+
+Capture-only mode runs producers without the head's source, atomicity or reader assertions, held to the inventory its binary manifest records.
+It cannot pass with a missing claim of that inventory, a flow that failed or stopped other than at its release's own 4xx refusal, a fatal error or a skip.
+It does not run causal controls or claim the old binary has the expansion.
+Every writer run gives its release each setting and request in the form that release's own binaries take, read from them and never from a version or commit, and a capture records the forms it read as `release-forms`.
+A profiles file names a generation only where the release's own `profiles check` serves one, and is otherwise the same file without it, which that check must serve.
+A judged request names a target only where the release's `agent-secrets request` lists `--target`.
+Every judged key comes from one table (`writerJudgedKeys`), which gives each release the same key names, the same 900-second cap, no requesters tag and the same model decision.
+The release's own first policy load, on a database of its own, reads which judge tags it takes from two probe keys: one in the judge tier's tags and a human-tier one whose numeric `judge` tag gives the judge no second.
+A release that refuses the first for its tier and the second for its judge tag gets each key as tier `human` with `judge` set to the cap and its guidance, and `writer-judged-not-applied` lowers that tag.
+A release that refuses neither gets each key as tier `judge` with the cap as `max-grant`, its guidance and the `github-repository` target kind, and `writer-judged-not-applied` lowers `max-grant`.
+Any other refusal fails the flow, the head must take the judge tier, and a capture records what it read as `release-judge-tags`.
+Before a judged flow's first step, and apart from any captured row or the comparison, the driver reads the secrets file the release's broker booted on back into each row in that release's own form, beside the model stand's answer of each key, and requires each to equal the table's row: its name, cap in seconds, requesters, guidance and model decision.
+A run that judges `writer-compatibility`, and every capture, records that as `judged-inputs/<flow>`; a difference fails the flow, naming the flow, the release (`head`, or the capture's `base` or `previous` slot), the key and the field, and a key the release's policy load refused is reported as `refused`, never as a field it was given differently.
+The judge runs as the release's boot line names it: `cipher-judge` beside the broker as the caller `judge`, or the broker's own judge on the same model and Dispatch settings in the broker's process, whose rows no posted verdict wrote and so claim no `CommitVerdict` variant.
+A capture holds each judge run to ending and leaves how it ended to the rows it wrote; only the head's run is held to the head judge's own end and to its posting nothing for a cancelled request.
+Capture mode changes neither the ordered row comparison nor its row counts.
+An extra release row, including `request.judged` after cancellation, remains part of that comparison.
+A complete comparison needs the real integration-base and pinned previous-release captures.
+Using the base capture in both slots is only a diagnostic, not complete compatibility proof.
+
+`judged` uses the real CLI and broker judge with a deterministic model endpoint.
+It observes absent, false, true and `"unknown"` applied values through SQL and the unchanged `lib/judged.sh` readers.
+The shared PostgreSQL relay loses the targeted COMMIT answer and, separately, the landed-read answer.
+A confirmed landed approval leaves its true decision row without a duplicate LogJudged row.
+The published typed judge/request boundary compiles with the driver.
+Renaming `applied` must fail `judged-consumers`.
+Serializing false as a string must fail `judged-applied-types`.
+`judge-check.sh` sources the same SQL/jq library.
+
+`redaction` (check `c-caller-text`) starts the pinned previous broker and inserts immutable legacy rows on its schema.
+It then runs the tested broker's real `migrate` command and boots that broker on the same database.
+Request reasons, call reasons, commands and model answers carry synthetic known-shape credentials.
+Release values of seven, eight and more than eight bytes, a JSON value, overlapping values and clipped command arguments test the exact-value boundary.
+The scenario reads the stored detail and facts, the grant-log API, the grant-log and release log lines, and the objects the real exporter writes to a Cloud Storage stand-in.
+One legacy credential crosses a 4-MiB fragment cut of an exported row.
+The original signed request, authority reason, canonical record, its hash and its events must not change.
+Evidence records counts and booleans only, never the synthetic values.
+Skipping request-reason redaction must fail `redaction-request-reason` (the grant-log API and the grant-log line) and `redaction-log-lines` (the `broker: grant log` line), because the API and the line read the one grant-log projector.
+The request-reason control declares `# scenario: head` and so runs the whole redaction scenario, the export and the authority comparison included.
+Returning legacy raw detail unchanged must fail `redaction-legacy-raw`.
+Redacting the stored request reason must fail `authority-unchanged`.
+
+`facts` (check `c-frozen-facts`) runs every producer of the writer catalog on the expanded schema.
+An AFTER INSERT trigger evaluates the preceding grant-log join inside each broker transaction, at each append point.
+Each stored facts value must equal that join, including handover events before and after the enrollment changes in the same transaction.
+Later changes to requests, request secrets, enrollments and launcher credentials must not change stored facts.
+Keyless credential kinds store `{}`, and a failed COMMIT leaves no facts.
+With the pinned previous broker still serving, the real `migrate` command keeps the old relation, tuples and enabled append-only trigger.
+Rows from before the expansion and rows the previous broker writes after it keep NULL facts.
+The existing grant-log cursor, page size and one-hour settle rule do not change.
+A probe transaction evaluates the installed `at` default, which must assign the transaction id before it reads the clock.
+A marker transaction reads the clock and takes its id before the probe evaluates the `xact_id` default; the marker must still have a later id and a later time than the probe.
+Computing facts outside the caller's transaction must fail `facts-at-append`.
+An empty-object default for legacy rows must fail `facts-legacy-null`.
+A bare `clock_timestamp()` default must fail `xid-before-clock`.
+Without the pinned previous broker, every `redaction` property is UNKNOWN, and so is every `facts` property of a run that needs the legacy upgrade.
+
+`backfill` (check `c-legacy-backfill`) drives the real `envoy-broker audit-facts backfill` command.
+The pinned previous broker writes rows on the preceding schema, the tested broker's real `migrate` expands it, and the previous broker writes again after the expansion and after a generation rotation.
+The current writer then adds explicit-empty and inline facts, which the command must leave inline.
+The frozen facts must equal an independent migration-time join and hold no known-shape credential.
+Every original audit row, request reason, canonical record and event byte stays unchanged.
+Repeated and overlapping passes keep each first winner and its `frozen_at`; the grant-log HTTP reader and the archive's v1 bytes do not change.
+A restricted fixture login with the serving rights is refused the side-table INSERT with SQLSTATE 42501, and a wrong passfile is refused at sign-in.
+SIGINT and SIGTERM end a held batch within five seconds, and a deferred COMMIT refusal rolls back its whole batch.
+The same command fills the partitioned form, and a byte-cut walk and a partition generation tie each finish on their first fresh count.
+`backfill-copied-timing` expands the integration-base and pinned-production producer captures into a prior-schema corpus of 2,000,000 rows and 10,000 linked identities.
+It copies that corpus with `pg_dump` and `pg_restore` into an empty database, then times a complete initial pass, an interrupted and resumed retry and a no-op repeat on the copy.
+The dump omits planner statistics by default.
+Before the independent facts oracle, it analyzes `audit`, `enrollments`, `requests` and `request_secrets` on the restored copy.
+This preparation follows the writer and wide-fixture setup and stays outside every measured backfill pass.
+It takes the same build's release captures as `writer` does, made once per build as above; `--compat-base` and `--compat-previous` supply existing captures instead, and `--writer-catalog` names a producer catalog other than the build's.
+It runs `psql`, `pg_dump` and `pg_restore` of the server's own release, in a container of the image of the container `AUDIT_PG_SERVICE_CONTAINER` names, CI's PostgreSQL service, on the host network, or else from `PATH`; a password goes in their environment, never in an argument.
+Its eight mutants must fail their declared properties.
+The overwrite mutant disables the side table's append-only trigger so its repeated passes replace real facts and freeze times.
+It checks `pg_trigger` before disabling the trigger, because redundant `ALTER TABLE` can wait behind another pass's held INSERT outside the batch's lock timeout.
+The restricted-INSERT seed must fail `backfill-authority`; the deferred-COMMIT seed is a handled fault that must pass `backfill-batch-atomicity` after a real SQLSTATE 23514 at COMMIT.
+
+`generation-lock` (check `c-generation-lock`) runs the real `envoy-broker audit-generation rotate` command against the real `audit_source_generation()` default.
+A READ COMMITTED writer that holds an append when a rotation starts finishes in the predecessor generation, and a real `agent-secrets` request queued behind the rotation appends in the fresh one.
+The rotation waits for its `audit` fence before it locks the registry row.
+A REPEATABLE READ transaction whose snapshot predates a rotation fails with SQLSTATE 40001 and appends no row.
+The catalogs show the default's `FOR SHARE` read of the registry row in a VOLATILE, pinned SECURITY DEFINER function, and the rotation holds the `audit` fence while it waits for that row.
+A retry with the same UUID answers `already-active`, a sealed UUID is refused with exit 4, and neither changes the registry, the generations or the cursors.
+A fence held past the five-second lock bound ends the rotation with exit 3 and changes nothing.
+A release whose `grant.used` append waits on that fence until its request deadline gives the CLI no value, gives back both minted tokens and writes no row; the next release succeeds.
+A plain snapshot read in the default must fail `rr-stale-snapshot`.
+A generation cached outside the insert transaction must fail `rc-rotation-race`.
+
+`partitions` (check `c-keep-rows`) applies the conversion `internal/cipher/store/testdata/audit_partition_by_month.sql` with `psql` under `ON_ERROR_STOP`, once at the default bound and once before an explicit past bound, each to its own database.
+A real broker started before the conversion keeps serving after it, and the request connection it prepared before the conversion survives.
+The driver judges the converted table with the store tests' own oracles (`internal/cipher/store/auditpartitiontest`): every source tuple, the shape, owner and privileges, the parent key `(at, id)`, the secondary indexes on every partition and the id sequence's state and next value.
+The real writer, the grant-log HTTP reader, the backfill command and the exporter then run across history, month, default and later-created partitions, and the verifier finds every source identity in the archive once.
+Every UPDATE, DELETE and TRUNCATE is refused on every relation, a later month whose rows the default holds is refused with nothing changed, and the backfill's frozen facts stay immutable.
+Leaving out one partition's statement protection must fail `every-partition-refuses`, and a sequence reset below the retained ids must fail `sequence-progress`.
+Two seeds run the head broker on a scratch copy of the conversion (`auditpartitiontest.SeededSQL`, which the store tests' controls apply too): one drops the parent's primary key and must fail `partition-parent-key`, and one drops the parent's `request_id` index and must fail `partition-secondary-index`.
+Each records `seed-fault-observed` from the converted catalogs.
+The per-case runner does not call `t.Helper()`.
+For fatal errors, `failure-sites.json` therefore names the in-case call or the first callee not marked as a helper.
+That site locates the failure without keeping its message.
+
+`architecture` (check `c-component-file`) checks two surfaces apart.
+The unchanged `architecture-check` binary judges the note set's validity.
+Its package's test binary runs the coverage helper `TestNotesCoverPackagesChild` through `go tool test2json`, so no broker package imports the notes parser.
+A front-matter path covers a package directory only when it equals that directory or is its ancestor at a slash: no glob expands, a backslash is no separator, and a file path covers no package.
+A full `build` makes both binaries from the head and lists the inventory with `go list` (`GOWORK=off`) as directories relative to the source root.
+The head manifest's `architecture` object records both binaries, the `go list` patterns, the inventory, the driver and the control manifest, so the scenario takes only `--binaries` and `--out`.
+It needs no database, `BASELINE_SHA` or previous broker.
+The script requires the helper's own pass event; a skip, a package pass or a missing event is UNKNOWN, and so is a run that judged no package.
+The uncovered-notes seed removes from a scratch copy of the notes every path that covers `internal/cipher/audit` or `internal/cipher/auditexport`, and must fail `coverage` while the checker still passes.
+The invalid-front-matter seed adds an unknown key to the front matter of a note that covers them, and must fail `validity` and `parse` before any coverage claim.
+Each seed records `seed-fault-observed` from the scratch notes on disk and from the checker's and the helper's own output.
+
+`export` (check `c-export-fence`) drives real brokers that export to a Cloud Storage stand-in with conditional create, each through a PostgreSQL relay of its own.
+It holds a lower transaction open while a higher one commits, and the exporter archives neither until the lower commits or aborts; the committed rows appear once and the aborted row never.
+Rows of escaped text cut batches by encoded bytes, and a cut inside one transaction resumes there; every object stays within 8 MiB.
+Two contained 500m/1 GiB brokers drain a 25,000-row backlog and new ordinary rows within two minutes under the grant-log page bound (`api.GrantLogPageBound` pages building at once in each broker, a page past it refused after `api.GrantLogPageWait`), and a real CLI release succeeds.
+For the whole of that case, the ordinary two-minute case and `export-large`'s judged case, every reader account (`exportReaderAccounts`, each a listed access-review caller with its own token and bucket) reads real pages of the period that holds the 8-MiB row from each broker at the admitted rate, a page every 200 ms, so the places stay full and pages past the bound wait or are refused.
+The in-flight probe's and burst's pages stay inside an account's burst of 20.
+Each ordinary burst offers three real pages and requires `min(effective bound + 1, 4)` active work backends per broker: two at bound 1.
+The independent 100-ms backend monitor must show them in one probe sent since the burst began, counted by probe and not by time.
+It counts a backend by the class of its own sampled query (a page read, a fill FETCH or a run FETCH), and only when a relay connection of that broker was open during the probe.
+The burst's held work is let go once the monitor has shown every broker so, or when the three-minute bound it shares with readiness ends.
+A broker it never showed so fails, with the window, readiness, release and probe evidence: the PIDs and classes of the probe's backends, and no query text.
+The separate tagged reader-resource burst also offers three real pages and requires four active work backends at bound 3.
+Before the timed case starts, readiness waits for a full building-gauge sample from every broker whose scrape started after the paced readers started; probe samples and pre-run scrapes answered late cannot satisfy it.
+All samples remain in the gauge history, and every sample in the timed case is still judged.
+`page-bound-holds` holds, for each broker of those cases: every 100-ms `cipher_grant_log_pages_building` sample of the case reads the bound and none ever reads more, the samples at most a second apart; the relay never carries more page reads in flight at once than the bound, an in-flight probe at the load's start holding every page read that reaches it; each page past the bound answers 200 or is refused after at least the wait; and, where the bound and the fill reach four, the burst's monitor observation shows four work backends of the broker active at once in one probe before the held work is let go, the evidence saying so with the bound where they cannot.
+Its evidence names, for each broker, the reader accounts and the pages a second they offered it, beside the places-full samples.
+`page-bound-refusal` holds every refusal at the bound equal to the broker's real account-bucket refusal, captured before the load by spending that broker's address bucket, in status, code, body digest and `Retry-After`, and the broker's `cipher_grant_log_pages_refused_total` rising by exactly the refusals its readers received.
+A case whose samples, probe or reference refusal are missing, or where no page met the bound, is UNKNOWN for that property.
+Ordinary rows go through runs, each one source operation that reads a bounded run of rows through one READ ONLY transaction and one NO SCROLL cursor, and a row above the run bound leaves its run for the per-row fill.
+`drain-operations` records, for each confirmed batch, its discovery reads, caller fills and pure Window calls, runs and the rows they served or that left them, and per-row fill selections; it holds them to the DECLAREs each relay saw of each portal, and requires that the backlog's rows come through runs and that only rows above the run bound leave one.
+A failed index create, a held upload, a crash between the object and the cursor's compare-and-set, and a lost create answer each leave the cursor unadvanced, keep no source transaction open over the upload, and reconcile the recorded index on restart with no new object.
+The tagged `exportNetwork` rig retains three real page reads at their wire Execute, its actual held upload and pages waiting at the admitted rate.
+A further real lag sample must acquire the released work connection and complete while the upload and pages remain held (`page-bound-before-connection` and `work-pool-release`).
+Its saturation arm holds three real pages plus the actual lag sampler, then releases the upload.
+The exporter must wait for work capacity and issue no compare-and-set on the request pool, while actual CLI releases continue.
+The storage-failure case (`storage-failure-crash-replay-and-capacity`) bounds each wait for an exporter action at five minutes.
+The test binary's remaining deadline, less its margin, shortens that bound when needed.
+At the bound, the case records UNKNOWN for each property it still owes.
+It owes all five properties at the failed index create and the held upload.
+It owes `replay-reconciles` alone at the compare-and-set crash and the lost create answer.
+The evidence records the exporter's rounds, source transactions, storage calls, snapshot horizon, xid holders, waiting locks and the broker's own database backends.
+Each database read is bounded at five seconds. The later cases still run.
+A loser of two different candidates validates the larger winner under a fresh coverage snapshot; archives of the wrong generation, wrong start, a missing local row, a malformed record, a bad digest or count, an unsupported version or a conflicting projection stop progress.
+The scraped lag includes a committed row held behind xmin, grows while the bucket refuses creates and while a sample times out, and reaches zero only on a verified empty backlog; with no bucket, the enabled gauge is 0, the lag is absent and no storage request is made.
+The real `audit-generation rotate` command times out at its five-second fence with no change, a writer queued behind a rotation appends in the fresh generation, a retry is idempotent and a predecessor is refused.
+A second broker's round that starts while the first holds a source fill open selects a row committed in the meantime.
+Ordinary rows with escapes, multi-byte text, nested objects, JSON null beside SQL NULL facts, empty objects and a redaction candidate, exported through runs, equal byte for byte the per-row projection the driver computes for each (`run-bytes-identical`).
+A second PostgreSQL 18 server, a container of the pinned image or the one `AUDIT_SECOND_PG_DSN` names, holds a copied history whose transaction counter is below the copied ids: the sealed generation drains, old and new identities export once each, archive-only rows are reported without being claimed local, and a missed rotation stops that generation alone while releases continue.
+Every live-client source transaction is READ ONLY, holds no transaction ID in 100 ms `backend_xid` samples, and ends within 10 seconds.
+A premise judgment takes its read time as it is called and judges the source transactions that began before it, after waiting at most 11 seconds for each of them to end or pass ten seconds; the 100-ms sampler stops only after that wait, and a transaction still open more than ten seconds after its BEGIN is a violation.
+The relay's statement list names four kinds, each held to a closed list of its own: `fill`, `run`, `discovery` and `sampler`.
+A run holds BEGIN, the idle bound, one DECLARE of its NO SCROLL cursor, FETCH FORWARD, CLOSE and COMMIT or ROLLBACK, and no MOVE.
+2,000 rows exported while the relay holds each run FETCH for 150 ms keep runs going for more than ten seconds, and the head's row and time limits end each run within the premise.
+Its mutants must fail `once-across-histories` (no source generation in cursor selection), `sealed-drain` (sealed ids compared with the destination horizon), `held-xid-not-skipped` (the highest committed id as the fence), `replay-reconciles` (random index names), `skipped-rotation-diagnostic` (the rotation checks removed), `lag-includes-held` (lag of eligible rows only), `rc-rotation-race` (a writer generation cached before rotation), `source-xact-within-premise` (a source transaction held 11 seconds; a run with no row or time limit), `source-xact-no-xid` (a transaction ID assigned inside a source transaction), `run-bytes-identical` (a run that reads SQL NULL facts as an empty object), `backlog-drain` (no page-build bound), `page-bound-holds` (one page more than the bound admitted at once), `page-bound-before-connection` (a work connection taken before the page's place) and `page-bound-refusal` (a refusal at the bound with another `Retry-After`, not counted).
+Its handled-fault seeds must pass `adopt-validates-identity` (an object of the wrong generation, or of the wrong start), `coverage-validation` (an object missing one local row) and `replay-reconciles` (the committed cursor rewound behind existing indexes, which reconciles each recorded index with no new object).
+
+`export-large` (check `c-export-large`) writes its oversized `request.judged` row from the test, through one `store.AppendAudit` call, the broker's one audit writer, in one transaction of the fixture database.
+The row's 2,000 entries are fixture data: each is a failed call with a distinct judge key, an error and a raw answer of 2,000 runes, and none is an observation of a model call; no judge, model stand or signed-request size takes part.
+Its source state is real: before anything is timed, the real CLI asks for the 2,000 keys in one request, which stays pending, and the writer freezes the row's facts from that request, its enrollment and its secrets.
+The shared judged fixture requests `--ttl 15m`, within each key's `900s` max-grant, so setup does not depend on judge configuration or the broker's default lifetime.
+The case reads the committed row back and requires every entry equal to the prepared one at its place, the whole detail equal to the prepared event, the stored facts equal to its own read of that source state in the writer transaction, and an independent reference above 8 MiB.
+The row is the one that transaction inserted, read in it by its own transaction ID; delivery is timed from the send of that transaction's COMMIT, which the server acknowledged and whose transaction ID `pg_xact_status` then reads as committed.
+Two contained brokers must deliver it within two minutes of that COMMIT under `export`'s page load and ordinary releases; `page-bound-holds` and `page-bound-refusal` are judged there as in `export`.
+A write, COMMIT or read-back that is not proved records UNKNOWN and ends the case, so nothing is timed from it.
+A missing entry, facts or size precondition leaves `judged-over-8m` and the timed delivery UNKNOWN.
+So does a source state that is not the intended one: a request that is not the CLI session's, is not pending, or does not name every key in key order.
+The row's evidence holds counts and flags alone, and no detail text, request key or credential.
+Its counts cover prepared entries, committed calls, distinct keys, failed calls with errors, and entries equal at the same position.
+They also cover the committed detail's byte length, the frozen-secret count and the reference's length.
+Flags report whether every raw answer has 2,000 runes, detail and facts match their references, and source state is correct.
+They also report proved COMMIT and read-back, and whether every precondition holds.
+A separately prepared valid legacy projection of at least 128 MiB, and fixtures with UTF-8 and JSON escapes, numbers above 2^53, long unmatched headers and an unterminated PEM block at end of input, reconstruct byte for byte against an independent reference, with redaction before fragmentation.
+Indexes stay within 10,000 rows and 8 MiB, parts within 4 MiB and manifests within 512 bytes, and each source identity appears once whatever its fragment count; the real read-only verifier witnesses the reconstructed content.
+Crashes after the source read starts, after some parts, before the manifest, after the manifest and before the cursor leave no partial progress and no manifest before every part, keep no source transaction over a held create, and the retry reuses the confirmed objects.
+An uncertain part create, a conflicting part, an invalid row reference, two exporters with different candidates and an unsupported recorded projection version are each refused or reconciled without overwrite or progress.
+A native source error injected through the relay after a confirmed fragment, at the first FETCH, a mid-scalar FETCH, the rewind MOVE ABSOLUTE, the FETCH after a backward reposition and the header FETCH, inside an unfinished PEM header, an AWS-shaped token candidate and an unterminated PEM block (fifteen per-row cells, four of them with their candidate's confirmed match bounds cached, and two more with the block's confirmed match bounds cached), is reported as that error, writes no manifest, cursor advance or unsafe byte, and a retry completes the byte-identical row.
+So is one at a run's FETCH FORWARD, after the run projected an earlier row, inside each of those three states in a row below the run bound (three run cells): the run path reports it, no object is written, and the retry archives both rows byte for byte.
+The corpus has twenty distinct cells: the fifteen per-row cells, the block's two more and the three run cells.
+Only actual native statements count: `projectionFill.readSpans` answers replays inside its last FETCH window without SQL, so a same-window replay is neither a rewind MOVE nor a post-rewind FETCH.
+The first FETCH, the mid-scalar FETCH and the header FETCH keep their coordinate placements in all three states, and the unfinished PEM header keeps its rewind MOVE ABSOLUTE and post-rewind FETCH inside its candidate.
+`Projection.writeScalar` skips a confirmed match's bytes after its mark instead of reading them back, so the AWS-shaped token's and the unterminated block's rewind pair is placed in 8 MiB of plain text before the candidate, in the same string: a 1-MiB token followed by ` stop` (the `confirmed-token` rewind cells) and a 6-MiB block that ends the string (the `confirmed-block` rewind cells).
+Those four cells require the real backward MOVE outside the last FETCH window, and the FETCH after it, after the candidate's one confirming native read run, and record the fill's native statements.
+The block's two more cells put its own mark across the header FETCH's fill, and a later fill's first FETCH in that plain prefix.
+A failed per-row fill's `audit projection fill` line holds the redaction state the pure projection kept where the error left it (`audit.Projection.RedactionState`): whether the current scalar's match bounds are ready, their start and end offsets, the number of bounded known-shape searches and the last search's origin, and a separate count of actual anchored regexp trials.
+The search and trial observations contain only offsets and counts, never scalar bytes.
+The bounded search skips to the shared credential literals in native pieces and tries the unchanged anchored regexp, including at a piece suffix that may complete a literal in the next piece.
+Failed trials resume after their start, not their furthest read, so a failed header cannot hide a later token.
+Dense candidates use the original unanchored regexp within the same bounded search.
+A source-error search counts, and no trial is relabelled as an unanchored search.
+Each cached cell requires those bounds ready and equal to its candidate's: one bounded search, from offset 0, for a block that ends its string, and two searches for the token, the second from the match's end, one match ahead, reading only the text after it.
+The stand's count of created objects when the fault fires must not grow before the failed round settles, so no part or manifest was published after the failed read.
+`confirmed-match-no-rewind` judges every backward MOVE ABSOLUTE of those twenty cells' injection runs and retries by its target native row, to+1: a row wholly inside a confirmed AWS-token or PEM-block match (`exportCandidateRows`' pieces) fails it, a row crossing the match's start or end and the rows of the FETCH after the MOVE are not judged, and an unfinished PEM header is no match.
+A run cell judges the run's own trace, FETCH FORWARD with no MOVE, and a per-row fill of its candidate row should one occur.
+A storage read error inside reconstructed bytes in each of those three states makes the verifier return that error and print no witness.
+Its mutants must fail `no-partial-progress` (progress after the first fragment), `manifest-last` (an early manifest), `complete-content` (a truncated projection), `one-logical-row` (fragments counted as rows), `sentinel-across-cuts` (redaction after cutting), `positional-conflict` (a positional key accepted by existence), `source-error-not-eof` (a native error taken as end of input at the MOVE ABSOLUTE, the FETCH after a backward reposition, the header FETCH or a run's FETCH FORWARD), `confirmed-match-no-rewind` (a match's last and then first payload byte read back natively, past the lookahead, once its mark is complete) and `verifier-error-not-eof` (a storage read error taken as end of object).
+Its handled-fault seeds must pass `witness-refused` (a removed or altered referenced fragment) and `source-error-not-eof`: the source error inside a scalar runs the three mid-scalar cells, and the replay error matrix runs all twenty.
+
+`reader-resources` (check `c-reader-resources`) measures readers in contained brokers of 1 GiB and 500m with no swap, non-root, a read-only root and no writable staging.
+After warm rounds it resets each reader's high-water mark through `clear_refs` and requires peak VmHWM minus idle VmRSS of at most 64 MiB through a complete export of a 128-MiB legacy row and a larger one, and of a 60-MiB row that lz4 stores below the run bound, every complete encoded native DataRow at most 512 KiB, and every ordinary release served; no other load runs in that window.
+The measured 8,388,641-byte scalar rewinds more than 8,192 bytes inside one fill on one SCROLL portal, header counts and coordinates hold through end of input, and each complete row equals its independent reference on two reads.
+Its `judged` group writes the oversized judged row as `export-large` does, with a source request and writer transaction of its own, before its export brokers start; two 1-GiB brokers then each read the whole row into an archive of its own, and each read and its contained verifier must equal the row's independent reference.
+A missing row precondition makes that group's `judged-large-reference` UNKNOWN.
+Each row is selected at most once per source operation (`one-selection-per-row`): each caller fill selects its row and portal once across every pure Window, and each run declares its NO SCROLL portal once, sends FETCH FORWARD alone and answers each row's header and spans once, through the replays of a run-served unfinished PEM header candidate while its run's cursor still reads the rows after it.
+Each per-row projection reuses one lazily grown payload arena across caller fills, within the existing 16-span, 4-MiB payload bound.
+Growth preserves earlier spans and clears the discarded backing array through its full capacity.
+Before native cleanup starts, every fill clears the retained arena through its full capacity, including bytes beyond a smaller final FETCH.
+No payload history, connection or native reader survives a fill.
+The first run-replay row keeps its original 24,588-byte unfinished PEM candidate and adds three judged-call objects.
+Their descriptor prepass crosses the 16-span native window, so the unchanged per-row oracle must observe a real backward MOVE on that same row.
+These ownership rules do not establish an RSS or timing pass.
+The contained proof must still meet the unchanged 64-MiB RSS delta, ten-second source and 512-KiB native-row limits.
+A native source deeper than 10,000 verifies, and the malformed deep variants are refused as corrupt row JSON.
+An injected error after a confirmed part leaves no manifest, progress or open source transaction, and the retry completes from the database.
+A cancel during the first span FETCH reaches the server; the fill reports the cancellation with no output, and its backend is reused after a confirmed ROLLBACK or discarded, before the Store closes.
+Orphans whose client is lost end within their bound plus 100 ms, the idle one by the transaction's own 30-second setting with the URL's timeout off; they hold no transaction ID and delay no export eligibility, and their RssAnon, RssShmem and lifetimes are recorded.
+The idle-loss fixture uses the measured unfinished-header scalar to force a real backward MOVE after a full span batch, and loses only that argument-free, simple-protocol MOVE before it is sent.
+Losing a binary FETCH at its Execute is not the idle fixture: its earlier Parse/Bind traffic can leave the backend active, so its lifetime does not measure the idle-in-transaction bound.
+The tagged `connections` family keeps three real page reads in `work-connection-release`, beside the actual held upload.
+A further real lag sample must acquire the upload's released connection and complete while those holds remain.
+
+In `work-pool-no-fallback`, three held page reads and the actual held lag sample saturate all four work connections across the round's tick.
+An ordinary CLI release must still succeed during saturation.
+Source work on a connection outside those holders is a request-capacity escape and fails the property.
+These rigs remain registered with the resource suite, so its source-transaction assertions cover them too.
+
+After release, the first source statement or exact cursor CAS must show recovery within five seconds.
+A bare READ ONLY BEGIN does not count because a lag sample sends the same statement.
+The exporter can reuse a released page connection.
+The held sampler connection does not count.
+A missing recovery observation leaves UNKNOWN unless an observed failure already determines FAIL.
+Recovery does not prove absence of earlier fallback.
+Evidence identifies the first statement by kind, relay connection, backend PID and delay.
+Late recovery still records these values.
+The pre-release trace lists source statement kinds, in relay order, on every connection.
+It covers ten seconds before the tick through release.
+It includes connections that later became holders and can include the sampler's own statements.
+These kinds do not prove that a statement belongs to the round.
+The evidence contains no SQL text.
+
+The tagged admitted burst keeps three real pages and an export fill active as four work backends in each of two brokers.
+Ordinary releases still succeed.
+A burst page beyond the bound answers only with its broker's account-bucket refusal.
+Archive v1 preserves NULL facts after backfill.
+The verifier runs under the same limit.
+The live-source premise holds as in `export`.
+Unsupported kernel metrics, such as a missing VmHWM, are UNKNOWN.
+Its mutants must fail `native-piece-bound` (a whole 128-MiB native piece; a 256-KiB bytea in text/hex, which must pass `rss-delta`), `rss-delta` (the whole projection accumulated, and a run that decides eligibility by stored size, each of which must pass `native-piece-bound`), `source-error-no-progress`, `rewind-same-portal` (NO SCROLL), `one-selection-per-row` (a reselect on replay; a portal closed at each early Window return; a run that selects its current row again on a replay), `continuity-check` (an off-by-one MOVE ABSOLUTE), `no-source-during-output` (a portal kept across output), `uncertain-connection-discarded` (an uncertain connection returned; reuse without a confirmed ROLLBACK), `idle-orphan-bounded` (the 30-second bound omitted) and `archive-v1-immutable` (a backfill join, in the per-row source and the run's).
+Its seeds rewrite a header count, which must fail `continuity-check`, and replayed bytes, which must fail `replay-reference-bytes`, and supply deep malformed variants, which must pass `deep-malformed-refused`.
+
+`maintenance` proves preserved migration history, bigint/timestamp order, interruption and INVALID-index repair.
+Only its real HTTP capacity arm uses the tagged target at bound 3: three real page consumers plus the actual held sampler, without an upload hold.
+The independent token-redial, long boot, prior-serving and migration cases stay ordinary.
+Its three test-page-bound refusal properties drive isolated actual ordinary/tagged binaries on memory, Kubernetes and every registered nondevelopment store.
+The ordinary-build rows include an explicit override equal to the normal compiled bound.
+Each guard-removal control must fail its own property through acceptance or database access, while the other two properties pass.
+An unrelated startup or parser failure is UNKNOWN.
+The refusal helper's parallel rows join before the driver records properties or scenario completion.
+Each guard needs its exact row count: two ordinary, one cluster and one for every registered nondevelopment store.
+Missing or extra rows leave it UNKNOWN, even when an observed sibling accepted the override or reached the database.
+A serving boot leaves a pending concurrent-index file unexecuted and unrecorded, and a failed or interrupted build stays unrecorded.
+It holds a real concurrent build beyond 300 seconds while the pinned previous broker serves within its existing startup bound.
+That broker starts once the builder's `pg_stat_progress_create_index` row shows the scan phase; one 300-second bound covers its health 200 and an authenticated route, with the route's login and enrollment.
+Each of those requests runs under that bound, and a failed request is a recorded status or failure kind, so the scenario still reaches its final index, version, process and SQLSTATE checks.
+`old-boot-lock-observations` samples `pg_locks` and `pg_stat_activity` every 20 ms from the builder's start until the concurrent statement ends, at its version record or by an end of its own a sample sees (an error, a deadlock among them, or the builder's backend gone), which the evidence records as `statement_end`.
+A monitor that stopped while the statement still ran leaves `old-boot-lock-observations` UNKNOWN.
+While the concurrent statement runs, a sample with the builder's granted key `8330001` or the old boot waiting on it fails, as do a change of `pg_stat_database.deadlocks`, a reported `40P01`, and a `55P03` other than a retried version-table step that later succeeds.
+A gap above 100 ms, a failed sample query or no sample of the concurrent statement makes both race properties UNKNOWN, even beside such a failure, so that run never catches a control.
+It also checks work-pool capacity and authentication, idle context-aware runner retries, exclusion and uncertain-unlock backend disposal.
+Its capacity case starts the broker with its audit export on against the Cloud Storage stand-in and holds every work connection with real work: the bound's grant-log pages, blocked on the audit table's lock, and a lag sample, timed to a tick with no export round, held at its wire Execute through a relay; an authenticated request must still be answered, and every page and the sample finish once let go.
+After a password-authenticated role's token changes, the first token is refused with 28P01 on the work pool's route, and each of two held new work backends mints and signs in with the changed one.
+The disposal target holds the real command's result writer before deferred `Store.Close`.
+Outer cleanup therefore cannot hide a backend incorrectly returned to a pool.
+Runner A of the two-command proof is the same kind of target, compiled from the probe source.
+Its writer holds it after it reports every migration applied, which it does only after PostgreSQL acknowledged its unlock, so the proof reads A's builder backend still alive without the runner class before the connection closes.
+Without the pinned previous broker, `old-boot-during-index` and `old-boot-lock-observations` are UNKNOWN.
+
+`locks` drives both releases' actual flows for all eight legacy advisory classes and proves `TryHold` is nonblocking.
+The storetest-template case runs each release's real bootstrap on `postgres` under a fresh login.
+`schema` checks the merge-base broker's health, enrollment, request and renewal on the head schema.
+Both preserve the `internal/testbaseline.Commit`/`releases_multiprocess_test.go` builder.
+Only these modes require `BASELINE_SHA` at scenario execution.
+CI selects `BASELINE_SHA` through `.github/scripts/edited-migrations-base.sh` and passes the same commit to `build --integration-base`.
+A dispatch on main must supply `migration-base`; without it, selection fails rather than comparing HEAD with itself.
+
+The control manifest holds both code mutants and seeded faults.
+Patch entries have `kind=patch` and name the retained mutated source and binary.
+Seed entries have `kind=seed` and use the unchanged head binary's source identity and hash.
+A scenario runs a seed only on the head build it judged, and only when each property the seed names, except `seed-fault-observed`, is one of that head run's properties.
+Each `testdata/audit-seeds/<label>.seed` declares its check, `# seed:` id and every `# must fail:`/`# must pass:` property.
+Each `# must fail:` line declares that its property must FAIL, and each `# must pass:` line that its property must PASS.
+The shared child runner passes that id as test-only `AUDIT_SEED`.
+It clears `AUDIT_SEED` for ordinary head and patch runs.
+A patch or a seed may also declare one `# scenario: head` line: its child then requests every property the head runs beside its declared ones, and so runs the head's whole scenario.
+The build refuses an empty `# scenario: ` value, any value other than `head`, and more than one such line.
+`TestEveryRequiredAuditControlIsDeclared` keeps a literal bidirectional inventory of both file types and checks that each row declares one verdict for each property it names.
+Add each delivered seed's filename, check, fail/pass lists and seed id to `requiredAuditControls` with its scenario implementation.
+No wildcard acceptance or future placeholder row is allowed.
+
+Every seed declares `# must pass: seed-fault-observed`, a property only a control run records.
+Its driver records it PASS only when the run's own evidence shows the seeded fault was injected and reached the code under test, and FAIL when it does not; the selected `AUDIT_SEED` alone is not that evidence.
+A seed with `# must fail:` lines is an assertion-fail seed and is judged as a patch is.
+A seed with no `# must fail:` line is a handled fault and names at least one other must-pass property, the head's declared handling.
+
+Without `--part`, `reader-resources` runs its head as five groups of the unchanged driver, `fixtures`, `source-failures`, `orphans`, `connections` and `judged`, each with its own properties, terminal event and `scenario-complete` under `head/<group>`.
+A part runs its listed head groups in full, derives every required property from those groups with `group_properties`, and then runs its declared controls.
+A property several selected groups list is FAIL when any of them failed it, PASS only when every one passed it, and UNKNOWN otherwise; controls run only after every head property passed.
+The parts share one allocation in `audit-check.sh` (`reader_parts`) for both build and scenario selection.
+Before building any reader controls, the builder checks every `c-reader-resources` patch and seed in the source tree against that allocation.
+It refuses a control missing from all parts, a control assigned more than once, an assigned control missing from the tree, a head group no part runs, or a control's must-fail/must-pass property absent from its part's head groups.
+Only `seed-fault-observed`, which no unseeded head records, is exempt from the property-coverage check.
+Thus all 18 controls remain assigned once, and the parts together require all 26 head properties.
+The strict causal-control verdict below is unchanged.
+
+The allocation uses the serial measurements from CI run 48299351415, before the split.
+Head-group seconds were `fixtures` 414.5, `source-failures` 257, `orphans` 398, `connections` 322 and `judged` 12.
+The control seconds and resulting test-time estimates follow.
+They do not include each runner's build, setup or queue time and are not measurements of the split jobs.
+
+| Part (`reader-resources-` unit suffix) | Whole head groups | Controls (measured seconds) | Estimated test seconds |
+| --- | --- | --- | ---: |
+| `fixtures-a` | `fixtures` | `resources-absolute-off-by-one` (123), `resources-bounded-accumulation` (283), `resources-whole-native` (332), `resources-header-count` (124) | 1277 |
+| `fixtures-b` | `fixtures` | `resources-backfill-join` (126), `resources-close-each-window` (126), `resources-held-source-output` (126), `resources-no-scroll` (124), `resources-reselect-on-replay` (126), `resources-replay-bytes` (126) | 1168 |
+| `fixtures-c` | `fixtures` | `resources-run-replay-reselect` (127), `resources-run-stored-size` (272), `resources-text-hex-row` (290), `resources-deep-malformed` (126) | 1229 |
+| `lifecycle` | `source-failures`, `orphans`, `connections`, `judged` | `resources-advance-source-error` (124), `resources-cancel-without-rollback` (17), `resources-return-uncertain` (17), `resources-omit-idle-bound` (154) | 1301 |
+
+CI has eight actual sub-jobs with independent runners, each with one literal Bazel unit: `core`, `backfill`, `export`, `export-large`, `reader-resources-fixtures-a`, `reader-resources-fixtures-b`, `reader-resources-fixtures-c` and `reader-resources-lifecycle`.
+There are still five semantic audit modes (`core`, `backfill`, `export`, `export-large` and `reader-resources`); only reader-resources is split.
+Each reader part builds through `--checks c-reader-resources --part PART` and runs the same anchored `^TestAuditRuntimeReaderResources$` parent.
+Its workflow test step sets `AUDIT_READER_PART` to its part and explicitly forwards `--test_env=AUDIT_READER_PART` to Bazel; `runAuditScenario` forwards it as `--part`.
+The existing binary, driver, control, evidence, baseline and PostgreSQL-service inputs are also explicitly forwarded with `--test_env`; workflow environment variables alone are not Bazel test inputs.
+Both `//packages/envoy/cmd/cipherd:cipherd_test` and `//.github/ci/jobs:broker-multiprocess_steps` run in every part, not target-label shards.
+Each job keeps its own BEP artifact, retained test events, audit-evidence artifact and ci-ok report.
+The runners remain `ubuntu-24.04-arm` with Docker and the pinned PostgreSQL service, and resource/timing measurements stay serial within each job with normal 60-second exporter rounds.
+The four reader jobs retain the 360-minute job and 340-minute test safety guards; neither is an expected duration.
+Each child of `export` and `reader-resources` has a 30-minute hang guard, each of `export-large` and `backfill` 60 minutes, and every other mode's child 15.
+On pull requests the suite needs `lane:broker_multiprocess`; merge groups keep standard selection and scheduled every-job runs execute the complete suite.
+
+Head runs every required property of its mode.
+A control runs through the same driver and requests its declared fail/pass properties; one whose header says `# scenario: head` also requests every property the head runs.
+What a requested property runs is the mode driver's own.
+The `maintenance` driver runs its old-boot flow, the `writer` driver its source-invariant and producer flows and the `redaction` driver its export phase only when a requested property needs them.
+The `judged` driver runs all five of its cases whatever is requested.
+A completed causal assertion failure still records `scenario-complete`.
+A patch or an assertion-fail seed is caught when each must-fail property fails, each must-pass property passes and its test fails.
+A handled-fault seed is caught when each must-pass property passes and its test passes; a handling property that fails after its fault was observed fails the check.
+A seed whose `seed-fault-observed` did not pass is UNKNOWN.
+A fatal setup error, panic, skip, unrelated failure or missing observation cannot count as a caught control.
+A refusal by the product's own parser, or a substitute error a property forbids, is that property's own PASS or FAIL; only the harness's failure to read its own evidence is UNKNOWN.
+The retained evidence contains normalized producer rows, safe identities, counts, statuses and non-Output test2json events.
+It contains no raw process logs, requests or credentials.
+The one Output line kept is the work-pool redial test's structured observation, and only its allowlisted fields: backend process ids, the SQLSTATE that refused the first token, and each new backend's fresh mints and sign-in method.
+A passing redial row without that line is UNKNOWN.
+Each child's `failure-sites.json` names, for each test that failed, the `file:line` that each of its own output lines begins with and none of their text, so a failed setup step can be found in the source.
+A failed export round reaches the evidence only as its class: its SQLSTATE, one name from a fixed list, or the pure projection's own fixed code.
+The batch's refusal of a row that does not follow its last position is `batch-position-` and how the row's position stands to the batch's (`same`, `behind` or `ahead`, which leaves a row of another generation), then the two phase letters, and keeps neither position.
+An error no class names is `other:` and its lowercase words, with every quoted value, number and word holding a capital letter, a digit or other punctuation dropped, so the class names the failure and keeps none of its values.
+
+Exit codes: 0 means all required observations passed and causal controls were caught.
+1 means failure, 2 means usage, and 3 means unjudged work.
+`audit-check.test.sh` tests the shared parsers without a broker, database or build.
+
 ## e2e-local.sh
 
 Runs the local listener against a throwaway NATS server it builds and runs
@@ -184,7 +757,7 @@ CI runs this harness in `.github/workflows/ci-job-envoy-go-checks.yaml`.
 
 Brings up the whole local surface the airlock's checks run on, with no container
 runtime and no cluster, and prints the exports a check needs. It runs
-`dev-broker.sh` for Postgres, `dev-oidc-issuer`, the six built binaries and that
+`dev-broker.sh` for Postgres, `dev-oidc-issuer`, the seven built binaries and that
 script's own broker, and reads what it printed, rather than starting any of that a
 second time. On top it starts a `cmd/dev-proxy-stands` of its own (the stand-in
 services S and T, the GitHub, Google and Microsoft endpoints and the AWS service, the `ca` stand,
@@ -222,6 +795,41 @@ duration into it. `PROXY_CA_URL` and `PROXY_CA_POOL` name the stand and the pool
 `PROXY_STANDS_CA_CERT_FILE` and `PROXY_STANDS_CA_KEY_FILE` the stands' own authority, which
 a check can mount as a broker's self-signed pair.
 
+The model judge runs as production runs it, as a process of its own: once the brokers answer
+behind the API front, the script starts one `cipher-judge serve`, which reads the requests the
+brokers hold for it at `GET /v1/judge/held` through that front and posts its verdicts there, as
+the caller `judge`, with the token `dev-oidc-issuer` keeps for it. The brokers list that caller,
+and the caller `access-review` whose token `cipher-judge replay` reads the grant log with, in
+`BROKER_API_ACCOUNTS`, which makes each broker hold eligible judge-tier requests under their
+effective max-grant caps; no broker gets a model setting or
+`BROKER_JUDGE_TEST_SKIP_CHECKS`. The judge gets the model's settings pointed at the model stand,
+its own Dispatch pair, `GCE_METADATA_HOST` at the metadata stand, and an admitted-keys file
+(`JUDGE_ADMITTED_FILE`) the script writes: each judge key of the stack by the digest of its
+guidance, with the model and the prompt digest `cipher-judge prompt-digest` prints, so the judge
+asks the model about those keys and hands any other to its person. The script waits for the
+judge's `judge serving` line, and the banner names it in `  judge: pid P, log L` and exports
+`AIRLOCK_JUDGE_PID`, `AIRLOCK_JUDGE_LOG`, `AIRLOCK_JUDGE_BIN`, `AIRLOCK_JUDGE_ADMITTED_FILE`,
+`AIRLOCK_JUDGE_TOKEN_FILE` and `AIRLOCK_REVIEW_TOKEN_FILE`. `--judge-skip-checks` is
+`BROKER_JUDGE_TEST_SKIP_CHECKS=true` on the judge, the model judge's negative control.
+
+The stack maps its pod's account to the Dispatch stand's project (`ACME`) through
+`BROKER_EXCHANGE_ACCOUNTS`, with the exchange audience that entry needs.
+`AIRLOCK_DISPATCH_PROJECT`, `AIRLOCK_DISPATCH_OPEN_ISSUE`, `AIRLOCK_DISPATCH_DONE_ISSUE` and
+`AIRLOCK_DISPATCH_OTHER_ISSUE` identify that project and the stand's three issues: an open issue,
+a done issue, and an open issue of another project.
+Every model-call case names the open issue of the pod's project.
+The fixed check `issue` hands other requests to the key's owner with no model call and no refusal,
+including requests for the probe and RUM keys.
+Its row's detail starts `no-key`, `not-found`, `done` or `project`.
+The recorded order is the six checks, `dispatch` on a failed read, `issue`, `target`, `admitted`.
+`judge-check.sh k10` proves the four issue hand-overs as well as the model decisions;
+`k10c` keeps its issue-free forged-approval control, since that tests the approval chain rather
+than whether the judge would make the approval.
+Positive judged calls use `AIRLOCK_JUDGE_API_URL/repos/$AIRLOCK_JUDGE_TARGET/ok`: the GitHub API
+host and the signed repository path, which R12's confined route rule requires.
+The stack resolves that API host to S and includes it in S's certificate and the `judged` kind;
+the request never leaves the local stack.
+
 ```bash
 DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" packages/envoy/scripts/dev-airlock.sh
 ```
@@ -241,10 +849,16 @@ broker mints at the IAM and token exchange stands (`BROKER_AIRLOCK_TEST_IAM_CRED
 `BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL`); a POST of `{"expires_in": <seconds>}` to
 `AIRLOCK_ANTHROPIC_ANSWER_URL` changes the lifetime the exchange answers.
 
+The Azure fixture stays human tier to retain the existing person-approved flow.
+Judge-tier Azure additionally needs an exchange binding and the `azure-resource-group` target kind.
+The broker verifies the live grant, its approval chain and current policy before authorizing a release.
+Judge decisions require a signed group; owner handover preserves the group, or carries none when the request named none and uses the configured scope rules.
+Federation material stays in the airlock, and the session receives placeholders.
+
 Options: `--keep-values` and `--no-kind`, the two negative controls
 (`BROKER_AIRLOCK_TEST_KEEP_VALUES` and `BROKER_AIRLOCK_TEST_NO_KIND`),
 `--idle-seconds N` (`BROKER_AIRLOCK_IDLE_SECONDS`; check k9's control sets 60),
-`--one-broker`, and `--help`. A usage error exits 2.
+`--one-broker`, `--judge-skip-checks`, and `--help`. A usage error exits 2.
 
 `dev-airlock.test.sh` proves the driver's own decisions behind fake binaries — the
 work directories under `TMPDIR`, two brokers with the whole airlock block on one
@@ -252,7 +866,9 @@ database, each taking its intermediate from the `ca` stand on the one clock file
 policy given before the brokers start, the file of both roots, the profiles file in the kinds form
 with every secret but the plain App behind a kind of it by its `proxy` tag, the `anthropic` kind as
 the spec writes it and its two secrets tagged and bound, one front over each pair of ports, the
-options reaching the brokers, the enrolment written beside the session key, the session's renewer,
+judge's settings reaching the one judge process and no broker, the brokers listing the callers
+`judge` and `access-review`, the admitted-keys file, the banner's judge line, the options reaching
+the brokers and the judge, the enrolment written beside the session key, the session's renewer,
 the usage error, and the cleanup stopping everything it started — with no real Postgres, no network
 and no Go build; CI runs it in the `envoy-go-checks` job
 (`.github/workflows/ci-job-envoy-go-checks.yaml`).
@@ -268,6 +884,41 @@ needs what `dev-airlock.sh` needs, takes the stack's start plus about five minut
 and is not part of CI. Without the renewer, the second call is refused 407 "grant is
 expired, revoked, or its session ended".
 
+## judge-check.sh runtime
+
+`judge-check.sh runtime` starts compiled brokers, `cipher-judge`, `agent-secrets`, fronts and controlled upstreams on one isolated database.
+Set `DEV_BROKER_POSTGRES_URL` to a test server, never a live session store.
+The selector runs replay and hostile cases, person handovers, fixed issue and target checks, target-confined calls, held-verdict races and offline evidence projection.
+The model stand counts requests independently and accepts a configurable answer delay.
+The race cases use 10 seconds, below the judge's 20-second model-call bound.
+The fixture seeder, `dev-airlock-stands seed-person-decisions --database-url URL --key NAME --days 31`, takes the stack broker's environment and creates person decisions through the real request machine.
+It restores the database's audit timestamp default before returning.
+
+The evidence scenario uses `dev-airlock.sh --audit-export` and the shared `internal/gcstest` Cloud Storage stand.
+It waits two export rounds after the call window and retains the exporter's horizon lines with the broker's call and process lines.
+It copies the immutable objects with their `listing.txt`, classifies the policy identity and fingerprints printed by the broker commands, and compares projected forwarded calls with independent upstream receipts.
+The missing-last-index control removes the last listed index needed by the report's upper fence, not a later index beyond the window.
+The projector's off-target finding checks the target kind's confined route as well as its resource.
+The resource-free Azure token exchange causes no off-target finding when its route is confined and it names no resource.
+The report's `on_target` field still records only whether `resolved_resource` is in the grant's `target_resources`.
+Builds are serial and each keeps its peak RSS: `/usr/bin/time -v` when that binary is installed, else `.github/scripts/go-cpu-exec.py`'s wait4 `ru_maxrss` in KiB, which is the same kind of peak, the largest single process of the build and not the sum of its processes.
+A passing selector run proves only the reachable scenarios `1 2 3 5 6 7` and their causal controls.
+It prints a reachable-only summary, not a complete `c-runtime` pass.
+Scenario 4, its four reserved rows and candidate-profile replay remain held on the separate narrowed-profile work.
+The `reserved-dispatch-decision` baseline and refusal still need the real answer path and Dispatch client wire.
+A full `c-runtime` pass requires all seven scenarios, all four reserved rows and their completeness gate.
+
+Run the harness in its own process group so its stack cleanup cannot signal sibling checks:
+
+```bash
+GOFLAGS=-p=1 GOMAXPROCS=1 GOMEMLIMIT=900MiB \
+  DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" \
+  setsid --wait bash -c 'set -m; bash scripts/judge-check.sh runtime & wait "$!"'
+bash scripts/judge-check.test.sh
+```
+
+`judge-check.test.sh` tests the reachable-scenario and reserved-row completeness guard without starting a stack.
+
 ## proxy-chain-check.sh
 
 Runs the checks of the proxy's chain on the local stack (`dev-airlock.sh --one-broker`)
@@ -278,9 +929,9 @@ clock with `openssl s_client` under `agent-secrets`, through the grant's own pro
 verifying the chain the broker presented against the test root alone at that moment
 (`-attime`). A step that needs another broker starts one beside the stack's, with the stack
 broker's environment (`lib/exec-env.sh`), and points the two fronts at it. The stack's start, its
-banner reading and the extra-broker launch are `lib/check-stack.sh`, which `judge-check.sh`
-sources too; `judge-check.test.sh` tests that file, with no stack, and that `judge-check.sh`'s
-report of a run that evaluated no property says `UNKNOWN` and fails.
+banner reading and the extra-broker and extra-judge launches are `lib/check-stack.sh`, which
+`judge-check.sh` sources too; `judge-check.test.sh` tests that file, with no stack, and that
+`judge-check.sh`'s report of a run that evaluated no property says `UNKNOWN` and fails.
 
 ```bash
 DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" packages/envoy/scripts/proxy-chain-check.sh [k27|k21|compat]
@@ -291,10 +942,11 @@ DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" packages/envoy/scripts/proxy-chain
   the call succeeds; with the `ca` stand failing from day 4, the leaf at 6 days and 12 hours
   ends no later than the old intermediate; when the stand answers again the broker logs a
   new intermediate; a second process is not ready while the stand fails; a broker rolled onto
-  a profiles file with a new host before the stand's policy names it is not ready, and after
-  the policy is applied the call to the new host succeeds. Its negative control is a broker
-  with `BROKER_PROXY_TEST_RENEWAL_MARGIN=0s`, which at 5 days and 1 minute still signs with its
-  first intermediate and logs no renewal.
+  a profiles file with a new host, at the generation after the stack's, before the stand's policy
+  names it is not ready, and after the policy is applied the call to the new host succeeds. From
+  that roll on, the stack's own broker, at the stack's generation, answers `503 POLICY_STALE`, and
+  no step calls it. Its negative control is a broker with `BROKER_PROXY_TEST_RENEWAL_MARGIN=0s`,
+  which at 5 days and 1 minute still signs with its first intermediate and logs no renewal.
 - `k21`: a broker whose mounted `BROKER_AIRLOCK_CA_CERT_FILE` and `BROKER_AIRLOCK_CA_KEY_FILE`
   are an intermediate and its chain to its root starts, ready, and signs a leaf a client
   verifies against the root alone; its control, the same intermediate with no chain, is
@@ -316,7 +968,8 @@ and the run's work directory up.
 errors, `call`'s reading of a transcript shaped like `openssl s_client -showcerts` output, holding
 a chain made there (the client's exit, the HTTP status, the certificates presented, the leaf's
 start and end and the signer's serial), the reading of a broker's `proxy intermediate` lines, the
-clock file, and a report
+clock file, the profiles file step 6 rolls onto (the stack's with the new host, at the generation
+after the stack's), and a report
 that evaluated nothing saying UNKNOWN. CI runs it in the `envoy-go-checks` job.
 
 ## airlock-check.sh
@@ -344,9 +997,14 @@ minutes of connections and two stacks, about twenty-five minutes in all; `k47` b
 two control brokers and takes about ten; every other check takes a few minutes.
 
 `k8` runs `envoy-broker profiles check <copy> --against <the head's file> --secrets-json
-<store list>` on ten copies of the stack's profiles file, the store list being the fake
-store's tags in `gcloud secrets list`'s form, since a profile with no `proxy` string takes
-its kind from its source's tag and the check answers 3 without them: a kind with no host,
+<store list> --config <descriptor> --against-config <descriptor>` on ten copies of the stack's
+profiles file, each but the one that is no JSON at the head's generation plus one, as a changed
+file must be. The store list is the fake store's tags in `gcloud secrets list`'s form, since a
+profile with no `proxy` string takes its kind from its source's tag and the check answers 3
+without them, and the descriptor, on both sides, is the one `envoy-broker policy-config
+descriptor` makes of the stack broker's own settings, since the copies change the profiles file
+alone and the check answers 3 at an equal generation without it; a descriptor the broker cannot
+make, or one with no digest, fails the check there. The copies are a kind with no host,
 a kind's new host, header and variable, a kind's changed `fields` (an `UNKNOWN:` line: the
 named-fields slice builds them), a new row of a kind's `allow`, a new row of a profile's
 `allow` inside its kind's, a kind removed, a kind naming a secret, and a file that is no
@@ -414,12 +1072,14 @@ broker reads its input's name by (lower-cased, each underscore a hyphen). These 
 identify the consumer's existing broker names and account; they do not rename the
 operator's logins. `bash packages/envoy/scripts/airlock-check.test.sh` calls the k7
 fixture, GitHub admin and Google consumer boundary directly under fakes. It checks
-required inputs, fake broker rules, store names, the name and reason each nested
+required inputs, fake broker rules, the k7 broker's profiles file at the generation after
+the stack's and the policy of its hosts posted to the `ca` stand, store names, the name and
+reason each nested
 `agent-secrets` call asks with, and consumer results without starting a stack, k8's
 broker start on its own, k6's login steps (the login, the command's exit status and
 the removal of their directory, after a TERM too), k6's az wrapper with an az shim
 first on PATH (a shim that looks az up on PATH again must reach the real az, not the
-wrapper), `approve_record` against a `python3` stand-in of the broker's approval page: it must post back every `printed` and every `profile_digest` field of a page that prints two records, and the same helper without either is refused 403; the file's own EXIT trap, run in a shell of its own under `set -euo pipefail` with a stand-in that is still running and one that has already exited: the shell must end with its own status, 0 or 1, must have stopped the stand-in, and must remove its work directory. It also runs `k47`'s readers (the kind, the broker's lines, the Admin API stand's and the exchange's records, the token search, the `--secrets-json` list and the two control edits) and `k8`'s copies on fixtures, each with a control the reader must catch, and holds the verdict to exit 3 for a run with an `UNKNOWN:` or `DEFERRED:` property or none judged.
+wrapper), `approve_record` against a `python3` stand-in of the broker's approval page: it must post back every `printed` and every signed `scope_digest` field of a page that prints two records, and the same helper without either is refused `403 PAGE_TOKEN_INVALID`; the page's `503 POLICY_STALE` answer, which `approve_record` answers 1 after one post and the run's `policy_stale_approvals` fails naming the record, and the same helper without that reading, which fails nothing; the file's own EXIT trap, run in a shell of its own under `set -euo pipefail` with a stand-in that is still running and one that has already exited: the shell must end with its own status, 0 or 1, must have stopped the stand-in, and must remove its work directory. It also runs `k47`'s readers (the kind, the broker's lines, the Admin API stand's and the exchange's records, the token search, the `--secrets-json` list and the two control edits) and `k8`'s copies, each at the head's generation plus one, its store list without a kind's proxy tags (`k8_untagged`) and its settings file (`k8_settings_json`) on fixtures, each with a control the reader must catch, and `k8`'s descriptor step (`k8_descriptor`) on a stand-in broker whose descriptor command answers, fails, or writes no digest, the last two of which fail the check; and it holds the verdict to exit 3 for a run with an `UNKNOWN:` or `DEFERRED:` property or none judged.
 
 The programs the checks drive are files, not text a run writes out. The three Go
 clients are subcommands of `cmd/dev-proxy-stands`, the binary `dev-broker.sh`
@@ -448,14 +1108,22 @@ none of them can be missing a setting `dev-airlock.sh` gave the stack's. `k7` go
 furthest with that device: its names are the consumers' own and its hosts are the real
 services, so its broker has the stack's whole environment with its profiles file, its two
 ports and its public URL changed, and both `AGENT_SECRETS_URL` and the grant's proxy
-point at it. `k5`'s control is a second stack under `--keep-values`, `k6`'s a second
-stack under `--no-kind`, and `k9`'s a second stack under `--idle-seconds 60`.
+point at it. Its profiles file is the stack's with the consumers' kinds added, at the
+generation after the stack's: its first load commits that generation as the policy head,
+and from then on the stack's own brokers answer `503 POLICY_STALE` to every request,
+decision and release, so every step after it goes through this broker. Before it starts,
+the `ca` stand is given that file's hosts as its policy, as a deploy applies the pool's
+issuance policy before a roll, and the broker is ready once it logs its intermediate: a
+broker takes only an intermediate that permits exactly its own bound hosts, and one with
+none completes no TLS handshake on its proxy port. `k5`'s control is a second stack under
+`--keep-values`, `k6`'s a second stack under `--no-kind`, and `k9`'s a second stack under
+`--idle-seconds 60`.
 
 `k6` approves its own human-tier grant the way a person does: a pod session has no
 operator, so the run signs in at the stack's issuer, which signs the approver in with
 no page to fill, reads the request's page and posts the decision back with an `Origin`
-header and each profile fingerprint the page printed, without which the broker refuses
-the approval as one whose profile changed. `k9` runs each broker with `GOMAXPROCS=1`
+header and each `printed` record and signed `scope_digest` the page printed, without which the
+broker refuses the form `403 PAGE_TOKEN_INVALID`. `k9` runs each broker with `GOMAXPROCS=1`
 by exporting it into the environment it starts the stack with, since `dev-airlock.sh`
 has no option for it, and reads each
 broker's CPU time from `utime` and `stime` in `/proc/<pid>/stat` and its peak memory
@@ -547,7 +1215,7 @@ DEV_BROKER_PROFILES_WITHOUT_NAMESPACES=1 scripts/github-profile-check.sh`. It ne
 later, jq, go and setsid, and a machine that
 lets this user bind port 443 of a loopback address, as a Legion pod does; elsewhere the stand-in
 cannot bind it and the run is `UNKNOWN`. It takes a few minutes once Go's build cache
-holds the stack's binaries; on a cold cache it waits for `dev-broker.sh`'s six builds
+holds the stack's binaries; on a cold cache it waits for `dev-broker.sh`'s seven builds
 under a bound of their own, up to 30 minutes. The stack runs in a session of its own and
 is stopped as one process group, so a stop during the build ends that build with the
 stack.

@@ -1,4 +1,5 @@
 {
+  "generation": 1,
   "kinds": [
     {
       "name": "github",
@@ -140,6 +141,7 @@
     },
     {
       "name": "LEGION_IMPLEMENT_APP",
+      "tier": "human",
       "requesters": ["owner@example.com"],
       "github": {
         "accounts": ["cybermonklabs", "sjawhar", "example-org"],
@@ -161,6 +163,7 @@
     {
       "name": "LEGION_IMPLEMENT_APP_READ",
       "source": "LEGION_IMPLEMENT_APP",
+      "tier": "human",
       "requesters": ["owner@example.com"],
       "github": {
         "accounts": ["cybermonklabs", "sjawhar", "example-org"],

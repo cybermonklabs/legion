@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
@@ -23,7 +24,7 @@ func newAirlockFixture(t *testing.T, file string) (m *Machine, enrollmentID stri
 	enrollmentID, requesterKey = newEnrollment(t, st, "session", "box-a-"+t.Name(), new(fixtureOperator), nil)
 	m = &Machine{
 		Store:             st,
-		Policy:            policytest.ProfiledCurrent(t, local, file, fixtureService),
+		Policy:            policytest.BoundProfiled(t, local, st, file, fixtureService),
 		Secrets:           local,
 		PendingTTL:        12 * time.Hour,
 		Audience:          testAudience,
@@ -40,15 +41,33 @@ func newAirlockFixture(t *testing.T, file string) (m *Machine, enrollmentID stri
 // broker no other way.
 func rollProfiles(t *testing.T, m *Machine, file string) {
 	t.Helper()
-	m.Policy = policytest.ProfiledCurrent(t, fixtureStore(m), file, fixtureService)
+	m.Policy = policytest.Roll(t, m.Policy, fixtureStore(m), m.Store, file, fixtureService)
 }
 
 // proxied is the profiles file of policytest.Kinds holding, for each of names, a profile of that
 // stored secret's own name behind kind, which its proxy string names.
 func proxied(kind string, names ...string) string {
+	return proxiedProfiles(kind, "", names...)
+}
+
+// judgedProxied is proxied for names a test gives judge tier (policytest.Judged): each profile
+// declares the kind of target a request for it names, the GitHub repository policytest.Judged
+// tags its source with, since a judge-tier profile declares its own target kind or the load
+// refuses it (policy.ReasonJudgeScopeNoTarget).
+func judgedProxied(kind string, names ...string) string {
+	return proxiedProfiles(kind, record.TargetGitHubRepository, names...)
+}
+
+// proxiedProfiles is the profiles file of proxied and judgedProxied: for each of names, a profile
+// of its own name behind kind, declaring target as its target kind where target is not "".
+func proxiedProfiles(kind, target string, names ...string) string {
 	profiles := make([]string, len(names))
 	for i, name := range names {
-		profiles[i] = `{"name": "` + name + `", "proxy": "` + kind + `"}`
+		profile := `{"name": "` + name + `", "proxy": "` + kind + `"`
+		if target != "" {
+			profile += `, "target": "` + target + `"`
+		}
+		profiles[i] = profile + "}"
 	}
 	return policytest.KindsFile(profiles...)
 }

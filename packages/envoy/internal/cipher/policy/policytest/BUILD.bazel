@@ -2,13 +2,21 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "policytest",
-    srcs = ["policytest.go"],
+    srcs = [
+        "policytest.go",
+        "revisions.go",
+        "stores.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/policy/policytest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/policyrev",
+        "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/secretstore",
         "//packages/envoy/internal/cipher/secretstore/memory",
+        "//packages/envoy/internal/cipher/store",
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
     ],

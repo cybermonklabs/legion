@@ -70,7 +70,7 @@ func TestATargetNeverWidensAWord(t *testing.T) {
 	enrollmentID, key := newEnrollment(t, st, "session", "box-a-"+t.Name(), new(otherPerson), nil)
 	m := &Machine{
 		Store:      st,
-		Policy:     policytest.Current(t, local),
+		Policy:     policytest.BoundCurrent(t, local, st),
 		Secrets:    local,
 		PendingTTL: 12 * time.Hour,
 		Audience:   testAudience,
@@ -186,7 +186,7 @@ func targetFixture(t *testing.T, tier, file string) (*Machine, string, *ecdsa.Pr
 	if file == "" {
 		file = policytest.ProfilesFile(policytest.AppProfile("APP_KEY"))
 	}
-	m.Policy = policytest.ProfiledCurrent(t, fixtureStore(m), file, fixtureService)
+	m.Policy = policytest.Roll(t, m.Policy, fixtureStore(m), m.Store, file, fixtureService)
 	return m, enrollmentID, key
 }
 
@@ -501,5 +501,203 @@ func TestAReleaseMintsTheTargetsScope(t *testing.T) {
 				t.Fatalf("the minter was asked for %+v, want the target's scope %+v", asked, want)
 			}
 		})
+	}
+}
+
+// The locations of R12's kinds beyond GitHub's that these tests sign: two resources of each kind.
+const (
+	azureRGA     = "https://management.azure.com/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-a"
+	azureRGB     = "https://management.azure.com/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-b"
+	googlePA     = "https://cloudresourcemanager.googleapis.com/projects/p-a"
+	googlePB     = "https://cloudresourcemanager.googleapis.com/projects/p-b"
+	tailscaleDA  = "https://api.tailscale.com/api/v2/device/1001"
+	tailscaleDB  = "https://api.tailscale.com/api/v2/device/1002"
+	gitHubTarget = "https://github.com/acme/widgets"
+)
+
+// kindedSecret is a plain secret of the fixture's operator that declares the target kind kind
+// (policy.TagTarget), none for "".
+func kindedSecret(name, tier, kind string) memory.Secret {
+	s := policytest.Secret(name, fixtureOperator, tier, strings.ToLower(name)+"-v1")
+	if kind != "" {
+		s.Tags[policy.TagTarget] = kind
+	}
+	return s
+}
+
+// TestATargetOfEachKindIsTakenOnlyByItsDeclaredKind: checkTarget takes a target of the kind a
+// name declares (policy.TagTarget), for each of R12's four kinds, and records it: a GitHub one in
+// target_account and target_repositories, any other in target_locations. A target of another kind
+// than the one a name declares, and a target of a kind beyond GitHub's for a name that declares
+// none, are refused ErrTargetRefused before anything is written, naming the kind. A request with
+// no target is refused nowhere at Create: the judge hands one for a judged name to its person.
+func TestATargetOfEachKindIsTakenOnlyByItsDeclaredKind(t *testing.T) {
+	t.Parallel()
+	m, enrollmentID, key, _ := newFixture(t)
+	retag(t, m,
+		kindedSecret("GITHUB_KINDED", policy.TierAgent, record.TargetGitHubRepository),
+		kindedSecret("AZURE_KINDED", policy.TierAgent, record.TargetAzureResourceGroup),
+		kindedSecret("GOOGLE_KINDED", policy.TierAgent, record.TargetGoogleProject),
+		kindedSecret("TAILSCALE_KINDED", policy.TierAgent, record.TargetTailscaleDevice),
+	)
+	rows := []struct {
+		name, location string
+	}{
+		{"GITHUB_KINDED", gitHubTarget},
+		{"AZURE_KINDED", azureRGA},
+		{"GOOGLE_KINDED", googlePA},
+		{"TAILSCALE_KINDED", tailscaleDA},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			granted, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, row.name, row.location), "")
+			if err != nil || granted.GrantID == nil {
+				t.Fatalf("Create(%s --target %s) = %+v, %v; want a grant", row.name, row.location, granted, err)
+			}
+			var account *string
+			var repositories, locations []string
+			if err := m.Store.Pool.QueryRow(t.Context(), `select target_account, target_repositories, target_locations from request_secrets where request_id=$1`, granted.ID).Scan(&account, &repositories, &locations); err != nil {
+				t.Fatalf("read the recorded target: %v", err)
+			}
+			if row.name == "GITHUB_KINDED" {
+				if account == nil || *account != "acme" || !slices.Equal(repositories, []string{"widgets"}) || locations != nil {
+					t.Fatalf("request_secrets records %v %q %q; want acme, [widgets] and no target_locations", account, repositories, locations)
+				}
+			} else if account != nil || repositories != nil || !slices.Equal(locations, []string{row.location}) {
+				t.Fatalf("request_secrets records %v %q %q; want no GitHub columns and target_locations [%s]", account, repositories, locations, row.location)
+			}
+			for _, other := range rows {
+				if other.name == row.name {
+					continue
+				}
+				refused, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, row.name, other.location), "")
+				if !errors.Is(err, ErrTargetRefused) || !strings.Contains(err.Error(), "takes a target of kind") || refused.ID != "" {
+					t.Errorf("Create(%s --target %s) = %+v, %v; want ErrTargetRefused naming the kind it takes", row.name, other.location, refused, err)
+				}
+			}
+			if plain, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, row.name), ""); err != nil || plain.GrantID == nil {
+				t.Errorf("Create(%s) with no target = %+v, %v; want a grant", row.name, plain, err)
+			}
+		})
+	}
+	for _, location := range []string{azureRGA, googlePA, tailscaleDA} {
+		refused, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "AUTO_TOKEN", location), "")
+		if !errors.Is(err, ErrTargetRefused) || !strings.Contains(err.Error(), "declares no target kind") || refused.ID != "" {
+			t.Errorf("Create(AUTO_TOKEN --target %s) = %+v, %v; want ErrTargetRefused saying AUTO_TOKEN declares no target kind", location, refused, err)
+		}
+	}
+	if refused, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "AUTO_TOKEN", gitHubTarget), ""); !errors.Is(err, ErrTargetRefused) || !strings.Contains(err.Error(), "no github block") || refused.ID != "" {
+		t.Errorf("Create(AUTO_TOKEN --target acme/widgets) = %+v, %v; want ErrTargetRefused, as before, for a name with no github block and no kind", refused, err)
+	}
+}
+
+// TestAGrantIsReusedOnlyForTheSameTargetLocations: a session that asks again for a name it holds a
+// live grant of, for each of R12's kinds beyond GitHub's, gets that grant back only for the same
+// location (request_secrets.target_locations, sameTarget): another resource of the kind, and no
+// target, are new requests with grants of their own. A second ask of a human-tier name while the
+// first waits joins it only for the same location; another is refused ErrRequestPending.
+func TestAGrantIsReusedOnlyForTheSameTargetLocations(t *testing.T) {
+	t.Parallel()
+	m, enrollmentID, key, _ := newFixture(t)
+	retag(t, m,
+		kindedSecret("AZURE_KINDED", policy.TierAgent, record.TargetAzureResourceGroup),
+		kindedSecret("GOOGLE_KINDED", policy.TierAgent, record.TargetGoogleProject),
+		kindedSecret("TAILSCALE_KINDED", policy.TierAgent, record.TargetTailscaleDevice),
+		kindedSecret("PENDING_KINDED", policy.TierHuman, record.TargetGoogleProject),
+	)
+	for _, row := range []struct{ name, a, b string }{
+		{"AZURE_KINDED", azureRGA, azureRGB},
+		{"GOOGLE_KINDED", googlePA, googlePB},
+		{"TAILSCALE_KINDED", tailscaleDA, tailscaleDB},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			grants := map[string]string{}
+			for _, ask := range []struct {
+				label     string
+				locations []string
+			}{{"a", []string{row.a}}, {"b", []string{row.b}}, {"none", nil}} {
+				request, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, row.name, ask.locations...), "")
+				if err != nil || request.GrantID == nil {
+					t.Fatalf("Create(%s, %s) = %+v, %v; want a grant", row.name, ask.label, request, err)
+				}
+				for other, grant := range grants {
+					if grant == *request.GrantID {
+						t.Fatalf("Create(%s, %s) got the grant of %s back; want a grant of its own", row.name, ask.label, other)
+					}
+				}
+				grants[ask.label] = *request.GrantID
+				again, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, row.name, ask.locations...), "")
+				if err != nil || again.GrantID == nil || *again.GrantID != grants[ask.label] {
+					t.Fatalf("Create(%s, %s) again = %+v, %v; want its live grant %s back", row.name, ask.label, again, err, grants[ask.label])
+				}
+			}
+		})
+	}
+
+	first, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "PENDING_KINDED", googlePA), "")
+	if err != nil || first.State != "pending" {
+		t.Fatalf("Create(PENDING_KINDED --target p-a) = %+v, %v; want it pending", first, err)
+	}
+	if joined, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "PENDING_KINDED", googlePA), ""); err != nil || joined.ID != first.ID || !joined.Coalesced {
+		t.Fatalf("Create(PENDING_KINDED --target p-a) again = %+v, %v; want it joined to %s", joined, err, first.ID)
+	}
+	if other, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "PENDING_KINDED", googlePB), ""); !errors.Is(err, ErrRequestPending) || other.ID != "" {
+		t.Fatalf("Create(PENDING_KINDED --target p-b) = %+v, %v; want ErrRequestPending, not the request of another target", other, err)
+	}
+}
+
+// TestAReleaseCarriesItsTargetLocations: a release of a grant whose request names a target of a
+// kind beyond GitHub's answers that location as its locations, read back from
+// request_secrets.target_locations, which Create wrote, as a GitHub target's are read back from
+// its account and repositories; a grant of no target answers none. A location the store holds that
+// no request could sign is refused rather than released.
+func TestAReleaseCarriesItsTargetLocations(t *testing.T) {
+	t.Parallel()
+	m, enrollmentID, key, _ := newFixture(t)
+	retag(t, m,
+		kindedSecret("AZURE_KINDED", policy.TierAgent, record.TargetAzureResourceGroup),
+		kindedSecret("GOOGLE_KINDED", policy.TierAgent, record.TargetGoogleProject),
+		kindedSecret("TAILSCALE_KINDED", policy.TierAgent, record.TargetTailscaleDevice),
+		kindedSecret("GITHUB_KINDED", policy.TierAgent, record.TargetGitHubRepository),
+	)
+	for _, row := range []struct {
+		name      string
+		locations []string
+	}{
+		{"AZURE_KINDED", []string{azureRGA}},
+		{"GOOGLE_KINDED", []string{googlePB}},
+		{"TAILSCALE_KINDED", []string{tailscaleDA}},
+		{"GITHUB_KINDED", []string{gitHubTarget}},
+		{"TAILSCALE_KINDED", nil},
+	} {
+		request, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, row.name, row.locations...), "")
+		if err != nil || request.GrantID == nil {
+			t.Fatalf("Create(%s %q) = %+v, %v; want a grant", row.name, row.locations, request, err)
+		}
+		release, err := m.Values(t.Context(), *request.GrantID, enrollmentID, ReleaseCall{})
+		if err != nil || !slices.Equal(release.Locations, row.locations) {
+			t.Fatalf("Values of %s %q = %+v, %v; want the release to answer the locations %q", row.name, row.locations, release, err, row.locations)
+		}
+		if row.locations == nil {
+			continue
+		}
+		var created map[string]any
+		if err := m.Store.Pool.QueryRow(t.Context(), `select detail from audit where request_id=$1 and kind='request.created'`, request.ID).Scan(&created); err != nil {
+			t.Fatalf("read the request.created row: %v", err)
+		}
+		if frozen, _ := created["target_locations"].([]any); len(frozen) != 1 || frozen[0] != row.locations[0] {
+			t.Fatalf("request.created froze target_locations %v; want %q", created["target_locations"], row.locations)
+		}
+	}
+
+	request, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "AZURE_KINDED", azureRGB), "")
+	if err != nil || request.GrantID == nil {
+		t.Fatalf("Create(AZURE_KINDED --target rg-b) = %+v, %v; want a grant", request, err)
+	}
+	if _, err := m.Store.Pool.Exec(t.Context(), `update request_secrets set target_locations = $2 where request_id = $1`, request.ID, []string{strings.ToUpper(azureRGB)}); err != nil {
+		t.Fatalf("break the recorded location: %v", err)
+	}
+	if release, err := m.Values(t.Context(), *request.GrantID, enrollmentID, ReleaseCall{}); err == nil || len(release.Values) != 0 {
+		t.Fatalf("Values of a grant whose stored location no request could sign = %+v, %v; want a refusal and no value", release, err)
 	}
 }

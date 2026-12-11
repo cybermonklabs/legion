@@ -1,0 +1,14 @@
+# check: c-legacy-backfill
+# must fail: backfill-null-eligibility
+# Mistake every legacy NULL for an explicitly factless event.
+--- a/packages/envoy/internal/cipher/store/audit_backfill.go
++++ b/packages/envoy/internal/cipher/store/audit_backfill.go
+@@ -344,7 +344,7 @@
+ 		key := factsKey{enrollmentID: c.EnrollmentID, requestID: c.RequestID}
+ 		raw, seen := encoded[key]
+ 		switch {
+-		case key == (factsKey{}):
++		case key == (factsKey{}) || len(candidates) > 0:
+ 			raw = "{}"
+ 		case !seen:
+ 			joined, err := projectFacts(ctx, tx, []factsKey{key})

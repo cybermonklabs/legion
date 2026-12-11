@@ -1,0 +1,521 @@
+//go:build multiprocess
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/store/advisory"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+type deployedLock struct {
+	name, flow, file, statement, expression string
+}
+
+// Every row names the actual HTTP/boot/helper flow, not just a call of the new
+// lock helper. The literal statements are checked against the archived source.
+var deployedLocks = []deployedLock{
+	{"migrate", "broker boot", "internal/cipher/store/store.go", "select pg_advisory_xact_lock($1)", "$1::bigint"},
+	{"serving", "first serving beat after an outage", "internal/cipher/enroll/serving.go", "select pg_advisory_xact_lock($1)", "$1::bigint"},
+	{"launcher-key", "POST /v1/launcher-credentials/token", "internal/cipher/oauthstore/store.go", "select pg_advisory_xact_lock(hashtextextended('launcher-key ' || $1, 0))", "hashtextextended('launcher-key ' || $1, 0)"},
+	{"pending-names", "POST /v1/requests requiring a person", "internal/cipher/requests/machine_state.go", "select pg_advisory_xact_lock(hashtextextended($1, 0))", "hashtextextended($1, 0)"},
+	{"session", "POST /v1/enrollments adopting a carried session", "internal/cipher/store/session_lock.go", "select pg_advisory_xact_lock(hashtextextended($1, 0))", "hashtextextended($1, 0)"},
+	{"person-subject", "signed-in approval-page POST /approve decision", "internal/cipher/store/person_subject.go", "select pg_advisory_xact_lock(hashtextextended('person-subject:' || $1, 0))", "hashtextextended('person-subject:' || $1, 0)"},
+	{"project-standing", "request for a project Dispatch answers missing", "internal/cipher/store/project_standing.go", "select pg_advisory_xact_lock(hashtextextended($1, 0))", "hashtextextended($1, 0)"},
+	{"storetest-template", "release's real storetest.URL bootstrap on postgres with no matching template", "internal/cipher/store/storetest/storetest.go", "select pg_advisory_lock(hashtext($1))", "hashtext($1)"},
+}
+
+func TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass(t *testing.T) {
+	t.Parallel()
+	if !auditChild() {
+		runAuditScenario(t, "locks")
+		return
+	}
+	in := childInputs(t)
+	e := openAuditEvidence(t, in)
+	selected := runtimeProperties(t, "cross-release-lock-exclusion", "advisory-try-hold-bounded")
+	requireLockServer(t)
+	module := filepath.Join(in.source, "packages/envoy")
+	if selected["advisory-try-hold-bounded"] {
+		status, observed := runtimeTargetTests(t, module, "./internal/cipher/store/advisory", []string{"TestTryHoldNeverWaitsAndReleasesWhatItTook"}, map[string][]string{"TestTryHoldNeverWaitsAndReleasesWhatItTook": {"contended TryHold =", "contended TryHold took"}}, nil)
+		if status == auditUnknown {
+			e.unknown("advisory-try-hold-bounded", "real-postgres-target", "nonblocking contention returns nil,false,nil", fieldsOf(observed))
+		} else {
+			e.judge("advisory-try-hold-bounded", "real-postgres-target", status == auditPass, "nonblocking contention returns nil,false,nil; acquisition visible on caller PID, explicit release and repeated-release error", observed)
+		}
+	}
+	if !selected["cross-release-lock-exclusion"] {
+		e.record("", "scenario-complete", auditPass, "all requested observations finished", "complete")
+		return
+	}
+	builds := lockReleases{releasePair: releaseBuilds(t), evidence: e}
+	builds.Head.Broker = in.broker
+	builds.Head.Module = module
+	builds.Base.Bootstrap = buildStoretestBootstrap(t, builds.Base)
+	builds.Head.Bootstrap = buildStoretestBootstrap(t, builds.Head)
+	complete := true
+	seen := map[string]bool{}
+	for _, site := range deployedLocks {
+		if seen[site.name] {
+			t.Fatalf("duplicate cross-release row %s", site.name)
+		}
+		seen[site.name] = true
+		site.expression = legacyLockSQL(t, builds.Base.Module, site)
+		for _, build := range []releaseBuild{builds.Head, builds.Base} {
+			if !t.Run(site.name+"/"+build.Name, func(t *testing.T) {
+				t.Logf("flow: %s; running %s %s, holder computed by the other release", site.flow, build.Name, build.Commit)
+				if site.name == "storetest-template" {
+					excludeStoretestBootstrap(t, builds, build, site)
+					return
+				}
+				excludeProductionLock(t, builds, build, site)
+			}) {
+				complete = false
+			}
+		}
+	}
+	for _, class := range advisory.Classes() {
+		if class.Name != "migration-runner" && !seen[class.Name] {
+			t.Errorf("no real cross-release flow for %s", class.Name)
+		}
+	}
+	if len(seen) != 8 {
+		t.Fatalf("cross-release table covers %d classes, want all eight", len(seen))
+	}
+	if !complete {
+		e.unknown("cross-release-lock-exclusion", "eight-class-table", "every actual release flow completes", "one flow failed before its lock comparison completed")
+		return
+	}
+	e.record("", "scenario-complete", auditPass, "all eight classes exercised in both real releases", "complete")
+}
+
+// lockReleases is the release pair this test compares, with the evidence each class's
+// exclusion is recorded in.
+type lockReleases struct {
+	releasePair
+	evidence *auditEvidence
+}
+
+func requireLockServer(t *testing.T) string {
+	t.Helper()
+	raw := os.Getenv(storetest.DatabaseURLEnv)
+	if raw == "" {
+		t.Fatal("BROKER_TEST_DATABASE_URL is required; cross-release proof cannot skip")
+	}
+	return raw
+}
+
+func legacyLockSQL(t *testing.T, module string, site deployedLock) string {
+	t.Helper()
+	file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(module, site.file), nil, 0)
+	if err == nil {
+		found := false
+		ast.Inspect(file, func(node ast.Node) bool {
+			literal, ok := node.(*ast.BasicLit)
+			if !ok || literal.Kind != token.STRING {
+				return true
+			}
+			text, err := strconv.Unquote(literal.Value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found = found || text == site.statement
+			return true
+		})
+		if found {
+			return site.expression
+		}
+	}
+	// The next release's merge base includes this producer. Read that release's
+	// actual registry, rather than requiring SQL at a site that now calls it.
+	registry, err := parser.ParseFile(token.NewFileSet(), filepath.Join(module, "internal/cipher/store/advisory/advisory.go"), nil, 0)
+	if err != nil {
+		t.Fatalf("%s: cannot read the archived lock site or its canonical registry: %v", site.name, err)
+	}
+	expression, matches := "", 0
+	ast.Inspect(registry, func(node ast.Node) bool {
+		call, ok := node.(*ast.CallExpr)
+		if !ok || len(call.Args) != 4 {
+			return true
+		}
+		callee, ok := call.Fun.(*ast.Ident)
+		if !ok || callee.Name != "class" {
+			return true
+		}
+		name, nameOK := call.Args[0].(*ast.BasicLit)
+		sql, sqlOK := call.Args[2].(*ast.BasicLit)
+		if !nameOK || !sqlOK || name.Kind != token.STRING || sql.Kind != token.STRING {
+			return true
+		}
+		className, nameErr := strconv.Unquote(name.Value)
+		value, valueErr := strconv.Unquote(sql.Value)
+		if nameErr == nil && valueErr == nil && className == site.name {
+			expression = value
+			matches++
+		}
+		return true
+	})
+	if matches != 1 || expression == "" {
+		t.Fatalf("%s: archived registry has %d matching class expressions; no compatibility row may skip", site.name, matches)
+	}
+	return expression
+}
+
+// withOtherReleaseLock holds the merge-base SQL against head, and the head's
+// named constructor against the base. Both directions must show a real advisory
+// waiter behind this exact holder, in this database, before the lock is freed.
+// login, when not "", is the only login whose backends count as that waiter: a
+// server-wide key can have waiters of other processes on the server.
+//
+// flow runs on the test goroutine, since the real flows fail t on their own errors.
+// The observer that watches for the waiter and then frees the lock runs on a
+// goroutine of its own with its own connection, and fails nothing: it answers what
+// it saw, and the test goroutine judges that.
+func withOtherReleaseLock(t *testing.T, builds lockReleases, build releaseBuild, site deployedLock, dsn, login string, key advisory.Key, args []any, flow func()) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	holder, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The observer may still be freeing the lock on holder when a Fatal in flow ends this
+	// function; the close waits for it.
+	var holderMu sync.Mutex
+	defer func() {
+		holderMu.Lock()
+		defer holderMu.Unlock()
+		_ = holder.Close(context.Background())
+	}()
+	var release func(context.Context) error
+	if build.Name == builds.Head.Name {
+		var number int64
+		if !strings.Contains(site.expression, "$1") {
+			args = nil
+		}
+		if err := holder.QueryRow(ctx, "select ("+site.expression+")::bigint", args...).Scan(&number); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := holder.Exec(ctx, "select pg_advisory_lock($1)", number); err != nil {
+			t.Fatal(err)
+		}
+		release = func(ctx context.Context) error {
+			var held bool
+			if err := holder.QueryRow(ctx, "select pg_advisory_unlock($1)", number).Scan(&held); err != nil {
+				return err
+			}
+			if !held {
+				return fmt.Errorf("legacy holder lost %s", site.name)
+			}
+			return nil
+		}
+	} else {
+		release, err = advisory.Hold(ctx, holder, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	holderPID := int32(holder.PgConn().PID())
+	type lockObservation struct {
+		waited, completedWhileHeld bool
+		waiters                    []int32
+		err                        error
+	}
+	flowDone := make(chan struct{})
+	observed := make(chan lockObservation, 1)
+	go func() {
+		var o lockObservation
+		defer func() { observed <- o }()
+		// Free the lock whatever was seen, so the flow on the test goroutine always ends: a failed
+		// unlock closes the holder's session, which frees it too.
+		defer func() {
+			holderMu.Lock()
+			defer holderMu.Unlock()
+			if err := release(ctx); err != nil {
+				o.err = errors.Join(o.err, err)
+				_ = holder.Close(context.Background())
+			}
+		}()
+		observer, err := pgx.Connect(ctx, dsn)
+		if err != nil {
+			o.err = err
+			return
+		}
+		defer observer.Close(context.Background())
+		o.waited = testwait.Holds(testwait.UntilGiveUp(t), testwait.Poll, func() bool {
+			select {
+			case <-flowDone:
+				o.completedWhileHeld = true
+				return true
+			default:
+			}
+			if err := observer.QueryRow(ctx, `select coalesce(array_agg(distinct w.pid), '{}') from pg_locks w join pg_locks h
+				on h.locktype=w.locktype and h.database=w.database and h.classid=w.classid and h.objid=w.objid and h.objsubid=w.objsubid
+				where h.locktype='advisory' and h.pid=$1 and h.granted and not w.granted and $1=any(pg_blocking_pids(w.pid))
+				and ($2='' or exists(select from pg_stat_activity a where a.pid=w.pid and a.usename=$2))`, holderPID, login).Scan(&o.waiters); err != nil {
+				o.err = err
+				return true
+			}
+			return len(o.waiters) > 0
+		}) && !o.completedWhileHeld && o.err == nil
+	}()
+	// A Fatal in flow still closes flowDone, so the observer stops and frees the lock.
+	func() {
+		defer close(flowDone)
+		flow()
+	}()
+	o := testwait.Receive(t, site.flow+" to finish after release", observed)
+	if o.err != nil {
+		t.Fatalf("%s advisory exclusion observation: %v", site.name, o.err)
+	}
+	if o.completedWhileHeld {
+		runtimeAssertion(t, builds.evidence, "cross-release-lock-exclusion", false, "the real flow waits on the other release's key", map[string]any{"class": site.name, "release": build.Name, "flow": site.flow, "completed_while_held": true})
+		return
+	}
+	if !o.waited {
+		t.Fatalf("%s real flow was never seen waiting on the other release's advisory key before the give-up", site.name)
+	}
+	runtimeAssertion(t, builds.evidence, "cross-release-lock-exclusion", true, "real flow waits behind the other release and completes after release", map[string]any{"class": site.name, "release": build.Name, "flow": site.flow})
+}
+
+func excludeProductionLock(t *testing.T, builds lockReleases, build releaseBuild, site deployedLock) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	dsn := storetest.URL(t)
+	db := connectToBroker(t, dsn)
+	f := newApprovalFixture(t)
+	f.binary = build.Broker
+	var extra []string
+	if site.name == "project-standing" {
+		stand := projectaccesstest.NewServer(t, nil, map[string]string{ada: projectaccess.MemberFull})
+		token := filepath.Join(t.TempDir(), "project-account-token")
+		if err := os.WriteFile(token, []byte(stand.Token), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		extra = []string{"BROKER_PROJECT_ACCESS_URL=" + stand.URL, "BROKER_PROJECT_ACCESS_TOKEN_FILE=" + token}
+		// policy.TagProject, which the loader reads: a secret it tags reaches the request machine's
+		// project check, whose answer that Dispatch holds no such project the broker keeps under the
+		// project-standing lock (store.KeepProjectStanding). Any other tag leaves the secret
+		// untagged, so the request asks Dispatch nothing and takes no lock.
+		content := `{"secrets":[{"name":"` + testSecretsPrefix + `ada-deploy-key","tags":{"owner":"` + ada + `","tier":"human","` + policy.TagProject + `":"MISSING"},"value":"` + approvalSecretValue + `"}]}`
+		if err := os.WriteFile(f.secrets, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := func() *brokerProcess {
+		return f.start(t, dsn, "http://127.0.0.1:0", append(f.signInEnv(), extra...)...)
+	}
+	if site.name == "migrate" {
+		withOtherReleaseLock(t, builds, build, site, dsn, "", advisory.Migrate(), []any{int64(8330001)}, func() { start() })
+		return
+	}
+	if site.name == "serving" {
+		if _, err := db.Exec(ctx, `delete from broker_serving; insert into broker_serving(process,last_serving_at,not_serving_after) values ('00000000-0000-4000-8000-000000000001', clock_timestamp()-interval '2 minutes', interval '15 seconds')`); err != nil {
+			t.Fatal(err)
+		}
+		withOtherReleaseLock(t, builds, build, site, dsn, "", advisory.Serving(), []any{int64(8330019)}, func() {
+			process := start()
+			process.AwaitRecord(t, "broker: gave back the time no broker was serving to every lease still running when the last broker served", nil)
+		})
+		return
+	}
+	process := start()
+	base := "http://" + process.Addr
+	pods := podBroker{t: t, base: base, issuer: f.issuer, key: f.podKey, audience: approvalPodAudience}
+	if site.name == "launcher-key" {
+		key := proofKey(t)
+		thumbprint, err := proof.Thumbprint(&key.PublicKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request, err := record.Sign(key, base, []record.AuthorizationDetail{{Type: record.KindLauncherCredential, Identifier: "registry-launcher", Service: approvalLauncherService}}, "", "", nil, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := map[string]any{"token": f.issuer.Mint(t, f.podKey, f.issuer.Claims(approvalLauncherAccount, approvalPodAudience)), "request": request}
+		withOtherReleaseLock(t, builds, build, site, dsn, "", advisory.LauncherKey(thumbprint), []any{thumbprint}, func() {
+			status, reply := pods.post("/v1/launcher-credentials/token", nil, body)
+			if status != http.StatusOK {
+				t.Fatalf("launcher login = %d %s", status, reply)
+			}
+		})
+		return
+	}
+	launcher := pods.logIn(approvalLauncherService, approvalLauncherAccount)
+	if site.name == "session" {
+		const name = "registry-carried-session"
+		old := pods.enroll(launcher, "registry-old-pod", approvalPodAccount, name)
+		var carry string
+		if err := db.QueryRow(ctx, "select carry_principal from enrollments where id=$1", old.enrollmentID).Scan(&carry); err != nil || carry == "" {
+			t.Fatalf("old session carry %q, %v", carry, err)
+		}
+		data, _ := json.Marshal([]string{"session", name, carry})
+		withOtherReleaseLock(t, builds, build, site, dsn, "", advisory.Session(name, carry), []any{string(data)}, func() { pods.enroll(launcher, "registry-new-pod", approvalPodAccount, name) })
+		return
+	}
+	pod := pods.enroll(launcher, "registry-pod", approvalPodAccount, "")
+	switch site.name {
+	case "pending-names":
+		data, _ := json.Marshal([]string{pod.enrollmentID, approvalSecretName})
+		withOtherReleaseLock(t, builds, build, site, dsn, "", advisory.PendingNames(pod.enrollmentID, approvalSecretName), []any{string(data)}, func() {
+			if reply := pods.ask(pod, approvalSecretName); reply.State != "pending" {
+				t.Fatalf("request = %+v, want pending", reply)
+			}
+		})
+	case "person-subject":
+		pending := pods.ask(pod, approvalSecretName)
+		if pending.RecordID == nil {
+			t.Fatal("approval setup made no record")
+		}
+		browser := ciphertest.NewBrowser(t, base, nil, f.issuer)
+		browser.SignIn(t, *pending.RecordID, ciphertest.Person(ada))
+		form := ciphertest.DecisionForm(t, browser.Page(t, *pending.RecordID).Body, *pending.RecordID)
+		if form == nil {
+			t.Fatal("approval setup offered no decision form")
+		}
+		withOtherReleaseLock(t, builds, build, site, dsn, "", advisory.PersonSubject(ada), []any{ada}, func() {
+			response := browser.FromPage(t, "/approve", ciphertest.Decision(form, "approve"))
+			if response.Status != http.StatusSeeOther || strings.Contains(response.Header.Get("Location"), "refused=") {
+				t.Fatalf("approval decision = %d %s", response.Status, response.Body)
+			}
+		})
+	case "project-standing":
+		withOtherReleaseLock(t, builds, build, site, dsn, "", advisory.ProjectStandingMissing(), []any{"project-standing:missing"}, func() {
+			if reply := pods.ask(pod, approvalSecretName); reply.State != "denied" {
+				t.Fatalf("request for a secret of a project Dispatch answers missing = %+v, want denied", reply)
+			}
+		})
+	default:
+		t.Fatalf("missing executable production flow for %s", site.name)
+	}
+}
+
+func excludeStoretestBootstrap(t *testing.T, builds lockReleases, build releaseBuild, site deployedLock) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	server, err := url.Parse(requireLockServer(t))
+	if err != nil {
+		t.Fatal("BROKER_TEST_DATABASE_URL does not parse")
+	}
+	adminDSN := testdb.DatabaseURL(*server, "postgres")
+	admin, err := pgx.Connect(ctx, adminDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close(context.Background())
+	role, err := testdb.NewDatabaseName("broker_registry")
+	if err != nil {
+		t.Fatal(err)
+	}
+	identifier := pgx.Identifier{role}.Sanitize()
+	if _, err := admin.Exec(ctx, "create role "+identifier+" login createdb password 'registry-probe-password'"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		// t's own context ends with t, before its cleanups run; the drop takes a detached one.
+		cleanup, cancel := context.WithTimeout(context.Background(), pgmigrate.LockTimeout)
+		defer cancel()
+		conn, err := pgx.Connect(cleanup, adminDSN)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close(cleanup)
+		rows, err := conn.Query(cleanup, "select datname from pg_database where datdba=(select oid from pg_roles where rolname=$1)", role)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		for _, name := range names {
+			if _, err := conn.Exec(cleanup, "drop database "+pgx.Identifier{name}.Sanitize()+" with (force)"); err != nil {
+				t.Error(err)
+			}
+		}
+		if _, err := conn.Exec(cleanup, "drop role "+identifier); err != nil {
+			t.Error(err)
+		}
+	})
+	var templates int
+	if err := admin.QueryRow(ctx, "select count(*) from pg_database where datdba=(select oid from pg_roles where rolname=$1)", role).Scan(&templates); err != nil || templates != 0 {
+		t.Fatalf("fresh bootstrap role already owns %d databases, %v", templates, err)
+	}
+	server.User = url.UserPassword(role, "registry-probe-password")
+	probeDSN := testdb.DatabaseURL(*server, "postgres")
+	// The storetest template key is server-wide: only the probe login's backend is this flow's waiter.
+	withOtherReleaseLock(t, builds, build, site, adminDSN, role, advisory.StoretestTemplate(), []any{"envoy broker storetest template"}, func() {
+		cmd := exec.CommandContext(ctx, build.Bootstrap, "-test.v", "-test.run=^TestStoretestBootstrap$", "-test.timeout=3m")
+		cmd.Env = append(os.Environ(), "BROKER_TEST_DATABASE_URL="+probeDSN)
+		out, err := cmd.CombinedOutput()
+		if err != nil || !strings.Contains(string(out), "--- PASS: TestStoretestBootstrap") {
+			t.Fatalf("%s real bootstrap: %v\n%s", build.Name, err, out)
+		}
+	})
+}
+
+func TestTheMergeBaseBrokerServesOnTheHeadSchema(t *testing.T) {
+	t.Parallel()
+	if !auditChild() {
+		runAuditScenario(t, "schema")
+		return
+	}
+	in := childInputs(t)
+	e := openAuditEvidence(t, in)
+	runtimeProperties(t, "merge-base-serves-head-schema")
+	requireLockServer(t)
+	builds := releaseBuilds(t)
+	builds.Head.Broker = in.broker
+	dsn := storetest.DatabaseURL(t)
+	cmd := migrationCommand(t, builds.Head.Broker, dsn, migrateCommand)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("head migrate: %v\n%s", err, out)
+	}
+	f := newApprovalFixture(t)
+	f.binary = builds.Base.Broker
+	process := f.start(t, dsn, "http://127.0.0.1:0", f.signInEnv()...)
+	base := "http://" + process.Addr
+	pods := podBroker{t: t, base: base, issuer: f.issuer, key: f.podKey, audience: approvalPodAudience}
+	if status, body := mustRequest(t, process.Addr, "/healthz"); status != http.StatusOK {
+		t.Fatalf("base health on head schema = %d %s", status, body)
+	}
+	launcher := pods.logIn(approvalLauncherService, approvalLauncherAccount)
+	pod := pods.enroll(launcher, "base-on-head-schema", approvalPodAccount, "")
+	if request := pods.ask(pod, approvalSecretName); request.State != "pending" || request.RecordID == nil {
+		t.Fatalf("base request on head schema = %+v", request)
+	}
+	if status, body := pods.signed(pod, "/v1/enrollments/"+pod.enrollmentID+"/renew", nil); status != http.StatusOK {
+		t.Fatalf("base renewal on head schema = %d %s", status, body)
+	}
+	e.record("merge-base-serves-head-schema", "actual-base-broker", auditPass, "merge-base broker serves health, enrollment, request and renewal on the head schema", map[string]any{"base_commit": builds.Base.Commit, "head_commit": builds.Head.Commit})
+	e.record("", "scenario-complete", auditPass, "all schema compatibility observations finished", "complete")
+}

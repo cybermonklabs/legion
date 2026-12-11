@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/rulehost"
 )
 
@@ -59,26 +60,33 @@ type Profiles struct {
 	// file that declares none. A dotted name's namespace the file does not declare is a person's
 	// (namespaceFault).
 	namespaces []string
-	// fileDigest is the SHA-256, in hex, of the file's bytes as ParseProfiles read them, and ""
-	// for the zero Profiles and for DecodeProfiles' answer. ProfilesAppliedMessage writes it.
+	// fileDigest is FileDigest: the SHA-256, in hex, of the exact bytes either reader read, and ""
+	// for the zero Profiles alone, a deployment with no file. ProfilesAppliedMessage writes it.
 	fileDigest string
+	// generation is Generation: the file's generation, zero for a file that writes none and for
+	// the zero Profiles.
+	generation int64
 }
 
-// Profile is one entry of the profiles file. A field the file leaves out is the source's: Source
-// is the profile's own name, and Tier, Requesters and MaxGrant are empty. Its blocks are nil when
-// the file has none.
+// Profile is one entry of the profiles file. Source defaults to its own name; Tier, Requesters
+// and MaxGrant default to the source's. Guidance and Target may be declared by the profile.
+// Its blocks are nil when the file has none.
 type Profile struct {
 	Name   string `json:"name"`
 	Source string `json:"source"`
-	// Tier is agent or human, or "" for the source's.
+	// Tier is agent, judge or human, or "" for the source's.
 	Tier string `json:"tier,omitempty"`
 	// Requesters is the people, groups and services that may ask for it, sorted and each once, or
 	// nil for the source's.
 	Requesters []string `json:"requesters,omitempty"`
 	// MaxGrant is the longest grant of it, or 0 for the source's.
 	MaxGrant time.Duration `json:"maxGrant,omitempty"`
-	GitHub   *GitHubBlock  `json:"github,omitempty"`
-	Google   *GoogleBlock  `json:"google,omitempty"`
+	// Guidance is the profile's own instruction, excluded from every fingerprint.
+	Guidance string `json:"-"`
+	// Target is the profile's own signed target kind.
+	Target string       `json:"target,omitempty"`
+	GitHub *GitHubBlock `json:"github,omitempty"`
+	Google *GoogleBlock `json:"google,omitempty"`
 	// Proxy is the profile's proxy block of kind dpop, the one block a kinds file still serves (a
 	// capability the broker mints for a grant of its own and holds), and nil for every other
 	// profile. It is transitional: it goes, with each branch that reads it, once the broker's
@@ -138,7 +146,7 @@ type GoogleBlock struct {
 // a block of kind "", aws or azure is the form the kinds replaced, which a file that declares no
 // kinds serves behind a kind of its own (readsBlocks) and DecodeProfiles reads in any file
 // (LegacyProxy). Who decides a request for the credential is no part of it: that is the source
-// key's own judge and guidance tags (TagJudge, TagGuidance). The type goes when both its readers
+// key's tier, max-grant and guidance tags. The type goes when both its readers
 // have: the dpop block once the minted capabilities are a kind of the file, and the old blocks
 // once no file before the kinds is left for the broker or `profiles check --against` to read.
 type ProxyBlock struct {
@@ -155,11 +163,8 @@ type ProxyBlock struct {
 // is compared with this constant, never with the way.
 const ProxyBlockKindDPoP = "dpop"
 
-// proxyEntry is a proxy block as the file writes it: the block, and the judge and guidance a block
-// held before they became the source key's own tags (TagJudge, TagGuidance). The two are read
-// only so that ParseProfiles refuses a dpop block that sets either, rather than as a field it does
-// not know, and so that DecodeProfiles reads a file in force written before the move, without
-// them.
+// proxyEntry reads the removed numeric judge and guidance block fields only to refuse them
+// explicitly, and to discard them when DecodeProfiles compares an old file.
 type proxyEntry struct {
 	ProxyBlock
 	Judge    json.RawMessage `json:"judge"`
@@ -175,6 +180,8 @@ type profileEntry struct {
 	Tier       string             `json:"tier"`
 	Requesters []string           `json:"requesters"`
 	MaxGrant   string             `json:"maxGrant"`
+	Guidance   string             `json:"guidance"`
+	Target     string             `json:"target"`
 	GitHub     *GitHubBlock       `json:"github"`
 	Google     *GoogleBlock       `json:"google"`
 	Proxy      *proxyField        `json:"proxy"`
@@ -186,21 +193,21 @@ type profileEntry struct {
 // one object, are refused), then holds its kinds to what the proxy serves (checkKinds), its
 // namespaces to labels, each given once (checkNamespaces), and then each profile, in the file's
 // order, to the file's shape: a name a caller can ask for, held once;
-// a source of that form; a tier of agent or human; requesters of a person's, a group's or a
+// a source of that form; a tier of agent, judge or human; requesters of a person's, a group's or a
 // service's shape, and never an empty list, which would serve the profile to nobody; a maxGrant of
 // at least a second; a github block of GitHub logins, repositories of those accounts, at most
 // githubname.MaxNarrowedRepositories of them and, where it names any, one of each account at
 // least, and permissions at levels GitHub gives, metadata at read among them; a google block of
 // scope names; never both; the minted shape (checkMinted): the results capability's profile,
 // oauthwire.AirlockResultsName, held to a proxy block of kind dpop in every file, and no source,
-// tier, requesters, maxGrant, github, google or allow on a profile whose proxy block is of kind
+// tier, requesters, maxGrant, guidance, target, github, google or allow on a profile whose proxy block is of kind
 // dpop; and a proxy key that names one of the file's kinds, or is a proxy block of kind dpop whose
 // hosts are in the one grammar a rules host is written in (rulehost.Refusal), which
 // proxyrules.Validate, the Lean model's answer, accepts, and which sets no judge and no guidance.
 // A proxy block of another kind is refused, naming kinds, which replaced it, in a file that
 // declares a kind; a file that declares none reads it as the broker before the kinds did
 // (readsBlocks, checkBlock).
-// Who decides a request, and the guidance the judge reads whole, are the source key's tags, not
+// Who decides a request and the guidance it reads follow the effective source/profile policy, not
 // fields of the block. Each refusal names the kind or the profile by its index and name and the
 // field it refuses.
 //
@@ -209,10 +216,11 @@ type profileEntry struct {
 // with no proxy string is its source's tag. Nor does it read the deployment's services:
 // CheckRequesters does, at the boot.
 func ParseProfiles(data []byte) (Profiles, error) {
-	kinds, entries, namespaces, err := decodeProfiles(data)
+	file, err := decodeProfiles(data)
 	if err != nil {
 		return Profiles{}, err
 	}
+	kinds, entries, namespaces := file.Kinds, *file.Profiles, file.Namespaces
 	if err := checkKinds(kinds); err != nil {
 		return Profiles{}, err
 	}
@@ -230,8 +238,7 @@ func ParseProfiles(data []byte) (Profiles, error) {
 	if err != nil {
 		return Profiles{}, err
 	}
-	sum := sha256.Sum256(data)
-	profiles.fileDigest = hex.EncodeToString(sum[:])
+	profiles.fileRead(data, file)
 	return profiles, nil
 }
 
@@ -243,14 +250,36 @@ func ParseProfiles(data []byte) (Profiles, error) {
 // proxy block's judge and guidance, which a file written before they became the source key's tags
 // still sets, and drops them; and it reads each namespace as written, a label or not. It still
 // refuses a file that is not JSON or holds a field the broker does not know, and a maxGrant that is
-// no duration, since such a file has no profiles to compare.
+// no duration, since such a file has no profiles to compare. It keeps the file's generation and
+// digest as ParseProfiles does, which profiles check orders the change by.
 func DecodeProfiles(data []byte) (Profiles, error) {
-	kinds, entries, namespaces, err := decodeProfiles(data)
+	file, err := decodeProfiles(data)
 	if err != nil {
 		return Profiles{}, err
 	}
-	return readProfiles(kinds, entries, namespaces)
+	profiles, err := readProfiles(file.Kinds, *file.Profiles, file.Namespaces)
+	if err != nil {
+		return Profiles{}, err
+	}
+	profiles.fileRead(data, file)
+	return profiles, nil
 }
+
+// fileRead keeps what both readers keep of the file as a whole: the SHA-256 of its exact bytes and
+// its generation.
+func (p *Profiles) fileRead(data []byte, file *profilesFile) {
+	sum := sha256.Sum256(data)
+	p.fileDigest = hex.EncodeToString(sum[:])
+	p.generation = file.generation
+}
+
+// Generation is the file's activation generation, which orders the profiles files a deployment
+// activates: zero for a file that writes none, the legacy baseline, and for no file. It activates
+// nothing by itself; profiles check holds a changed file to a greater one.
+func (p Profiles) Generation() int64 { return p.generation }
+
+// FileDigest is the SHA-256, in bare hex, of the exact bytes of the file, and "" with no file.
+func (p Profiles) FileDigest() string { return p.fileDigest }
 
 // checkNamespaces holds the file's namespaces list to the form a namespace has, the second label
 // of a dotted name (labelPattern), and to each namespace once, each refusal naming the namespace
@@ -287,6 +316,8 @@ func readProfiles(kinds []proxyrules.Kind, entries []profileEntry, namespaces []
 			Source:     cmp.Or(e.Source, e.Name),
 			Tier:       e.Tier,
 			Requesters: sortedOnce(e.Requesters),
+			Guidance:   e.Guidance,
+			Target:     e.Target,
 			GitHub:     e.GitHub.read(),
 			Google:     e.Google.read(),
 			Allow:      e.Allow,
@@ -462,16 +493,22 @@ func (e profileEntry) check(i int, seen map[string]int, kinds []proxyrules.Kind)
 			return refuse("source", fmt.Sprintf("%q is %v, so it names no stored secret", e.Source, err))
 		}
 	}
-	if e.Tier != "" && e.Tier != TierAgent && e.Tier != TierHuman {
-		return refuse("tier", fmt.Sprintf("%q is neither %s nor %s", e.Tier, TierAgent, TierHuman))
+	if e.Tier != "" && e.Tier != TierAgent && e.Tier != TierJudge && e.Tier != TierHuman {
+		return refuse("tier", "is not agent, judge or human")
 	}
 	if err := e.checkRequesters(refuse); err != nil {
 		return err
 	}
 	if e.MaxGrant != "" {
 		if _, err := ParseMaxGrant(e.MaxGrant); err != nil {
-			return refuse("maxGrant", fmt.Sprintf("%q: %v", e.MaxGrant, err))
+			return refuse("maxGrant", err.Error())
 		}
+	}
+	if e.Target != "" && !slices.Contains(record.TargetKinds, e.Target) {
+		return refuse("target", "is not a supported target kind")
+	}
+	if reason := TagRules(TagSet{Guidance: e.Guidance}); reason != "" {
+		return refuse("guidance", reason)
 	}
 	if e.GitHub != nil && e.Google != nil {
 		return refuse("github and google", "are both set: a profile scopes one source, a github-app secret or a google-service-account one, never both")
@@ -547,16 +584,15 @@ func (e profileEntry) checkProxy(kinds []proxyrules.Kind, refuse func(field, why
 // checkBlock holds a proxy block of a kind the kinds replaced, the block of the profile of name in
 // a file that declares no kind (readsBlocks), to what the broker before the kinds held it to: a
 // kind of "", aws or azure (blockWays), since checkProxy has read dpop already; and then what
-// ProxyBlock.check holds every block to. A judge or guidance in the block is refused, naming the
-// tag of the profile's source that holds it now: a key's judge seconds and guidance are its own
-// tags (TagJudge, TagGuidance), and a block's would decide nothing. It goes with readsBlocks.
+// ProxyBlock.check holds every block to. Removed judge fields are refused, naming the tier and
+// max-grant source tags that replaced them; guidance is inherited from the source too.
 func (e *proxyEntry) checkBlock(name, source string, refuse func(field, why string) error) error {
 	if _, took := blockWays[e.Kind]; !took {
 		return refuse("proxy.kind", fmt.Sprintf("is %q, and a proxy block's kind is \"\", aws, azure or dpop", e.Kind))
 	}
 	switch {
 	case e.Judge != nil:
-		return refuse("proxy.judge", fmt.Sprintf("is no field of a proxy block: a key's judge seconds are its own %s tag, so set that tag on the source, %s", TagJudge, source))
+		return refuse("proxy.judge", fmt.Sprintf("is removed: set tier=judge, max-grant and guidance tags on the source, %s", source))
 	case e.Guidance != nil:
 		return refuse("proxy.guidance", fmt.Sprintf("is no field of a proxy block: a key's guidance is its own %s tag, so set that tag on the source, %s", TagGuidance, source))
 	}
@@ -591,7 +627,7 @@ func (e profileEntry) checkMinted(refuse func(field, why string) error) error {
 	}{
 		{"source", e.Source != ""}, {"tier", e.Tier != ""}, {"requesters", e.Requesters != nil},
 		{"maxGrant", e.MaxGrant != ""}, {"github", e.GitHub != nil}, {"google", e.Google != nil},
-		{"allow", e.Allow != nil},
+		{"allow", e.Allow != nil}, {"guidance", e.Guidance != ""}, {"target", e.Target != ""},
 	} {
 		if f.set {
 			return refuse(f.field, "is set on a profile of kind dpop, a capability the broker mints and holds from no stored secret")
@@ -1024,25 +1060,21 @@ func (p Profiles) Digest(name string) string {
 	return ""
 }
 
-// servedAs is what a profile is served as beyond its entry: the kind it is behind, its source's
-// proxy tag or else its own proxy string ("" for none), and that kind's allow in its one written
-// form (allowForm, "" for a kind with none); whether its source is tagged proxy-narrowed; its
-// source's judge seconds (Secret.Judge, 0 for none); and its source's scopes tag where the profile
-// has no google block of its own and so mints at that tag's scopes (Secret.Scopes, "" for none or
-// for a profile whose google block names its scopes). digestOf reads the judge only for a profile
-// behind the proxy, where a proxy block once held it.
+// servedAs is the authority a profile gets beyond its file entry. Effective judge tier and cap
+// are fingerprinted together; guidance never is. Other profiles retain their existing bytes.
 type servedAs struct {
 	kind      string
 	kindAllow string
 	narrowed  bool
-	judge     uint32
+	tier      string
+	maxGrant  time.Duration
 	scopes    string
 }
 
 // fileServed is how profile, an entry of p, is served by its file alone: behind the kind its own
 // proxy string names, or the kind its proxy block is served behind in a file of no kinds
-// (ProfileKind), with that kind's allow, under no proxy-narrowed tag, no judge tag and no scopes
-// tag. Its fingerprint is the file's own (Digest).
+// (ProfileKind), with that kind's allow and no inherited source authority.
+// Its fingerprint is the file's own (Digest).
 func (p Profiles) fileServed(profile *Profile) servedAs {
 	kind := ProfileKind(profile, "")
 	return servedAs{kind: kind, kindAllow: p.kindAllow[kind]}
@@ -1081,36 +1113,15 @@ func (p Profiles) kindAllowForm(name string) string {
 	return p.kindAllow[name]
 }
 
-// digestOf is the fingerprint of profile served as served. Its JSON is the Profile's, and then,
-// for a profile behind the proxy, how it is: a dpop block, and a block of kind "", aws or azure a
-// file of no kinds serves (Profile.block), is marshalled under "proxy" with a "judge" field after
-// the block's own fields, the source's judge seconds or null for none, which are the bytes such a
-// block wrote while the judge was a field of it, so a minted grant's entry digest
-// (config.MintedEntryDigest), and the grant of a name behind such a block that the broker before
-// the kinds decided, stays the one it was made under; a profile behind a kind writes that kind's
-// name under "proxy", the kind it is served behind and not the file's spelling of it, so a proxy
-// string dropped for its source's tag of the same kind moves no digest, then its source's judge
-// seconds under "judge" where it has any, as its block held them; then "proxyNarrowed": true where
-// the source carries that tag, the profile's own allow under "allow", a present empty list
-// included, its kind's allow under "kindAllow" where the kind has one (allowForm), and the
-// source's scopes tag under "scopes" where the profile mints at it (servedAs). A profile neither
-// behind the proxy, under that tag, with an allow nor minting at its source's scopes writes the
-// bytes it wrote before the kinds existed.
-//
-// Each request records the digest of the profile it was decided under
-// (request_secrets.airlock_digest), and a release ends a grant whose profile's digest moved, so a
-// change of the kind a profile is behind, of that kind's allow, of its source's proxy-narrowed
-// tag, of its allow, of the scopes it mints at, or, for a profile behind the proxy, of its source's
-// judge tag, ends the profile's grants. A kind's hosts and headers are in no fingerprint: a kind
-// that only gains one ends no grant, and the release ends a grant whose kind lost one by the hosts
-// and headers its request recorded. A block's are, with its allow and its kind, which is the way
-// its credential goes into a call: each change of the block ends the grants of its name, as it did
-// before the kinds. The guidance is in no fingerprint, as it never was: it decides nothing a live
-// grant may do.
+// digestOf fingerprints a profile's entry and served authority. Legacy and dpop proxy blocks
+// retain the fixed "judge":null byte sequence, including unrelated minted results entries.
+// No numeric judge value is stored or read. Profiles behind a named kind fingerprint the
+// effective kind rather than its spelling in the file. The effective tier and max-grant of a
+// judge key are authority; guidance is not. Existing non-judge profiles retain their bytes.
 func digestOf(profile Profile, served servedAs) string {
 	type digestProxy struct {
 		ProxyBlock
-		Judge *uint32 `json:"judge"`
+		LegacyJudge *struct{} `json:"judge"`
 	}
 	// Proxy, at the top level, takes the place of the Profile's own: encoding/json writes the
 	// shallower field and keeps the field order, so the block is still the last field a profile
@@ -1118,23 +1129,20 @@ func digestOf(profile Profile, served servedAs) string {
 	form := struct {
 		Profile
 		Proxy     any                 `json:"proxy,omitempty"`
-		Judge     *uint32             `json:"judge,omitempty"`
 		Narrowed  bool                `json:"proxyNarrowed,omitempty"`
 		Allow     *[]proxyrules.Allow `json:"allow,omitempty"`
 		KindAllow json.RawMessage     `json:"kindAllow,omitempty"`
 		Scopes    string              `json:"scopes,omitempty"`
-	}{Profile: profile, Narrowed: served.narrowed, Scopes: served.scopes}
-	var judge *uint32
-	if served.judge != 0 {
-		judge = &served.judge
-	}
+		Tier      string              `json:"effectiveTier,omitempty"`
+		MaxGrant  time.Duration       `json:"effectiveMaxGrant,omitempty"`
+	}{Profile: profile, Narrowed: served.narrowed, Scopes: served.scopes, Tier: served.tier, MaxGrant: served.maxGrant}
 	switch {
 	case profile.Proxy != nil:
-		form.Proxy = &digestProxy{ProxyBlock: *profile.Proxy, Judge: judge}
+		form.Proxy = &digestProxy{ProxyBlock: *profile.Proxy}
 	case profile.block != nil:
-		form.Proxy = &digestProxy{ProxyBlock: *profile.block, Judge: judge}
+		form.Proxy = &digestProxy{ProxyBlock: *profile.block}
 	case served.kind != "":
-		form.Proxy, form.Judge = served.kind, judge
+		form.Proxy = served.kind
 		if served.kindAllow != "" {
 			form.KindAllow = json.RawMessage(served.kindAllow)
 		}
@@ -1143,7 +1151,7 @@ func digestOf(profile Profile, served servedAs) string {
 		form.Allow = &profile.Allow
 	}
 	// Marshal cannot fail for this form: every field is a string, a bool, a duration, a slice or
-	// map of strings, a slice of proxyrules.Allow, a *uint32, JSON allowForm wrote, or a pointer
+	// map of strings, a slice of proxyrules.Allow, JSON allowForm wrote, or a pointer
 	// to a struct of those.
 	encoded, _ := json.Marshal(form)
 	sum := sha256.Sum256(encoded)

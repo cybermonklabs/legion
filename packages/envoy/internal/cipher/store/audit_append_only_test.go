@@ -38,6 +38,9 @@ func TestTheAuditTableRefusesEveryChangeToItsRows(t *testing.T) {
 		"grant usage on schema " + schema + " to " + writer,
 		"grant all on audit to " + writer,
 		"grant usage on sequence audit_id_seq to " + writer,
+		// The defaults of at and source_generation (the audit expansion) run these two, which no
+		// role but the table's owner may run until it is granted them.
+		"grant execute on function audit_at(), audit_source_generation() to " + writer,
 	} {
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)

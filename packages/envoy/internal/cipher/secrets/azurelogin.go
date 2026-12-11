@@ -36,14 +36,15 @@ type azureLoginRelease struct {
 	ExpiresAt      time.Time `json:"expires_at"`
 }
 
-// Mint returns a JSON document for an Azure federated sign-in only for the configured human-tier
-// secret or a human-tier profile of it, and the projected token's own expiry with it; a disabled
-// or mismatched release is refused. A malformed identity is a stored-value failure; an unreadable,
-// malformed or expired projected token is an upstream failure for the broker's operator. Errors
-// never quote stored fields, token bytes or file paths.
+// Mint returns the projected token only for the configured source with explicit authorization:
+// a human-tier approval or a verified judge-tier airlock exchange release. The broker derives
+// that authorization, preserving the real approver and any signed target. A malformed identity
+// is a stored-value failure; unreadable, malformed or expired projected tokens fail upstream.
+// Errors never quote stored fields, token bytes or file paths.
 func (m AzureLogin) Mint(_ context.Context, req MintRequest) (Minted, error) {
-	if m.SecretName == "" || req.Source != m.SecretName || !req.HumanTier {
-		return Minted{}, fmt.Errorf("%w: Azure login requires the configured human-tier secret", ErrMintRefused)
+	if m.SecretName == "" || req.Source != m.SecretName ||
+		(req.AzureAuth != AzureAuthHumanTier && req.AzureAuth != AzureAuthScopedAirlock) {
+		return Minted{}, fmt.Errorf("%w: Azure login requires the configured authorized source", ErrMintRefused)
 	}
 	parsed, err := ParseValue(typeAzureLogin, req.Value)
 	if err != nil {

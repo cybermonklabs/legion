@@ -108,7 +108,8 @@ type loadRow struct {
 // holds runs the row through the load first, so the row is the refusal it names, then through the
 // check with the store's tags as gcloud lists them: the check must exit 1 with no report, naming
 // the subject with the load's reason and the load's detail and with the reasons the row names, and
-// no other, or, for the control, exit 0 with nothing on stderr.
+// no other, or, for the control, exit 0 with nothing on stderr. A row compared against a file in
+// force gives the check its file at generation 1, the change of that file, which writes none.
 func (r loadRow) holds(t *testing.T) {
 	t.Helper()
 	set := policytest.ProfiledCurrent(t, memory.New(r.store...), r.file).Get()
@@ -131,7 +132,7 @@ func (r loadRow) holds(t *testing.T) {
 
 	args := []string{profilesFile(t, r.file), "--secrets-json", gcloudList(t, r.store)}
 	if r.against != "" {
-		args = append(args, "--against", profilesFile(t, r.against))
+		args = []string{profilesFile(t, atGeneration(t, r.file, 1)), "--secrets-json", gcloudList(t, r.store), "--against", profilesFile(t, r.against)}
 	}
 	code, stdout, stderr := runCheck(t, args...)
 	if r.reason == "" {
@@ -166,10 +167,12 @@ func (r loadRow) holds(t *testing.T) {
 // the row first holds the load to that refusal, then the check, given the same file and the
 // store's tags, to exit 1 naming the subject, the load's reason and the load's detail, and no
 // other reason for the subject. The Slack profile's block fails both the source type and the
-// kind's ways, so the check reports a second fault of the same reason. The rows of a profile
-// whose source the load does not serve are one for each state of that source the store's tags
-// show (Profiles.SourceMissingFault): refused, a profile, and absent; the fourth, a source
-// waiting for its value, is
+// kind's ways, so the check reports a second fault of the same reason; the Google login profile's
+// google block gives its effective policy scopes on a type no minter reads them for, so the check
+// reports the tag rules' fault of that policy (scopes-type) after the load's block mismatch. The
+// rows of a profile whose source the load does not serve are one for each state of that source
+// the store's tags show (Profiles.SourceMissingFault): refused, a profile, and absent; the fourth,
+// a source waiting for its value, is
 // TestProfilesCheckReadsASourceWaitingForItsValueAsServed's. Three rows are of a dotted name, whose
 // id in the store's list holds an underscore for the name's dot (readStoreTags): a stored secret
 // and a profile of it owned by the person their namespace names, and a profile of Legion's own
@@ -232,7 +235,7 @@ func TestProfilesCheckRefusesWhatTheLoadRefusesOfANameBehindTheProxy(t *testing.
 			[]string{`{"name": "GOOGLE_LOGIN", ` + googleBlock + `}`},
 			[]memory.Secret{policytest.Proxied(policytest.TypeSecret("GOOGLE_LOGIN", "alice@example.com", policy.TierAgent,
 				policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)), "gcp")},
-			"GOOGLE_LOGIN", "", policy.ReasonProfileBlockMismatch, nil,
+			"GOOGLE_LOGIN", "", policy.ReasonProfileBlockMismatch, []string{policy.ReasonScopesType},
 		},
 		{
 			"no max-grant under a kind that caps a grant",

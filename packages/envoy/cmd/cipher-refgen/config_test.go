@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/cipher/judge/judgeconfig"
 )
 
 // repoRoot is the repository root these tests read the broker's source from, as the docs build
@@ -143,5 +145,83 @@ func TestSettingsFieldsAreDocumented(t *testing.T) {
 		if strings.TrimSpace(kind[at].Doc) == "" {
 			t.Errorf("the field %s of each kind GET /v1/settings lists has no documentation", name)
 		}
+	}
+}
+
+// TestTheConfigPageListsTheJudgeSettings: each setting cipher-judge reads, every name its serve
+// and its replay ask their environment for (judgeconfig.LoadServe and LoadReplay, each given what
+// it needs, so neither stops short of a name), is a row of the page's cipher-judge table with its
+// own description; and the broker's table of the variables it refuses still names the model's
+// settings and the skip-checks switch, which the broker no longer reads.
+func TestTheConfigPageListsTheJudgeSettings(t *testing.T) {
+	env := map[string]string{
+		judgeconfig.ModelURLSetting: "https://model.example", judgeconfig.ModelSetting: "model-example",
+		judgeconfig.ModelAudienceSetting: "https://model.example", judgeconfig.DispatchURLSetting: "https://dispatch.example",
+		judgeconfig.DispatchTokenFileSetting: "/var/run/dispatch/token", judgeconfig.BrokerURLSetting: "https://broker.example",
+		judgeconfig.BrokerTokenFileSetting: "/var/run/judge/token", judgeconfig.ReviewTokenFileSetting: "/var/run/review/token",
+		judgeconfig.AdmittedFileSetting: "/etc/judge/admitted.json",
+	}
+	asked := map[string]bool{}
+	getenv := func(name string) string {
+		asked[name] = true
+		return env[name]
+	}
+	if _, err := judgeconfig.LoadServe(getenv); err != nil {
+		t.Fatalf("LoadServe = %v; want it to read every setting", err)
+	}
+	if _, err := judgeconfig.LoadReplay(getenv); err != nil {
+		t.Fatalf("LoadReplay = %v; want it to read every setting", err)
+	}
+	page, err := configPage(repoRoot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	broker, judge, ok := strings.Cut(page, "\n## Variables cipher-judge reads\n")
+	if !ok {
+		t.Fatalf("the configuration page has no cipher-judge section:\n%s", page)
+	}
+	_, refused, ok := strings.Cut(broker, "\n## Variables the broker refuses\n")
+	if !ok {
+		t.Fatal("the configuration page has no section of the variables the broker refuses")
+	}
+	row := func(section, name string) string {
+		for line := range strings.SplitSeq(section, "\n") {
+			if rest, ok := strings.CutPrefix(line, "| `"+name+"` | "); ok {
+				return strings.TrimSuffix(rest, " |")
+			}
+		}
+		return ""
+	}
+	for _, name := range sortedKeys(asked) {
+		if strings.TrimSpace(row(judge, name)) == "" {
+			t.Errorf("cipher-judge reads %s, and the page's cipher-judge table has no row describing it", name)
+		}
+	}
+	for _, name := range []string{
+		judgeconfig.ModelURLSetting, judgeconfig.ModelSetting, judgeconfig.ModelProtocolSetting,
+		judgeconfig.ModelAudienceSetting, judgeconfig.ModelAccountSetting, judgeconfig.SkipChecksSetting,
+	} {
+		if strings.TrimSpace(row(refused, name)) == "" {
+			t.Errorf("the broker refuses %s, and the page's table of refused variables has no row saying why", name)
+		}
+	}
+}
+
+// TestAJudgeSettingNoCommentDocumentsIsRefused: a name judgeconfig spells out that no comment
+// opens with is refused, naming it and where it is read, and so is a comment that documents a
+// name judgeconfig does not read, so the cipher-judge table can only be complete.
+func TestAJudgeSettingNoCommentDocumentsIsRefused(t *testing.T) {
+	for _, c := range []struct{ name, source, refusal string }{
+		{"undocumented", "package judgeconfig\n\n// The settings.\nconst (\n\t// JUDGE_ONE: the first.\n\tOne = \"JUDGE_ONE\"\n\tTwo = \"BROKER_JUDGE_TWO\"\n)\n",
+			"cipher-judge reads BROKER_JUDGE_TWO, and no comment opens with"},
+		{"unread", "package judgeconfig\n\n// JUDGE_ONE: the first.\nconst One = \"JUDGE_ONE\"\n\n// JUDGE_GONE: a setting nothing reads.\nvar _ = 0\n",
+			"documents JUDGE_GONE, which cipher-judge does not read"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root := writeTree(t, map[string]string{judgeConfigDir + "/judgeconfig.go": c.source})
+			if _, err := readJudgeConfig(root); err == nil || !strings.Contains(err.Error(), c.refusal) || !strings.Contains(err.Error(), "judgeconfig.go:") {
+				t.Errorf("readJudgeConfig = %v; want a refusal saying %q and naming where", err, c.refusal)
+			}
+		})
 	}
 }

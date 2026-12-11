@@ -1,0 +1,13 @@
+# check: c-one-writer
+# scenario: head
+# must fail: release-no-value-session
+# must fail: release-no-value-airlock
+# must pass: source-one-writer
+# must pass: decision-atomic
+--- a/packages/envoy/internal/cipher/requests/release.go
++++ b/packages/envoy/internal/cipher/requests/release.go
+@@ -495,3 +495,3 @@
+ 	if err := tx.commit(ctx); err != nil {
+-		return err
++		_ = err
+ 	}

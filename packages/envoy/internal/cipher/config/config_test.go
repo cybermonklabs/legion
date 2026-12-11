@@ -179,8 +179,8 @@ func TestTheUppercaseNamesSwitchIsOnOrOff(t *testing.T) {
 		if row.set {
 			e["BROKER_UPPERCASE_NAMES"] = row.value
 		}
-		if cfg, err := Load(env(e)); err != nil || cfg.UppercaseNamesOff != row.off {
-			t.Errorf("Load(BROKER_UPPERCASE_NAMES=%q, set %t) = (uppercase names off %t, %v), want off %t", row.value, row.set, cfg.UppercaseNamesOff, err, row.off)
+		if cfg, err := Load(env(e)); err != nil || cfg.PolicyConfiguration.UppercaseNamesOff != row.off {
+			t.Errorf("Load(BROKER_UPPERCASE_NAMES=%q, set %t) = (uppercase names off %t, %v), want off %t", row.value, row.set, cfg.PolicyConfiguration.UppercaseNamesOff, err, row.off)
 		}
 	}
 	for _, bad := range []string{"yes", "ON", " off", "false"} {
@@ -243,8 +243,8 @@ func TestServiceAccountBindingSettingIsRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.ServiceAccountSecrets != nil {
-		t.Fatalf("ServiceAccountSecrets = %v, want nil when BROKER_SERVICE_ACCOUNT_SECRETS is unset", cfg.ServiceAccountSecrets)
+	if len(cfg.PolicyConfiguration.ServiceAccounts) != 0 {
+		t.Fatalf("ServiceAccounts = %v, want no binding when BROKER_SERVICE_ACCOUNT_SECRETS is unset", cfg.PolicyConfiguration.ServiceAccounts)
 	}
 
 	e := validEnv()
@@ -253,8 +253,8 @@ func TestServiceAccountBindingSettingIsRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := map[string]string{"DEV_PERSON": dev, "GCP_ADMIN": admin, "gcp.acme.admin": admin}; !maps.Equal(cfg.ServiceAccountSecrets, want) {
-		t.Fatalf("ServiceAccountSecrets = %v, want %v", cfg.ServiceAccountSecrets, want)
+	if want := map[string]string{"DEV_PERSON": dev, "GCP_ADMIN": admin, "gcp.acme.admin": admin}; !maps.Equal(cfg.PolicyConfiguration.ServiceAccounts, want) {
+		t.Fatalf("ServiceAccounts = %v, want %v", cfg.PolicyConfiguration.ServiceAccounts, want)
 	}
 
 	// Two secrets of one account: a person's own account may back both their dev secret and a
@@ -265,8 +265,8 @@ func TestServiceAccountBindingSettingIsRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := map[string]string{"DEV_PERSON": dev, "DEV_PERSON_2": dev}; !maps.Equal(cfg.ServiceAccountSecrets, want) {
-		t.Fatalf("ServiceAccountSecrets with one account on two secrets = %v, want %v", cfg.ServiceAccountSecrets, want)
+	if want := map[string]string{"DEV_PERSON": dev, "DEV_PERSON_2": dev}; !maps.Equal(cfg.PolicyConfiguration.ServiceAccounts, want) {
+		t.Fatalf("ServiceAccounts with one account on two secrets = %v, want %v", cfg.PolicyConfiguration.ServiceAccounts, want)
 	}
 
 	for _, row := range []struct{ entry, want string }{
@@ -315,9 +315,10 @@ func TestLoadRefusesAURLWithoutPrintingItsCredential(t *testing.T) {
 
 // TestLoadRefusesDispatchVariables pins that the removed Dispatch variables fail loudly rather
 // than being silently ignored: the broker asks and issues nothing in Dispatch, and the two things
-// it does read there, whether an issue is open and whether a person may see a project, are read
-// under settings of their own (BROKER_JUDGE_DISPATCH_URL, BROKER_PROJECT_ACCESS_URL), so a stale
-// deployment env still setting one of the five must refuse to start, naming the variable.
+// it does read there, whom a Legion pod's issue is assigned to and whether a person may see a
+// project, are read under settings of their own (BROKER_JUDGE_DISPATCH_URL,
+// BROKER_PROJECT_ACCESS_URL), so a stale deployment env still setting one of the five must refuse
+// to start, naming the variable.
 func TestLoadRefusesDispatchVariables(t *testing.T) {
 	e := validEnv()
 	e["BROKER_DISPATCH_URL"] = "https://dispatch.internal.example"
@@ -589,6 +590,40 @@ func TestLoadReadsTheProjectAccessTestFailureTTL(t *testing.T) {
 		e["BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL"] = val
 		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL") || !strings.Contains(err.Error(), "KUBERNETES_SERVICE_HOST") {
 			t.Errorf("BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=%q in cluster: err = %v, want refusal naming both variables", val, err)
+		}
+	}
+}
+
+func TestLoadReadsTheAuditTestGrantLogPageBound(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want int
+	}{
+		{"", 0},
+		{"1", 1},
+		{"2", 2},
+		{"3", 3},
+	} {
+		e := validEnv()
+		e["BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND"] = tc.raw
+		cfg, err := Load(env(e))
+		if err != nil || cfg.AuditTestGrantLogPageBound != tc.want {
+			t.Errorf("bound %q: got (%d, %v), want (%d, nil)", tc.raw, cfg.AuditTestGrantLogPageBound, err, tc.want)
+		}
+	}
+	for _, raw := range []string{" ", "\t", " 3 ", "three", "1.5", "0", "-1", "4"} {
+		e := validEnv()
+		e["BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND"] = raw
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND") || !strings.Contains(err.Error(), "between 1 and 3") {
+			t.Errorf("bound %q: want the named integer-range refusal, got %v", raw, err)
+		}
+	}
+	for _, raw := range []string{"1", "3"} {
+		e := validEnv()
+		e["BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND"] = raw
+		e["KUBERNETES_SERVICE_HOST"] = "192.0.2.1"
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND") || !strings.Contains(err.Error(), "KUBERNETES_SERVICE_HOST") {
+			t.Errorf("bound %q in Kubernetes: want the named cluster refusal, got %v", raw, err)
 		}
 	}
 }
@@ -3830,8 +3865,8 @@ func TestLoadReadsTheSignInClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := approval.SignIn{Issuer: "https://accounts.example.com", ClientID: "broker-client", ClientSecret: signInSecret, Domain: "example.com", SessionLifetime: 86400 * time.Second}
-	if cfg.SignIn != want || cfg.SignInOff {
-		t.Fatalf("SignIn = %+v, SignInOff = %v; want %+v with sign-in on", cfg.SignIn, cfg.SignInOff, want)
+	if cfg.SignIn != want || cfg.PolicyConfiguration.SignInOff {
+		t.Fatalf("SignIn = %+v, SignInOff = %v; want %+v with sign-in on", cfg.SignIn, cfg.PolicyConfiguration.SignInOff, want)
 	}
 	e := validEnv()
 	e["BROKER_SIGNIN_SESSION_SECONDS"] = "600"
@@ -3985,8 +4020,8 @@ func TestLoadStartsABrokerWithSignInOff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load(BROKER_SIGNIN=off, no sign-in setting) = %v, want a broker that starts", err)
 	}
-	if !cfg.SignInOff || cfg.SignIn != (approval.SignIn{}) {
-		t.Fatalf("SignInOff = %v, SignIn = %+v; want sign-in off and no sign-in client", cfg.SignInOff, cfg.SignIn)
+	if !cfg.PolicyConfiguration.SignInOff || cfg.SignIn != (approval.SignIn{}) {
+		t.Fatalf("SignInOff = %v, SignIn = %+v; want sign-in off and no sign-in client", cfg.PolicyConfiguration.SignInOff, cfg.SignIn)
 	}
 }
 
@@ -4088,15 +4123,19 @@ func TestLoadRefusesSignInOffBesideASignInSetting(t *testing.T) {
 }
 
 // TestLoadRefusesSignInOffBesideTheJudge: the model judge decides a request that waits for a
-// person, and with sign-in off no request waits, so a judge beside off would never run; the
-// broker refuses the pair as it refuses any setting that configures nothing.
+// person, and with sign-in off no request waits, so a judge caller in BROKER_API_ACCOUNTS beside
+// off would never be given a request; the broker refuses the pair as it refuses any setting that
+// configures nothing. The control, another caller beside off, loads.
 func TestLoadRefusesSignInOffBesideTheJudge(t *testing.T) {
-	e := judgeEnv()
-	for _, name := range signInSettings {
-		delete(e, name)
+	e := signInOffEnv()
+	e["BROKER_K8S_OIDC_ISSUER"] = "https://oidc.eks.example.invalid/id/EXAMPLE"
+	e["BROKER_K8S_OIDC_AUDIENCE"] = "agent-secrets"
+	e["BROKER_API_ACCOUNTS"] = "listener=system:serviceaccount:example-ns:example-listener"
+	if _, err := Load(env(e)); err != nil {
+		t.Fatalf("Load(BROKER_SIGNIN=off beside the listener) = %v; want it loaded", err)
 	}
-	e["BROKER_SIGNIN"] = "off"
-	const want = "BROKER_SIGNIN=off refuses at once every request that would wait for a person, so the broker's model judge, which decides such a request, would never run: unset the judge's settings (BROKER_JUDGE_MODEL_URL, BROKER_JUDGE_MODEL, BROKER_JUDGE_MODEL_AUDIENCE, BROKER_JUDGE_DISPATCH_URL, BROKER_JUDGE_DISPATCH_TOKEN_FILE) or BROKER_SIGNIN"
+	e["BROKER_API_ACCOUNTS"] = "judge=system:serviceaccount:example-ns:example-judge"
+	const want = "BROKER_SIGNIN=off refuses at once every request that would wait for a person, so the model judge, cipher-judge, which decides such a request, would never be given one: take the caller judge out of BROKER_API_ACCOUNTS or unset BROKER_SIGNIN"
 	if _, err := Load(env(e)); err == nil || err.Error() != want {
 		t.Fatalf("Load(BROKER_SIGNIN=off beside the judge) = %v, want %q", err, want)
 	}
@@ -4118,15 +4157,14 @@ func TestLoadRefusesAnySignInSwitchButOff(t *testing.T) {
 	}
 }
 
-// TestLoadReadsTheAirlocksTestOnlySettings pins each of the twelve settings the broker's local
-// stack configures with: the airlock's eleven — the four minter stand-ins (GitHub's and Google's
-// bases, Anthropic's token exchange and IAM's generateIdToken, where an anthropic-federation
-// secret's identity token is read), the addresses the proxy may dial although they are loopback,
-// the extra upstream roots, where a name resolves to, the token authority the azure exchange is
-// held to, the GitHub API host the App's JSON Web Token is held to, and its two negative-control
-// switches — and the judge's one, the switch that turns its checks before the model off. Each is
-// read as it is given and is empty or off when unset. The refusal of each on a production start is
-// cmd/cipherd's, which has its own rows.
+// TestLoadReadsTheAirlocksTestOnlySettings pins each of the eleven settings the broker's local
+// stack configures the airlock with: the four minter stand-ins (GitHub's and Google's bases,
+// Anthropic's token exchange and IAM's generateIdToken, where an anthropic-federation secret's
+// identity token is read), the addresses the proxy may dial although they are loopback, the extra
+// upstream roots, where a name resolves to, the token authority the azure exchange is held to,
+// the GitHub API host the App's JSON Web Token is held to, and its two negative-control switches.
+// Each is read as it is given and is empty or off when unset. The refusal of each on a production
+// start is cmd/cipherd's, which has its own rows.
 func TestLoadReadsTheAirlocksTestOnlySettings(t *testing.T) {
 	cfg, err := Load(env(validEnv()))
 	if err != nil {
@@ -4135,8 +4173,7 @@ func TestLoadReadsTheAirlocksTestOnlySettings(t *testing.T) {
 	if cfg.AirlockTestGitHubAPIBase != "" || cfg.AirlockTestGoogleTokenURL != "" || cfg.AirlockTestUpstreamCAFile != "" ||
 		cfg.AirlockTestAnthropicTokenURL != "" || cfg.AirlockTestIAMCredentialsURL != "" ||
 		len(cfg.AirlockTestDialAllow) != 0 || len(cfg.AirlockTestResolve) != 0 || cfg.AirlockTestKeepValues || cfg.AirlockTestNoKind ||
-		cfg.AirlockTestAzureAuthority != "" || cfg.AirlockTestGitHubAPIHost != "" ||
-		cfg.JudgeTestSkipChecks {
+		cfg.AirlockTestAzureAuthority != "" || cfg.AirlockTestGitHubAPIHost != "" {
 		t.Fatalf("with none of them set the local stack's test settings read %+v; want every one empty or off", cfg)
 	}
 
@@ -4152,7 +4189,6 @@ func TestLoadReadsTheAirlocksTestOnlySettings(t *testing.T) {
 	e["BROKER_AIRLOCK_TEST_NO_KIND"] = "1"
 	e["BROKER_AIRLOCK_TEST_AZURE_AUTHORITY"] = " microsoft.airlock.test "
 	e["BROKER_AIRLOCK_TEST_GITHUB_API_HOST"] = " api.github.test "
-	e["BROKER_JUDGE_TEST_SKIP_CHECKS"] = "true"
 	cfg, err = Load(env(e))
 	if err != nil {
 		t.Fatal(err)
@@ -4182,16 +4218,16 @@ func TestLoadReadsTheAirlocksTestOnlySettings(t *testing.T) {
 	if cfg.AirlockTestGitHubAPIHost != "api.github.test" {
 		t.Errorf("the GitHub API host reads %q; want api.github.test, the host the environment named", cfg.AirlockTestGitHubAPIHost)
 	}
-	if !cfg.AirlockTestKeepValues || !cfg.AirlockTestNoKind || !cfg.JudgeTestSkipChecks {
-		t.Errorf("the three switches read %v, %v and %v; want all three on", cfg.AirlockTestKeepValues, cfg.AirlockTestNoKind, cfg.JudgeTestSkipChecks)
+	if !cfg.AirlockTestKeepValues || !cfg.AirlockTestNoKind {
+		t.Errorf("the two switches read %v and %v; want both on", cfg.AirlockTestKeepValues, cfg.AirlockTestNoKind)
 	}
 }
 
-// TestLoadRefusesAnAirlockTestSettingItCannotActOn pins that a value the proxy or the judge
-// could not act on refuses the start naming the setting, rather than being read as none: an
-// address with no port, an entry that is no IP address, a host resolved twice, a token authority
-// or a GitHub API host that is no lower-case host name a rules entry can bind, and a switch that is
-// neither true nor false.
+// TestLoadRefusesAnAirlockTestSettingItCannotActOn pins that a value the proxy could not act on
+// refuses the start naming the setting, rather than being read as none: an address with no port,
+// an entry that is no IP address, a host resolved twice, a token authority or a GitHub API host
+// that is no lower-case host name a rules entry can bind, and a switch that is neither true nor
+// false.
 func TestLoadRefusesAnAirlockTestSettingItCannotActOn(t *testing.T) {
 	for _, c := range []struct{ setting, value, want string }{
 		{"BROKER_AIRLOCK_TEST_DIAL_ALLOW", "s.airlock.test", "must be <host>:<port>"},
@@ -4215,7 +4251,6 @@ func TestLoadRefusesAnAirlockTestSettingItCannotActOn(t *testing.T) {
 		{"BROKER_AIRLOCK_TEST_AZURE_AUTHORITY", "ab--cd.airlock.test", "third and fourth characters"},
 		{"BROKER_AIRLOCK_TEST_GITHUB_API_HOST", "Api.GitHub.Test", "must be a host name"},
 		{"BROKER_AIRLOCK_TEST_GITHUB_API_HOST", "api.github.test:443", "must be a host name"},
-		{"BROKER_JUDGE_TEST_SKIP_CHECKS", "skip", "must be true or false"},
 	} {
 		e := validEnv()
 		e[c.setting] = c.value
@@ -4226,202 +4261,126 @@ func TestLoadRefusesAnAirlockTestSettingItCannotActOn(t *testing.T) {
 	}
 }
 
-// judgeSettings are the five settings the model judge needs, in the one order every message
-// naming them uses. They are spelled out here rather than read from JudgeSettings, so a
-// reordering of that list shows up as a failing test and not as a quietly renumbered refusal.
-var judgeSettings = []string{
-	"BROKER_JUDGE_MODEL_URL", "BROKER_JUDGE_MODEL", "BROKER_JUDGE_MODEL_AUDIENCE",
-	"BROKER_JUDGE_DISPATCH_URL", "BROKER_JUDGE_DISPATCH_TOKEN_FILE",
-}
-
-// judgeEnv is validEnv with the judge configured: the endpoint it calls its model at, the
-// model, the audience of the identity token it presents there, and the Dispatch it reads an
-// issue from with its own projected token. It names no protocol, so a judge loaded from it
-// takes the default.
-func judgeEnv() map[string]string {
-	e := validEnv()
-	e["BROKER_JUDGE_MODEL_URL"] = "https://model.internal.example/v1"
-	e["BROKER_JUDGE_MODEL"] = "claude-opus-4-5"
-	e["BROKER_JUDGE_MODEL_AUDIENCE"] = "https://model.internal.example"
-	e["BROKER_JUDGE_DISPATCH_URL"] = "https://dispatch.internal.example"
-	e["BROKER_JUDGE_DISPATCH_TOKEN_FILE"] = "/var/run/secrets/dispatch/token"
-	return e
-}
-
-// TestLoadReadsTheJudgeSettings pins the judge's seven: with none of the five set there is no
-// judge and every one of its fields is empty, and with all five set each is read as it was
-// given. The protocol is the one with a default, anthropic-messages, and each of the four it
-// takes is read as it was given. The account is optional: unset it reads empty, which is the
-// metadata server's identity token, and set it is read as given, without the space around it.
-func TestLoadReadsTheJudgeSettings(t *testing.T) {
+// TestLoadReadsTheAuditArchiveSettings pins the audit archive's two settings: unset, there is no
+// bucket and no stand-in; set, the bucket is read trimmed and the stand-in's URL without the
+// slash it ends in. A value the exporter could not act on refuses the start naming the setting:
+// a gs:// URL or an uppercase name for the bucket, a stand-in that is no http(s) server root, and
+// a stand-in with no bucket to write to.
+func TestLoadReadsTheAuditArchiveSettings(t *testing.T) {
 	cfg, err := Load(env(validEnv()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.JudgeModelURL != "" || cfg.JudgeModel != "" || cfg.JudgeModelAudience != "" ||
-		cfg.JudgeDispatchURL != "" || cfg.JudgeDispatchTokenFile != "" || cfg.JudgeModelAccount != "" {
-		t.Fatalf("with none of them set the judge reads %+v; want every field empty", cfg)
+	if cfg.AuditExportBucket != "" || cfg.AuditTestGCSURL != "" {
+		t.Fatalf("with neither set the archive settings read %q and %q; want both empty", cfg.AuditExportBucket, cfg.AuditTestGCSURL)
 	}
-
-	e := judgeEnv()
+	e := validEnv()
+	e["BROKER_AUDIT_EXPORT_BUCKET"] = " example-audit.archive_1 "
+	e["BROKER_AUDIT_TEST_GCS_URL"] = "http://127.0.0.1:18090/"
 	if cfg, err = Load(env(e)); err != nil {
 		t.Fatal(err)
 	}
-	for _, row := range []struct{ setting, got string }{
-		{"BROKER_JUDGE_MODEL_URL", cfg.JudgeModelURL},
-		{"BROKER_JUDGE_MODEL", cfg.JudgeModel},
-		{"BROKER_JUDGE_MODEL_AUDIENCE", cfg.JudgeModelAudience},
-		{"BROKER_JUDGE_DISPATCH_URL", cfg.JudgeDispatchURL},
-		{"BROKER_JUDGE_DISPATCH_TOKEN_FILE", cfg.JudgeDispatchTokenFile},
+	if cfg.AuditExportBucket != "example-audit.archive_1" || cfg.AuditTestGCSURL != "http://127.0.0.1:18090" {
+		t.Errorf("the archive settings read %q and %q; want the bucket trimmed and the server without its slash", cfg.AuditExportBucket, cfg.AuditTestGCSURL)
+	}
+	for _, c := range []struct{ bucket, url, setting, want string }{
+		{"gs://example-audit", "", "BROKER_AUDIT_EXPORT_BUCKET", "must be a Cloud Storage bucket name"},
+		{"Example-Audit", "", "BROKER_AUDIT_EXPORT_BUCKET", "must be a Cloud Storage bucket name"},
+		{"ab", "", "BROKER_AUDIT_EXPORT_BUCKET", "must be a Cloud Storage bucket name"},
+		{"example-audit", "127.0.0.1:18090", "BROKER_AUDIT_TEST_GCS_URL", "must be an absolute http(s) URL"},
+		{"example-audit", "http://127.0.0.1:18090/storage/v1/", "BROKER_AUDIT_TEST_GCS_URL", "must name a server alone"},
+		{"example-audit", "http://127.0.0.1:18090?x=1", "BROKER_AUDIT_TEST_GCS_URL", "must name a server alone"},
+		{"example-audit", "http://127.0.0.1:18090?", "BROKER_AUDIT_TEST_GCS_URL", "must name a server alone"},
+		{"example-audit", "http://127.0.0.1:18090#", "BROKER_AUDIT_TEST_GCS_URL", "must name a server alone"},
+		{"", "http://127.0.0.1:18090", "BROKER_AUDIT_TEST_GCS_URL", "BROKER_AUDIT_EXPORT_BUCKET is unset"},
 	} {
-		if row.got != e[row.setting] {
-			t.Errorf("%s reads %q; want %q", row.setting, row.got, e[row.setting])
-		}
-	}
-	if cfg.JudgeModelProtocol != "anthropic-messages" {
-		t.Errorf("the protocol with none named reads %q; want anthropic-messages", cfg.JudgeModelProtocol)
-	}
-	if cfg.JudgeModelAccount != "" {
-		t.Errorf("BROKER_JUDGE_MODEL_ACCOUNT unset reads %q; want empty, the metadata server's identity token", cfg.JudgeModelAccount)
-	}
-	for _, protocol := range []string{"anthropic-messages", "openai-responses", "openai-chat", "azure-anthropic"} {
-		e := judgeEnv()
-		e["BROKER_JUDGE_MODEL_PROTOCOL"] = protocol
-		cfg, err := Load(env(e))
-		if err != nil || cfg.JudgeModelProtocol != protocol {
-			t.Errorf("Load(BROKER_JUDGE_MODEL_PROTOCOL=%q) = (%q, %v); want it taken as it is", protocol, cfg.JudgeModelProtocol, err)
-		}
-	}
-	e = judgeEnv()
-	e["BROKER_JUDGE_MODEL_ACCOUNT"] = judgeAccount + " "
-	if cfg, err = Load(env(e)); err != nil || cfg.JudgeModelAccount != judgeAccount {
-		t.Errorf("Load(BROKER_JUDGE_MODEL_ACCOUNT=%q) = (%q, %v); want %q", e["BROKER_JUDGE_MODEL_ACCOUNT"], cfg.JudgeModelAccount, err, judgeAccount)
-	}
-}
-
-// judgeAccount is the service account a judge's account setting names here, a placeholder of the
-// form secrets.ValidServiceAccountEmail takes.
-const judgeAccount = "judge-model@example-project.iam.gserviceaccount.com"
-
-// TestTheJudgeAccountAloneIsRefused pins the second judge setting that is never missing: a
-// deployment that names whose identity token a judge presents and none of the five has named a
-// judge it never configured, the mistake of the protocol alone, so the start is refused naming
-// the setting, its value, and the five a judge needs, all of them missing.
-func TestTheJudgeAccountAloneIsRefused(t *testing.T) {
-	e := validEnv()
-	e["BROKER_JUDGE_MODEL_ACCOUNT"] = judgeAccount
-	_, err := Load(env(e))
-	if err == nil || !strings.Contains(err.Error(), "BROKER_JUDGE_MODEL_ACCOUNT") || !strings.Contains(err.Error(), strconv.Quote(judgeAccount)) ||
-		!strings.Contains(err.Error(), "needs "+strings.Join(judgeSettings, ", ")) {
-		t.Fatalf("Load(BROKER_JUDGE_MODEL_ACCOUNT alone) = %v; want a refusal naming the setting, its value and the five a judge needs", err)
-	}
-	if _, named, _ := strings.Cut(err.Error(), "missing "); named != strings.Join(judgeSettings, ", ") {
-		t.Errorf("Load(BROKER_JUDGE_MODEL_ACCOUNT alone) = %v; want all five named as missing", err)
-	}
-}
-
-// TestTheJudgeAccountIsHeldToOneServiceAccountEmail pins the rule BROKER_SERVICE_ACCOUNT_SECRETS'
-// accounts are held to: one user-managed service account's address in lowercase, and never a
-// Google-managed service agent. A person's address, a list, a capitalised address and a service
-// agent would each boot a judge whose every mint is refused, or one that mints as Google's own
-// service, so each is refused at start naming the setting and the value, and the placeholder
-// account is taken.
-func TestTheJudgeAccountIsHeldToOneServiceAccountEmail(t *testing.T) {
-	for _, c := range []struct{ name, value, want string }{
-		{"a person's address", "ada@example.com", "user-managed Google service account"},
-		{"two accounts", judgeAccount + ", another-judge@example-project.iam.gserviceaccount.com", "user-managed Google service account"},
-		{"an upper-case address", "Judge-Model@example-project.iam.gserviceaccount.com", "user-managed Google service account"},
-		{"a service agent", "service-123456789012@gcp-sa-example.iam.gserviceaccount.com", "Google-managed service agent"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			e := judgeEnv()
-			e["BROKER_JUDGE_MODEL_ACCOUNT"] = c.value
-			_, err := Load(env(e))
-			if err == nil || !strings.Contains(err.Error(), "BROKER_JUDGE_MODEL_ACCOUNT") || !strings.Contains(err.Error(), strconv.Quote(c.value)) ||
-				!strings.Contains(err.Error(), c.want) {
-				t.Errorf("Load(BROKER_JUDGE_MODEL_ACCOUNT=%q) = %v; want a refusal naming the setting and the value, saying %q", c.value, err, c.want)
-			}
-		})
-	}
-	e := judgeEnv()
-	e["BROKER_JUDGE_MODEL_ACCOUNT"] = judgeAccount
-	if cfg, err := Load(env(e)); err != nil || cfg.JudgeModelAccount != judgeAccount {
-		t.Errorf("Load(BROKER_JUDGE_MODEL_ACCOUNT=%q) = (%q, %v); want it taken as it is", judgeAccount, cfg.JudgeModelAccount, err)
-	}
-}
-
-// TestLoadRefusesAHalfConfiguredJudge pins that the five are all-or-none: every set short of
-// all five and short of none refuses, naming the ones it lacks in the order JudgeSettings
-// fixes, so a deployment that forgot one is told which rather than running a judge that
-// decides nothing.
-func TestLoadRefusesAHalfConfiguredJudge(t *testing.T) {
-	for mask := 1; mask < 1<<len(judgeSettings)-1; mask++ {
-		e := judgeEnv()
-		var missing []string
-		for i, name := range judgeSettings {
-			if mask&(1<<i) == 0 {
-				delete(e, name)
-				missing = append(missing, name)
-			}
-		}
-		_, err := Load(env(e))
-		if err == nil {
-			t.Errorf("Load without %v = nil error, want a refusal naming them", missing)
-			continue
-		}
-		if !strings.Contains(err.Error(), strings.Join(judgeSettings, ", ")) {
-			t.Errorf("Load without %v = %v, want a refusal naming all five in order", missing, err)
-		}
-		_, named, _ := strings.Cut(err.Error(), "missing ")
-		if named != strings.Join(missing, ", ") {
-			t.Errorf("Load without %v = %v, want a refusal naming exactly those as missing", missing, err)
-		}
-	}
-}
-
-// TestTheJudgeProtocolAloneIsRefused pins the one setting that has a default and so is never
-// missing: a deployment that names the protocol and none of the five has written down the
-// shape of an endpoint it never named, which is the same mistake as four of the five, so it is
-// refused naming the five a judge needs rather than read as a deployment that meant no judge.
-func TestTheJudgeProtocolAloneIsRefused(t *testing.T) {
-	for _, protocol := range []string{"anthropic-messages", "openai-chat"} {
 		e := validEnv()
-		e["BROKER_JUDGE_MODEL_PROTOCOL"] = protocol
+		e["BROKER_AUDIT_EXPORT_BUCKET"] = c.bucket
+		e["BROKER_AUDIT_TEST_GCS_URL"] = c.url
 		_, err := Load(env(e))
-		if err == nil || !strings.Contains(err.Error(), strings.Join(judgeSettings, ", ")) {
-			t.Errorf("Load(BROKER_JUDGE_MODEL_PROTOCOL=%q alone) = %v; want a refusal naming the five a judge needs", protocol, err)
+		if err == nil || !strings.Contains(err.Error(), c.setting) || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("bucket %q, stand-in %q: err = %v; want a refusal naming %s and %q", c.bucket, c.url, err, c.setting, c.want)
 		}
 	}
 }
 
-// TestTheJudgeProtocolIsHeldToTheFour pins that only agentloop's four Run kinds are taken, and
-// that the refusal names the setting, the value and all four: a protocol the judge's client
-// cannot speak would boot and then fail every call, deciding nothing while looking configured.
-// systemone is agentloop's fifth kind, which Decide takes and no Run does.
-func TestTheJudgeProtocolIsHeldToTheFour(t *testing.T) {
-	for _, bad := range []string{"systemone", "Anthropic-Messages", "anthropic", " anthropic-messages", "openai"} {
-		e := judgeEnv()
-		e["BROKER_JUDGE_MODEL_PROTOCOL"] = bad
+// judgeSettings are the model judge's own settings, which cipher-judge reads in its own
+// environment and the broker refuses (removedVars): its model's four and the account whose
+// identity token it presents, and the local stack's switch that skips its checks.
+var judgeSettings = []string{
+	"BROKER_JUDGE_MODEL_URL", "BROKER_JUDGE_MODEL", "BROKER_JUDGE_MODEL_PROTOCOL",
+	"BROKER_JUDGE_MODEL_AUDIENCE", "BROKER_JUDGE_MODEL_ACCOUNT", "BROKER_JUDGE_TEST_SKIP_CHECKS",
+}
+
+// TestLoadRefusesTheJudgesOwnSettings: each of the model judge's own settings, set on the broker
+// with any value, refuses the start naming the setting and cipher-judge, the program that reads
+// it now, so a deployment still configuring the judge on the broker is told where its settings
+// went rather than running a broker that ignores them.
+func TestLoadRefusesTheJudgesOwnSettings(t *testing.T) {
+	for _, setting := range judgeSettings {
+		e := validEnv()
+		e[setting] = "true"
 		_, err := Load(env(e))
-		if err == nil || !strings.Contains(err.Error(), "BROKER_JUDGE_MODEL_PROTOCOL") || !strings.Contains(err.Error(), strconv.Quote(bad)) ||
-			!strings.Contains(err.Error(), "anthropic-messages, openai-responses, openai-chat, azure-anthropic") {
-			t.Errorf("Load(BROKER_JUDGE_MODEL_PROTOCOL=%q) = %v; want a refusal naming the setting, the value and the four it takes", bad, err)
+		if err == nil || !strings.HasPrefix(err.Error(), setting+" is removed; ") || !strings.Contains(err.Error(), "cipher-judge") {
+			t.Errorf("Load(%s set) = %v; want a refusal naming it and cipher-judge", setting, err)
 		}
 	}
 }
 
-// TestTheJudgesURLsAreHeldToTheirForm: the judge calls one endpoint and reads one Dispatch, so
-// a value that is no absolute http(s) URL must refuse the boot rather than fail every call
-// after it, as BROKER_MACHINE_LOGIN_URL and the airlock's proxy URL do.
-func TestTheJudgesURLsAreHeldToTheirForm(t *testing.T) {
-	for _, setting := range []string{"BROKER_JUDGE_MODEL_URL", "BROKER_JUDGE_DISPATCH_URL"} {
-		for _, bad := range []string{"model.internal.example", "//model.internal.example", "ftp://model.internal.example", "http://", "/v1/messages", "http://%zz"} {
-			e := judgeEnv()
-			e[setting] = bad
-			_, err := Load(env(e))
-			if err == nil || !strings.Contains(err.Error(), setting) || !strings.Contains(err.Error(), "absolute http(s) URL") {
-				t.Errorf("Load(%s=%q) = %v; want a refusal naming the variable", setting, bad, err)
-			}
+// TestTheAssigneeReadsSettingsComeTogether pins BROKER_JUDGE_DISPATCH_URL and
+// BROKER_JUDGE_DISPATCH_TOKEN_FILE, the broker's read of a Legion pod's issue's assignee: neither
+// set reads nothing, both set are read as given, one alone refuses the start naming the other, and
+// a URL that is no absolute http(s) URL refuses the start naming the setting.
+func TestTheAssigneeReadsSettingsComeTogether(t *testing.T) {
+	cfg, err := Load(env(validEnv()))
+	if err != nil || cfg.JudgeDispatchURL != "" || cfg.JudgeDispatchTokenFile != "" {
+		t.Fatalf("Load with neither = (%q, %q), %v; want both empty", cfg.JudgeDispatchURL, cfg.JudgeDispatchTokenFile, err)
+	}
+	both := func() map[string]string {
+		e := validEnv()
+		e["BROKER_JUDGE_DISPATCH_URL"] = "https://dispatch.internal.example"
+		e["BROKER_JUDGE_DISPATCH_TOKEN_FILE"] = " /var/run/secrets/dispatch/token "
+		return e
+	}
+	if cfg, err = Load(env(both())); err != nil || cfg.JudgeDispatchURL != "https://dispatch.internal.example" || cfg.JudgeDispatchTokenFile != "/var/run/secrets/dispatch/token" {
+		t.Fatalf("Load with both = (%q, %q), %v; want each as given", cfg.JudgeDispatchURL, cfg.JudgeDispatchTokenFile, err)
+	}
+	for _, c := range []struct{ unset, named string }{
+		{"BROKER_JUDGE_DISPATCH_TOKEN_FILE", "BROKER_JUDGE_DISPATCH_TOKEN_FILE is not"},
+		{"BROKER_JUDGE_DISPATCH_URL", "BROKER_JUDGE_DISPATCH_URL is not"},
+	} {
+		e := both()
+		delete(e, c.unset)
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), c.named) || !strings.Contains(err.Error(), "set both or neither") {
+			t.Errorf("Load without %s = %v; want a refusal saying %q and to set both or neither", c.unset, err, c.named)
+		}
+	}
+	for _, bad := range []string{"dispatch.internal.example", "//dispatch.internal.example", "ftp://dispatch.internal.example", "http://", "/api/v1", "http://%zz"} {
+		e := both()
+		e["BROKER_JUDGE_DISPATCH_URL"] = bad
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_JUDGE_DISPATCH_URL") || !strings.Contains(err.Error(), "absolute http(s) URL") {
+			t.Errorf("Load(BROKER_JUDGE_DISPATCH_URL=%q) = %v; want a refusal naming the variable", bad, err)
+		}
+	}
+}
+
+// TestJudgeRemoteIsAJudgeCallerInTheAPIAccounts: the broker holds a request for the model judge
+// only when BROKER_API_ACCOUNTS names an account of the caller judge, cipher-judge's; with no
+// entry, or with entries of other callers alone, it holds none.
+func TestJudgeRemoteIsAJudgeCallerInTheAPIAccounts(t *testing.T) {
+	for _, c := range []struct {
+		accounts string
+		want     bool
+	}{
+		{"", false},
+		{"listener=system:serviceaccount:example-ns:example-listener dispatch=system:serviceaccount:example-ns:example-dispatch", false},
+		{"listener=system:serviceaccount:example-ns:example-listener judge=system:serviceaccount:example-ns:example-judge", true},
+	} {
+		e := withK8sIssuer()
+		e["BROKER_API_ACCOUNTS"] = c.accounts
+		cfg, err := Load(env(e))
+		if err != nil || cfg.JudgeRemote() != c.want {
+			t.Errorf("Load(BROKER_API_ACCOUNTS=%q).JudgeRemote() = %v, %v; want %v", c.accounts, cfg.JudgeRemote(), err, c.want)
 		}
 	}
 }
@@ -4429,7 +4388,7 @@ func TestTheJudgesURLsAreHeldToTheirForm(t *testing.T) {
 // TestProjectAccessSettingsComeTogether pins BROKER_PROJECT_ACCESS_URL and
 // BROKER_PROJECT_ACCESS_TOKEN_FILE: neither set is a broker that asks Dispatch nothing, which is
 // every deployment with no private project; both set are read as given, the URL without the
-// slashes it ends in; one alone refuses the start naming the other, as the judge's settings do;
+// slashes it ends in; one alone refuses the start naming the other, as the assignee read's do;
 // and a URL that is no absolute http(s) URL refuses the start naming the setting.
 func TestProjectAccessSettingsComeTogether(t *testing.T) {
 	cfg, err := Load(env(validEnv()))

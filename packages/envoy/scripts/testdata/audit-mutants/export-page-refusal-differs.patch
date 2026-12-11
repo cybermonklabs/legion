@@ -1,0 +1,16 @@
+# check: c-export-fence
+# must fail: page-bound-refusal
+--- a/packages/envoy/internal/cipher/api/handlers_grantlog.go
++++ b/packages/envoy/internal/cipher/api/handlers_grantlog.go
+@@ -171,8 +171,9 @@
+ 	case err == nil:
+ 		return giveBack, true
+ 	case errors.Is(err, errNoGrantLogPlace):
+-		s.grantLogPages.series.Refused.Inc()
+-		s.writeAccountRefusal(w)
++		// Fault: the refusal at the bound names the page wait's Retry-After rather than the
++		// account bucket's, and the refusal counter does not count it.
++		refuseWithRetryAfter(w, s.grantLogPages.wait, accountRefusal)
+ 	case errors.Is(err, context.Canceled):
+ 		answer.FromWriter(w).NoteCallerEnded()
+ 		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before its grant-log page was built; send it again")

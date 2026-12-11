@@ -6,14 +6,15 @@
 
 --- a/packages/envoy/internal/cipher/proxyrules/airlock.go
 +++ b/packages/envoy/internal/cipher/proxyrules/airlock.go
-@@ -713,8 +713,8 @@
- 		return nil, "not allowed by the profile's rule"
+@@ -719,9 +719,9 @@
+ 	switch {
  	case listed && hasMethodOverride(r):
- 		return nil, "request carries a method override header"
+ 		return nil, row, "request carries a method override header"
 -	case listed && hasMethodOverrideParameter(r.Query):
--		return nil, "request carries a method override parameter"
+-		return nil, row, "request carries a method override parameter"
 +	// MUTANT: an allow of {POST, /prefix} alone now carries the value on a request whose query
 +	// says _method=DELETE, which a Laravel or Symfony service acts on.
  	}
- 	return k, ""
- }
+ 	if why := targetWhy(g, r); why != "" {
+ 		return nil, row, why
+ 	}

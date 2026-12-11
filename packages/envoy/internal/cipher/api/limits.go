@@ -186,6 +186,9 @@ const MaxSupportedReplicas = 4
 // pod (the fan-out, Deps.NotifyReread), so the fleet spends replicas² × this rate, and the
 // budget is divided by that square. A count below MinReplicas is counted as MinReplicas. The
 // burst is the budget's own, undivided.
+// A peer adopts an equal complete reread candidate without listing. An unequal candidate costs
+// that peer one catch-up full listing as well, plus the describes needed to rebuild it; the
+// per-name cost above, which the rate and burst are set from, leaves that rarer path out.
 func RereadOverallFor(budget ratelimit.Limit, replicas int) ratelimit.Limit {
 	n := max(replicas, MinReplicas)
 	return ratelimit.Limit{Every: budget.Every * time.Duration(n*n), Burst: budget.Burst}
@@ -537,8 +540,21 @@ func (s *server) refuseAccountAddress(w http.ResponseWriter, r *http.Request) bo
 	if s.accountAddressAllows(r) {
 		return false
 	}
-	refuseWithRetryAfter(w, s.accountLimiter.Every(), "too many requests with a ServiceAccount token; try again later")
+	s.writeAccountRefusal(w)
 	return true
+}
+
+// accountRefusal is the words of the 429 a caller with a ServiceAccount token is refused with when
+// the broker takes no more of its requests now.
+const accountRefusal = "too many requests with a ServiceAccount token; try again later"
+
+// writeAccountRefusal writes the one 429 a caller with a ServiceAccount token is refused with when the
+// broker takes no more of its requests now: RATE_LIMITED, accountRefusal, and the Retry-After of
+// the address bucket (DefaultAccountLimit). Its two causes answer it alike, so a caller reads one
+// refusal whichever refused it: its address's bucket is spent (refuseAccountAddress), or every
+// place of the grant-log page bound stayed taken through its wait (takeGrantLogPage).
+func (s *server) writeAccountRefusal(w http.ResponseWriter) {
+	refuseWithRetryAfter(w, s.accountLimiter.Every(), accountRefusal)
 }
 
 // refuseReread writes 429 RATE_LIMITED and reports true when r's source address, or the broker as

@@ -1,0 +1,14 @@
+# check: c-maintenance-prerequisite
+# must fail: test-page-bound-store-refused
+# must pass: test-page-bound-ordinary-refused
+# must pass: test-page-bound-cluster-refused
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -1269,7 +1269,6 @@
+ 		{"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE", cfg.ProxyTestClockOffsetFile != ""},
+ 		{"BROKER_PROXY_TEST_RENEWAL_MARGIN", cfg.ProxyTestRenewalMargin != nil},
+ 		{config.AuditTestGCSURLSetting, cfg.AuditTestGCSURL != ""},
+-		{"BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND", cfg.AuditTestGrantLogPageBound != 0},
+ 	} {
+ 		if setting.set {
+ 			return fmt.Errorf("%s is for the broker's local stack alone and is set on a production start (BROKER_SECRETS_STORE=%s is no development store); take it out", setting.name, store.Name())

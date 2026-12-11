@@ -86,6 +86,14 @@ type entry struct {
 	parsePodPrincipal   func(setting, text, principal string) (string, error)
 	parseServiceAccount func(setting, text, account string) (string, error)
 	accountForm         string
+	// bindingSettings, parseBindings and loadWithBindings are a provider's service bindings, the
+	// part of its settings that registers policy services (identity.ServicingConfig):
+	// bindingSettings are the settings parseBindings alone reads, and loadWithBindings is load
+	// given that parse rather than a second one. A provider that registers no service leaves all
+	// three empty.
+	bindingSettings  []string
+	parseBindings    func(getenv func(string) string) (Bindings, error)
+	loadWithBindings func(getenv func(string) string, bindings Bindings) (identity.ProviderConfig, error)
 }
 
 // entries are the providers of this build, in rank order.
@@ -101,6 +109,11 @@ func register(e entry) {
 	}
 	if _, names := e.zero().(identity.IssuerNamingConfig); e.parseAccount != nil && !names {
 		panic("identity/boot: the " + string(e.kind) + " provider reads accounts and its configuration answers no EntryIssuers (identity.IssuerNamingConfig)")
+	}
+	// A provider whose configuration registers services hands their parse to the policy
+	// descriptor (LoadServiceBindings), so no registered service is left out of it.
+	if _, servicing := e.zero().(identity.ServicingConfig); servicing && (e.parseBindings == nil || e.loadWithBindings == nil || len(e.bindingSettings) == 0) {
+		panic("identity/boot: the " + string(e.kind) + " provider registers services (identity.ServicingConfig) and gives no service bindings (bindingSettings, parseBindings, loadWithBindings)")
 	}
 	entries = append(entries, e)
 	slices.SortStableFunc(entries, func(a, b entry) int { return a.rank - b.rank })
@@ -128,9 +141,24 @@ func Kinds() []identity.Kind {
 // with; the first provider that refuses stops the load, so a configuration with faults of two
 // kinds is refused for the kubernetes one, then the google one, then github's.
 func Load(getenv func(string) string) (Settings, error) {
+	return LoadWithServiceBindings(getenv, ServiceBindings{})
+}
+
+// LoadWithServiceBindings is Load given the providers' service bindings already parsed
+// (LoadServiceBindings), as config.Load gives the parse its policy descriptor read: each provider
+// with bindings loads on them rather than parsing its binding settings again, keeping every other
+// refusal, those that need an audience among them, in its order. A provider bindings holds nothing
+// of loads as Load does.
+func LoadWithServiceBindings(getenv func(string) string, bindings ServiceBindings) (Settings, error) {
 	s := Settings{configs: make(map[identity.Kind]identity.ProviderConfig, len(entries))}
 	for _, e := range entries {
-		cfg, err := e.load(getenv)
+		var cfg identity.ProviderConfig
+		var err error
+		if parsed, ok := bindings.byKind[e.kind]; ok {
+			cfg, err = e.loadWithBindings(getenv, parsed)
+		} else {
+			cfg, err = e.load(getenv)
+		}
 		if err != nil {
 			return Settings{}, err
 		}
@@ -516,4 +544,57 @@ func (s Settings) logExchange() {
 		fields = append(fields, s.configOf(e.kind).ExchangeFields()...)
 	}
 	slog.Info("token exchange", fields...)
+}
+
+// Bindings is one provider's own parse of its service bindings. Only the service names it
+// registers are policy input; the accounts it binds them to stay the provider's.
+type Bindings interface {
+	Services() []string
+}
+
+// ServiceBindings is every provider's service bindings parsed (LoadServiceBindings), which
+// config's policy parse reads the registered services from and config.Load hands the full load
+// (LoadWithServiceBindings). Its zero value holds none, so each provider parses its own.
+type ServiceBindings struct {
+	byKind map[identity.Kind]Bindings
+}
+
+// ServiceBindingSettings are the settings LoadServiceBindings reads in this build, sorted and each
+// once: no issuer, audience, exchange or credential setting.
+func ServiceBindingSettings() []string {
+	settings := []string{}
+	for _, e := range entries {
+		settings = append(settings, e.bindingSettings...)
+	}
+	slices.Sort(settings)
+	return slices.Compact(settings)
+}
+
+// LoadServiceBindings parses each provider's service bindings alone (ServiceBindingSettings),
+// each refused in its provider's words. It loads no provider, requires no audience and reads no
+// file or credential: the audience-dependent refusals stay the full load's, which
+// LoadWithServiceBindings runs on this parse.
+func LoadServiceBindings(getenv func(string) string) (ServiceBindings, error) {
+	bindings := ServiceBindings{byKind: map[identity.Kind]Bindings{}}
+	for _, e := range entries {
+		if e.parseBindings == nil {
+			continue
+		}
+		parsed, err := e.parseBindings(getenv)
+		if err != nil {
+			return ServiceBindings{}, err
+		}
+		bindings.byKind[e.kind] = parsed
+	}
+	return bindings, nil
+}
+
+// Services is the services every provider's bindings register, sorted and each once.
+func (b ServiceBindings) Services() []string {
+	services := []string{}
+	for _, bindings := range b.byKind {
+		services = append(services, bindings.Services()...)
+	}
+	slices.Sort(services)
+	return slices.Compact(services)
 }

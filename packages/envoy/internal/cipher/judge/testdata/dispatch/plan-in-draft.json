@@ -1,0 +1,42 @@
+{
+  "items": [
+    {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "issue_key": "ACME-1",
+      "project": "ACME",
+      "session_id": null,
+      "ref_key": "ACME-1/plan-md",
+      "slug": "plan-md",
+      "name": "plan.md",
+      "kind": "doc",
+      "primary": false,
+      "role": "plan",
+      "created_by": {
+        "kind": "session",
+        "id": "00000000-0000-4000-8000-000000000001",
+        "origin": {
+          "host": "stand-in host",
+          "machine": "stand-in machine",
+          "cwd": "stand-in cwd",
+          "session_title": "stand-in session_title"
+        }
+      },
+      "created_at": "2026-12-01T06:59:30.897237Z",
+      "latest_version": 6,
+      "latest_version_at": "2026-12-07T06:21:14.52912Z",
+      "latest_version_size": 21371,
+      "version_count": 6,
+      "approval": {
+        "state": "draft",
+        "latest_version": 6
+      },
+      "markdown": "# Plan\n\nA first draft: the widget writes each record once.\n",
+      "token": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "version": 6,
+      "unsettled": false
+    }
+  ],
+  "total": 1,
+  "limit": 20,
+  "offset": 0
+}

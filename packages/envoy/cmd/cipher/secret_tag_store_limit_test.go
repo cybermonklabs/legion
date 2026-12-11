@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
 // TestEachStoreTakesTheTagValuesItCan: AWS Secrets Manager takes a tag value of at most 256
@@ -29,7 +30,7 @@ func TestEachStoreTakesTheTagValuesItCan(t *testing.T) {
 		} {
 			store.put(t, "API_KEY", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierHuman}, "v1")
 			before := store.calls()
-			_, stderr, code := runSecretOn(t, store.stores(), "retag", "API_KEY", "--judge", "300", "--guidance", c.guidance)
+			_, stderr, code := runSecretOn(t, store.stores(), "retag", "API_KEY", "--guidance", c.guidance, "--target-kind", record.TargetGitHubRepository)
 			tags := store.tags(t, "API_KEY")
 			if aws {
 				if code != exitUsageError || !strings.Contains(stderr, c.refusal) || !strings.Contains(stderr, "AWS Secrets Manager") {
@@ -38,7 +39,7 @@ func TestEachStoreTakesTheTagValuesItCan(t *testing.T) {
 				if c.name != "257 characters" && !strings.Contains(stderr, "_ . : / = + - @") {
 					t.Errorf("AWS, guidance with %s: stderr %q names no allowed set", c.name, stderr)
 				}
-				if _, written := tags[policy.TagGuidance]; written || tags[policy.TagJudge] != "" {
+				if _, written := tags[policy.TagGuidance]; written {
 					t.Errorf("AWS, guidance with %s: the store holds %v after the refusal; want nothing written", c.name, tags)
 				}
 				if strings.Contains(stderr, c.guidance) {
@@ -46,14 +47,14 @@ func TestEachStoreTakesTheTagValuesItCan(t *testing.T) {
 				}
 				continue
 			}
-			if code != 0 || tags[policy.TagGuidance] != c.guidance || tags[policy.TagJudge] != "300" {
+			if code != 0 || tags[policy.TagGuidance] != c.guidance {
 				t.Errorf("GCP, guidance with %s: exit %d stderr %q, tags %v; want it written (%d store calls before)", c.name, code, stderr, tags, before)
 			}
 		}
 
 		inSet := "grant for the release job when the reason names k14-grant: run 3/4 = ok + done @ 12.00"
 		store.put(t, "SET_KEY", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierHuman}, "v1")
-		if _, stderr, code := runSecretOn(t, store.stores(), "retag", "SET_KEY", "--judge", "300", "--guidance", inSet); code != 0 || store.tags(t, "SET_KEY")[policy.TagGuidance] != inSet {
+		if _, stderr, code := runSecretOn(t, store.stores(), "retag", "SET_KEY", "--guidance", inSet, "--target-kind", record.TargetGitHubRepository); code != 0 || store.tags(t, "SET_KEY")[policy.TagGuidance] != inSet {
 			t.Errorf("guidance in AWS's set: exit %d stderr %q, tags %v; want it written", code, stderr, store.tags(t, "SET_KEY"))
 		}
 
