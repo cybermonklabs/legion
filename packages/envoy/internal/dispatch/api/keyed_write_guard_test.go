@@ -6,6 +6,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/types"
@@ -23,9 +24,22 @@ import (
 var writeStatement = regexp.MustCompile(
 	`\b(?:insert into|delete from|merge into|truncate)\b|\bupdate [a-z_."]+(?: (?:as )?[a-z_]+)? set\b`)
 
-// sqlFunctionDefinition is a migration's create function: its name, and its dollar-quoted body.
+// sqlFunctionDefinition is the head of a create function in a migration: its name, after the
+// schema that qualifies it where one does (public.), up to the parenthesis that opens its argument
+// list. readSQLFunctions reads the list to the parenthesis that balances it, and the body after it.
+// The name is the bare one, which a call matches (writingCallOf) with or without its schema.
 var sqlFunctionDefinition = regexp.MustCompile(
-	`(?is)create\s+(?:or\s+replace\s+)?function\s+([a-z_][a-z0-9_]*)\s*\(.*?\$\$(.*?)\$\$`)
+	`(?i)create\s+(?:or\s+replace\s+)?function\s+(?:[a-z_][a-z0-9_]*\.)?([a-z_][a-z0-9_]*)\s*\(`)
+
+// sqlFunctionBodyStart opens a create function's body in one of the two forms the migrations
+// write: a dollar quote, its tag empty or a name ($$, $guard$), or the SQL standard's begin atomic.
+var sqlFunctionBodyStart = regexp.MustCompile(`(?i)\$(?:[a-z_][a-z0-9_]*)?\$|\bbegin\s+atomic\b`)
+
+// sqlAtomicToken is, in a begin atomic body, a comment, a string or a quoted name, each read whole
+// so that no word in it counts, or a case or an end keyword: the end that closes no case closes
+// the body.
+var sqlAtomicToken = regexp.MustCompile(
+	`(?is)--[^\n]*|/\*.*?\*/|\be'(?:[^'\\]|\\.|'')*'|'(?:[^']|'')*'|"(?:[^"]|"")*"|\b(case|end)\b`)
 
 // sharedPool is the shared pool's type: its transactions take the commit step a keyed request's
 // context carries (store.WithBeforeCommit), and its bare statements do not.
@@ -141,14 +155,108 @@ type keyedWriteGuard struct {
 	// carriers is every reached function that runs a statement whose SQL is one of its own
 	// parameters, by that parameter's index: its callers name the SQL, and are read instead.
 	carriers map[*types.Func]int
-	// writingCall matches a call of any SQL function the migrations define to write a row
-	// (writingFunctions): a statement that selects one writes as an insert does.
+	// writingCall matches a call of any SQL function of which the migrations define an overload
+	// that writes a row (writingFunctions): a statement that selects one writes as an insert does.
 	writingCall *regexp.Regexp
 }
 
-// writingFunctions is every SQL function the module's migrations create whose body, as the latest
-// migration to define it leaves it, writes a row - a write statement of its own, or a call of
-// another such function - read from the migrations under root.
+// sqlFunction is one overload of a SQL function a migration creates: its name, and its argument
+// list lower-cased with its whitespace collapsed and trimmed. Postgres tells a name's overloads
+// apart by their argument types, so `create or replace function` with the list of an overload
+// replaces that overload alone, and a list of other types adds another beside it. The same types
+// spelt otherwise read here as another overload, which keeps the earlier body: that can add a name
+// to writingFunctions, never drop one.
+type sqlFunction struct{ name, arguments string }
+
+// readSQLFunctions sets, in the order sql defines them, the body of each create function in sql
+// (sqlFunctionDefinition) by its overload, lower-cased with its whitespace collapsed. A head in a
+// comment (inSQLComment) defines nothing. A definition runs at most to the next head, or to the
+// end of sql, and its argument list and its body are read there alone, so a body is never taken
+// from a later definition. A definition whose argument list does not close there, or whose body
+// is in no form sqlFunctionBodyOf reads, is an error that names the function.
+func readSQLFunctions(sql string, bodies map[sqlFunction]string) error {
+	var heads [][]int
+	for _, head := range sqlFunctionDefinition.FindAllStringSubmatchIndex(sql, -1) {
+		if !inSQLComment(sql, head[0]) {
+			heads = append(heads, head)
+		}
+	}
+	for n, head := range heads {
+		definition := sql
+		if n+1 < len(heads) {
+			definition = sql[:heads[n+1][0]]
+		}
+		name, end := strings.ToLower(definition[head[2]:head[3]]), -1
+		for i, depth := head[1], 1; i < len(definition) && end < 0; i++ {
+			switch definition[i] {
+			case '(':
+				depth++
+			case ')':
+				if depth--; depth == 0 {
+					end = i
+				}
+			}
+		}
+		if end < 0 {
+			return fmt.Errorf("the argument list of %s has no closing parenthesis before the next definition", name)
+		}
+		body, err := sqlFunctionBodyOf(definition[end:])
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		arguments := strings.TrimSpace(sqlWhitespace.ReplaceAllString(strings.ToLower(definition[head[1]:end]), " "))
+		bodies[sqlFunction{name, arguments}] = sqlWhitespace.ReplaceAllString(strings.ToLower(body), " ")
+	}
+	return nil
+}
+
+// inSQLComment reports whether sql's text at i is in a comment: after `--` on its line, or after a
+// `/*` that no `*/` closes before it.
+func inSQLComment(sql string, i int) bool {
+	if strings.Contains(sql[strings.LastIndexByte(sql[:i], '\n')+1:i], "--") {
+		return true
+	}
+	opened := strings.LastIndex(sql[:i], "/*")
+	return opened >= 0 && !strings.Contains(sql[opened:i], "*/")
+}
+
+// sqlFunctionBodyOf is the body of the create function whose text from the end of its argument
+// list to the next definition, or to the end of its file, is rest: the text a dollar quote holds,
+// to the next quote of the same tag, or a begin atomic body's statements, to the end that closes
+// it (sqlAtomicToken). A statement that ends before either form opens, and a quote or an end
+// that rest does not hold, are errors.
+func sqlFunctionBodyOf(rest string) (string, error) {
+	start := sqlFunctionBodyStart.FindStringIndex(rest)
+	if start == nil || strings.Contains(rest[:start[0]], ";") {
+		return "", errors.New("no body in a form the guard reads, a dollar quote or begin atomic, before the statement ends")
+	}
+	opening, statements := rest[start[0]:start[1]], rest[start[1]:]
+	if strings.HasPrefix(opening, "$") {
+		body, _, closed := strings.Cut(statements, opening)
+		if !closed {
+			return "", fmt.Errorf("no %s closes its body before the next definition", opening)
+		}
+		return body, nil
+	}
+	depth := 0
+	for _, token := range sqlAtomicToken.FindAllStringSubmatchIndex(statements, -1) {
+		switch {
+		case token[2] < 0:
+		case strings.EqualFold(statements[token[2]:token[3]], "case"):
+			depth++
+		case depth > 0:
+			depth--
+		default:
+			return statements[:token[0]], nil
+		}
+	}
+	return "", errors.New("no end closes its begin atomic body before the next definition")
+}
+
+// writingFunctions is every SQL function the module's migrations create of which an overload, as
+// the latest migration to define that overload leaves it, writes a row - a write statement of its
+// own, or a call of another such function - read from the migrations under root. A call names a
+// function, never one of its overloads, so a name writes when any of its overloads does.
 func writingFunctions(root string) ([]string, error) {
 	paths, err := filepath.Glob(filepath.Join(root, "internal", "dispatch", "store", "migrations", "*.up.sql"))
 	if err != nil {
@@ -158,23 +266,23 @@ func writingFunctions(root string) ([]string, error) {
 		return nil, fmt.Errorf("no migrations under %s", root)
 	}
 	slices.Sort(paths)
-	bodies := map[string]string{}
+	bodies := map[sqlFunction]string{}
 	for _, path := range paths {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return nil, err
 		}
-		for _, definition := range sqlFunctionDefinition.FindAllStringSubmatch(string(data), -1) {
-			bodies[strings.ToLower(definition[1])] = sqlWhitespace.ReplaceAllString(strings.ToLower(definition[2]), " ")
+		if err := readSQLFunctions(string(data), bodies); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
 		}
 	}
 	writing := map[string]bool{}
 	for changed := true; changed; {
 		changed = false
 		calls := writingCallOf(slices.Collect(maps.Keys(writing)))
-		for name, body := range bodies {
-			if !writing[name] && (writeStatement.MatchString(body) || (calls != nil && calls.MatchString(body))) {
-				writing[name], changed = true, true
+		for function, body := range bodies {
+			if !writing[function.name] && (writeStatement.MatchString(body) || (calls != nil && calls.MatchString(body))) {
+				writing[function.name], changed = true, true
 			}
 		}
 	}
@@ -233,7 +341,8 @@ func TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks(t *testing.T) {
 // routes, the held begin and a check a handler hands a hold step, the held retry's owner row wait
 // and the batch it stops at, the bare reads those handlers do make, the statement a caller names
 // for a function that takes its SQL as a parameter, the work a handler hands a Go method or starts
-// with a go statement, and a select of a SQL function that writes.
+// with a go statement, and a select of a SQL function that writes, its schema named in its
+// migration or not, but no select of a function that writes nothing, whatever form its body takes.
 func TestTheKeyedWriteGuardSeesWhatItGuards(t *testing.T) {
 	t.Parallel()
 	guard := newKeyedWriteGuard(t)
@@ -293,13 +402,22 @@ func TestTheKeyedWriteGuardSeesWhatItGuards(t *testing.T) {
 		"select embeddings_enqueue($1, $2, $3)",
 		"select user_threads_record($1, $2, $3, $4, $5, $6, $7, $8, $9)",
 		"with logged as (select delivery_change_log($1, null, null, null, null, null)) select 1 from logged",
+		// A function whose migration names its schema: public.search_coverage_issue_refresh.
+		"select search_coverage_issue_refresh($1)",
 	} {
 		if !guard.writes(statement) {
 			t.Errorf("the guard does not read %q, a select of a SQL function that writes, as a write", statement)
 		}
 	}
-	if statement := "select search_text($1), title_lexemes($2)"; guard.writes(statement) {
-		t.Errorf("the guard reads %q, a select of SQL functions that write nothing, as a write", statement)
+	for _, statement := range []string{
+		"select search_text($1), title_lexemes($2)",
+		// A function whose body a tagged dollar quote holds ($guard$), followed in its migration by
+		// a function whose body writes.
+		"select attribution_database_refusal()",
+	} {
+		if guard.writes(statement) {
+			t.Errorf("the guard reads %q, a select of SQL functions that write nothing, as a write", statement)
+		}
 	}
 }
 
