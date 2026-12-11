@@ -225,8 +225,18 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 			t.Fatalf("captured %d statements, want sweep, issue and both idle pause cases", len(statements))
 		}
 		plans := make([]pauseMeasurement, 0, len(statements))
-		for _, statement := range statements {
-			plans = append(plans, measurePauseStatement(t, st, statement))
+		for i, statement := range statements {
+			plan := measurePauseStatement(t, st, statement)
+			relations := make(map[string]bool)
+			for _, node := range pgplan.Nodes(t, pgplan.OnePlan(t, plan.Plan)) {
+				relations[node.Relation] = true
+			}
+			for _, required := range []string{"claims", "project_pauses", "project_pause_pod_holds", "pod_resumes", "outbox"} {
+				if !relations[required] {
+					t.Fatalf("captured statement %d is not the whole pause read: plan has no %s", i, required)
+				}
+			}
+			plans = append(plans, plan)
 		}
 		return sweep, filtered, view, heldView, plans
 	}
