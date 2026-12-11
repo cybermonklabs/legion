@@ -122,8 +122,10 @@ and go-envoy-smoke, go-envoy-darwin-vet and go-browser-binaries on ubuntu-24.04 
 envoy-smoke, envoy-go-build and the binaries job run. A leg builds what that
 runner's readers build and no more: go-daemon's arm64 reader is typecheck alone, so its arm64 leg
 runs typecheck's vet and leaves the test and race builds to the x86_64 leg; go-envoy-test's
-x86_64 leg leaves agent-secrets' builds to the arm64 leg, where the envoy-go jobs that make them
-run (#why-the-go-envoy-test-fill-builds-agent-secrets).
+x86_64 leg leaves both agent-secrets' builds
+(#why-the-go-envoy-test-fill-builds-agent-secrets) and the API's counted test binary
+(#why-the-go-envoy-test-fill-builds-the-apis-counted-test-binary) to the arm64 leg, where
+their envoy-go readers run.
 
 go-notices carries the architecture before the OS (go-notices-<arch>-<os>-go<version>) and the
 other eight after it: the go-notices entry holds go-licenses, a program lint's notices step runs,
@@ -467,7 +469,7 @@ Template setup runs only where the selected variable is nonempty (the fill sets 
 A template it cannot make fails each test that asks for it, not the binary.
 cmd/dispatch's TestMain also starts, before any test asks, the builds its selected tests are likely to need and the merge-group cancel's App keys (`startDispatchEarlyBuilds`, `early_builds_test.go`).
 It starts them only where `DISPATCH_TEST_DATABASE_URL` is nonempty (the fill sets none), and never under `-test.list` or `-test.count=0` (`selectedTopLevel`).
-So each binary starts and exits; the fill has no Postgres, so a TestMain that always opened one at its start would fail the fill and say so.
+So each binary starts and exits; the fill needs no Postgres or image, so a TestMain that always opened a database at its start would fail the fill and say so.
 The fill makes no natslive build: envoy-go's natslive unit is a Bazel run under `--config=natslive`, whose test binaries Bazel's caches hold, and no reader's host go builds under that tag (cmdtest's builds in those tests pass none).
 `-count=1` keeps the fill from saving test results, as every reader passes it too.
 
@@ -475,13 +477,63 @@ Who reads what.
 The test suites of envoy-go, dispatch-memory, dispatch-multiprocess and dispatch-two-builds are Bazel runs, whose test binaries Bazel's own caches hold, so the host go of those jobs reads the fill's package objects: the `go build -buildvcs=false` of commands that cmdtest runs inside the tests, the `go run` of the sizing program, `go build ./cmd/dispatch`, the `go vet` targets, `go list -export`, and the commands dev-stack.sh builds.
 Two jobs run a host `go test` of a package of the checkout that no overlay changes, and read that package's test binary: database-skips.test.sh, in envoy-go's `skips` unit on ubuntu-24.04-arm, which runs database-skips.sh (a plain `go test -json -count=1`) on `./internal/cipher/api/`, `./cmd/cipherd/`, `./internal/holdrecord/`, `./internal/dispatch/api/` and `./internal/fold/`, and the `go-checks` job of ci-results.yaml, on ubuntu-24.04, which runs `go test` on any package a `.dispatch/spec` check names (none is named today).
 Three Bazel tests build a counted test binary with the host go (`go test -c -covermode=<mode> -coverpkg=...`): spec_form_terms_counted_test.go of internal/dispatch/api, and counted_work_test.go of internal/dispatch/specform and of internal/dispatch/pmdoc.
-The packages they cover have cache keys of their own; whether they read the test variants and test mains this fill compiles was not measured.
+The packages they cover have cache keys of their own; the API fill now builds its counted binary as described below, while specform's and pmdoc's counted readers remain unmeasured.
 
 Why the fill stays this broad.
 A fill of only what the readers above are known to read, a `go build -buildvcs=false -o /dev/null` of the 1,364 packages with Go files that `go list -deps -test ./...` names, test variants and test mains left out (290 of the standard library, 1,043 outside it and 31 `main`), then `go test -count=1 -run '^$'` of the five packages database-skips.test.sh runs, was run in a 2-CPU pod from an empty cache as a trial, and is not what the fill runs: the build took 303 s and the five test binaries 147 s, and left 1,793 MiB of build cache, where the fill's own `go list -deps -test ./...` names 1,988 packages (375 test variants and 246 test mains among them).
+The trial's total build time was 450 s.
 What the trial leaves out is the compile of every other package's test variant and test main.
-Whether any reader reads those was not measured, nor the download the smaller entry would save on a runner, and a change to what an entry holds waits for a measurement on a runner.
+The download the smaller entry would save on a runner remains unmeasured.
+That smaller plain-fill trial still waits for runner evidence before replacing the broad plain build.
 So the fill stays one `go test` of every package.
+
+## Why the go-envoy-test fill builds the API's counted test binary
+
+The arm64 go-envoy-test fill also compiles the counted binary that spec_form_terms_counted_test.go builds.
+It uses that test's `go test -c` command with `-vet=off`, `-covermode=atomic` and `-coverpkg=github.com/sjawhar/envoy/internal/dispatch/api,slices,sort,maps`.
+The coverage build instruments those four packages, so their compiles and the compiles of their importers have different build-cache entries from the plain `go test` of every package.
+No step of the fill built those entries, so its `end` step kept none of them in the saved entry.
+The added step compiles the binary only, runs no test and needs no service.
+The x64 leg does not run it.
+
+The reader that showed the missing build was [envoy-go / envoy-go (race-impossible share)](https://github.com/cybermonklabs/legion/actions/runs/48830676926/job/150151595962), on ubuntu-24.04-arm with 4 CPUs, restoring go-envoy-test.
+`//packages/envoy/internal/dispatch/api:api_norace_test` failed after 454.6 s.
+Its first failure was "the build of the counted test binary: gave up at the shared wait's margin before the test binary's deadline".
+The job's public `go-test-events-150151595962` artifact records 453.03 s for the API test process tree and 372.1 s user + 456.1 s system = 828.2 CPU-seconds in its children.
+The job-wide change in build-cache entries was `new_cache_entries=6035`.
+
+The CPU record does not split the API tests' own CPU from the counted build's; compilers still running when `go` is killed would be absent from it.
+`new_cache_entries` is job-wide and names no command.
+Attributing all 6,035 entries or all 828.2 CPU-seconds to the counted build is therefore an inference, not a measurement.
+
+The composite step "Test what the race build cannot run at all or at full size" has a 12-minute timeout.
+The API binary started about 274-276 s into it, after Bazel's analysis and compilation, leaving a nominal 444-446 s of the 720 s.
+The public job log opens the composite group at 17:22:33.443092Z, prints the API's 454.6 s failure at 17:34:42.618232Z and records the timeout at 17:34:42.688027Z.
+The inner action reports `duration_ms=727904`, about 727.9 s of actual wall time.
+That overshoot is not extra configured allowance, and the timeout also cut retention.
+The separate `docs_norace_test` timed out after 495.3 s and has no CPU record: a binary Bazel kills writes none.
+The 4-CPU runner was saturated before and during the counted build.
+The share of system time, 456.1 s system against 372.1 s user in the API tree, remains unexplained.
+No common cause of the two failures is shown.
+
+Warming cannot eliminate compilation of a changed API package under coverage, its test variant or its test main.
+It cannot eliminate linking the binary or executing the counted runs.
+This change claims neither target will pass and makes no timing or capacity promise.
+The counted build runs under Bazel's test environment, which forwards GOCACHE, GOMODCACHE, GOPATH, GOPROXY and GOROOT through .bazelrc, but not GOFLAGS or GOTOOLCHAIN.
+Whether the fill's action IDs match the reader's remains unmeasured until a reader restores the new entry.
+
+Before the merge, the entry's growth and the added step's time are unmeasured.
+The workflow runs only on a push to main or a dispatch ([When the workflow runs, and why it has no paths](#when-the-workflow-runs-and-why-it-has-no-paths)), so no pull-request run can measure this change.
+A manual dispatch is not used for it.
+For this additive API build, the first runner measurement is the first automatic fill on main after the merge.
+Its `go-cache-working-set.sh end` line prints what it kept, deleted and found new before the unchanged `actions/cache/save` step publishes the entry.
+Those totals describe the whole fill, not the counted command alone.
+The added step's timing records its duration, not a benefit or an isolated cache measurement.
+This is the measurement procedure for the additive API build, not a change to other fills' measurement rules; the save policy and every key are unchanged.
+No such measurement exists yet.
+
+The envoy-test timeout comment's warm 2.9 and 2.7 min per leg and cold 4.5 and 4.2 min before an 8 s save predate the arm64 counted build.
+Its 30-minute timeout is unchanged.
 
 ## Why the go-envoy-test fill builds agent-secrets
 

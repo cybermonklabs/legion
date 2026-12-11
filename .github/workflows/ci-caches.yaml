@@ -280,7 +280,7 @@ jobs:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
     # Warm: 2.9 and 2.7 min a leg, save included. Cold: 4.5 and 4.2 min before an 8 s save (x64,
-    # arm64; scratch run 45722872215). 30 is about six times the cold job.
+    # arm64; scratch run 45722872215, before the arm64 counted build). 30 was about six times that cold job.
     timeout-minutes: 30
     outputs:
       # The key each leg saved, named by family and architecture as the daemon job's are.
@@ -320,21 +320,20 @@ jobs:
         run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd
         working-directory: packages/envoy
 
-      # envoy-go's set, each binary built and started; `-run '^$'` runs no test, so no Postgres or
-      # image is needed. The jobs that restore this entry run their tests as Bazel runs, whose
-      # test binaries Bazel's caches hold, so their host go reads this build's package objects
-      # (the commands cmdtest and go build make, go run, go vet, go list -export) and, in envoy-go's
-      # skips unit, the test binaries of the five packages database-skips.test.sh runs a go test on.
-      # Whether the three counted `go test -c` readers (internal/dispatch/api, specform and pmdoc)
-      # read the test variants it compiles is not measured. A fill of only what the readers read,
-      # a plain build of the module's packages and then those five test binaries, built from
-      # nothing in 450 s in the pod, saves a download nobody has measured, so the fill stays one
-      # `go test` of every package. No natslive build: envoy-go's natslive unit is a Bazel run
-      # (--config=natslive), and no reader's host go builds under that tag.
+      # Build and start envoy's test binaries, running no test and needing no Postgres or image.
+      # The notes derive the host-Go readers and broad build; no reader makes a natslive host build.
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary
       - name: Build and start the test binary of every package of the envoy module, running no test
         run: go test -count=1 -run '^$' ./...
         working-directory: packages/envoy
+
+      # The API's counted coverage binary, in spec_form_terms_counted_test.go's command.
+      # Only arm64: the envoy-go reader that builds it runs there.
+      # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-the-apis-counted-test-binary
+      - name: Build the counted test binary of internal/dispatch/api, running no test
+        if: runner.arch == 'ARM64'
+        working-directory: packages/envoy/internal/dispatch/api
+        run: go test -c -o "$RUNNER_TEMP/counted-api.test" -vet=off -covermode=atomic -coverpkg=github.com/sjawhar/envoy/internal/dispatch/api,slices,sort,maps .
 
       # agent-secrets as cmd/cipher's tests build it through cmdtest, which no test binary holds:
       # TestTheAgentSecretsBinaryBuildsWithoutThePrompt's three targets, and
