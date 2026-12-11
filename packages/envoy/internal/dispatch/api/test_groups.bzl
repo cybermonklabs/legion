@@ -819,6 +819,7 @@ GROUPS = [
         "TestSessionFollowUpToADirectMessageThreadsUnderItsFirstReply",
         "TestSessionRouteReadsLiveOnlyWhileTheSessionIsListed",
         "TestSettingsPersonWritesRecordNamedSession",
+        "TestSettingsScopeMustBeExplicitAndCannotBeReadOnly",
         "TestSettingsWriteHandlersUseDecodedBody",
         "TestSettlementRefusesEachBrokenCICheckABrowserPeerWrites",
         "TestShutdownClosesEverySocketWithServiceRestart",

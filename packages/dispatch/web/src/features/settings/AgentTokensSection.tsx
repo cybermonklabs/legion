@@ -1,4 +1,4 @@
-import { DISPATCH_SCOPES, DISPATCH_TOKEN_SCOPES } from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_EXPLICIT_ONLY_SCOPES, DISPATCH_SCOPES, DISPATCH_TOKEN_SCOPES } from "@legion/contracts/dispatch-api-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
@@ -51,6 +51,7 @@ import { settingsSubmitButton } from "./classes";
 import {
   ACT_AS_YOU,
   APPROVE,
+  CHANGE_SETTINGS,
   type DispatchScopeChoice,
   READ_ONLY,
   SET_P0,
@@ -87,34 +88,20 @@ function lostTokens(
  *  contract's own (`DISPATCH_SCOPES`), so a row cannot offer a scope the server does not mint, and
  *  a row offers no Read only: no token that writes becomes read only (the server refuses it, 400
  *  TOKEN_SCOPES_INPUT), since a person makes a new token for that. */
-const WRITING_SCOPES: readonly DispatchScopeChoice<DispatchScope>[] = [ACT_AS_YOU, APPROVE, SET_P0];
+const WRITING_SCOPES: readonly DispatchScopeChoice<DispatchScope>[] = [ACT_AS_YOU, APPROVE, SET_P0, CHANGE_SETTINGS];
 
 /** Every word the mint form offers, in the order it shows them (`DISPATCH_TOKEN_SCOPES`). */
 const MINT_SCOPES: readonly DispatchScopeChoice<DispatchTokenScope>[] = [
   ACT_AS_YOU,
   APPROVE,
   SET_P0,
+  CHANGE_SETTINGS,
   READ_ONLY,
 ];
 
-/** `offered` without Set P0: what a row and the mint form offer until Dispatch says the person at
- *  the browser holds `p0` (`offersP0` in `AgentTokensSection`). A build before p0 knows no such
- *  word, and a credential gives no scope it does not hold itself, so a box drawn before then would
- *  be a refusal waiting to happen. */
-function withoutSetP0<Id extends DispatchTokenScope>(
-  offered: readonly DispatchScopeChoice<Id>[]
-): readonly DispatchScopeChoice<Id>[] {
-  return offered.filter(({ id }) => id !== "p0");
-}
-
-const WRITING_SCOPES_WITHOUT_P0 = withoutSetP0(WRITING_SCOPES);
-
-const MINT_SCOPES_WITHOUT_P0 = withoutSetP0(MINT_SCOPES);
-
-/** What a new token holds unless the reader changes it: every scope but `p0`, as a mint that
- *  names none gives. The reader ticks Set P0 for a token that is to hold it. */
+/** Default mint scopes exclude the words that require an explicit selection. */
 const NEW_TOKEN_SCOPES: readonly DispatchTokenScope[] = DISPATCH_SCOPES.filter(
-  (scope) => scope !== "p0"
+  (scope) => !(DISPATCH_EXPLICIT_ONLY_SCOPES as readonly string[]).includes(scope)
 );
 
 /** The words a token holds, `p0` and `read` among them. The route table carries them as plain
@@ -126,16 +113,8 @@ function heldScopes(scopes: readonly string[] | null): DispatchTokenScope[] {
   return DISPATCH_TOKEN_SCOPES.filter((known) => scopes?.includes(known) ?? false);
 }
 
-/** The whole set after one box is ticked or cleared: the words `offered` draws, in its order, and
- *  after them each word of `held` it does not draw, kept as it is. A row draws Set P0 only once
- *  Dispatch says the person at the browser holds `p0`, so a change made on a row before then
- *  still sends the `p0` its token holds, and no change drops it in silence. No token holds
- *  `approve` without `person`, so ticking Approve ticks Act as you and clearing Act as you clears
- *  Approve, and leaves Set P0, which needs no other scope; and no token holds `read` beside
- *  `approve` or `p0`, since approving and setting P0 are writes, so ticking Read only clears both
- *  and ticking either clears Read only. The server refuses every such pair (400
- *  TOKEN_SCOPES_INPUT), and a form that offered one would be a refusal waiting to happen. No box
- *  is ever disabled for these rules: each press is taken, and the other boxes follow it. */
+/** Change one choice while preserving scopes not offered. Read only excludes every writing scope
+ *  except person; approve also requires person. */
 function scopesAfterChoice<Id extends DispatchTokenScope>(
   offered: readonly DispatchScopeChoice<Id>[],
   held: readonly Id[],
@@ -149,10 +128,11 @@ function scopesAfterChoice<Id extends DispatchTokenScope>(
       next.add("person");
       next.delete("read");
     }
-    if (scope === "p0") next.delete("read");
+    if (scope === "p0" || scope === "settings") next.delete("read");
     if (scope === "read") {
       next.delete("approve");
       next.delete("p0");
+      next.delete("settings");
     }
   } else {
     next.delete(scope);
@@ -247,17 +227,17 @@ export function AgentTokensSection(): ReactNode {
   const [rereadAt, setRereadAt] = useState<number | undefined>(undefined);
   const { copy, reset: resetCopyStatus, status: copyStatus } = useCopyFeedback();
   const tokens = useQuery({ queryKey: agentTokensQueryKey, queryFn: () => api.listAgentTokens() });
-  // The scopes Dispatch says the person at this browser holds (`GET /api/v1/whoami`). Set P0 is
-  // drawn, on the mint form and on each row of a token that writes, only once they name `p0`:
-  // while the read has not answered, where it failed, and where a build before p0 answered it, no
-  // box is drawn and the form mints as it did before p0. A failed read says nothing on the page,
-  // since the rest of the section does not need it.
+  // Offer each explicit-only scope only after whoami confirms the caller holds it.
   const callerScopes = useQuery({
     queryKey: whoAmIScopesQueryKey,
     queryFn: () => api.whoAmIScopes(),
   });
-  const offersP0 = callerScopes.data?.includes("p0") === true;
-  const mintScopes = offersP0 ? MINT_SCOPES : MINT_SCOPES_WITHOUT_P0;
+  const offered = <Id extends DispatchTokenScope>(choices: readonly DispatchScopeChoice<Id>[]) =>
+    choices.filter(({ id }) =>
+      !(DISPATCH_EXPLICIT_ONLY_SCOPES as readonly string[]).includes(id) || callerScopes.data?.includes(id) === true
+    );
+  const mintScopes = offered(MINT_SCOPES);
+  const writingScopes = offered(WRITING_SCOPES);
   // The form shows a refused mint beside the name it was refused over.
   const createToken = useKeyedWrite({
     inline: true,
@@ -453,7 +433,7 @@ export function AgentTokensSection(): ReactNode {
                           chosen={DISPATCH_SCOPES.filter((scope) => tokenScopes.includes(scope))}
                           disabled={token.revoked_at !== null}
                           held={setTokenScopes.isPending}
-                          offered={offersP0 ? WRITING_SCOPES : WRITING_SCOPES_WITHOUT_P0}
+                          offered={writingScopes}
                           onChoose={(scopes) =>
                             setTokenScopes.mutate({ id: token.id, name: token.name, scopes })
                           }

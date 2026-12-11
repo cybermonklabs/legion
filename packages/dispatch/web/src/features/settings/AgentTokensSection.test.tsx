@@ -331,12 +331,13 @@ const LABELS: Readonly<Record<DispatchTokenScope, string>> = {
   person: "Act as you",
   approve: "Approve and control credentials",
   p0: "Set P0",
+  settings: "Change settings",
   read: "Read only",
 };
 
 /** Each word the mint form offers, by the label of its box, in the form's order. */
 const MINT_BOXES: readonly (readonly [DispatchTokenScope, string])[] = (
-  ["person", "approve", "p0", "read"] as const
+  ["person", "approve", "p0", "settings", "read"] as const
 ).map((scope) => [scope, LABELS[scope]] as const);
 
 /** The Set P0 box for `subject`, or null where none is drawn: the box is drawn only once whoami
@@ -355,7 +356,10 @@ function drawnSetP0Box(subject: string): Promise<HTMLInputElement> {
  *  only once whoami names p0, and a form that draws none holds no p0. */
 function drawnMintBoxes(): (readonly [DispatchTokenScope, HTMLInputElement])[] {
   return MINT_BOXES.flatMap(([id, label]) => {
-    const drawn = id === "p0" ? setP0Box("new token") : box(label, "new token");
+    const drawn =
+      id === "p0" ? setP0Box("new token") :
+      id === "settings" ? screen.queryByRole<HTMLInputElement>("checkbox", { name: `${label} (new token)` }) :
+      box(label, "new token");
     return drawn === null ? [] : [[id, drawn] as const];
   });
 }
@@ -429,6 +433,25 @@ function answerWhoami(
   );
   return { asked: () => asked, release: () => gate.resolve() };
 }
+
+test("settings scope starts unticked and cannot coexist with read only", async () => {
+  const user = userEvent.setup();
+  answerWhoami({ scopes: ["person", "approve", "p0", "settings"] });
+  const restore = renderMintForm();
+  try {
+    const settings = await screen.findByRole<HTMLInputElement>("checkbox", {
+      name: "Change settings (new token)",
+    });
+    expect(settings.checked).toBe(false);
+    await user.click(settings);
+    expect(settings.checked).toBe(true);
+    await user.click(box("Read only", "new token"));
+    expect(settings.checked).toBe(false);
+    expect(box("Read only", "new token").checked).toBe(true);
+  } finally {
+    restore();
+  }
+});
 
 // The mint form's state table, one test a row: from the state the row names, the one press it
 // names leaves the boxes holding the result it names. A read-only token holds read alone or beside

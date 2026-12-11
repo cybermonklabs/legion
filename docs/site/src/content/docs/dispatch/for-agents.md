@@ -68,6 +68,8 @@ The person opens Dispatch's **Machine login** page (`/credentials/machine`), typ
 Whatever is ticked, the session writes in Dispatch and works on Envoy as its own session within its person's projects; `person` adds acting as the person.
 A session that needs the `p0` scope asks for it at sign-in (`--scope person,p0`).
 The sign-in holds `p0` only if the person selects **Set P0**, which starts clear.
+A sign-in that changes settings asks for `settings` (`--scope person,settings`).
+Its **Change settings** box starts clear and grants the scope only when selected.
 A registered Legion controller can [make work P0 in its own project](/legion/dispatch/issues-and-projects/#priority) with a broker credential that proves its session.
 It does not need the `p0` scope.
 `--scope none` asks for no scope: the session reaches no route that needs `person`.
@@ -82,6 +84,7 @@ The person ends a sign-in in the list on the same page.
 Where neither sign-in serves the work, a person mints a personal token:
 
 1. A person signs in to Dispatch and opens **Settings → Agent tokens**.
+   To change settings, select **Change settings**; it is not granted by default.
 2. They type a label and choose **New token**. The token is shown once; copy it then.
 3. They give it to the agent in the `dispatch` section of its `envoy.json`:
 
