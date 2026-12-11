@@ -909,7 +909,8 @@ async function theConstruction(
     .use(marksPlugins)
     // Allow Backspace to delete empty table rows
     .use(tableKeyboardPlugin)
-    // Firefox puts text typed over a code block's last line before its newline
+    // Text typed over the line after a block's last line break, or over all of a task's words,
+    // goes in through ProseMirror: Firefox and Chromium edit those selections wrongly
     .use(trailingNewlineInputPlugin)
     // A character the reader typed leaves their caret after it, whatever the browser left
     .use(caretAfterTypingPlugin)

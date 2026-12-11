@@ -925,7 +925,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,49 +884,100 @@ export async function createProofEditor(
+@@ -304,49 +884,101 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -960,7 +960,8 @@
      .use(marksPlugins)
      // Allow Backspace to delete empty table rows
      .use(tableKeyboardPlugin)
-+    // Firefox puts text typed over a code block's last line before its newline
++    // Text typed over the line after a block's last line break, or over all of a task's words,
++    // goes in through ProseMirror: Firefox and Chromium edit those selections wrongly
 +    .use(trailingNewlineInputPlugin)
 +    // A character the reader typed leaves their caret after it, whatever the browser left
 +    .use(caretAfterTypingPlugin)
@@ -1045,7 +1046,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,91 +985,218 @@ export async function createProofEditor(
+@@ -354,91 +986,218 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1307,7 +1308,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1206,147 @@ export async function createProofEditor(
+@@ -448,16 +1207,147 @@ export async function createProofEditor(
        }
        return null;
      },

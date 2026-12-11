@@ -24,7 +24,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     It builds the editor a batch of top-level blocks at a time through `./progressive-build`: `constructProofEditor` builds it hidden and empty, its construction's `bind` fills it, `createProofEditor` runs the two back to back, and the options and handle members that build needs (`beforeBuild`, `betweenBatches`, `onBatch`, `reveal`) are new; the peer cursors go in a task of their own once the binding has adopted the build.
     Right after the view exists it puts the editable in the box of `./view-container` (`keepTheEditableInItsBox`), so a change of the plugin set leaves the editable, and the reader's focus, where they are.
 
-8. `src/lib.ts` installs `trailingNewlineInputPlugin` from `./trailing-newline-input`.
+8. `src/lib.ts` installs `trailingNewlineInputPlugin` from `./trailing-newline-input`, with a comment naming the typing it takes from the browser.
 
 9. `src/lib.ts` installs `recordMarkHistoryPlugin` from `./record-mark-history`.
 
