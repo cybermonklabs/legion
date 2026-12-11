@@ -2194,13 +2194,19 @@ func stillMarked(t *testing.T, dir string) bool {
 // one (reviewStagingSuffix) or an earlier release named one (oldReviewStagingPrefix).
 func stagingSiblings(t *testing.T, dir string) []string {
 	t.Helper()
+	parent := filepath.Dir(dir)
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Base(dir)
 	var siblings []string
-	for _, pattern := range []string{dir + reviewStagingSuffix + "*", dir + oldReviewStagingPrefix + "*"} {
-		matched, err := filepath.Glob(pattern)
-		if err != nil {
-			t.Fatal(err)
+	for _, prefix := range []string{base + reviewStagingSuffix, base + oldReviewStagingPrefix} {
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), prefix) {
+				siblings = append(siblings, filepath.Join(parent, entry.Name()))
+			}
 		}
-		siblings = append(siblings, matched...)
 	}
 	return siblings
 }
@@ -3164,7 +3170,13 @@ func TestAReviewClonesAbbreviationCountsTheSharedClonesPackedObjects(t *testing.
 	}
 	packed := inPack()
 	pack := filepath.Join(f.request.Clone, ".git", "objects", "pack")
-	indexes, err := filepath.Glob(filepath.Join(pack, "pack-*.idx"))
+	entries, err := os.ReadDir(pack)
+	var indexes []string
+	for _, entry := range entries {
+		if matched, _ := filepath.Match("pack-*.idx", entry.Name()); matched {
+			indexes = append(indexes, filepath.Join(pack, entry.Name()))
+		}
+	}
 	if err != nil || len(indexes) != 1 || packed == 0 {
 		t.Fatalf("the repacked shared clone holds the pack indexes %q (%v) and %d packed objects, want one index of them", indexes, err, packed)
 	}
