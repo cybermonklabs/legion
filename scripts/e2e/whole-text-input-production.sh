@@ -104,6 +104,7 @@ titles=(
   'words an input method composes in the outer item of - - Bravo keep every character'
 )
 printf '%s\n' "${titles[@]}" > "$evidence/titles.txt"
+# shellcheck disable=SC2016 # The JavaScript regex includes a literal $, not a shell expansion.
 pattern=$(node -e '
   const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   console.log("/(?:^| )(?:" + process.argv.slice(1).map(escape).join("|") + ")$/");
