@@ -90,9 +90,8 @@
 #     pg_textsearch 1.5.1's compressed posting reader reads a fixed 898 bytes from where a posting
 #     block starts, past the segment's end for a block near it, and an index holding such a block
 #     refuses every read and vacuum of it with XX000 "Invalid logical page" until REINDEX
-#     (timescale/pg_textsearch#584, fixed in 1.6.0). The image's postgresql.conf.sample sets it
-#     too (.github/pgvector-textsearch/pgvector-textsearch.Dockerfile); the command line holds a
-#     service to it whichever image digest a job pins.
+#     (timescale/pg_textsearch#584, fixed in 1.6.0). The command line holds a service to this
+#     setting whichever image digest a job pins.
 #
 # The read-back also holds the container's /dev/shm to 1 GiB, the service's `--shm-size=1g`.
 # Docker gives a container 64 MiB, and Postgres keeps its dynamic shared memory there (parallel

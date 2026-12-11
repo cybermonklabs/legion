@@ -288,7 +288,7 @@ start_dispatch`;
 
 host.describe("the rig's PostgreSQL image", () => {
   test("starts the pg_textsearch image and keeps its password out of Docker's arguments", () => {
-    const digest = "sha256:0e657a2a002fa5a46b3773a9296790a73d7d2cc5d09677fe3395c62b622001c4";
+    const digest = "sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215";
     const oldDigest = "sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037";
     const start = fn("start_postgres");
     const oldStart = start.replace(digest, oldDigest);

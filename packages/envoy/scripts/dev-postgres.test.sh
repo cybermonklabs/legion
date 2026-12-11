@@ -26,8 +26,8 @@ readonly temporary_dir
 trap 'rm -rf "$temporary_dir"' EXIT
 mkdir -p "${temporary_dir}/bin"
 
-readonly pinned="ghcr.io/cybermonklabs/legion/ci@sha256:0e657a2a002fa5a46b3773a9296790a73d7d2cc5d09677fe3395c62b622001c4"
-readonly pinned_id="sha256:0e657a2a002fa5a46b3773a9296790a73d7d2cc5d09677fe3395c62b622001c4"
+readonly pinned="ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215"
+readonly pinned_id="sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215"
 # The image an older version of dev-postgres.sh pinned: pgvector on PostgreSQL 16.
 readonly old_pin="pgvector/pgvector@sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a"
 readonly old_pin_id="sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a"
@@ -48,6 +48,7 @@ case "$1 $2" in
     case "$*" in
       *"{{.Image}}"*) printf '%s\n' "$FAKE_IMAGE_ID" ;;
       *"{{.State.Running}}"*) printf '%s\n' "$FAKE_RUNNING" ;;
+      *"{{json .Config.Cmd}}"*) printf '%s\n' "$FAKE_COMMAND" ;;
       *"{{.Config.Image}}"*) printf '%s\n' "$FAKE_CONFIG_IMAGE" ;;
       "container inspect dispatch-pg") printf '[{}]\n' ;;
       *) echo "fake docker: unexpected inspect: $*" >&2; exit 2 ;;
@@ -92,7 +93,7 @@ run_case() {
   status=0
   env PATH="${temporary_dir}/bin:${PATH}" FAKE_CALLS="$calls" FAKE_PINNED_ID="$pinned_id" \
     FAKE_CONTAINER=present FAKE_PINNED_PRESENT=true FAKE_RUNNING=true FAKE_PRELOAD=pg_stat_statements,pg_textsearch FAKE_COMPRESSION=off \
-    FAKE_IMAGE_ID="$pinned_id" FAKE_CONFIG_IMAGE="$pinned" \
+    FAKE_COMMAND='["-c","shared_preload_libraries=pg_stat_statements,pg_textsearch","-c","pg_textsearch.compress_segments=off"]' FAKE_IMAGE_ID="$pinned_id" FAKE_CONFIG_IMAGE="$pinned" \
     "$@" bash "$script" >"$out" 2>"$err" || status=$?
 }
 # Fails the case unless the script ran no docker command that changes anything.
@@ -119,6 +120,15 @@ if [ "$status" -ne 0 ] || [ "$(cat "$out")" != "$url" ] || ! grep -qxF "start di
   fail "a stopped dispatch-pg on the pinned image: started"
 else
   printf 'PASS: a stopped dispatch-pg on the pinned image: started, not recreated\n'
+fi
+
+# An old stopped container on the same image may have been created before the launch flag was
+# required. It must not be started on the image's compression-on default.
+run_case FAKE_RUNNING=false FAKE_COMMAND='["postgres"]'
+if [ "$status" -eq 0 ] || grep -q '^start ' "$calls" || ! grep -q 'created without pg_textsearch.compress_segments=off' "$err"; then
+  fail "a stopped dispatch-pg without the compression flag: refused without starting"
+else
+  printf 'PASS: a stopped dispatch-pg without the compression flag is refused without starting\n'
 fi
 
 # A stopped dispatch-pg on the pinned image with both libraries and an extra one: start it,
@@ -412,7 +422,7 @@ rig="${RIG:?}"
 bin="${PG_BINDIR:?}"
 cluster_of() { cat "${rig}/names/$1" 2>/dev/null; }
 start_cluster() {
-  "${bin}/pg_ctl" -D "${rig}/$1/data" -l "${rig}/$1/log" -w -o "-k ${rig}/$1 -c listen_addresses=" start >/dev/null
+  "${bin}/pg_ctl" -D "${rig}/$1/data" -l "${rig}/$1/log" -w -o "-k ${rig}/$1 -c listen_addresses= -c pg_textsearch.compress_segments=off" start >/dev/null
 }
 case "$1" in
   exec)
@@ -488,7 +498,7 @@ EOF
     : >"${rig}.before"
     : >"${rig}.after"
     "${pg_bindir}/initdb" -D "${rig}/old/data" -U postgres -A trust -E UTF8 --locale=C >/dev/null
-    "${pg_bindir}/pg_ctl" -D "${rig}/old/data" -l "${rig}/old/log" -w -o "-k ${rig}/old -c listen_addresses=" start >/dev/null
+    "${pg_bindir}/pg_ctl" -D "${rig}/old/data" -l "${rig}/old/log" -w -o "-k ${rig}/old -c listen_addresses= -c pg_textsearch.compress_segments=off" start >/dev/null
     "${pg_bindir}/psql" -h "${rig}/old" -U postgres -qc "create database dispatch"
     "${pg_bindir}/psql" -h "${rig}/old" -U postgres -d dispatch -qc \
       "create table issues (key text primary key); insert into issues select 'DEV-' || g from generate_series(1, 25) g"

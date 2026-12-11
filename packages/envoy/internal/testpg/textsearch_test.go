@@ -20,10 +20,25 @@ func TestTheTestPostgresLoadsPgTextsearch(t *testing.T) {
 		testdb.SkipOutsideCI(t, "no usable Docker runtime: %v", err)
 	}
 
-	t.Run("the image's own settings", func(t *testing.T) {
-		// Image with no command, as URL starts it: its postgresql.conf.sample must preload
-		// pg_textsearch and turn its segment compression off.
+	t.Run("the test harness settings", func(t *testing.T) {
+		// URL uses this launch, with compression off and the image's preload.
 		checkTextsearch(t, false)
+	})
+	t.Run("image without the compression override", func(t *testing.T) {
+		ctx := t.Context()
+		db, err := pgx.Connect(ctx, containerURL(t, "postgres"))
+		if err != nil {
+			t.Fatalf("connect to Postgres: %v", err)
+		}
+		defer db.Close(ctx)
+		var compression string
+		if err := db.QueryRow(ctx, "show pg_textsearch.compress_segments").Scan(&compression); err != nil {
+			t.Fatalf("read pg_textsearch.compress_segments: %v", err)
+		}
+		if compression != "on" {
+			t.Fatalf("pg_textsearch.compress_segments without override = %q, want on", compression)
+		}
+		t.Logf("pg_textsearch.compress_segments without override = %q; the off check rejects it", compression)
 	})
 	t.Run("CI service settings", func(t *testing.T) {
 		// The command from .github/scripts/postgres-service-settings.sh --command must
@@ -106,5 +121,15 @@ func checkTextsearch(t *testing.T, explicit bool, command ...string) {
 	if _, err := db.Exec(ctx, "create extension pg_textsearch"); err != nil {
 		t.Fatalf("create pg_textsearch: %v", err)
 	}
-	t.Logf("shared_preload_libraries = %q, pg_textsearch %s: CREATE EXTENSION succeeded", preload, version)
+	var vectorVersion string
+	if err := db.QueryRow(ctx, "select default_version from pg_available_extensions where name = 'vector'").Scan(&vectorVersion); err != nil {
+		t.Fatalf("read available vector version: %v", err)
+	}
+	if vectorVersion != "0.8.7" {
+		t.Fatalf("available vector version = %q, want 0.8.7", vectorVersion)
+	}
+	if _, err := db.Exec(ctx, "create extension vector"); err != nil {
+		t.Fatalf("create vector: %v", err)
+	}
+	t.Logf("shared_preload_libraries = %q, pg_textsearch %s, vector %s, compression = %q: CREATE EXTENSION succeeded", preload, version, vectorVersion, compression)
 }

@@ -15,14 +15,14 @@
 # that dump every database in it, check the dump finished, and restore them into a new container
 # on the pinned image, which works from any image or major and needs no volume. A `dispatch-pg` on
 # the pinned image whose server does not preload both extensions, or runs with pg_textsearch's
-# segment compression on, is refused with the same commands, once it is started (when stopped) and
-# its server read. This script never starts,
-# stops, renames, removes or recreates a stale container itself, beyond that start: the container
-# can hold other work's databases, and moving it is its owner's call.
+# segment compression on, is refused with the same commands. A stopped container created without
+# the compression-off argument is refused before it starts; a running one is checked live.
+# This script never stops, renames, removes or recreates a stale container: it can hold other
+# work's databases, and moving it is its owner's call.
 set -euo pipefail
 
 container="dispatch-pg"
-image="ghcr.io/cybermonklabs/legion/ci@sha256:0e657a2a002fa5a46b3773a9296790a73d7d2cc5d09677fe3395c62b622001c4"
+image="ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215"
 # Two CPUs and 2 GiB, as every container on a shared devbox carries limits; a dev database's
 # working set fits, and its data stays on the volume, outside that memory.
 run_flags=(-d --name "$container" --cpus 2 --memory 2g -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1:55432:5432)
@@ -69,7 +69,10 @@ container_image_id="$(docker container inspect -f '{{.Image}}' "$container")"
 pinned_image_id="$(docker image inspect -f '{{.Id}}' "$image" 2>/dev/null || true)"
 running="$(docker container inspect -f '{{.State.Running}}' "$container")"
 wait_ready=(docker exec "$container" pg_isready -h 127.0.0.1 -U postgres)
-if [ "$container_image_id" = "$pinned_image_id" ]; then
+if [ "$container_image_id" = "$pinned_image_id" ] && [ "$running" != "true" ] &&
+   [[ "$(docker container inspect -f '{{json .Config.Cmd}}' "$container")" != *'"pg_textsearch.compress_segments=off"'* ]]; then
+  reason="$container was created without pg_textsearch.compress_segments=off, so starting it would enable compression. The server takes the setting from the arguments passed at container creation, so $container must be created again."
+elif [ "$container_image_id" = "$pinned_image_id" ]; then
   if [ "$running" != "true" ]; then
     docker start "$container" >/dev/null
     running=true
