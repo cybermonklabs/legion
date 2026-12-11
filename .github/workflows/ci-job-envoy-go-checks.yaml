@@ -74,10 +74,10 @@ jobs:
         -//packages/envoy/scripts:e2e_local_test
         -//packages/envoy/scripts:e2e_refill
         -//packages/envoy/scripts:forced_order_daemon_test
-        -//packages/envoy/scripts:forced_order_daemon_v2_15_3_test
+        -//packages/envoy/scripts:forced_order_daemon_v2_15_1_test
         -//packages/envoy/scripts:forced_order_linked_test
         -//packages/envoy/scripts:forced_order_test
-        -//packages/envoy/scripts:forced_order_v2_15_3_test
+        -//packages/envoy/scripts:forced_order_v2_15_1_test
         -//packages/envoy/scripts:forced_order_v2_10_29_test
         //.github/ci/jobs:envoy-go-checks_steps
     steps:

@@ -27,7 +27,7 @@
 #   -C <module dir>  the Go module to test, as `go -C` takes it (relative to the caller's
 #                    directory); packages/envoy by default. The packages are relative to it.
 #   -server <v>      the nats-server the tests link; by default the version the build links
-#                    (2.15.1 today, the VM hub's), and 2.15.3, the clustered hub's, and
+#                    (2.15.3 today, the clustered hub's), and 2.15.1, the VM hub's, and
 #                    2.10.29 are the other hooked versions. A version testdata/hooked
 #                    has no directory for is refused, so a module that moves to a new
 #                    nats-server fails here until its hooks are ported, and so is an empty one,
@@ -190,7 +190,7 @@ done
 # directory and fetches nothing. `go mod download` fetches the module's zip whenever the cache holds
 # none (cmd/go/internal/modcmd/download.go calls DownloadZip), and the CI caches are saved without
 # their zips (.github/ci-notes/ci-caches.md#why-the-fills-delete-the-module-zips), so it would fetch
-# the zip on every run. It is the fallback, for a version no cache holds (-server 2.15.3 or
+# the zip on every run. It is the fallback, for a version no cache holds (-server 2.15.1 or
 # -server 2.10.29, which no build links). Both run from the work directory, where no go.mod is,
 # so the module's own go.sum is not touched.
 source_dir="$(cd "$work" && GOWORK=off go list -m -json "$nats_server@v$server" 2>/dev/null | jq -r '.Dir // empty')" ||

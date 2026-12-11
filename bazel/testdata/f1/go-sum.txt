@@ -39,10 +39,10 @@
 # expect: //packages/envoy/scripts:e2e_local_test
 # expect: //packages/envoy/scripts:e2e_refill
 # expect: //packages/envoy/scripts:forced_order_daemon_test
-# expect: //packages/envoy/scripts:forced_order_daemon_v2_15_3_test
+# expect: //packages/envoy/scripts:forced_order_daemon_v2_15_1_test
 # expect: //packages/envoy/scripts:forced_order_linked_test
 # expect: //packages/envoy/scripts:forced_order_v2_10_29_test
-# expect: //packages/envoy/scripts:forced_order_v2_15_3_test
+# expect: //packages/envoy/scripts:forced_order_v2_15_1_test
 # expect: //packages/envoy:go_vet_cipher_no_github
 # expect: //packages/envoy:go_vet_cipher_no_google
 # expect: //packages/envoy:go_vet_cipher_no_kubernetes
@@ -101,10 +101,10 @@
 //packages/envoy/scripts:e2e_local_test
 //packages/envoy/scripts:e2e_refill
 //packages/envoy/scripts:forced_order_daemon_test
-//packages/envoy/scripts:forced_order_daemon_v2_15_3_test
+//packages/envoy/scripts:forced_order_daemon_v2_15_1_test
 //packages/envoy/scripts:forced_order_linked_test
 //packages/envoy/scripts:forced_order_v2_10_29_test
-//packages/envoy/scripts:forced_order_v2_15_3_test
+//packages/envoy/scripts:forced_order_v2_15_1_test
 //packages/envoy:go_vet_cipher_no_github
 //packages/envoy:go_vet_cipher_no_google
 //packages/envoy:go_vet_cipher_no_kubernetes

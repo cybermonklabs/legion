@@ -157,7 +157,7 @@ jobs:
       BAZEL_TARGETS: >-
         //packages/daemon/...
         //packages/envoy/scripts:forced_order_daemon_test
-        //packages/envoy/scripts:forced_order_daemon_v2_15_3_test
+        //packages/envoy/scripts:forced_order_daemon_v2_15_1_test
         //scripts:stage1_skeleton_test
         -//packages/daemon/internal/daemon:all
         -//packages/daemon/internal/intake:all
@@ -252,7 +252,7 @@ jobs:
 
       # Runs this leg's share of the daemon's plain Go packages, the launcher's !race test,
       # ompsessions' left-settings test, the daemon's forced-order tests on the two hooked
-      # nats-servers (the one the module links and v2.15.3) and the Stage 1 proof.
+      # nats-servers (the one the module links and v2.15.1) and the Stage 1 proof.
       - name: Test the Go daemon
         uses: ./.github/actions/bazel-test
         with:

@@ -374,10 +374,10 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The forced-order tests on the hooked nats-server (linked, v2.15.3 and v2.10.29) and
+  # The forced-order tests on the hooked nats-server (linked, v2.15.1 and v2.10.29) and
   # forced-order.sh's own refusal harness. The linked target also runs the Legion rig's two
   # stream.signal regressions against Postgres. Each target's 900 s includes the host Go
-  # compilation and the package runs. The linked and v2.15.3 runs, which also hold the session
+  # compilation and the package runs. The linked and v2.15.1 runs, which also hold the session
   # consumers' and the naming protocol's rows, give forced-order.sh -timeout 12m. That leaves
   # three minutes of the 900-second target bound for compilation and listing. The other targets
   # use GO_TEST_TIMEOUT=10m. The three non-exclusive targets can overlap; the exclusive
@@ -413,7 +413,7 @@ jobs:
       BAZEL_TARGETS: >-
         //packages/envoy/scripts:forced_order_test
         //packages/envoy/scripts:forced_order_linked_test
-        //packages/envoy/scripts:forced_order_v2_15_3_test
+        //packages/envoy/scripts:forced_order_v2_15_1_test
         //packages/envoy/scripts:forced_order_v2_10_29_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
