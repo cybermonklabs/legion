@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,19 +18,20 @@ import (
 
 func TestProfilerStartsOnlyAfterProjectHold(t *testing.T) {
 	t.Parallel()
-	available, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := available.Addr().(*net.TCPAddr).Port
-	if err := available.Close(); err != nil {
-		t.Fatal(err)
-	}
 	cfg := testConfig(t)
-	cfg.ProfilerPort = port
-	startDaemon(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))
+	addresses := make(chan string, 1)
+	first := fakeRuntime(fake.NewRuntime(), &built{})
+	first.profilerListen = func(network, _ string) (net.Listener, error) {
+		listener, err := net.Listen(network, "127.0.0.1:0")
+		if err == nil {
+			addresses <- listener.Addr().String()
+		}
+		return listener, err
+	}
+	startDaemon(t, cfg, first)
+	addr := testwait.Receive(t, "first profiler address", addresses)
 	client := &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: time.Second}
-	response, err := client.Get("http://127.0.0.1:" + strconv.Itoa(port) + "/debug/pprof/")
+	response, err := client.Get("http://" + addr + "/debug/pprof/")
 	if err != nil {
 		t.Fatalf("first profiler did not bind: %v", err)
 	}
@@ -40,6 +42,14 @@ func TestProfilerStartsOnlyAfterProjectHold(t *testing.T) {
 		t.Fatalf("first profiler returned %d", response.StatusCode)
 	}
 	second := secondOf(t, cfg)
+	_, portText, err := net.SplitHostPort(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second.ProfilerPort, err = strconv.Atoi(portText)
+	if err != nil {
+		t.Fatal(err)
+	}
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.projectLockWait = holdTries(2)
 	var output bytes.Buffer
@@ -52,31 +62,36 @@ func TestProfilerStartsOnlyAfterProjectHold(t *testing.T) {
 	}
 }
 
+type closeObservedListener struct {
+	net.Listener
+	closed *atomic.Bool
+}
+
+func (l *closeObservedListener) Close() error {
+	err := l.Listener.Close()
+	l.closed.Store(true)
+	return err
+}
+
 func TestProfilerStopsBeforeProjectHoldRelease(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
-	profilerAddress := make(chan string, 1)
-	releaseResult := make(chan error, 1)
-	continueRelease := make(chan struct{})
-	defer close(continueRelease)
+	var bound, closed atomic.Bool
+	releaseResult := make(chan bool, 1)
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.profilerListen = func(network, _ string) (net.Listener, error) {
 		listener, err := net.Listen(network, "127.0.0.1:0")
-		if err == nil {
-			profilerAddress <- listener.Addr().String()
+		if err != nil {
+			return nil, err
 		}
-		return listener, err
+		bound.Store(true)
+		return &closeObservedListener{Listener: listener, closed: &closed}, nil
 	}
 	o.holdStep = func(step string) {
 		if step != "release" {
 			return
 		}
-		listener, err := net.Listen("tcp4", <-profilerAddress)
-		releaseResult <- err
-		if err == nil {
-			defer func() { _ = listener.Close() }()
-		}
-		<-continueRelease
+		releaseResult <- bound.Load() && closed.Load()
 	}
 	listen := o.listen
 	listeners := make(chan net.Listener, 1)
@@ -96,35 +111,32 @@ func TestProfilerStopsBeforeProjectHoldRelease(t *testing.T) {
 	if err := apiListener.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := testwait.Receive(t, "profiler port at project hold release", releaseResult); err != nil {
-		t.Fatalf("profiler port still held at project hold release: %v", err)
+	if !testwait.Receive(t, "profiler state at project hold release", releaseResult) {
+		t.Fatal("profiler did not bind and close before the project hold was released")
 	}
 }
 
 func TestDaemonServesWithDefaultProfilerCollision(t *testing.T) {
 	t.Parallel()
-	available, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := available.Addr().(*net.TCPAddr).Port
-	if err := available.Close(); err != nil {
-		t.Fatal(err)
-	}
 	cfg := testConfig(t)
-	cfg.WorkerStreamPort = port
-	cfg.ProfilerPort = port
+	cfg.WorkerStreamPort = 12345
+	cfg.ProfilerPort = cfg.WorkerStreamPort
+	var called atomic.Bool
+	o := fakeRuntime(fake.NewRuntime(), &built{})
+	o.streamListen = func(network, _ string) (net.Listener, error) {
+		return net.Listen(network, "127.0.0.1:0")
+	}
+	o.profilerListen = func(network, address string) (net.Listener, error) {
+		called.Store(true)
+		return nil, errors.New("profiler listener must not be called")
+	}
 	var logs bytes.Buffer
-	boot := startBoot(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}), bufferedLogger(&logs))
+	boot := startBoot(t, cfg, o, bufferedLogger(&logs))
 	if err := testwait.Receive(t, "the serving daemon", boot.answers); !errors.Is(err, errServed) {
 		t.Fatalf("daemon = %v, want serving", err)
 	}
-	probe, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
-	if err != nil {
-		t.Fatalf("the profiler occupied the disabled port: %v", err)
-	}
-	if err := probe.Close(); err != nil {
-		t.Fatal(err)
+	if called.Load() {
+		t.Fatal("profiler listener was called despite the port collision")
 	}
 	if err := boot.stop(t); err != nil {
 		t.Fatal(err)
