@@ -106,11 +106,11 @@ func deliveryRowPaused(t *testing.T) {
 		}
 	})
 	what := "the unchanged heartbeat of the session back on a new connection while its relay is paused"
-	from := c.wire.sync(t)
+	from := c.wire.syncRig(t, c.a.sessionConsumerRig)
 	fullBefore, unchangedBefore := c.a.registrations(t)
 	recorder := c.a.send(http.MethodPost, "/v1/interests/subscribe", s.encoded(t, s.body), nil)
 	fullAfter, unchangedAfter := c.a.registrations(t)
-	to := c.wire.sync(t)
+	to := c.wire.syncRig(t, c.a.sessionConsumerRig)
 	infos, restarted, after := 0, false, 0
 	for _, subject := range c.wire.log[from:to] {
 		switch {
@@ -138,7 +138,7 @@ func deliveryRowPaused(t *testing.T) {
 	}
 	// The relay sent e1 again from a restart, which read the stored row and published its mark
 	// first: the wire's split of the heartbeat's consumer reads from the restart's holds.
-	if marked := c.wire.count(restartMark, from, c.wire.sync(t)); marked == 0 {
+	if marked := c.wire.count(restartMark, from, c.wire.syncRig(t, c.a.sessionConsumerRig)); marked == 0 {
 		t.Errorf("the relay sent %s again with no restart that read the session's stored row; the row cannot tell the heartbeat's consumer reads from a restart's", e1.EventID)
 	}
 	c.a.hooks.afterStoredRowRead.set(nil)

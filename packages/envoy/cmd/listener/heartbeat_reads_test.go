@@ -11,7 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -28,7 +27,7 @@ import (
 // for one that does not. The listener's own background reads are held off for the row, each
 // session's relay has pulled from its consumer before any counted heartbeat, and each window opens
 // and closes at a mark published on every connection that sends such a request
-// (newQuietCauseCase), so what a heartbeat's window holds is all of that heartbeat's and nothing
+// (causeWire.syncRig), so what a heartbeat's window holds is all of that heartbeat's and nothing
 // else, but for a pull request of the session's own consumer, which its relay sends at each pull's
 // expiry and which is counted apart.
 //
@@ -71,13 +70,13 @@ func TestAnUnchangedHeartbeatReadsNoConsumerAndNoStream(t *testing.T) {
 // sent. The listener takes its machine's durable binding once its watchers are replaced, and the
 // case's wire follows every JetStream API request and every key-value publish of the account.
 //
-// The wire also follows each connection that sends such a request: the listener's main
-// connection, which its session, interest, role claim and known-session stores share; its
-// session-consumer connection, which makes its consumer calls and its relay's pulls; and the
-// test's view of the session consumers, which awaitPulled reads through. So each window a
-// registration opens and closes (registerOnWire) holds every request those connections sent
-// between its two marks: none sent before the first is counted as the registration's, and none
-// the registration sent arrives after the second.
+// Each registration's wire marks (causeWire.syncRig) fence the listener's main connection, which
+// its session, interest, role claim and known-session stores share; its session-consumer
+// connection, which makes its consumer calls and its relay's pulls; and the test's view of the
+// session consumers, which awaitPulled reads through. So each window a registration opens and
+// closes (registerOnWire) holds every request those connections sent between its two marks: none
+// sent before the first is counted as the registration's, and none the registration sent arrives
+// after the second.
 func newQuietCauseCase(t *testing.T, cfg causeRigConfig) *causeCase {
 	t.Helper()
 	url := testnats.URL(t)
@@ -94,12 +93,6 @@ func newQuietCauseCase(t *testing.T, cfg causeRigConfig) *causeCase {
 	})
 	rig.relays.setOwned(true)
 	wire := watchCauseWire(t, url, "$JS.API.>", "$KV.>")
-	ctx := testwait.Context(t)
-	wire.follows = []causeWireConn{
-		{"the listener's main connection", func(mark *natsgo.Msg) error { return rig.harness.client.Connection().PublishMsg(mark) }},
-		{"the listener's session-consumer connection", func(mark *natsgo.Msg) error { return rig.deps.consumers.consumers.Publish(ctx, mark) }},
-		{"the test's view of the session consumers", func(mark *natsgo.Msg) error { return rig.consumers.Publish(ctx, mark) }},
-	}
 	return &causeCase{url: url, a: rig, wire: wire}
 }
 

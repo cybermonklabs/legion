@@ -177,6 +177,7 @@ func (r *anotherTaskRow) opened(t *testing.T) {
 func (r *anotherTaskRow) next(t *testing.T, cause string, rewritten bool, settle func()) {
 	t.Helper()
 	r.b.rewrites.await(testwait.Context(t))
+	r.wire.syncConsumer(t, r.b.deps.consumers.consumers)
 	if rewritten {
 		r.store.requireRewritten(t, r.s.id, r.before, "the second listener's rewrite after "+cause)
 		r.window.requireCounted(t, "the second listener's rewrites after "+cause, 1)

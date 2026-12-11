@@ -222,7 +222,7 @@ func (r *memoryRow) unansweredEntryWrite(t *testing.T, body causeBody, what stri
 	defer func() { r.entries.beforeUpdate, r.entries.beforeSend = nil, nil }()
 	started := r.bounds.Now()
 	encoded := r.s.encoded(t, body)
-	registerOnWire(t, r.wire, r.a.met, r.s, what, want, func() *httptest.ResponseRecorder {
+	registerOnWire(t, r.wire, r.a.sessionConsumerRig, r.a.met, r.s, what, want, func() *httptest.ResponseRecorder {
 		call := sendAsync(r.a, http.MethodPost, "/v1/interests/subscribe", encoded)
 		if closedFirst(t, "the registration's entry write to be held", reached, call.done) {
 			r.bounds.Set(started.Add(listenerSendRequestBudget))
