@@ -3,6 +3,9 @@
 These are octokit/webhooks' public examples, not captured production requests.
 Every JSON file is the scrub command's unedited output from its source URL below.
 
+The examples retain octokit/webhooks' [MIT copyright and permission notice](LICENSE).
+The notice is copied from the pinned source commit below.
+
 ## Source and reconstruction
 
 The source is octokit/webhooks' `payload-examples/api.github.com` at commit `aa80c24a3f55354465b8b1438d33dd5602956d0d`.
