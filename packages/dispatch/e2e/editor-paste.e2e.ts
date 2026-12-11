@@ -65,7 +65,7 @@ test("cells pasted onto a selection of cells are stored and read back after a re
 
     await expect
       .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
-      .toBe("| one | two |\n| :--- | :--- |\n| 1 | 2 |\n");
+      .toBe("| one | two |\n| --- | --- |\n| 1 | 2 |\n");
 
     await page.reload();
     await expect(documentEditor(page)).toContainText("one");
@@ -97,7 +97,7 @@ const emptyLastRow = {
 // run again, forever, hanging the page. With an empty last row, preset-gfm's paste rule would count
 // the table's columns in that row, find none, and replace the table with an empty paragraph.
 const tableRows = (header: readonly string[], body: readonly string[], indent = "") =>
-  [header, header.map(() => ":---"), body]
+  [header, header.map(() => "---"), body]
     .map((cells) => `${indent}| ${cells.join(" | ")} |\n`)
     .join("");
 for (const [row, clipboard, header, body] of [

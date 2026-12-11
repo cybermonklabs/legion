@@ -15,7 +15,7 @@ body: |-
     runs under ten minutes or its declared bound. Each statement that Query Insights named past 30 s, or in its
     band of 16.8 to 67 s, and that the server still sends, other than a statement whose only work
     is to take a lock, keeps a bound of its own, from 70 s to 340 s (the table in
-    `cmd/dispatch/README.md`, "Database migrations"); the statements that no Insights row names, 12
+    `cmd/dispatch/doc.go`, "Statements with bounds of their own"); the statements that no Insights row names, 12
     rows of `pg_stat_statements` at 30 to 64 s and one row of 4,809,105 calls, run under the
     default. Each statement that only takes a lock, a row or a table lock included, lifts the
     session's default while keeping any bound its transaction set of its own. Two operator passes,
