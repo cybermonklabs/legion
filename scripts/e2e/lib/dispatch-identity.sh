@@ -10,8 +10,8 @@
 #
 # Sourced, never run, in one of two ways. A proof that sources it after lib/rig.sh calls
 # dispatch_identity_start, which builds the issuer into $work/bin, starts it as the service
-# dispatch_identity_issuer, waits for its URL, and sets two arrays the caller adds to its `env -i`
-# command lines:
+# dispatch_identity_issuer, waits for its URL, and sets two arrays of NAME=value settings the caller
+# adds to the settings it gives each service (lib/rig.sh's setting_flags and start_with_settings):
 #   dispatch_identity_listener_env  ENVOY_OIDC_ISSUER, ENVOY_OIDC_AUDIENCE and ENVOY_DISPATCH_PRINCIPAL,
 #                                   for each listener Dispatch calls
 #   dispatch_identity_dispatch_env  ENVOY_ACCOUNT_TOKEN_FILE, for Dispatch

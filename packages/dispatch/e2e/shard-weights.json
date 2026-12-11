@@ -548,7 +548,7 @@
         "an Activity row pins into the review margin and unpins from it": 2.48,
         "an Activity row says a mention that could not be delivered was not delivered": 3.04,
         "an Activity row whose comment event carried the body in part links to the whole comment": 4.8,
-        "the Activity tab lists the event rows the Conversation does not draw @pr": 2.82,
+        "the Activity tab lists the event rows the Conversation does not draw": 2.82,
         "the activity line formats a quoted question": 2.42,
         "the margin's pinned event line formats the same quoted question": 3.77
       },
@@ -720,7 +720,7 @@
         "a ?machine= no live session reports hides every row honestly, and the Machine control it is shown in clears it": 2.74,
         "a search shows a matching session a group the reader closed holds, and clearing it hands the groups back as they were": 2.31,
         "the query survives a reload through the page's address, / focuses the box instead of opening the Dispatch-wide search dialog, and Control+K still opens that dialog": 2.95,
-        "the search box narrows by a word in the title, directory, machine, session id or issue key, every typed word required wherever it appears, and clears back to every session @pr": 2.88
+        "the search box narrows by a word in the title, directory, machine, session id or issue key, every typed word required wherever it appears, and clears back to every session": 2.88
       },
       "agents-window.e2e.ts": {
         "a draft survives a scroll that takes its row out of the window and back": 2.49,
@@ -1317,7 +1317,7 @@
       },
       "claim.e2e.ts": {
         "Release beside the claim on today's issue header frees the issue": 1.71,
-        "a long holder name never widens the issue page @pr": 3.66
+        "a long holder name never widens the issue page": 3.66
       },
       "close-withdraws-asks.e2e.ts": {
         "a closed issue's document names no unsent edit to a person who typed nothing": 3.94,
@@ -1384,7 +1384,7 @@
         "a comment on words that run across two paragraphs keeps its anchor": 9.64,
         "a comment whose mark another writer's edit removed re-anchors to the same text": 3.69,
         "a comment whose own paragraph lost the words is not moved to another paragraph": 2.91,
-        "a comment whose selected text another writer deleted says so and keeps its draft @pr": 3.27,
+        "a comment whose selected text another writer deleted says so and keeps its draft": 3.27,
         "a comment written across a socket reconnect keeps its anchor": 8.34,
         "a comment written for longer than the unrecorded-mark TTL keeps its anchor": 8.37,
         "a comment written while its author is offline past the TTL keeps its anchor": 10.2,
@@ -1530,14 +1530,14 @@
         "the window control changes what the page counts": 2.73
       },
       "delivery-live.e2e.ts": {
-        "a merge appears without a reload, and the page issues no delivery GET @pr": 1.85,
+        "a merge appears without a reload, and the page issues no delivery GET": 1.85,
         "a production job's success shows the deploy before its run ends": 1.9,
         "a reconcile-style re-write sends no frame": 1.76,
         "after every socket is dropped, the page resumes and equals the GET answer @pr": 2.31,
         "an issue title change reaches the page": 1.95,
         "each delta carries only what changed": 1.78,
         "the Pipeline page updates live": 1.77,
-        "the freshness row says Live with the last change, and Reconnecting while dropped @pr": 1.56
+        "the freshness row says Live with the last change, and Reconnecting while dropped": 1.56
       },
       "delivery-queued.e2e.ts": {
         "a broadcast keeps a session that stopped after it was ticked, and queues for it": 2.42,
@@ -1571,9 +1571,9 @@
       },
       "doc.e2e.ts": {
         "a backslash before a character reference reads as its text in a document, a comment and the command line": 4.06,
-        "a dropped document transport reconnects the mounted editor and leaves one connection @pr": 7.93,
+        "a dropped document transport reconnects the mounted editor and leaves one connection": 7.93,
         "a version deep link renders the comment's original quote highlighted in a read-only editor": 3,
-        "an agent edit lands live in every open editor @pr": 3.42,
+        "an agent edit lands live in every open editor": 3.42,
         "an idle document provider stays on one connection past its receive timeout, as a read-only viewer": 4.56,
         "an idle document provider stays on one connection past its receive timeout, as an editor": 4.97,
         "clicking a Markdown dispatch:// link in the live editor navigates in-app without a reload": 3.78,
@@ -1650,7 +1650,7 @@
         "a document's whole title wraps at every width, whether prose or one unbroken word @phone": 3.76,
         "comment, suggest, and ask anchor marks on a project document; accept edits the text; the ask flows through the Inbox @pr": 9.34,
         "documentCollaborationLive": 6.07,
-        "picking a file on the Documents tab uploads it at once and lists it @pr": 2.37
+        "picking a file on the Documents tab uploads it at once and lists it": 2.37
       },
       "download-names.e2e.ts": {
         "a file saves under its own name, and its older version under its number once a newer one exists @webkit @firefox": 3.8,
@@ -1782,7 +1782,7 @@
         "a reader who opens the live view while a long turn streams is never shown a frame's text in front of the body @webkit @firefox @pr": 10.07
       },
       "held-sends.e2e.ts": {
-        "a docked Conversation send refused while the reader is on the Inbox is there on the return @pr": 2.09,
+        "a docked Conversation send refused while the reader is on the Inbox is there on the return": 2.09,
         "a docked Reply on a different comment redirects onto the one whose refusal it holds": 2.1,
         "a thread's own reply refused after the reader left it past the deadline is there when the thread opens again": 3.7,
         "an Agents row send refused while the reader is on the Inbox is there on the return": 2.75
@@ -1902,7 +1902,7 @@
         "an approval whose Verification changed since its request is approved from the Inbox @phone": 2.83,
         "an approval whose document changed after the Inbox drew it stores no review @phone": 2.96,
         "an approval whose spec changed since its request is approved from the Inbox @phone": 2.74,
-        "an options-only answer the server refuses keeps its question in the column, with a Retry @pr": 4.86,
+        "an options-only answer the server refuses keeps its question in the column, with a Retry": 4.86,
         "picker keeps a pick on screen: the priority on an Inbox row, over a read that answers while its save is out": 6.12,
         "the Inbox shows a decision block in the reading pane and answers it in two taps": 6.3,
         "the reading pane approves a version and marks what changed since the last approval": 4.18
@@ -2358,7 +2358,7 @@
         "closing an issue removes its asks from the inbox and pinning stays private @pr": 6.09,
         "database reset clears fake Envoy subscribers before the next issue": 2.08,
         "editing the parent line moves the issue across Children tabs live": 4.63,
-        "issue header closes an issue and reopens it into Backlog @pr": 4.75,
+        "issue header closes an issue and reopens it into Backlog": 4.75,
         "issue header copies its key and persists its title, status, and route": 4.75,
         "issue header delivers the click that ends a title edit to the control under the pointer": 5.56,
         "issue header flips between Waiting on you and Waiting on agents as the newest reply changes": 4.09,
@@ -2792,7 +2792,7 @@
         "the counter sees the parse a text served with no reading costs": 41.24
       },
       "paste-recovery.e2e.ts": {
-        "a refused paste no longer breaks the next paste in the live document @pr": 2.9
+        "a refused paste no longer breaks the next paste in the live document": 2.9
       },
       "phone-conversation.e2e.ts": {
         "on a phone, Back and Escape from a thread reply's refusal keep its draft and refusal for the thread's return @phone": 3.11,
@@ -2802,7 +2802,7 @@
         "on a phone, Jump to latest covers none of the issue's tabs, the controls above the turns, or the newest card's Accept and Reject above the foot band @phone": 5.64,
         "on a phone, Jump to latest stays off a thread opened over the Conversation @phone": 2.77,
         "on a phone, a comment link to the newest conversation marks the issue read from its thread @phone": 3.87,
-        "on a phone, a docked send keeps its composer through a thread and back, which then takes typing @phone @pr": 2.65,
+        "on a phone, a docked send keeps its composer through a thread and back, which then takes typing @phone": 2.65,
         "on a phone, a thread over an older conversation holds the issue's read mark until Back @phone": 2.46,
         "on a phone, a thread reply Dispatch refused keeps its typed text through Cancel reply @phone": 2.2,
         "on a phone, a thread reply keeps its composer through Back, and reopening the thread finds it @phone": 3.26,
@@ -2842,7 +2842,7 @@
         "a picture line the browser cannot draw, at a version or not, shows a link; a web picture stays an <img>": 3.29,
         "a picture pasted into a direct message on the Agents page shows inline and opens its page": 3.65,
         "a picture pasted into an ask's answer shows inline in the answer": 3.59,
-        "a picture pasted into an issue message shows inline in the conversation @pr": 3.64,
+        "a picture pasted into an issue message shows inline in the conversation": 3.64,
         "a picture written into a spec draws in the editor and in a past version, with or without a version, and its markdown is kept": 6.15
       },
       "pinned-review-events.e2e.ts": {
@@ -3154,7 +3154,7 @@
         "children: a child's priority write moves its active time in the open parent's Children tab within 2 s": 1.94,
         "document panel: a new comment citing a project document shows in its open Referenced by panel within 2 s": 2.21,
         "document panel: an edit of a comment on a project document shows its new text in the document's open Referenced by panel within 2 s": 2.34,
-        "inbox: a snooze from alice's other tab moves the row to Later in this tab within 2 s @pr": 1.22,
+        "inbox: a snooze from alice's other tab moves the row to Later in this tab within 2 s": 1.22,
         "inbox: an issue closed while the Inbox read is in flight drops its ask from the Inbox": 3.06,
         "reference: a title written while the reference's read is in flight shows after leaving the page and coming back": 1.94,
         "replies: an issue's new title shows on the open Inbox's Reply row within 2 s": 1.93,
@@ -3239,7 +3239,7 @@
         "the sign-ins section marks the sign-in holding approve, and Revoke ends one on the broker @pr": 2.47
       },
       "smoke.e2e.ts": {
-        "an anonymous user is sent to Google sign-in @pr": 1
+        "an anonymous user is sent to Google sign-in": 1
       },
       "spec-form.e2e.ts": {
         "a reopen leaves a broken request under the root resolved with its finding, and the person's Inbox shows no card for it": 5.79,
@@ -3257,7 +3257,7 @@
         "the person's refused Approve on the Conversation tab's card keeps the focus in that card, and the Needs you card beside it shows the refusal too": 6.16
       },
       "spec-suggestion-decoration.e2e.ts": {
-        "an open Spec suggestion decoration shows its replacement without object-valued DOM attributes @pr": 2.72
+        "an open Spec suggestion decoration shows its replacement without object-valued DOM attributes": 2.72
       },
       "steps.e2e.ts": {
         "the Steps tab lists each run of an issue's steps, a running run as running": 2.73
@@ -3382,7 +3382,7 @@
       "task-items.e2e.ts": {
         "a comment's ticked and unticked task items show a ticked and an unticked checkbox (dark)": 3.14,
         "a comment's ticked and unticked task items show a ticked and an unticked checkbox (light)": 2.6,
-        "a reply under a decision inside a document shows the checkboxes with no bullet @pr": 3,
+        "a reply under a decision inside a document shows the checkboxes with no bullet": 3,
         "under forced colors a comment's ticked and unticked task items still look different (dark)": 2.24,
         "under forced colors a comment's ticked and unticked task items still look different (light)": 2.59
       },
@@ -3453,14 +3453,14 @@
         "a write its document let finish as it went holds no later load open, and the new document's read does": 4.85
       },
       "typed-block-content-rule.e2e.ts": {
-        "an ask holding a heading, pasted as plain text, keeps every word as its lines @pr": 2.82,
+        "an ask holding a heading, pasted as plain text, keeps every word as its lines": 2.82,
         "an ask with a paragraph after its options, pasted as plain text, keeps every line": 2.39,
         "an unknown typed block pasted as plain text keeps every word as its lines": 2.32
       },
       "typed-blocks.e2e.ts": {
         "a plan role's header shows its id as the role's name, beside its type and model": 2.21,
         "a typed block's attribute values sit beside their labels, in a document and in a body": 3.19,
-        "a typed block's header shows the author's attributes and none of the internals @pr": 2.37,
+        "a typed block's header shows the author's attributes and none of the internals": 2.37,
         "typedBlockDirectiveRoundTrip": 1.69
       },
       "unread-caret-keys.e2e.ts": {
@@ -3513,7 +3513,7 @@
       "writes.e2e.ts": {
         "a failed pin shows a retryable error, never lies to the sidebar, and recovers on retry @pr": 4.86,
         "a pre-fold comment lifecycle pin remains removable from Pinned": 3.67,
-        "double-clicking Submit posts exactly one comment @pr": 2.83
+        "double-clicking Submit posts exactly one comment": 2.83
       },
       "writing-surfaces.e2e.ts": {
         "agent-live-composer: each trigger offers its own kinds and writes the pick at the caret": 12.5,
@@ -4182,7 +4182,7 @@
         "on a phone, Jump to latest covers none of the issue's tabs, the controls above the turns, or the newest card's Accept and Reject above the foot band @phone": 5.95,
         "on a phone, Jump to latest stays off a thread opened over the Conversation @phone": 2.61,
         "on a phone, a comment link to the newest conversation marks the issue read from its thread @phone": 3.5,
-        "on a phone, a docked send keeps its composer through a thread and back, which then takes typing @phone @pr": 2.41,
+        "on a phone, a docked send keeps its composer through a thread and back, which then takes typing @phone": 2.41,
         "on a phone, a thread over an older conversation holds the issue's read mark until Back @phone": 2.48,
         "on a phone, a thread reply Dispatch refused keeps its typed text through Cancel reply @phone": 2.03,
         "on a phone, a thread reply keeps its composer through Back, and reopening the thread finds it @phone": 2.31,

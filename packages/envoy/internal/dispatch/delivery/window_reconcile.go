@@ -59,6 +59,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -69,8 +70,9 @@ const WindowReconcileInterval = 5 * time.Minute
 
 // WindowGraphQLTimePerMinute is the GraphQL processing time the window reconcile allows itself
 // in a minute, of the 60 seconds GitHub allows the whole App: each query is followed by a wait
-// of twice its duration (githubapp.GraphQLWait). The CI reconcile sends no GraphQL query, which
-// leaves 40 for delivery's search and other reads.
+// of twice its duration (githubapp.GraphQLWait). The CI reconcile's queries of CI rollups, which
+// a process's first pass sends, allow themselves 10 (cireconcile.RollupGraphQLTimePerMinute),
+// which leaves 30 for delivery's search and other reads.
 const WindowGraphQLTimePerMinute = 20 * time.Second
 
 // windowRulePages is the most pages of a branch's rules a pass reads: GitHub answers 100 rules a
@@ -146,7 +148,7 @@ type WindowReconcile struct {
 func NewWindowReconcile(pool *store.Pool, github *githubapp.Client, ci CIRecords, repos []string, logger *slog.Logger) *WindowReconcile {
 	return &WindowReconcile{pool: pool, github: github, ci: ci, repos: slices.Clone(repos), logger: cmp.Or(logger, slog.Default()),
 		attributor: NewAttributor(refs.Renames{}).WithMergeWindow(repos), clock: clock.Real(), share: WindowGraphQLTimePerMinute,
-		selection: windowPullSelection}
+		selection: windowPullSelection, mergeableLiveWindow: processes.LiveWindow}
 }
 
 // WithHeads has the reconcile write the head rows it writes (headRow) by the process's own
@@ -262,6 +264,8 @@ const (
 //     refresh did not run is not lost, and neither is a wake no process heard. A refresh that
 //     fails is not tried again on its own. An approval it did not read has its reviews unread
 //     until a complete pass reads it; another read waits for the next wake or pass.
+//   - A stale-mergeability batch that leaves more candidates brings the next attempt one gap
+//     later, even without a wake. A complete pass due sooner takes precedence.
 func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
 	if r == nil || len(r.repos) == 0 {
 		return
@@ -329,8 +333,9 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 	})
 }
 
-// Refresh reads, for each repository of the reconcile, what an event left due between complete
-// passes, and nothing else, in this order:
+// Refresh first repairs stale mergeability across its repositories: at most windowMergeableReads
+// candidates, oldest dedicated read time first (readStaleMergeability). It then reads what events
+// and issue links left due between complete passes, in this order:
 //
 //   - directly (readDirect), with the writers-only read of every pass, each open pull request that
 //     holds an approval a review event recorded and no writers-only read has answered
@@ -569,8 +574,10 @@ func (r *WindowReconcile) markApprovalsUnread(ctx context.Context, repos ...stri
 	return err
 }
 
-// Pass reads every repository once, within windowPassTimeout on the reconcile's clock. A failed
-// read of one repository, a rate limit's included, ends that repository's read alone, and the pass
+// Pass first reads at most windowMergeableReads stale mergeability candidates, oldest dedicated
+// read time first (readStaleMergeability), then reads every repository once, within windowPassTimeout
+// on the reconcile's clock. A failed read of one repository, a rate limit's included, ends that
+// repository's read alone, and the pass
 // goes on to the next: GitHub budgets each installation of the App apart, its GraphQL points as
 // well as its REST calls (githubapp.GraphQLInstallationScope), so a limit met on one repository's
 // installation says nothing of another installation's, and the reads of a repository whose

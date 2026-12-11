@@ -12,6 +12,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -127,14 +128,14 @@ const namedCISharedHead = "d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7"
 // `ci` alone would answer yes.
 func TestEachRepositoryWhosePullRequestHeadsANamedCommitIsReadThere(t *testing.T) {
 	t.Parallel()
-	passAndFail := model.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonPassAndFail,
+	passAndFail := displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonPassAndFail,
 		Results: []string{"ci-run:81", "ci-run:82"}, Commit: namedCISharedHead}
 	// infra is the conclusion of acme/infra's go-checks at S, and "" where GitHub lists no runs
 	// there, so the read of them fails (ciEachHeadGitHub.set).
 	for _, each := range []struct {
 		name, project, widgets, infra string
 		verdicts                      map[string]string
-		want                          model.CheckPassStands
+		want                          displaymodel.CheckPassStands
 	}{
 		{name: "an open head beside a merged one", project: "RESNB", widgets: "open", infra: "failure",
 			verdicts: map[string]string{"ci-run:81": "pass", "ci-run:82": "fail"}, want: passAndFail},
@@ -142,7 +143,7 @@ func TestEachRepositoryWhosePullRequestHeadsANamedCommitIsReadThere(t *testing.T
 			verdicts: map[string]string{"ci-run:81": "pass", "ci-run:82": "fail"}, want: passAndFail},
 		{name: "a pass beside a read GitHub refused", project: "RESNE", widgets: "open",
 			verdicts: map[string]string{"ci-run:81": "pass"},
-			want:     model.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed}},
+			want:     displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed}},
 	} {
 		t.Run(each.name, func(t *testing.T) {
 			t.Parallel()

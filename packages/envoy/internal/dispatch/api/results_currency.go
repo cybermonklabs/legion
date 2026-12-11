@@ -1,6 +1,9 @@
 package api
 
-import "github.com/sjawhar/envoy/internal/dispatch/model"
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
 
 // results_currency.go answers `currency` on each result of a results read: a compatibility
 // field for `dispatch` clients older than pi-envoy 17.1.0. Those clients print a result's
@@ -11,20 +14,21 @@ import "github.com/sjawhar/envoy/internal/dispatch/model"
 //
 // Once no client older than pi-envoy 17.1.0 is in use, remove this file and
 // results_currency_test.go, the answerCompatibilityCurrency call in listCheckResults,
-// model.CheckResult.Currency and model.Currency*, and the currency descriptions in
+// displaymodel.CheckResult.Currency and model.Currency*, and the currency descriptions in
 // packages/envoy/cmd/dispatch/README.md and the route files.
 // From the repository root, grep for `pi-envoy 17[.]1[.]0|Currency` in packages/envoy and
 // packages/contracts to find the compatibility code, tests and documentation together.
 // Regenerate packages/contracts/schemas/dispatch-openapi.json and dispatch-openapi-v2.json
 // with `go run ./cmd/dispatch openapi` from packages/envoy; `bun run gen:api` in
-// packages/contracts (or any `bun install`) renders the uncommitted
-// packages/contracts/src/dispatch-api.generated.ts and dispatch-api-v2.generated.ts from them.
+// packages/contracts renders packages/contracts/src/dispatch-api.generated.ts and
+// dispatch-api-v2.generated.ts, the uncommitted modules. CI runs that producer explicitly;
+// a developer's root postinstall runs it too.
 // Keep standingCommit: the gate uses it.
 
 // answerCompatibilityCurrency adds only the field older clients print. A read that names a
 // commit answers none: no such client makes one, and current there would mean the commit the
 // reader named rather than the work as it stands.
-func answerCompatibilityCurrency(checks []model.CheckBlock, at string) {
+func answerCompatibilityCurrency(checks []displaymodel.CheckBlock, at string) {
 	if at != noCommitNamed {
 		return
 	}
@@ -48,7 +52,7 @@ func answerCompatibilityCurrency(checks []model.CheckBlock, at string) {
 //     it is at no earlier commit, so the old words have nothing true to say of it;
 //   - unknown is neither, whether or not the words moved, as the server before #3530 answered
 //     `unknown` wherever it could not read where the commit stands.
-func compatibilityCurrency(result model.CheckResult) string {
+func compatibilityCurrency(result displaymodel.CheckResult) string {
 	if result.CommitStands == nil || result.CheckWordsMoved == nil {
 		return ""
 	}

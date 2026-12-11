@@ -53,8 +53,8 @@
 # unless the variable of the rig's own is set; for owner-walk, the capture of a real plans read at
 # the label checkout (rig.sh plans-capture), whose answer every owner-walk proxy serves, its keys mapped
 # to the run's; each label's tree (none for separate-pod's or controller-p0's head, the checkout
-# itself), its `bun install --frozen-lockfile`, and its profile; each case's batch; then the rows,
-# the reach lines and the cells.
+# itself), its `bun install --frozen-lockfile --ignore-scripts`, and its profile; each case's batch;
+# then the rows, the reach lines and the cells.
 #
 # The model: SKILL_SCENARIOS_MODEL=standin runs every turn on the model stand-in (model-standin.ts).
 # Without it, the gateway, through Oh My Pi's built-in provider of the family, on a provider file
@@ -269,11 +269,11 @@ say "$scenario, label group $group, cases ${selected[*]}, label checkout $checko
 if [ -n "${RT_STORE:-}" ]; then
   bash "$rig" restore-stored "$scenario"
 fi
-say "bun install --frozen-lockfile"
-(cd "$root" && bun install --frozen-lockfile) >"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
-  refuse "bun install --frozen-lockfile failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
-[ "$checkout" = "$root" ] || (cd "$checkout" && bun install --frozen-lockfile) >>"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
-  refuse "bun install --frozen-lockfile in $checkout failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
+say "bun install --frozen-lockfile --ignore-scripts"
+(cd "$root" && bun install --frozen-lockfile --ignore-scripts) >"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
+  refuse "bun install --frozen-lockfile --ignore-scripts failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
+[ "$checkout" = "$root" ] || (cd "$checkout" && bun install --frozen-lockfile --ignore-scripts) >>"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
+  refuse "bun install --frozen-lockfile --ignore-scripts in $checkout failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
 
 # The recorded plans read, at the label checkout: owner-walk's owners read earlier plans.
 if [ "$scenario" = owner-walk ]; then
@@ -311,8 +311,8 @@ for label in "${used[@]}"; do
     elif [ -n "$(patch_of "$label")" ]; then
       bash "$rig" unpatch-holds "$label" "$(patch_of "$label")"
     fi
-    (cd "$tree" && bun install --frozen-lockfile) >>"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
-      refuse "bun install --frozen-lockfile in the label tree $label failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
+    (cd "$tree" && bun install --frozen-lockfile --ignore-scripts) >>"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
+      refuse "bun install --frozen-lockfile --ignore-scripts in the label tree $label failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
   fi
   bash "$rig" profile "$label" "$tree"
 done

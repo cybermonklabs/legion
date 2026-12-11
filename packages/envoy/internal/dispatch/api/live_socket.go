@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -481,15 +482,19 @@ func (socket *liveSocket) writeFrame(frame any) bool {
 // serveLiveSocket serves GET /ws/live to a signed-in person or an agent's bearer, keeping what
 // that caller's credential may do: a frame carries no credential, so the credential the caller
 // proved here is what each of its views is answered against (liveSocket.credential). The upgrade
-// keeps gorilla's same-origin check, so another site's page cannot open the socket with a
-// person's cookie.
+// keeps gorilla's same-origin check, so another site's page cannot open the socket with a person's
+// cookie.
 func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
-	actor, _, err := s.optionalActor(r)
+	actor, signedIn, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	build := r.URL.Query().Get(contracts.LiveSocketWebBuildParam)
+	if signedIn && build == "" {
+		writeError(w, r, apicode.WebBuildRequired, "a signed-in page must name its build in web_build")
+		return
+	}
 	live, retired, err := s.retiredBuild(r.Context(), build)
 	if err != nil {
 		// A read that fails retires nothing: the socket is served as it was before pages named a build.

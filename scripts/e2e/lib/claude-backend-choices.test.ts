@@ -719,10 +719,10 @@ stop_rig_services`,
       // The docker branch's Postgres image, CI's copy of the pgvector-textsearch build, by its digest.
       const pgImage = pgvectorImage();
       expect(pgImage.endsWith(`/legion/ci@${pgvectorDigest}`)).toBe(true);
+      const work = join(r.run, "work");
       expect(records(r, "docker")).toEqual([
         `run -d --name ${pg} --cpus 2 --memory 2g --mount type=tmpfs,destination=/var/lib/postgresql ` +
-          `-e POSTGRES_USER=legion -e POSTGRES_PASSWORD=${secret} -e POSTGRES_DB=dispatch ` +
-          `-p 127.0.0.1::5432 ${pgImage}`,
+          `--env-file ${work}/postgres.env -p 127.0.0.1::5432 ${pgImage}`,
         `port ${pg} 5432/tcp`,
         `exec ${pg} pg_isready -h 127.0.0.1 -p 5432 -U legion -d dispatch`,
         `exec ${pg} createdb -U legion legion`,
@@ -731,6 +731,14 @@ stop_rig_services`,
         `logs ${nats}`,
         `rm -f -v ${pg} ${nats}`,
       ]);
+      // The password reaches the container through a file of the run's own that only its user
+      // reads, and is in no argument docker was given.
+      const envFile = join(work, "postgres.env");
+      expect(readFileSync(envFile, "utf8")).toBe(
+        `POSTGRES_USER=legion\nPOSTGRES_PASSWORD=${secret}\nPOSTGRES_DB=dispatch\n`
+      );
+      expect(statSync(envFile).mode & 0o777).toBe(0o600);
+      expect(records(r, "docker").some((line) => line.includes(secret))).toBe(false);
       expect(r.facts.get("port_pg")).toBe(reportedPgPort);
       expect(r.facts.get("port_nats")).toBe(reportedNatsPort);
       // The container's user and the run's secret, on the port docker reported.

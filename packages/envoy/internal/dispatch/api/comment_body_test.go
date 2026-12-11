@@ -16,6 +16,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -204,7 +205,7 @@ func TestCommentBodyPutAtItsETagKeepsTheCarriedBlocksAndTheirLinks(t *testing.T)
 	if targets.Code != http.StatusOK {
 		t.Fatalf("read the link to b2: status=%d body=%s", targets.Code, targets.Body.String())
 	}
-	link := decodeBody[page[model.ReferenceTarget]](t, targets)
+	link := decodeBody[page[displaymodel.ReferenceTarget]](t, targets)
 	if len(link.Items) != 1 || link.Items[0].Gone || link.Items[0].Name != "Beta, said otherwise." {
 		t.Fatalf("the link to b2 (%s) reads %+v after the save, want the block's new words, not gone", betaRef, link.Items)
 	}

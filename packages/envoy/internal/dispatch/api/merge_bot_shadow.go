@@ -303,7 +303,9 @@ func mergeBotShadow(ctx context.Context, reads mergeBotShadowReads, github *gith
 			run.Members = make([]mergeBotShadowMemberV2, 0, len(read.entries))
 			for _, entry := range read.entries {
 				member := mergeBotShadowMemberV2{Number: entry.Number, Head: entry.Head, Position: entry.Position}
+				// No-group outcomes need the membership time bound to exclude earlier stays.
 				if outcome, ok := ended[mergeBotHead{entry.Number, entry.Head}]; ok &&
+					(outcome.GroupSHA != "" || !outcome.At.Before(read.at)) &&
 					(outcome.GroupSHA == "" || slices.ContainsFunc(read.groups, func(group mergebot.QueueGroup) bool { return group.GroupSHA == outcome.GroupSHA })) {
 					member.Outcome = new(mergeBotOutcomeV2Of(outcome))
 				}

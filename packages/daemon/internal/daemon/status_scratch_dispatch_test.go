@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"sync/atomic"
@@ -38,6 +39,12 @@ func (d *interleaving) IssueRow(ctx context.Context, key string) (dispatch.Issue
 	d.done = true
 	d.act()
 	return issue, err
+}
+
+// IssueEvent reads back through the scratch Dispatch's client the fake wraps, which stores the
+// events it publishes.
+func (d *interleaving) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return d.Client.IssueEvent(ctx, key, id)
 }
 
 // A daemon deployed over a tree already running finds issues whose Dispatch status is not their

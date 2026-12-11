@@ -222,7 +222,8 @@ func (s *Store) CancelIssueRelease(ctx context.Context, project, issue string, w
 // cancel found the release's mark: a check of a release that is over records nothing and tells
 // nobody, so a check its lane runs again after the decline committed writes no second row and no
 // second message. ReleaseCancelled.Declined says whether it was written, and Told whether its
-// message was queued.
+// message was queued, or, for a pod no path can read, whether the observation's two notices were
+// (IdleReleaseDecline.NoReader, recordNoReader).
 func (s *Store) DeclineIssueRelease(ctx context.Context, project, issue string, decline IdleReleaseDecline, woken ReleaseWokenRow,
 	outOfWorkflow func(status string) bool, paused ReleaseCancelPause) (ReleaseCancelled, error) {
 	if err := decline.check(issue); err != nil {

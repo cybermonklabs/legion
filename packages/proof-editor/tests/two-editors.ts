@@ -27,7 +27,7 @@ export interface Room {
 }
 
 interface RoomOptions
-  extends Pick<CreateProofEditorOptions, "blockSchema" | "proofMarks" | "undo"> {
+  extends Pick<CreateProofEditorOptions, "blockSchema" | "highlightCode" | "proofMarks" | "undo"> {
   awareness?: boolean;
   observerAccess?: "comment" | "read";
 }
@@ -81,6 +81,7 @@ export async function withTwoEditors(
             awareness: options.awareness ? new Awareness(doc) : undefined,
             blockSchema: options.blockSchema,
             heatMapMode: "hidden",
+            highlightCode: options.highlightCode,
             onMarkClick: () => {},
             onMarkHover: () => {},
             proofMarks: options.proofMarks,

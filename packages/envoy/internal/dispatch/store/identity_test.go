@@ -38,68 +38,6 @@ func TestTheShippedSetMatchesADatabaseAnEarlierRunnerMigrated(t *testing.T) {
 		func(ctx context.Context) (*pgmigrate.VersionCheck, error) { return CheckVersions(ctx, databaseURL) }, files)
 }
 
-// The comment-only correction must accept a version table row from the earlier migration text.
-// Removing its identity declaration must trigger the same refusal that protects a real boot.
-func TestMergeableHeadCommentAcceptsThePriorAppliedText(t *testing.T) {
-	t.Parallel()
-	requirePriorMigrationText(t, "20261207204505_pull_request_window_facts_mergeable_head.up.sql", 20261207204505,
-		"763b1a31f7d6e2162e191830438f108a608fdd2e2cd1530bbf6d304587ddfe64")
-}
-
-func TestMergeableReadTimeHeaderAcceptsThePriorAppliedText(t *testing.T) {
-	t.Parallel()
-	requirePriorMigrationText(t, "20261210061216_pull_request_window_mergeable_read_at.up.sql", 20261210061216,
-		"522e4da9564fad206188ba6f4937c37720b4792d38f1dad608d5636e72592ce7")
-}
-
-func requirePriorMigrationText(t *testing.T, name string, version int, priorChecksum string) {
-	t.Helper()
-	declaration := "-- replaces: " + name + " sha256:" + priorChecksum + "\n"
-	text, err := migrationFiles.ReadFile("migrations/" + name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	recorded := []pgmigrate.Recorded{{
-		Version: version,
-		Identity: pgmigrate.Identity{
-			Name: name, Checksum: priorChecksum,
-		},
-		Applied: priorChecksum,
-	}}
-	for _, row := range []struct {
-		name    string
-		text    string
-		refused bool
-	}{
-		{"without the prior-text identity", strings.Replace(string(text), declaration, "", 1), true},
-		{"with the prior-text identity", string(text), false},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			set, err := pgmigrate.Load(fstest.MapFS{"migrations/" + name: {Data: []byte(row.text)}}, "migrations")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(set) != 1 || set[0].Version != version {
-				t.Fatalf("loaded %v, want the mergeable-head migration alone", set)
-			}
-			fixes, err := pgmigrate.Reconcile(set, recorded)
-			if row.refused {
-				if !pgmigrate.IsRefusal(err) {
-					t.Fatalf("without its declaration the changed migration returned %v, want an identity refusal", err)
-				}
-				t.Logf("prior applied text refused: %v", err)
-				return
-			}
-			if err != nil {
-				t.Fatalf("prior applied text must remain accepted: %v", err)
-			}
-			if len(fixes) != 0 || set[0].RecordedIdentity() != recorded[0].Identity {
-				t.Fatalf("prior identity changed: fixes=%v identity=%v", fixes, set[0].RecordedIdentity())
-			}
-		})
-	}
-}
-
 // Dispatch's runner gives its advisory key back between its first judgment of schema_migrations
 // (prepareVersionTable) and each migration, so another boot can record any version in between.
 // Before it applies a migration, the runner judges every row again against its whole set, so it

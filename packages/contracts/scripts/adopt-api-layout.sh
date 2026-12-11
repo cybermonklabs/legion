@@ -110,7 +110,7 @@ if [ -n "$held" ]; then
     "before this merge goes further" >&2
   exit 1
 fi
-echo "adopt-api-layout: ${generated[*]} are in no commit (every bun install renders them); the files" \
+echo "adopt-api-layout: ${generated[*]} are in no commit (scripts/gen-api.ts renders them); the files" \
   "stay on disk"
 
 left=$(unmerged)

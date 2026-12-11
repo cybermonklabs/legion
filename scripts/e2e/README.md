@@ -209,6 +209,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [lib/rig.sh](docs/lib/rig.md)
 
+## [lib/source-scan.ts](docs/lib/source-scan.md)
+
 ## [lib/own-group.ts](docs/lib/own-group.md)
 
 ## [lib/row-waits.ts](docs/lib/row-waits.md)

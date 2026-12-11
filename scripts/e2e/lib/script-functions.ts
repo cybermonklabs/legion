@@ -31,8 +31,9 @@ export function scriptAssignments(path: string): (name: string) => string {
 
 // Every function a script defines at the start of a line, one-line definitions included.
 const definition = /^([A-Za-z_][A-Za-z0-9_]*)\(\) \{/gm;
-// A library of scripts/e2e/lib a script sources, as every stage script and library writes it.
-const sourced = /^\s*\. ".*\/lib\/([A-Za-z0-9_.-]+\.sh)"\s*$/gm;
+// A library of scripts/e2e/lib a script sources, as every stage script and library writes it; a
+// line that names a library under packages/ is not one.
+const sourced = /^\s*\. "(?!.*\/packages\/).*\/lib\/([A-Za-z0-9_.-]+\.sh)"\s*$/gm;
 
 /**
  * Every script among `paths`, and every library under scripts/e2e/lib one of them sources
