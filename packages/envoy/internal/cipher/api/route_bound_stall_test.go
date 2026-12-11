@@ -484,11 +484,11 @@ func (p *lockProbe) reset(t *testing.T) {
 }
 
 // stalledPendingList is GET /v1/pending, as Dispatch's client asks for it, with the
-// credential_requests table locked for the row's whole run.
+// pending_memberships table locked for the row's whole run.
 func stalledPendingList(t *testing.T) stalledCall {
 	clk := newArmedClock(time.Now())
 	ts := newTestServerOf(t, "", clk, func(*api.Deps) {})
-	probe := newLockProbe(t, ts, "credential_requests")
+	probe := newLockProbe(t, ts, "pending_memberships")
 	dispatch := ts.dispatchClient(t)
 	if dispatch.HTTP.Transport != nil {
 		t.Fatalf("dispatch.HTTP.Transport = %T, want nil before wrapping with startedTransport", dispatch.HTTP.Transport)

@@ -106,7 +106,7 @@ func TestARequestThatPassesTheBrokersBoundIsAFailure(t *testing.T) {
 			return boundRelease(t, ts, bounded, key, enrollmentID, grantID), probe.stalled
 		}},
 		{"a read of the pending list that outlasts the bound", "list pending requests", "account", func(t *testing.T, ts *testServer, bounded string) (func(context.Context) (int, error), func() bool) {
-			probe := newLockProbe(t, ts, "credential_requests")
+			probe := newLockProbe(t, ts, "pending_memberships")
 			header := http.Header{"Authorization": {"Bearer " + ts.uiToken}}
 			send := func(ctx context.Context) (int, error) {
 				return sendOn(ctx, http.DefaultClient, http.MethodGet, bounded+"/v1/pending?approver="+testApprover, header, "")
