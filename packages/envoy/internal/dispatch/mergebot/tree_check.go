@@ -274,8 +274,8 @@ func (b *treePass) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Ti
 			}
 			to.State, to.Conclusion = TreeCompleteIntended, "failure"
 			for _, job := range jobs {
-				if job.Name == "ci-ok (dispatch)" && job.Status == "completed" && job.Conclusion != "" {
-					to.Conclusion = job.Conclusion
+				if job.Name == "ci-ok (dispatch)" && job.Status == "completed" && job.Conclusion == "success" {
+					to.Conclusion = "success"
 				}
 			}
 		case TreeCompleteIntended:
