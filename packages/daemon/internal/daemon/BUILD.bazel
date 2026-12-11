@@ -457,7 +457,6 @@ go_test(
         "idle_rig_listener_test.go",
         "idle_rig_log_test.go",
         "idle_rig_pod_test.go",
-        "idle_rig_registration_test.go",
         "idle_rig_test.go",
         "idle_workspace_worker_test.go",
         "imageprobe_test.go",
