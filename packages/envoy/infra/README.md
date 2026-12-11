@@ -6669,8 +6669,9 @@ a later release.
 
 The listener's set covers the stream the provisioning step makes.
 No listener or Dispatch start changes a stream or migrates role lanes from an older stream.
-The provisioning step (`envoy-infra topology apply`) can add missing, non-overlapping subjects to the notification stream.
-It removes no existing subject and purges no stored message (`internal/streamset`, `notificationRaise`).
+The provisioning step (`envoy-infra topology apply`) sets a stream's subjects to its declared row (`internal/topology`, `streamFields`), removing subjects the row lacks.
+The held `envoy-infra streams update` instead adds missing, non-overlapping notification subjects and keeps existing ones (`internal/streamset`, `notificationRaise`).
+Neither command purges stored role-lane messages or migrates the consumers a listener made on those lanes.
 
 ## Changing the module
 
