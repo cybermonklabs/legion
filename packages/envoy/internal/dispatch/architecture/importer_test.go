@@ -871,8 +871,9 @@ func TestCloseWaitsForTheSyncItLeftRunning(t *testing.T) {
 func TestSyncAcrossProcessesSerializesOnTheSourceRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	// Two rows check snapshot atomicity; the held lock forces the overlap.
 	files := map[string]string{}
-	for n := range 60 {
+	for n := range 2 {
 		files[fmt.Sprintf("c%d.md", n)] = fmt.Sprintf("---\ntitle: C%d\n---\nprose", n)
 	}
 	fake := &fakeSource{t: t, files: files, treeShaFollowsCommit: true}
@@ -950,18 +951,23 @@ func TestSyncAcrossProcessesSerializesOnTheSourceRow(t *testing.T) {
 
 	var components, snapshotsInUse int
 	var lastCommit, projectedCommit string
+	var componentIDs []string
 	if err := database.Pool.QueryRow(ctx, `
 		select (select count(*) from components where project_key = 'CORE'),
 		       (select count(distinct snapshot_id) from components where project_key = 'CORE'),
+		       (select array_agg(id order by id) from components where project_key = 'CORE'),
 		       (select last_commit from architecture_sources where project_key = 'CORE'),
 		       (select s.commit from architecture_snapshots s
 		          where s.id = (select max(snapshot_id) from components where project_key = 'CORE'))
-	`).Scan(&components, &snapshotsInUse, &lastCommit, &projectedCommit); err != nil {
+	`).Scan(&components, &snapshotsInUse, &componentIDs, &lastCommit, &projectedCommit); err != nil {
 		t.Fatalf("read projection: %v", err)
 	}
-	if components != 60 || snapshotsInUse != 1 || lastCommit != projectedCommit {
-		t.Fatalf("components=%d snapshots in use=%d last_commit=%s projected=%s; want 60 components from one snapshot at last_commit",
+	if components != 2 || snapshotsInUse != 1 || lastCommit != projectedCommit {
+		t.Fatalf("components=%d snapshots in use=%d last_commit=%s projected=%s; want 2 components from one snapshot at last_commit",
 			components, snapshotsInUse, lastCommit, projectedCommit)
+	}
+	if want := []string{"c0", "c1"}; !reflect.DeepEqual(componentIDs, want) {
+		t.Fatalf("component IDs = %#v, want %#v", componentIDs, want)
 	}
 	if got := dropped.Load(); got != 0 {
 		t.Fatalf("%d failures were dropped as superseded: a projection failed under a sync the other process committed, which the source row's lock is there to prevent; want none", got)
