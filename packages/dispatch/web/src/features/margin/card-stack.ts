@@ -1,3 +1,4 @@
+import { foldAnchor } from "@legion/proof-editor/fold-anchor";
 import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
@@ -72,8 +73,8 @@ function endRoom(region: HTMLElement, port: HTMLElement | null, portTop: number)
 export interface CardStack {
   /** The ref of each card's box, by its key, which the stack reads the card's height from. */
   readonly cardRef: (key: string) => (element: HTMLDivElement | null) => void;
-  /** How tall the region stands: the bottom of its lowest card plus the gap below it
-   *  (`CARD_GAP`). */
+  /** How tall the region stands: the greater of its lowest card's bottom plus `CARD_GAP` and
+   *  the reserved end-room minimum (`endRoom`). */
   readonly height: number;
   /** The ref of the region the cards are stacked in, whose origin each card is placed from. */
   readonly region: RefObject<HTMLElement | null>;
@@ -85,7 +86,7 @@ export interface CardStack {
 
 /** A drawn anchor's offset inside its editor, independent of the editor and margin origins. */
 interface MeasuredAnchor {
-  element: HTMLElement;
+  element: Element;
   editor: HTMLElement;
   offset: number;
   pos: number;
@@ -98,12 +99,19 @@ interface MeasuredAnchor {
  * (`CARD_GAP`) below the preceding card. A card with no placement yet stacks below the card
  * before it, and one whose anchor is not drawn wants its report's own `top`.
  *
- * A placement pass runs after every commit, and while the region is drawn it reads the margin's
- * scrollport origin, or the region's own top where it stands in none. An anchor drawn inside a
- * document editor is read again only when its element, its editor or its reported `pos`/`top`
- * changes. Otherwise the pass keeps its offset inside the editor and adds the editor's current
- * top, so moving the editor or the scrollport still moves the card. The offset is kept so that a
- * remote character reads at most one block box for each card (R3).
+ * A card is placed by the element `elementOf` gives it, or, where folds hide that element, by
+ * the element's outermost ancestor-or-self that a fold hides (`foldAnchor`), so that no box read
+ * lays out what a fold hides.
+ *
+ * A placement pass runs after every commit. While the region is drawn, it reads the margin's
+ * scrollport origin, or the region's own top when there is no scrollport. Inside a document
+ * editor, the effective anchor is read again only when that element, its editor or its reported
+ * `pos`/`top` changes. Opening or closing a fold can change the effective anchor, invalidating its
+ * cached offset even when the report stays equal. A changed reported `top` also invalidates the
+ * offset when a fold hides or reveals the element itself. Otherwise the pass keeps the anchor's
+ * offset inside the editor and adds the editor's current top. Moving the editor or the box that
+ * supplies the origin still moves the card. The cached offset keeps a remote character to at
+ * most one block box read per card (R3).
  *
  * Existing cards keep their last drawn heights during a placement pass: Markdown layout effects
  * can replace portal text before a nested commit restores it, so that pass can see intermediate
@@ -164,10 +172,11 @@ export function useCardStack<Card>(
         const placement = placementOf(card);
         let want: number | undefined;
         if (placement !== undefined) {
-          const element = elementOf(card);
-          if (element === null) {
+          const drawn = elementOf(card);
+          if (drawn === null) {
             want = placement.top;
           } else {
+            const element = foldAnchor(drawn);
             const editor = element.closest<HTMLElement>(EDITOR_SELECTOR);
             if (editor === null) {
               want = element.getBoundingClientRect().top - origin;
