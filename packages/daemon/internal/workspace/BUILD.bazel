@@ -66,6 +66,7 @@ go_test(
         "errwaitdelay_test.go",
         "fetch_test.go",
         "gitlocknote_test.go",
+        "gitlockpaths_test.go",
         "gitworktree_test.go",
         "isolation_test.go",
         "merged_heads_test.go",
