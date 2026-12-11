@@ -156,16 +156,24 @@ test('a capped pull request is retried with transcript push evidence', async () 
   const db=openStore(':memory:');
   const pageInfo={hasNextPage:false,endCursor:null};
   const original='1'.repeat(40),recovered='2'.repeat(40);
-  const reader={graphql:async <T>(kind:string):Promise<T> => {
+  const queriedHeads:string[]=[];
+  const reader={graphql:async <T>(kind:string,_estimate:number,query:string):Promise<T> => {
     if (kind === 'pr-commits') return {repository:{pullRequest:{commits:{nodes:[{commit:{oid:original}}],totalCount:2,pageInfo}}}} as T;
     if (kind === 'pr-force-pushes') return {repository:{pullRequest:{timelineItems:{nodes:[],pageInfo}}}} as T;
-    if (kind === 'check-suites') return {repository:{object:{checkSuites:{nodes:[],pageInfo}}}} as T;
+    if (kind === 'heads-batch') {
+      const repository=Object.fromEntries([...query.matchAll(/(h\d+):object\(oid:"([a-f0-9]{40})"\)/g)].map(([,alias,sha]) => {
+        queriedHeads.push(sha);
+        return [alias,{status:null,checkSuites:{nodes:[],pageInfo}}];
+      }));
+      return {repository} as T;
+    }
     throw Error(`unexpected ${kind}`);
   }};
   const pr={repo:'example/app',number:42,headRefName:'legion/ACME-1',body:'',openedAt:'2026-12-01',updatedAt:'2026-12-02',state:'OPEN',mergedAt:null,closedAt:null};
   const issue={key:'ACME-1',project:'ACME',repo:'example/app',status:'in_progress',parent:null,root:null,sessions:[],linkedPrs:[],children:[],updatedAt:null,closedAt:null};
   const values=new Map<string,{pr:PullRequest;heads:HeadRecord[] | null}[] | null>([['ACME-1',[{pr,heads:null}]]]);
   await populateHeads(db,reader,[{issue,steps:[]}],values,async () => ({pushes:[{sha:recovered,at:'2026-12-01T00:00:00Z'}],unresolved:0}));
+  expect(queriedHeads).toEqual([original,recovered]);
   expect(values.get('ACME-1')?.[0].heads?.map(head => head.sha)).toContain(recovered);
   db.close();
 });
@@ -183,4 +191,17 @@ test('runner converts live observed checks into account CI intervals', async () 
   expect(refreshed).toBe(true);
   expect(result.heads[0].ciIntervals).toEqual([{from:'2026-12-10T01:00:00.000Z',to:'2026-12-10T02:00:00.000Z',state:'pending',reason:'Actions attempt pending'}]);
   expect(result.complete).toBe(true);
+});
+
+test('a head with an unread attempt is not marked complete', async () => {
+  const sha='a'.repeat(40),end='2026-12-10T04:00:00Z';
+  const pr:PullRequest={repo:'example/app',number:42,headRefName:'legion/ACME-1',headRefOid:sha,body:'',openedAt:'2026-12-10T00:00:00Z',updatedAt:end,state:'OPEN',mergedAt:null,closedAt:null};
+  const head:HeadRecord={sha,pushed_at:'2026-12-10T00:00:00Z',push_kind:'ordinary',checks_started_at:null,latestStatusContexts:[],suites:[{createdAt:'2026-12-10T00:00:00Z',appSlug:'github-actions',workflowRun:{url:'https://github.com/example/app/actions/runs/123',runId:123,runAttempt:1},workflowIdentityUnknown:false,runs:[]}]};
+  const result=await computeIssueCi([{pr,heads:[head]}],[],[],'2026-12-10T00:00:00Z',end,true,{
+    status:async () => ({statuses:[],lastGoodAt:end,unknownFrom:null,error:null}),
+    metadata:async () => {throw Error('HTTP 403');},
+    jobs:async () => {throw Error('unexpected');},
+  });
+  expect(result.complete).toBe(false);
+  expect(result.heads[0].ciIntervals.some(interval => interval.state === 'unknown' && interval.reason === 'attempt not recorded')).toBe(true);
 });

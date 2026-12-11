@@ -20,7 +20,7 @@ interface GhSuite { id: string; createdAt: string | null; status: string; app?:{
 interface GhRun { name?:string | null; status?:string | null; startedAt?:string | null; completedAt?:string | null }
 interface TimelineEvent { createdAt?: string; afterCommit?: {oid: string} | null }
 const timeMs = (value:string) => Date.parse(value.includes('T') ? value : `${value.replace(' ','T')}Z`);
-const sourceSchema = 'source-facts-v1';
+const sourceSchema = 'source-facts-v2-batched';
 const textOrNull = (value:unknown):string | null => typeof value === 'string' ? value : null;
 
 function workflowRunFact(value:GhSuite['workflowRun']):SourceWorkflowRun | null {
@@ -254,60 +254,66 @@ export async function readHeads(reader: Pick<GithubReader,'graphql'>, pr: PullRe
     resolvedPushes.push({sha,at:push.at});
   }
   const pushedShas=new Set(resolvedPushes.map(push => push.sha));
-  const commits: HeadResponse['commits'] = [];
-  for (const sha of shas) {
-    let statusData:{repository:{object:{status?:{contexts?:Array<{context?:string | null;state?:string | null;createdAt?:string | null}> | null} | null} | null}} | null;
-    try {
-      statusData=await reader.graphql('check-status',2,
-        `query($owner:String!,$name:String!,$oid:GitObjectID!){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{status{contexts{context state createdAt}}}}} rateLimit{cost}}`,
-        {owner,name,oid:sha},pr.repo);
-    } catch (error) {
-      if (error instanceof GithubBudgetError) throw error;
-      statusData=null;
-    }
-    if (statusData && !statusData.repository?.object) throw new Error(pushedShas.has(sha) ? `GitHub cannot read pushed head ${sha}; CI settlement unknown` : `GitHub cannot read commit ${sha}`);
-    const statusObject=statusData?.repository?.object;
-    const contexts=statusObject?.status?.contexts;
-    const latestStatusContexts=statusObject && 'status' in statusObject && statusObject.status === null ? [] : Array.isArray(contexts) ? contexts.map(context => ({context:textOrNull(context?.context),state:textOrNull(context?.state),createdAt:textOrNull(context?.createdAt)})) : null;
-    const currentOpen=pr.state === 'OPEN' && pr.headRefOid === sha;
-    const cached=currentOpen ? null : cache?.query<{data:string},[string,string]>('SELECT data FROM head_checkpoint WHERE scope=? AND sha=?').get(scope,sha);
-    if (cached) { commits.push({sha,suites:JSON.parse(cached.data) as Suite[],latestStatusContexts}); continue; }
-    const suites: Suite[] = [];
-    do {
-      const data = await load<{repository:{object:{checkSuites:Page<GhSuite>} | null}}>('check-suites',2,
-        `query($owner:String!,$name:String!,$oid:GitObjectID!,$cursor:String){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{checkSuites(first:100,after:$cursor){nodes{id createdAt status app{slug} workflowRun{url runAttempt}} pageInfo{hasNextPage endCursor}}}}} rateLimit{cost}}`,
-        {owner,name,oid:sha,cursor}, value => value.repository.object !== null && (value.repository.object.checkSuites.nodes.length > 0 || pr.state === 'MERGED' || pr.state === 'CLOSED') && value.repository.object.checkSuites.nodes.every(suite => suite.status === 'COMPLETED'),currentOpen);
-      if (!data.repository.object) throw new Error(pushedShas.has(sha) ? `GitHub cannot read pushed head ${sha}; CI settlement unknown` : `GitHub cannot read commit ${sha}`);
-      const page = data.repository.object.checkSuites;
-      for (const suite of page.nodes) {
-        const suiteKey=JSON.stringify([sourceSchema,suite.id]);
-        const saved=cache?.query<{data:string},[string]>('SELECT data FROM suite_checkpoint WHERE id=?').get(suiteKey);
-        if (saved && suite.status === 'COMPLETED') { suites.push(JSON.parse(saved.data) as Suite); continue; }
-        let runCursor: string | null = null;
-        const runs: GhRun[] = [];
-        do {
-          const runData:{node:{checkRuns:Page<GhRun>} | null} = await load('check-runs',2,
-            `query($id:ID!,$cursor:String){node(id:$id){... on CheckSuite{checkRuns(first:100,after:$cursor){nodes{name status startedAt completedAt} pageInfo{hasNextPage endCursor}}}} rateLimit{cost}}`,
-            {id:suite.id,cursor:runCursor}, value => suite.status === 'COMPLETED' && !!value.node?.checkRuns);
-          const runPage:Page<GhRun> | undefined = runData.node?.checkRuns;
-          if (!runPage || !Array.isArray(runPage.nodes) || !runPage.pageInfo) throw new Error('GitHub check runs unreadable; CI settlement unknown');
-          runs.push(...runPage.nodes);
-          runCursor = runPage.pageInfo.hasNextPage ? runPage.pageInfo.endCursor : null;
-          if (runPage.pageInfo.hasNextPage && !runCursor) throw new Error('GitHub check runs returned no next cursor');
-        } while (runCursor);
-        const workflowRun=workflowRunFact(suite.workflowRun);
-        const appSlug=textOrNull(suite.app?.slug);
-        const workflowIdentityUnknown=appSlug === null ? null : appSlug === 'github-actions' && runs.length > 0 && (!workflowRun?.runId || !workflowRun.runAttempt);
-        const source:SourceCheckSuite={createdAt:textOrNull(suite.createdAt),appSlug,workflowRun,workflowIdentityUnknown,runs:runs.map(run => ({name:textOrNull(run?.name),status:textOrNull(run?.status),startedAt:textOrNull(run?.startedAt),completedAt:textOrNull(run?.completedAt)}))};
-        const recorded:Suite = {createdAt:source.createdAt,status:suite.status,source};
-        suites.push(recorded);
-        if (cache && suite.status === 'COMPLETED') cache.query('INSERT OR REPLACE INTO suite_checkpoint(id,data) VALUES(?,?)').run(suiteKey,JSON.stringify(recorded));
+  const commits:HeadResponse['commits']=[];
+  type HeadPage={status?:{contexts?:Array<{context?:string | null;state?:string | null;createdAt?:string | null}> | null} | null;checkSuites:Page<GhSuite>};
+  const headShas=[...shas];
+  for (let offset=0;offset<headShas.length;offset+=25) {
+    const batch=headShas.slice(offset,offset+25);
+    const fields=batch.map((sha,index) => `h${index}:object(oid:${JSON.stringify(sha)}){... on Commit{status{contexts{context state createdAt}} checkSuites(first:10){nodes{id createdAt status app{slug} workflowRun{url runAttempt}} pageInfo{hasNextPage endCursor}}}}`).join(' ');
+    const query=`query{repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}){${fields}} rateLimit{cost remaining}}`;
+    const currentOpen=pr.state === 'OPEN' && !!pr.headRefOid && batch.includes(pr.headRefOid);
+    const response=await load<{repository:Record<string,HeadPage | null>}>('heads-batch',2+Math.ceil(batch.length/4),query,{},value => Object.values(value.repository).every(head => head !== null && head.checkSuites.nodes.every(suite => suite.status === 'COMPLETED')),currentOpen);
+    for (let index=0;index<batch.length;index++) {
+      const sha=batch[index],head=response.repository[`h${index}`];
+      if (!head || !head.checkSuites || !Array.isArray(head.checkSuites.nodes) || !head.checkSuites.pageInfo) throw new Error(pushedShas.has(sha) ? `GitHub cannot read pushed head ${sha}; CI settlement unknown` : `GitHub cannot read commit ${sha}`);
+      const contexts=head.status?.contexts;
+      const latestStatusContexts='status' in head && head.status === null ? [] : Array.isArray(contexts) ? contexts.map(context => ({context:textOrNull(context?.context),state:textOrNull(context?.state),createdAt:textOrNull(context?.createdAt)})) : null;
+      const current=pr.state === 'OPEN' && pr.headRefOid === sha;
+      const cached=current ? null : cache?.query<{data:string},[string,string]>('SELECT data FROM head_checkpoint WHERE scope=? AND sha=?').get(scope,sha);
+      if (cached) { commits.push({sha,suites:JSON.parse(cached.data) as Suite[],latestStatusContexts}); continue; }
+      const suites:Suite[]=[];
+      let page:Page<GhSuite>=head.checkSuites;
+      for (;;) {
+        for (const suite of page.nodes) {
+          const suiteKey=JSON.stringify([sourceSchema,suite.id]);
+          const workflowRun=workflowRunFact(suite.workflowRun);
+          const appSlug=textOrNull(suite.app?.slug);
+          const saved=cache?.query<{data:string},[string]>('SELECT data FROM suite_checkpoint WHERE id=?').get(suiteKey);
+          if (saved && suite.status === 'COMPLETED' && appSlug !== 'github-actions' && !workflowRun) { suites.push(JSON.parse(saved.data) as Suite); continue; }
+          let runs:GhRun[] | null = [];
+          if (appSlug === null && !workflowRun) runs=null;
+          else if (appSlug !== 'github-actions' && !workflowRun) {
+            let runCursor:string | null=null;
+            do {
+              const data:{node:{checkRuns:Page<GhRun>} | null}=await load('check-runs',2,
+                `query($id:ID!,$cursor:String){node(id:$id){... on CheckSuite{checkRuns(first:50,after:$cursor){nodes{name status startedAt completedAt} pageInfo{hasNextPage endCursor}}}} rateLimit{cost}}`,
+                {id:suite.id,cursor:runCursor},value => suite.status === 'COMPLETED' && !!value.node?.checkRuns);
+              const runPage:Page<GhRun> | undefined=data.node?.checkRuns;
+              if (!runPage || !Array.isArray(runPage.nodes) || !runPage.pageInfo) throw new Error('GitHub check runs unreadable; CI settlement unknown');
+              runs.push(...runPage.nodes);
+              runCursor=runPage.pageInfo.hasNextPage ? runPage.pageInfo.endCursor : null;
+              if (runPage.pageInfo.hasNextPage && !runCursor) throw new Error('GitHub check runs returned no next cursor');
+            } while (runCursor);
+          }
+          const workflowIdentityUnknown=appSlug === null ? null : appSlug === 'github-actions' && (!workflowRun?.runId || !workflowRun.runAttempt);
+          const source:SourceCheckSuite={createdAt:textOrNull(suite.createdAt),appSlug,workflowRun,workflowIdentityUnknown,runs:runs?.map(run => ({name:textOrNull(run?.name),status:textOrNull(run?.status),startedAt:textOrNull(run?.startedAt),completedAt:textOrNull(run?.completedAt)})) ?? null};
+          const recorded:Suite={createdAt:source.createdAt,status:suite.status,source};
+          suites.push(recorded);
+          if (cache && suite.status === 'COMPLETED' && appSlug !== 'github-actions' && !workflowRun) cache.query('INSERT OR REPLACE INTO suite_checkpoint(id,data) VALUES(?,?)').run(suiteKey,JSON.stringify(recorded));
+        }
+        if (!page.pageInfo.hasNextPage) break;
+        const cursor=page.pageInfo.endCursor;
+        if (!cursor) throw new Error('GitHub suites returned no next cursor');
+        const data=await load<{repository:{object:{checkSuites:Page<GhSuite>} | null}}>('check-suites',2,
+          `query($owner:String!,$name:String!,$oid:GitObjectID!,$cursor:String){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{checkSuites(first:10,after:$cursor){nodes{id createdAt status app{slug} workflowRun{url runAttempt}} pageInfo{hasNextPage endCursor}}}}} rateLimit{cost}}`,
+          {owner,name,oid:sha,cursor},value => value.repository.object !== null && value.repository.object.checkSuites.nodes.every(suite => suite.status === 'COMPLETED'),current);
+        const next=data.repository.object?.checkSuites;
+        if (!next || !Array.isArray(next.nodes) || !next.pageInfo) throw new Error('GitHub suites unreadable; CI settlement unknown');
+        page=next;
       }
-      cursor = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
-      if (page.pageInfo.hasNextPage && !cursor) throw new Error('GitHub suites returned no next cursor');
-    } while (cursor);
-    if (cache && suites.every(suite => suite.status === 'COMPLETED') && (suites.length > 0 || pr.state === 'MERGED' || pr.state === 'CLOSED')) cache.query('INSERT OR REPLACE INTO head_checkpoint(scope,sha,data) VALUES(?,?,?)').run(scope,sha,JSON.stringify(suites));
-    commits.push({sha,suites,latestStatusContexts});
+      if (cache && suites.every(suite => suite.status === 'COMPLETED') && (suites.length > 0 || pr.state === 'MERGED' || pr.state === 'CLOSED')) cache.query('INSERT OR REPLACE INTO head_checkpoint(scope,sha,data) VALUES(?,?,?)').run(scope,sha,JSON.stringify(suites));
+      commits.push({sha,suites,latestStatusContexts});
+    }
   }
   return headsFromResponse({commits,forcePushes},resolvedPushes);
 }

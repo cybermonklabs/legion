@@ -40,7 +40,7 @@ export function account(issue: string, facts: Facts, now: Date) {
   const spans: Span[] = [];
   const classSpans: {from:number;to:number;class:ToolClass}[] = [];
   const slotUnknown:{from:number;to:number;includesSlotless:boolean}[] = [];
-  const ciUnknown=(facts.heads ?? []).flatMap(head => head.ciIntervals === undefined ? [{from:start,to:end,reason:'CI intervals unreadable'}] : head.ciIntervals.filter(span => span.state === 'unknown').map(span => ({from:millis(span.from),to:millis(span.to),reason:span.reason})));
+  const ciUnknown=facts.heads === null ? [{from:start,to:end,reason:facts.headsReason ?? 'checks not read'}] : facts.heads.flatMap(head => head.ciIntervals === undefined ? [{from:start,to:end,reason:'CI intervals unreadable'}] : head.ciIntervals.filter(span => span.state === 'unknown').map(span => ({from:millis(span.from),to:millis(span.to),reason:span.reason})));
   if (facts.heads?.some(head => head.ciIntervals === undefined)) { buckets.ci_wait='unknown'; reworkByBucket.ci_wait='unknown'; unknownReasons.push('CI intervals unreadable'); }
   const slotless:{from:number;to:number}[] = [];
   const slotKeeping:{from:number;to:number}[] = [];

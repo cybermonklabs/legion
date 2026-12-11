@@ -41,9 +41,9 @@ export async function readCiForHead(pr:PullRequest,head:HeadRecord,nextPushAt:st
   if (head.suites === null) { runs=null; attempts=null; errors.push('check suites unreadable'); }
   else for (const suite of head.suites) {
     if (suite.runs === null) { runs=null; attempts=null; errors.push('check runs unreadable'); continue; }
-    if (!suite.runs.length && !suite.workflowRun) continue;
     const workflow=suite.workflowRun;
     if (suite.workflowIdentityUnknown || (suite.appSlug === null && !workflow)) { runs=null; attempts=null; errors.push('check app identity unreadable'); continue; }
+    if (!suite.runs.length && !workflow) continue;
     if (workflow && (!workflow.runId || !workflow.runAttempt)) { runs=null; attempts=null; errors.push('workflow identity unreadable'); continue; }
     const runId=workflow?.runId ? String(workflow.runId) : null;
     if (runId && workflow?.runAttempt) workflows.set(runId,Math.max(workflows.get(runId) ?? 0,workflow.runAttempt));

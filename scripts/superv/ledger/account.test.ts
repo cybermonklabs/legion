@@ -145,3 +145,12 @@ test('suite-only timestamps never create CI wait without observed CI intervals',
   expect(result.buckets.ci_wait).toBe('unknown');
   expect(result.buckets.unknown).toBe(6);
 });
+
+test('unread CI makes an open worker turn unknown rather than agent work', () => {
+  const facts:Facts={...base,heads:null,headsReason:'head checks unreadable',turns:[{session:'s',started_at:t(1),ended_at:t(5),made:true}]};
+  const result=account('ACME-1',facts,new Date(t(6)));
+  expect(result.buckets.agent_work).toBe(0);
+  expect(result.buckets.ci_wait).toBe('unknown');
+  expect(result.buckets.unknown).toBe(6);
+  expect(result.unknownReasons).toContain('head checks unreadable');
+});
