@@ -9872,6 +9872,16 @@ describe("the stall watch the plugin's entry arms", () => {
     expect(ended).toEqual([]);
   });
 
+  /** A call of this session left open and overdue, so a sweep has a record to write and there
+   * is something to wait on: a bare tick returns before a sweep that writes has written, so it
+   * cannot tell a sweep that wrote nothing from one that has not written yet. */
+  const openCallWaitingToBeSwept = async (pane: ClaimPane): Promise<void> => {
+    const open = { toolName: "eval", toolCallId: "toolu_open", input: { code: CODE } };
+    await hook(pane.handlers, "tool_call")(open, pane.context);
+    await hook(pane.handlers, "tool_execution_start")(open, pane.context);
+    anHourPasses();
+  };
+
   test("the turn's end closes every call it held open, so a later sweep judges none of them", async () => {
     shortLimits();
     const ended: StallCall[] = [];
@@ -9886,22 +9896,23 @@ describe("the stall watch the plugin's entry arms", () => {
       { message: { role: "assistant", stopReason: "aborted" } },
       pane.context
     );
-    // As above, a sweep with no open call left decides that before its first await.
-    for (const tick of pane.intervals) tick();
+    // After an aborted turn's end, the sweep judges only the new call, whose records give this
+    // case a positive event to wait on.
+    await openCallWaitingToBeSwept(pane);
 
-    expect(records(pane.entries)).toEqual([]);
-    expect(ended).toEqual([]);
+    const { value: written } = await loggedWarnings(() => sweeps(pane.intervals, pane.entries, 2));
+
+    expect({
+      written: written.map((record) => [record.kind, record.toolCallId]),
+      ended: ended.map((call) => call.toolCallId),
+    }).toEqual({
+      written: [
+        ["evidence", "toolu_open"],
+        ["step", "toolu_open"],
+      ],
+      ended: ["toolu_open"],
+    });
   });
-
-  /** A call of this session left open and overdue, so a sweep has a record to write and there
-   * is something to wait on: a bare tick returns before a sweep that writes has written, so it
-   * cannot tell a sweep that wrote nothing from one that has not written yet. */
-  const openCallWaitingToBeSwept = async (pane: ClaimPane): Promise<void> => {
-    const open = { toolName: "eval", toolCallId: "toolu_open", input: { code: CODE } };
-    await hook(pane.handlers, "tool_call")(open, pane.context);
-    await hook(pane.handlers, "tool_execution_start")(open, pane.context);
-    anHourPasses();
-  };
 
   test("a turn that merely ended closes the calls it held open, so the next sweep judges none of them", async () => {
     shortLimits();
