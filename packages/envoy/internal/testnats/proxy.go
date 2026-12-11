@@ -298,6 +298,8 @@ func (w *Withheld) Held() <-chan struct{} { return w.held }
 // held them, each on its own connection after whatever the proxy had already queued there, as a
 // network delivers a delayed message late; a publish whose connection has closed is dropped.
 // Release acts once however often it is called.
+// If another operation has already crossed in part, its remaining bytes cross
+// first. A complete released operation is injected only at a protocol boundary.
 func (w *Withheld) Release() {
 	w.proxy.stopWithholding(w)
 	w.mu.Lock()
@@ -420,20 +422,47 @@ type proxyChunk struct {
 // its Withhold held back from the connection, so one writer writes the connection. It closes once
 // its reader ends, and takes nothing after.
 type relayQueue struct {
-	chunks chan proxyChunk
-	mu     sync.Mutex
-	closed bool
+	chunks  chan proxyChunk
+	mu      sync.Mutex
+	closed  bool
+	partial bool
+	pending [][]byte
 }
 
-// put queues data, which the reader did not queue, to write as it comes; a queue that has closed
-// drops it.
+// put injects a complete released operation. A partially forwarded control line
+// or payload must finish before that operation can enter the byte stream.
 func (q *relayQueue) put(data []byte) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.closed {
 		return
 	}
+	if q.partial {
+		q.pending = append(q.pending, data)
+		return
+	}
 	q.chunks <- proxyChunk{data: data}
+}
+
+// forward streams the reader's bytes without collecting whole publications.
+// boundary marks the final CRLF of a complete protocol operation. Serializing
+// that marker with put prevents Release from entering a fragmented payload.
+func (q *relayQueue) forward(data []byte, due time.Time, boundary bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.closed {
+		return
+	}
+	if len(data) != 0 {
+		q.chunks <- proxyChunk{data: data, due: due}
+	}
+	q.partial = !boundary
+	if boundary {
+		for _, released := range q.pending {
+			q.chunks <- proxyChunk{data: released}
+		}
+		q.pending = nil
+	}
 }
 
 // close ends the queue: its reader calls it once it reads nothing more, and the writer, which
@@ -442,6 +471,7 @@ func (q *relayQueue) close() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.closed = true
+	q.pending = nil
 	close(q.chunks)
 }
 
@@ -476,7 +506,7 @@ func (p *Proxy) relay(dst, src net.Conn, serverToClient bool) {
 				// Withholds, so data is what crossed after the last: none where every byte is
 				// kept for a Withhold to judge, held back or queued by split.
 				if len(data) > 0 {
-					queue.chunks <- proxyChunk{data: data, due: due}
+					queue.forward(data, due, false)
 				}
 				if p.rate > 0 {
 					if err := p.clock.Sleep(p.ctx, time.Duration(read)*time.Second/time.Duration(p.rate)); err != nil {
@@ -559,6 +589,10 @@ func (s *clientOperations) split(data []byte, withholds []*Withheld, queue *rela
 			}
 			data = data[len(piece):]
 			out = s.readLine(out, piece, withholds)
+			if !s.broken && piece[len(piece)-1] == '\n' && s.payload == 0 {
+				queue.forward(out, due, true)
+				out = out[len(out):]
+			}
 			continue
 		}
 		taken := min(s.payload, len(data))
@@ -573,13 +607,17 @@ func (s *clientOperations) split(data []byte, withholds []*Withheld, queue *rela
 			// split runs on the reader, the queue's only closer, which closes it only once its
 			// reads have ended, so the queue is open for this send.
 			if len(out) > 0 {
-				queue.chunks <- proxyChunk{data: out, due: due}
-				out = make([]byte, 0, len(data))
+				queue.forward(out, due, true)
+				out = out[len(out):]
 			}
 			if !s.withhold(withholds, queue) {
 				out = append(out, s.message...)
 			}
 			s.message = nil
+		}
+		if s.payload == 0 {
+			queue.forward(out, due, true)
+			out = out[len(out):]
 		}
 	}
 	return out

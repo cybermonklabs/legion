@@ -196,6 +196,106 @@ func TestAWithheldRequestReachesTheServerOnlyOnceReleasedWhileALaterPublishCross
 	}
 }
 
+// Release must wait for the end of a payload already forwarded in fragments.
+// Raw peers make the pre-fix failure a byte/framing mismatch, not a server
+// disconnect or a request timeout. Both protocol directions stream partial
+// payloads before Release, including their header-bearing forms.
+func TestAReleasedWithholdWaitsForTheForwardedPayloadBoundary(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, line, header string
+		server             bool
+	}{
+		{"PUB", "PUB live 6\r\n", "", false},
+		{"HPUB", "HPUB live 12 18\r\n", "NATS/1.0\r\n\r\n", false},
+		{"MSG", "MSG live 7 6\r\n", "", true},
+		{"HMSG", "HMSG live 7 12 18\r\n", "NATS/1.0\r\n\r\n", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = listener.Close() })
+			type accepted struct {
+				conn net.Conn
+				err  error
+			}
+			connections := make(chan accepted, 1)
+			go func() {
+				conn, err := listener.Accept()
+				connections <- accepted{conn, err}
+			}()
+			proxy := StartProxy(t, "nats://"+listener.Addr().String())
+			client, err := net.Dial("tcp", strings.TrimPrefix(proxy.URL(), "nats://"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = client.Close() })
+			peer := testwait.Receive(t, "raw proxy target connected", connections)
+			if peer.err != nil {
+				t.Fatal(peer.err)
+			}
+			t.Cleanup(func() { _ = peer.conn.Close() })
+			if deadline, bounded := testwait.GiveUpAt(t); bounded {
+				if err := client.SetDeadline(deadline); err != nil {
+					t.Fatal(err)
+				}
+				if err := peer.conn.SetDeadline(deadline); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writer, reader := client, peer.conn
+			heldWire, control := "PUB held 1\r\nh\r\n", "PING\r\n"
+			var gate *Withheld
+			if row.server {
+				writer, reader = peer.conn, client
+				ack := `{"stream":"held","seq":1}`
+				heldWire = fmt.Sprintf("MSG held 7 %d\r\n%s\r\n", len(ack), ack)
+				control = "PONG\r\n"
+				gate = proxy.WithholdPublishAck("held", 1)
+			} else {
+				gate = proxy.Withhold("held", "h")
+			}
+			defer gate.Release()
+			if _, err := io.WriteString(writer, heldWire); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Receive(t, "complete operation withheld", gate.Held())
+			if row.server {
+				// Release removes the ack filter before injecting its queued
+				// bytes. Expose that ordering explicitly: later server messages
+				// now stream without the ack matcher's whole-reply inspection.
+				proxy.stopWithholding(gate)
+			}
+			prefix := row.line + row.header + "abc"
+			if _, err := io.WriteString(writer, prefix); err != nil {
+				t.Fatal(err)
+			}
+			gotPrefix := make([]byte, len(prefix))
+			if _, err := io.ReadFull(reader, gotPrefix); err != nil {
+				t.Fatal(err)
+			}
+			if string(gotPrefix) != prefix {
+				t.Fatalf("forwarded payload prefix=%q, want %q", gotPrefix, prefix)
+			}
+			gate.Release() // The target has demonstrably received only half.
+			tail := "def\r\n"
+			if _, err := io.WriteString(writer, tail+control); err != nil {
+				t.Fatal(err)
+			}
+			want := tail + heldWire + control
+			got := make([]byte, len(want))
+			if _, err := io.ReadFull(reader, got); err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != want {
+				t.Fatalf("released operation spliced into fragmented %s: remaining wire=%q, want payload boundary order=%q", row.name, got, want)
+			}
+		})
+	}
+}
+
 // echoListener copies back everything it is sent, the far end of the round trip a latency proxy's
 // holding is measured over: the proxy relays bytes whatever protocol they belong to, so this needs
 // no NATS, and the test then drives the clock with no handshake of its own to carry.
