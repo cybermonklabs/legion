@@ -1128,6 +1128,11 @@ func TestNoDeadlineChild(t *testing.T) {
 	if deadline, ok := Context(t).Deadline(); ok {
 		t.Errorf("under -timeout 0 Context has the deadline %v, want none", deadline)
 	}
+	armed, release := BoundArm(t)(context.Background(), time.Second)
+	if deadline, ok := armed.Deadline(); ok {
+		t.Errorf("under -timeout 0 BoundArm ends a call at %v, want no end", deadline)
+	}
+	release()
 	t.Run("until", func(t *testing.T) {
 		asks := 0
 		if got := Until(t, "the third reading", func() (int, bool) { asks++; return asks, asks == 3 }); got != 3 || asks != 3 {
