@@ -660,8 +660,10 @@ type storedTime time.Time
 // wantKeys holds that line carries exactly the keys of want beside its time, its level and its
 // message, each with want's value as encoding/json writes it, so a key the line leaves out and one
 // it names beyond want fail as a wrong value does. A time is compared as the instant it names, and
-// a storedTime to the microsecond. It prints the line it read.
-func (r *conflictLive) wantKeys(what string, line decisionLine, want map[string]any) {
+// a storedTime to the microsecond. It prints the line it read. It is every live proof's
+// (liveProof), so the conflict proofs and the proof of the moves into held
+// (phase_entry_holds_live_test.go) hold their lines alike.
+func (r *liveProof) wantKeys(what string, line decisionLine, want map[string]any) {
 	t := r.t
 	t.Helper()
 	var wrong []string
@@ -694,7 +696,8 @@ func (r *conflictLive) wantKeys(what string, line decisionLine, want map[string]
 
 // issueKeys is the issue's keys of both lines as issue holds them: its project, key, tree and
 // generation, the phase it stands in, and its hold, heldFrom left out where it has none. The
-// proofs' issue runs with no plan rows, so neither line names a task.
+// conflict proofs' issue runs with no plan rows, so neither line names a task; a proof of an issue
+// with plan rows adds its task itself (entryKeys).
 func issueKeys(issue record.Issue) map[string]any {
 	keys := map[string]any{"project": issue.Project, "issue": issue.Key, "tree": issue.Tree, "generation": issue.Generation,
 		"phase": issue.Phase, "heldForChildren": issue.Hold != nil && issue.Hold.Reason == record.HoldForChildren}
