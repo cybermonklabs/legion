@@ -1,36 +1,16 @@
-// Package exchange holds what the RFC 8693 token exchange decides with and every identity
-// provider shares: the claims a minted Dispatch access token carries — the session that is
-// writing, the person it acts for or the service it is, and its list of projects, either the one
-// its operator's entry names, the whole list a job's entry names, the one a restricted member's
-// machine login asked for, or the ones a trade acting as its person asked for, or none at all
-// for a token that only reads — and, beside them, the principal the session name belongs to; the
-// entries an operator lists; the rules every entry and every trade share (CheckGrant,
-// Claims.Grant, EntryProjects, ResolveSession, ValidSession, ClaimString); and the sentinels a
-// refusal wraps.
-//
-// It verifies no token, reads no configuration, takes no clock and makes no call. Each identity
-// provider (internal/cipher/identity/<kind>) decides its own subject tokens with these rules and
-// lists its entries as Listings; a Set is built once from every provider's listings and is then
-// immutable, and it decides the one trade no provider verifies: a dev box session's machine
-// credential, which no entry lists, because the person is the approver the credential already
-// records (Machine).
-//
-// An entry of any provider that names a job list (JobProjects) names no person: the job's own
-// identity writes. Its token names that identity as its service — the account subject, the
-// workflow as <repository>/<path>@<ref>, the Google account's address — and no person, and
-// carries the entry's scope and whole list whatever the trade names: one project under
-// ProjectScopeNamed, or under ProjectScopePublic every public project and the private projects
-// the list names. A request naming a project the list does not name is refused.
+// Package exchange holds the rules the RFC 8693 token exchange decides a trade with.
 //
 // The principal is the caller's standing identity, never the instance asking: the listed account
 // for a pod, the listed workflow for a run, the listed Google account for a machine, the person
 // for a sign-in and for a dev box. A session name belongs to one principal, so a pod's
 // replacement and a workflow's next run keep writing under the name their predecessor held, and
-// a caller of any other principal is refused it, but for a pod of an account the broker pairs
-// with the holder's (BROKER_SESSION_ACCOUNT_PAIRS, oauthstore.Store.BindSession), whose claim
-// takes the name. Instance is the second rule beside it, and the only thing that separates two
-// callers of one principal: the pod uid a registration has to name for a pod of a free-session
-// entry to write under a session name.
+// a caller of any other principal is refused it unless its account is paired with the holder's
+// (BROKER_SESSION_ACCOUNT_PAIRS, oauthstore.Store.BindSession), or it is a registered pod whose
+// session, holder, account and registrar match a declared handover (BROKER_SESSION_HANDOVERS,
+// oauthstore.Store.BindExchangeSession). Neither exception takes a fixed or reserved name.
+// Instance is the second rule beside it, and the only thing that separates two callers of one
+// principal: the pod uid a registration has to name for a pod of a free-session entry to write
+// under a session name.
 package exchange
 
 import (
@@ -45,24 +25,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// Why a subject token is refused. Each stands for one answer an operator can act on: list the
-// identity (ErrNoEntry), list it once (ErrTwoEntries), mint the token in a pod rather than by
-// hand (ErrNoPodBinding), ask under
-// the session the entry fixes (ErrSessionMismatch), name a session (ErrSessionRequired), name a
-// usable one (ErrSessionInvalid), present a token that carries the claims its kind must
-// (ErrClaimMissing), verify the machine's or the person's address with its provider
-// (ErrEmailNotVerified), sign in with an account of the configured Workspace domain
-// (ErrNotInDomain), present the machine's own identity token beside the person's
-// (ErrNoActorToken), mint the machine's token on a Compute Engine instance or unpin its entry
-// (ErrNoComputeEngine), run the machine where its entry allows (ErrMachineNotAllowed), of a
-// registration, leave an entry that fixes a session alone (ErrSessionFixed), ask for no project
-// but those an operator's entry gives (ErrProjectsFixed), ask for no project at all for a token
-// that names no person and no job list (ErrProjectsNoPerson), ask for exactly one project for a
-// restricted member's machine login (ErrRestrictedOneProject), or say what kind of member a
-// machine login's approver is (ErrApproverKindUnknown).
 var (
 	ErrNoEntry           = errors.New("exchange: no entry lists this identity")
 	ErrTwoEntries        = errors.New("exchange: two entries list this identity")
+	ErrIssuerNotNamed    = errors.New("exchange: the identity's entry does not name the issuer of its token")
 	ErrNoPodBinding      = errors.New("exchange: the subject token is bound to no pod")
 	ErrSessionMismatch   = errors.New("exchange: the request names a session the entry does not fix")
 	ErrSessionRequired   = errors.New("exchange: the request names no session and the entry fixes none")
@@ -304,13 +270,15 @@ type Reservation struct {
 // Listing is one identity an operator's entry lists, as its identity provider spells it: the
 // principal its tokens hold session names under, the person and the one project the entry gives
 // it (both empty for an entry that names no person), the job list it gives it instead (the zero
-// JobProjects for an entry that names none), the session the entry fixes ("" for none), and the
-// service its machines or its read-only pods are. Where names the entry in a refusal ("account
-// entry 1, …"). This package spells no provider's principal: each provider builds its own
-// listings, and a Set built from them answers every question that needs no token.
+// JobProjects for an entry that names none), the session the entry fixes ("" for none), the
+// service its machines or its read-only pods are, and the names of the issuers whose tokens the
+// entry takes (nil from a provider whose entries name none). Where names the entry in a refusal
+// ("account entry 1, …"). This package spells no provider's principal: each provider builds its
+// own listings, and a Set built from them answers every question that needs no token.
 type Listing struct {
 	Where, Principal, Person, Project, Session, Service string
 	Job                                                 JobProjects
+	Issuers                                             []string
 }
 
 // EntryFields splits one entry of an exchange setting into want fields on "=", the last field — a
@@ -326,6 +294,29 @@ func EntryFields(text string, want int) ([]string, bool) {
 		return append(fields, ""), true
 	}
 	return nil, false
+}
+
+// EntryIssuerFields is EntryFields for an entry that may name, after its session, the issuers its
+// account's tokens come from: <issuer name>[,<issuer name>…], names nil where it gives none. A
+// session may hold "=", so everything after the entry's (want-1)th "=" is its session where that
+// holds no "=", and otherwise the session up to its last "=" and the issuer field after it; an
+// entry one field short gives a blank session. ok is false for an entry of fewer fields, and for
+// one whose issuer field is empty.
+func EntryIssuerFields(text string, want int) (fields, names []string, ok bool) {
+	fields, ok = EntryFields(text, want)
+	if !ok {
+		return nil, nil, false
+	}
+	session := fields[want-1]
+	last := strings.LastIndexByte(session, '=')
+	switch {
+	case last < 0:
+		return fields, nil, true
+	case last == len(session)-1:
+		return nil, nil, false
+	}
+	fields[want-1] = session[:last]
+	return fields, strings.Split(session[last+1:], ","), true
 }
 
 // Set is the listed identities as the identity providers of one configuration spell them. It is
@@ -382,6 +373,7 @@ func NewSet(listings []Listing) (*Set, error) {
 			fixedBy[listing.Session] = listing.Where
 			set.reservations = append(set.reservations, Reservation{Session: listing.Session, Principal: listing.Principal})
 		}
+		listing.Issuers = slices.Clone(listing.Issuers)
 		set.listed[listing.Principal] = listing
 		set.mapped[listing.Principal] = mappingOf(listing.Person, listing.Project, listing.Job)
 	}
@@ -395,14 +387,9 @@ func (s *Set) Reservations() []Reservation {
 	return slices.Clone(s.reservations)
 }
 
-// MappedProjects is the person and the projects an operator's entry gives the tokens of
-// principal, and false for a principal no entry lists, a person's own among them. A Google entry
-// naming no person and no job list, an account entry naming no person and no job list, and a
-// read entry, answer neither, and true. A job entry answers no person and its whole list: a named
-// list's one project, or a public list's private projects, beside which its token reaches every
-// public project. It is how a reader holding no token — a release for a pod or a machine — reads
-// the list that pod's or that machine's token would carry. The slice is the caller's own. A nil
-// set maps nothing.
+// MappedProjects is the person and the projects the entry of principal gives its tokens, and
+// false for a principal no listing names. It reads no issuer: a caller that holds an issuer checks
+// Listed(principal).Issuers beside it.
 func (s *Set) MappedProjects(principal string) (person string, projects []string, ok bool) {
 	if s == nil {
 		return "", nil, false

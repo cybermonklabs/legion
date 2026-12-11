@@ -1,6 +1,10 @@
 package cireconcile
 
-import "time"
+import (
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
+)
 
 // What the pass remembers of a head it reads again on purpose, and when it reads it again beside
 // each of the two listeners it may run beside.
@@ -10,7 +14,7 @@ import "time"
 //   - its read failed for a reason a later read may mend (a 502, a token GitHub would not mint, a
 //     record write that did not land). The head is read again after verifyRetryAfter, the verify
 //     loop's own wait: 1 minute, doubled at each failure in a row up to 8 minutes.
-//   - its read left no record that carries the head on by itself (cistore's CarriesHead): no
+//   - its read left no record that carries the head on by itself (cistore's ReadHead): no
 //     webhook has marked the record (cistore's State.Webhook), or it holds no check run and no
 //     suite that holds the head. A read never marks a record, so a head whose record no webhook
 //     marks stays unread after every read: a fork's head, whose check runs' webhooks name no pull
@@ -51,7 +55,8 @@ import "time"
 // at that commit, and beside the older listener, where the process knows which listener ran in the
 // last hour, the round reads it again once a round, after every head read before it. So the waits
 // here stand only for a head whose record carries nothing, and a restart that forgets them reads
-// each such head once more at once, since the next pass finds its record carrying nothing still.
+// each such head once more, since the next pass finds its record carrying nothing still, after the
+// heads pushed since, which the newest-first order takes first.
 //
 // A head the pass waits on is left out of its read of the heads (unreadHeadsQuery,
 // openHeadsQuery), so a head waiting holds no place of the UnreadPerPass a pass takes up. The
@@ -64,7 +69,9 @@ import "time"
 // so the round's order outlives a round of more than an hour.
 const (
 	// UnrecordedRetry is how long the pass waits, beside a listener that marks records, before it
-	// reads again, the first time, a head whose read left no record that carries it.
+	// reads again, the first time, a head whose read left no record that carries it
+	// (unrecordedBackoff). It bounds how long such a head, one whose every delivery was lost among
+	// them, stays unread after its first read, at the cost of one more read of each head that waits.
 	UnrecordedRetry = 10 * time.Minute
 	// UnrecordedRetryMax is the longest the pass waits, beside a listener that marks records,
 	// between two reads of such a head. Each head that waits, every open fork head among them,
@@ -85,6 +92,11 @@ const (
 	// the bound the server keeps a held head on the marking listener's wait after such a rollback.
 	MarkWindow = time.Hour
 )
+
+// unrecordedBackoff is the schedule of the pass's reads again of a head whose reads left no
+// record that carries it, read by the reads in a row (Ceiling): UnrecordedRetry doubling up to
+// UnrecordedRetryMax.
+var unrecordedBackoff = retry.Backoff{Base: UnrecordedRetry, Cap: UnrecordedRetryMax}
 
 // headKey is one head as the pass remembers it: the row's repository and number, and the commit.
 // A new commit of the pull request is another head, which waits on nothing.
@@ -128,13 +140,9 @@ func (w headWait) dueAt(marks bool) time.Time {
 
 // unrecordedRetryAfter is how long the pass waits after the reads-th read in a row of a head that
 // left no record that carries it: UnrecordedRetry, doubled at each read after the first, up to
-// UnrecordedRetryMax.
+// UnrecordedRetryMax (unrecordedBackoff).
 func unrecordedRetryAfter(reads int) time.Duration {
-	wait := UnrecordedRetry
-	for i := 1; i < reads && wait < UnrecordedRetryMax; i++ {
-		wait *= 2
-	}
-	return min(wait, UnrecordedRetryMax)
+	return unrecordedBackoff.Ceiling(reads)
 }
 
 // besideMarks reports whether the pass runs at now beside a listener that marks records rather
@@ -147,14 +155,10 @@ func (r *Reconciler) besideMarks(now time.Time) bool {
 
 // serve records that this process serves the period at now (Pass, before anything can end it). A
 // period goes to one process (Lease), so a pass that comes more than a period and a half after this
-// process's pass before it, the period being the interval the pass's loop runs it on (PassTimeout,
-// else Interval), follows a period another process served, or a restart: servingSince, when this
-// process began to serve each period with no gap, starts again there.
+// process's pass before it (period) follows a period another process served, or a restart:
+// servingSince, when this process began to serve each period with no gap, starts again there.
 func (r *Reconciler) serve(now time.Time) {
-	period := r.PassTimeout
-	if period <= 0 {
-		period = Interval
-	}
+	period := r.period()
 	if r.servedAt.IsZero() || now.Sub(r.servedAt) > period+period/2 {
 		r.servingSince = now
 	}
@@ -163,12 +167,13 @@ func (r *Reconciler) serve(now time.Time) {
 
 // knowsTheLastHour reports whether this process knows at now which listener ran in the last
 // MarkWindow, which decides, beside the older listener, whether the pass reads the stamped open
-// heads too (takeUp): its last read of the marks that succeeded began less than MarkWindow ago,
-// or it has served every period of the last MarkWindow, in which every read of the marks failed,
-// an hour with no mark this process could read, which runs the older listener's round. A process
-// none of whose reads has succeeded, and one back from a gap, whose reads fail, does not know, and
-// reads no stamped head until a read succeeds or it has served a whole MarkWindow. It decides only
-// which heads a pass reads, and no stamp, so a wrong answer costs reads and loses no record.
+// heads too (headsToTakeUp): its last read of the marks that succeeded began less than MarkWindow
+// ago, or it has served every period of the last MarkWindow, in which every read of the marks
+// failed, an hour with no mark this process could read, which runs the older listener's round. A
+// process none of whose reads has succeeded, and one back from a gap, whose reads fail, does not
+// know, and reads no stamped head until a read succeeds or it has served a whole MarkWindow. It
+// decides only which heads a pass reads, and no stamp, so a wrong answer costs reads and loses no
+// record.
 func (r *Reconciler) knowsTheLastHour(now time.Time) bool {
 	read := !r.markCursor.At.IsZero() && now.Sub(r.markCursor.At) < MarkWindow
 	return read || now.Sub(r.servingSince) >= MarkWindow

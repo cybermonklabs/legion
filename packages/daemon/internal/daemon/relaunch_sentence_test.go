@@ -232,7 +232,11 @@ func TestARelaunchSentenceReachesARootArchitectRelaunchedHoldingATask(t *testing
 	wantCatchUpOpensWith(t, rig.pool, supervise.RelaunchSentence(ended))
 
 	rig.handle(supervise.StreamTurnStart{Claim: rig.token})
-	if stored, err := rig.st.Claims(context.Background()); err != nil || !storedOf(t, stored, rig.token).EndedWork.Told {
+	stored, found, err := rig.st.ReadClaim(context.Background(), rig.token)
+	if err == nil && !found {
+		t.Fatalf("the store holds no claim %s", rig.token)
+	}
+	if err != nil || !stored.EndedWork.Told {
 		t.Fatalf("after the task's turn began the store holds the record untold (%v), want it told", err)
 	}
 }
@@ -294,11 +298,14 @@ func TestARelaunchSentenceGivesWayToTheAbandonedSessionInTheCatchUp(t *testing.T
 	if c.EndedWork.Cause == "" || !c.EndedWork.Told || c.EndedWork.ToldBy != "" || !c.Abandoned.Tells() {
 		t.Fatalf("the relaunch left the record %+v and the abandoned session %+v, want the record ended by the forget, told by no delivery, and the abandoned session still to tell", c.EndedWork, c.Abandoned)
 	}
-	stored, err := rig.st.Claims(context.Background())
+	stored, found, err := rig.st.ReadClaim(context.Background(), rig.token)
 	if err != nil {
 		t.Fatalf("read the claims: %v", err)
 	}
-	if ended := storedOf(t, stored, rig.token).EndedWork; !ended.Told || ended.ToldBy != "" {
+	if !found {
+		t.Fatalf("the store holds no claim %s", rig.token)
+	}
+	if ended := stored.EndedWork; !ended.Told || ended.ToldBy != "" {
 		t.Fatalf("the store holds the record %+v, want it ended by the forget, told by no delivery", ended)
 	}
 	if c.Pending != nil {
@@ -558,11 +565,13 @@ func TestARelaunchSentenceTellsTheOperatorsRetryOfAStoppedWorkerWhatTheStopEnded
 	if recorder := operator("stop"); recorder.Code != http.StatusOK {
 		t.Fatalf("the operator's stop = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}
-	stored, err := rig.st.Claims(ctx)
+	retired, found, err := rig.st.ReadClaim(ctx, rig.token)
 	if err != nil {
 		t.Fatalf("read the claims: %v", err)
 	}
-	retired := storedOf(t, stored, rig.token)
+	if !found {
+		t.Fatalf("the store holds no claim %s", rig.token)
+	}
 	if retired.State != supervise.StateRetired || retired.Pending != nil {
 		t.Fatalf("after the stop the store holds the tester %s holding %+v, want it retired with the task its turn confirmed retired",
 			retired.State, retired.Pending)

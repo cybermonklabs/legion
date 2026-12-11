@@ -10,6 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
@@ -43,7 +44,7 @@ func (r *Registry) deleteInterest(ctx context.Context, sessionID string) error {
 		return err
 	}
 	if layout, err := kvchunk.ReadLayout(read.Value); err == nil && layout.Chunked() && layout.Generation == held.layout.Generation {
-		r.deleteChunks(ctx, kv, sessionID, held.layout)
+		r.deleteChunks(ctx, kv, sessionID, held.layout, nil)
 	}
 	r.reconcileDeleted(ctx, kv, epoch, sessionID, max(revision, read.Revision), read.Kind != bus.LeaderAbsent)
 	return nil
@@ -71,19 +72,23 @@ func rowOf(sessionID string) func(value []byte) bool {
 // bucket held. Each bucket call waits no longer than ctx (bus.BoundedOn). A delete ctx abandoned
 // may still land after this answer, and that is safe: it deletes the one revision it names, so a
 // write that landed since is kept, and the chunks of the record it deleted are left to the
-// reaper's collection.
+// reaper's collection. sent counts each delete it sends, the row's inside its bus.BoundedOn call
+// once the handle's own preflight takes the key (kvchunk.SentDelete) and each chunk's: the
+// reaper's delete passes its Deleted counter, and every other
+// caller nil.
 //
 // A revision of 0 fences nothing - nats.go sends no expected-last-sequence header for it, so the
 // bucket would take the delete over whatever it holds - and names no row a caller read, since a
 // bucket's revisions start at 1. It is the answer of a cache hit whose fence belongs to another
 // epoch (kvwatch.Copy.FenceFor). No delete is made for it: the row is reported kept, and the
 // caller reads the row's own revision from the bucket and asks again.
-func (r *Registry) deleteInterestAt(ctx context.Context, sessionID string, revision uint64, layout kvchunk.Layout) (bool, error) {
+func (r *Registry) deleteInterestAt(ctx context.Context, sessionID string, revision uint64, layout kvchunk.Layout, sent kvchunk.Sent) (bool, error) {
 	if revision == 0 {
 		return false, nil
 	}
 	kv, epoch := r.watcher.Handle()
 	_, answered, err := bus.BoundedOn(ctx, kv, func() (struct{}, error) {
+		kvchunk.SentDelete(sent, kv, sessionID)
 		return struct{}{}, kv.Delete(sessionID, nats.LastRevision(revision))
 	})
 	if !answered {
@@ -95,7 +100,7 @@ func (r *Registry) deleteInterestAt(ctx context.Context, sessionID string, revis
 	if err != nil {
 		return false, err
 	}
-	r.deleteChunks(ctx, kv, sessionID, layout)
+	r.deleteChunks(ctx, kv, sessionID, layout, sent)
 	r.reconcileDeleted(ctx, kv, epoch, sessionID, revision, true)
 	return true, nil
 }
@@ -114,9 +119,9 @@ func (r *Registry) deleteInterestAt(ctx context.Context, sessionID string, revis
 // chunks, past the fence.
 func (r *Registry) reconcileDeleted(ctx context.Context, kv bus.KeyValue, epoch uint64, sessionID string, revision uint64, deleted bool) {
 	// A history that does not answer falls back to the fence below: the delete itself answered.
-	// ReadHistory ends with ctx; bus.RequestTimeout bounds it for a caller that answers no request
-	// and so passes a context that never ends.
-	historyCtx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
+	// ReadHistory ends with ctx; bus.RequestTimeout on the registry's timer clock bounds it for a
+	// caller that answers no request and so passes a context that never ends.
+	historyCtx, cancel := clock.WithShownTimeout(r.timerClock(), ctx, bus.RequestTimeout)
 	entries, err := kv.ReadHistory(historyCtx, sessionID)
 	cancel()
 	if err != nil && !deleted {
@@ -307,12 +312,18 @@ var ErrInterestPlanConflict = errors.New("the interest record changed under the 
 // the bucket does not hold. What is left open is the window between this read and the write or
 // the skip, which is one call wide rather than the seconds the consumer call takes: a row
 // stored inside it refuses the write, and the skip inside it answers from the row that moved.
+// A preliminary read that did not answer is returned as it is, as PlanInterest returns it, and
+// is never judged as a revision, while a missing row (nats.ErrKeyNotFound) and an undecodable
+// row (ErrMalformedInterest) are compared at their revisions.
 func (r *Registry) UpsertPlanned(ctx context.Context, item Interest, plan InterestPlan) (Interest, error) {
 	read := readBucket
 	if plan.read == readLeader {
 		read = readLeader
 	}
 	cur, revision, getErr := r.getLatest(ctx, item.SessionID, read)
+	if getErr != nil && !errors.Is(getErr, nats.ErrKeyNotFound) && !errors.Is(getErr, ErrMalformedInterest) {
+		return Interest{}, getErr
+	}
 	if revision != plan.Revision {
 		return Interest{}, fmt.Errorf("write %s's interest record: %w", item.SessionID, ErrInterestPlanConflict)
 	}
@@ -352,7 +363,7 @@ func (r *Registry) writeRowAt(ctx context.Context, cur storedRow, revision uint6
 	if unchanged {
 		return cur.Interest, true, nil
 	}
-	written, epoch, err := r.putInterestAt(ctx, item.SessionID, merged, buf, revision, cur.layout)
+	written, epoch, err := r.putInterestAt(ctx, item.SessionID, merged, buf, revision, cur.layout, nil)
 	if err != nil {
 		return Interest{}, false, err
 	}
@@ -419,12 +430,7 @@ func (r *Registry) recordInterest(stored storedRow, revision, epoch uint64, getE
 //
 // Critical invariant: a transient KV error (anything other than ErrKeyNotFound or ErrMalformedInterest)
 // MUST be returned so the caller refuses to overwrite durable state with the
-// partial heartbeat payload. Silently treating transient errors as "no prior
-// state" is what caused Atlas's pr.11416.> subscription to disappear: when r.Get
-// failed transiently during a 2-minute heartbeat, the original implementation
-// merged only the agent topic and Put a truncated state to KV, which then
-// propagated to the in-memory cache via watch() and made all subsequent github
-// events fall through registry.Match with "no matching interests".
+// partial heartbeat payload.
 //
 // ErrKeyNotFound is the genuinely-new-session case — proceed with the passed-in
 // item and topics. ErrMalformedInterest is merged the same way: the record answered, so this is
@@ -863,7 +869,7 @@ func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, t
 		}
 		item.Topics = dropPrivateStreamTopics(sessionID, roles, item.Topics)
 		if len(item.Topics) == 0 {
-			deleted, err := r.deleteInterestAt(ctx, sessionID, revision, read.layout)
+			deleted, err := r.deleteInterestAt(ctx, sessionID, revision, read.layout, nil)
 			if err != nil || deleted {
 				return err
 			}
@@ -877,7 +883,7 @@ func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, t
 		if err != nil {
 			return err
 		}
-		written, epoch, err := r.putInterestAt(ctx, sessionID, item, buf, revision, read.layout)
+		written, epoch, err := r.putInterestAt(ctx, sessionID, item, buf, revision, read.layout, nil)
 		if err != nil {
 			return err
 		}

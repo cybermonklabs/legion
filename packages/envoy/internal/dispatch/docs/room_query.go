@@ -18,6 +18,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Room queries are how one envoy-dispatch process asks every other one about a document room and
@@ -157,7 +158,7 @@ const roomQueryMembersStatement = `
 	             and objid = (hashtext($1)::bigint & 4294967295)::oid)
 	` + roomSyncMembership
 
-func readRoomQueryMembers(ctx context.Context, q Queryer, room string, checkLock bool) (members []string, locked bool, err error) {
+func readRoomQueryMembers(ctx context.Context, q store.Queryer, room string, checkLock bool) (members []string, locked bool, err error) {
 	var names []string
 	if err := q.QueryRow(ctx, roomQueryMembersStatement, room, checkLock).Scan(&names, &locked); err != nil {
 		return nil, false, fmt.Errorf("read the room-sync members: %w", err)
@@ -169,7 +170,7 @@ func readRoomQueryMembers(ctx context.Context, q Queryer, room string, checkLock
 // answers that arrive within answerWait on the service's clock. asked says whether any other
 // member was there to ask. It is askMembers without the members it read and those that did not
 // answer.
-func (r *roomQueries) ask(ctx context.Context, q Queryer, room, kind string) (answers []roomAnswer, asked bool, err error) {
+func (r *roomQueries) ask(ctx context.Context, q store.Queryer, room, kind string) (answers []roomAnswer, asked bool, err error) {
 	answers, members, _, err := r.askMembers(ctx, q, room, kind)
 	self := r.service.processID
 	return answers, slices.ContainsFunc(members, func(member string) bool { return member != self }), err
@@ -187,7 +188,7 @@ func (r *roomQueries) ask(ctx context.Context, q Queryer, room, kind string) (an
 // waits for that lock, so no member could answer before the wait ran out. A caller that asks for a
 // flush holding it is a mistake in this package's lock order (see joinLiveWrite), logged at ERROR,
 // and the flush is skipped.
-func (r *roomQueries) askMembers(ctx context.Context, q Queryer, room, kind string) (answers []roomAnswer, members, unanswered []string, err error) {
+func (r *roomQueries) askMembers(ctx context.Context, q store.Queryer, room, kind string) (answers []roomAnswer, members, unanswered []string, err error) {
 	self := r.service.processID
 	members, locked, err := readRoomQueryMembers(ctx, q, room, kind == roomQueryFlush)
 	if err != nil {

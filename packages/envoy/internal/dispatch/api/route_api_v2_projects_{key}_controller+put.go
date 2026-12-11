@@ -18,7 +18,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"Revision is the highest accepted daemon revision, or null before the first publication. " +
 			"A lower revision or a different session at the same revision deliberately returns 200 with the current record and changes nothing. " +
 			"At the same revision, only the same daemon intent can restore a session after a manual clear. " +
-			"A session change records its time and appends a quiet project.controller_changed event.",
+			"A session change records its time and appends a quiet project.controller_changed event." +
+			" To publish a controller, the project's daemon must use its own broker token. The token must prove " +
+			"legion-daemon:<KEY>, name the project, and hold legion-status.",
 		Handler:   s.putProjectController,
 		Body:      requestBody{Kind: bodyJSON, Type: projectControllerInput{}},
 		Shape:     routeShape{Status: http.StatusOK, Response: projectControllerRecord{}},

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
@@ -14,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // assertTheFirstDecisionsStepTickLeavesEverySeededAskAsTheSeedWroteIt holds the asks seeded in
@@ -63,7 +63,7 @@ func assertTheFirstDecisionsStepTickLeavesEverySeededAskAsTheSeedWroteIt(t *test
 	}
 	footprint := readSeededAskFootprint(t, database)
 
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	step := docs.NewDecisionStep(database, "", slog.New(slog.NewTextHandler(&logged, nil)))
 	documents := docs.New(docs.Deps{Store: database})
 	t.Cleanup(func() {

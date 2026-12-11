@@ -1,10 +1,12 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
+import { hearPresses } from "../issue-page/focus-keeper";
 import { refPreviewCardContains, refPreviewOpenedIn } from "../refs/ref-preview-card";
 
 /**
  * Holds list data while a pointer is travelling across the list, until it settles or leaves.
- * A press made during that hold keeps it through the click.
+ * A press made during that hold keeps it until its click or interruption, and so does a press
+ * made with the pointer at rest while the list shows none of its data yet.
  */
 export function useMotionHold<T>(data: T, root: RefObject<HTMLElement | null>, settleMs = 400): T {
   const [adopted, setAdopted] = useState(data);
@@ -13,6 +15,7 @@ export function useMotionHold<T>(data: T, root: RefObject<HTMLElement | null>, s
   const pressed = useRef(false);
   const timer = useRef<number | undefined>(undefined);
   const attached = useRef<HTMLElement | null>(null);
+  const shownNothing = useRef(data === undefined);
 
   const stopMoving = useCallback(() => {
     window.clearTimeout(timer.current);
@@ -32,16 +35,23 @@ export function useMotionHold<T>(data: T, root: RefObject<HTMLElement | null>, s
     timer.current = window.setTimeout(stopMoving, settleMs);
   }, [settleMs, stopMoving]);
   const press = useCallback(() => {
-    if (!movingNow.current) return;
+    if (!movingNow.current && !shownNothing.current) return;
     pressed.current = true;
     window.clearTimeout(timer.current);
+    if (movingNow.current) return;
+    // A pointer at rest holds nothing, but a press made before the list's first answer holds
+    // that answer through its click: drawn under the press, it can draw every row at once - the
+    // Inbox then takes its first row by itself and opens the reading column - and the release
+    // lands on what took the pressed row's place, so the click selects nothing.
+    movingNow.current = true;
+    setMoving(true);
   }, []);
   const release = useCallback(() => {
     if (!pressed.current) return;
     pressed.current = false;
-    // pointerup precedes mouseup and click. Keep the pressed row in place until their handlers
-    // run too: adopting here can open the default reading column under the pointer and steal
-    // the click before it selects the row the reader pressed.
+    // The press reader can finish in click capture, before the target's handler, and a mouse
+    // pointerup precedes its click. Adopt in the next task so neither can move the pressed row
+    // before its handlers run. An interruption uses the same deferred adoption.
     timer.current = window.setTimeout(stopMoving, 0);
   }, [stopMoving]);
   /**
@@ -77,6 +87,10 @@ export function useMotionHold<T>(data: T, root: RefObject<HTMLElement | null>, s
     previous?.removeEventListener("pointermove", move);
     previous?.removeEventListener("pointerleave", leave);
     previous?.removeEventListener("pointerdown", press);
+    if (previous !== null) {
+      pressed.current = false;
+      stopMoving();
+    }
     node?.addEventListener("pointermove", move);
     node?.addEventListener("pointerleave", leave);
     node?.addEventListener("pointerdown", press);
@@ -84,13 +98,21 @@ export function useMotionHold<T>(data: T, root: RefObject<HTMLElement | null>, s
   });
 
   useEffect(() => {
-    // A drag can end outside the list, so the root alone cannot hear its release.
-    window.addEventListener("pointerup", release);
-    window.addEventListener("pointercancel", release);
+    const stopHearing = hearPresses(
+      document,
+      () => undefined,
+      () => release()
+    );
+    // A mouse can end outside the list without a click. A touch still owes its compatibility
+    // mousedown and click after pointerup, so the shared press reader ends that press.
+    const pointerUp = (event: PointerEvent) => {
+      if (event.pointerType !== "touch") release();
+    };
+    window.addEventListener("pointerup", pointerUp);
     return () => {
       window.clearTimeout(timer.current);
-      window.removeEventListener("pointerup", release);
-      window.removeEventListener("pointercancel", release);
+      stopHearing();
+      window.removeEventListener("pointerup", pointerUp);
       attached.current?.removeEventListener("pointermove", move);
       attached.current?.removeEventListener("pointerleave", leave);
       attached.current?.removeEventListener("pointerdown", press);
@@ -102,5 +124,9 @@ export function useMotionHold<T>(data: T, root: RefObject<HTMLElement | null>, s
     if (!moving && !Object.is(adopted, data)) setAdopted(data);
   }, [adopted, data, moving]);
 
-  return moving ? adopted : data;
+  const shown = moving ? adopted : data;
+  useLayoutEffect(() => {
+    shownNothing.current = shown === undefined;
+  }, [shown]);
+  return shown;
 }

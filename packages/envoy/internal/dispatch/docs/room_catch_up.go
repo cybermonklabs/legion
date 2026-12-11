@@ -13,6 +13,9 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
+
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Room catch-up is what a process does with the durable change another process announces
@@ -77,7 +80,7 @@ type storedRow struct {
 
 // readCatchUp is catchUpStatement through q: the lowest stored version and the head (0 for none),
 // and the rows past through in version order.
-func readCatchUp(ctx context.Context, q Queryer, room string, through int64) (low, high int64, rows []storedRow, err error) {
+func readCatchUp(ctx context.Context, q store.Queryer, room string, through int64) (low, high int64, rows []storedRow, err error) {
 	result, err := q.Query(ctx, catchUpStatement, room, through)
 	if err != nil {
 		return 0, 0, nil, fmt.Errorf("read the document's stored updates past its room: %w", err)
@@ -126,7 +129,7 @@ func readCatchUp(ctx context.Context, q Queryer, room string, through int64) (lo
 // and each depends only on rows before it, so an item left waiting for a missing dependency is a
 // store that holds a state the document never held (plan D3.8). That is logged at ERROR, naming
 // the room and the versions, and the room is left as it is.
-func (s *Service) catchUpRoom(ctx context.Context, q Queryer, room string, live *crdt.Doc) (catchUpOutcome, error) {
+func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string, live *crdt.Doc) (catchUpOutcome, error) {
 	instance := s.instanceOf(live)
 	if instance == nil {
 		return catchUpGone, nil
@@ -259,24 +262,20 @@ func storedHistoryReplaced(through, low, high int64) bool {
 
 // catchUpRetryInterval is the first wait before a room whose catch-up reached no verdict - a read
 // that failed, a close of a replaced history that failed or that something of this process held
-// off - is tried again, doubling for each such attempt in a row up to catchUpRetryBackoffMax.
-// Nothing else comes back for such a room: the notification that brought it here is spent, and a
-// document nobody writes again notifies nobody again. At the ceiling a room that keeps getting no
-// answer costs one wake a minute rather than one every interval for the life of the process. It
-// adds no jitter, for it is one process re-reading one of its own rooms, which nothing else is in
-// step with.
+// off - is tried again, doubling for each such attempt in a row up to catchUpRetryBackoffMax
+// (catchUpRetryBackoff). Nothing else comes back for such a room: the notification that brought
+// it here is spent, and a document nobody writes again notifies nobody again. At the ceiling a
+// room that keeps getting no answer costs one wake a minute rather than one every interval for
+// the life of the process. It adds no jitter, for it is one process re-reading one of its own
+// rooms, which nothing else is in step with.
 const (
 	catchUpRetryInterval   = 2 * time.Second
 	catchUpRetryBackoffMax = time.Minute
 )
 
-func catchUpRetryBackoff(attempt int) time.Duration {
-	wait := catchUpRetryInterval
-	for n := 1; n < attempt && wait < catchUpRetryBackoffMax; n++ {
-		wait *= 2
-	}
-	return min(wait, catchUpRetryBackoffMax)
-}
+// catchUpRetryBackoff is the wait before the attempt-th try in a row (from 1) of a room whose
+// catch-ups reach no verdict, read by attempt (Ceiling(attempt)).
+var catchUpRetryBackoff = retry.Backoff{Base: catchUpRetryInterval, Cap: catchUpRetryBackoffMax}
 
 // catchUpLoadingWait is how often, and catchUpLoadingTimeout for how long, a catch-up scheduled for
 // a room still loading (keepInstance) looks again for ygo to publish it.
@@ -620,7 +619,7 @@ func (c *roomCatchUps) armRetry(room string, cause catchUpCause) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.attempts[room]++
-	c.deferred[room] = now.Add(catchUpRetryBackoff(c.attempts[room]))
+	c.deferred[room] = now.Add(catchUpRetryBackoff.Ceiling(c.attempts[room]))
 	c.service.hooks.carryCatchUpCause(room, cause)
 }
 

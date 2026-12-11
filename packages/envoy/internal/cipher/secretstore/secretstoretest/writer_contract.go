@@ -239,6 +239,22 @@ var writerCases = []writerCase{
 			t.Errorf("Version %q after Set, %q before (%v); want it moved", after.Version, before.Version, err)
 		}
 	}},
+	{"a set whose answer is lost is unknown", func(t *testing.T, r WriterRig) {
+		ctx := context.Background()
+		id := r.Prefix + "deel-api-key"
+		create(t, r.Writer, id, "first-value")
+		fired := r.LoseNextAnswer("set")
+		err := r.Writer.Set(ctx, id, "second-value")
+		if !fired() {
+			t.Fatalf("the rig's loss of the set's answer never fired (it answered %v), so this case would judge a set whose answer came", err)
+		}
+		if err == nil || !secretstore.Unknown(err) || r.Writer.DefiniteRefusal(err) {
+			t.Errorf("Set whose answer was lost = %v; want an Unknown error that is no definite refusal", err)
+		}
+		if got := readValue(t, r.Writer, id); got != "second-value" {
+			t.Errorf("after the lost Set answer the value reads %d bytes, want the new value", len(got))
+		}
+	}},
 	{"a tag write keeps the other tags", func(t *testing.T, r WriterRig) {
 		ctx := context.Background()
 		id := r.Prefix + "deel-api-key"
@@ -332,6 +348,53 @@ var writerCases = []writerCase{
 		}
 		if got := readValue(t, r.Writer, id); got != "first-value" {
 			t.Errorf("after Restore the value reads %d bytes, want the value it held", len(got))
+		}
+	}},
+	{"a delete whose answer is lost is unknown", func(t *testing.T, r WriterRig) {
+		ctx := context.Background()
+		id := r.Prefix + "deel-api-key"
+		create(t, r.Writer, id, "first-value")
+		fired := r.LoseNextAnswer("delete")
+		_, err := r.Writer.Delete(ctx, id)
+		if !fired() {
+			t.Fatalf("the rig's loss of the delete's answer never fired (it answered %v), so this case would judge a delete whose answer came", err)
+		}
+		if err == nil || !secretstore.Unknown(err) || r.Writer.DefiniteRefusal(err) {
+			t.Errorf("Delete whose answer was lost = %v; want an Unknown error that is no definite refusal", err)
+		}
+		if ls, err := r.Writer.Describe(ctx, id, secretstore.ReadOptions{}); !errors.Is(err, secretstore.ErrNotFound) {
+			t.Errorf("after the lost Delete answer Describe(%s) = %+v, %v; want ErrNotFound", id, ls, err)
+		}
+		if ls, err := r.Writer.Describe(ctx, id, secretstore.ReadOptions{IncludeDeleted: true}); err != nil || ls.Deleted.IsZero() {
+			t.Errorf("after the lost Delete answer the deleted record = %+v, %v; want it retained as deleted", ls, err)
+		}
+	}},
+	{"a restore whose answer is lost is unknown", func(t *testing.T, r WriterRig) {
+		ctx := context.Background()
+		id := r.Prefix + "deel-api-key"
+		create(t, r.Writer, id, "first-value")
+		if _, err := r.Writer.Delete(ctx, id); err != nil {
+			t.Fatalf("Delete: %v", err)
+		}
+		fired := r.LoseNextAnswer("restore")
+		err := r.Writer.Restore(ctx, id)
+		if errors.Is(err, secretstore.ErrNoRestore) {
+			if ls, err := r.Writer.Describe(ctx, id, secretstore.ReadOptions{}); !errors.Is(err, secretstore.ErrNotFound) {
+				t.Errorf("after an unsupported Restore Describe(%s) = %+v, %v; want ErrNotFound", id, ls, err)
+			}
+			if ls, err := r.Writer.Describe(ctx, id, secretstore.ReadOptions{IncludeDeleted: true}); err != nil || ls.Deleted.IsZero() {
+				t.Errorf("a store with no restore lost or restored the deleted record: %+v, %v", ls, err)
+			}
+			return
+		}
+		if !fired() {
+			t.Fatalf("the rig's loss of the restore's answer never fired (it answered %v), so this case would judge a restore whose answer came", err)
+		}
+		if err == nil || !secretstore.Unknown(err) || r.Writer.DefiniteRefusal(err) {
+			t.Errorf("Restore whose answer was lost = %v; want an Unknown error that is no definite refusal", err)
+		}
+		if got := readValue(t, r.Writer, id); got != "first-value" {
+			t.Errorf("after the lost Restore answer the value reads %d bytes, want the value it held", len(got))
 		}
 	}},
 	{"an access denial prints no service text", func(t *testing.T, r WriterRig) {

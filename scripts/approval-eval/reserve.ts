@@ -307,8 +307,10 @@ export async function bytesDigestOf(path: string): Promise<string> {
  * option that names something other than a regular file, is refused (`DigestError`).
  *
  * What it leaves open: the files inside a directory an argument names (a corpus, a draw, an `--out`
- * that holds an earlier run's evidence or answers) are not in the digest; and what the model and
- * Dispatch servers answer is live. A registered digest admits only the one claim run, the run its
+ * that holds an earlier run's evidence or answers) are not in the digest; nor are the files outside
+ * `BUNDLE_DIRECTORIES` that a bundle file imports, such as `packages/contracts/src/http-status.ts`,
+ * which `dispatch-read.ts` and `models.ts` import; and what the model and Dispatch servers answer
+ * is live. A registered digest admits only the one claim run, the run its
  * registration comment's first start reply names (`claimRunOf`), not every run made with it.
  */
 export async function runDigestOf(run: Run, root: string): Promise<string> {
