@@ -70,15 +70,34 @@ func useRowOpenSet(raw string) error {
 	return nil
 }
 
+// awaitGateFile waits for gate, with who naming whose gate it is. With nil t it returns TestMain's
+// wait error; otherwise it uses the test's wait, which fails t if the file never appears.
+func awaitGateFile(t testing.TB, who, gate string) error {
+	what := who + " gate file " + gate + " to exist"
+	read := func() (error, bool) {
+		_, err := os.Stat(gate)
+		return err, err == nil
+	}
+	if t == nil {
+		return testwait.InMain(what, func() bool {
+			_, exists := read()
+			return exists
+		})
+	}
+	t.Helper()
+	testwait.Until(t, what, func() (string, bool) {
+		err, exists := read()
+		return fmt.Sprint(err), exists
+	})
+	return nil
+}
+
 // migrateRowSet is a row's fake migrate: where gate names a file it waits until the file exists,
 // then creates the one table storetest_row_set in the database databaseURL names, on a connection
 // it closes before it returns.
 func migrateRowSet(databaseURL, gate string) error {
 	if gate != "" {
-		if err := testwait.InMain("the gate file "+gate+" to exist", func() bool {
-			_, err := os.Stat(gate)
-			return err == nil
-		}); err != nil {
+		if err := awaitGateFile(nil, "the", gate); err != nil {
 			return err
 		}
 	}
@@ -115,7 +134,7 @@ func TestACloneWritesTheLogOfAFileCopyNotOfTheTemplate(t *testing.T) {
 		t.Fatalf("read the template's size: %v", err)
 	}
 
-	name := randomName(t, "dispatch_test_")
+	name := newPrivateDatabaseName(t, "dispatch_test_")
 	before := backendWALBytes(t, conn)
 	if _, err := conn.Exec(ctx, cloneStatement(name, template)); err != nil {
 		t.Fatalf("clone the template: %v", err)

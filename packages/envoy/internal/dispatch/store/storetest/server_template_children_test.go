@@ -40,7 +40,7 @@ const rowChildTimeout = 2 * time.Minute
 var openTemplateLine = regexp.MustCompile(`storetest: Open's template (\S+) on (\S+) (made|found) in \S+`)
 
 // cloneLine is a copy's line for each clone (clone, under -test.v): the clone and its template.
-var cloneLine = regexp.MustCompile(`storetest: (dispatch_test_[0-9a-f]+) cloned from (\S+) in \S+`)
+var cloneLine = regexp.MustCompile(`storetest: (dispatch_test_[0-9a-f]{16}_[0-9a-f]{16}) cloned from (\S+) in \S+`)
 
 // sharedTemplatesLine is a copy's listing after its tests (listSharedTemplates): the server's host
 // and port, and the databases under the copy's scheme's prefix.
@@ -152,11 +152,7 @@ func (c *rowChild) templateBackend(t *testing.T, conn *pgx.Conn) (int, bool) {
 // templateBackendsOf lists the backends whose application_name is the template connection's of the
 // process pid (templateApplicationName).
 func templateBackendsOf(conn *pgx.Conn, pid int) ([]int, error) {
-	rows, err := conn.Query(context.Background(), "select pid from pg_stat_activity where application_name = $1", templateApplicationName(pid))
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[int])
+	return backendsNamed(conn, templateApplicationName(pid))
 }
 
 // openLine is a copy's line for Open's template.
@@ -424,10 +420,7 @@ func TestACloneAfterItsHoldIsLostRemakesASweptTemplateChild(t *testing.T) {
 	step := os.Getenv(holdLostStepEnv)
 	t.Run("first", func(t *testing.T) { Open(t) })
 	t.Run("second", func(t *testing.T) {
-		testwait.Until(t, "the gate file "+gate+" to exist", func() (string, bool) {
-			_, err := os.Stat(gate)
-			return fmt.Sprint(err), err == nil
-		})
+		awaitGateFile(t, "the", gate)
 		switch step {
 		case "Open":
 			Open(t)

@@ -51,6 +51,15 @@
 // package testing against the same server queues on its one checkpointer: a test that waited for
 // its own drop spent that queue's time on its clock.
 //
+// Each private test database (dispatch_test_<run>_<suffix>) and each binary-owned template
+// (dispatch_template_<run>_<suffix>, OpenFrom, Filled and Built) carries the run of the binary
+// that made it, and the binary holds a session advisory lock keyed by that run in the server's
+// postgres database for as long as it runs (openAdmin, claimRun). A private database or binary-owned
+// template a binary leaves on the server — because it was killed or its teardown stopped waiting
+// for a drop (Run) — is dropped by the next storetest binary on that server once that lock is
+// free (sweepInBackground, sweepOrphans). Shared Open templates (dispatch_shared_v1_…) belong to
+// the server and are never selected by this sweep.
+//
 // Run reports the number of per-test databases made, the time spent acquiring admin connections,
 // creating databases and opening pools, and the wall time with at least one database being made.
 // The summary excludes template creation (including filled templates) and teardown.
@@ -59,14 +68,17 @@ package storetest
 import (
 	"context"
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -105,10 +117,18 @@ var shared struct {
 	err    error
 	server url.URL
 	admin  *pgxpool.Pool
+	// run names this binary's private test databases and binary-owned templates
+	// (runDatabaseName, makeTemplate), and owner is the dedicated postgres connection that holds
+	// the session advisory lock keyed by it for as long as the binary runs (claimRun).
+	run   string
+	owner *pgx.Conn
 
 	drops     sync.WaitGroup
 	dropMu    sync.Mutex
 	dropFails []string
+	// sweepFails are errors completed background orphan sweeps recorded, under dropMu;
+	// withDropFails prints and counts them.
+	sweepFails []string
 	// dropping is each drop not yet ended, by its database, with the statement it runs or last
 	// ran (goDrop, teardownExec): what Run names at its bound.
 	dropping map[string]string
@@ -442,7 +462,7 @@ func serverFromEnv() (raw string, set bool, err error) {
 // holds on its template. A binary's own templates take no again: nothing but Run drops them.
 func clone(t testing.TB, template string, again func() (string, error)) *store.Store {
 	t.Helper()
-	name := randomName(t, "dispatch_test_")
+	name := newPrivateDatabaseName(t, "dispatch_test_")
 	var timing cloneTiming
 	defer clones.record(&timing)
 	began := time.Now()
@@ -547,7 +567,7 @@ func untilHangGuard(end time.Time, holds func() bool) bool {
 func Empty(t testing.TB) string {
 	t.Helper()
 	ready(t)
-	name := randomName(t, "dispatch_test_")
+	name := newPrivateDatabaseName(t, "dispatch_test_")
 	var timing cloneTiming
 	defer clones.record(&timing)
 	createTestDatabase(t, name, emptyTemplate, nil, &timing)
@@ -944,12 +964,11 @@ func makeTemplate(key string, end time.Time, bounded bool, from string, again fu
 		// Set first, and cleared only once fill returns, so a fill that ends its test
 		// (t.Fatal) leaves a template no later test clones.
 		entry.err = fmt.Errorf("the test that made it ended before its %s returned", step)
-		suffix, err := randomSuffix()
+		name, err := runDatabaseName("dispatch_template_")
 		if err != nil {
 			entry.err = err
 			return
 		}
-		name := "dispatch_template_" + suffix
 		// The template is a file copy of from, for the reason each clone of it is one.
 		if _, err := createFrom(from, again, func(from string) error {
 			return adminExecUntil(end, bounded, cloneStatement(name, from), nil)
@@ -1152,7 +1171,9 @@ func Main(m *testing.M) int { return Run(m.Run) }
 // (testdb.WaitingOn), and returns the tests' exit code with the failures of the drops that ended,
 // since every test has reported by then. It leaves the admin pool open, because closing it waits
 // for the connections those drops hold; the process's exit closes them, and a database whose drop
-// the server never read stays on the server under the name Run printed.
+// the server never read stays on the server under the name Run printed until the next storetest
+// binary sweeps it once this binary's exit frees its run lock (sweepOrphans). Completed sweep
+// errors are reported and counted beside completed drop failures (withDropFails).
 //
 // Where every drop ended and the process opened a template connection, it then writes one more
 // line, read on that connection under the same bound (listSharedTemplates): `storetest: shared
@@ -1229,6 +1250,7 @@ func runPackage(run func() int, from []From, filled []Filled) int {
 		}
 		if ended = awaitDrops(started, bound); ended {
 			shared.admin.Close()
+			closeWithin(shared.owner)
 		}
 	}
 	if ended {
@@ -1301,14 +1323,23 @@ func makeEagerly(raw string, from []From, filled []Filled) {
 	making.Wait()
 }
 
-// withDropFails prints each drop that failed and answers code, or 1 where code is 0 and one did.
+// withDropFails prints each completed drop or sweep failure and answers code, or 1 where code is
+// 0 and one failed.
 func withDropFails(code int) int {
 	shared.dropMu.Lock()
 	defer shared.dropMu.Unlock()
-	for _, failure := range shared.dropFails {
-		fmt.Fprintf(os.Stderr, "storetest: %s\n", failure)
-		if code == 0 {
-			code = 1
+	return reportFailures(os.Stderr, code, shared.dropFails, shared.sweepFails)
+}
+
+// reportFailures prints drop failures before sweep failures and answers code, or 1 where code
+// is 0 and at least one failure was printed.
+func reportFailures(w io.Writer, code int, dropFails, sweepFails []string) int {
+	for _, failures := range [2][]string{dropFails, sweepFails} {
+		for _, failure := range failures {
+			fmt.Fprintf(w, "storetest: %s\n", failure)
+			if code == 0 {
+				code = 1
+			}
 		}
 	}
 	return code
@@ -1451,10 +1482,14 @@ func dropThenForce(name, what string) string {
 	return fmt.Sprintf("drop %s %s: %v, after the plain drop answered: %v", what, name, forced, err)
 }
 
-// openAdmin opens the admin pool, on the server raw names, that every test's database and every
-// template of the binary's own is created and dropped through, and keeps raw as the server's URL
-// (shared.server), with no bound of this package's; Open's template, the server's, is made on the
-// template connection instead (templateConn). The pool outlives whoever opens it, the first test
+// openAdmin claims this binary's run (claimRun), opens the admin pool, on the server raw names,
+// that every test's database and every template of the binary's own is created and dropped
+// through, starts the background sweep of private databases left by gone binaries
+// (sweepInBackground), and keeps raw as the server's URL (shared.server), with no bound of this
+// package's; Open's template, the server's, is made on the template connection instead
+// (templateConn). The run is claimed first, under the opener's connect-end policy, so its
+// advisory lock is held before any private database or binary-owned template exists. The pool
+// outlives whoever opens it, the first test
 // that asks (ready) or RunEager where it makes filled templates, and makes connections for later
 // tests, so a connection's connect timeout is not one fixed when the pool opened: each new
 // connection a test's statement asks for takes the seconds left until end, the opener's connect
@@ -1480,8 +1515,13 @@ func openAdmin(raw string, end time.Time, bounded bool) error {
 	}
 	shared.server = *server
 	ctx := context.Background()
+	owner, run, err := claimRun(shared.server, end, bounded)
+	if err != nil {
+		return err
+	}
 	config, err := pgxpool.ParseConfig(databaseURL(shared.server, "postgres"))
 	if err != nil {
+		closeWithin(owner)
 		return fmt.Errorf("parse admin database URL: %w", err)
 	}
 	// The name each admin connection gives the server, this binary's alone, so a row can hold
@@ -1502,9 +1542,210 @@ func openAdmin(raw string, end time.Time, bounded bool) error {
 	}
 	admin, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
+		closeWithin(owner)
 		return fmt.Errorf("open admin pool: %w", err)
 	}
-	shared.admin = admin
+	shared.owner, shared.run, shared.admin = owner, run, admin
+	go sweepInBackground(shared.server, run, end, bounded)
+	return nil
+}
+
+// ownerApplicationName is the application_name of the run-owner connection of the test binary
+// whose pid is pid: "storetest owner" and the pid, apart from adminApplicationName.
+func ownerApplicationName(pid int) string {
+	return "storetest owner " + strconv.Itoa(pid)
+}
+
+// sweepApplicationName is the application_name of the background orphan-sweep connection of the
+// test binary whose pid is pid: "storetest sweep" and the pid, apart from adminApplicationName.
+func sweepApplicationName(pid int) string {
+	return "storetest sweep " + strconv.Itoa(pid)
+}
+
+// connectPostgres opens a dedicated connection to server's postgres database named application,
+// its connect bounded by end (testdb.WithConnectEnd), or by testdb.NoDeadlineConnectTimeout
+// without bounded. what names the connection in any error ("owner", "sweep", "template").
+func connectPostgres(server url.URL, application, what string, end time.Time, bounded bool) (*pgx.Conn, error) {
+	connect, err := testdb.WithConnectEnd(databaseURL(server, "postgres"), end, bounded)
+	if err != nil {
+		return nil, err
+	}
+	config, err := pgx.ParseConfig(connect)
+	if err != nil {
+		return nil, fmt.Errorf("parse the %s connection's URL: %w", what, err)
+	}
+	config.RuntimeParams["application_name"] = application
+	conn, err := pgx.ConnectConfig(context.Background(), config)
+	if err != nil {
+		return nil, fmt.Errorf("open the %s connection: %w", what, err)
+	}
+	return conn, nil
+}
+
+// closeWithin closes conn with a one-second bound.
+func closeWithin(conn *pgx.Conn) {
+	closing, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_ = conn.Close(closing)
+}
+
+// claimRun opens the dedicated owner connection to server's postgres database under the opener's
+// connect-end policy and takes on it the session advisory lock of a new 16-hex run carried by
+// every private test database and binary-owned template of this binary (runDatabaseName,
+// makeTemplate): the lock is held for as long as the connection is open, so another binary's
+// sweep never drops a private database of a binary that runs (sweepOrphans). A run whose lock is
+// already held is drawn again.
+//
+// The guarantee rests on the owner session alone: if the server ends it while the binary runs (a
+// restart, an idle_session_timeout, a lost network), the lock goes with it, and another binary's
+// sweep may then drop this binary's private templates and databases. Nothing here takes the lock
+// again.
+func claimRun(server url.URL, end time.Time, bounded bool) (*pgx.Conn, string, error) {
+	owner, err := connectPostgres(server, ownerApplicationName(os.Getpid()), "owner", end, bounded)
+	if err != nil {
+		return nil, "", err
+	}
+	run, err := takeRunLock(owner)
+	if err != nil {
+		closeWithin(owner)
+		return nil, "", err
+	}
+	return owner, run, nil
+}
+
+// takeRunLock draws up to three random runs and takes the first one's free advisory lock on owner.
+func takeRunLock(owner *pgx.Conn) (string, error) {
+	ctx := context.Background()
+	for range 3 {
+		run, err := randomSuffix()
+		if err != nil {
+			return "", err
+		}
+		var held bool
+		if err := owner.QueryRow(ctx, "select pg_try_advisory_lock($1)", runKey(run)).Scan(&held); err != nil {
+			return "", fmt.Errorf("take the owner lock: %w", err)
+		}
+		if held {
+			return run, nil
+		}
+	}
+	return "", errors.New("take the owner lock: the locks of three random runs were all held")
+}
+
+// runName matches the name of a private database or binary-owned template a storetest binary
+// made: its kind, its binary's 16-hex run and its own 16-hex suffix (runDatabaseName,
+// makeTemplate). Shared Open templates (dispatch_shared_v1_…) and store's own single-segment test
+// databases (dispatch_test_<16hex>, dispatch_template_<16hex>) do not match it. Postgres reads it
+// as a regular expression too.
+var runName = regexp.MustCompile(`^dispatch_(?:test|template)_([0-9a-f]{16})_[0-9a-f]{16}$`)
+
+// runKey is the advisory lock key of run, sixteen hex digits (randomSuffix, runName): its eight
+// bytes read as one int64, every bit of them kept, including the high bit.
+func runKey(run string) int64 {
+	var key [8]byte
+	_, _ = hex.Decode(key[:], []byte(run))
+	return int64(binary.BigEndian.Uint64(key[:]))
+}
+
+// sweepInBackground runs sweepOrphans on a connection of its own to server's postgres database,
+// so a drop that waits holds no admin pool connection and no test. What it could not do goes to
+// shared.sweepFails, which withDropFails prints and counts. Nothing waits for it: a database it
+// leaves is the next sweep's.
+func sweepInBackground(server url.URL, ownRun string, end time.Time, bounded bool) {
+	ctx := context.Background()
+	fail := func(err error) {
+		shared.dropMu.Lock()
+		shared.sweepFails = append(shared.sweepFails, fmt.Sprintf("sweep the databases gone binaries left: %v", err))
+		shared.dropMu.Unlock()
+	}
+	conn, err := connectPostgres(server, sweepApplicationName(os.Getpid()), "sweep", end, bounded)
+	if err != nil {
+		fail(err)
+		return
+	}
+	defer closeWithin(conn)
+	if _, err := sweepOrphans(ctx, conn, ownRun); err != nil {
+		fail(err)
+	}
+}
+
+// sweepOrphans drops, through conn (in postgres) and one at a time, every private database or
+// binary-owned template owned by current_user on the server that a storetest binary made
+// (runName) and left: one whose run's lock no session holds, so its binary is gone. Each binary
+// holds its run's lock in postgres from before its first private database is made until it ends
+// (claimRun). For each candidate run other than ownRun, the sweep takes that run's advisory lock
+// without waiting and retains it through all of that run's drops before releasing it, so
+// concurrent sweepers do not race an owner decision or each other. Each drop uses `if exists`
+// (plain first, then `with (force)` only on SQLSTATE 55006), so a database another sweeper
+// removed first costs nothing and one whose drop the server still runs is waited for. It returns
+// the databases it dropped.
+func sweepOrphans(ctx context.Context, conn *pgx.Conn, ownRun string) ([]string, error) {
+	rows, err := conn.Query(ctx, `select datname from pg_database
+		where datdba = (select oid from pg_roles where rolname = current_user) and datname ~ $1
+		order by datname`, runName.String())
+	if err != nil {
+		return nil, fmt.Errorf("list the databases: %w", err)
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("list the databases: %w", err)
+	}
+	var runs []string
+	byRun := map[string][]string{}
+	for _, name := range names {
+		match := runName.FindStringSubmatch(name)
+		if match == nil {
+			continue
+		}
+		run := match[1]
+		if run == ownRun {
+			continue
+		}
+		if _, seen := byRun[run]; !seen {
+			runs = append(runs, run)
+		}
+		byRun[run] = append(byRun[run], name)
+	}
+	var dropped []string
+	var failures []error
+	for _, run := range runs {
+		key := runKey(run)
+		var free bool
+		if err := conn.QueryRow(ctx, "select pg_try_advisory_lock($1)", key).Scan(&free); err != nil {
+			return dropped, errors.Join(append(failures, fmt.Errorf("read the lock of run %s: %w", run, err))...)
+		}
+		if !free {
+			continue
+		}
+		for _, name := range byRun[run] {
+			if err := dropOrphan(ctx, conn, name); err != nil {
+				failures = append(failures, err)
+				continue
+			}
+			dropped = append(dropped, name)
+		}
+		if _, err := conn.Exec(ctx, "select pg_advisory_unlock($1)", key); err != nil {
+			return dropped, errors.Join(append(failures, fmt.Errorf("release the lock of run %s: %w", run, err))...)
+		}
+	}
+	return dropped, errors.Join(failures...)
+}
+
+// dropOrphan drops name on conn, trying a plain `if exists` drop first and `with (force)` only
+// where Postgres answers SQLSTATE 55006 (object_in_use).
+func dropOrphan(ctx context.Context, conn *pgx.Conn, name string) error {
+	quoted := pgx.Identifier{name}.Sanitize()
+	_, err := conn.Exec(ctx, "drop database if exists "+quoted)
+	if err == nil {
+		return nil
+	}
+	var pgError *pgconn.PgError
+	if !errors.As(err, &pgError) || pgError.Code != "55006" {
+		return fmt.Errorf("drop %s: %w", name, err)
+	}
+	if _, forced := conn.Exec(ctx, "drop database if exists "+quoted+" with (force)"); forced != nil {
+		return fmt.Errorf("drop %s: %v, after the plain drop answered: %v", name, forced, err)
+	}
 	return nil
 }
 
@@ -1517,6 +1758,29 @@ func adminApplicationName() string {
 func databaseURL(server url.URL, database string) string {
 	server.Path = "/" + database
 	return server.String()
+}
+
+// runDatabaseName builds a private database name for this binary's run: prefix, shared.run, "_"
+// and 16 random hex (runName).
+func runDatabaseName(prefix string) (string, error) {
+	if shared.run == "" {
+		return "", errors.New("storetest: binary run has not been claimed")
+	}
+	suffix, err := randomSuffix()
+	if err != nil {
+		return "", err
+	}
+	return prefix + shared.run + "_" + suffix, nil
+}
+
+// newPrivateDatabaseName is runDatabaseName for a caller with t.
+func newPrivateDatabaseName(t testing.TB, prefix string) string {
+	t.Helper()
+	name, err := runDatabaseName(prefix)
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	return name
 }
 
 func randomName(t testing.TB, prefix string) string {

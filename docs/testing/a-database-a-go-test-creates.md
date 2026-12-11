@@ -123,7 +123,14 @@ The template's name does not cover the Go code of the migration runner (`prepare
 After a change to the runner that leaves the migration files and `templateForm` as they are, a run on a server that outlives runs finds the template that the old runner built, and uses it.
 On such a server, drop that template by hand when no run is going: `drop database <name> with (force)`, with the name in the binary's `found` line.
 The next run then makes it again with the new runner.
-Drop the `dispatch_template_…` and `dispatch_test_…` databases that a killed run left in the same way, when no run is going.
+Each private test database (`dispatch_test_<run>_<16 hex>`) and each binary-owned template (`dispatch_template_<run>_<16 hex>`, `OpenFrom`, `Filled` and `Built`) that `storetest` creates carries its binary's 16-hex run identifier.
+Before any such database exists, `storetest` opens a dedicated owner connection (`storetest owner <pid>`) to the server's `postgres` database under the opener's connect-end policy and holds a session advisory lock keyed by all 64 bits of that run for as long as the binary runs (`claimRun`).
+When the next `storetest` binary opens its admin pool, a background sweep on a connection of its own (`storetest sweep <pid>`) drops each `dispatch_test_<run>_<16 hex>` and `dispatch_template_<run>_<16 hex>` database of its login whose run lock no session holds, keeping that lock through each candidate's drop and leaving shared Open templates (`dispatch_shared_v1_…`) and nonmatching names untouched (`sweepOrphans`).
+Completed sweep errors are reported and counted by `Run` alongside completed drop failures; nothing waits on an in-flight background sweep.
+That safety rests on the owner session staying open: if the server ends it while the binary runs, the lock goes with it and another binary's sweep may drop the binary's private databases and templates.
+Single-segment `dispatch_template_<16 hex>` and `dispatch_test_<16 hex>` databases created directly by `internal/dispatch/store`'s own tests are outside that sweep;
+drop any that a killed run of `internal/dispatch/store` left by hand when no run is going.
+The direct `sweepOrphans` database tests create a role of their own (requiring `CREATEROLE`) and own their databases through it, so another binary's sweep cannot select them while a test frees a run's lock.
 
 Every other template stays the test binary's own: each `OpenFrom` caller's and each `Filled`'s, which `storetest` drops at the binary's end, and the store package's per-version templates (above).
 A package whose tests each need the same rows names a `storetest.Filled`, a key and a `Fill`: its template is a file copy of Open's, or of another `Filled`'s where its `From` names one, as the store package's per-version templates are copies of the nearest one below them, into which `Fill` writes the rows once before the template is closed to connections, and each test that calls `OpenFilled` gets a clone of it, statistics included.
