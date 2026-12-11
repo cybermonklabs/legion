@@ -260,7 +260,8 @@
 # loopback port its own bind chooses, and Postgres answers on its unix socket. The listener serves
 # on a port the kernel chose and scripts/e2e/lib/rig.sh holds for it until it serves (start_held),
 # each run's Dispatch on its own run-server.sh holds the same way and reports, and the kernel
-# assigns each run's daemon stand-in its port.
+# assigns each run's daemon stand-in its port. The NATS container binds a loopback address of the
+# batch's own, which packages/envoy/scripts/lib/nats-host.sh claims (127.0.0.1 off Linux).
 #
 # A build pod has no docker: the runner's pod gives a Postgres and a NATS of its own, which
 # scored-job.sh gives the batch as SKILL_SCENARIOS_POSTGRES_URL and SKILL_SCENARIOS_NATS_URL. The
@@ -521,6 +522,16 @@ done
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 root=$(cd "$here/../../../.." && pwd -P)
+# Each `rig.sh run`, `rig.sh batch`, `rig.sh batch-scored` and `rig.sh live-read` shell walks its
+# processes at its exit (stop_run, stop_batch), so each is a child subreaper, and every process it
+# starts stays below it (scripts/e2e/lib/subreaper.sh); the other commands walk no run's processes
+# and run as they are.
+case ${1:-} in
+  run | batch | batch-scored | live-read)
+    # shellcheck source-path=SCRIPTDIR/../../../.. source=scripts/e2e/lib/subreaper.sh
+    . "$root/scripts/e2e/lib/subreaper.sh"
+    ;;
+esac
 work=${SKILL_SCENARIOS_WORK:-${TMPDIR:-/tmp}/skill-scenarios}
 work=$(realpath -m -- "$work")
 
@@ -588,7 +599,7 @@ judge_image=ghcr.io/cybermonklabs/legion/ci@sha256:534baea6a22c03a63003dbc8dbe78
 superpowers_skills=(writing-plans brainstorming)
 # The model stand-in's provider block and model, which install_standin_route writes into a
 # profile; model-standin.ts answers any model a request names, and the transcript of a run on it
-# names this one (rig.test.ts, "the model stand-in mode routes the provider to model-standin.ts").
+# names this one.
 # The base its block names until a run routes it to the run's own stand-in (route_model_standin) is
 # a name that resolves nowhere, so a run that was not routed reaches no model at all.
 model_standin=standin/standin-model
@@ -642,6 +653,8 @@ timeout_hook=
 # rig.test.ts sources too.
 # shellcheck source=packages/pi-legion/scripts/skill-scenarios/rpc.sh disable=SC1091 # followed under shellcheck -x
 . "$here/rpc.sh"
+# shellcheck source-path=SCRIPTDIR/../../../.. source=packages/envoy/scripts/lib/nats-host.sh disable=SC1091 # followed under shellcheck -x
+. "$root/packages/envoy/scripts/lib/nats-host.sh"
 
 tag=skill-scenarios-$(printf '%s' "$work" | sha256sum | cut -c1-8)
 tmux_socket=$work/tmux.sock
@@ -1476,28 +1489,25 @@ EOF
 # that left their tree, such as a `setsid -f` child. A process that merely works under DIR, such as a
 # developer's shell watching a run, has no such variable, and another user's environment cannot be
 # read. It is procs_naming (scripts/e2e/lib/process-tree.sh), which hands every /proc/<pid>/environ
-# to grep through xargs in calls that fit ARG_MAX, reads each match whole, and prints why and fails
-# with 2 when the machine's environments could not be read.
+# to grep through xargs in calls that fit ARG_MAX and reads each match whole; where the machine's
+# environments could not all be read, it prints why and every process it named, and fails with 2.
 # shellcheck disable=SC2329 # stop_env_processes, which the exit traps run, runs it
 run_env_pids() { procs_naming "$1" SKILL_SCENARIO_RUN; }
 
-# stop_env_processes DIR ends each process run_env_pids DIR finds and everything under it, a child
-# that dropped the variable included, through kill_held (scripts/e2e/lib/process-tree.sh), the
-# run's sweep's own loop: each is frozen and read again, ended only while it is still the process
-# the walk read (its start time) and still names the run, and then ended with its tree, its own
-# parent not read again. When run_env_pids could not read the machine's environments, or a tree's
-# processes could not all be read (kill_held), it says so, and this returns, so the exit handler
-# that runs it goes on with the rest of its cleanup.
+# stop_env_processes DIR is the sweep of the stage proofs' runs (stop_walked,
+# scripts/e2e/lib/process-tree.sh) over run_env_pids DIR: it ends each process the walk names and
+# everything under it, a child that dropped the variable included, through kill_held: each is
+# frozen and read again, ended only while it is still the process the walk read (its start time)
+# and still names the run, and then ended with its tree, its own parent not read again. A walk that
+# could not read every process (run_env_pids' 2) still prints the processes of the run it named,
+# and each is ended so: a process the walk could not read leaves no other running. It returns 2,
+# and it or kill_held says why, when that walk could not read every process, when a process's
+# check could not read it (kill_held names it and leaves it running), and when a tree's processes
+# could not all be read: a process of the run may still be running. The exit handler that runs it
+# goes on with the rest of its cleanup and then exits non-zero (stop_run, stop_batch), so no
+# command reads a sweep that could not see as clean.
 # shellcheck disable=SC2329 # the exit traps run it
-stop_env_processes() {
-  local pairs
-  pairs=$(run_env_pids "$1") || {
-    echo "stop_env_processes: stopped no process of the run under $1, since none could be named" >&2
-    return 0
-  }
-  kill_held "$1" SKILL_SCENARIO_RUN <<<"$pairs" ||
-    echo "stop_env_processes: the processes under some process of the run under $1 could not be read" >&2
-}
+stop_env_processes() { stop_walked stop_env_processes "$1" run_env_pids SKILL_SCENARIO_RUN; }
 
 # stop_panes SESSION stops, with stop_tree, each pane process of SESSION on the work directory's
 # tmux server and everything under it, while the server is still its parent.
@@ -1515,19 +1525,21 @@ stop_panes() {
 # leaves a given server, with every database its runs made, to the operator. The services are this
 # shell's own jobs, so each is waited for once it is killed: bash otherwise prints a `Killed` notice
 # for it on stderr.
+# A sweep that failed (stop_env_processes) ends the command non-zero once the rest is done.
 # shellcheck disable=SC2329 # on_exit's trap runs it
 stop_run() {
-  local pid
+  local status=$? pid swept=0
   [ -z "$rpc_fd" ] || { exec {rpc_fd}>&- && rpc_fd=''; } 2>/dev/null || true
   for pid in "$omp_pid" "$entry_pid" "$daemon_pid" "$proxy_pid" "$model_pid" "$dispatch_pid" "$holder_pid"; do
     [ -z "$pid" ] || { stop_tree "$pid" && wait "$pid" 2>/dev/null || true; }
   done
   [ -z "$session" ] || stop_panes "$session"
-  [ -z "$R" ] || stop_env_processes "$R"
+  [ -z "$R" ] || stop_env_processes "$R" || swept=$?
   [ -z "$session" ] || tmux kill-session -t "=$session" 2>/dev/null || true
   if [ -n "$R" ] && [ -n "${SKILL_SCENARIOS_CASE_BUNDLE:-}" ]; then
     rm -rf -- "$R/tmp/case-repository.git"
   fi
+  [ "$swept" = 0 ] || exit "$((status == 0 ? 1 : status))"
 }
 
 # on_exit HANDLER runs HANDLER at the command's exit, INT, TERM and HUP included.
@@ -1800,6 +1812,8 @@ connections_needed() {
 # a socket (loopbackDatabase, packages/envoy/cmd/dispatch/boot_config_features.go), and pg_url,
 # the login label_texts gives a label's entry, names that socket too. The container runs as this
 # user, so the socket and its lock are this user's to remove.
+# NATS binds the loopback address claim_nats_host claims for the batch (`-a`; 127.0.0.1 off
+# Linux), so no client of another stack on this machine reaches it; services_down releases it.
 #
 # A given Postgres must be a postgres:// or postgresql:// URL, the one form safe_url and pg_sql take
 # a password out of. It must hold no sslpassword parameter, a client key's passphrase: pg_sql takes
@@ -1863,19 +1877,20 @@ services_up() {
     # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
     docker run -d --name "$tag-pg" "${owner[@]}" --user "$(id -u):$(id -g)" --cpus 2 --memory 2g \
       --mount type=tmpfs,destination=/var/lib/postgresql --mount "type=bind,source=$pg_socket,destination=/var/run/postgresql" \
-      -e POSTGRES_PASSWORD=ci ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037 \
+      -e POSTGRES_PASSWORD=ci ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215 \
       -c max_connections="$needs" >>"$S/containers"
     # The hub's nats-server (lib/nats-image.sh reads testnats.HubImage): the listener and the daemon
     # refuse a nats-server below the floor packages/envoy/natsversion holds, every 2.10 among them.
     # shellcheck source-path=SCRIPTDIR/../../../.. source=scripts/e2e/lib/nats-image.sh disable=SC1091 # followed under shellcheck -x
     . "$root/scripts/e2e/lib/nats-image.sh"
+    claim_nats_host "$S" || fail "no loopback address could be claimed for NATS (above)"
     # shellcheck disable=SC2154 # nats-image.sh assigns it
-    docker run -d --name "$tag-nats" "${owner[@]}" --network host --cpus 1 --memory 512m "$nats_image" -js -a 127.0.0.1 -p -1 >>"$S/containers"
+    docker run -d --name "$tag-nats" "${owner[@]}" --network host --cpus 1 --memory 512m "$nats_image" -js -a "$nats_host" -p -1 >>"$S/containers"
     until_true "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Postgres to accept TCP connections" docker exec "$tag-pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres
     until_true "${SKILL_SCENARIOS_TIMEOUT:-1500}" "NATS to be ready" sh -c "docker logs '$tag-nats' 2>&1 | grep -q 'Server is ready'"
-    nats_port=$(docker logs "$tag-nats" 2>&1 | sed -n 's/.*Listening for client connections on 127\.0\.0\.1:\([0-9][0-9]*\)$/\1/p' | head -1)
-    [ -n "$nats_port" ] || fail "NATS logged no client port on 127.0.0.1; see docker logs $tag-nats"
-    nats_url=nats://127.0.0.1:$nats_port
+    nats_port=$(docker logs "$tag-nats" 2>&1 | sed -n "s/.*Listening for client connections on ${nats_host//./\\.}:\([0-9][0-9]*\)\$/\1/p" | head -1)
+    [ -n "$nats_port" ] || fail "NATS logged no client port on $nats_host; see docker logs $tag-nats"
+    nats_url=nats://$nats_host:$nats_port
     postgres=$pg_socket
     pg_url="postgres:///postgres?host=$pg_socket&user=postgres&sslmode=disable"
   fi
@@ -1897,6 +1912,7 @@ services_up() {
 services_down() {
   stop_tree "${listener_pid:-}"
   given_services || docker rm -fv "$tag-nats" "$tag-pg" >/dev/null 2>&1 || true
+  release_nats_host
   [ -z "$pg_socket" ] || rm -rf -- "$pg_socket"
   rm -f "$services_env" "$services_postgres" "$S/up"
 }
@@ -4923,10 +4939,11 @@ cmd_run() {
 }
 
 # A batch's exit: its runs (each run's shell, daemon stand-in and fixture commands), the agents they
-# started, every process that carries a run's SKILL_SCENARIO_RUN, and the services.
+# started, every process that carries a run's SKILL_SCENARIO_RUN, and the services. A sweep that
+# failed (stop_env_processes) ends the batch non-zero once the services are down.
 # shellcheck disable=SC2329 # on_exit's trap runs it
 stop_batch() {
-  local s sessions=()
+  local status=$? s sessions=() swept=0
   stop_tree "${runs_pid:-}"
   # The batch holds the work directory's lock, so each run session on its tmux server, named after
   # a run directory, is one of its own.
@@ -4934,8 +4951,9 @@ stop_batch() {
     case $s in "$tag"-*) [ ! -d "$work/runs/${s#"$tag"-}" ] || sessions+=("$s") ;; esac
   done
   for s in "${sessions[@]}"; do stop_panes "$s"; done
-  stop_env_processes "$work/runs"
+  stop_env_processes "$work/runs" || swept=$?
   services_down
+  [ "$swept" = 0 ] || exit "$((status == 0 ? 1 : status))"
 }
 
 cmd_batch() {

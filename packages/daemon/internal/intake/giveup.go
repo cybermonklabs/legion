@@ -185,8 +185,7 @@ func readRemadeFailures(ctx context.Context, pool store.TxPool, project, consume
 // (linkIndex), the pool, how long the stream keeps a message (its MaxAge, 0 for ever), the issue
 // names the consumer read (issueNames), the open failures of the consumers made again in this boot
 // (remadeFailures), the checks settlements whose drop the consumer logged (droppedSettlements),
-// the facts it applied (appliedEvents), and its share of the bounded stage-timing sample of live
-// handlings (consumerSample), which replays and direct test deliveries have none of.
+// and the facts it applied (appliedEvents).
 type consumerRun struct {
 	spec         ConsumerSpec
 	repositories []ghrepo.Repository
@@ -197,9 +196,6 @@ type consumerRun struct {
 	remade       *remadeFailures
 	dropped      *droppedSettlements
 	applied      *appliedEvents
-	// timing is the bounded sample of live consumer handlings. Replays and direct test deliveries
-	// have none, and do not enter that sample.
-	timing *consumerSample
 }
 
 // intakeMessage is the message of a delivery whose metadata parsed as the record keeps it, with

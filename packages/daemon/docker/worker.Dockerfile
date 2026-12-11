@@ -86,8 +86,8 @@
 # GNU tar's COPY and before the probe layer, holds /usr/bin/tar: it and the `tar` on PATH are the
 # tar stage's binary, by path and by SHA-256, and dpkg-divert names the diversion; then
 # tar-check.sh's tar commands and its two jail cases pass with openat2 answering and with it
-# answering ENOSYS (openat2-enosys, a seccomp filter the tar stage compiles), and tar-options.sh
-# runs every tar option this repository calls, under ENOSYS. It prints the marker of the
+# answering ENOSYS (openat2-enosys, a seccomp filter the tar stage compiles), and tar-options.sh's
+# fixed option-compatibility cases pass under ENOSYS. It prints the marker of the
 # tar-control stage, which runs the same checks on Debian's tar in the same build and shows that
 # they can fail, and whose bind mount is what makes BuildKit build that stage; the tar stage itself
 # runs GNU tar's test suite, the same checks and tar-stress.sh (2000 runs of extrac31's two-archive
@@ -152,10 +152,7 @@ ARG MISE_SHA256=0c782233b97745fd3ed317ba3acbfd7d256e6268470373757f0cc48d57bb87e6
 # disk.
 # jj fetches a tree, blob or symlink a partial clone lacks through the configured git and the
 # repository's promisor remotes, where that git may use the remote's transport, batching a
-# checkout's or merge's known missing inputs. The daemon provisions a reviewer's clone with a jj
-# whose git may use https alone, and that clone's promisor remote, the issue's shared clone, is a
-# local path, so provisioning still fetches the trees and blobs its jj reads first (the workspace
-# package's fetchReviewTrees and fetchHeadBlobs).
+# checkout's or merge's known missing inputs.
 # sjawhar/jj#15 makes `jj git push` show, when git succeeds or fails only on rejected refs, the
 # lines of git's standard error from its first error-looking line on, which it dropped: the lines
 # the pre-push hook prints last (packages/daemon/docker/githooks/pre-push and its step,
@@ -1884,8 +1881,8 @@ RUN set -eu; \
 # The rest of this stage copies the toolchain first. A layer is reused only while every layer before it is,
 # so this stage copies in the order its inputs change, least often first (main commits in the 30
 # days to 2026-11-22): the toolchain pins and gopls (at most two each), GNU tar and the tar gate
-# (tar's pins and patches move only with an Ubuntu fix, the gate's checks with the tar options this
-# repository calls), Bun, jj, gh and mise, the CodeGraph tool's lockfiles (two), Oh My Pi
+# (tar's pins and patches move only with an Ubuntu fix, the gate's checks with tar-options.sh's
+# cases), Bun, jj, gh and mise, the CodeGraph tool's lockfiles (two), Oh My Pi
 # (.omp-pin: nine), legion-testpg (nine), the probe layer, the module cache (go.work's module
 # files: 40), the toolchain step, the Claude Code pin, the WebKit and CodeGraph text markers, the
 # notices, then the plugins (their source: 40 of 180 main commits on 2026-11-21 and 22)
@@ -2333,19 +2330,15 @@ COPY --from=go /out/legion-carry /opt/legion/bin/legion-carry
 # packages/daemon/docker/gh, the same script a tmux pane's launcher directory holds
 # (packages/daemon/internal/runtime/workerbin).
 COPY --chmod=0755 packages/daemon/docker/gh /opt/legion/bin/gh
-# git in a pod is Legion's wrapper, first on the image PATH. It changes a commit, a push and every
-# other command of the reviewer's, and runs every other command unchanged with the real git at
-# /usr/bin/git. A commit goes to `legion git`, which adds the commit's Omp-Session and Legion-Role
+# git in a pod is Legion's wrapper, first on the image PATH. It changes a commit and a push,
+# and runs every other command unchanged with the real git at /usr/bin/git, for every role.
+# A commit goes to `legion git`, which adds the commit's Omp-Session and Legion-Role
 # trailers and then runs the real git. A push runs with `-c core.hooksPath=/opt/legion/githooks`
 # in front and every spelling git reads as `--no-verify` taken out, so git's own pre-push hook gets
 # the update lines git computed and a role can neither edit that hook nor skip it. The `-c`
 # outranks the runtime's core.hooksPath=/dev/null pin, which still holds for every other command
-# (mainEnvironment, packages/daemon/internal/runtime/sandbox/manifest.go). A reviewer's command
-# (LEGION_ROLE=reviewer) that is neither a commit nor a push runs with
-# `-c core.fsmonitor=false -c core.hooksPath=/dev/null` in front of its subcommand, and a diff,
-# log, show, format-patch, whatchanged, blame or annotate also with `--no-ext-diff --no-textconv`,
-# so no diff driver, text conversion, hook or fsmonitor command a configuration names runs under
-# the reviewer's claim: packages/daemon/docker/git.
+# (mainEnvironment, packages/daemon/internal/runtime/sandbox/manifest.go):
+# packages/daemon/docker/git.
 COPY --chmod=0755 packages/daemon/docker/git /opt/legion/bin/git
 # jj in a pod is Legion's wrapper too, which runs the real jj at /usr/local/bin/jj with the wrapper
 # above as jj's git.executable-path on every command line, and again as the line's last layer
@@ -2486,9 +2479,10 @@ ARG BAZEL_VERSION
 # one `probe-image: capability <name>: <status> (<detail>)` line per row, then
 # `probe-image: OK (/opt/omp/bin/omp) session-storage=probed extensions=discovered
 # agent-models=skipped capabilities=checked model-fallback=on omp-version=omp/<version>
-# omp-session-id=<taken|absent|unread> daemon-api-version=<N>` — `on` here is
-# Oh My Pi's own default for retry.modelFallback, since the build runs under no operator overlay; a
-# probe pod reads the operator's value — and a build whose image lacks a capability fails here, the
+# omp-session-id=<taken|absent|unread> omp-resume-in-cwd=<taken|absent|unread>
+# daemon-api-version=<N>` — both flag marks come from one `omp --help`; `on` is Oh My Pi's
+# own default for retry.modelFallback because the build runs under no operator overlay; a probe
+# pod reads the operator's value — and a build whose image lacks a capability fails here, the
 # probe naming every failure. The daemon's probe Sandbox runs it again at every boot with its own
 # contract, on the pod baseline and under the operator's pod, resolving every agent's model, and
 # refuses an agent-models=skipped result, before any claim runs on the image
