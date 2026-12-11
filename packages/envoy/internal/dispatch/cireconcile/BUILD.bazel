@@ -28,6 +28,7 @@ go_library(
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/normalize",
@@ -54,6 +55,7 @@ go_test(
         "verdict_suite_test.go",
         "verify_test.go",
         "verify_watch_test.go",
+        "waits_backoff_test.go",
     ],
     embed = [":cireconcile"],
     deps = [
