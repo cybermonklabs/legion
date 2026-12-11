@@ -1014,6 +1014,7 @@ test("a page identity change at an unchanged location leaves the focus on the bo
     spyOn(api, "listProjects").mockResolvedValue([]),
     spyOn(api, "getMyState").mockResolvedValue({}),
     answerOneRead({}),
+    answerOpenAsks([]),
     spyOn(api, "getIssue").mockRejectedValue(new ApiError(404, { error: "not_found" })),
     spyOn(api, "listComments").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
@@ -1137,6 +1138,7 @@ function loadOwnedCommentUnderAnotherKey() {
     spyOn(api, "listProjects").mockResolvedValue([]),
     spyOn(api, "getMyState").mockResolvedValue({}),
     answerOneRead({}),
+    answerOpenAsks([]),
     spyOn(api, "getIssue").mockImplementation(async (key) => {
       if (key !== OWNER_ISSUE.key) return ADDRESSED_ISSUE;
       await owner.promise;
