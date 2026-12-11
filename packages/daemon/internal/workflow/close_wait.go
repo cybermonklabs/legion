@@ -1604,6 +1604,12 @@ func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue reco
 // child's own notices reach the child's own architect while it holds its role, which is not the
 // writer where an architect above the child wrote the done. A session that holds no architect claim
 // of the tree is named to the architect that the child's notices reach.
+//
+// A child held with its task stopped (record.HoldTaskStopped) stands in no phase its merge moved:
+// it does not await its merge (awaitsMerge), and its checks close an issue in verifying alone. The
+// done says that its work is done, so the child first stands in verifying at its merge
+// (stoppedMergeVerifies), where its checks decide its close as for any merged child. Where that move
+// cannot be made, the notice says why the child stays held instead.
 func (e *Engine) architectsDoneSetBack(ctx context.Context, tx pgx.Tx, key, session string) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -1617,11 +1623,102 @@ func (e *Engine) architectsDoneSetBack(ctx context.Context, tx pgx.Tx, key, sess
 	if held {
 		told, set = writer, fmt.Sprintf("The daemon set your done on %s back.", issue.Key)
 	}
-	if err := e.notice(ctx, tx, told, record.Notice{Kind: "close-waits", Role: claim.RoleArchitect,
-		Reason: set + " Its pull request merged, so its checks or a person close it. Read what its close waits for in close-wait.md."}); err != nil {
+	stopped, stays := record.HeldFor(*issue, record.HoldTaskStopped), ""
+	if stopped {
+		if stays, err = e.stoppedMergeVerifies(ctx, tx, *issue); err != nil {
+			return err
+		}
+	}
+	closes := " Its pull request merged, so its checks or a person close it. Read what its close waits for in close-wait.md."
+	if stays != "" {
+		closes = fmt.Sprintf(" Its pull request merged, but it stays held with its task stopped: %s. Write done on it again once that has changed, or a person closes it.", stays)
+	}
+	if err := e.notice(ctx, tx, told, record.Notice{Kind: "close-waits", Role: claim.RoleArchitect, Reason: set + closes}); err != nil {
 		return err
 	}
+	// The child's entry into verifying queued the read of its checks that judges its close
+	// (waitEntered), and the copy in hand stands where the entry found it.
+	if stopped && stays == "" {
+		return nil
+	}
 	return e.judgeClose(ctx, tx, *issue)
+}
+
+// stoppedMergeVerifies stands issue, a child held with its task stopped whose current generation's
+// work merged (closesByChecks), in verifying at that merge, on its owning architect's done. The
+// merge is the merged pull request of the task of its plan that merges
+// (record.Store.MergePullRequestRow), as the boot's sweep reads it (sweepMerged), and closeMerged's
+// take makes the move (takeMerge) on that task's copy standing at its merge: in merging, with no
+// hold, the task at its line's merge, wherever its stop left it. So the task is done at its merge,
+// and the child waits in verifying with its stored wait written and a read of its checks queued,
+// as after a merge in merging, a lingering tree's member included. Every other task of its plan
+// must be done or left already, since the child stands where its tasks put it. A child that
+// awaits its merge never comes here: its merge moved it (closeMerged).
+//
+// A child whose next change is open (record.OnNextChange) stays held: the merge of its generation
+// carried none of that change, whose reasons the take would mark merged (changeMerged).
+//
+// It answers "" once the child stands in verifying, and otherwise why it stays held: its next
+// change is open, the record holds no merged pull request of that task, another task of its plan
+// is not done, this process's boot has still to take the links of the running issues
+// (awaitsBoot), or a pull request of its set holds its close (takeMerge tells the architect of
+// each). All but the last write nothing.
+func (e *Engine) stoppedMergeVerifies(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, error) {
+	if record.OnNextChange(issue) {
+		return "its next change is open, and no merge of that change is recorded", nil
+	}
+	pr, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
+	if err != nil {
+		return "", err
+	}
+	if !record.IssueMerged(pr) {
+		return "the record holds no merged pull request of the task of its plan that merges", nil
+	}
+	s, err := pullRequestScope(ctx, e.store, tx, issue, *pr)
+	if err != nil {
+		return "", err
+	}
+	if s.plan != nil {
+		var open []string
+		for _, task := range s.plan.Tasks {
+			if task.Task != s.walk.Task && task.State != record.TaskDone && task.State != record.TaskLeft {
+				open = append(open, task.Task)
+			}
+		}
+		if len(open) > 0 {
+			return fmt.Sprintf("its plan holds tasks that are not done: %s", strings.Join(open, ", ")), nil
+		}
+	}
+	merge, ok := s.walk.PlaceOf(phase.Merging)
+	if !ok {
+		return "", fmt.Errorf("stand %s in verifying at the merge of %s: its task %s walks no merge", issue.Key, prName(pr.Repo, pr.Number), s.walk.Task)
+	}
+	waits, err := e.awaitsBoot(ctx, tx)
+	if err != nil {
+		return "", err
+	}
+	if waits {
+		return "this daemon's boot has still to take the links of the running issues", nil
+	}
+	s.walk.Place = merge
+	s.issue.Phase, s.issue.Hold = phase.Merging, nil
+	holds, err := e.takeMerge(ctx, tx, s, pr, nil)
+	if err != nil {
+		return "", err
+	}
+	if len(holds) > 0 {
+		return "pull requests of its set hold its close", nil
+	}
+	moved, err := e.store.Issue(ctx, tx, issue.Key)
+	if err != nil {
+		return "", err
+	}
+	if moved == nil || moved.Phase != phase.Verifying {
+		return "", fmt.Errorf("stand %s in verifying at the merge of %s: the take of the merge left it elsewhere", issue.Key, prName(pr.Repo, pr.Number))
+	}
+	e.logOnCommit(ctx, "workflow: the owning architect's done stands a merged child held with its task stopped in verifying", "issue", issue.Key,
+		"tree", issue.Tree, "pullRequest", prName(pr.Repo, pr.Number), "heldFrom", issue.Hold.From)
+	return "", nil
 }
 
 // verificationChanged is a version or an approval of an issue's document (intake.DispatchArtifact)

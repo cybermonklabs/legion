@@ -29,7 +29,8 @@ name: CI job daemon-go
 # test lands in some target with no edit (each package's last group). No two of the job's four
 # units share a target, so nothing orders the jobs. ci-ok reads them through the caller's result,
 # which GitHub makes out of every job of this file: a leg that failed or was cancelled fails it,
-# so no job here waits for the legs only to pass their result on.
+# so no job here waits for the legs only to pass their result on. The one job that waits for them,
+# unit-held-merge-close, judges their evidence as a stable proof of its own.
 # why: .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
 #
 # Everything here is what those steps need and nothing else, each kind of leg taking its own part,
@@ -124,6 +125,11 @@ jobs:
     # PostgreSQL 16, 13 s there, and its 10-minute -timeout, so 88. A leg runs a share of the plain
     # step, so no leg needs more.
     timeout-minutes: 88
+    # Whether this run selected the tests of the held-merge-close proof
+    # (//packages/daemon/internal/workflow:workflow_test), for the job `unit-held-merge-close`
+    # below. Each leg reads the same plan, so each writes the same state.
+    outputs:
+      held_merge_close: ${{ steps.held-merge-plan.outputs.state }}
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
@@ -274,6 +280,18 @@ jobs:
           unit: legs
           leg: ${{ matrix.leg }}
           flags: --test_timeout=900 --test_env=LEGION_RUN_FUZZ_ITERS --test_env=LEGION_E2E_PG_DSN
+      # Read the selector's plan for whether this run selected the held-merge-close proof's target.
+      # A changes job that failed leaves no plan, and its fail-open run reads none, so the proof
+      # job is skipped there. An unreadable or invalid plan returns refused and fails this leg.
+      # why: .github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers
+      - id: held-merge-plan
+        name: Read whether this run selected the held-merge-close proof's tests
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          proof: held-merge-close
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -649,3 +667,32 @@ jobs:
           job: daemon-go
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
+
+  # The stable result of the held-merge-close proof: one check, named for the proof, that passes
+  # only when every planned leg of the unit daemon-go/legs ran and passed and
+  # //packages/daemon/internal/workflow:workflow_test reported every case required of it in
+  # .github/ci/stable-proofs.json as passed. It is skipped, and so proves nothing, when the change
+  # did not select that target, and on a run whose changes job failed.
+  # It posts no check, and its checkout and its downloads of this run's artifacts need only the
+  # read of the repository.
+  # why: .github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers
+  unit-held-merge-close:
+    name: unit daemon/held-merge-close
+    needs: daemon-go-legs
+    if: ${{ !cancelled() && needs.daemon-go-legs.outputs.held_merge_close == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          proof: held-merge-close
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.daemon-go-legs.result }}

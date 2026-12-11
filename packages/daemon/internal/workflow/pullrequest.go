@@ -1150,9 +1150,9 @@ func stackedCheckClause(defaultBranch string, path stackedCheckPath) string {
 // boot has taken the links of the running issues (AwaitBoot), the merge moves the issue nowhere
 // either: it waits in merging, and the boot's sweep takes it. Its callers never
 // pass a merge recorded as one into another issue's branch (record.PullRequest.MergedIntoIssueBase):
-// that merge is no merge of the issue, which stays where it stands. It first completes an
-// incomplete merge snapshot from pr (completeSnapshotFromRow), so every reading of the close at
-// this merge reads the merge the close will read.
+// that merge is no merge of the issue, which stays where it stands. The take itself is takeMerge's,
+// which the owning architect's done on a child held with its task stopped also makes
+// (stoppedMergeVerifies): such a child does not await its merge, so its merge moved it nowhere.
 func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, applied *record.PullRequest) ([]heldLink, error) {
 	// An issue held from merging is awaiting its merge still (awaitsMerge, the one
 	// predicate written over that wait), and the move goes on from the phase itself, so every
@@ -1163,6 +1163,15 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, ap
 	// Only the copy in hand leaves the hold here: the task keeps its place, its merge, which a hold
 	// keeps too (moveTask), and the move below writes the move to verifying or done.
 	s.issue.Phase, s.issue.Hold = phase.Merging, nil
+	return e.takeMerge(ctx, tx, s, pr, applied)
+}
+
+// takeMerge takes the merge pr of s, whose copy stands in merging with no hold and whose task stands
+// at its merge, as closeMerged says: the holds of its set, the wait for this process's boot, the
+// merge the close reads, and the move into verifying or done. It first completes an incomplete
+// merge snapshot from pr (completeSnapshotFromRow), so every reading of the close at this merge
+// reads the merge the close will read.
+func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, applied *record.PullRequest) ([]heldLink, error) {
 	if err := e.completeSnapshotFromRow(ctx, tx, &s.issue, pr); err != nil {
 		return nil, err
 	}

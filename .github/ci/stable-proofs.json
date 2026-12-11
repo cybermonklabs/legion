@@ -1,6 +1,24 @@
 {
   "schema": 1,
   "proofs": {
+    "held-merge-close": {
+      "name": "daemon-go / unit daemon/held-merge-close",
+      "unit": "daemon-go/legs",
+      "refuse_name_filters": true,
+      "targets": {
+        "//packages/daemon/internal/workflow:workflow_test": [
+          "TestAnArchitectsDoneStandsAHeldMergedChildInVerifying",
+          "TestAHeldMergedChildItsArchitectsDoneStoodInVerifyingClosesOnItsChecks",
+          "TestAHeldMergedChildItsArchitectsDoneStoodInVerifyingWaitsForACheckWithNoPass",
+          "TestAMergeAloneLeavesAChildHeldWithItsTaskStoppedWhereItStands",
+          "TestAnArchitectsDoneLeavesAHeldMergedChildHeldWhileAnotherTaskIsOpen",
+          "TestAnArchitectsDoneOnAMergedChildIsSetBack",
+          "TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeIsTheIssuesMerge",
+          "TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeIsTheIssuesMerge/b_stopped_at_its_review",
+          "TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeIsTheIssuesMerge/a_stopped_at_its_merge"
+        ]
+      }
+    },
     "component-inputs": {
       "name": "envoy-infra-build / unit envoy-infra-build/component-inputs",
       "unit": "envoy-infra-build/envoy-infra-build",
