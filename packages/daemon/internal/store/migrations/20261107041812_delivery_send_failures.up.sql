@@ -16,6 +16,8 @@
 -- send no longer clears it — an operator reading the view then sees a failure count that no later
 -- success cleared. Rolling the image back is therefore a roll-back of the image alone, as the
 -- note at internal/store/claims.go says of the rest of this table.
+--
+-- It carries no way back: rolling the image back is a roll-back of the image alone.
 alter table pending_task_deliveries add column send_failures integer not null default 0;
 alter table pending_task_deliveries add column last_send_failure_at timestamptz;
 alter table pending_task_deliveries add column last_send_error text not null default '';

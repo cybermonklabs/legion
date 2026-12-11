@@ -147,10 +147,9 @@ filegroup(
     name = "reads_daemon_textcheck",
     srcs = [
         # guide_and_skill_texts_test.go reads the example; operator_guides_code_test.go reads the README.
-        # way_back_doc_test.go and plan_guidance_rollback_doc_test.go read rollback and section-only pages.
         "deploy/kubernetes/daemon/legion.yaml.example",
         "deploy/kubernetes/operator-route/README.md",
-    ] + glob(["docs/rollbacks/**/*.md"]),
+    ],
     visibility = ["//packages/daemon/internal/textcheck:__pkg__"],
 )
 
@@ -348,7 +347,6 @@ exports_files(
     ],
     visibility = [
         "//.github/ci/jobs:__pkg__",
-        "//packages/daemon/internal/store:__pkg__",
         "//packages/daemon/internal/textcheck:__pkg__",
         "//packages/envoy/internal/textcheck:__pkg__",
     ],
@@ -771,6 +769,7 @@ filegroup(
         "//packages/daemon/internal/testpg/testdb:all_files",
         "//packages/daemon/internal/testport:all_files",
         "//packages/daemon/internal/testrank:all_files",
+        "//packages/daemon/internal/testrollback:all_files",
         "//packages/daemon/internal/testtmp:all_files",
         "//packages/daemon/internal/testtypes:all_files",
         "//packages/daemon/internal/testwait:all_files",

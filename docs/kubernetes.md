@@ -8,12 +8,10 @@ A blank line separates list items.
 Add a new item next to the item it belongs with, never at the end of a list unless it belongs there, so two pull requests that add items or change different sentences do not conflict.
 `bun scripts/semantic-line-breaks.ts docs/kubernetes.md` checks the layout, and `--write` fixes it.
 
-Migration entries and moved `Rolling back …` sections are in [Rollback files](rollbacks/README.md).
-Each migration above the phase entry has an entry in its own file, named `<14 digits>_<words>`.
-Migration pages can link to a shared procedure and carry supplemental rollback instructions; a moved `Rolling back …` or `Rolling out and rolling back …` section that is not part of a migration page belongs under [`docs/rollbacks/sections/`](rollbacks/sections/).
+Each migration carries its rollback SQL in its own header ([The ways back a rollback runs](#the-ways-back-a-rollback-runs)).
+Moved `Rolling back …` sections and supplemental instructions are in [Rollback files](rollbacks/README.md).
 Historical guide headings preserve existing anchors and link to moved procedures.
-Other inline rollback prose and general guide references remain in the guide.
-[`docs/rollbacks/README.md`](rollbacks/README.md) says where a new migration entry or `Rolling back …` section goes.
+[`docs/rollbacks/README.md`](rollbacks/README.md) says where instructions that no migration header holds belong.
 
 The Go coordinator (`packages/daemon`, LEGION-208) runs each process as an Agent Sandbox.
 The TypeScript daemon no longer runs on Kubernetes:
@@ -2227,8 +2225,108 @@ The release that reads the version cast to `bigint` goes out before any release 
 the release before it reads `max(version)` uncast, so a deployment that skips it costs the daemon it replaces one failed state read on each connection that prepared the uncast read, which pgx then drops.
 
 A daemon of a release before migration `0058_catch_up_cursor` that runs on a database a later release has migrated applies Dispatch's events without moving any issue's catch-up cursor (`issues.caught_up_seq`).
-Before a later release starts on that database again, set every cursor to null (`update issues set caught_up_seq = null`), or its boot catch-up replays the events the earlier daemon already applied;
-a catch-up from a null cursor replays nothing and sets the cursor to the issue's latest event on Dispatch (the comment of `0058_catch_up_cursor.up.sql` says why).
+Before a later release starts on that database again, every cursor has to be null, or its boot catch-up replays the events the earlier daemon already applied;
+the way back of `0058_catch_up_cursor`, the last paragraph of its header, sets them so, and a catch-up from a null cursor replays nothing and sets the cursor to the issue's latest event on Dispatch (the header says why).
+
+### The ways back a rollback runs
+
+A store migration has no down file: what undoes it at a rollback is its way back, which an operator runs.
+Each migration's way back is written once, in its own file under `packages/daemon/internal/store/migrations`, as the last paragraph of its header: the SQL to run, each line behind `--` and one space, its last line ending with `;`.
+A header whose last paragraph says the migration "carries no way back" supplies no required rollback SQL.
+Its earlier prose can still describe optional manual cleanup.
+The command below does not print that optional cleanup as a way back.
+A rollback past such a migration can still cost something, such as a restore of the database from a backup, or rest on another migration's way back that undoes it, and its header's paragraphs are the one place where that is written, so read the header of each migration the command prints as carrying no way back too; many older headers say only that the migration carries no way back.
+The paragraphs above a way back say what it does and what it costs, and an inner comment of the block (`-- -- Block A: …`) marks a part that runs only in some rollbacks.
+`migrations.WayBack` reads a header the same way, and `TestEachMigrationCarriesItsWayBackOrSaysItCarriesNone` holds every migration to one or the other.
+This guide and `docs/rollbacks/` keep no shared migration inventory and copy no migration-owned rollback SQL.
+A release's section supplies supplemental steps, such as a non-SQL action or SQL that belongs to no migration.
+A required atomic group names its members without copying their SQL.
+
+**Which ways back.**
+A rollback runs the way back of each migration that the store recorded (`schema_version`) and that the target release's `packages/daemon/internal/store/migrations` does not hold.
+A version does not say which release added a migration: one that landed late can stand below the migrations of an earlier release, so compare the two sets, never the versions alone.
+
+**In what order.**
+The ways back run newest first, whatever the version: in the reverse of the order the store applied the migrations, `order by applied_at desc, version desc` on `schema_version`.
+`Migrate` applies the migrations a store lacks in version order, each in a transaction of its own (`internal/store/store.go`), so this order takes the store back the way it came, and two migrations recorded at one moment come off the higher version first.
+
+**The command that prints them.**
+Run it from the root of a checkout of the release the rollback leaves, with `<tag>` the release it goes to, such as `legion-v26.95.0`, and the database as [Reaching the daemon's database by hand](#reaching-the-daemons-database-by-hand) gives it:
+
+```sh
+(
+  held=$(git ls-tree -r --name-only <tag> packages/daemon/internal/store/migrations |
+    sed -n 's|.*/0*\([1-9][0-9]*\)_[^/]*\.up\.sql$|\1|p')
+  [ -n "$held" ] || { echo "<tag> holds no store migration" >&2; exit 1; }
+  recorded=$(PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -A -t -v ON_ERROR_STOP=1 \
+    -c 'select version from schema_version order by applied_at desc, version desc') || exit 1
+  files=$(git ls-files 'packages/daemon/internal/store/migrations/*.up.sql')
+  printf '%s\n' "$recorded" | grep -vxF "$held" | while read -r version; do
+    file=$(printf '%s\n' "$files" | grep -E "/0*${version}_[^/]*\.up\.sql$") ||
+      { echo "no migration of this checkout has version $version" >&2; exit 1; }
+    awk -v name="$(basename "$file" .up.sql)" '
+      !/^--/ { exit }
+      { line = substr($0, 3) }
+      line ~ /^[ \t]*$/ { n = 0; next }
+      { sub(/^ /, "", line); block[++n] = line }
+      END {
+        if (n && block[n] ~ /;[ \t]*$/) { print "-- " name; for (i = 1; i <= n; i++) print block[i]; print ""; exit }
+        for (i = 1; i <= n; i++) text = text " " block[i]
+        gsub(/[ \t]+/, " ", text)
+        if (text ~ /carries no way back/) { print "-- " name " carries no way back"; print ""; exit }
+        print name ": its header holds no way back" > "/dev/stderr"; exit 1
+      }' "$file" || exit 1
+  done
+)
+```
+
+For each such migration, in that order, it prints a line `-- <migration>` and then the migration's way back as the last paragraph of its header holds it, or the one line `-- <migration> carries no way back`, and a blank line after each.
+It reads the store and runs nothing.
+It refuses with `<tag> holds no store migration` where `<tag>` names no release, and it stops with `no migration of this checkout has version <version>` where the store recorded a migration that the checkout does not hold: the store ran a newer release, so check out that one.
+
+**How to run them.**
+
+1. Read the header of each migration the command printed, and its file `docs/rollbacks/<migration>.md` where one exists, and take the steps they ask for before its way back, such as a list to save from a read or an issue to let reach its next step's start, and those that the section of each release the rollback goes past asks for before its ways back, such as a read that has to come back empty, or a project to resume while that release still runs.
+
+2. Stop every project's daemon on that database, and keep each stopped until the last step.
+
+3. Delete the queued rows of each outbox kind that the target release does not know and that no way back takes care of, as "Queued rows of an outbox kind the target release does not know" below says.
+
+4. Where the command printed the way back of `20261204000400_tree_run` and not that of `20261201223437_done_by_checks`, add block A of the way back of `20261201223437_done_by_checks` to what it printed, once for each project, at the place of `20261201223437` in that order, which `select version from schema_version order by applied_at desc, version desc` shows.
+   The release the rollback goes to then holds that migration but none of the code that writes the rows its block A takes out, as [Rolling back the release that closes an issue when its checks pass](rollbacks/20261201223437_done_by_checks.md#rolling-back-the-release-that-closes-an-issue-when-its-checks-pass) says.
+
+5. Run each way back the command printed, and the block A of step 4 where it applies, in that order.
+   Use `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1`, as [Reaching the daemon's database by hand](#reaching-the-daemons-database-by-hand) says.
+   Run them separately unless their procedure requires a grouped transaction.
+   The [saved-workspace procedure](rollbacks/20261123050533_idle_release_keeps_no_workspace.md#rolling-back-the-release-that-keeps-no-saved-workspace) requires one transaction for its selected group blocks, not separate executions.
+   Follow its full-crossing and partial-crossing conditions.
+   Complete any prerequisite ways back before that group, as their headers require.
+   Keep the other ways back in their printed order.
+   A way back that holds `<PROJECT>` runs once for each project that rolls back, with `<PROJECT>` that project's key: `project` in its `legion.yaml`, the part of each of its issue keys before the hyphen, such as `LEGION`.
+   A part that an inner comment marks runs only where that comment says.
+   Where a statement fails, `ON_ERROR_STOP` stops `psql` there.
+   Fix what the error names, as the paragraphs above that way back say, before continuing.
+   Rerun a failed grouped transaction from its beginning, not from the statement that failed.
+   Rerun an ungrouped way back before the next one.
+
+6. Take the steps that come after the ways back: those that each printed migration's header, and its file `docs/rollbacks/<migration>.md` where one exists, ask for after its way back, such as issues of a saved list to set back to `todo`, and those of each such release that no migration holds, which its section gives, such as a key to take out of `legion.yaml`.
+
+7. Pin the earlier image only then, and start the daemons.
+
+**What stays recorded.**
+A migration that carries no way back, and one whose way back keeps its version row, stays in `schema_version` after the rollback.
+The earlier release's `Migrate` applies only the migrations it holds that the store lacks, and the roll forward finds such a version recorded and applies nothing of it again, so what that migration added stays in place across both.
+The highest version the store records, which `legion state` reports, can then be one the earlier release does not hold.
+
+**Queued rows of an outbox kind the target release does not know.**
+An outbox kind is a constant of `record.OutboxKind` in `packages/daemon/internal/record/outbox.go`, and the three state kinds, `state_change`, `state_admission` and `state_boot`, are constants of `packages/daemon/internal/stateevent/stateevent.go`.
+Up to `20261207062440_drop_outbox_kinds`, a new kind came with a migration that added it to the store's list of kinds, and that migration's header says what a rollback past it does with the kind's queued rows: its way back deletes them where they must go, after it reads them where its section says, such as the pending merge reads that the way back of `20261201223438_merged_new_work` lists before it deletes its `merge_read` rows.
+A kind that a release after `20261207062440_drop_outbox_kinds` added takes no migration, so no way back deletes its queued rows.
+The target release puts such a kind in no outbox lane (`record.LaneKinds`), so it never runs such a row: the row waits through the rollback and runs at the roll forward, when what it tells can be long over.
+The way back of `20261207062440_drop_outbox_kinds` puts back the table `outbox_kinds` with the forty-four kinds it held, and the foreign key from `outbox.kind` to it, which refuses a queued row of any other kind with SQLSTATE 23503, naming the kind, and changes nothing.
+So with every daemon stopped, before the first way back, list the kinds the outbox holds, `select kind, count(*) from outbox group by kind`, and delete the queued rows of each kind that no `OutboxKind` constant of the target release names (`git show <tag>:packages/daemon/internal/record/outbox.go` and `git show <tag>:packages/daemon/internal/stateevent/stateevent.go`) and that the forty-four kinds of that way back do not hold (the `insert` of the way back in `packages/daemon/internal/store/migrations/20261207062440_drop_outbox_kinds.up.sql`), `delete from outbox where kind = '<kind>';`.
+Leave the rows of each of the forty-four kinds to the ways back: a delete before them would take rows that a way back reads first, such as those merge reads.
+Where the way back of `20261207062440_drop_outbox_kinds` refuses a row all the same, the error names a kind its list lacks: delete that kind's rows and run it again.
 
 ### One daemon of a project on a database
 
@@ -2980,26 +3078,8 @@ In this order:
 2. **Stop this release's daemon** (scale its Deployment to zero, or `legion stop`), so nothing launches into a Sandbox or writes a locator while both are rewritten.
 
 3. **Give every issue pod's locator back its role's container.**
-   Before 0054 an issue pod's role ran in a container named for the claim's role, so the `role` column says what each locator named;
-   the controller's locators still name `controller` and are not touched, and a tmux locator, or one with no `sandbox` member, matches neither statement:
-
-   ```sh
-   PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 <<'SQL'
-   begin;
-   update claims set locator = jsonb_set(locator, '{sandbox,container}', to_jsonb(role))
-   where locator->>'runtime' = 'sandbox'
-     and locator->'sandbox'->>'container' = 'roles'
-     and role <> 'controller';
-   update claim_capabilities cc set locator = jsonb_set(cc.locator, '{sandbox,container}', to_jsonb(c.role))
-   from claims c
-   where c.token = cc.claim_token
-     and cc.locator->>'runtime' = 'sandbox'
-     and cc.locator->'sandbox'->>'container' = 'roles'
-     and c.role <> 'controller';
-   delete from schema_version where version = 54;
-   commit;
-   SQL
-   ```
+   Run the way back in the header of `0054_issue_pod_roles_container.up.sql`, in its place among the ways back of the rollback.
+   It leaves the controller's locators and tmux locators alone.
 
    It prints `UPDATE <n>` twice and `DELETE 1`; a rerun prints `UPDATE 0` twice and `DELETE 0`.
    A claim this release launched first gets its role's container the same way, so the earlier release loads it too.
@@ -3074,18 +3154,8 @@ its workers' plugins report the record, so the daemon and the plugins move toget
 Store migration 20261101144900_handoff_records adds two columns to `phases`, `handoff_record` and `handoff_version`:
 the record a role's completion of its current phase named, and its version.
 
-To roll this release back to contract 44, stop the daemon and drop both columns, with the row `schema_version` records for 20261101144900_handoff_records, which leaves the store at the earlier release's schema, 67:
+To roll this release back to contract 44, stop the daemon and run the way back in the header of `20261101144900_handoff_records.up.sql`, in its place among the ways back of the rollback.
 
-```sh
-PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 <<'SQL'
-begin;
-alter table phases drop column if exists handoff_record, drop column if exists handoff_version;
-delete from schema_version where version = 20261101144900;
-commit;
-SQL
-```
-
-It prints `ALTER TABLE` and `DELETE 1`; a rerun prints two `NOTICE`s that the columns do not exist, `ALTER TABLE` and `DELETE 0`.
 The earlier release names every column it reads and writes on `phases` (`Phases` and `PutPhase` in `internal/record/store.go`), so it would boot with the columns left in place, but it never clears them:
 a role it starts on a new phase or round keeps the record of its last one, and an upgrade back to this release would read that record as the new phase's completion (`record.PhaseRow.Completed`), ending a review round on an approval alone, or moving an implementing issue to testing on its next pull request event before the implementer has completed anything.
 Dropping the columns and the row makes that upgrade apply 20261101144900_handoff_records again, to empty columns.
@@ -3199,16 +3269,13 @@ every row it finds takes the default, false, which the sweep derives again.
 The same mark keeps a root that the answer's own admission pass promoted past `admitted` in the sweep's reach until its architect's claim is given that entry, so a start of the resume that reaches no claim is written again.
 The release that adds the contract entry 20261125181104 replaces that mark with `phases.entry_awaiting`, the wait the resume answered, from which the sweep renders the entry's task again when it sends it, and drops `phases.entry_verbatim` (store migration 20261118073048_phase_entry_awaiting, under contract entry 20261125181104 below).
 
-To roll a release at contract 146 back to contract 87, stop the daemon and run two blocks in this order: the block below, then the phase entry's block after it.
-A rollback from a release above contract 146 takes first the steps of each release it crosses above 146: "Rolling back below the release that guards the controller's pod's memory" above gives those of the release whose `version.go` carries the entry for `dispatch://INFRA-3531`, which are to take `controller_pod` out of `legion.yaml` and to delete the unsent `memory-guard-kill` notices.
-cybermonklabs/legion#3995, the release that tells a holder of an approved new version, changes no contract number, so it carries the number of the release before it, and a rollback that crosses it runs its four statements before both blocks ("Rolling back the release that tells a holder of an approved new version" above).
-Those statements and the two blocks touch no row, column or version row in common.
-A rollback below contract 144 also takes the steps of the releases it crosses, which "Each issue's experiment assignments in the state (daemon API contract 141)" below and "Rolling back below the release that guards an issue pod's memory", "Rolling back the release that frees the slot past review", "Rolling back the release whose update round ends at its bound" and "Rolling back the release that tells the merger of a merge-queue removal" above give.
+To roll a release at contract 146 back to contract 87, run the ways back that [The ways back a rollback runs](#the-ways-back-a-rollback-runs) prints, in that order, with every daemon of the database stopped.
+Before them, take the non-SQL steps of every release the rollback crosses, including removing keys an earlier loader refuses and draining work that requires a running daemon.
 Contract 144, cybermonklabs/legion#4021, is the release just before this one, and its own section above, "Rolling back below the release that guards an issue pod's memory", gives its way back: take `runtime.kubernetes.memory_guard` out of `legion.yaml` before the earlier image is pinned, since a release before it refuses the key by name, and run no SQL.
-It adds no store migration, so the block below has nothing of it to reverse, and the note its guard sends is a `role_message` outbox row, a kind a release before it already decodes.
+It adds no store migration, and the note its guard sends is a `role_message` outbox row, a kind a release before it already decodes.
 No release declares 142 or 143: the contract went from 141 to 144 in that one change, so a rollback from 144 to 141 crosses no other contract.
 Contract 141, cybermonklabs/legion#3575, has its own section below, which gives its way back: put `legion.yaml` back without `projects.<KEY>.experiments`, which a release before it refuses as a key it does not know, and run no SQL.
-Its one migration, `20261111045636_experiment_assignments.up.sql`, adds the table `experiment_assignments`, which a release before it names in no statement, so that release boots with the table and its rows in place, and the block below touches neither the table nor that migration's row.
+Its one migration, `20261111045636_experiment_assignments.up.sql`, adds the table `experiment_assignments`, which a release before it names in no statement, so that release boots with the table and its rows in place.
 No release declares 138, 139 or 140: the contract went from 137 to 141 in that one change, so a rollback from 141 to 137 crosses no other contract.
 Contract 137, cybermonklabs/legion#4046, has no section of its own here: it adds no migration, and a daemon before it refuses `impersonate_service_account` as an unknown key, so a rollback below it takes back `legion.yaml`, the daemon and the worker image together, as [Selecting the store](#selecting-the-store) says.
 Contract 199, cybermonklabs/legion#4495, has no section of its own here either: it adds no migration, and a daemon before it refuses `writer_audience` as an unknown key, so a rollback below it first turns the member off on this release: it restores the account's grant to the pod's own principal where the deployment removed it, removes `writer_audience` and restarts the daemon, which replaces every pod that carries the member, and only then takes back the daemon and the worker image together, as [Selecting the store](#selecting-the-store) says.
@@ -3216,151 +3283,12 @@ A daemon before it reads no fifth flag, so a rollback that skips that first step
 Contract 133, cybermonklabs/legion#3937, has no section of its own here either: its one migration, `20261112070503_pull_request_state_read_at.up.sql`, adds the column `pull_requests.state_read_at` at a default every row takes, which a release before it neither reads nor writes, since its pull request reads and its insert name each column they touch, and its header gives no step.
 Neither has cybermonklabs/legion#3983, which landed after it at the same contract: its one migration, `20261113082415_claim_ended_work.up.sql`, adds the nullable column `claims.ended_work`, which a release before it names in no statement, and its header gives no step.
 Contract 132, cybermonklabs/legion#3715, has no section of its own here either: its one migration, `20261111214351_issue_released_for_wait.up.sql`, adds the nullable column `issues.released_for_wait_at`, and its header gives no step, since migrations here are forward-only.
-Contract 123, cybermonklabs/legion#3793, has no section of its own here either: the header of its migration, `20261113090512_phase_entry_moved_back.up.sql`, gives its steps, which are none at the rollback and one statement, `update phases set entry_moved_back = true;`, before a roll-forward across it.
-To roll a release at contract 146 back to contract 144 instead, the release just before it, run the block below alone, after cybermonklabs/legion#3995's four statements where the store carries that release: that release keeps the six columns, and its sweep passes over every architect, since it chooses a role through `workflow.OpenPhaseRole`, which names none for an architect.
-On a store that cybermonklabs/legion#4115 or cybermonklabs/legion#4464 migrated, run that release's steps after those four statements and before the block, on one that cybermonklabs/legion#4598 migrated, its one statement before every one of them, on one that cybermonklabs/legion#4581 migrated, the way back in the header of its `20261120042902_claim_agent_resume_generation.up.sql` before every one of them too, and on one that cybermonklabs/legion#4573 migrated, the statement of its own section before every one of them too, in the order the rollback to contract 87 below gives.
-Every store that cybermonklabs/legion#3995's release migrated carries all five.
-A rollback of the release that counts each step's models to any earlier release, contract 144 or 87 among them, runs its way back first.
-It runs before every other block here, and it stands in [Rolling back the release that counts each step's models](rollbacks/20261125171320_launch_model_totals.md#rolling-back-the-release-that-counts-each-steps-models).
-A rollback of the release whose owner's plan picks the steps to any release before it, contract 144 and contract 87 among them, also takes the steps of that release's own section above, [Rolling back the release whose owner's plan picks the steps](rollbacks/20261117034837_issue_plans.md#rolling-back-the-release-whose-owners-plan-picks-the-steps).
-A rollback of the release that rates each plan to any release before it, contract 144 and contract 87 among them, also takes the steps of that release's own section above, [Rolling back the release that rates each plan](rollbacks/20261117023932_outbox_kinds_with_the_plan_record.md#rolling-back-the-release-that-rates-each-plan).
-A rollback of the release that records each step to any release before it also takes the steps of its own section, [Rolling back the release that records each step](rollbacks/20261117000528_outbox_kinds_with_the_step_record.md#rolling-back-the-release-that-records-each-step), whose way back runs first: its witness reads `phases.entry`, which the phase entry's block, the eleven statements of the rollback to contract 87 below, drops.
-cybermonklabs/legion#3995's four statements and those three ways back touch no row in common, so any of the four runs first.
-A rollback of the release whose deployment defines roles to any release before it also takes the steps of its own section, [Rolling back the release whose deployment defines roles](rollbacks/20261130141605_deployment_roles.md#rolling-back-the-release-whose-deployment-defines-roles).
-The block below is the way back of those four migrations, and the header of each carries it:
-
-```sh
-PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 <<'SQL'
-begin;
-alter table phases drop column if exists entry_verbatim;
-delete from schema_version where version = 20261114061900;
-alter table claims drop column if exists handshake_entry;
-alter table claims drop column if exists handshake_generation;
-alter table claims drop column if exists handshake_queued_at;
-alter table claims drop column if exists handshake_confirmed_at;
-delete from schema_version where version = 20261114020537;
-delete from schema_version where version = 20261113182000;
-delete from outbox where kind = 'controller_notice' and payload->>'kind' = 'architect-stalled';
-drop table if exists architect_stalled_notices;
-delete from schema_version where version = 20261113181500;
-commit;
-SQL
-```
-
-It prints `BEGIN`, an `ALTER TABLE`, `DELETE 1`, four `ALTER TABLE`s, `DELETE 1`, `DELETE 1`, `DELETE <n>` for the wakes it drops, `DROP TABLE`, `DELETE 1` and `COMMIT`;
-a rerun prints a `NOTICE` that each of the five columns does not exist beside the same five `ALTER TABLE`s, `DELETE 0` four times, a `NOTICE` that the table does not exist, the same `DROP TABLE`, `DELETE 0` and `COMMIT`, and changes nothing.
-It runs first because the upgrade writes into three of the six columns the phase entry's block drops, which is the case that block's own text covers below.
-The first `alter table` and the first `delete` go together, and come first because the mark is the newest of the four migrations.
-The earlier release needs neither: its phases read and its phases write name each column they touch, so the column would stand unread, and every row that release inserts would take the default.
-Both are owed to the roll-forward: with the column dropped and the row deleted, `Migrate` adds the column again at its default.
-What the drop costs is the mark on each entry a resume raised before the rollback: after the roll-forward each such entry reads as one the derivation wrote.
-A resume whose start reached its claim costs nothing, since nothing sends that entry again;
-a resume whose start was lost, with the claim still behind its entry at the roll-forward, is sent the derivation's task for its root rather than the resume's own.
-The next four `alter table`s and the second `delete` go together, and come next because the claim handshake is the newest of the other three migrations.
-The earlier release needs neither: its claim read and its claim write name each column they touch, so the four columns would stand unread and unwritten.
-Both are owed to the roll-forward.
-The earlier release queues tasks and records no handshake, so a handshake left standing would name an entry that release has since replaced, and the state of a root still at the same generation would show the times of that older entry.
-With the columns dropped and the row deleted, `Migrate` adds the four columns again at their defaults, and every claim reads as having no handshake until its role's next start.
-The `delete` of 20261113182000's row re-arms the upgrade, so the roll-forward runs its fill again after the phase entry's fill and settles every root standing then.
-Without it, `Migrate` would not run that file again, every root architect would read entry 0 on its row and on its claim, and the first pass would hand every running architect a first task at once.
-The earlier release needs nothing of the upgrade taken away.
-The two numbers the upgrade wrote on each claim go with the columns the phase entry's block drops.
-The architect `phases` rows it wrote stand without their `entry` column, and the earlier release passes over them:
-it starts no architect from a row and clears no architect row, it refuses an architect's completion as it always has, and its state read shows a `phases` row only through the live claim the row names, which no row of the upgrade names.
-The roll-forward moves each of those rows from the 0 its re-added column holds back to 1.
-The outbox `delete` drops the `architect-stalled` wakes this release wrote and had not sent when the daemon stopped.
-A sent wake leaves no row, so these are the only ones standing, and the earlier release cannot send them:
-it refuses a controller notice of a kind it does not know (`record.DecodeOutboxPayload`, `unknown controller notice kind`), and its runner retries such a row on its backoff for ever.
-After the roll-forward no wake of the first or the third arm comes again for a root whose run has started, since the upgrade marks both arms for every such root it settles;
-a wake of the second arm comes again on the first pass for a root whose claim is still failed or retired with no start of its run that is the daemon's next move for it:
-none queued in the last ten minutes, or only one that has already run against the claim and left it failed or retired.
-The `drop table` and the last `delete` go together.
-The earlier release reads no such table, and the delete takes that migration's version row, so the store reports the highest row neither block deletes.
-That is 20261114031356 on a store that #3711's release migrated.
-On a store that a later release migrated, it is the highest version the store records after the two blocks, by the rule below (`schemaVersion` in `internal/store/store.go`).
-The drop is owed to the roll-forward, which cannot create the table again while it stands.
-`Migrate` makes the table again, empty, and the re-armed upgrade marks it again.
-A rollback past #4194's release also runs its one statement that changes no schema version, which strips the `wakeDetail` key the earlier release refuses from each queued start, after #4194's daemon stops and before the earlier image starts ([Rolling back idle release](rollbacks/20261120210000_issue_release_committed.md#rolling-back-idle-release)).
-The SQL was run on 2026-11-15 at 17:51Z against PostgreSQL 18.6, on a scratch database that `internal/store`'s own migration step (`store.apply`) took through 20261113181500, leaving 143 versions recorded, and that then held one root at `admitted` whose architect claim stood with no architect `phases` row.
-`Migrate` then applied the upgrade, the claim handshake, dispatch://INFRA-3274's 20261114031356_merge_queue_removal and the mark, and left 147 versions recorded, the highest 20261114061900, with the architect's row and claim at entry 1, the row unmarked, and two marks.
-After it the architect's claim was written given entry 2 with a handshake of that entry, queued and confirmed, the architect's row was written at entry 2 carrying a resume's task marked to be sent as written, and one unsent `architect-stalled` wake was written into the outbox.
-This block's first run printed `BEGIN`, `ALTER TABLE`, `DELETE 1`, four `ALTER TABLE`s, `DELETE 1`, `DELETE 1`, `DELETE 1`, `DROP TABLE`, `DELETE 1` and `COMMIT`.
-Its rerun printed `BEGIN`, `NOTICE:  column "entry_verbatim" of relation "phases" does not exist, skipping`, `ALTER TABLE`, `DELETE 0`, `NOTICE:  column "handshake_entry" of relation "claims" does not exist, skipping` and the same `NOTICE` for each of the other three handshake columns, each followed by `ALTER TABLE`, then `DELETE 0`, `DELETE 0`, `DELETE 0`, `NOTICE:  table "architect_stalled_notices" does not exist, skipping`, `DROP TABLE`, `DELETE 0` and `COMMIT`.
-The phase entry's block then printed `BEGIN`, three `ALTER TABLE`s, `UPDATE 0`, six `ALTER TABLE`s, `DELETE 1` and `COMMIT`, and all three runs exited 0.
-After them the store reported 20261114031356 with 142 versions recorded:
-that is dispatch://INFRA-3274's 20261114031356_merge_queue_removal, the highest row neither block touches (`internal/admit`'s `TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward`).
-Neither `architect_stalled_notices` nor the wake stood, the claims table held no `handshake_` column, and the architect's `phases` row stood without `entry_verbatim` and the entry columns and its claim without `given_entry` and `served_entry`.
-Running `Migrate` again applied five migrations, 20261111225552, 20261113181500, 20261113182000, 20261114020537 and 20261114061900, and the store reported 20261114061900 with 147 versions recorded, the architect's row and claim at entry 1 again and the row unmarked, its two marks again at the root's generation, and its claim with no handshake.
-The counts are those of the 147 migrations the tree of that run carried.
-A migration added after it that neither block touches adds one to every count from the step that applies it, and the store reports it after the two blocks only where its version is above 20261114031356.
-Every migration recorded above 20261114031356 that neither block deletes stays standing, and the store reports the highest version it records after the two blocks (`schemaVersion` in `internal/store/store.go`);
-the ways back of the later releases in [`docs/rollbacks/`](rollbacks/README.md) each delete no version row but their own migration's, where they delete one.
-`internal/admit`'s `TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward` holds the store to it:
-after the two blocks the store records every migration this tree embeds but the five the blocks delete (`leftStanding`, against the five versions the test writes in `wayBackVersions`), and reports the highest of them.
-The test runs no way back but the two blocks.
-A later release whose rollback runs a way back before the two blocks says so in its migration's file in [`docs/rollbacks/`](rollbacks/README.md).
-
-To roll a release at contract 94 back to contract 87, stop the daemon and run the eleven statements below.
-On a store that a release at contract 146 migrated, run the contract 146 block above first; on one that cybermonklabs/legion#3995 migrated, its four statements before that block; on one that cybermonklabs/legion#4115 migrated, the three statements of [Rolling back the project pause](rollbacks/20261115194357_project_pause.md#rolling-back-the-project-pause) after those four statements and before that block, once that section's first two steps are done; and on one that cybermonklabs/legion#4464 migrated, its own block after those four statements and before that block.
-On a store that cybermonklabs/legion#4598 migrated, run that release's one statement ([Rolling back the release that fences each value of the copy of Dispatch's issues](rollbacks/20261120055717_dispatch_issue_value_sequences.md#rolling-back-the-release-that-fences-each-value-of-the-copy-of-dispatchs-issues)) before every one of these, on one that cybermonklabs/legion#4581 migrated, the way back in the header of its `20261120042902_claim_agent_resume_generation.up.sql` before every one of these too, and on one that cybermonklabs/legion#4573 migrated, the statement of [Rolling back the release that lets the owning architect's status stand](rollbacks/20261120012547_set_back_observed_seq.md#rolling-back-the-release-that-lets-the-owning-architects-status-stand) before every one of these too, each with the daemon stopped and before the earlier image is pinned.
-Those three touch no row in common, so any of them runs first.
-Every store that cybermonklabs/legion#3995's release migrated is such a store on all three counts, since that release carries #4598, #4581 and #4573.
-On a store that the release that closes an issue when its checks pass migrated, run the two blocks of [Rolling back the release that closes an issue when its checks pass](rollbacks/20261201223437_done_by_checks.md#rolling-back-the-release-that-closes-an-issue-when-its-checks-pass) before every one of these, those three included, with every project's daemon stopped.
-The eleven statements, after that block where it runs, leave the store at the earlier release's schema, but for what the later migrations that the list in [`docs/rollbacks/`](rollbacks/README.md) leaves standing added, and the store then reports its highest recorded row (`schemaVersion` in `internal/store/store.go`): the earlier release's own version, 20261112180548, on a store the release at contract 94 migrated, which records it above this migration's own 20261111225552, and else the highest of the migrations the list in [`docs/rollbacks/`](rollbacks/README.md) leaves standing that the store records, since neither block deletes a version row but its own and the way back of each later release deletes none but its own migration's, where it deletes one.
-#4194's release adds one statement that changes no version, the strip of `wakeDetail` from each queued start in [Rolling back idle release](rollbacks/20261120210000_issue_release_committed.md#rolling-back-idle-release), which runs after its daemon stops and before the earlier image starts.
-
-```sh
-PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 <<'SQL'
-begin;
-alter table phases add column if not exists assignment text not null default '';
-alter table claims add column if not exists serving_assignment text not null default '';
-alter table pending_task_deliveries add column if not exists assignment text not null default '';
-update outbox set payload = payload - 'entry' - 'resendEntry'
-where kind = 'supervise' and (payload ? 'entry' or payload ? 'resendEntry');
-alter table phases drop column if exists entry;
-alter table phases drop column if exists entry_task;
-alter table phases drop column if exists entry_raised_at;
-alter table claims drop column if exists given_entry;
-alter table claims drop column if exists served_entry;
-alter table pending_task_deliveries drop column if exists entry;
-delete from schema_version where version = 20261111225552;
-commit;
-SQL
-```
-
-It prints `BEGIN`, three `ALTER TABLE`s, `UPDATE <n>`, six more `ALTER TABLE`s, `DELETE 1` and `COMMIT`;
-a rerun prints a `NOTICE` for each of the nine columns it finds as it means to leave them, the same `ALTER TABLE`s, `UPDATE 0`, `DELETE 0` and `COMMIT`, and changes nothing.
-The three `add column`s come first because the earlier release cannot read the claims table without them:
-its claim read names `serving_assignment` (`claimSelect` in `internal/store/claims.go` at contract 87), so every claim read fails and its supervisor loads nothing.
-The `update` is owed for the same reason.
-This release writes `entry` into a supervise start's payload and `resendEntry` onto a start that resends an entry, the earlier release knows neither key and decodes an outbox payload strictly (`record.DecodeOutboxPayload`, `DisallowUnknownFields`), and its `record.Postgres.RoleRuns` decodes every supervise row of every issue an admission pass reads, so a row left carrying either key fails to decode for ever:
-the runner retries it on its backoff, and every admission pass of its issue fails with it.
-It leaves `assignment` on those payloads where it is, since the earlier release mints that token again at each role's next start and this release still reads the field.
-The six drops and the deleted row are owed to the roll-forward rather than to the earlier release, which reads none of the six columns:
-together they re-arm the migration, so the newer image's `Migrate` runs the file again (`versionRecorded` in `internal/store/store.go` decides each migration on its own row) and fills the entries afresh from the tokens the earlier release kept current while it ran.
-What that second fill costs is the numbering:
-every role the earlier release had handed work is at entry 1 again, whatever entry it stood at before the rollback, and `entry_raised_at` reads the moment of the roll-forward.
-What a role is owed is the difference between its own two numbers, both written by that one run, so that difference reads no entry from before the rollback.
-One reader does compare an entry across it: the reviewer's review names the entry of its round in its Legion footer, so a review from before the rollback that names entry 1 and is applied after the roll-forward, such as one whose webhook was lost and that the daemon's read of the pull request's reviews takes up, can match the reviewer's row at entry 1 again.
-Such a match moves the reviewed commit only for a review of the reviewer's own session that names the pull request's current head, so the commit it records is one that this session read, and the fresh numbering costs no more than that and the history it does not keep.
-Zeroing the six columns and leaving the row standing would cost more than that:
-the migration would never run again, and a role whose task the earlier release lost while it ran would read 0 against 0, owed nothing and swept nothing, holding its slot with nobody at work on it until a person noticed.
-The re-arm needs nothing of the other rows:
-`store.apply` decides each migration on its own row, so the deleted row leaves 20261111225552 unapplied whatever version stands highest.
-What the block does need is that no migration recorded after this one builds on the six columns it drops.
-Such a migration keeps its own row through the `delete`, so it never runs again, while the drops take with them whatever it built on those columns, an index or a constraint on `phases.entry`, say:
-reverse such a migration by its own way back first, and run this block after it.
-A migration recorded after the list's last guide entry, [`20261202072600_task_copies`](rollbacks/20261202072600_task_copies.md), writes its entry, and its release's rollback section where it has one, in a file of its own under [`docs/rollbacks/`](rollbacks/README.md), not in this guide.
-The migrations recorded above this one are those in [`docs/rollbacks/`](rollbacks/README.md).
-Each migration recorded after 20261202072600_task_copies has its entry in a file of its own, [`docs/rollbacks/<migration>.md`](rollbacks/README.md), and those files, in name order, are the rest of the list in [`docs/rollbacks/`](rollbacks/README.md).
-Each migration recorded above the phase entry has its entry in a file of its own in [`docs/rollbacks/`](rollbacks/README.md), named for the migration.
-The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`, whose header carries this same block;
-where that file carries another identifier in the release you roll back from, use that one.
-The SQL was run on 2026-11-13 at 04:00Z against PostgreSQL 18.6, on a scratch database that `internal/store`'s own `Migrate` took to the head of the branch the run was made on, as that head stood at that time, applying 133 migrations and leaving 133 versions recorded, the highest 20261112180548, and that held four outbox rows:
-two supervise starts carrying `entry`, one of them `resendEntry` beside it, a supervise row carrying neither, and a `notice` row carrying an `entry` key of its own.
-The first run printed `BEGIN`, three `ALTER TABLE`s, `UPDATE 2`, six `ALTER TABLE`s, `DELETE 1` and `COMMIT`, and the second printed the nine `NOTICE`s with their `ALTER TABLE`s, `UPDATE 0`, `DELETE 0` and the same `COMMIT`; both exited 0.
-After them the three assignment columns stood, none of the six entry columns did, `claims.leak_check_cause` still stood, `schema_version` held 132 rows with none of 20261111225552 and its highest still at 20261112180548, the two supervise payloads had lost both keys and kept every other key they carried — the `assignment` the second of them carried among them — and the `notice` row kept its own `entry`.
-Running `Migrate` again then applied that one migration a second time, reporting one migration applied: the six entry columns stood on the three tables again, the three assignment columns were dropped again, and `schema_version` held 133 rows, 20261111225552 among them and 20261112180548 still the highest.
+Contract 123, cybermonklabs/legion#3793, has no section of its own here either: the header of its migration, `20261113090512_phase_entry_moved_back.up.sql`, gives its steps, which are none at the rollback and one statement before a roll-forward across it.
+A rollback past the release whose owner's plan picks the steps, the release that rates each plan, the release that records each step or the release whose deployment defines roles also takes the non-SQL steps of that release's own rollback page.
+The phase entry's way back is the last paragraph of the header of `20261111225552_phase_entry.up.sql`.
+It restores the assignment columns the earlier release reads, strips the entry keys that release refuses, drops the entry columns and deletes its own version row so the roll forward fills the entries again.
+The header of `20261114061900_phase_entry_verbatim.up.sql` carries the shared way back for that migration and `20261113181500_architect_stalled_notices`, `20261113182000_architect_entry_upgrade` and `20261114020537_claim_entry_handshake`; their headers explain what the rollback loses and what their re-armed migrations reconstruct at the roll forward.
+To roll contract 146 back to contract 144, run only the ways back printed for that target: it keeps the phase entry.
 
 **Rolling back or recovering controller publication.**
 
@@ -3530,7 +3458,7 @@ Every image at contract 285 comes after cybermonklabs/legion#5482, the release a
 #5482 adds no store migration and no `legion.yaml` key, so a rollback to contract 284 or below takes no step for it.
 Every image at contract 284 comes after cybermonklabs/legion#5488, the release at contract 283 in which a P0 issue starts outside the admission cap, under a P0 bound set live, which this release carries too.
 #5488 adds the store migration `20261125181828_p0_bound` and the `legion.yaml` key `admission_p0_bound`.
-A rollback to contract 283 keeps that migration and that key; a rollback below it takes no step for the migration, which carries no way back (its line among the migrations the contract 87 rollback above lists), and takes the key out of `legion.yaml` before its earlier image is pinned, as the keys below say, and after it every P0 issue waits for a slot under the cap again.
+A rollback to contract 283 keeps that migration and that key; a rollback below it takes no step for the migration, which carries no way back, and takes the key out of `legion.yaml` before its earlier image is pinned, as the keys below say, and after it every P0 issue waits for a slot under the cap again.
 The rollback image carries cybermonklabs/legion#5487 too, the release in which the daemon replaces its controller's session when that session keeps failing or gets old, which merged after #5488 at contract 283.
 #5487 adds the store migration `20261125021636_claim_session_run` and the `legion.yaml` keys `controller_turn_bound_minutes` and `controller_session_max_age_hours`.
 A rollback to an image that carries #5487 keeps that migration and those keys; a rollback to an image before it, the #5488 image and every image below contract 283 among them, takes no step for the migration, which carries no way back either, and takes both keys out of `legion.yaml` before that image is pinned, as the keys below say.
@@ -3547,7 +3475,7 @@ Run its statements after this release's own block restores `phases.entry_verbati
 A rollback to contract 280 keeps those migrations; a rollback below it takes the steps for those two in [Rolling back the release that keeps no saved workspace](rollbacks/20261123050533_idle_release_keeps_no_workspace.md#rolling-back-the-release-that-keeps-no-saved-workspace).
 #5505 adds the store migration `20261125223008_claim_held_for` and no `legion.yaml` key.
 A rollback to contract 279 keeps `claims.held_for` and the supervise outbox key `decided`.
-A rollback below contract 279 leaves that column in place and removes the outbox key as described in the migration list of [`docs/rollbacks/20261125223008_claim_held_for.md`](rollbacks/20261125223008_claim_held_for.md).
+A rollback below contract 279 leaves that column in place, and the way back in the header of `20261125223008_claim_held_for.up.sql` takes the outbox key off.
 Every image at contract 279 comes after cybermonklabs/legion#5566, the release at contract 278 that gives message wakes priority.
 #5566 adds the store migration `20261125163328_message_wake_pacing` and no `legion.yaml` key, so a rollback to it takes none of its steps; a rollback below it runs the way back in that migration's header first, with every daemon of the database stopped.
 Every image at contract 278 comes after cybermonklabs/legion#5463, the release at contract 277 whose check report names its check, and after cybermonklabs/legion#5571, the release whose issue pod reserves 2 CPU and 8Gi by default, which merged after #5463 at that contract, and this release carries both.
@@ -3575,80 +3503,14 @@ So a rollback to a contract 287 image takes the steps of none of #4432, #5332, #
 The paragraphs below that name them are for a rollback below the contract each of them holds.
 #4273 adds no store migration, and its own section, [Rolling back below the release that guards the controller's pod's memory](rollbacks/sections/rolling-back-below-the-release-that-guards-the-controllers-pods-memory.md#rolling-back-below-the-release-that-guards-the-controllers-pods-memory), is for a rollback below it.
 Take the steps in this order.
-First, run the four reads of the first item of the list below until none returns a row, which leaves this release's daemon stopped.
-Then run this release's own statements: the block below and the three updates of the list after it.
-Re-pin the earlier image last.
-
-A rollback below contract 282 takes the statements of #4065's section, [Rolling back the release whose controller acts on agents and whose daemon tells a held role of a merge hold](rollbacks/20261115060739_claim_suspended_by_controller.md#rolling-back-the-release-whose-controller-acts-on-agents-and-whose-daemon-tells-a-held-role-of-a-merge-hold), after this release's own statements and before the earlier image is pinned, with this release's daemon stopped.
-They come after the four reads because their loop starts this release's daemon again, which can queue a `merge_holds_changed` row or an architect's `provider-errors` notice, and suspend another agent for the controller.
-They touch no row that this release's statements touch: those rewrite `phases`, the controller's relays of design decisions, `parked_decisions` and `readmitted_approvals`, and #4065's delete `merge_holds_changed` rows and `notice` rows of the kinds `merge-holds-changed` and `provider-errors`, and move each suspension the controller holds in `claims` to the operator.
-
-A rollback below contract 275 takes no step for #4392's migration, which carries no way back, since an earlier image names `issue_pod_disks` in no statement and leaves it standing.
-Before its earlier image is pinned, it takes `dispatch_token_broker` and `dispatch_token_transition_file` out of `legion.yaml` and names `dispatch_token_file` again: a release before 275 refuses both keys by name, and refuses a `dispatch_url` that is set without `dispatch_token_file`.
-A rollback below contract 256 takes no step for #5349 or #5372, and a rollback below contract 250 none for #5365: their migrations carry no way back, since an earlier image names none of the columns they add.
-A rollback to an image before #4869, the #4960 image and every image below contract 246 among them, takes the steps of [Rolling back the release that keeps no saved workspace](rollbacks/20261123050533_idle_release_keeps_no_workspace.md#rolling-back-the-release-that-keeps-no-saved-workspace) too, in two parts.
-Its drain of the outbox, until `select count(*) from outbox where kind = 'issue_bundle' or payload ? 'turnStart'` prints 0, needs a running daemon to send those rows, so it runs while this release's daemon still runs: before the four reads, and again inside their loop, where that count is read beside the four reads and the loop ends only once the four return no row and the count prints 0, since each start of this release in the loop can queue such a row again.
-Only #4869's block runs after this release's own statements, before the earlier image is pinned and with every daemon that shares the database stopped: once this release's block has deleted the version row of 20261118073048, this release's daemon does not start without running that migration again, so nothing can drain the outbox after that block.
-A rollback to an image before #5303, the #5271 image and every image below contract 232 among them, runs the way back in the header of `20261123224717_members_owed.up.sql` after this release's own statements and before the earlier image is pinned, with every daemon that shares the database stopped.
-A rollback to a contract 232 image at or after #5303 takes no step for it: such an image reads `issues.members_owed` in every read of a record, as this release does (the migration's header).
-Neither way back touches a column, a table or a row that this release's statements touch: #4869's makes the saved workspaces' table of the release before it again and drops `idle_release_declines` and `issue_releases.turn_start`, and #5303's drops `issues.members_owed`, each deleting its own version row.
-
-A rollback below contract 228 takes the steps of #4590's section, [Rolling back the release that gives up on intake messages](rollbacks/20261120144241_intake_failures.md#rolling-back-the-release-that-gives-up-on-intake-messages), after this release's own statements and before the earlier image is pinned, with the daemon of each project that rolls back stopped.
-They delete the project's unsent `intake-gave-up` controller notices, which an image before 228 refuses at every attempt, and its open failures, whose messages such an image applies without telling the table, so that the roll forward would give each up as passed; they leave the three tables of `20261120144241_intake_failures` and its version row standing, which such an image never reads.
-They come after the four reads because their loop starts this release's daemon again, which can queue such a notice and open such a failure, and they touch no row that this release's statements touch: those rewrite the controller's relays of design decisions, `parked_decisions` and `readmitted_approvals`.
-
-An image at contract 220 comes before or after cybermonklabs/legion#5278, the release that drops a claim's last start failure once its agent comes up, which merged after #4930 at that contract and which this release carries too.
-#5278's store migration, `20261123212127_claim_start_failure_after_ready`, empties `claims.last_start_failure` on every claim stored ready, working or idle, and carries no way back, since an earlier image reads an empty start failure as none recorded.
-So a rollback below contract 228 to a contract 220 image before #5278, the #4930 image among them, takes no step for it, and neither does a rollback below contract 220.
-
-A rollback below contract 220 takes the steps of #4930's section, [Rolling back the release whose experiment sets how each issue is done](rollbacks/20261123165139_experiment_assignment_plan.md#rolling-back-the-release-whose-experiment-sets-how-each-issue-is-done), after this release's own statements and before the earlier image is pinned.
-That section asks one step: take `plan` out of every arm of `legion.yaml` that names it, or the experiment out of the file, since an image before 220 refuses the key by name and does not start.
-It asks no statement and names no queued row to delete: the column its migration adds, `experiment_assignments.plan`, stands, and an earlier image names it in no statement.
-A rollback below contract 219 takes that step too, beside the steps the paragraphs below give it.
-
-An image at contract 219 comes before or after #5161.
-A rollback to a contract 219 image that carries #5161 takes none of its steps.
-A rollback to an image before #5161, the #4611 image and every image below contract 219 among them, also takes the three steps of [Rolling back the release that runs a task's steps in any order](rollbacks/sections/rolling-back-the-release-that-runs-a-tasks-steps-in-any-order.md#rolling-back-the-release-that-runs-a-tasks-steps-in-any-order).
-Its steps then come in this order.
-First, while this release still runs, take #5161's first step: read each task in another order than today's, and roll back only once the read lists no row.
-Then run the four reads until none returns a row, which leaves this release's daemon stopped, and then this release's own statements.
-Then, with the daemon still stopped, take #5161's third step, the delete of the hook prompts the release before refuses.
-Before you pin the earlier image, take #5161's second step: make `legion.yaml` one that image takes.
-Re-pin the earlier image last.
-The delete comes after the four reads because their loop starts this release's daemon again, which can queue such a hook prompt, and it deletes only `hook_prompt` rows, which no statement of this release touches.
-
-A contract 217 image comes before or after cybermonklabs/legion#4903, the release that keeps the sequence of the newest applied issue fact in the copy of Dispatch's issues, which merged after #4273 at that contract and which every contract 219 image and this release carry.
-A rollback below contract 219 to a contract 217 image that carries #4903 takes none of its steps, since that image reads and writes what #4903's migration adds, as this release does.
-A rollback below contract 219 to an image before #4903, the #4273 image and every image below contract 217 among them, also runs #4903's way back, the transaction that closes the header of `20261121170714_dispatch_issue_applied_seq.up.sql`, under the conditions that migration's line among the migrations the contract 87 rollback above lists gives: every daemon that shares the database stopped, not only this release's, and before the earlier image is pinned.
-Its steps then come in this order.
-First, run the four reads until none returns a row, which leaves this release's daemon stopped.
-Then run this release's own statements.
-Then stop every other daemon that shares the database and run #4903's way back.
-Re-pin the earlier image last, for every daemon that shares the database.
-The way back comes after the four reads because their loop starts this release's daemon again, and it touches no row that this release's statements touch.
-Where the steps of #4611, #4273, #4979 or #3995 below run too, #4903's way back still comes after this release's own statements and before the earlier image is pinned.
-#4903's way back and #4611's touch no column and no row in common, so either of them runs first.
-
-A rollback below contract 219 takes the steps of #4611's section too, [Rolling back the release whose owner's plan picks the steps](rollbacks/20261117034837_issue_plans.md#rolling-back-the-release-whose-owners-plan-picks-the-steps), after this release's own statements and before the earlier image is pinned.
-Its way back runs with every project's daemon on the database stopped, not only this release's, once for each project, so stop every other daemon that shares the database before it, and re-pin the earlier image for every one of them.
-It comes after the four reads, as #4903's way back does, because their loop starts this release's daemon again, which can queue rows that the way back deletes.
-Its block drops `phases.step_task`, `phases.step_place` and the tables `issue_plans`, `plan_tasks` and `plan_steps`, deletes the queued rows of its three notice kinds and of `step_stop`, clears its two hold reasons on `issues` and deletes the version row of 20261117034837.
-This release's own block puts `phases.entry_verbatim` back, drops `phases.entry_awaiting` and deletes the version row of 20261118073048 alone, so it touches none of those columns, tables, rows or version rows: the two blocks share only the tables `phases`, where they name different columns, and `schema_version`, where they delete different rows.
-This release's three updates touch none of them either: they rewrite the controller's relays of design decisions, `parked_decisions` and `readmitted_approvals`, and #4611's block deletes no relay of a design decision and names neither table.
-
-A rollback below contract 217 takes the steps of #4273's section after this release's statements, before its earlier image is pinned: it takes `controller_pod` out of `legion.yaml` and deletes the unsent `memory-guard-kill` notices, rows that no statement of this release touches.
-A microVM controller pod then returns to gVisor at that image's first launch that replaces it ("Rolling back" in [Pods in microVMs](#pods-in-microvms)).
-#4979, the release that asks the merger to merge the base forward, and #3995, the release that tells a holder of an approved new version, are the two releases that merged at contract 213 after cybermonklabs/legion#4553, the release that reports a repository cache out of room to the controller.
-A rollback below contract 219 to an image before #4979 also runs the block of [Rolling back the release that asks the merger to merge the base forward](rollbacks/sections/rolling-back-the-release-that-asks-the-merger-to-merge-the-base-forward.md#rolling-back-the-release-that-asks-the-merger-to-merge-the-base-forward), with this release's daemon stopped and before that image is pinned, and that block touches no row that this release's statements touch.
-A rollback below contract 219 to an image before #3995, the #4553 image among them, takes the steps of #3995's section too ([Rolling back the release that tells a holder of an approved new version](rollbacks/20261119203047_design_news.md#rolling-back-the-release-that-tells-a-holder-of-an-approved-new-version)), since such an image refuses or misreads rows that #3995 writes.
-Its steps then come in this order.
-First, while this release still runs, take the steps that #3995's section asks for before the rollback.
-Then run the four reads until none returns a row, then #3995's four statements, and after them this release's own.
-Re-pin the earlier image last.
-The four reads come before #3995's statements because each start of this release in their loop can queue rows that those statements take out.
-#3995's fourth statement takes the news off every pending task, and with it what marks a resume task this release has not sent: run before the reads are empty, it would leave such a task's text as the news alone, which the fourth read then misses and the earlier release sends without the resume.
-Run after them, it meets only resume tasks this release has already written, each holding the resume text with the news after it, and the earlier release sends that text as it stands.
-The two sets of statements touch no row in common.
+First, while this release still runs, take the steps each crossed release asks for before a rollback: let tasks in an unsupported order finish or change their plans, park trees whose criteria the earlier release would not gate, and resume a paused project.
+Where the rollback crosses the release that keeps no saved workspace, drain its outbox as [its rollback page](rollbacks/20261123050533_idle_release_keeps_no_workspace.md#rolling-back-the-release-that-keeps-no-saved-workspace) says before the four reads below, and read that drain count inside their loop too.
+Then run the four reads of the first item below until none returns a row, which leaves this release's daemon stopped.
+Each restart in that loop can queue rows again, so no way back runs before the loop ends.
+Stop every other daemon of the database, then run the ways back [the command prints](#the-ways-back-a-rollback-runs), in that order, including this release's own ways back.
+Take the supplemental steps of each crossed release's rollback page too, such as deleting hook prompts whose move the earlier release refuses and clearing controller publication's binding.
+Make `legion.yaml` one the earlier image takes, as the keys below say, and re-pin that image last for every daemon of the database.
+A rollback past the controller memory guard also takes `controller_pod` out of `legion.yaml`; a microVM controller pod returns to gVisor at that image's first launch that replaces it ([Pods in microVMs](#pods-in-microvms)).
 
 This release adds no `legion.yaml` key.
 The contract 287 image reads the keys that contracts 213, 217, 219, 220, 232, 275, 282 and 283 added: the decided capability name `repository-cache-room`, `runtime.kubernetes.memory_guard.controller_pod`, `projects.<KEY>.default_steps`, `projects.<KEY>.experiments.<name>.variants[].plan`, `github_graphql_share`, `dispatch_token_broker`, `dispatch_token_transition_file`, `runtime.kubernetes.pod.controller_service_account`, `admission_p0_bound`, `controller_turn_bound_minutes`, `controller_session_max_age_hours`, `runtime.kubernetes.repository_cache.bucket` and `runtime.kubernetes.repository_cache.service_account`.
@@ -3656,6 +3518,7 @@ The contract 228, 246, 250, 256, 276, 277, 278, 279, 280, 281, 284, 285, 286 and
 Contract 283's keys came in three releases, in this order: #5488 added `admission_p0_bound`, #5487 the two controller keys, and cybermonklabs/legion#5615, the release that serves repository cache packs from Cloud Storage, the two `runtime.kubernetes.repository_cache` keys.
 A rollback to a contract 283 image before #5615 takes the two `runtime.kubernetes.repository_cache` keys out of `legion.yaml` before that image is pinned, a rollback to one before #5487, the #5488 image among them, takes the two controller keys out too, and a rollback below contract 283 takes `admission_p0_bound` out as well, since each such image refuses a key it does not know by name.
 A rollback below contract 282 takes `runtime.kubernetes.pod.controller_service_account` out of `legion.yaml` before its earlier image is pinned, as #4065's section says, since a release before 282 refuses the key by name.
+A rollback below contract 275 takes `dispatch_token_broker` and `dispatch_token_transition_file` out of `legion.yaml` and names `dispatch_token_file` again before its earlier image is pinned: a release before 275 refuses both keys by name, and refuses a `dispatch_url` that is set without `dispatch_token_file`.
 cybermonklabs/legion#5294, the release that reads the merge state of a base push's pull requests in one GraphQL query a page, added `github_graphql_share` at contract 232, after #5271 and before #5303, so a rollback to an image before #5294, the #5271 image and every image below contract 232 among them, takes `github_graphql_share` out of `legion.yaml` before that image is pinned, since such an image refuses the key by name and does not start.
 A rollback below contract 220 takes `plan` out of every arm of `legion.yaml` that names it before its earlier image is pinned, as #4930's section says, since a release before 220 refuses the key by name.
 A rollback below contract 219 takes `projects.<KEY>.default_steps` out of `legion.yaml` before its earlier image is pinned, as #4611's section says, since a release before 219 refuses the key by name.
@@ -3678,31 +3541,9 @@ Its keep of a re-admission's approval over a row this release kept leaves `readm
 Its write of a claim leaves `claims.update_repository` and `claims.update_repository_round` as they stood, through the end of an update round this release opened and the open of the claim's next round, and when this release is pinned again it reads that name for the round it was written with alone, so it reads that next round as one that recorded no repository.
 It leaves `claims.working_repository` and `claims.working_repository_incarnation` as they stood too, and its relaunch of a claim records a process of another incarnation beside them, so when this release is pinned again it reads that claim as one whose process no launch of its own recorded a repository for, and sends that process each task with the working copy line the task was composed with until this release launches the claim.
 
-```sh
-psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1 <<'SQL'
-begin;
-alter table phases add column if not exists entry_verbatim boolean not null default false;
-alter table phases add column if not exists entry_awaiting jsonb;
-update phases set entry_verbatim = true where entry_awaiting is not null;
-alter table phases drop column entry_awaiting;
-delete from schema_version where version = 20261118073048;
-commit;
-SQL
-```
-
-It prints `BEGIN`, `ALTER TABLE`, a `NOTICE` that `entry_awaiting` already exists beside the second `ALTER TABLE`, `UPDATE <n>` for the entries a resume raised, `ALTER TABLE`, `DELETE 1` and `COMMIT`;
-a rerun prints a `NOTICE` that `entry_verbatim` already exists beside the first `ALTER TABLE`, the second `ALTER TABLE`, `UPDATE 0`, `ALTER TABLE`, `DELETE 0` and `COMMIT`, and changes nothing.
-Without it the earlier release does not run: its phases read and write name `phases.entry_verbatim`, which 20261118073048_phase_entry_awaiting drops, so each fails on the missing column, and every admission pass fails with them.
-The first `alter table` puts that column back at the default it was added with, and the `update` marks each entry a resume raised, so that release sends the task the row keeps as written, as it did before this release.
-The `drop` and the `delete` are owed to the roll-forward: with the column dropped and the row deleted, `Migrate` runs 20261118073048 again, whose first statement would fail on a column left standing.
-The second `alter table` is what lets the block run twice: on a store it already ran on, it adds the column back empty, the `update` marks nothing and the `drop` takes the column away again.
-What the block costs is the wait on each entry a resume raised before it: the roll-forward gives each such entry the empty wait, as it gives an entry of the earlier release.
-A rollback below contract 146 runs this block first and that contract's block after it, which drops `phases.entry_verbatim` again.
-The header of `20261118073048_phase_entry_awaiting.up.sql` carries this same block, and `internal/store`'s `TestThePhaseEntryAwaitingMigrationKeepsAResumesEntryAndItsWayBackPutsTheMarkBack` runs the header's copy twice.
-The SQL was run on 2026-11-18 at 08:00Z against PostgreSQL 18.6, on a scratch database at 20261118073048 holding three `phases` rows: an architect entry the earlier release had marked, which the migration gave the empty wait, an architect entry carrying a changes request's wait, and a planner's entry with none.
-The first run printed `BEGIN`, `ALTER TABLE`, `NOTICE:  column "entry_awaiting" of relation "phases" already exists, skipping`, `ALTER TABLE`, `UPDATE 2`, `ALTER TABLE`, `DELETE 1` and `COMMIT`, and the second printed `BEGIN`, `NOTICE:  column "entry_verbatim" of relation "phases" already exists, skipping`, `ALTER TABLE`, `ALTER TABLE`, `UPDATE 0`, `ALTER TABLE`, `DELETE 0` and `COMMIT`; both exited 0.
-After them both architect rows were marked and the planner's was not, no `entry_awaiting` column stood, and the store reported 20261116165926.
-Applying the migration again then gave both architect rows the empty wait and left the planner's null.
+This release's way back is the last paragraph of the header of `20261118073048_phase_entry_awaiting.up.sql`.
+It restores `phases.entry_verbatim`, marks entries a resume raised, drops `entry_awaiting` and deletes its version row so the roll forward can run it again.
+`internal/store`'s `TestThePhaseEntryAwaitingMigrationKeepsAResumesEntryAndItsWayBackPutsTheMarkBack` runs that block twice.
 
 Going back costs five things, and the first three need a step before the earlier image is pinned: without it the first two lose work, and the third has this release, pinned again, ask a kept decision about another review than its own, or a kept approval about another document.
 
@@ -3748,57 +3589,26 @@ Going back costs five things, and the first three need a step before the earlier
 - A design decision's relay to the controller that this release queued and has not sent reaches the controller without this release's ask of it, or not at all.
   The earlier release refuses a `controller_notice` row that carries `review` or `artifact` by the same strict decode, and retries it on its backoff until this release runs again.
   Letting this release run does not end such a row as it ends the rows above, because the row waits for as long as no session holds the controller's claim.
-  So once the four reads above return none, with this release's daemon still stopped and before the earlier image is pinned, run this statement, which takes both keys off every such row:
-
-  ```sql
-  update outbox set payload = payload - 'review' - 'artifact'
-   where kind = 'controller_notice' and (payload ? 'review' or payload ? 'artifact');
-  ```
-
-  It prints `UPDATE <n>` for the relays it rewrote, and a rerun prints `UPDATE 0` and changes nothing.
+  Once the four reads above return none, the way back in the header of `20261112215432_delivery_resume.up.sql` takes both keys off every such row.
   What it costs is the ask at the publish: the earlier release publishes each rewritten relay as it did before this release, without asking whether the person's approval followed it, so a changes request the person has approved since reaches the controller as standing.
   When this release is pinned again, a rewritten relay, like every relay and design decision's notice the earlier release queued, carries no mark and no document, so the publish of one that relays a changes request asks at its version alone, as the architect's delivery asks such a notice: an approval of that version or a later one, of whichever document the gate then holds, can answer it.
   Every other relay is published as it is, as it was before this release.
-  The SQL was run on 2026-11-20 at 14:29Z against PostgreSQL 18.6, on a scratch database that `internal/store`'s own `Migrate` took to the head of the branch the run was made on, as that head stood at that time, applying 166 migrations, the highest 20261120055717, and that held three outbox rows: a `controller_notice` relaying a changes request with `review` and `artifact`, a `controller_notice` relaying an answer with neither, and a `notice` of an approval carrying both.
-  The `notice` read printed that notice's row on each of its two runs, the `update` printed `UPDATE 1` and then `UPDATE 0`, and all four runs exited 0.
-  After them the changes request's relay had lost both keys and kept every other key it carried, the answer's relay was as it was written, and the `notice` row kept its `review` and `artifact`, which the read is there to find.
 
 - A spec decision or a re-admission's approval that the earlier release keeps over one this release kept is asked, once this release is pinned again, about the review or the document this release kept.
   The earlier release keeps a decision by an upsert on the issue and the reference (`AddParkedDecision` in its `record/store.go`), which writes the decision, its actor and its time over the row already there and names none of `parked_decisions.seq`, `parked_decisions.artifact` and `parked_decisions.version`.
   So a later decision it keeps over a row this release kept stands beside the sequence, the document and the version of the earlier review.
   This release, pinned again, asks such a row of that document, at that sequence and at that version: a changes request beside the document of an earlier review is told as standing after the person approved the document the gate has moved to, one beside an earlier review's sequence can be ordered before an approval the person gave before it, and read as answered by that approval, and one beside an earlier review's lower version is read as answered by an approval of any version above that one, the version the request reviewed included.
-  So once the four reads above return none, with this release's daemon still stopped and before the earlier image is pinned, run this statement too, which clears the three columns on every row that holds any of them:
-
-  ```sql
-  update parked_decisions set seq = null, artifact = '', version = null where seq is not null or artifact <> '' or version is not null;
-  ```
-
-  It prints `UPDATE <n>` for the kept decisions it cleared, and a rerun prints `UPDATE 0` and changes nothing.
-  The earlier release reads none of the three columns, so the statement changes nothing that release does.
+  Once the four reads above return none, the way back in the header of `20261112215432_delivery_resume.up.sql` clears those three columns.
+  The earlier release reads none of them, so that changes nothing the release does.
   What it costs comes once this release is pinned again: each kept decision is asked by its time alone, at the version the gate holds approved and with no document, as a row the earlier release keeps is, so an approval of whichever document the gate then holds, later by that time, can answer a changes request of a document the gate has left.
-  The SQL was run on 2026-11-21 at 15:52Z against PostgreSQL 18.6, on a scratch database that `internal/store`'s own `Migrate` took to the head of the branch the run was made on, as that head stood at that time, applying 167 migrations, the highest 20261120055717, and that held three `parked_decisions` rows: a changes request kept with `seq` 41 and an `artifact`, an approval kept with an `artifact` and no `seq`, and an answer on an ask kept with neither.
-  The first run printed `UPDATE 2` and the second `UPDATE 0`, and both exited 0.
-  After them all three rows held a null `seq` and the empty `artifact`, and every other column as it was written.
-  The earlier release's upsert of an approval over the changes request's row was run on the same database twice: before the statement, in a transaction that was rolled back, it left `seq` 41 and the request's `artifact` beside the approval, and after the statement it left a null `seq` and the empty `artifact`.
-  The statement now clears `version` too, which this release added after that run.
 
   - The earlier release keeps a re-admission's approval the same way, by an upsert on the root (`KeepReadmittedApproval` in its `record/store.go`), which writes the step and the two versions over the row already there and names no `readmitted_approvals.artifact`.
     So an approval it keeps over a row this release kept stands beside the document of the earlier approval, and this release, pinned again, asks the kept approval of that document.
     That changes the answer only where the step's gate holds an approval at exactly the kept version: while the step has no gate row the start names the kept approval whatever the column holds, and where the gate holds another version approved, or none, the start names it under neither.
     Where the gate holds that version approved, asked of the document of the earlier approval, an approval of that version on the document the step now holds is refused, so the architect's start does not name an approval the gate still holds.
-    So with the daemon still stopped and before the earlier image is pinned, run this statement as well, which clears that column on every row that holds one:
-
-    ```sql
-    update readmitted_approvals set artifact = '' where artifact <> '';
-    ```
-
-    It prints `UPDATE <n>` for the kept approvals it cleared, and a rerun prints `UPDATE 0` and changes nothing.
-    The earlier release reads no such column, so the statement changes nothing that release does.
+    The way back in the header of `20261122212816_readmitted_approval_artifact.up.sql` clears that column before the earlier image is pinned.
     With the column cleared, this release, pinned again, asks each kept approval of whichever document the gate then holds, as it asks a row kept before 20261122212816_readmitted_approval_artifact, so an approval of the kept version on the document the step now holds is named.
     What it costs comes once this release is pinned again: where the gate holds an approval at the kept version, an approval of that version on a document other than the one the person approved is named too.
-    The SQL was run on 2026-11-22 at 21:36Z against PostgreSQL 18.7, by the same throwaway Go test on the same scratch database, which held three `readmitted_approvals` rows: two kept with a document and one kept with none.
-    The first run's command tag was `UPDATE 2` and the second's `UPDATE 0`, and after them all three rows held the empty `artifact`, and every other column as it was written.
-    The earlier release's upsert of an approval over the first row was run twice, each time in a transaction that was rolled back: before the statement it left that row's document beside the new approval, and after it the empty `artifact`.
 
 - The correction itself stops.
   That release carries the write-once guard this one removes, so it refuses a changed repository as it always did, and a person's change in Dispatch reaches no running tree until this release is pinned again.
@@ -9560,14 +9370,14 @@ This is the last way out: no backstop is armed for the release's roles, and wher
 Stop the project's daemon, and read the release's mark:
 
 ```sh
-psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1 -c "select r.project, r.committed, p.id as released from issue_releases r left join pod_releases p on p.issue_release_id = r.id where r.issue = '<KEY>'"
+PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 -c "select r.project, r.committed, p.id as released from issue_releases r left join pod_releases p on p.issue_release_id = r.id where r.issue = '<KEY>'"
 ```
 
 Continue only where `committed` is `t`.
 Then run, with `<project>` set to the `project` that row names, which is the project as the claims table spells it:
 
 ```sh
-psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1 <<'SQL'
+PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 <<'SQL'
 begin;
 delete from outbox where kind = 'issue_release' and issue = '<KEY>'
   and exists (select 1 from issue_releases where project = '<project>' and issue = '<KEY>' and committed);
