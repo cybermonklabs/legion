@@ -434,10 +434,19 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 		ofIssues = " and h.issue = any($5::text[])"
 		args = append(args, issues)
 	}
+	// The unique open-hold index orders issues within a project. Keyset probes keep
+	// PostgreSQL from scanning other projects' open holds when its estimates are wrong.
 	// An ended hold older than since is needed only when its own pause has a late or owed resume.
-	candidates := `with candidate_holds as materialized (
-		select h.id from project_pause_pod_holds h
-			where h.project = $1 and h.ended_at is null` + ofIssues + `
+	candidates := `with recursive standing_holds as (
+		(select h.issue, h.id from project_pause_pod_holds h
+			where h.project = $1 and h.ended_at is null` + ofIssues + ` order by h.issue limit 1)
+		union all
+		select next.issue, next.id from standing_holds previous
+			cross join lateral (select h.issue, h.id from project_pause_pod_holds h
+				where h.project = $1 and h.ended_at is null and h.issue > previous.issue` + ofIssues + `
+				order by h.issue limit 1) next
+	), candidate_holds as materialized (
+		select id from standing_holds
 		union
 		select h.id from project_pause_pod_holds h
 			where h.project = $1 and h.ended_at > $2` + ofIssues + `

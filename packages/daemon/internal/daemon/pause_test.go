@@ -395,6 +395,15 @@ func TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch(t *testing
 			if got := r.count(`select count(*) from pod_resumes where issue = $1 and role = 'implementer' and pause_id = $2`, P, pause.ID); got != 1 {
 				t.Fatalf("P's worker's resumes held by pause %d = %d, want its wake marked with the pause", pause.ID, got)
 			}
+			// Complete the resumed worker's first turn before reading the round's bound.
+			// Its historical resume must still contribute the latest let-out.
+			r.ready(worker(P))
+			r.handle(worker(P), supervise.StreamTurnStart{Claim: worker(P)})
+			r.handle(worker(P), supervise.StreamTurnEnd{Claim: worker(P)})
+			testwait.Eventually(t, "the resumed worker's first turn to be recorded", func() bool {
+				return r.count(`select count(*) from pod_resumes where issue = $1 and role = 'implementer'
+					and pause_id = $2 and first_turn_at is not null`, P, pause.ID) == 1
+			})
 			if !letOut.After(resumedAt.Add(left)) {
 				t.Fatalf("P's worker was let out %s after the resume, want it past the %s the round had left of its grace at the pause",
 					letOut.Sub(resumedAt), left)

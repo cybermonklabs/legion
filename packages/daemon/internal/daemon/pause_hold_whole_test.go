@@ -50,4 +50,25 @@ func TestTheWholeDaemonKeepsPauseHoldsAndOwedLaunches(t *testing.T) {
 		t.Fatal("a role the pause owed a launch was not launched")
 	}
 	t.Logf("pause %d then %d: launches %s=%d %s=%d; sweep holds=%d", paused.ID, secondPause.ID, first, len(r.rt.launchesOf(first)), second, len(r.rt.launchesOf(second)), len(holds))
+	t.Run("queued claim keeps its pod", func(t *testing.T) {
+		r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = 8 })
+		issue := r.issue(1)
+		token := r.token(issue, claim.RoleImplementer)
+		r.seed(r.root(issue, phase.Implementing), r.running(issue, claim.RoleImplementer, supervise.StateIdle))
+		r.boot()
+		r.pauseProject()
+		r.awaitState(token, supervise.StateSuspended, "the pause stops the role")
+		r.resumeProject()
+		if !r.openPodHold(issue) { t.Fatal("the resumed pause did not leave its pod hold") }
+		if _, err := r.pool.Exec(r.ctx, `delete from pod_wake_backstops where issue = $1`, issue); err != nil { t.Fatal(err) }
+		if _, err := r.pool.Exec(r.ctx, `update claims set state = 'queued', suspended_by = '', locator = null,
+			updated_at = $2 where token = $1`, string(token), r.clock.Now().Add(-time.Hour)); err != nil { t.Fatal(err) }
+		r.advance(2 * pauseRigIdleMinutes * time.Minute)
+		if deleted, _ := r.rt.podReads(); len(deleted) != 0 { t.Fatalf("the queued claim's held pod was deleted: %v", deleted) }
+		if !r.openPodHold(issue) { t.Fatal("the queued claim's pause hold ended") }
+		if status, body := r.d.request(http.MethodGet, "/legion/v1/issues/"+issue+"/record", nil, false); status != http.StatusOK {
+			t.Fatalf("queued claim record route = %d %s", status, body)
+		}
+	})
+	t.Run("completed historical resume protects the round bound", TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch)
 }
