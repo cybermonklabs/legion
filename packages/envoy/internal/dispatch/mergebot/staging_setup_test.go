@@ -67,7 +67,17 @@ func setupEvidence(t *testing.T, r *stagingRig, setupStep, testFailure string, s
 		return map[string]any{"id": id, "check_run_url": fmt.Sprintf("https://api.github.com/repos/%s/check-runs/%d", stagingRepo, id), "name": name, "status": "completed", "conclusion": "failure", "steps": steps}
 	}
 	jobs := []any{job(501, "setup shard", setupStep), job(503, "ci-ok", "Judge every job of this run"), map[string]any{"name": "private-names", "status": "completed", "conclusion": "success"}}
-	if testFailure != "" && testFailure != "outside_cancel" {
+	if strings.HasPrefix(testFailure, "timeout_") {
+		timeout := job(501, "slow test", mergebot.FailedTargetsStep)
+		timeout["conclusion"] = "cancelled"
+		timeout["steps"] = []any{map[string]any{"name": mergebot.FailedTargetsStep, "status": "completed", "conclusion": "cancelled"}}
+		jobs = []any{job(503, mergebot.CIOKCheck, "Judge every job of this run"), map[string]any{"name": "private-names", "status": "completed", "conclusion": "success"}, timeout}
+		if testFailure == "timeout_sibling" {
+			jobs = append(jobs, map[string]any{"name": "cancelled sibling", "check_run_url": "https://api.github.com/repos/" + stagingRepo + "/check-runs/505", "status": "completed", "conclusion": "cancelled"})
+		}
+	} else if testFailure == "ci_only" {
+		jobs = []any{job(501, mergebot.CIOKCheck, setupStep), map[string]any{"name": "private-names", "status": "completed", "conclusion": "success"}, map[string]any{"name": "shard", "status": "completed", "conclusion": "success"}}
+	} else if testFailure != "" && testFailure != "outside_cancel" {
 		testJob := job(502, "test shard", mergebot.FailedTargetsStep)
 		if conclusion, changed := strings.CutPrefix(testFailure, "conclusion:"); changed {
 			testJob["conclusion"] = conclusion
@@ -97,12 +107,20 @@ func setupEvidence(t *testing.T, r *stagingRig, setupStep, testFailure string, s
 		case strings.HasSuffix(req.URL.Path, "/artifacts"):
 			var artifacts []any
 			for _, id := range []int{501, 502} {
-				if id == 501 && !setupFile || id == 502 && (testFailure == "" || testFailure == "outside_cancel" || strings.HasPrefix(testFailure, "conclusion:")) {
+				if id == 501 && !setupFile || id == 502 && (testFailure == "" || testFailure == "outside_cancel" || testFailure == "ci_only" || strings.HasPrefix(testFailure, "conclusion:") || strings.HasPrefix(testFailure, "timeout_")) {
 					continue
 				}
 				artifacts = append(artifacts, map[string]any{"id": id, "name": fmt.Sprintf("bazel-failed-%d", id), "size_in_bytes": zipped.Len(), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(zipped.Bytes()))})
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(artifacts), "artifacts": artifacts})
+		case req.URL.Path == "/repos/"+stagingRepo+"/check-runs/501/annotations":
+			if testFailure == "timeout_unread" {
+				w.WriteHeader(http.StatusForbidden)
+			} else {
+				_ = json.NewEncoder(w).Encode([]any{map[string]any{"message": "The job running on runner has exceeded the maximum execution time of 45 minutes."}})
+			}
+		case req.URL.Path == "/repos/"+stagingRepo+"/check-runs/505/annotations":
+			_, _ = w.Write([]byte("[]"))
 		case strings.HasSuffix(req.URL.Path, "/zip"):
 			http.Redirect(w, req, base+"/storage/failed", http.StatusFound)
 		case req.URL.Path == "/storage/failed":
@@ -117,7 +135,7 @@ func setupEvidence(t *testing.T, r *stagingRig, setupStep, testFailure string, s
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := &setupEvidenceReads{StagingReads: r.g, evidence: mergebotgithub.New(client), active: 100, jobReads: &jobReads}
+	g := &setupEvidenceReads{StagingReads: r.g, evidence: mergebotgithub.New(client).ForStaging(r.b.Log), active: 100, jobReads: &jobReads}
 	r.b.StagingGitHub = g
 	return g
 }

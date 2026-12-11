@@ -198,7 +198,7 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		"Ref": true, "RepositoryInstallation": true, "RequestDeadline": true, "SecondaryUntil": true,
 		"TokenScope": true, "UpdateCheckRunOutput": true,
 		"CommitTree": true, "CompleteCheckRun": true, "CheckRunsAt": true, "DispatchWorkflow": true,
-		"CancelWorkflowRun": true,
+		"CancelWorkflowRun": true, "CheckRunAnnotationMessages": true,
 	}
 	minting := []struct {
 		name               string

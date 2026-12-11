@@ -79,7 +79,7 @@ func retryPairs(ctx context.Context, f FlakyRecord, repo string, c Cause, retrie
 	return pairs, nil
 }
 
-func admitRetry(pairs []RetryPair, run RunState, retryCause Cause, executed []ExecutedTarget) (bool, Cause) {
+func admitRetry(staging Staging, push StagingPush, run RunState, retryCause Cause, executed []ExecutedTarget) (bool, Cause) {
 	merged := retryCause
 	if run == RunGreen {
 		merged = Cause{Complete: true}
@@ -87,10 +87,8 @@ func admitRetry(pairs []RetryPair, run RunState, retryCause Cause, executed []Ex
 		merged.Targets = slices.Clone(retryCause.Targets)
 	}
 	all := true
-	for _, pair := range pairs {
-		passed := slices.ContainsFunc(executed, func(target ExecutedTarget) bool {
-			return target.Label == pair.Target && target.Status == "PASSED" && slices.ContainsFunc(target.Spawns, func(spawn ExecutedSpawn) bool { return !spawn.CacheHit && spawn.Key == pair.Key })
-		})
+	for _, pair := range push.Retry {
+		passed := retryTargetPassed(pair, executed, earlierRetryPass(staging, push, pair))
 		if passed {
 			continue
 		}

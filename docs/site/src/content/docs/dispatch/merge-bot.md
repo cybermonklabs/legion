@@ -88,8 +88,8 @@ absent answer clears the affirmative pair but retains a known conflict. A push o
 reuse an answer from another head and base-branch pair.
 
 When any configured repository is in print, stage or land mode, boot reads the database clock
-before starting its loops. A failed clock read stops boot. That process accepts an affirmative pair only when its
-dedicated `mergeable_read_at` is at or after the cutoff. The timestamp comes from the query's
+before starting its loops. A failed clock read stops boot. That process accepts an affirmative pair
+only when its dedicated `mergeable_read_at` is at or after the cutoff. The timestamp comes from the query's
 database-clock start and is written under the event fence. An unrelated `updated_at` write or an
 old process's `UNKNOWN` write cannot establish freshness.
 
@@ -105,9 +105,9 @@ The two-second wake gap can finish pending batches sooner. This bound assumes Gi
 availability and no event that fences out the read. Failed, fenced or omitted aliases stay
 unstamped for another pass.
 
-Without an enabled bot repository, boot reads no barrier clock and no targeted stale read runs. Ordinary
-mergeability reads still write the dedicated timestamp in every mode. The window's conflict
-policy is independent of the print-mode freshness cutoff.
+Without an enabled bot repository, boot reads no barrier clock and no targeted stale read runs.
+Ordinary mergeability reads still write the dedicated timestamp in every mode. The window's conflict
+policy is independent of the bot's freshness cutoff.
 
 ## Exact groups and staging refs
 
@@ -189,9 +189,13 @@ A missing or unreadable record admits no retry.
 
 A retry preserves the staging commit, tree and members. [admitRetry](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_judge.go)
 accepts its pass only when the entire run is green and every retry pair has a complete
-executed-target record: target status `PASSED`, an actually executed non-cache-hit spawn and the
-same input key. A pass at another key, a cached pass or incomplete execution evidence does not
-erase the original failure. Recovery pushes after a retry preserve the pairs still owed.
+executed-target record at the same input key. A first retry needs an actually executed
+non-cache-hit spawn; a pass at another key, a first retry's cached pass or incomplete execution
+evidence does not erase the original failure. Recovery pushes preserve the pairs still owed.
+On a `runs_again` or `outside_cancel` restart, a `PASSED` cache hit at the pair's exact key is
+accepted only with `PassedRun` from an earlier push of that same staging; without that provenance
+it ends `retry_unproven`, with no pass authority, departure, blame or hold, and the group is
+eligible to stage again immediately.
 
 Before judging a concluded non-incomplete run, [stagingReadyAtConclusion](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_readiness.go)
 uses the bot's latest judged window evaluation. If this process has no judged evaluation yet,
@@ -210,13 +214,19 @@ staging `not_ready` regardless of unit count, without splitting it or assigning 
 ## Cancelled-group and setup recovery
 
 [recoveryOf](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_recovery.go)
-recognizes cancelled jobs, a failed job with no steps or no failed-step evidence, and recognized
-setup-only failures. Setup classification uses known workflow step identities, including
-GitHub's `Set up job`, plus that job's artifact evidence; it does not search failure-message
-words. A real failed work step prevents setup recovery from hiding the test failure.
+recognizes cancelled jobs, a failed job with no steps or no failed-step evidence, and setup-only
+failures, including `ci-ok` when it fails only in setup. Setup classification uses known workflow
+step identities, including GitHub's `Set up job`, plus that job's artifact evidence; it does not
+search failure-message words. A real failed work step prevents setup recovery from hiding the test
+failure.
 Beside a setup failure, any other job conclusion except empty, `success`, `neutral`, `skipped`
 or `cancelled` is a test failure unless that job is setup-only. In particular, setup plus
 `timed_out` work does not rerun as a setup-only failure.
+
+The staging reader checks each cancelled job's own check-run annotations. GitHub's
+maximum-execution-time annotation changes that job to `timed_out`, which prevents outside-cancel
+recovery even beside a cancelled sibling. A missing check-run ID or unreadable annotations leave
+the job cancelled and produce a fallback log. Ordinary queue reads keep their existing classification.
 
 Recovery pushes the same staging SHA to the next numbered ref. It records each affected job name
 once for that push; counts survive new runs, attempts and process restarts. The **third**
