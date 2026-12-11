@@ -205,7 +205,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.meta.outputs.tags }}
           RELEASE_VERSION: ${{ steps.meta.outputs.release_version }}
-        run: .github/scripts/worker-image-keep-tag.sh
+        run: |
+          . .github/scripts/ci-log-guard.sh
+          # The keeper's own log annotations are plain text inside this block too.
+          ci_log_guard .github/scripts/worker-image-keep-tag.sh
 
       - name: Build and push
         id: build

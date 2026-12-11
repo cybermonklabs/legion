@@ -37,6 +37,9 @@
 #
 # Needs go on PATH. The module is the checkout this file is in.
 
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)/.github/scripts/ci-log-guard.sh"
+
 nats_host=""
 nats_host_bin=""
 
@@ -49,7 +52,7 @@ claim_nats_host() {
   _nats_host_dir="$(cd -- "$_nats_host_dir" && pwd)" || return 1
   nats_host_bin="$_nats_host_dir/loopbackhost"
   _nats_host_build="$(mktemp -d "$_nats_host_dir/loopbackhost.XXXXXX")" || return 1
-  go -C "$_nats_host_envoy" build -o "$_nats_host_build/loopbackhost" ./internal/testnats/cmd/loopbackhost || {
+  ci_log_guard go -C "$_nats_host_envoy" build -o "$_nats_host_build/loopbackhost" ./internal/testnats/cmd/loopbackhost || {
     echo "nats-host.sh: internal/testnats/cmd/loopbackhost did not build" >&2
     rm -rf -- "$_nats_host_build"
     return 1
