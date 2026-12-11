@@ -211,9 +211,9 @@ var formsLeases = []string{docs.RefsFormsLease, previousRefsFormsLease, decision
 
 // holdExcerptWorkerLeases takes, on one dedicated session of database, the session-level two-key
 // advisory locks of the three background drains (reference-excerpts, block-index and the forms
-// drain, under each of its three names, formsLeases), keyed exactly as duty.takeLease keys them
+// drain, under each name formsLeases holds), keyed exactly as duty.takeLease keys them
 // (holdWorkerLeases). While held, any server serving database skips those passes ("leased pass
-// skipped"). The returned release function frees all five locks once, requiring the session held
+// skipped"). The returned release function frees every lock it took, requiring the session held
 // each of them, and is also registered with t.Cleanup.
 func holdExcerptWorkerLeases(t *testing.T, label string, database *store.Store, processes ...*dispatchProcess) func() {
 	t.Helper()

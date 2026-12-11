@@ -514,13 +514,14 @@ var RefsFormsOwed = OwedQueue{table: "refs_forms_owed"}
 // kept for one release: store-forms-ref-repair
 var RefsStoreFormsOwed = OwedQueue{table: "refs_store_forms_owed"}
 
-// RefsResultFormsOwed is the queue of sources an older build indexed without reading
-// `dispatch://result/<uuid>` (migration 20261211023000, refs_result_forms_owed).
-// That build settles RefsFormsOwed and clears its relayed rows from RefsDecisionsFormsOwed and
-// RefsStoreFormsOwed, so none of those queues keeps the source owed. A delete from RefsFormsOwed
-// also relays surviving sources here (migration 20261211023100), where the older build leaves
-// them. This build settles the row after indexing the source's whole text, its blocks included,
-// in settleRelayedFormsStatement, and the forms duty drains it under its own lease.
+// RefsResultFormsOwed is the queue of sources the release before indexed without reading
+// `dispatch://result/<uuid>` (migration 20261211023000, refs_result_forms_owed). The release
+// before, which runs its forms duty under refs-forms-store, settles RefsFormsOwed and clears the
+// rows that settle relays into RefsDecisionsFormsOwed and RefsStoreFormsOwed, so none of those
+// queues keeps the source owed. A delete from RefsFormsOwed also relays surviving sources here
+// (migration 20261211023100), where the release before leaves them. This build settles the row
+// after indexing the source's whole text, its blocks included, in settleRelayedFormsStatement, and
+// the forms duty drains it under its own lease.
 // kept for one release: result-forms-ref-repair
 var RefsResultFormsOwed = OwedQueue{table: "refs_result_forms_owed"}
 

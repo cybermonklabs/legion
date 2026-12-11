@@ -17,9 +17,12 @@ func resultFormsOwedRows(t *testing.T, database *store.Store) map[string]time.Ti
 	return owedRowsOf(t, database, "refs_result_forms_owed")
 }
 
-// The previous release deletes a document's result block edge and settles every forms queue it
-// knows. Only the result queue keeps that document and a comment owed. One tick restores their
-// missing refs edges and the document's block edge, and leaves every queue empty.
+// This build indexed a document that cites a result: its refs row and its block's edge. The
+// previous release then rewrites the document: it keeps the refs row, deletes the block's result
+// edge and settles every forms queue it knows. It also settles a comment it indexed without the
+// result edge. Only the result queue keeps the document and the comment owed. One tick restores
+// the comment's edge and the document's block edge, keeps the document's edge, and leaves every
+// queue empty.
 func TestTheFormsDutyRestoresWhatTheReleaseBeforeIndexedAwayFromTheResultFormsQueue(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -28,17 +31,36 @@ func TestTheFormsDutyRestoresWhatTheReleaseBeforeIndexedAwayFromTheResultFormsQu
 	comment := createRawComment(t, database, "The result: "+address+".")
 	notes := createIndexedNotes(t, database, service, "The result: "+address+".\n")
 	holder := holderOf(t, service, notes, address)
+	// This build's index of the document: its result edge, its block's result edge, and the settle
+	// of every forms queue it is in, the relayed queues in a statement after the first delete.
 	for _, statement := range []struct {
 		sql  string
 		args []any
 	}{
+		{`insert into refs (from_kind, from_id, to_kind, to_id, created_at) values ('artifact', $1, 'result', $2, $3)`, []any{notes, resultFormsResult, refsGrammarWritten}},
 		{`insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, created_version)
 		  values ($1::uuid, $2, 'CORE-1/notes#' || $2, 'result', $3, 1)`, []any{notes, holder, resultFormsResult}},
-		{`delete from block_refs where artifact_id = $1::uuid`, []any{notes}},
+		{`delete from refs_forms_owed where kind = 'artifact' and id = $1::uuid`, []any{notes}},
+		{`with decisions as (delete from refs_decisions_forms_owed where kind = 'artifact' and id = $1::uuid),
+		       stored as (delete from refs_store_forms_owed where kind = 'artifact' and id = $1::uuid)
+		  delete from refs_result_forms_owed where kind = 'artifact' and id = $1::uuid`, []any{notes}},
 	} {
 		if _, err := database.Pool.Exec(ctx, statement.sql, statement.args...); err != nil {
-			t.Fatalf("remove the result block edge as the previous release does (%s): %v", statement.sql, err)
+			t.Fatalf("index the document as this build does (%s): %v", statement.sql, err)
 		}
+	}
+	for _, queue := range []string{"refs_forms_owed", "refs_decisions_forms_owed", "refs_store_forms_owed", "refs_result_forms_owed"} {
+		if _, owed := owedRowsOf(t, database, queue)["artifact "+notes]; owed {
+			t.Fatalf("%s owes the document after this build indexed it, want it settled", queue)
+		}
+	}
+	// The previous release's index of the document keeps its refs row and deletes its block's
+	// result edge, which owes refs_forms_owed the document again.
+	if _, err := database.Pool.Exec(ctx, `delete from block_refs where artifact_id = $1::uuid`, notes); err != nil {
+		t.Fatalf("delete the document's block edges as the previous release does: %v", err)
+	}
+	if forms := formsOwedRows(t, database); len(forms) != 2 || forms["comment "+comment].IsZero() || forms["artifact "+notes].IsZero() {
+		t.Fatalf("the forms queue holds %v after the previous release's delete, want the comment and the document", forms)
 	}
 	for _, statement := range []string{
 		`delete from refs_forms_owed`,
@@ -61,9 +83,10 @@ func TestTheFormsDutyRestoresWhatTheReleaseBeforeIndexedAwayFromTheResultFormsQu
 	if pairs := blockPairsOf(t, database, notes); len(pairs) != 0 {
 		t.Fatalf("the document keeps the block edges %#v after the previous release's index, want none", pairs)
 	}
-	if commentEdges, documentEdges := refsFrom(t, database, "comment", comment), refsFrom(t, database, "artifact", notes); len(commentEdges) != 0 || len(documentEdges) != 0 {
-		t.Fatalf("the comment holds %#v and the document %#v before the tick, want their result edges missing", commentEdges, documentEdges)
+	if edges := refsFrom(t, database, "comment", comment); len(edges) != 0 {
+		t.Fatalf("the comment holds %#v before the tick, want its result edge missing", edges)
 	}
+	assertRef(t, database, "artifact", notes, "result", resultFormsResult, refsGrammarWritten)
 
 	wait := service.refsFormsTick(ctx, newFormsDrains())
 
