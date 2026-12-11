@@ -493,7 +493,7 @@ type plan struct {
 	// plugins is this daemon's resolved Kubernetes plugin pair (ResolvedPlugins), with Contract
 	// already api.DaemonAPIVersion: what specs.SpawnSpec installs for a stale-plugin relaunch, and
 	// what the boot log and `legion config check` name. nil under tmux, and under
-	// Kubernetes when the daemon knows no pair (LEGION-164's degraded mode); pluginsSource is
+	// Kubernetes when the daemon knows no pair (pluginRelaunchable false); pluginsSource is
 	// "legion.yaml" or "binary" with a pair, "" without one.
 	plugins       *runtime.PluginInstall
 	pluginsSource string

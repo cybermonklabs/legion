@@ -8,6 +8,7 @@ import { api } from "../../api/client";
 import type { Actor, Comment, IssueAskRow, IssueDetails, MessageRead } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { FOOT_BOX_ATTRIBUTE, FOOT_BOX_TEST_ID } from "./identity-block";
+import { framesByHand } from "./outline-fixtures";
 import {
   type Landing,
   newOwnNode,
@@ -338,3 +339,98 @@ test("a landing's first look notes every node under it, and each later look take
     "a later landing went on from the last one's look"
   ).toBe(true);
 });
+
+test.each(["reader act", "unrelated focus loss"] as const)(
+  "a writer focus retry yields after a %s",
+  async (after) => {
+    const page = drawWriter([], []);
+    const frames = framesByHand();
+    const controls = render(
+      <div>
+        <button type="button">Reply source</button>
+        <button type="button">Elsewhere</button>
+      </div>
+    );
+    let fieldView: RenderResult | undefined;
+    try {
+      const writer = page.writer();
+      if (writer === undefined) throw new Error("the provider drew no writer");
+      const source = controls.getByRole("button", { name: "Reply source" });
+      act(() => {
+        source.focus();
+        writer.focus();
+      });
+      expect(frames.asked()).toHaveLength(1);
+      await frames.run();
+      expect(frames.asked()).toHaveLength(1);
+      if (after === "reader act") {
+        act(() => window.dispatchEvent(new WheelEvent("wheel")));
+      } else {
+        const elsewhere = controls.getByRole("button", { name: "Elsewhere" });
+        act(() => elsewhere.focus());
+        expect(elsewhere).toHaveFocus();
+        elsewhere.remove();
+        expect(document.body).toHaveFocus();
+      }
+      fieldView = render(
+        <section {...{ [FOOT_BOX_ATTRIBUTE]: "" }}>
+          <textarea aria-label="Comment" />
+        </section>
+      );
+      for (let frame = 0; frame < 12; frame += 1) await frames.run();
+      expect(document.activeElement, "the expired writer focus retry took the focus").toBe(
+        after === "reader act" ? source : document.body
+      );
+    } finally {
+      fieldView?.unmount();
+      controls.unmount();
+      page.unmount();
+      frames.restore();
+    }
+  }
+);
+
+test.each(["focus", "reply", "statement", "edit", "write on issue"] as const)(
+  "the writer's %s keeps its own-act caret landing while the reader stays",
+  async (action) => {
+    const page = drawWriter([], []);
+    const frames = framesByHand();
+    let fieldView: RenderResult | undefined;
+    try {
+      const writer = page.writer();
+      if (writer === undefined) throw new Error("the provider drew no writer");
+      act(() => {
+        if (action === "focus") writer.focus();
+        else if (action === "edit") writer.edit("comment-1", "My earlier words.");
+        else if (action === "write on issue") writer.writeOnIssue();
+        else if (action === "statement")
+          writer.replyTo({
+            artifact: "spec",
+            id: "spec#b-r1",
+            kind: "statement",
+            text: "One rule.",
+          });
+        else
+          writer.replyTo({
+            author: { id: "alice", kind: "user" },
+            id: "comment-1",
+            kind: "comment",
+            text: "My earlier words.",
+          });
+      });
+      await frames.run();
+      expect(frames.asked()).toHaveLength(1);
+      fieldView = render(
+        <section {...{ [FOOT_BOX_ATTRIBUTE]: "" }}>
+          <textarea aria-label="Comment" />
+        </section>
+      );
+      await frames.run();
+      expect(fieldView.getByRole("textbox", { name: "Comment" })).toHaveFocus();
+    } finally {
+      fieldView?.unmount();
+      page.unmount();
+      frames.restore();
+    }
+  }
+);

@@ -323,13 +323,15 @@ func runStatements(where, phases string) []string {
 		// it is GitHub's answer, and the second read that confirms or releases it is still owed.
 		// merge_forward goes (PullRequest.MergeForward): it is the old run's ask that a role
 		// merge the base forward, and the new generation decides afresh, on its own confirmed
-		// conflict, whether to ask again. What the pull request remembers of its settled heads
-		// stays (PullRequest.SettledHeads, pull_request_settled_heads). Its head run's rows stay
-		// too, until the next write of the pull request deletes them: a record with no run open
+		// conflict, whether to ask again. forward_read goes too (PullRequest.ForwardRead): the
+		// observation and its answer belong to the old generation's work in merging.
+		// What the pull request remembers of its settled heads stays (PullRequest.SettledHeads,
+		// pull_request_settled_heads). Its head run's rows stay too, until the next write of the
+		// pull request deletes them: a record with no run open
 		// reads none of them (loadSettledHeads).
 		"update pull_requests set " +
 			"head_run = null, planned_red = false, checked_head = '', failing = '[]'::jsonb, cancelled = '[]'::jsonb, " +
-			"check_runs = '[]'::jsonb, statuses = '[]'::jsonb, merge_forward = null, review_decision = null where " + where,
+			"check_runs = '[]'::jsonb, statuses = '[]'::jsonb, merge_forward = null, forward_read = null, review_decision = null where " + where,
 		// The issue's links stay: they are Dispatch's, and outlive a run. What the old run told of
 		// them goes (PullRequestLink.ToldAt), so the new run tells its architect of each link that
 		// holds its close once again, and so does the mark of the old run's clear's read
@@ -337,6 +339,7 @@ func runStatements(where, phases string) []string {
 		// which is owed until it lands. Each link keeps its refusal, which is a fact of the pull
 		// request and not of the run.
 		"update pull_request_links set told_at = null, cleared_read = false where (told_at is not null or cleared_read) and " + where,
+		// The step goes from each row below, and a role keeps a row for each step it ran, the
 		// implementer one for its retro beside them, so the rows of one role fold first into the one
 		// PhaseRowOf picks, the first in phaseRowNowOrder: the highest entry, the number the role's
 		// next entry rises above, which is never reset. The other rows are the last generation's

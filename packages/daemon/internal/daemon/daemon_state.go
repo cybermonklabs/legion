@@ -289,8 +289,8 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 		return api.State{}, nil, err
 	}
 	records := projectRecords{Store: s.records, project: s.project}
-	// The state's now is the daemon's one clock, which the wakes' stuck clocks are judged against
-	// (dispatch://INFRA-3759); a source a test builds by hand reads the wall clock.
+	// The state's now is the daemon's one clock, which the wakes' stuck clocks are judged against;
+	// a source a test builds by hand reads the wall clock.
 	now := time.Now().UTC()
 	if s.now != nil {
 		now = s.now().UTC()
@@ -393,7 +393,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	state.ClaimsToRefresh = claimsToRefresh(claims, s.noPluginInstall, s.reviewerPodBehind)
 	// The project's pause, read through tx as every other durable fact here (api.PauseStateTx):
 	// `paused` with the roles it waits on and the rows it holds while the project is paused, and
-	// `lastPause` while it runs after a pause has ended (decision 25 of dispatch://INFRA-3759).
+	// `lastPause` while it runs after a pause has ended.
 	if state.Paused, state.LastPause, err = api.PauseStateTx(ctx, tx, s.project, now); err != nil {
 		return api.State{}, nil, err
 	}

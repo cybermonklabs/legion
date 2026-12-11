@@ -126,8 +126,7 @@ const (
 // refuses at most 3 min 15 s after its first attempt, naming the last error. The numbers are a
 // choice, not a measurement: no production start has met a connection error on this path, and
 // the bound is longer than the 60 s the Cloud SQL proxy sidecar's startup probe lets a restarted
-// proxy take, and shorter than the 14-minute progress deadline of the daemon's Deployment
-// (dispatch://INFRA-2597/spec R3).
+// proxy take, and shorter than the 14-minute progress deadline of the daemon's Deployment.
 var storeOpenRetry = bootprobe.Retry{Initial: time.Second, Max: 16 * time.Second, Attempts: 10}
 
 // storeOpenLongest is the longest the store's attempts take under retry: every attempt at its
@@ -349,8 +348,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	//
 	// Every paced wake waits in front of that limiter in the pacer's two queues, on the machines'
 	// own clock (wakepace.NewPacer, plan.clock): a wake for a role with an Envoy message waiting,
-	// or the relaunch of a role whose own process died, goes ahead of a restart's backlog
-	// (dispatch://INFRA-5682), and the pacer draws each turn from the limiter, so the rate stays
+	// or the relaunch of a role whose own process died, goes ahead of a restart's backlog,
+	// and the pacer draws each turn from the limiter, so the rate stays
 	// the daemon's one rate. wakeInterval is what one wake of the limiter costs, which the gate
 	// reads how late a place the boot took may run at once by (supervise.WakePace.Interval). A
 	// rate of zero is the pacing off, and each lane is handed no pacer at all rather than one that
@@ -389,7 +388,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// the boot.
 	// The workflow reads the machines' clock (overrides.clock, the wall clock in production), so a
 	// test clock moves the engine's deadlines and the idle, wake and stuck passes with the
-	// machines (dispatch://INFRA-3759).
+	// machines.
 	workflow, err := openWorkflow(ctx, cfg, st, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls)
 	if err != nil {
 		st.Close()
@@ -494,7 +493,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		st.PublishRoleHolders(workflow.wakeRoleHolders)
 		st.ReleaseLeftSessionClaims(workflow.wakeClaimRelease)
 		plan.providerErrorRunReached = workflow.providerErrorRunReached
-		// The project's pause (dispatch://INFRA-3759) runs its stops on this runtime's outbox, so
+		// The project's pause runs its stops on this runtime's outbox, so
 		// it is built with the workflow, before supervision: the machines are handed its flag, its
 		// stop transaction and its let-out stamp (openSupervision), and the boot loads its flag
 		// before any claim is restored (supervision.start).
@@ -599,17 +598,17 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// under the gate's environment now that the gate has passed.
 		s.imageReport.ModelFallback = plan.modelFallback(ctx)
 	}
-	// The deployment's capability report (LEGION-578, "The check"): a gap is logged here, shown in
+	// The deployment's capability report: a gap is logged here, shown in
 	// `legion state` and named to the controller on every tick, and never refused.
 	s.reportCapabilities()
 	if workflow != nil {
 		workflow.admission.ReportCapabilities(s.reportCapabilities)
-		// This release's one-time rename pass (renameAtBoot, dispatch://INFRA-4401 A10), after
+		// This release's one-time rename pass (renameAtBoot), after
 		// supervision opened and the worker image passed its probe, so the runtime answers which
 		// issues' pods it holds, and before the consumers open, so no fact and no launch reads a
 		// record while the pass writes it. Each write is bounded by its own budget, and nothing the
 		// pass meets stops the boot. It runs on ctx: a stop ends the pass, and the boot stops at its
-		// next step. dispatch://INFRA-3532's own change removes it.
+		// next step.
 		workflow.renameAtBoot(store.WithTransactionTracking(ctx), s.runtime)
 		// The durable consumers exist before the listing is read: a consumer created now delivers
 		// only what is published after it, so everything earlier is the listing's, and what the
@@ -676,7 +675,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 				readinessAttempt(workflow.catchUpAwaiting, catchUpAttemptBound, dispatch.Unreachable))
 		}
 		// The repair of the mergers the `awaiting_merge` cutover left stopped is a boot step of its
-		// own (repairCutoverMergers, dispatch://INFRA-3274/spec R2): after the listing's reconcile,
+		// own (repairCutoverMergers): after the listing's reconcile,
 		// which is the boot's first admission pass, and after the roots' catch-up, and before attach
 		// and the consumers, so no consumer's fact and no wake of this boot comes before it. It is
 		// one Postgres transaction, and a failure of it stops the boot as the reconcile's own

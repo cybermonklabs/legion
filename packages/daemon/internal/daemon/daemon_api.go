@@ -256,7 +256,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		// refuse the rest their first connection.
 		group.Go(func() error { return workflow.run(store.ForConcurrentWorker(serving)) })
 		// The boot fact runs beside the already-started API server, so a slow census of claims
-		// never delays /healthz or repeats LEGION-653's boot-time deadlock. A failure while the
+		// never delays /healthz. A failure while the
 		// daemon serves is retried (runBooted); only the daemon's stop ends it unapplied.
 		group.Go(func() error {
 			workflow.runBooted(store.ForConcurrentWorker(serving), bootID)

@@ -40,7 +40,7 @@ func (s *supervision) waitingWakes() []supervise.WaitingWake {
 // one replaces could, and a round nobody ends holds the claim's next task behind it for ever:
 // the round's own answer is what releases that task, and no sweep of this release opens, carries
 // or ends a plugin round at all (reconcilePodUpdates reads pod rounds). So the boot ends them,
-// once, over the claims it read from the store (dispatch://INFRA-2712 R5).
+// once, over the claims it read from the store.
 //
 // The end takes the claim out of the round whole: the ask the round left unread goes, every
 // round field goes, the claim is written, and the task the round was holding back is sent
@@ -103,7 +103,7 @@ func (s *supervision) endPluginRounds(claims []supervise.Claim) {
 // contract is as unreachable by an install as one below it, and the next bump would walk exactly
 // that claim to failed. Nothing here can move such a worker's plugin; a new image can, which the
 // pod its issue gets after its idle release carries: a pod on an older image opens no update round
-// and keeps working (dispatch://INFRA-4754). So it is left running, and where a round over its pod
+// and keeps working. So it is left running, and where a round over its pod
 // does open, for drift that breaks the pod, it is asked that round like any other worker, on its
 // role's own Envoy topic (supervision.openPodUpdate). staleRegistration
 // accepts such a registration and charges it nothing, for the same reason
@@ -114,14 +114,14 @@ func (s *supervision) endPluginRounds(claims []supervise.Claim) {
 // reads as and why, because the count of what the lane has left must name the claims this pass
 // posts and no others (claimsToRefresh).
 //
-// A daemon that cannot relaunch onto a plugin (PluginRelaunchable false, LEGION-164's degraded
-// Kubernetes mode) posts nothing; it logs one Error line per stale claim at boot only — a sweep's
+// A daemon that cannot relaunch onto a plugin (PluginRelaunchable false: Kubernetes with no
+// plugin pair known) posts nothing; it logs one Error line per stale claim at boot only — a sweep's
 // finding would only repeat a line the boot already wrote, since nothing relaunchable has changed
 // in between.
 //
 // Every claim it does post takes a credit of the refresh gate but the two named below, and a
-// claim the gate refuses is not posted at all (supervise.RefreshGate, dispatch://INFRA-2712
-// R1). That is what holds the lane to one minute of the daemon's wake pacing: the gate grants K
+// claim the gate refuses is not posted at all (supervise.RefreshGate).
+// That is what holds the lane to one minute of the daemon's wake pacing: the gate grants K
 // credits, K the rate, and the next sweep — a minute later, by which time this sweep's
 // admissions have had their turns — posts the next K. Nothing of the refresh is lost by a
 // refusal, since this pass re-reads every stale claim at every sweep, which is why the refused
@@ -171,7 +171,7 @@ func (s *supervision) endPluginRounds(claims []supervise.Claim) {
 // claim comes back only as its machine decides the post, which a machine deciding something else
 // first holds until that decision ends — a relaunch waits minutes for its pod — and until then the
 // gate counts it out and this pass refuses every claim after it: the lane spends the credit on
-// nothing for a sweep or more (dispatch://INFRA-3904). The published claim is the one the machine
+// nothing for a sweep or more. The published claim is the one the machine
 // decides the post against unless a decision lands in between, so what is left of that window is
 // one decision long rather than a reconciliation long.
 //
@@ -248,7 +248,7 @@ func (s *supervision) refreshStalePlugins(claims []supervise.Claim, trigger stri
 // The readers are the pass that posts the lane's relaunches (refreshStalePlugins) and the count
 // of what the lane still has to do (claimsToRefresh), and they are one predicate because a term
 // added to one of them alone makes the count name work the lane never does or hide work it will
-// — which is the one thing the count exists not to do (dispatch://INFRA-2712 R4).
+// — which is the one thing the count exists not to do.
 //
 // A claim in a pod round is out of the set, whatever contract it records (InPodRound). That
 // round is carrying it, and the process is replaced when the round ends (reconcilePodUpdates),
@@ -297,7 +297,7 @@ func staleForTheLane(c supervise.Claim, noPluginInstall, reviewerPodBehind func(
 // daemon's plugin, which the state serves as `claimsToRefresh` (api.State.ClaimsToRefresh,
 // contract 73): a reader of a running wave can then tell what the lane has left from what it
 // has already admitted into the pacing, which `wakesWaiting` alone cannot say now that the gate
-// holds no more than a minute of that pacing at a time (dispatch://INFRA-2712 R4).
+// holds no more than a minute of that pacing at a time.
 //
 // The set is the one refreshStalePlugins walks, read through that pass's own predicate and the
 // whole of it (staleForTheLane): the round term and the reviewer's floor term are in there with

@@ -12,7 +12,7 @@ import (
 // cleanSessionStop is what a machine calls once a claim's agent process has ended — a probe
 // judged it gone, or a suspension's stop returned (supervise.Deps.SessionGone): it deletes that
 // session's registration from the Envoy listener, so the listener reads the session `gone` at
-// once instead of holding its issue claims for the whole live window (dispatch://INFRA-392), and
+// once instead of holding its issue claims for the whole live window, and
 // a message to a released role raises the wake that brings it back rather than being stored for
 // a session nothing reads (the role claim stays until the listener's reaper frees it,
 // notify.HTTPPublisher.DeleteSession). It runs on the same client the daemon's notices go through

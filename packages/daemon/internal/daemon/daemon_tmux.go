@@ -285,25 +285,29 @@ func reconfigureCloneCredential(ctx context.Context, cfg config.Config, tools ma
 
 // sharedClones is every shared clone a daemon provisioned under stateDir, one per repository,
 // with the repository as the clone's path spells it, in path order. A directory of the layout that
-// holds no git checkout is not one.
+// holds no git checkout is not one. Directory links are followed, and a directory that cannot be
+// listed contributes no clone.
 func sharedClones(stateDir string) ([]workspace.Workspace, error) {
-	paths, err := filepath.Glob(filepath.Join(workspace.CloneRoot(stateDir), "*", "*"))
-	if err != nil {
-		return nil, fmt.Errorf("list the shared clones: %w", err)
-	}
+	root := workspace.CloneRoot(stateDir)
+	owners, _ := os.ReadDir(root)
 	var clones []workspace.Workspace
-	for _, path := range paths {
-		if _, err := os.Stat(filepath.Join(path, ".git")); err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
+	for _, owner := range owners {
+		ownerDir := filepath.Join(root, owner.Name())
+		repos, _ := os.ReadDir(ownerDir)
+		for _, entry := range repos {
+			path := filepath.Join(ownerDir, entry.Name())
+			if _, err := os.Stat(filepath.Join(path, ".git")); err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				return nil, fmt.Errorf("read the shared clone %s: %w", path, err)
 			}
-			return nil, fmt.Errorf("read the shared clone %s: %w", path, err)
+			repo, err := ghrepo.Parse("the shared clone "+path, owner.Name()+"/"+entry.Name())
+			if err != nil {
+				return nil, err
+			}
+			clones = append(clones, workspace.Workspace{Clone: path, Repo: repo})
 		}
-		repo, err := ghrepo.Parse("the shared clone "+path, filepath.Base(filepath.Dir(path))+"/"+filepath.Base(path))
-		if err != nil {
-			return nil, err
-		}
-		clones = append(clones, workspace.Workspace{Clone: path, Repo: repo})
 	}
 	return clones, nil
 }

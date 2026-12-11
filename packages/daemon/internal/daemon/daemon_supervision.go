@@ -80,7 +80,7 @@ type supervision struct {
 	cacheStatuses func() []sandbox.CacheStatus
 	// reportMu guards reportedGaps and reports: the tick's reads, the API's readies and boot's run
 	// on different goroutines. reportedGaps are the open capabilities the last report logged
-	// (reportCapabilities). reports is each claim's latest capability report (LEGION-663), as its
+	// (reportCapabilities). reports is each claim's latest capability report, as its
 	// session's ready carried it (capabilityReported) or the store held it at boot (openSupervision),
 	// whatever process reported: deployment fences each against its claim's current process.
 	reportMu     sync.Mutex
@@ -138,7 +138,7 @@ type supervision struct {
 	// where no claim of the issue records the round (endedRounds). Within one daemon a post to a
 	// machine's queue is never lost (inbox), so the end reaches every member. Nothing of it is in
 	// the store: a restart forgets it with the posts not taken yet, and the next boot makes the end
-	// once more for a claim the store still holds in the round (dispatch://INFRA-3276 R5). A mutex
+	// once more for a claim the store still holds in the round. A mutex
 	// of its own, because it has nothing to do with the pace podUpdateMu guards; the sweep is its
 	// one goroutine all the same.
 	podUpdateEndedMu sync.Mutex
@@ -147,8 +147,8 @@ type supervision struct {
 	// the daemon's first sweep has run, and the rounds that sweep found open, an older daemon's,
 	// whose pod's drift no sweep has read since (noteBootRounds). Such a round ends with no
 	// replacement at its first reading where the pod's drift only drains, and goes on with its
-	// reasons written again where it breaks (endRoundOverDrainingDrift, restateRoundReasons,
-	// dispatch://INFRA-4754 R1); a launch into its pod before that reading reads the drift itself
+	// reasons written again where it breaks (endRoundOverDrainingDrift, restateRoundReasons);
+	// a launch into its pod before that reading reads the drift itself
 	// and keeps the pod unless a kind of it breaks (bootReadingAtLaunch), and before the first sweep
 	// every round is such a round. A round this daemon opens is never one. An entry goes at its
 	// reading (takeBootRound), or at the first sweep where no claim records it (forgetBootRounds).
@@ -165,7 +165,7 @@ type supervision struct {
 	// round, whether a launch replaced its pod as the round's own replacement and what that launch
 	// read of the round's end, and each claim whose launch into the pod the hook kept the pod for.
 	// The hook writes it inside a launching machine's decision and under the pod's launch turn; the
-	// next launch into the pod reads the claims it kept the pod for (dispatch://INFRA-4109 R7), and
+	// next launch into the pod reads the claims it kept the pod for, and
 	// the sweep that reads a replaced pod gone, or another pod in its place, ends the round as the
 	// replacement the round made (endRoundALaunchReplaced). The entry goes where the sweep ends the
 	// round (endPodUpdates), where the hook writes one of another round of the issue, and at the
@@ -384,7 +384,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			PromptRetires:  cfg.PromptRetireLimit,
 		},
 		// The project controller's session age past which a daemon-driven relaunch starts a fresh
-		// session (supervise.Deps.ControllerSessionMaxAge, dispatch://INFRA-2045 R3).
+		// session (supervise.Deps.ControllerSessionMaxAge).
 		ControllerSessionMaxAge: cfg.ControllerSessionMaxAge,
 		Timeouts: supervise.Timeouts{
 			Boot:                  cfg.WorkerBootTimeout,
@@ -482,8 +482,8 @@ func newSupervision(cfg config.Config, log *slog.Logger, p plan, rt runtime.Runt
 // and charges one launch failure. The steps before the relaunches run on boot, settle on budgets
 // of its own, and the relaunches on the machines' context; the daemon's stop ends all three (run).
 //
-// The project's pause is read before any claim is restored (decision 18 of
-// dispatch://INFRA-3759): the flag holds the open pause before any machine exists, so every launch
+// The project's pause is read before any claim is restored: the flag holds the open pause
+// before any machine exists, so every launch
 // this boot makes meets the gate. While the project is paused, the boot then asks the stop of each
 // live claim but the controller's that the pause has not stopped (projectPause.askBootStops), and
 // the relaunches and the stale-plugin pass below meet the gate, so the boot launches nothing but

@@ -56,7 +56,7 @@ It is closed once the child, and in the pod the generation's leftover processes 
 The next generation binds a socket and writes a file of its own.
 
 How long the proxy outlives the moment the generation is told to end depends on two things: the deadline by which every process of the generation has been signalled, and the cleanup that follows, which the proxy waits for.
-In a pod every process of the generation is signalled: by role-init in an issue pod, as PID 1 of the role's PID namespace in gVisor and as the child subreaper of the role's processes in a microVM (`runRoleShim`, `roleinit_linux.go`), and by the launcher in the controller's pod (`signalGeneration`, `process.go`).
+In a pod every process of the generation is signalled: by role-init in an issue pod, as PID 1 of the role's PID namespace in gVisor and as the child subreaper of the role's processes in a microVM (`terminateRole` and `endRoleProcesses`, `roleinit_linux.go`), and by the launcher in the controller's pod (`signalGeneration`, `process.go`).
 The signals' deadline:
 
 - **A stop** — the daemon's stop, with its grace, or the container's SIGTERM, with `--stop-grace` (`worker_stop_timeout_seconds`, which is also the pod's `terminationGracePeriodSeconds`): at most that one grace.
@@ -65,8 +65,13 @@ The signals' deadline:
 
 - **A child that exits on its own** and leaves processes behind:
   in the controller's pod, where the launcher is not namespaced, the leftovers get up to `--stop-grace` more, SIGTERM then SIGKILL (`cleanExitedGeneration`, `internal/launcher/process.go`), with the proxy still serving them, so at most one grace after the child's exit.
-  In an issue pod the role's own role-init is what signals them: SIGTERM to every process of the role, then `roleNamespaceDrain`, two seconds, for them to go before the SIGKILL that ends them, `kill(-1)` as a gVisor role's PID 1 and a SIGKILL to each descendant in a microVM (`runRoleShim`, `internal/launcher/roleinit_linux.go`), so at most two seconds after the child's exit.
+  In an issue pod the role's own role-init is what signals them: SIGTERM to every process of the role, then `roleNamespaceDrain`, two seconds, for them to go before the SIGKILL that ends them, `kill(-1)` as a gVisor role's PID 1 and a SIGKILL to each descendant in a microVM, and role-init reaps until no process of the role is left (`endRoleProcesses`, `internal/launcher/roleinit_linux.go`), so at most two seconds after the child's exit.
   The role's output then says how that wait ended, with its span by role-init's own clock: `role-init: the role's namespace emptied <span> after its SIGTERM` when the processes left, or `role-init: the role's processes still ran <span> after its SIGTERM, the drain's bound of 2s: killing them` when the bound came first, which is where a git or a jj the role left can leave its lock in the issue's clone.
+
+- **A setup that fails** once the role's namespace is built, while role-init readies the role's workspace (a reviewer's own clone among it) or starts the shim:
+  role-init gives every process of the role the same teardown before it reports the failure, SIGTERM, up to `roleNamespaceDrain` and the SIGKILL, with the same line on how the wait ended (`endFailedSetup` and `endRoleProcesses`, `internal/launcher/roleinit_linux.go`).
+  It then writes `role-init: its setup failed; it ended every process of the role that still ran, <n> in all, before reporting the failure`, and its reason after that line, so the reason stays the role's last line.
+  A failure while role-init sets up the role's mounts, before the workspace, has started no process, and gets no teardown.
 
 The proxy closes only once the cleanup has completed, which can come after that deadline (`manager.wait`, `launcher.go`).
 In a gVisor issue pod it completes as role-init exits, since the role's PID namespace ends with its init, and in the controller's pod once `cleanExitedGeneration` finds no process of the generation left.
