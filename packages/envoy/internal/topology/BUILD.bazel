@@ -20,6 +20,7 @@ go_test(
     name = "topology_test",
     srcs = [
         "isolation_test.go",
+        "remake_forced_order_test.go",
         "show_internal_test.go",
         "topology_test.go",
     ],
