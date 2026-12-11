@@ -51,17 +51,36 @@
  * Milkdown's strong and emphasis marks hold the marker they were typed or read with, `*` or `_`,
  * and `@milkdown/core`'s handlers write each mark with its own. Both writers' handlers here do too
  * (`heldMarker`), so touching marks of one kind held with different markers are written
- * `__Zed__**More**`, which reads back, where one marker for both would write `**Zed****More**`. A
- * run of `_` opens and closes by a stricter rule than `*` (`underscoreForms`): never between two
+ * `__Zed__**More**`, which reads back, where one marker for both would write `**Zed****More**`.
+ *
+ * Two runs of `*` that touch, the closing run of one strong or emphasis and the opening run of the
+ * next, are one run to the readers, as in `**Zed***More*`, and that one run must close the first
+ * mark and open the second. By CommonMark's flanking rules it can do both only between two letters
+ * or two punctuation characters: `**Zed***!More*` closes the strong and opens nothing, so the
+ * emphasis is lost. Both readers also let it close right after a `*`, `_` or `~`, written as it is
+ * or escaped, as in `**a\~***More*`. The two characters that decide it stand beyond the whole
+ * joined run: a strong or emphasis written with `*` nested at either edge adds its own run to it,
+ * as in `***Mid*****!**`, a strong over `Mid` and `!` with an emphasis over `Mid` alone, which the
+ * writer writes as two strongs, the first inside the emphasis; and a strikethrough, code, link or
+ * HTML at an edge is written with punctuation there. Whitespace right inside a run is written as a
+ * reference, which is punctuation. Where the joined run does not turn from the one mark to the
+ * other for both readers, each of the two characters that is not punctuation to both is written as
+ * a reference, punctuation to both, save a line ending and a character whose reference decodes as
+ * U+FFFD (`turnJoinedRun`): `**Ze&#x64;***!More*`, `**Zed!***&#x4D;ore*`.
+ *
+ * A run of `_` opens and closes by a stricter rule than `*` (`underscoreForms`): never between two
  * letters, and a `_` beside it joins it, so `a_b_c` and `__Zed___More_` read as text. So a mark
- * held with `_` whose runs cannot open or close where they stand is written with `*`, unless a
- * mark of its own kind whose marker is `*` stands right beside it among its parent's children:
- * the two runs of `*` would join into one that misreads, as `*Zed**More*` reads as one emphasis
- * over `Zed**More`. There the mark keeps `_`, and each character beside it that keeps a run of `_`
- * from opening or closing is written as a reference, by `encodeInfo`'s rule for `_`
- * (`sidesUnder`), as in `*Zed*_More_&#x78;`. The nodes beside the mark decide this, not the
- * characters written there: beside a mark of another kind written with `*`, or a text that ends
- * in `*`, a run of `*` reads back, as `**Zed***More*` and `a\**b*c` do.
+ * held with `_` whose runs cannot open or close where they stand is written with `*`, save where
+ * a strong or emphasis written with `*` touches it, of either kind (`touchesStarredMark`). With `*`
+ * the two marks' runs would join into one, which between marks of one kind cannot turn at all
+ * (`*Zed**More*` reads as one emphasis over `Zed**More`, by CommonMark's rule of three) and
+ * between marks of two kinds turns only where the characters beside it let it (`*Zed***!More**x`
+ * loses the strong). Kept with `_`, the mark's run stands beside the other's run of `*`,
+ * punctuation, after which a run of `_` opens and before which it closes, and each character on
+ * its other side that keeps a run of `_` from opening or closing is written as a reference, by
+ * `encodeInfo`'s rule for `_` (`sidesUnder`), as in `*Zed*__!More__&#x78;`. A text that ends in
+ * `*` is no such mark: its `*` is written escaped, so the run after it stands alone and reads back,
+ * as `a\**b*c` does.
  */
 
 import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-to-markdown";
@@ -71,6 +90,7 @@ import {
   unicodeWhitespace,
 } from "micromark-util-character";
 import { decodeNumericCharacterReference } from "micromark-util-decode-numeric-character-reference";
+import { indexIn } from "./hard-break-before-html.js";
 
 declare module "mdast-util-to-markdown" {
   interface ConstructNameMap {
@@ -79,6 +99,12 @@ declare module "mdast-util-to-markdown" {
     strikethrough: "strikethrough";
   }
 }
+
+// mdast's node types as the handlers take them; this package does not depend on @types/mdast.
+type Parent = NonNullable<Parameters<Handle>[1]>;
+type Phrasing = Parent["children"][number];
+/** A strong or emphasis node, the two marks whose run may be `*`. */
+type StrongOrEmphasis = Extract<Phrasing, { type: "strong" | "emphasis" }>;
 
 /** Which of the two characters beside a delimiter run are written as references. */
 interface EncodeSides {
@@ -178,11 +204,17 @@ export function decodesAsReplacement(code: number): boolean {
   );
 }
 
+/** The character of `text` that ends right before its code unit `at`, NaN where there is none:
+ *  the whole character where a surrogate pair ends there. */
+function codePointBefore(text: string, at: number): number {
+  const pair = text.codePointAt(at - 2) ?? 0;
+  return pair > 0xffff ? pair : text.charCodeAt(at - 1);
+}
+
 /** The last character of `text`, NaN where it is empty: the whole character where `text` ends
  *  in a surrogate pair. */
 function lastCodePoint(text: string): number {
-  const pair = text.codePointAt(text.length - 2) ?? 0;
-  return pair > 0xffff ? pair : text.charCodeAt(text.length - 1);
+  return codePointBefore(text, text.length);
 }
 
 /** `code` as the hexadecimal character reference mdast-util-to-markdown writes. */
@@ -201,46 +233,158 @@ interface DelimiterRun {
   readonly marker: Handle;
 }
 
-/** Whether a run of `_` with `before` and `after` the characters on either side of it can open
- *  (`side` "open") or close, as both readers classify the two characters, by CommonMark's rule for
- *  `_`: it opens only where it is left-flanking and is either not right-flanking or after
- *  punctuation, and closes only where it is right-flanking and is either not left-flanking or
- *  before punctuation, so never between two letters. A paragraph's edge (NaN) is whitespace to the
- *  rule. A `_` on either side joins the run into a longer one, so the run stands beside none. */
-function underscoreForms(before: number, after: number, side: "open" | "close"): boolean {
-  if (before === 0x5f || after === 0x5f) return false;
+/** Whether a run of `_` between `outside` and `inside`, the characters on either side of it, opens
+ *  or closes where it stands, as both readers classify the two characters: `encodeInfo`'s rule for
+ *  `_` (`sidesUnder`) writes neither as a reference. That rule writes the letter outside a run of
+ *  `_` with a letter inside as one, so the run forms never between two letters. A paragraph's
+ *  edge (NaN) is whitespace to the rule. A `_` on either side joins the run into a longer one, so
+ *  the run stands beside none. */
+function underscoreForms(outside: number, inside: number): boolean {
+  if (outside === 0x5f || inside === 0x5f) return false;
+  const kind = (code: number, kindOf: (code: number) => Kind): Kind =>
+    Number.isNaN(code) ? "whitespace" : kindOf(code);
+  return [engineKind, goldmarkKind].every(
+    (kindOf) => sidesUnder(kind(outside, kindOf), kind(inside, kindOf), "_") === NEITHER
+  );
+}
+
+/** Whether `node` is a strong or an emphasis. */
+function isStrongOrEmphasis(node: Phrasing | undefined): node is StrongOrEmphasis {
+  return node?.type === "strong" || node?.type === "emphasis";
+}
+
+/** Whether a strong or emphasis written with `*` touches `parent`'s child at `index`: the child
+ *  right before it is a strong or emphasis whose writing, which `info.before` ends, ends in a run
+ *  of `*`, as one held with `_` does where it was written with `*`; or the child right after it is
+ *  a strong or emphasis held with `*`, which is written so. */
+function touchesStarredMark(parent: Parent, index: number, state: State, info: Info): boolean {
+  const next = parent.children[index + 1];
+  return (
+    (isStrongOrEmphasis(parent.children[index - 1]) && info.before.endsWith("*")) ||
+    (isStrongOrEmphasis(next) && HELD_MARKER[next.type](next, parent, state, info) === "*")
+  );
+}
+
+/** An edge of a mark's words: its start, where its opening run stands, or its end. */
+type Edge = "start" | "end";
+
+/** Stands for the edge of a node other than text, strong, emphasis and strikethrough, which is
+ *  written with punctuation there: a code span's backtick, a link's or an image's brackets,
+ *  parentheses and angle brackets, inline HTML's angle brackets, a span mark's tags. */
+const PUNCTUATION_EDGE = 0x21;
+
+/**
+ * The character beyond a run of `*` at the `edge` of `node`'s words, `node` being written with
+ * `*`, as the tree holds it: `~` where a strikethrough stands there, PUNCTUATION_EDGE where another
+ * node written with punctuation does. A strong or emphasis held with `*` nested at that edge adds
+ * its own run of `*` to the run, so the character is the one beyond its run in turn. Undefined
+ * where the tree does not tell the character as it is written: beyond a strong or emphasis held
+ * with `_` nested there, which is written with `_` or `*` by its own surroundings; in an empty
+ * mark; and in a text of one character other than punctuation to both readers, which the phrasing
+ * may write as a reference for a mark on its other side, a neighbour's request
+ * (`attentionEncodeSurroundingInfo`) or a joined run's (`turnJoinedRun`). Neither writes such
+ * punctuation as a reference.
+ */
+function beyondRun(
+  node: StrongOrEmphasis,
+  edge: Edge,
+  state: State,
+  info: Info
+): number | undefined {
+  const child = node.children[edge === "start" ? 0 : node.children.length - 1];
+  if (child === undefined) return undefined;
+  if (isStrongOrEmphasis(child)) {
+    return HELD_MARKER[child.type](child, node, state, info) === "*"
+      ? beyondRun(child, edge, state, info)
+      : undefined;
+  }
+  if (child.type === "delete") return 0x7e;
+  if (child.type !== "text") return PUNCTUATION_EDGE;
+  const { value } = child;
+  const code = edge === "start" ? (value.codePointAt(0) ?? Number.NaN) : lastCodePoint(value);
+  return value.length > (code > 0xffff ? 2 : 1) ||
+    (engineKind(code) === "punctuation" && goldmarkKind(code) === "punctuation")
+    ? code
+    : undefined;
+}
+
+/** How one reader takes the character `code` right inside a run of `*`: whitespace there is
+ *  written as a reference (`encodeSides`), which is punctuation, save where its reference decodes
+ *  as U+FFFD. */
+function kindInsideRun(code: number, kindOf: (code: number) => Kind): Kind {
+  return encodeSides(0x2a, code, "*").inside ? "punctuation" : kindOf(code);
+}
+
+/** Whether the run of `*` that joins the closing run of one mark to the opening run of the next,
+ *  between `left` and `right`, the characters beyond it, closes the one and opens the other for
+ *  both readers: by CommonMark's flanking rules a run of `*` can both close and open only between
+ *  two letters or two punctuation characters, and beside a letter and punctuation it does only
+ *  one. */
+function joinedRunTurns(left: number, right: number): boolean {
   return [engineKind, goldmarkKind].every((kindOf) => {
-    const prior = Number.isNaN(before) ? "whitespace" : kindOf(before);
-    const next = Number.isNaN(after) ? "whitespace" : kindOf(after);
-    const leftFlanking = next !== "whitespace" && (next !== "punctuation" || prior !== "other");
-    const rightFlanking = prior !== "whitespace" && (prior !== "punctuation" || next !== "other");
-    return side === "open"
-      ? leftFlanking && (!rightFlanking || prior === "punctuation")
-      : rightFlanking && (!leftFlanking || next === "punctuation");
+    const kind = kindInsideRun(left, kindOf);
+    return kind !== "whitespace" && kind === kindInsideRun(right, kindOf);
   });
 }
 
-/** Whether a mark of `node`'s own type whose marker is `*` stands right before or right after
- *  `node` among `parent`'s children, where its run of `*` would join a run of `*` of `node`'s into
- *  one. `node`'s index is the top of `state.indexStack`, where `containerPhrasing` keeps the index
- *  of the child it writes, else found by search. */
-function touchesStarredTwin(
-  node: Parameters<Handle>[0],
-  parent: Parameters<Handle>[1],
+/** How many code units at the `edge` of `words`, `node`'s words as written, are the runs of `*` of
+ *  the strong and emphasis marks nested at that edge, each written with `*`, past the first
+ *  `depth`. */
+function nestedStarRuns(node: StrongOrEmphasis, words: string, edge: Edge, depth = 0): number {
+  const child = node.children[edge === "start" ? 0 : node.children.length - 1];
+  if (!isStrongOrEmphasis(child)) return depth;
+  const run = child.type === "strong" ? "**" : "*";
+  const from = edge === "start" ? depth : words.length - depth - run.length;
+  return from >= 0 && words.startsWith(run, from)
+    ? nestedStarRuns(child, words, edge, depth + run.length)
+    : depth;
+}
+
+/**
+ * `words`, the words of one of `first` and `second` as written, two touching strong or emphasis
+ * marks written with `*`, with the character beyond their joined run at its `edge` written as a
+ * reference where the run does not close `first` and open `second` for both readers
+ * (`joinedRunTurns`) and the character is not punctuation to both: `first`'s words at their end,
+ * `second`'s at their start. A reference is punctuation to both readers, and the run turns between
+ * two punctuation characters. A line ending stays as it is, and so does a character whose reference
+ * decodes as U+FFFD (`decodesAsReplacement`).
+ *
+ * Both marks' handlers judge the run from the same two characters of the tree (`beyondRun`), so
+ * they agree whether it turns, and each writes its own side. Where the tree does not tell one of
+ * the two, both write their own as a reference where it is not punctuation, which turns the run
+ * whatever the other is. Right after a `*`, `_` or `~`, as it is or escaped, both readers let the
+ * run close (micromark's attention markers, which Go's reader follows), and it opens before any
+ * character but whitespace, which right inside a run is a reference already: there it turns
+ * whatever follows.
+ */
+function turnJoinedRun(
+  first: StrongOrEmphasis,
+  second: StrongOrEmphasis,
+  words: string,
+  edge: Edge,
   state: State,
-  info: Info,
-  marker: Handle
-): boolean {
-  if (parent === undefined) return false;
-  const siblings = parent.children;
-  const top = state.indexStack[state.indexStack.length - 1] ?? -1;
-  const index = siblings[top] === node ? top : (siblings as readonly unknown[]).indexOf(node);
-  return (
-    index >= 0 &&
-    [siblings[index - 1], siblings[index + 1]].some(
-      (sibling) => sibling?.type === node.type && marker(sibling, parent, state, info) === "*"
-    )
-  );
+  info: Info
+): string {
+  const left = beyondRun(first, "end", state, info);
+  if (left === 0x2a || left === 0x5f || left === 0x7e) return words;
+  const right = beyondRun(second, "start", state, info);
+  if (left !== undefined && right !== undefined && joinedRunTurns(left, right)) return words;
+  const depth = nestedStarRuns(edge === "start" ? second : first, words, edge);
+  const at = edge === "start" ? depth : words.length - depth;
+  const code =
+    edge === "start" ? (words.codePointAt(at) ?? Number.NaN) : codePointBefore(words, at);
+  if (
+    Number.isNaN(code) ||
+    code === 10 ||
+    code === 13 ||
+    decodesAsReplacement(code) ||
+    (engineKind(code) === "punctuation" && goldmarkKind(code) === "punctuation")
+  ) {
+    return words;
+  }
+  const width = code > 0xffff ? 2 : 1;
+  const from = edge === "start" ? at : at - width;
+  return words.slice(0, from) + characterReference(code) + words.slice(from + width);
 }
 
 /**
@@ -250,8 +394,10 @@ function touchesStarredTwin(
  *
  * A mark whose marker is `_` is written so where both of its runs can open and close as they
  * stand (`underscoreForms`). Otherwise it is written with `*`, which opens and closes beside more
- * characters, save where a mark of its own type whose marker is `*` touches it
- * (`touchesStarredTwin`), whose run would join a run of `*` into one: there it keeps `_`.
+ * characters, save where a strong or emphasis written with `*` touches it, of either kind
+ * (`touchesStarredMark`): there it keeps `_`, so that its run does not join the other's run of
+ * `*` into one, which may close the one mark and open the other for neither reader, and stands
+ * beside punctuation, the other's run, instead.
  *
  * A run of `*` or `~`, and a run of `_` that touches such a mark, has `encodeSides` for its marker
  * at both runs. A character inside a run that keeps it from forming is written as a reference
@@ -260,6 +406,15 @@ function touchesStarredTwin(
  * writes a half of a surrogate pair there, which the writer then joins into the whole character's
  * reference, or into the character itself where that reference decodes as U+FFFD
  * (./whole-character-references.ts).
+ *
+ * Where a strong or emphasis written with `*` touches this mark, written with `*` too, their two
+ * runs are one, which must close the first and open the second for both readers, and turns only
+ * between two letters or two punctuation characters, or right after a `*`, `_` or `~`
+ * (`joinedRunTurns`): each of the two handlers writes the character on its own side of that run
+ * as a reference where the run does not turn and the character is not punctuation to both readers
+ * (`turnJoinedRun`), the first at its closing run and the second at its opening run. A strong or
+ * emphasis whose held marker is `*` is written so, and one held with `_` beside it keeps `_`, so
+ * the next sibling is written with `*` where it is held with `*`.
  */
 function attentionHandler({ construct, length, marker }: DelimiterRun): Handle & { peek: Handle } {
   /** The mark written with `char`: its opening run, its words and its closing run. */
@@ -288,23 +443,49 @@ function attentionHandler({ construct, length, marker }: DelimiterRun): Handle &
   ): string => {
     const outsideBefore = lastCodePoint(info.before);
     const outsideAfter = info.after.codePointAt(0) ?? Number.NaN;
+    const index = parent === undefined ? -1 : indexIn(parent, node, state);
     let char = marker(node, parent, state, info);
     let runs = written(node, state, info, char);
+    if (runs[1] === "") {
+      // A mark over no words, as Milkdown's writer leaves a mark over spaces alone once it moves
+      // the spaces at a mark's edges out of it, is written as nothing: its runs alone would read as
+      // literal delimiters. The phrasing then hands the sibling after it no character before it, so
+      // where this mark opens a line it asks for that sibling's leading space or tab to be written
+      // as a reference, as the text handler writes one that a reader trims at a line's start.
+      const opensLine = info.before === "" || /[\n\r]$/.test(info.before);
+      state.attentionEncodeSurroundingInfo = {
+        after: opensLine && (info.after === " " || info.after === "\t"),
+        before: false,
+      };
+      return "";
+    }
     if (char === "_") {
       const words = runs[1];
       if (
-        underscoreForms(outsideBefore, words.codePointAt(0) ?? Number.NaN, "open") &&
-        underscoreForms(lastCodePoint(words), outsideAfter, "close")
+        underscoreForms(outsideBefore, words.codePointAt(0) ?? Number.NaN) &&
+        underscoreForms(outsideAfter, lastCodePoint(words))
       ) {
         state.attentionEncodeSurroundingInfo = { after: false, before: false };
         return runs.join("");
       }
-      if (!touchesStarredTwin(node, parent, state, info, marker)) {
+      if (parent === undefined || index < 0 || !touchesStarredMark(parent, index, state, info)) {
         char = "*";
         runs = written(node, state, info, char);
       }
     }
     let [before, between, after] = runs;
+    // A joined run's reference goes first: where it is the words' only character, it stands at
+    // the other run too, which the rule below then judges beside it.
+    if (char === "*" && parent !== undefined && index >= 0) {
+      const prior = parent.children[index - 1];
+      if (isStrongOrEmphasis(prior) && info.before.endsWith("*")) {
+        between = turnJoinedRun(prior, node, between, "start", state, info);
+      }
+      const next = parent.children[index + 1];
+      if (isStrongOrEmphasis(next) && HELD_MARKER[next.type](next, parent, state, info) === "*") {
+        between = turnJoinedRun(node, next, between, "end", state, info);
+      }
+    }
     const head = between.codePointAt(0) ?? Number.NaN;
     const open = encodeSides(outsideBefore, head, char);
     if (open.inside) between = characterReference(head) + between.slice(head > 0xffff ? 2 : 1);
@@ -331,6 +512,9 @@ function heldMarker(option: "strong" | "emphasis"): Handle {
   };
 }
 
+/** The marker each strong and emphasis mark holds (`heldMarker`). */
+const HELD_MARKER = { strong: heldMarker("strong"), emphasis: heldMarker("emphasis") };
+
 /**
  * The handlers both writers install: mdast-util-to-markdown's own text handler, which the
  * headless engine's writer has already and the live editor's takes in place of
@@ -339,7 +523,7 @@ function heldMarker(option: "strong" | "emphasis"): Handle {
  */
 export const attentionHandlers = {
   text: defaultHandlers.text,
-  strong: attentionHandler({ construct: "strong", length: 2, marker: heldMarker("strong") }),
-  emphasis: attentionHandler({ construct: "emphasis", length: 1, marker: heldMarker("emphasis") }),
+  strong: attentionHandler({ construct: "strong", length: 2, marker: HELD_MARKER.strong }),
+  emphasis: attentionHandler({ construct: "emphasis", length: 1, marker: HELD_MARKER.emphasis }),
   delete: attentionHandler({ construct: "strikethrough", length: 2, marker: () => "~" }),
 };

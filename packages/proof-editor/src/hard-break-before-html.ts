@@ -124,8 +124,9 @@ function interruptsParagraph(html: string, alone: boolean): boolean {
 }
 
 /** The index of `node` among `parent`'s children: the top of `state.indexStack`, where
- *  `containerPhrasing` keeps the index of the child it writes, else found by search. */
-function indexIn(parent: Parent, node: Break | Html, state: State): number {
+ *  `containerPhrasing` keeps the index of the child it writes, else found by search, -1 where
+ *  `parent` does not hold it. */
+export function indexIn(parent: Parent, node: Phrasing, state: State): number {
   const index = state.indexStack[state.indexStack.length - 1] ?? -1;
   return parent.children[index] === node
     ? index

@@ -336,6 +336,88 @@
         { "text": "b here", "marks": [] }
       ],
       "reading": { "text": "see a*Zedb here", "marks": [["strong", 6, 9]] }
+    },
+    {
+      "name": "strong _ led by ! after emphasis * before a letter",
+      "runs": [
+        { "text": "Zed", "marks": [{ "type": "emphasis", "marker": "*" }] },
+        { "text": "!More", "marks": [{ "type": "strong", "marker": "_" }] },
+        { "text": "x", "marks": [] }
+      ],
+      "reading": { "text": "Zed!Morex", "marks": [["emphasis", 0, 3], ["strong", 3, 8]] }
+    },
+    {
+      "name": "emphasis _ led by ! after strong * before a letter",
+      "runs": [
+        { "text": "Zed", "marks": [{ "type": "strong", "marker": "*" }] },
+        { "text": "!More", "marks": [{ "type": "emphasis", "marker": "_" }] },
+        { "text": "x", "marks": [] }
+      ],
+      "reading": { "text": "Zed!Morex", "marks": [["strong", 0, 3], ["emphasis", 3, 8]] }
+    },
+    {
+      "name": "strong _ led by U+00A0 after emphasis * before a letter",
+      "runs": [
+        { "text": "Zed", "marks": [{ "type": "emphasis", "marker": "*" }] },
+        { "text": "\u00a0More", "marks": [{ "type": "strong", "marker": "_" }] },
+        { "text": "x", "marks": [] }
+      ],
+      "reading": { "text": "Zed\u00a0Morex", "marks": [["emphasis", 0, 3], ["strong", 3, 8]] }
+    },
+    {
+      "name": "strong _ led by ! after emphasis _ before a letter",
+      "runs": [
+        { "text": "Zed", "marks": [{ "type": "emphasis", "marker": "_" }] },
+        { "text": "!More", "marks": [{ "type": "strong", "marker": "_" }] },
+        { "text": "x", "marks": [] }
+      ],
+      "reading": { "text": "Zed!Morex", "marks": [["emphasis", 0, 3], ["strong", 3, 8]] }
+    },
+    {
+      "name": "emphasis _ led by U+00A0 after strong _ before a letter",
+      "runs": [
+        { "text": "Zed", "marks": [{ "type": "strong", "marker": "_" }] },
+        { "text": "\u00a0More", "marks": [{ "type": "emphasis", "marker": "_" }] },
+        { "text": "x", "marks": [] }
+      ],
+      "reading": { "text": "Zed\u00a0Morex", "marks": [["strong", 0, 3], ["emphasis", 3, 8]] }
+    },
+    {
+      "name": "emphasis * over a space, then marks over a_b, * and Zed, in a list item",
+      "block": "list_item",
+      "runs": [
+        { "text": " ", "marks": [{ "type": "emphasis", "marker": "*" }] },
+        {
+          "text": "a_b",
+          "marks": [{ "type": "strong", "marker": "_" }, { "type": "emphasis", "marker": "_" }]
+        },
+        {
+          "text": "*",
+          "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "*" }]
+        },
+        { "text": "Zed", "marks": [{ "type": "emphasis", "marker": "*" }] }
+      ],
+      "reading": { "text": " a_b*Zed", "marks": [["emphasis", 1, 8], ["strong", 1, 5]] }
+    },
+    {
+      "name": "strong * over __, then _ marks over a space, a_b and *, in a list item",
+      "block": "list_item",
+      "runs": [
+        { "text": "__", "marks": [{ "type": "strong", "marker": "*" }] },
+        {
+          "text": " ",
+          "marks": [{ "type": "strong", "marker": "_" }, { "type": "emphasis", "marker": "_" }]
+        },
+        { "text": "a_b", "marks": [{ "type": "strong", "marker": "_" }] },
+        {
+          "text": "*",
+          "marks": [{ "type": "strong", "marker": "_" }, { "type": "emphasis", "marker": "_" }]
+        }
+      ],
+      "reading": {
+        "text": "__ a_b*",
+        "marks": [["strong", 0, 2], ["strong", 3, 7], ["emphasis", 6, 7]]
+      }
     }
   ],
   "astral": [
@@ -512,6 +594,53 @@
         "text": "A \ud83d\udc69\u200d\ud83d\udcbbx",
         "marks": [["emphasis", 2, 5], ["strong", 2, 5]]
       }
+    },
+    {
+      "name": "emphasis U+1F600 alone after strong Zed",
+      "runs": [
+        { "text": "A", "marks": [] },
+        { "text": "Zed", "marks": [{ "type": "strong", "marker": "*" }] },
+        { "text": "\ud83d\ude00", "marks": [{ "type": "emphasis", "marker": "*" }] },
+        { "text": "x", "marks": [] }
+      ],
+      "reading": { "text": "AZed\ud83d\ude00x", "marks": [["strong", 1, 4], ["emphasis", 4, 5]] }
+    },
+    {
+      "name": "emphasis U+1D11E alone after strong Zed",
+      "runs": [
+        { "text": "A", "marks": [] },
+        { "text": "Zed", "marks": [{ "type": "strong", "marker": "*" }] },
+        { "text": "\ud834\udd1e", "marks": [{ "type": "emphasis", "marker": "*" }] },
+        { "text": "x", "marks": [] }
+      ],
+      "reading": { "text": "AZed\ud834\udd1ex", "marks": [["strong", 1, 4], ["emphasis", 4, 5]] }
+    },
+    {
+      "name": "emphasis U+1F600 Zed after strong a",
+      "runs": [
+        { "text": "see ", "marks": [] },
+        { "text": "a", "marks": [{ "type": "strong", "marker": "*" }] },
+        { "text": "\ud83d\ude00Zed", "marks": [{ "type": "emphasis", "marker": "*" }] },
+        { "text": " here", "marks": [] }
+      ],
+      "reading": {
+        "text": "see a\ud83d\ude00Zed here",
+        "marks": [["strong", 4, 5], ["emphasis", 5, 9]]
+      }
+    }
+  ],
+  "unicode": [
+    {
+      "name": "strong U+0009 then strong and emphasis Mid",
+      "runs": [
+        { "text": "Zed", "marks": [] },
+        { "text": "\t", "marks": [{ "type": "strong", "marker": "*" }] },
+        {
+          "text": "Mid",
+          "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "*" }]
+        }
+      ],
+      "reading": { "text": "Zed\tMid", "marks": [["strong", 3, 7], ["emphasis", 4, 7]] }
     }
   ]
 }

@@ -143,6 +143,7 @@ bun_test(
         "//packages/envoy/internal/dispatch/pmdoc/gen:tsconfig.json",
         # Its Playwright listings load e2e/inline-writer-boundaries.e2e.ts, which reads the inventory
         # and the inline writer trees.
+        "//packages/proof-editor:tests/fixtures/inline-touching-edges.json",
         "//packages/proof-editor:tests/fixtures/inline-unicode-boundaries.json",
         "//packages/proof-editor:tests/fixtures/inline-writer-trees.json",
     ],
@@ -273,6 +274,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
         "//packages/envoy/scripts:build-dispatch-build.sh",
         "//packages/envoy/scripts:lib/pg-url.sh",
+        "//packages/proof-editor:tests/fixtures/inline-touching-edges.json",
         "//packages/proof-editor:tests/fixtures/inline-unicode-boundaries.json",
         "//packages/proof-editor:tests/fixtures/inline-writer-trees.json",
         "//scripts/e2e/lib:held-port.py",
