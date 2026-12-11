@@ -4976,9 +4976,13 @@ A new table and a trigger: nothing existing is refused or rewritten.
 The `role_holders_mirror` trigger mirrors only rows of `issue_role_holders`, so during a roll that mixes this release's by-session publications with the previous release's writes, a session that exists only in `issue_role_session_holders` survives a previous-release whole-set replace, and the new table can hold a session the old table does not.
 There is no deploy order: a publication of a role two sessions hold to `/api/v2/issues/{key}/role-holder-session-set` that a server of the previous release does not serve is answered with its router's `404 NO_ROUTE`, which a publisher must read as a wait, so Dispatch and its callers deploy in either order.
 The `role-holder-set` and `/api/v1` routes, which the previous release serves with its own handler, keep their one-session-per-role shape; a claim member sent to them is dropped in silence (the decode ignores a field the shape does not declare), and two sessions of one role are refused a coded `400`.
-The contracting half is a later migration:
-once every running Dispatch server and every daemon that publishes role holders runs this release or a later one, it ends the dual write, drops the `role_holders_mirror` trigger and its function, drops `issue_role_holders`' own primary key, and serves the `/api/v1` routes from `issue_role_session_holders`.
-It ships no earlier than then.
+From the reader release on, `GET /api/v1/issues/{key}/role-holders`, `GET /api/v2/issues/{key}/role-holder-set`, each publication's previous event fold, and both v2 routes' no-op compare all read `issue_role_session_holders` rather than `issue_role_holders`.
+Both v2 routes compare the whole by-session set for a no-op and derive their answer from it, without comparing the legacy copy.
+A republication of the complete set that passes the existing proof, project-mark and pair-provenance checks writes nothing even when the legacy fold differs, while a publication of only a fold that hides a second session removes that session.
+The reader release adds no migration, and keeps application dual writes, the transaction marker, the mirror trigger and its function, both table schemas and the old primary key unchanged.
+The contracting release carries a later migration:
+once every running Dispatch server runs the reader release and the authorization-reader cleanup release, and every daemon that publishes role holders runs the expansion release or a later one, it ends the dual write, drops the `role_holders_mirror` trigger and its function, and drops `issue_role_holders`' own primary key.
+The contracting release ships no earlier than then.
 `20261203183106_issue_role_holders_by_session.up.sql`'s header holds the by-hand way back, with this release's servers stopped:
 it drops the trigger, its function and `issue_role_session_holders`, leaves `issue_role_holders` untouched, and deletes the version row so the roll forward runs the file again.
 
