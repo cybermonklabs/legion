@@ -17,6 +17,11 @@ Run `bazel run //:gazelle` whenever a Go change adds or removes a file or change
 `ci.yaml`'s `lint` job runs `bazel run //:gazelle -- -mode=diff` and `bazel/test-inventory.sh` on every non-draft run and fails on drift.
 Every test target declares its non-source reads in `data` (a Bun target copies its declared files into `$TEST_TMPDIR` before running, so an undeclared read fails);
 targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-network` where they pull) and still list all inputs in `data`.
+
+A Bun target with `git_index = True`, for tests that ask git which files the checkout tracks, makes that copy a git repository whose index holds each copied file the checkout's index holds.
+A link the checkout tracks is that link again in the copy, so the index holds it as the checkout's does, and no file of a linked directory is tracked there; every other declared file keeps the bytes copied from the worktree, not the bytes git added.
+`git_index` never goes with `checkout = True`, which runs in the checkout and makes no copy: `bazel/bun/defs.bzl` and `bazel/bun/runner.sh` refuse the pair.
+
 A test that invokes the host `go` and inherits CI's `GOCACHE` needs `no-sandbox` when that cache is outside the sandbox's writable directories.
 The worker image carries Bazel:
 `bazel` and `bazelisk` on its `PATH` are the bazelisk of the `bazelisk` row of `.github/ci-tools.yaml`, and its `~/.bazeliskrc` points bazelisk at `/opt/bazelisk`, which holds the Bazel `.bazelversion` pins, so bazelisk runs that version with no download.

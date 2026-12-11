@@ -61,20 +61,23 @@ bun_test(
 
 # Job lint: "Check every NATS server a script starts or installs is one the floor takes" (`bun
 # test scripts/e2e/lib/nats-image.test.ts` from the root). The test scans every tracked shell
-# script and text file (git ls-files) and builds natsversion's natsfloor with the host go, so it
-# runs in the checkout itself, outside the sandbox, and reads the whole tree, on every change, as
-# lint's own step runs the file. It imports node: and bun: alone.
+# script and text file (git ls-files, git grep), so its copy holds the whole tree (//:tree) with an
+# index of the copied files the checkout tracks (git_index), and git reads those files' copied
+# bytes, on every change, as lint's own step runs the file. Its imports of @legion/test-fixtures
+# resolve through the target's own frozen install, not a node_modules of the checkout. It builds
+# natsversion's natsfloor in the copy with the host go, which writes the GOCACHE and module cache
+# the run inherits, so the target runs outside the sandbox.
 bun_test(
     name = "bun_test_nats_image",
     srcs = ["nats-image.test.ts"],
     bun_args = ["scripts/e2e/lib/nats-image.test.ts"],
-    checkout = True,
     data = ["//:tree"],
     directory = "",
-    install = False,
+    git_index = True,
     script = None,
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )
@@ -82,19 +85,23 @@ bun_test(
 # Job lint: "Check the worker image's tar sources and that every tar option called has a
 # tar-options.sh case" (`bun test scripts/e2e/lib/worker-tar.test.ts` from the root). The test
 # reads the image's tar sources (packages/daemon/docker/tar) and its Dockerfile, and runs git grep
-# over the tracked files for every call of tar, so it runs in the checkout itself, outside the
-# sandbox, and reads the whole tree, on every change, as lint's own step runs the file, with the
-# checkout's node_modules, which lint's install fills (it imports @legion/test-fixtures).
+# over the tracked files for every call of tar, so its copy holds the whole tree (//:tree) with an
+# index of the copied files the checkout tracks (git_index), and git grep reads those files'
+# copied bytes, on every change, as lint's own step runs the file. Its imports of
+# @legion/test-fixtures resolve through the target's own frozen install, not a node_modules of the
+# checkout. It runs the host's tar and readelf, outside the sandbox.
 bun_test(
     name = "bun_test_worker_tar",
     srcs = ["worker-tar.test.ts"],
     bun_args = ["scripts/e2e/lib/worker-tar.test.ts"],
-    checkout = True,
     data = ["//:tree"],
     directory = "",
-    install = False,
+    git_index = True,
     script = None,
-    tags = ["no-sandbox"],
+    tags = [
+        "no-sandbox",
+        "quality",
+    ],
 )
 
 # Job tooling-checks (unit tooling-checks/tooling-checks): the typecheck of the e2e scripts and
