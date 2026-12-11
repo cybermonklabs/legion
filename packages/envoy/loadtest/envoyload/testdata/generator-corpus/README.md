@@ -15,24 +15,31 @@ The derived payloads are the generator's: the Slack `mention`, made from the rec
 
 ## How it was made
 
-The generator is the one at commit `8527e3bc1a7aa371e5f66c7b58b0d24a68399123`.
-In a checkout of that commit, from `packages/envoy`, the first command writes the mix of the committed session capture, and the second the corpus of that mix at seed 1:
+The generator is the one at commit `e211eb7712d9e593e8c6a58a40a355f2b7175b34`, whose recorded GitHub payloads map identifiers inside strings as well as in id fields.
+Its mix is the file `captured-mix.json`, SHA-256 `e037b23da598a26ef3866ef73550caa3e28877a265c981c00783be7af06f1397`, used byte for byte.
+`webhook-corpus mix` wrote that file at commit `8527e3bc1a7aa371e5f66c7b58b0d24a68399123` from the committed session capture, which `e211eb7712d9` holds unchanged; its `reading` names that commit.
+In a checkout of commit `8527e3bc1a7aa371e5f66c7b58b0d24a68399123`, from `packages/envoy`, this command writes it:
 
 ```sh
 go run ./loadtest/cmd/webhook-corpus mix -read loadtest/cmd/webhook-corpus/testdata/prometheus/session-capture.json -reading 'committed session capture at producer 8527e3bc1a7aa371e5f66c7b58b0d24a68399123; test reading only' -out /work/tmp/corpus-generation/captured-mix.json
+```
+
+In a checkout of commit `e211eb7712d9e593e8c6a58a40a355f2b7175b34`, from `packages/envoy`, this command writes the corpus of that mix at seed 1:
+
+```sh
 go run ./loadtest/cmd/webhook-corpus -mix /work/tmp/corpus-generation/captured-mix.json -seed 1 -out /work/tmp/corpus-generation/captured
 ```
 
-That corpus's `manifest.json` has the SHA-256 `94ba448a178cc301ab829083b82ca6c8223c72c6263eadf20b73d91ccbfd3eda`, which the reduced `manifest.json` names in `reduced.from_manifest_sha256`.
+That corpus's `manifest.json` has the SHA-256 `12e41e57d23a211b5c20da3442338871ee8c873cbe9084baa4f0682e40170aeb`, which the reduced `manifest.json` names in `reduced.from_manifest_sha256`.
 
-The reduction was made by `envoy-corpus reduce` at commit `89012fa1ee0b424bbf9c3eb1fcc2b940551eed6b`, from `packages/envoy`:
+The reduction was made by `envoy-corpus reduce` at commit `45e20ccc66ec378f1851b0e4235fe60778a4d804`, from `packages/envoy`:
 
 ```sh
 go run ./loadtest envoy-corpus reduce -in /work/tmp/corpus-generation/captured -out /work/corpus-proof/captured-mix -max-body-bytes 16384
 ```
 
 The files it wrote are the files here beside this `README.md`, byte for byte.
-Its `manifest.json` has the SHA-256 `4c5ecd489fe001d7783463bc88f6a9a086761d2dacfebeefadd5472348ff7cb7`, which `reduce` prints on its last line.
+Its `manifest.json` has the SHA-256 `e0391df271d58b2e9cc165e7dbb9ee528a22b3dcd17c76e2f0d7f689a940d7d6`, which `reduce` prints on its last line.
 
 `reduce` writes into a new directory, or one that holds nothing but this `README.md`, which it keeps.
 To write the reduction here again, delete every file here but this `README.md` and give `-out loadtest/envoyload/testdata/generator-corpus`.
