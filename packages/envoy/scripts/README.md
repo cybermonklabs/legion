@@ -1105,7 +1105,7 @@ listener's name (Dispatch, the Legion daemon, every plugin) can reach either.
 Every tick the probe resolves the name with `getent ahostsv4` (or takes the
 tasks' addresses from `--targets`) and asks each address, and the name itself,
 for `/healthz` and `GET /v1/sessions`. It needs bash, curl, getent and sed only
-(no jq), so it also runs inside a listener task over `aws ecs execute-command`.
+(no jq), so it also runs inside a listener task over `aws ecs execute-command` (with `ecsExec: true`).
 
 ```bash
 ENVOY_TOKEN_FILE=<path to the listener bearer> \

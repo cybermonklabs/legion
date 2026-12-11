@@ -3528,6 +3528,15 @@ key and add the resource policy. With `deletionProtection` on, switching away fr
 would remove the protected key and decrypt policy, so preview refuses it. The key is retained on
 removal unless `disposable` is true.
 
+With `databaseMasterSecretProtection` at `key-and-policy` or `policy` and neither
+`secretAdministrators` nor `secretDeployers` set, the identity that applies becomes the only
+administrator of the master key and the master secret's policy. A stack applied or refreshed from
+more than one identity, such as a person's SSO role and CI, must set `secretDeployers`, or
+`secretAdministrators` with `secretDeployers`, before the first apply under this default. Otherwise
+AWS refuses a later apply by another identity, and only the first identity can repair the policies.
+With either input set, each secret the component holds also carries a resource policy naming only
+its readers and these principals.
+
 If a cluster already managed its secret before this version and a default-mode apply created the
 protected key, first inspect the cluster's managed secret and confirm it still uses its existing
 AWS-managed key. Then find `<N>-database-master-key` and `<N>-bootstrap-master-key-decrypt` with
@@ -3547,9 +3556,10 @@ before changing a running database.
 
 ECS Exec session logging requires task-role log permissions and the `script` and `cat` commands in
 the container; the NATS image may not contain them. Disabling Exec triggers a rollout of existing
-tasks. With Exec off, every later non-tag update of the service starts a new deployment; for NATS, which
-stops its old task before starting the new one, this causes a short outage. Enabling Exec later
-applies to tasks started after that apply; the component does not configure session logging.
+tasks. With Exec off, every later non-tag update of the service starts a new deployment. NATS, and
+Dispatch on a tailnet, stop the old task before starting the new one, so for them this causes a
+short outage. Enabling Exec later applies to tasks started after that apply; the component does
+not configure session logging.
 
 For a listener on the NATS service's network, give `clients` the groups of the listener's callers,
 including the load balancer's group when it has one, or name their CIDRs in `ingressCidrBlocks`.
@@ -3566,6 +3576,14 @@ from Dispatch's task group, or through a CIDR in NATS's `ingressCidrBlocks`. Do 
 same Dispatch group in NATS's `clients` when `peers` adds that rule: AWS refuses duplicate rules.
 The component refuses duplicate literal client groups and the made VPC's CIDR when supplied twice;
 AWS refuses duplicate sources that resolve only during an apply.
+
+In a given network, moving from `ingressFromVpcCidr: true` to an `ingressCidrBlocks` entry equal
+to the VPC CIDR fails in one apply: Pulumi creates the new rule before it deletes the old one, and
+AWS refuses the new rule as a duplicate. Apply twice instead. First set `ingressFromVpcCidr: false`
+and list the VPC CIDR's two halves in `ingressCidrBlocks` (for `10.0.0.0/16`, `10.0.0.0/17` and
+`10.0.128.0/17`). Then replace the halves with the VPC CIDR. No new rule repeats a rule still in
+place, so the port stays open to the whole VPC throughout. Keeping `ingressFromVpcCidr: true`
+makes the same rule and needs no move.
 
 Still required, since nothing safe exists: `natsImage`, `tailscaleImage` and the listener's `image`
 (pin each by digest: the components take a tag too, and a tag can move), the tailnet credentials
@@ -4265,7 +4283,7 @@ tailnet needs the component's own network, since a mount target goes in each sub
 | `disposable` | `false` | zero secret recovery windows, buckets a destroy empties, no final snapshot |
 | `permissionsBoundaryArn` | none | the boundary of every role but the backup schedule's |
 | `scheduleRoleBoundary` | `true` | the backup schedule role takes a boundary the component makes, allowing only RunTask of the backup task and PassRole of its two roles; `false`: `permissionsBoundaryArn` |
-| `secretDeployers`, `secretAdministrators` | none | `aws:PrincipalArn` patterns for secret policies and administration of the made database's master key and secret. Deployers must match the principal running `pulumi up` and `pulumi refresh`; administrators without deployers are refused. If neither is set, the applying identity administers the master key and secret. Use stable patterns for all applying principals. |
+| `secretDeployers`, `secretAdministrators` | none | `aws:PrincipalArn` patterns; with either set, each secret the component holds carries a resource policy naming only its readers and these, and these administer the made database's master key and master-secret policy. Deployers must match the principal running `pulumi up` and `pulumi refresh`; administrators without deployers are refused. If neither is set, the applying identity alone administers the master key and master-secret policy; see [Safe defaults](#safe-defaults) before applying from more than one identity. |
 | `secretPolicies` | none | the resource policies you keep on secrets you pass by ARN; every task that reads them starts after them |
 | `vpcId` + `subnetIds` | the component's own network | where every task runs; both or neither. `listener`, `existingDatabaseServer` and `peers` name groups in your VPC, so each needs them, and `tailnet` needs them unset |
 | `peers` | none | `{key, securityGroupId, port, ingressLogicalName?}`: a group Dispatch's task reaches; makes `<N>-<key>-ingress-task` (or `ingressLogicalName`) on the peer and `<N>-task-egress-<key>` on Dispatch's group (none on 443, which the task's HTTPS egress allows) |
