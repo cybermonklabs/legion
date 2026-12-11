@@ -173,8 +173,6 @@ type v2Request struct {
 	// values are the query's values by key, as the decoder accepted them, a comma list split into
 	// its members: what an authority rule on a query value reads (gateV2Authorities).
 	values map[string][]string
-	// session is the query's `session`, trimmed, and "" where it names none.
-	session string
 	// body is the decoded body: a value of the row's Body.Type, or of the arm a union's
 	// discriminating member picked. Nil until the body has been read, and for a row with none.
 	body any
@@ -269,12 +267,23 @@ func v2Upload(r *http.Request) *uploadFile {
 // requestSession is the session r names in its `session` query parameter, trimmed, "" where it
 // names none: on a route the decoder reads, the one it decoded (R4); on every other - a route of
 // the v1 table, a test hook, a row of the INFRA-979 tree - the raw query's, as it always was
-// (actingPerson, resolveIDPrefixes).
+// (resolveIDPrefixes, v2_threads.go).
 func requestSession(r *http.Request) string {
+	return strings.TrimSpace(requestSessionSent(r))
+}
+
+// requestSessionSent is r's `session` query parameter as the caller sent it, before the trim
+// requestSession makes: the first value the decoder read on a route it reads, else the raw
+// query's. A write that stores the session warns of a lone carriage return in this raw value,
+// before a trim could remove it (actingPerson).
+func requestSessionSent(r *http.Request) string {
 	if request, decoded := decodedV2(r); decoded {
-		return request.session
+		if values := request.values["session"]; len(values) > 0 {
+			return values[0]
+		}
+		return ""
 	}
-	return strings.TrimSpace(r.URL.Query().Get("session"))
+	return r.URL.Query().Get("session")
 }
 
 // v2Bound reports whether the rules of /api/v2 bind route: a routeRow's mount at /api/v2, but a
@@ -797,7 +806,6 @@ func (d *v2Decoder) readQuery(r *http.Request) (*http.Request, error) {
 		if len(sessions) > 1 {
 			return r, errorf(apicode.InvalidQuery, "session is given %d times; it names one session", len(sessions))
 		}
-		decoded.session = strings.TrimSpace(sessions[0])
 		decoded.values["session"] = sessions
 	}
 	if d.query.typ != nil {

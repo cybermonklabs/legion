@@ -1297,12 +1297,12 @@ func TestDiagnoseHoldersReturnsWhenTheCleanupCannotFinish(t *testing.T) {
 	config.TLSConfig, config.Fallbacks = nil, nil
 	tracer := &stallAtTheCleanup{forwarder: forwarder}
 	config.Tracer = tracer
-	dial := func(ctx context.Context) (*pgx.Conn, error) {
+	dial := func(ctx context.Context) (*pgx.Conn, func(), error) {
 		conn, err := pgx.ConnectConfig(ctx, config)
 		if err == nil {
 			tracer.arm()
 		}
-		return conn, err
+		return conn, nil, err
 	}
 
 	// The bound the cleanup must keep: diagnosisCleanupTimeout's one second and two more, written
@@ -2855,22 +2855,21 @@ func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 			secondDial := make(chan struct{}, 1)
 			stopped := make(chan struct{})
 			var dialCount atomic.Int32
-			dial := func(ctx context.Context) (*pgx.Conn, error) {
+			dial := func(ctx context.Context) (*pgx.Conn, func(), error) {
 				if dialCount.Add(1) == 1 {
 					dialStarted <- struct{}{}
 					<-ctx.Done()
 					dialCancelled <- ctx.Err()
-					return nil, ctx.Err()
+					return nil, nil, ctx.Err()
 				}
 				select {
 				case secondDial <- struct{}{}:
 				default:
 				}
-				// End the cutting dial on the watch's stop, not its own deadline, so this test
-				// controls when that dial returns.
+				// End the cutting dial on the watch's stop, not its own deadline.
 				<-stopped
 				<-ctx.Done()
-				return nil, context.Canceled
+				return nil, nil, context.Canceled
 			}
 			w := startWatch(context.Background(), fake, interval, dial, 1, deadline, true)
 			// stop ends the watch's context before it lets the cutting dial return, so the dial ends
@@ -2915,7 +2914,7 @@ func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 		preDStalled := make(chan struct{}, 1)
 		postDDone := make(chan struct{}, 1)
 		var dials atomic.Int32
-		dial := func(ctx context.Context) (*pgx.Conn, error) {
+		dial := func(ctx context.Context) (*pgx.Conn, func(), error) {
 			cfg := config.Copy()
 			if dials.Add(1) == 1 {
 				cfg.Host, cfg.Port = forwarder.addr.IP.String(), uint16(forwarder.addr.Port)
@@ -2932,7 +2931,8 @@ func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 						}
 					},
 				}
-				return pgx.ConnectConfig(ctx, cfg)
+				conn, err := pgx.ConnectConfig(ctx, cfg)
+				return conn, nil, err
 			}
 			cfg.Host, cfg.Port, cfg.TLSConfig, cfg.Fallbacks = directHost, directPort, directTLS, directFallbacks
 			cfg.Tracer = &watchQueryTracer{
@@ -2945,7 +2945,8 @@ func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 					}
 				},
 			}
-			return pgx.ConnectConfig(ctx, cfg)
+			conn, err := pgx.ConnectConfig(ctx, cfg)
+			return conn, nil, err
 		}
 		start := time.Unix(0, 0).UTC()
 		fake := clocktest.New(start)
@@ -3036,7 +3037,10 @@ func TestAStopDuringACuttingReadingKeepsItsCancel(t *testing.T) {
 			running.Load().cancel()
 		}
 	}}
-	dial := func(ctx context.Context) (*pgx.Conn, error) { return pgx.ConnectConfig(ctx, config) }
+	dial := func(ctx context.Context) (*pgx.Conn, func(), error) {
+		conn, err := pgx.ConnectConfig(ctx, config)
+		return conn, nil, err
+	}
 	start := time.Unix(0, 0).UTC()
 	fake := clocktest.New(start)
 	deadline := start.Add(time.Second)

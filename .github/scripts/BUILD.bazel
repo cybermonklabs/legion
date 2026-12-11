@@ -614,6 +614,18 @@ harness_test(
     ],
 )
 
+# Job test: declared stable proofs and generic unit aggregates over fixture plans and native reports.
+harness_test(
+    name = "ci_unit_results_test",
+    src = "ci-unit-results.test.sh",
+    data = [
+        "ci_unit_results.py",
+        "test-lib.sh",
+        "//:.github/ci/stable-proofs.json",
+        "//bazel:bazel_patterns.py",
+    ],
+)
+
 # Job test: ci-ok's verdict. A case reads every workflow of this repository, and the cases
 # of the jobs split into legs read ci-ok's classes off ci.yaml through ci-ok-classes.sh; one case
 # evaluates the verdict step's EVENT with ci_router_outputs.py --verdict-event.
@@ -677,6 +689,7 @@ harness_test(
         "gh-read.sh",
         "large-pr-lanes.sh",
         "test-lib.sh",
+        "workflow-run-pages.jq",
         "testdata/gh-read/api-404.stderr",
         "testdata/gh-read/label-post.stderr",
         "testdata/gh-read/label-delete.stderr",
@@ -941,7 +954,8 @@ harness_test(
 
 # Job test: e2e.yaml's head-worker-image job, which dispatches the worker image's build of the
 # run's commit or waits on one that runs (a stand-in gh). The stand-in answers with GitHub's
-# captured answers under testdata/dispatch-worker-image, and the script sources gh-read.sh.
+# captured answers under testdata/dispatch-worker-image.
+# The script sources gh-read.sh and includes workflow-run-pages.jq.
 harness_test(
     name = "dispatch_worker_image_test",
     src = "dispatch-worker-image.test.sh",
@@ -949,6 +963,7 @@ harness_test(
         "dispatch-worker-image.sh",
         "gh-read.sh",
         "test-lib.sh",
+        "workflow-run-pages.jq",
         "testdata/gh-read/api-401.stderr",
         "testdata/gh-read/api-403.stderr",
         "testdata/gh-read/api-404.stderr",
