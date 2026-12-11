@@ -795,40 +795,6 @@ func exportSQLIsCAS(sql string) bool {
 	return strings.HasPrefix(sourceSQL(sql), "update audit_export_cursor")
 }
 
-// exportAwaitResidual takes each CAS the drain's steer holds, from holds, within the bound
-// exportAwaitAction keeps, until it takes one held while an index object of generation g whose
-// end_cursor metadata is end exists: that batch's index is confirmed and its CAS is the one held.
-// It closes the hold of every other CAS, so each goes on, and answers that object, with
-// CreatedInRun set when a storage call since the from'th created it, the hold it keeps, and true;
-// at the bound it takes a CAS held beside the timer, as exportAwaitAction does, and answers false
-// when none is that batch's.
-func exportAwaitResidual(r *exportRig, holds <-chan chan struct{}, g audit.SourceGeneration, end audit.Cursor, from int) (exportIndexObject, chan struct{}, bool) {
-	bound := time.NewTimer(testwait.Bounded(r.t, exportActionBound, testwait.Margin))
-	defer bound.Stop()
-	passed := false
-	for {
-		var hold chan struct{}
-		if !passed {
-			select {
-			case hold = <-holds:
-			case <-bound.C:
-				passed = true
-			}
-		}
-		if hold == nil {
-			select {
-			case hold = <-holds:
-			default:
-				return exportIndexObject{}, nil, false
-			}
-		}
-		if found := exportIndexObjects(r.storage, from, g, "end_cursor", end.Position()); len(found) > 0 {
-			return found[0], hold, true
-		}
-		close(hold)
-	}
-}
-
 type exportBurstResult struct {
 	active, release bool
 	answers         []pageAnswer

@@ -165,6 +165,9 @@ type exportHeldBatch struct {
 	exportIndexObject
 	// RecordsAreRows reports whether that object's records are the rows asked for, in order.
 	RecordsAreRows bool
+	// Held is true when this run created that one object, ending at the last requested row
+	// and holding exactly the requested rows, rather than adopting an earlier batch.
+	Held bool
 }
 
 // exportBatchFrom reads the batch that starts at start: the index objects whose source_generation
@@ -186,15 +189,10 @@ func exportBatchFrom(t *testing.T, s *exportStorage, sinceCall int, start audit.
 		}
 	}
 	b.RecordsAreRows = slices.EqualFunc(records, rows, func(a, c audit.Cursor) bool { return a.Compare(c) == 0 })
+	b.Held = b.Objects == 1 && b.End == rows[len(rows)-1].Position() && b.RecordsAreRows && b.CreatedInRun
 	return b
 }
 
-// Held reports whether b is the batch of rows this run created: the one index object that starts
-// at the saved cursor, ending at rows' last row, holding rows and nothing else, and created by the
-// run, not an earlier object the run only adopted.
-func (b exportHeldBatch) Held(rows []audit.Cursor) bool {
-	return b.Objects == 1 && b.End == rows[len(rows)-1].Position() && b.RecordsAreRows && b.CreatedInRun
-}
 func exportCreatedCount(s *exportStorage) int {
 	n := 0
 	for _, call := range s.callsSince(0) {
