@@ -4135,13 +4135,13 @@ type Store interface {
 	// of that no claim of the project is on. It is what the admission pass reads for the slots
 	// reading of the tick notice, and what the daemon's state source reads for its projection,
 	// so the two read a holder's roles through one statement. The slots are the ones the
-	// caller's transaction holds. projectToken is the claim project token; project is the
+	// caller's transaction holds. projectToken is the claim project token; projectKey is the
 	// Dispatch project key used by the outbox.
-	HolderClaims(ctx context.Context, tx pgx.Tx, projectToken, project string) ([]HolderClaim, error)
+	HolderClaims(ctx context.Context, tx pgx.Tx, projectToken, projectKey string) ([]HolderClaim, error)
 	// HolderClaimsOfIssue is HolderClaims for one issue: its claims and its start-only claims where
 	// it holds a slot, and nothing where it holds none. One issue's record reads it (the record
 	// route), so it reads no claim of another slot holder.
-	HolderClaimsOfIssue(ctx context.Context, tx pgx.Tx, project, issue string) ([]HolderClaim, error)
+	HolderClaimsOfIssue(ctx context.Context, tx pgx.Tx, projectToken, projectKey, issue string) ([]HolderClaim, error)
 	// AddParkedDecision keeps a relayed decision under the issue it was decided on, for the next
 	// start or catch-up of the tree that issue stands in. A ref that issue already keeps keeps its
 	// newest decision: a later one, by At, replaces it, KEPT again, so a changes request the

@@ -1,5 +1,5 @@
 kind: Fixed
-body: 'Limit concurrent outbox lanes and index their project-scoped reads to reduce database load.'
+body: 'Limit concurrent outbox lanes, index project-scoped reads, and give database migrations a separate boot budget.'
 time: 2026-12-11T10:15:39Z
 custom:
     Issue: pr8925

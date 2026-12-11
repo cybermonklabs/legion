@@ -73,8 +73,9 @@ func TestMeasureProjectOutboxPauseWrites(t *testing.T) {
 	seed.Close()
 	now := time.Now().UTC()
 	cases := []struct {
-		name string
-		call func(*Store) error
+		name           string
+		call           func(*Store) error
+		allowDueCustom bool
 	}{
 		{"Resume", func(st *Store) error {
 			resumed, err := st.Resume(ctx, ResumeRequest{Project: "LEGION", By: PauseActor{Kind: PauseByOperator}, At: now})
@@ -82,7 +83,7 @@ func TestMeasureProjectOutboxPauseWrites(t *testing.T) {
 				return fmt.Errorf("Resume deleted %d fixture stops, want one", resumed.DeletedStopRows)
 			}
 			return err
-		}},
+		}, false},
 		{"ExpeditePauseStopRowsTx", func(st *Store) error {
 			return Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
 				keys, err := ExpeditePauseStopRowsTx(ctx, tx, "LEGION", "LEGION-100", claim.RoleImplementer, now)
@@ -91,7 +92,7 @@ func TestMeasureProjectOutboxPauseWrites(t *testing.T) {
 				}
 				return err
 			})
-		}},
+		}, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -116,9 +117,12 @@ func TestMeasureProjectOutboxPauseWrites(t *testing.T) {
 				for _, measured := range statement.Measured {
 					forms[measured.Form] = true
 					t.Logf("call=%s statement=%d form=%s plan=%s", tc.name, i+1, measured.Form, measured.Plan)
-					if scans := pgplan.SeqScans(t, measured.Plan, "outbox"); len(scans) != 0 {
-						t.Errorf("%s: outbox sequential scans: %v", measured.Form, scans)
-					}
+					single := *statement
+					single.Measured = []pgplan.Measurement{measured}
+					pgplan.Require(t, tc.name, &single, "outbox", pgplan.Bound{Scans: []pgplan.Scan{
+						{Index: "outbox_project_kind", Key: []string{"project"}, Rows: int64(n) + 1},
+						{Index: "outbox_due", Range: "next_at", Rows: int64(n) + 1},
+					}})
 					var scoped bool
 					for _, node := range pgplan.Nodes(t, measured.Plan) {
 						if node.Relation != "outbox" {
@@ -127,9 +131,9 @@ func TestMeasureProjectOutboxPauseWrites(t *testing.T) {
 						if node.Index == "outbox_project_kind" && strings.Contains(node.IndexCond, "project") {
 							scoped = true
 						}
-						if tc.name == "ExpeditePauseStopRowsTx" && measured.Form == pgplan.Custom {
+						if tc.allowDueCustom && measured.Form == pgplan.Custom {
 							if node.Type == "Bitmap Heap Scan" {
-								t.Errorf("custom ExpeditePauseStopRowsTx uses a bitmap heap scan of outbox")
+								t.Errorf("%s: custom plan uses a bitmap heap scan of outbox", tc.name)
 							}
 							if (node.Type == "Index Scan" || node.Type == "Index Only Scan") && node.Index == "outbox_due" && strings.Contains(node.IndexCond, "next_at >") {
 								scoped = true

@@ -74,6 +74,9 @@ const (
 	// GitHub App logins and key proof, and image probe have retries of their own
 	// (storeOpenRetry, appCallBounds.retry, imageProbeRetry).
 	bootTimeout = 30 * time.Second
+	// migrationTimeout bounds schema changes without charging a table rewrite to the ordinary
+	// boot budget. It remains cancelable by the daemon's shutdown context.
+	migrationTimeout = 10 * time.Minute
 	// admissionReconcileBound gives the transaction that reconciles the whole project room to
 	// finish on large projects, without waiting forever for a database that stops answering.
 	admissionReconcileBound = 5 * time.Minute
@@ -607,11 +610,26 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			return err
 		}
 	}
-	applied, err := st.Migrate(boot)
+	deadline, _ := boot.Deadline()
+	remaining := time.Until(deadline)
+	cancelBoot()
+	if remaining <= 0 {
+		st.Close()
+		return context.DeadlineExceeded
+	}
+	migrationCtx, cancelMigration := context.WithTimeout(store.WithTransactionTracking(ctx), migrationTimeout)
+	applied, err := st.Migrate(migrationCtx)
+	cancelMigration()
 	if err != nil {
 		st.Close()
+		if ctx.Err() != nil {
+			log.Info("legion daemon stopped during database migrations", "project", cfg.Project)
+			return nil
+		}
 		return err
 	}
+	boot, cancelAfterMigration := context.WithTimeout(store.WithTransactionTracking(context.WithoutCancel(ctx)), remaining)
+	defer cancelAfterMigration()
 	if cfg.DispatchURL != "" {
 		log.Info("legion workflow boot stage", "stage", "store")
 	}
@@ -4923,7 +4941,7 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 	if s.wakes != nil {
 		held = s.wakes()
 	}
-	holderClaims, err := records.HolderClaimsOfIssue(ctx, tx, s.projectToken, key)
+	holderClaims, err := records.HolderClaimsOfIssue(ctx, tx, s.projectToken, s.project, key)
 	if err != nil {
 		return api.State{}, nil, err
 	}

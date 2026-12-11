@@ -2737,8 +2737,8 @@ func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string,
 // A start is a supervise row of op `start` keyed by the issue that names the claim it starts
 // (payload->>'claim', the role's own token where it names none), read whatever
 // its lease, its due time or the pause that holds it, since each is on its way
-// (HolderClaim.StartQueuedAt). A row is the project's where its key's project is
-// (claim.KeyOfProject), which project, a project token, spells lowercased. The wake is the claim's
+// (HolderClaim.StartQueuedAt). A row belongs to the project when its generated project key
+// matches the Dispatch key exactly. The wake is the claim's
 // one open resume (pod_resumes_one_open_per_claim: no first turn and no close) that no stuck pass
 // has marked (HolderClaim.WakeAt).
 //
@@ -2748,22 +2748,22 @@ func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string,
 // (admit's tickRead, and the state route's read-only repeatable-read snapshot). The answer is
 // never nil, a project no slot holder of which has a claim or a start included.
 //
-// project is the claim project token, and projectKey is the Dispatch project key stored on the
-// outbox's generated project column.
+// projectToken is the claim project token, and projectKey is the Dispatch project key stored on
+// the outbox's generated project column.
 //
 // The statement reads the slot holders' claims once, through claims_issue, in a materialized
 // common table both arms read: the claims arm joins it, and the starts arm tests it, so a start
 // that names a claim with no row probes no claim a second time.
-func (s *Postgres) HolderClaims(ctx context.Context, tx pgx.Tx, project, projectKey string) ([]HolderClaim, error) {
+func (s *Postgres) HolderClaims(ctx context.Context, tx pgx.Tx, projectToken, projectKey string) ([]HolderClaim, error) {
 	return holderClaims(ctx, tx, holderClaimsStatement("o.issue in (select issue from slots)", "c.issue in (select issue from slots)", "$3"),
-		project, string(OutboxKindSupervise), projectKey)
+		projectToken, string(OutboxKindSupervise), projectKey)
 }
 
 // HolderClaimsOfIssue is HolderClaims' statement for the one issue: its claims, through
 // claims_issue, and its start-only claims, where it holds a slot, and nothing where it holds none.
-func (s *Postgres) HolderClaimsOfIssue(ctx context.Context, tx pgx.Tx, project, issue string) ([]HolderClaim, error) {
+func (s *Postgres) HolderClaimsOfIssue(ctx context.Context, tx pgx.Tx, projectToken, projectKey, issue string) ([]HolderClaim, error) {
 	return holderClaims(ctx, tx, holderClaimsStatement("o.issue = $3 and exists (select 1 from slots where issue = $3)",
-		"c.issue = $3 and exists (select 1 from slots where issue = $3)", "$4"), project, string(OutboxKindSupervise), issue, claim.ProjectOfKey(issue))
+		"c.issue = $3 and exists (select 1 from slots where issue = $3)", "$4"), projectToken, string(OutboxKindSupervise), issue, projectKey)
 }
 
 // holderClaimsStatement is HolderClaims' statement, with startsOf the issues whose outbox starts it
@@ -2800,8 +2800,8 @@ func holderClaimsStatement(startsOf, heldOf, projectArg string) string {
 		where not exists (select 1 from held h where h.token = s.token)`
 }
 
-// holderClaims runs statement, one of holderClaimsStatement's, binding args ($1 the claim project
-// token, $2 the supervise outbox kind), and reads its holder claims, never nil.
+// holderClaims runs a holderClaimsStatement with the claim project token, supervise kind, and
+// Dispatch project key; the one-issue form also binds the issue.
 func holderClaims(ctx context.Context, tx pgx.Tx, statement string, args ...any) ([]HolderClaim, error) {
 	project := args[0]
 	rows, err := tx.Query(ctx, statement, args...)

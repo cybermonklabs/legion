@@ -16,10 +16,90 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
+type outboxPlanChoice uint8
+
+const (
+	outboxProjectIndex outboxPlanChoice = iota
+	outboxProjectOrIssueIndex
+	outboxPrimaryIndex
+)
+
+type outboxStatementPlan struct {
+	filter          string
+	generic, custom outboxPlanChoice
+	noBitmapGeneric bool
+	noBitmapCustom  bool
+}
+
+type outboxPlanCase struct {
+	name       string
+	call       func(pgx.Tx) error
+	statements []outboxStatementPlan
+}
+
+var holderClaimsPlan = outboxStatementPlan{
+	filter: "o.project = $", generic: outboxProjectOrIssueIndex, custom: outboxProjectIndex,
+	noBitmapGeneric: true,
+}
+
+func requireOutboxStatement(t *testing.T, name string, statement *pgplan.Statement, policy outboxStatementPlan, rowLimit int64) {
+	t.Helper()
+	if policy.filter != "" && (!strings.Contains(statement.SQL, policy.filter) || strings.Contains(strings.ToLower(statement.SQL), "split_part")) {
+		t.Errorf("%s: statement must filter on %s and contain no split_part", name, policy.filter)
+	}
+	forms := map[pgplan.Form]bool{}
+	for _, measured := range statement.Measured {
+		forms[measured.Form] = true
+		t.Logf("call=%s form=%s plan=%s", name, measured.Form, measured.Plan)
+		single := *statement
+		single.Measured = []pgplan.Measurement{measured}
+		pgplan.Require(t, name, &single, "outbox", pgplan.Bound{Scans: []pgplan.Scan{
+			{Index: "outbox_project_kind", Key: []string{"project"}, Rows: rowLimit},
+			{Index: "outbox_issue", Key: []string{"issue"}, Rows: rowLimit},
+			{Index: "outbox_state_seq_unique", Key: []string{"issue"}, Rows: rowLimit},
+			{Index: "outbox_due", Range: "next_at", Rows: rowLimit},
+			{Index: "outbox_pkey", Key: []string{"id"}, Rows: rowLimit},
+		}})
+		choice, noBitmap := policy.generic, policy.noBitmapGeneric
+		if measured.Form == pgplan.Custom {
+			choice, noBitmap = policy.custom, policy.noBitmapCustom
+		}
+		var scoped bool
+		for _, scan := range pgplan.IndexScans(t, measured.Plan, "outbox") {
+			switch {
+			case choice != outboxPrimaryIndex && scan.Index == "outbox_project_kind" && strings.Contains(scan.IndexCond, "project"):
+				scoped = true
+			case choice == outboxProjectOrIssueIndex && scan.Index == "outbox_issue" && strings.Contains(scan.IndexCond, "issue"):
+				scoped = true
+			case choice == outboxPrimaryIndex && scan.Index == "outbox_pkey" && strings.Contains(scan.IndexCond, "id"):
+				scoped = true
+			}
+		}
+		if !scoped {
+			t.Errorf("%s %s: no index permitted by its plan policy", name, measured.Form)
+		}
+		if noBitmap {
+			for _, node := range pgplan.Nodes(t, measured.Plan) {
+				if node.Relation == "outbox" && node.Type == "Bitmap Heap Scan" {
+					t.Errorf("%s %s: outbox uses a bitmap heap scan", name, measured.Form)
+				}
+			}
+		}
+	}
+	if len(statement.Measured) != 2 || !forms[pgplan.Generic] || !forms[pgplan.Custom] {
+		t.Errorf("%s: missing generic or custom plan: %v", name, forms)
+	}
+}
+
 // TestMeasureProjectOutboxStatements records the SQL actually sent by each record call. The
 // fixture's cardinality can be raised to the production outbox count for the build-Job run.
 func TestMeasureProjectOutboxStatements(t *testing.T) {
 	t.Parallel()
+	measureProjectOutboxStatements(t, false)
+}
+
+func measureProjectOutboxStatements(t *testing.T, holderOnly bool) {
+	t.Helper()
 	ctx := context.Background()
 	n := 50000
 	if value := os.Getenv("LEGION_OUTBOX_PLAN_ROWS"); value != "" {
@@ -60,14 +140,16 @@ func TestMeasureProjectOutboxStatements(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = seed.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		values ('supervise', 'LEGION-100', '{"op":"start","role":"implementer"}'::jsonb, 0, now() - interval '1 hour', '')`)
+		values ('supervise', 'LEGION-100', '{"op":"start","role":"implementer"}'::jsonb, 0, now() - interval '1 hour', ''),
+		       ('supervise', 'OTHR-100', '{"op":"start","role":"architect"}'::jsonb, 0, now() - interval '1 hour', '')`)
 	if err != nil {
 		seed.Close()
 		t.Fatal(err)
 	}
 	_, err = seed.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-		values ('LEGION-100', 'LEGION-100', 'LEGION', 'fixture', 'implementing', 1, 'in_progress', '000100', 0);
-		insert into slots (issue, index, admitted_at) values ('LEGION-100', 1, now());
+		values ('LEGION-100', 'LEGION-100', 'LEGION', 'fixture', 'implementing', 1, 'in_progress', '000100', 0),
+		       ('OTHR-100', 'OTHR-100', 'OTHR', 'fixture', 'implementing', 1, 'in_progress', '000100', 0);
+		insert into slots (issue, index, admitted_at) values ('LEGION-100', 1, now()), ('OTHR-100', 2, now());
 		analyze outbox; analyze slots; analyze issues; analyze claims; analyze project_pauses`)
 	if err != nil {
 		seed.Close()
@@ -78,7 +160,7 @@ func TestMeasureProjectOutboxStatements(t *testing.T) {
 		seed.Close()
 		t.Fatal(err)
 	}
-	t.Logf("PostgreSQL: %s; fixture source: generate_series plus one notice, one held start, one pause, one issue and one slot; LEGION_OUTBOX_PLAN_ROWS=%d", version, n)
+	t.Logf("PostgreSQL: %s; fixture source: generate_series plus one notice, two held starts, one pause, two issues and two slots; LEGION_OUTBOX_PLAN_ROWS=%d", version, n)
 	for _, relation := range []string{"outbox", "issues", "slots", "claims", "project_pauses", "pod_resumes", "pending_task_deliveries", "issue_releases"} {
 		var count int64
 		if err := seed.QueryRow(ctx, "select count(*) from "+pgx.Identifier{relation}.Sanitize()).Scan(&count); err != nil {
@@ -107,57 +189,56 @@ func TestMeasureProjectOutboxStatements(t *testing.T) {
 	})
 	s := NewStore()
 	now := time.Now().UTC()
-	cases := []struct {
-		name string
-		call func(pgx.Tx) error
-		want int
-	}{
-		{"HolderClaims", func(tx pgx.Tx) error {
-			switch records := any(s).(type) {
-			case interface {
-				HolderClaims(context.Context, pgx.Tx, string, string) ([]HolderClaim, error)
-			}:
-				_, err := records.HolderClaims(ctx, tx, "legion", "LEGION")
-				return err
-			case interface {
-				HolderClaims(context.Context, pgx.Tx, string) ([]HolderClaim, error)
-			}:
-				_, err := records.HolderClaims(ctx, tx, "legion")
-				return err
-			default:
-				return fmt.Errorf("HolderClaims has an unrecognized signature")
-			}
-		}, 1},
-		{"HolderClaimsOfIssue", func(tx pgx.Tx) error { _, e := s.HolderClaimsOfIssue(ctx, tx, "legion", "LEGION-100"); return e }, 1},
-		{"DueRows/project", func(tx pgx.Tx) error { _, e := s.DueRows(ctx, tx, "LEGION", "", nil, now); return e }, 1},
-		{"DueRows/issue", func(tx pgx.Tx) error { _, e := s.DueRows(ctx, tx, "LEGION", "LEGION-100", nil, now); return e }, 1},
-		{"QueuedSeedSteps", func(tx pgx.Tx) error { _, e := s.QueuedSeedSteps(ctx, tx, "LEGION"); return e }, 1},
+	project := outboxStatementPlan{filter: "project = $", generic: outboxProjectIndex, custom: outboxProjectIndex}
+	dueProject := outboxStatementPlan{filter: "outbox.project = $", generic: outboxProjectIndex, custom: outboxProjectIndex}
+	dueIssue := outboxStatementPlan{filter: "outbox.project = $", generic: outboxProjectOrIssueIndex, custom: outboxProjectOrIssueIndex, noBitmapGeneric: true, noBitmapCustom: true}
+	holderIssue := outboxStatementPlan{filter: "o.project = $", generic: outboxProjectOrIssueIndex, custom: outboxProjectIndex, noBitmapGeneric: true}
+	primary := outboxStatementPlan{generic: outboxPrimaryIndex, custom: outboxPrimaryIndex}
+	holder := outboxPlanCase{"HolderClaims", func(tx pgx.Tx) error {
+		claims, err := s.HolderClaims(ctx, tx, "legion", "LEGION")
+		if err == nil && (len(claims) != 1 || claims[0].Issue != "LEGION-100") {
+			return fmt.Errorf("holder claims = %+v, want LEGION-100 alone", claims)
+		}
+		return err
+	}, []outboxStatementPlan{holderClaimsPlan}}
+	cases := []outboxPlanCase{
+		holder,
+		{"HolderClaimsOfIssue", func(tx pgx.Tx) error {
+			_, e := s.HolderClaimsOfIssue(ctx, tx, "legion", "LEGION", "LEGION-100")
+			return e
+		}, []outboxStatementPlan{holderIssue}},
+		{"DueRows/project", func(tx pgx.Tx) error { _, e := s.DueRows(ctx, tx, "LEGION", "", nil, now); return e }, []outboxStatementPlan{dueProject}},
+		{"DueRows/issue", func(tx pgx.Tx) error { _, e := s.DueRows(ctx, tx, "LEGION", "LEGION-100", nil, now); return e }, []outboxStatementPlan{dueIssue}},
+		{"QueuedSeedSteps", func(tx pgx.Tx) error { _, e := s.QueuedSeedSteps(ctx, tx, "LEGION"); return e }, []outboxStatementPlan{project}},
 		{"ControllerNoticePending", func(tx pgx.Tx) error {
 			_, e := s.ControllerNoticePending(ctx, tx, "LEGION", TickNotice, "", "", "")
 			return e
-		}, 1},
+		}, []outboxStatementPlan{project}},
 		{"ControllerNoticesPending", func(tx pgx.Tx) error {
 			_, e := s.ControllerNoticesPending(ctx, tx, "LEGION", TickNotice, []string{"LEGION-100"}, "")
 			return e
-		}, 1},
-		{"OwedStarts", func(tx pgx.Tx) error { _, e := s.OwedStarts(ctx, tx, "LEGION"); return e }, 1},
-		{"UnfinishedLanes", func(tx pgx.Tx) error { _, e := s.UnfinishedLanes(ctx, tx, "LEGION"); return e }, 1},
-		{"StartsWaitingForPodSince", func(tx pgx.Tx) error { _, e := s.StartsWaitingForPodSince(ctx, tx, "LEGION"); return e }, 1},
-		{"HeldRows", func(tx pgx.Tx) error { _, e := s.HeldRows(ctx, tx, "LEGION", "", now); return e }, 1},
-		{"PauseHeldRows", func(tx pgx.Tx) error { _, e := s.PauseHeldRows(ctx, tx, "LEGION", now); return e }, 1},
+		}, []outboxStatementPlan{project}},
+		{"OwedStarts", func(tx pgx.Tx) error { _, e := s.OwedStarts(ctx, tx, "LEGION"); return e }, []outboxStatementPlan{project}},
+		{"UnfinishedLanes", func(tx pgx.Tx) error { _, e := s.UnfinishedLanes(ctx, tx, "LEGION"); return e }, []outboxStatementPlan{project}},
+		{"StartsWaitingForPodSince", func(tx pgx.Tx) error { _, e := s.StartsWaitingForPodSince(ctx, tx, "LEGION"); return e }, []outboxStatementPlan{project}},
+		{"HeldRows", func(tx pgx.Tx) error { _, e := s.HeldRows(ctx, tx, "LEGION", "", now); return e }, []outboxStatementPlan{dueProject}},
+		{"PauseHeldRows", func(tx pgx.Tx) error { _, e := s.PauseHeldRows(ctx, tx, "LEGION", now); return e }, []outboxStatementPlan{dueProject}},
 		{"MarkPauseHeldRows", func(tx pgx.Tx) error {
 			rows, e := s.MarkPauseHeldRows(ctx, tx, "LEGION", pauseID, now)
 			if e == nil && len(rows) == 0 {
 				return fmt.Errorf("MarkPauseHeldRows marked no fixture rows")
 			}
 			return e
-		}, 1},
-		{"WaitingNotices", func(tx pgx.Tx) error { _, e := s.WaitingNotices(ctx, tx, "LEGION", now); return e }, 1},
-		{"PendingStatusWrites", func(tx pgx.Tx) error { _, e := s.PendingStatusWrites(ctx, tx, "LEGION"); return e }, 1},
+		}, []outboxStatementPlan{dueProject}},
+		{"WaitingNotices", func(tx pgx.Tx) error { _, e := s.WaitingNotices(ctx, tx, "LEGION", now); return e }, []outboxStatementPlan{project}},
+		{"PendingStatusWrites", func(tx pgx.Tx) error { _, e := s.PendingStatusWrites(ctx, tx, "LEGION"); return e }, []outboxStatementPlan{project}},
 		{"countIntakeGiveUp", func(tx pgx.Tx) error {
 			_, e := s.countIntakeGiveUp(ctx, tx, "LEGION", NoticeGiveUp{ID: 1, Consumer: "fixture", Subject: "fixture"}, now)
 			return e
-		}, 2},
+		}, []outboxStatementPlan{project, primary}},
+	}
+	if holderOnly {
+		cases = []outboxPlanCase{holder}
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -168,60 +249,14 @@ func TestMeasureProjectOutboxStatements(t *testing.T) {
 				}
 			})
 			statements := meter.Statements()
-			if len(statements) != tc.want {
-				t.Fatalf("captured %d outbox statements, want %d", len(statements), tc.want)
+			if len(statements) != len(tc.statements) {
+				t.Fatalf("captured %d outbox statements, want %d", len(statements), len(tc.statements))
 			}
 			for i, statement := range statements {
 				t.Logf("call=%s statement=%d writes=%t SQL:\n%s\nparameters=%#v", tc.name, i+1, statement.Writes, statement.SQL, statement.Args)
-				if !(tc.name == "countIntakeGiveUp" && i == 1) && (!strings.Contains(statement.SQL, "project = $") || strings.Contains(strings.ToLower(statement.SQL), "split_part")) {
-					t.Errorf("%s: statement must filter on project and contain no split_part", tc.name)
-				}
-				if tc.name == "HolderClaims" || tc.name == "HolderClaimsOfIssue" || tc.name == "DueRows/issue" {
-					projectFilter := "o.project = $"
-					if tc.name == "DueRows/issue" {
-						projectFilter = "outbox.project = $"
-					}
-					if !strings.Contains(statement.SQL, projectFilter) || strings.Contains(strings.ToLower(statement.SQL), "split_part") {
-						t.Errorf("%s: statement must filter on %s and contain no split_part", tc.name, projectFilter)
-					}
-				}
-				forms := map[pgplan.Form]bool{}
-				for _, measured := range statement.Measured {
-					forms[measured.Form] = true
-					t.Logf("call=%s statement=%d form=%s plan=%s", tc.name, i+1, measured.Form, measured.Plan)
-					if scans := pgplan.SeqScans(t, measured.Plan, "outbox"); len(scans) != 0 {
-						t.Errorf("%s: outbox sequential scans: %v", measured.Form, scans)
-					}
-					if len(pgplan.IndexScans(t, measured.Plan, "outbox")) == 0 {
-						t.Errorf("%s: no outbox index scan", measured.Form)
-					}
-					if !(tc.name == "countIntakeGiveUp" && i == 1) {
-						scopedIndex := false
-						for _, scan := range pgplan.IndexScans(t, measured.Plan, "outbox") {
-							if scan.Index == "outbox_project_kind" && strings.Contains(scan.IndexCond, "project") {
-								scopedIndex = true
-							}
-							if (tc.name == "DueRows/issue" || tc.name == "HolderClaimsOfIssue" || tc.name == "ControllerNoticesPending" || (tc.name == "HolderClaims" && measured.Form == pgplan.Generic)) && scan.Index == "outbox_issue" && strings.Contains(scan.IndexCond, "issue") {
-								scopedIndex = true
-							}
-						}
-						if !scopedIndex {
-							t.Errorf("%s: %s did not use the project or issue index", measured.Form, tc.name)
-						}
-						if (tc.name == "HolderClaims" && measured.Form == pgplan.Generic) || (tc.name == "HolderClaimsOfIssue" && measured.Form == pgplan.Generic) || tc.name == "DueRows/issue" {
-							for _, node := range pgplan.Nodes(t, measured.Plan) {
-								if node.Relation == "outbox" && node.Type == "Bitmap Heap Scan" {
-									t.Errorf("%s %s uses a bitmap heap scan of outbox", measured.Form, tc.name)
-								}
-							}
-						}
-					}
-				}
-				if len(statement.Measured) != 2 || !forms[pgplan.Generic] || !forms[pgplan.Custom] {
-					t.Errorf("%s statement %d: missing generic or custom plan: %v", tc.name, i+1, forms)
-				}
+				requireOutboxStatement(t, tc.name, statement, tc.statements[i], int64(n)+3)
 			}
 		})
 	}
-	t.Logf("fixture total outbox rows: %d", n+2)
+	t.Logf("fixture total outbox rows: %d", n+3)
 }

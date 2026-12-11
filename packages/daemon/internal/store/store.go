@@ -295,9 +295,8 @@ func (s *Store) Migrate(ctx context.Context) (int, error) {
 // (recordedVersions), and calls apply only for a migration that read does not show. A boot of a
 // database that records every migration therefore opens that one transaction and none for any
 // migration. An apply for each migration would spend a connection, a transaction, the lock and a
-// session reset on each of them, and under load that spends the boot's 30 s budget
-// (internal/daemon's bootTimeout) before the boot answers. The read is part of the boot, so a row
-// that an operator deleted by hand before the boot, as a migration's way back does to re-arm it
+// session reset on each of them. The read is part of boot, so a row an operator deleted before
+// boot, as a migration's way back does to re-arm it
 // (20261111225552_phase_entry.up.sql), reads as missing, and its migration is applied.
 // A migration the read shows missing still goes through apply, which takes the lock and checks
 // the version inside its own transaction: when two daemons boot beside each other and both read a

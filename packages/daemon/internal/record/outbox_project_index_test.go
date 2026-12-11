@@ -13,74 +13,7 @@ import (
 
 func TestOutboxProjectReadsUseTheProjectIndex(t *testing.T) {
 	t.Parallel()
-	st := migratedStore(t)
-	ctx := context.Background()
-	_, err := st.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		select case when (i / 5) % 10 = 0 then 'notice' else 'dispatch_message' end,
-		(array['LEGION','OTHR','THIRD','FOURTH','FIFTH'])[1 + i % 5] || '-' || i,
-		'{}'::jsonb, 0, case when (i / 5) % 10 = 0 then now() + interval '1 hour' else now() - interval '1 hour' end,
-		'' from generate_series(1, 50000) i;
-		analyze outbox`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := NewStore()
-	for _, tc := range []struct {
-		name string
-		call func(pgx.Tx) error
-	}{
-		{"unfinished", func(tx pgx.Tx) error { _, err := s.UnfinishedLanes(ctx, tx, "LEGION"); return err }},
-		{"due-project", func(tx pgx.Tx) error { _, err := s.DueRows(ctx, tx, "LEGION", "", nil, time.Now()); return err }},
-		{"due-issue", func(tx pgx.Tx) error { _, err := s.DueRows(ctx, tx, "LEGION", "LEGION-5", nil, time.Now()); return err }},
-		{"queued-seeds", func(tx pgx.Tx) error { _, err := s.QueuedSeedSteps(ctx, tx, "LEGION"); return err }},
-		{"controller-notice", func(tx pgx.Tx) error {
-			_, err := s.ControllerNoticePending(ctx, tx, "LEGION", TickNotice, "", "", "")
-			return err
-		}},
-		{"controller-notices", func(tx pgx.Tx) error {
-			_, err := s.ControllerNoticesPending(ctx, tx, "LEGION", TickNotice, []string{"LEGION-5"}, "")
-			return err
-		}},
-		{"owed-starts", func(tx pgx.Tx) error { _, err := s.OwedStarts(ctx, tx, "LEGION"); return err }},
-		{"pod-waits", func(tx pgx.Tx) error { _, err := s.StartsWaitingForPodSince(ctx, tx, "LEGION"); return err }},
-		{"held", func(tx pgx.Tx) error { _, err := s.HeldRows(ctx, tx, "LEGION", "", time.Now()); return err }},
-		{"pause-held", func(tx pgx.Tx) error { _, err := s.PauseHeldRows(ctx, tx, "LEGION", time.Now()); return err }},
-		{"waiting-notices", func(tx pgx.Tx) error { _, err := s.WaitingNotices(ctx, tx, "LEGION", time.Now()); return err }},
-		{"status-writes", func(tx pgx.Tx) error { _, err := s.PendingStatusWrites(ctx, tx, "LEGION"); return err }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			meter := pgplan.New(t, "outbox")
-			inTx(t, st, func(tx pgx.Tx) {
-				if err := tc.call(meter.Tx(tx)); err != nil {
-					t.Fatal(err)
-				}
-			})
-			statements := meter.Statements()
-			if len(statements) != 1 {
-				t.Fatalf("got %d statements, want one", len(statements))
-			}
-			if len(statements[0].Measured) != 2 {
-				t.Fatalf("got %d plan forms, want generic and custom", len(statements[0].Measured))
-			}
-			for _, plan := range statements[0].Measured {
-				var scoped bool
-				for _, scan := range pgplan.IndexScans(t, plan.Plan, "outbox") {
-					if scan.Index == "outbox_project_kind" || ((tc.name == "due-issue" || tc.name == "controller-notices") && scan.Index == "outbox_issue") {
-						scoped = true
-					}
-				}
-				if !scoped {
-					t.Errorf("%s: no project or issue index scan\n%s", plan.Form, pgplan.Outline(t, plan.Plan))
-				}
-			}
-			pgplan.Require(t, tc.name, statements[0], "outbox", pgplan.Bound{Scans: []pgplan.Scan{
-				{Index: "outbox_project_kind", Key: []string{"project"}, Rows: 1000000},
-				{Index: "outbox_issue", Key: []string{"issue"}, Rows: 1000000},
-				{Index: "outbox_state_seq_unique", Key: []string{"issue"}, Rows: 1000000},
-				{Index: "outbox_due", Rows: 1000000},
-			}})
-		})
-	}
+	measureProjectOutboxStatements(t, false)
 }
 
 func TestABareProjectRowStaysInItsProjectsScope(t *testing.T) {
@@ -114,37 +47,26 @@ func TestABareProjectRowStaysInItsProjectsScope(t *testing.T) {
 
 func TestHolderClaimsReadsTheStartsOfItsOwnProjectByTheIndex(t *testing.T) {
 	t.Parallel()
+	measureProjectOutboxStatements(t, true)
+}
+
+func TestHolderClaimsOfIssueDoesNotReadAnotherProjectsStart(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
-	_, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
-		('LEGION-1', 'LEGION-1', 'LEGION', 'one', 'implementing', 1, 'in_progress', 'a', 0),
-		('OTHR-1', 'OTHR-1', 'OTHR', 'one', 'implementing', 1, 'in_progress', 'a', 0);
-		insert into slots (issue, index, admitted_at) values
-		('LEGION-1', 1, now()), ('OTHR-1', 2, now());
+	_, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('OTHR-1', 'OTHR-1', 'OTHR', 'other', 'implementing', 1, 'in_progress', 'a', 0);
+		insert into slots (issue, index, admitted_at) values ('OTHR-1', 1, now());
 		insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		select 'supervise', (array['LEGION','OTHR','THIRD','FOURTH','FIFTH'])[1 + i % 5] || '-' || i,
-			'{"op":"start","role":"architect"}'::jsonb, 0, now(), '' from generate_series(1, 50000) i;
-		insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		values ('supervise', 'LEGION-1', '{"op":"start","role":"architect"}', 0, now(), ''),
-		       ('supervise', 'OTHR-1', '{"op":"start","role":"architect"}', 0, now(), '');
-		analyze outbox; analyze slots`)
+		values ('supervise', 'OTHR-1', '{"op":"start","role":"architect"}', 0, now(), '')`)
 	must(t, err)
-	meter := pgplan.New(t, "outbox")
 	inTx(t, st, func(tx pgx.Tx) {
-		claims, err := NewStore().HolderClaims(ctx, meter.Tx(tx), "legion", "LEGION")
+		claims, err := NewStore().HolderClaimsOfIssue(ctx, tx, "legion", "LEGION", "OTHR-1")
 		must(t, err)
-		if len(claims) != 1 || claims[0].Issue != "LEGION-1" {
-			t.Fatalf("holder claims = %+v, want LEGION-1 alone", claims)
+		if len(claims) != 0 {
+			t.Fatalf("another project's start reached LEGION: %+v", claims)
 		}
 	})
-	statements := meter.Statements()
-	if len(statements) != 1 {
-		t.Fatalf("got %d outbox statements, want one", len(statements))
-	}
-	pgplan.Require(t, "holder claims", statements[0], "outbox", pgplan.Bound{Scans: []pgplan.Scan{
-		{Index: "outbox_project_kind", Key: []string{"project"}, Rows: 1000000},
-		{Index: "outbox_issue", Key: []string{"issue"}, Rows: 1000000},
-	}})
 }
 
 func TestHolderClaimsIssueIndexReadsStayFlatAsProjectGrows(t *testing.T) {
@@ -262,7 +184,7 @@ func TestOneIssueOutboxReadsStayFlatAsProjectGrows(t *testing.T) {
 				return err
 			}},
 			{"HolderClaimsOfIssue", true, func(tx pgx.Tx) error {
-				claims, err := s.HolderClaimsOfIssue(ctx, tx, "legion", "LEGION-1")
+				claims, err := s.HolderClaimsOfIssue(ctx, tx, "legion", "LEGION", "LEGION-1")
 				if err == nil && (len(claims) != 1 || claims[0].Issue != "LEGION-1") {
 					return fmt.Errorf("holder claims = %+v, want LEGION-1 alone", claims)
 				}
