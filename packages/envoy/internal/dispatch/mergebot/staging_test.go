@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -173,14 +174,15 @@ func (g stagingTeller) Tell(ctx context.Context, l mergebot.StagingLeft) (bool, 
 }
 
 type stagingRig struct {
-	b       *mergebot.Bot
-	s       *mergebotstore.Store
-	p       *store.Pool
-	g       *stagingReads
-	builder *stagingBuilder
-	tokens  *stagingTokens
-	group   mergebot.Group
-	logs    bytes.Buffer
+	b         *mergebot.Bot
+	s         *mergebotstore.Store
+	p         *store.Pool
+	g         *stagingReads
+	builder   *stagingBuilder
+	tokens    *stagingTokens
+	group     mergebot.Group
+	logs      bytes.Buffer
+	readiness mergebot.Input
 }
 
 func newStagingRig(t *testing.T) *stagingRig {
@@ -194,11 +196,26 @@ func newStagingRig(t *testing.T) *stagingRig {
 	r.b = &mergebot.Bot{Modes: mergebot.Modes{stagingRepo: mergebot.ModeStage}, Store: s, Stagings: s, StagingGitHub: g, Builder: builder, Tokens: tokens, Teller: stagingTeller{p}}
 	r.b.Log = slog.New(slog.NewTextHandler(&r.logs, nil))
 	r.group = mergebot.Group{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), BaseSHA: "base", Size: 4, Mode: mergebot.ModeStage, Members: []mergebot.Member{{Number: 1, Head: "head-1"}, {Number: 2, Head: "head-2"}, {Number: 3, Head: "head-3"}, {Number: 4, Head: "head-4"}}}
+	r.readiness.Snapshot = mergewindow.Snapshot{Repo: stagingRepo, DefaultBranch: botBranch, BaseSHA: r.group.BaseSHA, RequiredChecks: botRequired}
 	r.recordGroup(t)
 	return r
 }
 func (r *stagingRig) recordGroup(t *testing.T) {
 	t.Helper()
+	r.readiness.Snapshot.BaseSHA = r.group.BaseSHA
+	for _, m := range r.group.Members {
+		if slices.ContainsFunc(r.readiness.Snapshot.PullRequests, func(pr mergewindow.PullRequest) bool { return pr.Number == m.Number }) {
+			continue
+		}
+		// A newly declared ready group needs its full window facts too. Existing
+		// facts remain caller-controlled for lapse and unreadable-fact cases.
+		pr := readyPull(m.Number, 1)
+		pr.Head, pr.FactsHead, pr.ChecksHead = m.Head, m.Head, m.Head
+		pr.Approvals[0].Commit = m.Head
+		pr.Rank.HasIssue = false
+		r.readiness.Snapshot.PullRequests = append(r.readiness.Snapshot.PullRequests, pr)
+		r.readiness.Evaluation.Admissions = append(r.readiness.Evaluation.Admissions, mergewindow.Admission{Number: pr.Number, Head: pr.Head, Kind: mergewindow.Free})
+	}
 	r.group.ID = uuid.Must(uuid.NewV7())
 	var now time.Time
 	if err := r.p.QueryRow(t.Context(), `select now()`).Scan(&now); err != nil {
@@ -212,6 +229,9 @@ func (r *stagingRig) recordGroup(t *testing.T) {
 }
 func (r *stagingRig) step(t *testing.T) {
 	t.Helper()
+	r.readiness.Evaluation.Judgement = r.group.Judgement
+	r.readiness.Evaluation.PassAt = r.group.PassAt
+	mergebot.StagingEvaluationForTest(r.b, stagingRepo, r.readiness.Snapshot, r.readiness.Evaluation)
 	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
 }
 func (r *stagingRig) all(t *testing.T) []mergebot.Staging {

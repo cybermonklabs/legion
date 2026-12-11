@@ -1,0 +1,124 @@
+package mergebot_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+)
+
+func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"ready_control", "recovers", "still_not_ready", "unreadable_results", "unread_results", "unreadable_checks", "missing_member"} {
+		t.Run(kind, func(t *testing.T) {
+			r := newStagingRig(t)
+			r.b.Modes[stagingRepo] = mergebot.ModeLand
+			r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+			pr := &r.readiness.Snapshot.PullRequests[0]
+			pr.Rank.HasIssue, pr.Rank.IssueKey = true, "TEST-1"
+			failed, unread, readErr, reads := false, false, false, 0
+			r.b.Results = func(_ context.Context, issue, head, repo, base string) (mergebot.IssueResults, error) {
+				reads++
+				if issue != "TEST-1" || head != "head-1" || repo != stagingRepo || base != "base" {
+					t.Errorf("readiness was not read at the staged head and base: %s %s %s %s", issue, head, repo, base)
+				}
+				if readErr {
+					return mergebot.IssueResults{}, errors.New("gate read unavailable")
+				}
+				out := mergebot.IssueResults{Read: !unread}
+				if failed {
+					out.Failing = []string{"before_merge"}
+				}
+				return out, nil
+			}
+			r.step(t)
+			if kind != "ready_control" {
+				failed = true
+				r.group.Members = r.group.Members[1:]
+				r.group.LeftOut = []mergebot.LeftOut{{Number: 1, Reason: mergebot.LeftOutIssueResultsNotPassed}}
+				r.recordGroup(t)
+			}
+			r.step(t)
+			if st := r.first(t); st.Verdict != "" || len(st.Pushes) != 1 || len(st.Cancels) != 0 || reads != 0 {
+				t.Fatalf("a non-hold lapse interrupted the running commit: %+v, gate reads=%d", st, reads)
+			}
+			if kind == "recovers" || kind == "ready_control" {
+				failed = false
+			}
+			switch kind {
+			case "unreadable_results":
+				failed, readErr = false, true
+			case "unread_results":
+				failed, unread = false, true
+			case "unreadable_checks":
+				failed = false
+				pr.Unread = []string{mergewindow.UnreadChecks}
+			case "missing_member":
+				failed = false
+				r.readiness.Snapshot.PullRequests = r.readiness.Snapshot.PullRequests[1:]
+			}
+			r.g.jobs[100] = greenStagingJobs()
+			r.step(t)
+			st := r.first(t)
+			want := mergebot.StagingNotReady
+			if kind == "ready_control" || kind == "recovers" {
+				want = mergebot.StagingPassed
+			}
+			if st.Verdict != want {
+				t.Fatalf("conclusion verdict=%s, want %s; %s", st.Verdict, want, r.logs.String())
+			}
+			if _, err := r.s.NewMergeGroups(t.Context(), stagingRepo, 64); err != nil {
+				t.Fatal(err)
+			}
+			checks, _, err := r.s.UnfinishedTreeChecks(t.Context(), stagingRepo, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantChecks := 0
+			if want == mergebot.StagingPassed {
+				wantChecks = 4
+			}
+			if len(checks) != wantChecks {
+				t.Fatalf("conclusion authorized %d head checks, want %d", len(checks), wantChecks)
+			}
+			if (kind == "ready_control" || kind == "recovers" || kind == "still_not_ready" || kind == "unreadable_results" || kind == "unread_results") && reads == 0 {
+				t.Fatal("the conclusion reused old readiness without a fresh issue-result read")
+			}
+		})
+	}
+}
+
+func TestStagingMovedHeadAtConclusionKeepsItsExistingVerdict(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+	r.step(t)
+	pr := &r.readiness.Snapshot.PullRequests[0]
+	pr.Head = "head-1-new"
+	pr.Rank.HasIssue = true
+	pr.Unread = []string{mergewindow.UnreadChecks}
+	r.b.Results = func(context.Context, string, string, string, string) (mergebot.IssueResults, error) {
+		t.Error("a moved head was treated as a still-current staging readiness case")
+		return mergebot.IssueResults{}, errors.New("new head has no staged readiness")
+	}
+	r.g.jobs[100] = greenStagingJobs()
+	r.step(t)
+	if st := r.first(t); st.Verdict != mergebot.StagingPassed || st.Members[0].Head != "head-1" || len(st.Pushes) != 1 {
+		t.Fatalf("a moved head changed the original staging's outcome: %+v", st)
+	}
+}
+
+func TestStagingConclusionWithoutAWindowSnapshotIsNotReady(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+	r.step(t)
+	mergebot.StagingEvaluationForTest(r.b, stagingRepo, mergewindow.Snapshot{}, mergewindow.Evaluation{})
+	r.g.jobs[100] = greenStagingJobs()
+	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+	if st := r.first(t); st.Verdict != mergebot.StagingNotReady {
+		t.Fatalf("an unreadable window snapshot authorized %s", st.Verdict)
+	}
+}

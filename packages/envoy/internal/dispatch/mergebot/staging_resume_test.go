@@ -247,7 +247,9 @@ func TestMergeBotStagingTwoOverlappingPodsEndOnce(t *testing.T) {
 		}
 	}
 	newPod := func() *mergebot.Bot {
-		return &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingGitHub: r.g, Builder: r.builder, Tokens: r.tokens, Teller: r.b.Teller}
+		b := &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingGitHub: r.g, Builder: r.builder, Tokens: r.tokens, Teller: r.b.Teller}
+		mergebot.StagingEvaluationForTest(b, stagingRepo, r.readiness.Snapshot, r.readiness.Evaluation)
+		return b
 	}
 	finished := make(chan struct{})
 	go func() { defer close(finished); mergebot.StagingStepForTest(t.Context(), newPod(), stagingRepo) }()

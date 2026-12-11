@@ -334,6 +334,10 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	if err != nil {
 		return false, errors.Join(completionErr, err)
 	}
+	state := judgeRun(jobs)
+	if !push.CompletedAt.IsZero() && state != RunIncomplete && !b.stagingReadyAtConclusion(ctx, s) {
+		return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, push.N, push.Run, StagingNotReady, nil, nil, b.Modes[s.Repo]))
+	}
 	var setupOnly map[int]string
 	if slices.ContainsFunc(jobs, func(job RunJob) bool {
 		return job.FailedInSetupStep
@@ -350,7 +354,6 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	if push.CompletedAt.IsZero() {
 		return false, completionErr
 	}
-	state := judgeRun(jobs)
 	if state == RunIncomplete {
 		return false, nil
 	}
