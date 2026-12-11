@@ -401,6 +401,266 @@ func TestCandidateRecordedPolicyRankCoversBlockedReturnedWork(t *testing.T) {
 	}
 }
 
+func runFrozenRankFixture(t *testing.T, w window.Window) Result {
+	t.Helper()
+	got := runFixture(t, w, Options{Admission: "legion-v26.134.1", Merge: "recorded", Priority: "rank", Seed: 1})
+	if len(got.Scorecard.Incomplete) != 0 {
+		t.Fatalf("rank replay left incomplete projections: %+v", got.Scorecard.Incomplete)
+	}
+	return got
+}
+
+func frozenRankReadFixture(t *testing.T, from, to string, holders, returned, starting, waiting []string) window.RankRead {
+	t.Helper()
+	read := window.RankRead{
+		From: moment(t, from), To: moment(t, to), Evidence: "neutral retained native waiting line",
+		Decision: &window.RankDecision{
+			Project: "ACME", Setting: frozenRankSettingPriorityFirst,
+			Bands:    []window.RankBand{{Band: frozenBandNone, Returned: returned, Starting: starting}},
+			Returned: returned, Waiting: waiting, ReadAt: at(t, from), RequestedAt: at(t, from),
+		},
+	}
+	for _, key := range holders {
+		read.Decision.Holders = append(read.Decision.Holders, window.RankHolder{Issue: key})
+	}
+	return read
+}
+
+func TestCandidateRecordedPolicyRankExcludesContinuingHolders(t *testing.T) {
+	t.Parallel()
+	holder := fixtureIssue(t, "ACME-1", "10:00",
+		work(t, phase.Planning, "10:00", "11:00"), work(t, phase.Implementing, "11:00", "12:00"))
+	next := fixtureIssue(t, "ACME-2", "11:00", work(t, phase.Planning, "11:00", "12:00"))
+	w := fixtureWindow(t, 2, holder, next)
+	w.RankReads = []window.RankRead{
+		frozenRankReadFixture(t, "08:00", "11:00", nil, nil, []string{"ACME-1"}, []string{"ACME-1"}),
+		frozenRankReadFixture(t, "11:00", "", []string{"ACME-1"}, nil, []string{"ACME-2"}, []string{"ACME-2"}),
+	}
+	got := runFrozenRankFixture(t, w)
+	requireIssues(t, got, map[string]IssueResult{
+		"ACME-1": ran(t, "10:00", []string{"10:00-12:00"}, "12:00"),
+		"ACME-2": ran(t, "11:00", []string{"11:00-12:00"}, "12:00"),
+	})
+}
+
+func TestCandidateRecordedPolicyRankNoRouteSkipsContinuingHolderTies(t *testing.T) {
+	t.Parallel()
+	var issues []*window.Issue
+	for _, key := range []string{"ACME-1", "ACME-2"} {
+		issues = append(issues, fixtureIssue(t, key, "10:00",
+			work(t, phase.Planning, "10:00", "11:00"), work(t, phase.Implementing, "11:00", "12:00")))
+	}
+	w := fixtureWindow(t, 2, issues...)
+	w.RankReads = []window.RankRead{
+		frozenRankReadFixture(t, "08:00", "10:30", nil, nil, []string{"ACME-1", "ACME-2"}, []string{"ACME-1", "ACME-2"}),
+		{From: at(t, "10:30"), To: at(t, "11:01"), Evidence: "neutral rank interval across both boundaries", Unread: "rank read pending"},
+		{From: at(t, "11:01"), Evidence: "neutral no-route state", Unread: frozenRankReasonNoRoute},
+	}
+	got := runFrozenRankFixture(t, w)
+	requireIssues(t, got, map[string]IssueResult{
+		"ACME-1": ran(t, "10:00", []string{"10:00-12:00"}, "12:00"),
+		"ACME-2": ran(t, "10:00", []string{"10:00-12:00"}, "12:00"),
+	})
+}
+
+func TestCandidateRecordedPolicyRankCoversLinkBlockedQueuedRoot(t *testing.T) {
+	t.Parallel()
+	root := fixtureIssue(t, "ACME-1", "10:00", work(t, phase.Planning, "12:00", "13:00"))
+	root.BlockedBy = []window.BlockLink{{Blocker: "ACME-2", From: at(t, "10:00")}}
+	blocker := fixtureIssue(t, "ACME-2", "09:00")
+	blocker.Status = append(blocker.Status, window.StatusAt{At: at(t, "12:00"), Status: "done"})
+	next := fixtureIssue(t, "ACME-3", "10:00", work(t, phase.Planning, "10:00", "11:00"))
+	w := fixtureWindow(t, 1, root, blocker, next)
+	w.RankReads = []window.RankRead{
+		frozenRankReadFixture(t, "08:00", "12:00", nil, nil, []string{"ACME-1", "ACME-3"}, []string{"ACME-3"}),
+		frozenRankReadFixture(t, "12:00", "", nil, nil, []string{"ACME-1"}, []string{"ACME-1"}),
+	}
+	got := runFrozenRankFixture(t, w)
+	requireIssues(t, got, map[string]IssueResult{
+		"ACME-1": ran(t, "12:00", []string{"12:00-13:00"}, "13:00"),
+		"ACME-2": ran(t, "", nil, ""),
+		"ACME-3": ran(t, "10:00", []string{"10:00-11:00"}, "11:00"),
+	})
+}
+
+func TestCandidateRecordedPolicyRankStartsIndependentMemberInOpeningRound(t *testing.T) {
+	t.Parallel()
+	w := carriedRootReleaseFixture(t)
+	delete(w.Issues, "ACME-3")
+	w.TickInterval = 0
+	root := w.Issues["ACME-1"]
+	root.Gates = openedGate(t, "08:00")
+	member := fixtureIssue(t, "ACME-4", "08:00",
+		work(t, phase.Planning, "09:00", "10:00"), work(t, phase.Accepting, "10:00", "11:00"))
+	member.Timeline.Entries = entered(t, root.Key, "08:00")
+	member.Parents = []window.ParentLink{{Parent: root.Key, From: at(t, "08:00")}}
+	member.Timeline.Slots = []window.SlotSpan{{Start: at(t, "09:00"), End: at(t, "10:00")}}
+	w.Issues[member.Key] = member
+	promote := frozenRankReadFixture(t, "10:15", "", []string{root.Key}, nil, []string{root.Key}, nil)
+	promote.Decision.Bands[0].Band = "P1"
+	w.RankReads = []window.RankRead{
+		{From: w.From, To: at(t, "10:15"), Evidence: "neutral unread state before tree promotion", Unread: "rank read pending"},
+		promote,
+	}
+	got := runFrozenRankFixture(t, w)
+	// Its one-hour slotless phase must start in the sole 10:15 opening pass,
+	// not wait for the next retained event to retry independent starts.
+	if want := ran(t, "", nil, "11:15"); !reflect.DeepEqual(got.Issues[member.Key], want) {
+		t.Fatalf("member ran as %s; want %s after same-pass promotion",
+			showIssue(got.Issues[member.Key]), showIssue(want))
+	}
+	if slots := got.Issues[root.Key].Slots; len(slots) != 1 || !slots[0].Taken.Equal(w.From) {
+		t.Fatalf("tree promotion duplicated or lost the carried root's row: %+v", slots)
+	}
+}
+
+func TestCandidateRecordedPolicyRankOmitsBlockedRootBeforeArrival(t *testing.T) {
+	t.Parallel()
+	blocker := fixtureIssue(t, "ACME-2", "09:00")
+	next := fixtureIssue(t, "ACME-3", "10:00", work(t, phase.Planning, "10:00", "11:00"))
+	// The link stands before Dispatch hands the root to the project's line at 12:00.
+	root := fixtureIssue(t, "ACME-4", "12:00", work(t, phase.Planning, "12:00", "13:00"))
+	root.BlockedBy = []window.BlockLink{{Blocker: "ACME-2", From: at(t, "09:00")}}
+	w := fixtureWindow(t, 1, blocker, next, root)
+	w.From = at(t, "10:00")
+	w.TickInterval = 0
+	w.RankReads = []window.RankRead{
+		frozenRankReadFixture(t, "08:00", "", nil, nil, []string{"ACME-3"}, []string{"ACME-3"}),
+	}
+	got := runFrozenRankFixture(t, w)
+	requireIssues(t, got, map[string]IssueResult{
+		"ACME-2": ran(t, "", nil, ""),
+		"ACME-3": ran(t, "10:00", []string{"10:00-11:00"}, "11:00"),
+		"ACME-4": ran(t, "", nil, ""),
+	})
+}
+
+func TestCandidateRecordedPolicyRankCoversReleasedAdmittedParent(t *testing.T) {
+	t.Parallel()
+	w := admittedParentFixture(t)
+	w.Issues["ACME-3"] = fixtureIssue(t, "ACME-3", "11:30", work(t, phase.Planning, "11:30", "12:30"))
+	w.RankReads = []window.RankRead{
+		frozenRankReadFixture(t, "08:00", "11:00", nil, nil, []string{"ACME-1"}, []string{"ACME-1"}),
+		frozenRankReadFixture(t, "11:00", "11:30", nil, []string{"ACME-1"}, []string{"ACME-2"}, []string{"ACME-2"}),
+		frozenRankReadFixture(t, "11:30", "12:30", []string{"ACME-2"}, []string{"ACME-1"}, []string{"ACME-3"}, []string{"ACME-3"}),
+		frozenRankReadFixture(t, "12:30", "", nil, []string{"ACME-1"}, nil, []string{"ACME-1"}),
+	}
+	got := runFrozenRankFixture(t, w)
+	requireIssues(t, got, map[string]IssueResult{
+		"ACME-1": ran(t, "10:00", []string{"10:00-11:00", "12:30-13:30"}, "13:30"),
+		"ACME-2": ran(t, "11:00", []string{"11:00-12:30"}, "12:30"),
+		"ACME-3": ran(t, "11:30", []string{"11:30-12:30"}, "12:30"),
+	})
+}
+
+func TestCandidateRecordedPolicyRankHoldDoesNotStopHolder(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"unread", "expired", "uncovered", "misordered", "unbound slotless phase"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			holder := fixtureIssue(t, "ACME-1", "10:00",
+				work(t, phase.Planning, "10:00", "11:00"), work(t, phase.Implementing, "11:00", "12:00"))
+			holders := []string{"ACME-1"}
+			wantHolder := ran(t, "10:00", []string{"10:00-12:00"}, "12:00")
+			if mode == "unbound slotless phase" {
+				holder.Timeline.Segments[1].Phase = string(phase.Accepting)
+				holders = nil
+				wantHolder = ran(t, "10:00", []string{"10:00-11:00"}, "12:00")
+			}
+			next := fixtureIssue(t, "ACME-2", "11:00", work(t, phase.Planning, "11:00", "12:00"))
+			w := fixtureWindow(t, 2, holder, next)
+			held := frozenRankReadFixture(t, "10:30", "11:30", []string{"ACME-1"}, nil, []string{"ACME-2"}, []string{"ACME-2"})
+			switch mode {
+			case "unread", "unbound slotless phase":
+				held.Unread, held.Decision = "The daemon started and has read no decision since.", nil
+			case "expired":
+				held.Decision.HiddenInputs = true
+				held.Decision.RequestedAt = at(t, "10:00")
+			case "uncovered":
+				held.Decision.Holders = nil
+			case "misordered":
+				held.Decision.Bands[0].Starting = []string{"ACME-9"}
+			}
+			w.RankReads = []window.RankRead{
+				frozenRankReadFixture(t, "08:00", "10:30", nil, nil, []string{"ACME-1"}, []string{"ACME-1"}),
+				held,
+				frozenRankReadFixture(t, "11:30", "", holders, nil, []string{"ACME-2"}, []string{"ACME-2"}),
+			}
+			got := runFrozenRankFixture(t, w)
+			requireIssues(t, got, map[string]IssueResult{
+				"ACME-1": wantHolder,
+				"ACME-2": ran(t, "11:30", []string{"11:30-12:30"}, "12:30"),
+			})
+		})
+	}
+}
+
+func TestCandidateRecordedPolicyRankOmitsStoppedStartedParent(t *testing.T) {
+	t.Parallel()
+	for _, namesParent := range []bool{false, true} {
+		name := "native line omits parent"
+		if namesParent {
+			name = "extra parent fails coverage"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			parent := fixtureIssue(t, "ACME-1", "10:00", work(t, phase.Planning, "10:00", "14:00"))
+			parent.Gates = openedGate(t, "10:00")
+			child := fixtureIssue(t, "ACME-2", "11:00", work(t, phase.Planning, "11:00", "12:00"))
+			child.Parents = []window.ParentLink{{Parent: parent.Key, From: at(t, "11:00")}}
+			w := fixtureWindow(t, 1, parent, child)
+			w.To = at(t, "11:30")
+			var returned []string
+			if namesParent {
+				returned = []string{"ACME-1"}
+			}
+			w.RankReads = []window.RankRead{
+				frozenRankReadFixture(t, "08:00", "11:00", nil, nil, []string{"ACME-1"}, []string{"ACME-1"}),
+				frozenRankReadFixture(t, "11:00", "", nil, returned, []string{"ACME-2"}, []string{"ACME-2"}),
+			}
+			got := runFrozenRankFixture(t, w)
+			childWant := ran(t, "11:00", []string{"11:00-"}, "")
+			if namesParent {
+				childWant = ran(t, "", nil, "")
+			}
+			requireIssues(t, got, map[string]IssueResult{
+				"ACME-1": ran(t, "10:00", []string{"10:00-11:00"}, ""),
+				"ACME-2": childWant,
+			})
+		})
+	}
+}
+
+func TestCandidateRecordedPolicyChildrenHoldReadsFromPhase(t *testing.T) {
+	t.Parallel()
+	for _, rule := range []string{"legion-v26.39.2", "legion-v26.108.2"} {
+		t.Run(rule, func(t *testing.T) {
+			t.Parallel()
+			iss := fixtureIssue(t, "ACME-1", "10:00", work(t, phase.Implementing, "10:00", "11:00"))
+			iss.Repo = conflictRepo
+			iss.Timeline.Entries = entered(t, iss.Key, "10:00")
+			state := frozenConflictStateFixture(t, phase.Reviewing, nil, "h1")
+			state.Ask = &window.ConflictAsk{
+				Head: "h1", Base: "main", Role: "implementer", Phase: "implementing", AskedAt: at(t, "10:05"),
+			}
+			iss.Timeline.Moves = []window.PhaseMove{{
+				At: at(t, "10:30"), From: "reviewing", To: "held", Trigger: "children_open",
+				ConflictEntry: &window.ConflictEntry{
+					Evidence: "neutral held native entry", At: at(t, "10:30"), Phase: "held",
+					HeldFrom: "reviewing", HeldForChildren: true,
+					Repo: conflictRepo, PullRequest: firstPull, State: state,
+				},
+			}}
+			w := recordedBy(withPulls(conflictWindow(t, 1, iss),
+				pull(firstPull, iss.Key, []window.PRHead{readHead(t, "h1")})), rule)
+			got := runFixture(t, w, Options{Admission: rule, Merge: "recorded", Priority: "rank", Seed: 1})
+			requireIssues(t, got, map[string]IssueResult{
+				"ACME-1": ran(t, "10:00", []string{"10:00-11:00"}, "11:00"),
+			})
+		})
+	}
+}
+
 func frozenConflictStateFixture(t *testing.T, in phase.Phase, line []string, head string) *window.ConflictState {
 	t.Helper()
 	noLinger := false

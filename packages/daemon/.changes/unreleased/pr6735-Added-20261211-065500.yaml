@@ -3,7 +3,12 @@ body: |-
     The simulator now holds source-proven frozen reader profiles and simulator-owned named
     admission policies for the four immutable commits `0101acdf` (`legion-v26.39.2`),
     `9d1aabcf` (`legion-v26.108.2`), `4803fa09` (`legion-v26.112.0`) and `fca92741`
-    (`legion-v26.134.1`), leaving generic `main` and `record.MainRule` unchanged.
+    (`legion-v26.134.1`).
+
+    `record.MainRule` and the simulator `main` admission/slot rule are unchanged. The raw
+    reader's HEAD `mainRule` now enables `taskPhases: true` and `nextChanges: true` to read
+    HEAD's multi-task phase lines and next-change starts instead of refusing them;
+    `markedNextChange` stays false, so a marked write is refused.
 
     Before the first window part, full commits in the independent release record select reader
     semantics. Inside parts, reader semantics still use the commit, the existing older-release
@@ -34,6 +39,8 @@ body: |-
     in `legion-v26.39.2` and `legion-v26.108.2`, or by the last-step predicate in
     `legion-v26.112.0` and `legion-v26.134.1`, which removes only one trailing merge and one
     trailing retro from the task line.
+    Held-for-children conflict readings in `legion-v26.39.2` and `legion-v26.108.2` use the hold's
+    from phase rather than `held`.
     Stale-head and explicitly out-of-order reads, including clean answers, change neither
     tracked PR state nor conflict work. Qualified native read stamps govern their own per-head
     lifetime, including zero after a head move or reopen; cached stamps never override them.
@@ -43,8 +50,13 @@ body: |-
     Implementing entries clear only the exact task's current PR ask, never another task's.
     Conflict scope follows membership generation changes at recorded application coordinates,
     expires earlier-generation state and refuses unknown generation where action needs it.
-    `legion-v26.134.1` also reads retained Dispatch rank decisions over the complete post-release
-    line, including blocked returned work, and skips ineligible promotions only after coverage.
+    `legion-v26.134.1` reads the native post-release rank line: continuing holders are out except
+    answered roots, queued roots awaiting promotion and admitted first phases carrying `Holds`;
+    due link-blocked queued roots, started work released for links and released child-waiting
+    admitted roots are in, while started parents stopped for children are out, including
+    same-pass releases. Rank holds stop neither continuing holders' due starts on existing rows
+    nor starts in phases that need no slot; both bypass promotion in each round, including
+    members released when a carried root opens its tree in that pass.
     Equal-time returns use native entry IDs before keys: zero-ID wait releases, answered roots
     and established gate-opening first phases precede positive-ID owed starts. Missing owed-row
     IDs or unestablished first-phase provenance in a tie refuse with

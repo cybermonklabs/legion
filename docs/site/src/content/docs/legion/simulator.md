@@ -973,6 +973,8 @@ An empty or omitted task names the unnamed task, not a wildcard for all tasks; w
 In `legion-v26.39.2` and `legion-v26.108.2`, accepting waits for merging only when the first accepting phase on the retained task line is immediately followed by retro.
 In `legion-v26.112.0` and `legion-v26.134.1`, accepting waits when it is the last step after removing at most one trailing merging phase and then one trailing retro phase.
 Neither predicate removes retro or merging phases elsewhere on the line, and a missing task line remains incomplete.
+For a parent held for its children, the conflict predicates read the hold's `from` phase in `legion-v26.39.2` and `legion-v26.108.2`, refusing when that phase is missing.
+In `legion-v26.112.0` and `legion-v26.134.1`, they read `retro` instead.
 
 Where a read or entry judgement needs historical facts, `timeline.mergeStateReads[].conflict` and `timeline.moves[].conflictEntry` supply independently retained native inputs, bound by `evidence`, time, head/base or move identity, and explicit `state` (`issue`, `generation`, `task`, `currentHead`, `base`, `pullState`, `conflictHead`, `first`, `ask`, `stateReadAt`, `taskLine`, `place`, `lingers`).
 Within a matched read input, omitted `rules` means the native read had no readable rules; omitted `headChecks`, `green` or `results` means the corresponding fact was not retained; an explicit empty `headChecks` is the native unread summary.
@@ -982,10 +984,17 @@ A known generation change expires earlier tracked conflict and ask state; an unk
 Absent or mismatched read or entry inputs refuse with `missing-conflict-input` only where the branch needs them; Actions workflow history is not a complete status-check rollup, and an elapsed worker segment or `MergeForwardRound` does not prove a native ask or entry.
 Ordinary collector filters and native merge-state log lines do not carry this full input set, so `build` leaves `conflict` and `conflictEntry` absent rather than manufacturing them.
 
-At `legion-v26.134.1`, rank coverage uses the complete post-release line, including returned work still blocked by an unfinished link or open children.
-That key remains in `returned` and its band's returned part, but not in `waiting` or the final promotion set.
-Unread or expired rank states hold promotion without holding releases or ending an unreached candidate's wait.
-They do not read or refuse an irrelevant tie order; only the explicit no-route unread reason permits the frozen fallback.
+At `legion-v26.134.1`, rank coverage and ordering read the native post-release waiting line, not the list of due worker starts.
+Continuing slot holders stay out, except for the three native kinds that carry `Holds`: an answered root, a queued root awaiting promotion and an admitted first phase.
+A queued root joins only once its admission is due, unless its carried queued-root state already requires promotion.
+An unfinished link leaves a due queued root in the starting part and started work released for that link in the returned part.
+A released admitted root waiting on open children also stays in the returned part on every later pass.
+A started parent stopped for its children moves to `awaiting_children`, needs no slot and stays out of the line, including on the pass that releases it.
+Blocked entries stay in their band's part, but not in `waiting` or the final promotion set.
+Unread, expired, uncovered or misordered rank states hold promotion without holding releases, continuing holders' due starts or starts in phases that need no slot.
+Continuing holders use their existing rows, while slotless phases need none; both bypass the promotion line.
+Each promotion round starts this independent work, including members released when a carried root opens its tree in that same pass.
+Unread and expired states do not read or refuse an irrelevant tie order; only the explicit no-route unread reason permits the frozen fallback.
 The `rankReads` intervals are half-open; a zero or omitted `to` means open-ended, and overlapping states are refused.
 Returned entries are ordered by return time, native entry ID, then key.
 Wait-release entries, answered roots and an own root's first phase at its retained gate-opening instant have ID zero and precede equal-time positive-ID owed starts.

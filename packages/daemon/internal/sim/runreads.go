@@ -598,8 +598,8 @@ func (r *run) readLine() {
 		in, waiting := false, ""
 		if r.active.has(iss.place) && (r.due(iss) || iss.worksWithoutSlot() || r.carriedRootQueued(iss)) && r.requireStageAnchor(iss) {
 			waiting, _ = r.heldOf(iss)
-			// Dispatch rank covers started work released for a link wait too.
-			// Promotion skips its wait only after validating the complete line.
+			// Retain D's tree-state validation for started link waiters here.
+			// frozenRankLine builds the complete rank line separately.
 			returnedWait := r.shaped && r.rule.dispatchRank && waiting == WaitLink && iss.started && !r.carriedRootQueued(iss)
 			if (waiting == "" || returnedWait) && r.requireTreeState(r.treeOf(iss)) {
 				state := r.keptState(iss, waiting)

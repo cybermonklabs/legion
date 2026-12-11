@@ -153,22 +153,7 @@ func (r *run) scheduleRankReads() {
 // simulator-owned frozen logic. Missing rank state when a line has candidates
 // is an incomplete input rather than a fallback to priority-first.
 func (r *run) applyFrozenRank(p *Pass) {
-	// Rank covers released-for-wait returned work even while its link is unfinished.
-	// Read the complete post-release line before filtering promotion eligibility.
-	line := make([]IssueState, len(r.line), len(r.line)+len(p.Holding))
-	copy(line, r.line)
-	for _, holder := range p.Holding {
-		if holder.Returned && (holder.WaitKind == WaitLink || holder.WaitKind == WaitChildren) && !holder.TreeStopped &&
-			r.rule.keepsSlotAt(holder) && r.rule.givesBack(holder) &&
-			!slices.ContainsFunc(line, func(s IssueState) bool { return s.Key == holder.Key }) {
-			line = append(line, holder)
-		}
-	}
-	for i := range line {
-		if line[i].Slot && r.rule.givesBack(line[i]) {
-			line[i].Slot, line[i].Due = false, r.now
-		}
-	}
+	line := r.frozenRankLine()
 	if len(line) == 0 {
 		p.Line = nil
 		return
@@ -255,6 +240,79 @@ func (r *run) applyFrozenRank(p *Pass) {
 		return
 	}
 	p.Line = eligibleFrozenRank(ordered)
+}
+
+// frozenRankHolds identifies D's three line kinds that can carry Holds: answered
+// roots, queued roots awaiting promotion and admitted first phases. Continuing
+// holders start their owed work without entering Waiting (D project.go:1663-1812).
+func (r *run) frozenRankHolds(iss *issueRun, root string) bool {
+	return iss.standsAtAdmitted() || r.carriedRootQueued(iss) ||
+		root == iss.key && iss.awaitingPersonResume()
+}
+
+// frozenRankIndependent is work released by an existing row or by a phase that
+// needs none. Neither is a promotion through D's Waiting line.
+func (r *run) frozenRankIndependent(iss *issueRun, state IssueState) bool {
+	return (state.Slot || !r.rule.keepsSlotAt(state)) && !r.frozenRankHolds(iss, state.Root)
+}
+
+// frozenRankLine reads D's Waiting after this pass's releases, independently of
+// readLine's start candidates. Waits remain present for coverage and ordering;
+// promotion skips them only after the retained decision has covered the line.
+func (r *run) frozenRankLine() []IssueState {
+	line := r.orderBuf[:0]
+	for iss := range r.activeIssues() {
+		due, working, carried := r.due(iss), iss.worksWithoutSlot(), r.carriedRootQueued(iss)
+		candidate := due || working || carried
+		// Active includes future stages. Read waits only for candidates and
+		// existing rows or wait-release marks, not work that has yet to arrive.
+		if !candidate && !iss.forWait && !iss.slot {
+			continue
+		}
+		waiting, _ := r.heldOf(iss)
+		switch waiting {
+		case "":
+			if !candidate {
+				continue
+			}
+		case WaitLink, WaitChildren:
+		default:
+			continue
+		}
+		state := r.keptState(iss, waiting)
+		switch waiting {
+		case "":
+			if r.frozenRankIndependent(iss, state) {
+				continue
+			}
+		case WaitLink, WaitChildren:
+			queued := waiting == WaitLink && (carried ||
+				due && !iss.started && state.Root == iss.key && iss.standsAtAdmitted())
+			if !queued {
+				releasedWait := iss.started && r.rule.keepsSlotAt(state) &&
+					(!state.Slot && iss.forWait || state.Slot && r.rule.givesBack(state))
+				if !releasedWait {
+					continue
+				}
+			}
+			// A started parent's children stop its phase at awaiting_children,
+			// which needs no slot. Only an admitted root keeps a wait-release mark.
+			if waiting == WaitChildren && (state.Root != iss.key || !iss.standsAtAdmitted()) {
+				continue
+			}
+		}
+		if !r.requireStageAnchor(iss) || !r.requireTreeState(state.Root) || state.TreeStopped {
+			continue
+		}
+		if state.Slot && r.rule.givesBack(state) {
+			state.Slot, state.Due = false, r.now
+		} else if iss.forWait {
+			state.Due = iss.givenAt
+		}
+		line = append(line, state)
+	}
+	r.orderBuf = line
+	return line
 }
 
 // eligibleFrozenRank applies the promotion loop's decided wait skip after coverage
@@ -793,11 +851,8 @@ func (r *run) frozenStandsAt(in phase.Phase, heldFrom string, heldForChildren bo
 	if in != phase.Held {
 		return in, ""
 	}
-	if heldForChildren {
-		if r.rule.retroByRun {
-			return phase.Retro, ""
-		}
-		return phase.Held, ""
+	if heldForChildren && r.rule.retroByRun {
+		return phase.Retro, ""
 	}
 	if heldFrom == "" {
 		return "", "missing the held issue's native from phase"

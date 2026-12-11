@@ -334,7 +334,7 @@ func capturedLineReadings(t *testing.T) map[string]LogLine {
 		"workflow-guard-kill-told.json": GuardKill{LineHead: head("workflow: the role whose process the memory guard ended is told why", "2026-12-01T20:36:09.416298696Z"),
 			Issue: "ACME-189", Claim: claimOf("legion-acme-acme-189-implementer", "ACME-189", "implementer"), PID: 7648},
 		"workflow-production-check-closed.json": CheckClosed{LineHead: head("workflow: production check closed", "2026-12-01T20:44:15.778513429Z"),
-			Issue: "ACME-293"},
+			Issue: "ACME-293", MergeCommit: "31ea1907d1ff42fd6ee162e8dee7961df6b980bc"},
 		"daemon-first-line-stale-plugin.json": ProcessStart{LineHead: head("daemon: stale-plugin relaunches install", "2026-11-21T01:54:55.881009799Z")},
 		"daemon-opening-store.json":           ProcessStart{LineHead: head("daemon: opening the store; a connection error that the next attempt can clear is tried again", "2026-12-01T19:45:09.069880466Z")},
 		"daemon-leak-check.json":              ProcessStart{LineHead: head(leakCheck, "2026-12-01T19:45:08.20456391Z")},

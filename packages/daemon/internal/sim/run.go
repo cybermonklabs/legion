@@ -1402,6 +1402,16 @@ func (r *run) pass(kind PassKind) {
 		r.releaseSlot(iss, kind != "" && !r.treeStopped(r.treeOf(iss)))
 	}
 	for {
+		if r.shaped && r.rule.dispatchRank {
+			// D gates promotion only. Recheck independent starts in each round:
+			// opening a carried tree can release its members from their gate wait.
+			for _, state := range r.line {
+				iss := r.issues[state.Key]
+				if !state.Waiting && r.frozenRankIndependent(iss, state) {
+					r.startIssue(state.Key, false)
+				}
+			}
+		}
 		opened := false
 		for _, start := range decision.Start {
 			if r.startIssue(start.Key, start.Slot) {

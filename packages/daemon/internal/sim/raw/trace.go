@@ -1439,26 +1439,29 @@ func (b *traceBuilder) enter(iss *issueTrace, ev DispatchEvent, at time.Time) {
 	if filed {
 		b.reenter(parent)
 	}
-	memberTree := ""
-	if filed && parent.openVisit() != nil && parent.entry() != nil {
-		memberTree = parent.entry().TreeAt(at)
+	// An open parent entry stays authoritative even with an empty tree. Only
+	// lifecycle cleanup permits a labelled child to fall back to its own tree.
+	inherits := filed && parent.openVisit() != nil && parent.entry() != nil
+	if inherits {
+		tree = parent.entry().TreeAt(at)
 		if b.history != nil {
 			builds, _, reason := b.history.inForceAt(at, false)
 			if reason == "" && slices.ContainsFunc(builds, func(build buildInForce) bool { return build.rule.lifecycleLiveness }) {
-				live, why := b.storedTreeLiveAt(iss.key, memberTree, at)
+				live, why := b.storedTreeLiveAt(iss.key, tree, at)
 				if why != "" {
 					b.unreadReentry(iss, at, why+"; lifecycle authority/cleanup or queued-root/person-wait facts are missing")
 					return
 				}
 				if !live {
-					memberTree = ""
+					inherits = false
 				}
 			}
 		}
 	}
-	if memberTree != "" {
-		tree = memberTree
-	} else if hasLegionLabel(ev.Issue.Labels) {
+	if !inherits {
+		if !hasLegionLabel(ev.Issue.Labels) {
+			return
+		}
 		tree = iss.key
 	}
 	if tree == "" {
