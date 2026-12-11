@@ -1,14 +1,16 @@
 // Historical guide links still reach the checked-in procedure they name.
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
 import { gfm } from "micromark-extension-gfm";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
+/** The rollback directory holds supplemental instructions and section-only procedure pages. */
+const ROLLBACKS = "docs/rollbacks";
 
-/** The guide whose rollback sections and migration entries are files of their own under docs/rollbacks. */
+/** The guide that retains historical anchors linking to rollback procedures. */
 const KUBERNETES_DOC = "docs/kubernetes.md";
 
 /** A node of the mdast tree fromMarkdown reads, by the fields the checks below read. */
@@ -16,6 +18,7 @@ interface MarkdownNode {
   type: string;
   children?: MarkdownNode[];
   depth?: number;
+  url?: string;
   position?: {
     start: { line: number; offset?: number };
     end: { line: number; offset?: number };
@@ -30,9 +33,13 @@ function markdownTree(text: string): MarkdownNode {
   }) as MarkdownNode;
 }
 
+/** `node` and every node under it, each before its children. */
+function nodesOf(node: MarkdownNode): MarkdownNode[] {
+  return [node, ...(node.children ?? []).flatMap(nodesOf)];
+}
+
 interface MarkdownDoc {
   text: string;
-  lines: string[];
   tree: MarkdownNode;
 }
 
@@ -45,9 +52,22 @@ let kubernetesDoc: MarkdownDoc | undefined;
 function readKubernetesDoc(): MarkdownDoc {
   if (kubernetesDoc === undefined) {
     const text = readFileSync(resolve(REPO_ROOT, KUBERNETES_DOC), "utf8");
-    kubernetesDoc = { text, lines: text.split("\n"), tree: markdownTree(text) };
+    kubernetesDoc = { text, tree: markdownTree(text) };
   }
   return kubernetesDoc;
+}
+
+/**
+ * The file, from the repository root, and the anchor that `url`, a link of the Kubernetes doc,
+ * names: its path read from the doc's directory, and the doc itself for an anchor alone.
+ */
+function linkTarget(url: string): { file: string; anchor: string } {
+  const hash = url.includes("#") ? url.indexOf("#") : url.length;
+  const path = url.slice(0, hash);
+  return {
+    file: path === "" ? KUBERNETES_DOC : join(dirname(KUBERNETES_DOC), path),
+    anchor: url.slice(hash + 1),
+  };
 }
 
 /**
@@ -61,54 +81,31 @@ function anchorOf(heading: string): string {
     .replaceAll(/[^\p{L}\p{N}_-]/gu, "");
 }
 
-/**
- * The one line under the heading of a section that is a file of its own: its page, in
- * docs/rollbacks or in its sections directory, as the link's text and as the link, and the anchor
- * of the link.
- */
-const SECTION_POINTER =
-  /^This section is a file of its own: \[`docs\/(rollbacks\/(?:sections\/)?[^`/]+\.md)`\]\(\1#([^)]+)\)\.$/;
-
-/** A heading of a guide, `line` its line from 1, and the pointer to its page under it, if any. */
+/** A guide heading and the rollback procedure links in its section. */
 interface GuideSection {
   heading: string;
-  line: number;
-  pointer?: { file: string; anchor: string; line: number };
+  links: { file: string; anchor: string }[];
 }
 
-/**
- * Each heading of depth 4 at the top level of `doc`, by its text as written, and its section: the
- * lines after it up to the next heading of depth 4 or less at that level. A section whose one line,
- * aside from its blank lines and the `<a id>` lines that end it, is a SECTION_POINTER has that
- * pointer.
- */
-function sectionsOf({ text, lines, tree }: MarkdownDoc): GuideSection[] {
-  const headings = (tree.children ?? []).filter(
-    ({ type, depth = 0 }) => type === "heading" && depth <= 4
-  );
-  return headings.flatMap(({ depth, children = [], position }, i): GuideSection[] => {
-    if (depth !== 4 || position === undefined) return [];
+/** Read headings and destinations from Markdown, independent of the link's surrounding prose. */
+function sectionsOf({ text, tree }: MarkdownDoc): GuideSection[] {
+  const children = tree.children ?? [];
+  return children.flatMap((node, i): GuideSection[] => {
+    if (node.type !== "heading" || node.depth !== 4) return [];
     const heading = text.slice(
-      children[0]?.position?.start.offset ?? 0,
-      children.at(-1)?.position?.end.offset ?? 0
+      node.children?.[0]?.position?.start.offset ?? 0,
+      node.children?.at(-1)?.position?.end.offset ?? 0
     );
-    // The tree counts lines from 1 and `lines` from 0, so lines[position.end.line] is the line
-    // after the heading.
-    let end = (headings[i + 1]?.position?.start.line ?? lines.length + 1) - 1;
-    while (end > position.end.line && /^\s*$|^<a id="[^"]*"><\/a>$/.test(lines[end - 1] ?? "")) {
-      end--;
-    }
-    const body = lines
-      .slice(position.end.line, end)
-      .map((line, n) => ({ line: position.end.line + 1 + n, text: line }))
-      .filter(({ text }) => text.trim() !== "");
-    const only = body.length === 1 ? body[0] : undefined;
-    const [, file, anchor] = SECTION_POINTER.exec(only?.text ?? "") ?? [];
-    const pointer =
-      only === undefined || file === undefined || anchor === undefined
-        ? undefined
-        : { file, anchor, line: only.line };
-    return [{ heading, line: position.start.line, pointer }];
+    const next = children.findIndex(
+      (other, n) => n > i && other.type === "heading" && (other.depth ?? 0) <= 4
+    );
+    const links = children
+      .slice(i + 1, next < 0 ? undefined : next)
+      .flatMap(nodesOf)
+      .filter(({ type, url }) => type === "link" && url !== undefined)
+      .map(({ url }) => linkTarget(url ?? ""))
+      .filter(({ file }) => file.startsWith(`${ROLLBACKS}/`));
+    return [{ heading, links }];
   });
 }
 
@@ -181,19 +178,31 @@ const HISTORICAL_HEADINGS = [
 ];
 
 test("historical guide anchors retain their checked-in procedure destinations", () => {
-  // Refused: a historical heading the guide lost, or one it gained, one whose pointer does not
-  // stand after one blank line under it, and a pointer under one whose page holds no such heading
-  // or whose anchor is not the heading's.
-  const pointers = sectionsOf(readKubernetesDoc()).flatMap(({ heading, line, pointer }) =>
-    pointer?.line === line + 2 ? [{ heading, ...pointer }] : []
+  const sections = sectionsOf(readKubernetesDoc()).filter(({ heading }) =>
+    HISTORICAL_HEADINGS.includes(heading)
   );
-  expect(pointers.map(({ heading }) => heading).sort()).toEqual([...HISTORICAL_HEADINGS].sort());
-  for (const { heading, file, anchor } of pointers) {
+  expect(sections.map(({ heading }) => heading).sort()).toEqual([...HISTORICAL_HEADINGS].sort());
+  for (const heading of HISTORICAL_HEADINGS) {
+    const section = sections.find((section) => section.heading === heading);
+    expect(section, `the historical anchor for "${heading}" still exists`).toBeDefined();
+    const anchor = anchorOf(heading);
+    const destination = section?.links.find((link) => link.anchor === anchor);
     expect(
-      readFileSync(resolve(REPO_ROOT, "docs", file), "utf8").split("\n"),
-      `docs/${file} holds the section the guide's "${heading}" points to`
-    ).toContain(`# ${heading}`);
-    expect(anchor).toBe(anchorOf(heading));
+      destination,
+      `the historical anchor for "${heading}" links to its procedure`
+    ).toBeDefined();
+    const text = readFileSync(resolve(REPO_ROOT, destination?.file ?? ""), "utf8");
+    const anchors = nodesOf(markdownTree(text))
+      .filter(({ type }) => type === "heading")
+      .map(({ children }) =>
+        anchorOf(
+          text.slice(
+            children?.[0]?.position?.start.offset ?? 0,
+            children?.at(-1)?.position?.end.offset ?? 0
+          )
+        )
+      );
+    expect(anchors, `${destination?.file} holds the destination anchor`).toContain(anchor);
   }
   // The first case to read the Kubernetes doc parses it, which can outlast Bun's default deadline.
 }, 60_000);

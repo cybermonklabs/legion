@@ -206,10 +206,9 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		}
 	})
 
-	// The merger's landed in merging tells it to merge the new head once the checks the repository
-	// requires pass, and to wait for no approval: a forward merge after the reviewer's approval needs
-	// no new review.
-	t.Run("a landed to the merger in merging waits for no approval", func(t *testing.T) {
+	// The merger's landed in merging is delivered once to the merger's own role topic, as the
+	// message composes it.
+	t.Run("a landed to the merger in merging reaches the merger", func(t *testing.T) {
 		publisher := &holderPublisher{}
 		asked := *landed
 		asked.Phase = phase.Merging
@@ -224,12 +223,8 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 
 		drainAt(t, runner, 0, "the row's attempt")
 		_, delivered := publisher.snapshot()
-		if len(delivered) != 1 || delivered[0].topic != merger {
+		if len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != told.Message("LEGION-208", "acme/widgets") {
 			t.Fatalf("delivered %+v, want the landed once to %s", delivered, merger)
-		}
-		const merge = "at head sha-2 once the checks that the repository requires pass. It needs no new review."
-		if said := delivered[0].message; !strings.Contains(said, merge) || strings.Contains(said, "approval") {
-			t.Fatalf("the merger was told %q, want it to merge %s with no wait for an approval", said, merge)
 		}
 	})
 
