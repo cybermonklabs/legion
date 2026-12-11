@@ -3278,49 +3278,6 @@ Each whole read the intake records logs `legion intake: whole read` at INFO, wit
 A read whose setting no longer names the daemon it read when it lands records nothing but its start, and logs `legion intake: the Legion setting changed during a whole read; it is not recorded` at INFO instead; a read that the intake's stop cuts short records only its start too, and logs neither line.
 It stops with the two delivery intakes, under the same 15 s from the signal, before the shutdown closes the database pool.
 
-## Legion observation history
-
-`GET /api/v1/projects/{key}/legion/observations` and its `/api/v2` alias read the recorded changes of one project's Legion fields.
-Both paths serve the same row and require an authenticated reader under the existing read rules.
-The read calls no daemon and writes nothing.
-History remains readable after the project's daemon setting is removed.
-
-`from` and `to` are required RFC3339 timestamps.
-They select `[from, to)`: an observation at `from` is included and one at `to` is excluded.
-Equal bounds select an empty window; a start after its end is refused.
-The database stores microsecond timestamps.
-For comparison, each bound is rounded upward to a microsecond, not truncated or rounded to the nearest one.
-This preserves the requested half-open boundaries even when they carry finer fractional seconds.
-For example, a row at `.000001Z` is included by an upper bound of `.0000011Z`, but excluded by a lower bound of `.0000011Z`.
-
-Optional `compare_from` and `compare_to` must be supplied together and follow the same boundary rules.
-They select the union of the primary and comparison windows.
-An observation inside both windows appears once.
-Optional `issue` and `field` are exact filters on that union, with no trimming or change of case.
-Omitting `issue` selects every issue; a present empty `issue=` selects project-level observations, whose stored issue key is empty.
-Unknown issue keys and fields remain in the answer, with no join to the current issues.
-`value` stays JSON, including strings, numbers, booleans, arrays, objects and `null` tombstones for fields that left the daemon's state.
-
-The response is `{items, total, limit, offset}`.
-Each item contains only `issue`, `field`, `value` and `observed_at`.
-Rows are ordered by `observed_at`, then by their internal insertion id, both ascending; the id is not exposed.
-`limit` is an integer from 1 to 1000, default 1000.
-`offset` is a nonnegative integer, default 0.
-The database applies `LIMIT` and `OFFSET`; the server does not load the full history and slice it.
-`total` counts the full matching union before paging, including when the requested page is empty or past its end.
-An empty page has `items: []`, never `null`.
-
-The count and page are separate read-committed statements, and requests share no snapshot.
-Late inserts can change the total or shift offset pages, even for a fixed time window.
-A reader that needs completeness restarts the same bounded window and deduplicates by `(issue, field, observed_at)`.
-This route adds no opening snapshot and invents no state: a field with no recorded change inside the requested windows is absent.
-
-A missing, empty or malformed timestamp, a reversed window, an incomplete comparison pair, a malformed query string, or a repeated window or filter key is `400 INVALID_QUERY`.
-An empty, noninteger, overflowing or out-of-range `limit` is `400 INVALID_LIMIT`; an invalid `offset` is `400 INVALID_OFFSET`.
-Repeated paging keys are refused under those same paging codes.
-A malformed project key is `400 INVALID_PROJECT`, and an unknown project is `404 PROJECT_NOT_FOUND`.
-An existing project with no recorded history returns an empty page.
-
 ## Database migrations
 
 Boot applies `internal/dispatch/store/migrations/*.up.sql` in version order and records each version in `schema_migrations`, which it creates under the runner's advisory lock, so processes booting together against an empty database migrate one after the other.
@@ -7570,7 +7527,6 @@ Each item below names a status and code, then its meaning.
   On `/api/v2` but the rows of the INFRA-979 tree and the test hooks, and on the `/api/v1` path of a decoded row served in both versions, a query value outside what its key takes, named with the key and what it takes: a value no `enum` lists, a boolean that is not `true` or `false`, a time that is not RFC 3339, an integer outside its bounds, a `sort` field the route does not sort by, a key given twice that takes one value;
   a `limit` outside the route's bounds (`INVALID_LIMIT`, naming the bound), or an `offset` that is no integer of 0 or more (`INVALID_OFFSET`).
   A delivery read of the INFRA-979 tree answers `400 INVALID_QUERY` at both versions only for a time its own handler cannot take: a `from`, `to` or `at` that is not RFC 3339, or a window that is empty or longer than 84 days.
-  The [Legion observation history](#legion-observation-history) route answers `400 INVALID_QUERY`, `400 INVALID_LIMIT` or `400 INVALID_OFFSET` at both versions for invalid windows or paging, using its own validation.
 
 - `400 POSITION_INVALID`
 
@@ -7927,49 +7883,6 @@ Before validating the checkout or builds, the transition removes an existing reg
 An empty path, an unusable parent or a nonregular output fails the test.
 A successful transition atomically writes JSON with all four input commits and digests, the actual checkout commit, migrations, surviving data, auth refusals and cumulative publication counts.
 Optional `DISPATCH_HARNESS_COMMIT` is only an expectation: it must equal this checkout's `git rev-parse HEAD`.
-
-### Legion observation-history process scenario
-
-`TestLegionObservationsProcess` boots this checkout's real Dispatch with `cmdtest.BuildStamped` and the actual checkout commit.
-It uses `startDispatchProcessWith` and a run-owned `storetest.Open` database; the process is stopped and reaped before that database is dropped.
-A missing `DISPATCH_TEST_DATABASE_URL` fails the scenario rather than skipping it.
-The database needs the ordinary Dispatch migration prerequisites, not `pg_stat_statements` or a server-setting change.
-
-Generate the OpenAPI entries before running the scenario, since it validates both generated operations and their response schemas against the real HTTP bodies:
-
-```sh
-cd packages/envoy
-go run ./cmd/dispatch openapi
-DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?}" \
-DISPATCH_OBSERVATIONS_EVIDENCE_DIR="${TMPDIR:?}/observation-history-evidence" \
-DISPATCH_OBSERVATIONS_BASE_BINARY="${OBSERVATIONS_BASE_BINARY:?}" \
-GOMAXPROCS=2 go test -p=1 -count=1 -v -run '^TestLegionObservationsProcess$' ./cmd/dispatch
-go run ./cmd/dispatch openapi --check
-```
-
-`OBSERVATIONS_BASE_BINARY` in that command names an absolute path to a separately built baseline Dispatch that does not serve the observation route.
-The scenario starts it only after stopping the new server, and requires both aliases to fail the observation-page contract.
-The baseline returns `404 NOT_FOUND` at `/api/v1` and `404 NO_ROUTE` at `/api/v2`.
-For a run without that optional negative control, omit `DISPATCH_OBSERVATIONS_BASE_BINARY`; the log explicitly says the control was not requested.
-`DISPATCH_OBSERVATIONS_EVIDENCE_DIR` must be an absolute directory under `TMPDIR`.
-The scenario creates and prints a unique child directory there, keeping raw full HTTP bodies without credential headers, seed inputs, rejected expected populations, generated operations, process logs and SQL plans.
-Without that variable it uses a test-owned temporary directory, removed at teardown.
-
-The independent population includes two projects with history, a third without history, 1005 rows tied at the primary lower bound, rows around each window boundary, raw JSON values, project-level rows, and keys absent from the issues table.
-Both aliases read every page and compare every item, total, limit and offset with that population.
-The `/api/v2` primary-window read must return a nonempty `ETag`; repeating it with `If-None-Match` must return `304` with the same tag and no body.
-The credential-free `v2-conditional-read.json` evidence records both statuses and tags, the `If-None-Match` value and both body sizes.
-The scenario also covers exact filters, separate and overlapping unions, submicrosecond bounds, empty windows, invalid queries and paging, authentication, retained history after daemon-setting removal, and a restart that finds a late insert before a prior offset.
-Deliberately wrong expected populations delete a tied boundary row, replace a null with zero, or add a foreign row; each must fail comparison for its own reason.
-A scratch `observations`/`next` schema must reject the actual `items` response.
-
-The SQL evidence runs `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` on `api.LegionObservationsPageQuery` and `api.LegionObservationsCountQuery`, the exact constants the handler uses, on the scenario's own database.
-It records the first page, a later offset, the count and the comparison-window page and count, with the arguments and full plans in `sql-*.json`.
-Forty thousand older observations make the recent windows selective.
-Assertions require project/time index conditions, bounded observation reads, SQL pagination and the expected returned-row counts.
-The plans use the database's default planner settings.
-An unbounded scratch query without project/time predicates or pagination must fail those assertions.
-Compare the retained generated operations and SQL plans with the route description and the “Legion observation history” section above when reviewing the evidence.
 
 ### Standalone version readers
 

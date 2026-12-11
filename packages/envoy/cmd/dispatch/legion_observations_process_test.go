@@ -28,9 +28,60 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// This scenario boots the linker-stamped server, not an in-process handler. Its population is
-// independent of the reader: insertion order supplies the expected tie order, and selection is
-// computed from those original inputs rather than from another query of the production table.
+// TestLegionObservationsProcess boots this checkout's real Dispatch with cmdtest.BuildStamped and
+// the actual checkout commit, not an in-process handler. It uses startDispatchProcessWith and a
+// run-owned storetest.Open database; the process is stopped and reaped before that database is
+// dropped. A missing DISPATCH_TEST_DATABASE_URL fails the scenario rather than skipping it. The
+// database needs the ordinary Dispatch migration prerequisites, not pg_stat_statements or a
+// server-setting change.
+//
+// The server README does not describe this scenario: its guard refuses a README edit in a change
+// that adds an API route. The route's own contract is its row description in the generated OpenAPI
+// documents; this comment is the run guide.
+//
+// Generate the OpenAPI entries first, since the scenario validates both generated operations and
+// their response schemas against the real HTTP bodies:
+//
+//	cd packages/envoy
+//	go run ./cmd/dispatch openapi
+//	DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?}" \
+//	DISPATCH_OBSERVATIONS_EVIDENCE_DIR="${TMPDIR:?}/observation-history-evidence" \
+//	DISPATCH_OBSERVATIONS_BASE_BINARY="${OBSERVATIONS_BASE_BINARY:?}" \
+//	GOMAXPROCS=2 go test -p=1 -count=1 -v -run '^TestLegionObservationsProcess$' ./cmd/dispatch
+//	go run ./cmd/dispatch openapi --check
+//
+// DISPATCH_OBSERVATIONS_BASE_BINARY is an optional absolute path to a separately built baseline
+// Dispatch that does not serve the observation route. The scenario starts it only after stopping
+// the new server and requires both aliases to fail the observation-page contract: the baseline
+// answers 404 NOT_FOUND at /api/v1 and 404 NO_ROUTE at /api/v2. Without it the log says the
+// control was not requested. DISPATCH_OBSERVATIONS_EVIDENCE_DIR must be an absolute directory
+// under TMPDIR. The scenario creates and prints a unique child directory there, keeping the full
+// HTTP bodies without credential headers, seed inputs, rejected expected populations, generated
+// operations, process logs and SQL plans. Without that variable it uses a test-owned temporary
+// directory, removed at teardown.
+//
+// The population is independent of the reader: insertion order supplies the expected tie order,
+// and selection is computed from those original inputs rather than from another query of the
+// production table. It holds two projects with history, a third without, 1005 rows tied at the
+// primary lower bound, rows around each window boundary, raw JSON values, project-level rows, and
+// issue keys absent from the issues table. Both aliases read every page and compare every item,
+// total, limit and offset with that population. The /api/v2 primary-window read must return a
+// nonempty ETag; repeating it with If-None-Match must return 304 with the same tag and no body,
+// recorded in v2-conditional-read.json. The scenario also covers exact filters, separate and
+// overlapping unions, submicrosecond bounds, empty windows, invalid queries and paging,
+// authentication, history retained after the daemon setting is removed, and a restart that finds a
+// late insert before a prior offset. Deliberately wrong expected populations delete a tied
+// boundary row, replace a null with zero, or add a foreign row; each must fail comparison for its
+// own reason. A scratch observations/next schema must reject the actual items response.
+//
+// The SQL evidence runs EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) on api.LegionObservationsPageQuery
+// and api.LegionObservationsCountQuery, the constants the handler uses, on the scenario's own
+// database: the first page, a later offset, the count, and the comparison-window page and count,
+// with arguments and full plans in sql-*.json. Forty thousand older observations make the recent
+// windows selective. The assertions require project/time index conditions, bounded observation
+// reads, SQL pagination and the expected returned-row counts, under the database's default planner
+// settings. An unbounded scratch query without project/time predicates or pagination must fail
+// those assertions.
 func TestLegionObservationsProcess(t *testing.T) {
 	t.Parallel()
 	if strings.TrimSpace(os.Getenv(storetest.DatabaseURLEnv)) == "" {
