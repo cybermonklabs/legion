@@ -194,11 +194,9 @@ func TestAStaleNextChangeHoldsNoClose(t *testing.T) {
 	closedOnChecks(t, rig, waitRoot)
 }
 
-// A passing Verification check does not answer a production failure: the admitted change stays
-// open until its own merge. A check's fail after that merge starts the change after it, and the
-// production reason does not join that change: the merged change answered it. Read as carried
-// only by a change of the issue's own generation, the old production failure was a reason again
-// once a later change raised the generation.
+// Passing every check selected by the production look in a fresh read resolves a production-only
+// change without a repair pull request. A later check failure starts the following change; the
+// already-carried production reason must not join that change again.
 func TestAProductionReasonAnEndedChangeCarriedJoinsNoLaterChange(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -208,26 +206,20 @@ func TestAProductionReasonAnEndedChangeCarriedJoinsNoLaterChange(t *testing.T) {
 	rig.started(waitRoot, changeGeneration, 1)
 
 	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
-	rig.started(waitRoot, changeGeneration, 1)
-	if rows := rig.defectRows(waitRoot); len(rows) != 1 || rows[0].kind != record.DefectKindProduction ||
-		rows[0].carriedBy != changeGeneration || rows[0].merged || rows[0].withdrawn {
-		t.Fatalf("the reasons after the read = %+v, want the production failure still carried by change %d", rows, changeGeneration)
-	}
-	rig.changeMerges(waitRoot, 44, waitLaterMerge, headTwo)
 	rig.stands(waitRoot, phase.Verifying, "testing")
 	if got := rig.issue(waitRoot); got.Generation != changeGeneration || got.NextChange != 0 {
 		t.Fatalf("%s after its change ended stands at generation %d with change %d open, want %d with none", waitRoot, got.Generation,
 			got.NextChange, changeGeneration)
 	}
 
-	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, failingAt("c-after", waitLaterMerge, "result-1")))
+	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, failingAt("c-after", waitRootMerge, "result-1")))
 	rig.started(waitRoot, changeGeneration+1, 2)
 	told := len(noticesOfKind(t, rig.pool, waitRoot, "next-change"))
 
-	rig.readAt(waitRoot, changeGeneration+1, answerOf(waitRoot, nil, failingAt("c-after", waitLaterMerge, "result-1")))
+	rig.readAt(waitRoot, changeGeneration+1, answerOf(waitRoot, nil, failingAt("c-after", waitRootMerge, "result-1")))
 
 	rows := rig.defectRows(waitRoot)
-	if len(rows) != 2 || rows[0].kind != record.DefectKindProduction || rows[0].carriedBy != changeGeneration || !rows[0].merged ||
+	if len(rows) != 2 || rows[0].kind != record.DefectKindProduction || rows[0].carriedBy != changeGeneration ||
 		rows[1].kind != record.DefectKindCheck || rows[1].carriedBy != changeGeneration+1 {
 		t.Fatalf("the reasons of %s = %+v, want the production reason carried by the ended change %d alone and c-after's by the open change %d",
 			waitRoot, rows, changeGeneration, changeGeneration+1)
