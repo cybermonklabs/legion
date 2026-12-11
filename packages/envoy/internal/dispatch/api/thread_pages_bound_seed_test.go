@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // How c-bound's database is built: R7's two issues and the issues around them, written with the
@@ -147,7 +148,7 @@ func seedBound(t *testing.T, handler http.Handler, database *store.Store) *bound
 	settleBoundItems(t, database)
 	// A freshly loaded table has no all-visible page, so the planner avoids an index-only scan on
 	// it however good its statistics are (cmd/dispatch's README, "A large test database").
-	if _, err := database.Pool.Exec(context.Background(), "vacuum (analyze)"); err != nil {
+	if err := testdb.ExecSetupMaintenance(context.Background(), database.Pool, "vacuum (analyze)"); err != nil {
 		t.Fatalf("vacuum the seed: %v", err)
 	}
 	assertBoundSeed(t, shape)

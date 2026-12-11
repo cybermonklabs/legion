@@ -43,7 +43,7 @@ func TestCoverageFetchesNoWindowRowByRowWhileTheStatisticsLagTheVisibilityMap(t 
 	database := openSmallCoverageCorpus(t)
 	ctx := context.Background()
 	recordOnce(t, database)
-	mustExec(t, database.Pool, `vacuum (analyze) embeddings`)
+	mustMaintain(t, database.Pool, `vacuum (analyze) embeddings`)
 	var vacuumed float64
 	if err := database.Pool.QueryRow(ctx, coverageVisibleShare).Scan(&vacuumed); err != nil {
 		t.Fatalf("read the share of embeddings the statistics record as all-visible: %v", err)
@@ -54,7 +54,7 @@ func TestCoverageFetchesNoWindowRowByRowWhileTheStatisticsLagTheVisibilityMap(t 
 
 	// Half the pages written, and an ANALYZE that records it.
 	mustExec(t, database.Pool, updateOneRowOfPages("where ((ctid::text::point)[0])::int % 2 = 0"))
-	mustExec(t, database.Pool, `analyze embeddings`)
+	mustMaintain(t, database.Pool, `analyze embeddings`)
 	var recorded float64
 	if err := database.Pool.QueryRow(ctx, coverageVisibleShare).Scan(&recorded); err != nil {
 		t.Fatalf("read the share of embeddings the statistics record as all-visible: %v", err)

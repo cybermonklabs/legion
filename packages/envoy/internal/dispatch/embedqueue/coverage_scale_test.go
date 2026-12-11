@@ -471,7 +471,7 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 	loaded := time.Since(started)
 	// Statistics before the record step, whose statements are planned on them; the fresh state's
 	// vacuum is what sets the visibility map.
-	mustExec(t, database.Pool, "analyze "+coverageScaleTables)
+	mustMaintain(t, database.Pool, "analyze "+coverageScaleTables)
 	started = time.Now()
 	recorded := recordOnce(t, database)
 	recording := time.Since(started)
@@ -512,7 +512,13 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 				t.Fatalf("%s: the identity step of %s dropped no vector, so the state is no embedder change", stage, state.identity)
 			}
 		}
+		// A state's vacuums and analyzes are setup maintenance (mustMaintain); its writes keep
+		// the role's default.
 		for _, statement := range state.prepare {
+			if strings.HasPrefix(statement, "vacuum") || strings.HasPrefix(statement, "analyze") {
+				mustMaintain(t, database.Pool, statement)
+				continue
+			}
 			mustExec(t, database.Pool, statement)
 		}
 		var size int64
@@ -573,7 +579,7 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 func rebuildWindowIndexes(t *testing.T, database *store.Store, stage string) []windowIndexBuild {
 	t.Helper()
 	ctx := context.Background()
-	mustExec(t, database.Pool, `vacuum embeddings`)
+	mustMaintain(t, database.Pool, `vacuum embeddings`)
 	builds := make([]windowIndexBuild, 0, len(coverageWindowIndexes))
 	for _, window := range coverageWindowIndexes {
 		migration, err := os.ReadFile(filepath.Join("..", "store", "migrations", window.migration+".up.sql"))
@@ -701,7 +707,7 @@ func openSmallCoverageCorpus(t *testing.T) *store.Store {
 		mustExec(t, database.Pool, `alter table embeddings set (autovacuum_enabled = false)`)
 		loadCoverageCorpus(t, databaseURL, coverageScale{value: 0.005, text: "0.005"}, repositoryProse(t), string(script))
 		testwait.Until(t, "every row of embeddings frozen in the corpus's template (the rows counted unfrozen last)", func() (int64, bool) {
-			mustExec(t, database.Pool, `vacuum (freeze) embeddings`)
+			mustMaintain(t, database.Pool, `vacuum (freeze) embeddings`)
 			var unfrozen int64
 			if err := database.Pool.QueryRow(ctx, `select count(*) from embeddings e, pg_class c
 				where c.oid = 'embeddings'::regclass and age(e.xmin) <= age(c.relfrozenxid)`).Scan(&unfrozen); err != nil {
@@ -709,7 +715,7 @@ func openSmallCoverageCorpus(t *testing.T) *store.Store {
 			}
 			return unfrozen, unfrozen == 0
 		})
-		mustExec(t, database.Pool, `analyze `+coverageScaleTables)
+		mustMaintain(t, database.Pool, `analyze `+coverageScaleTables)
 		return nil
 	})
 }

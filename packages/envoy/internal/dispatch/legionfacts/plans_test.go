@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // TestReadClosedInReadsTheClosedFactsIndex: ReadClosedIn's statement, as it sends it (wideSelect
@@ -36,7 +37,7 @@ func TestReadClosedInReadsTheClosedFactsIndex(t *testing.T) {
 	`, now); err != nil {
 		t.Fatalf("seed the facts: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `analyze issue_facts`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze issue_facts`); err != nil {
 		t.Fatalf("analyze: %v", err)
 	}
 	from := now.AddDate(0, 0, -28)
@@ -119,9 +120,10 @@ func TestTheOtherBuildsRowsReadReadsTheWrittenBuildIndex(t *testing.T) {
 		select project, project || '-' || n, now() - make_interval(days => n % 365),
 		       case when project = 'FC' and n <= 3 then 'legion-envoy-older' else 'legion-envoy-running' end
 		from unnest(array['FA', 'FB', 'FC', 'FD', 'FE']) as project, generate_series(1, 4000) as n;
-		analyze issue_facts;
-		analyze issue_facts_computed;
 	`); err != nil {
+		t.Fatalf("seed the facts: %v", err)
+	}
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze issue_facts; analyze issue_facts_computed`); err != nil {
 		t.Fatalf("seed the facts: %v", err)
 	}
 	other, err := otherBuildsRows(ctx, pool, running)
@@ -162,9 +164,10 @@ func TestTheOtherBuildsFilingsReadReadsTheWrittenBuildIndex(t *testing.T) {
 		select project || '-' || n, project, now() - make_interval(hours => n), 'architect', 'out_of_tree',
 		       case when project = 'FC' and n <= 3 then 'legion-envoy-older' else 'legion-envoy-running' end
 		from unnest(array['FA', 'FB', 'FC', 'FD', 'FE']) as project, generate_series(1, 4000) as n;
-		analyze issue_filings;
-		analyze issue_facts_computed;
 	`); err != nil {
+		t.Fatalf("seed the filings: %v", err)
+	}
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze issue_filings; analyze issue_facts_computed`); err != nil {
 		t.Fatalf("seed the filings: %v", err)
 	}
 	other, err := otherBuildsFilings(ctx, pool, running)
@@ -224,8 +227,10 @@ func TestTheBoardsReadReadsItsRowsByKeyAndByRootAlone(t *testing.T) {
 		      from unnest(array['architect', 'planner', 'implementer', 'tester', 'reviewer', 'merger', 'no_role']) as role) as shape (bars)
 		where n <= case when project = 'FC' then 12000 else 500 end
 		order by n, project;
-		analyze issue_facts;
 	`); err != nil {
+		t.Fatalf("seed the facts: %v", err)
+	}
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze issue_facts`); err != nil {
 		t.Fatalf("seed the facts: %v", err)
 	}
 	var roots, keys []string
@@ -433,8 +438,10 @@ func TestTheStoredFilingsReadKeepsItsIndexesUnderAGenericPlan(t *testing.T) {
 		       case when n % 3 = 0 then '' else project || '-' || (n / 10 + 1) end,
 		       case when n % 3 = 0 then 'by_the_controller' else 'in_tree_at_design' end
 		from unnest(array['FILE', 'FOTH']) as project, generate_series(1, 3000) as n;
-		analyze issue_filings;
 	`); err != nil {
+		t.Fatalf("seed the filings: %v", err)
+	}
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze issue_filings`); err != nil {
 		t.Fatalf("seed the filings: %v", err)
 	}
 	keys, err := filingsToCompute(ctx, pool, "FILE", []string{"FILE-7"}, nil)
@@ -479,9 +486,10 @@ func TestTheChangedPullRequestsReadProbesThePrimaryKey(t *testing.T) {
 		select 'acme/' || repo, n, 'A pull request', 'https://example.test/' || repo || '/' || n, 'alice', now(),
 		       case when repo = 'b' and n = 7 then 'FC-1' end
 		from unnest(array['a', 'b', 'c', 'd']) as repo, generate_series(1, 5000) as n;
-		analyze delivery_pull_requests;
-		analyze issues;
 	`); err != nil {
+		t.Fatalf("seed the pull requests: %v", err)
+	}
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze delivery_pull_requests; analyze issues`); err != nil {
 		t.Fatalf("seed the pull requests: %v", err)
 	}
 	repos, numbers := []string{"acme/b", "acme/c"}, []int32{7, 8}
@@ -559,9 +567,10 @@ func TestTheLostMergesReadProbesTheMergedFactsIndex(t *testing.T) {
 		       'https://example.test/' || issue_key, 'alice', merged_at,
 		       case when issue_key = 'FC-1' then issue_key end
 		from issue_facts where merged_at is not null;
-		analyze issue_facts;
-		analyze delivery_pull_requests;
 	`); err != nil {
+		t.Fatalf("seed the pull requests: %v", err)
+	}
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze issue_facts; analyze delivery_pull_requests`); err != nil {
 		t.Fatalf("seed the pull requests: %v", err)
 	}
 	var merges []time.Time

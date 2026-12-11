@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -644,7 +645,7 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 		searchWindowCandidates); err != nil {
 		t.Fatalf("write the visible nodes of each kind: %v", err)
 	}
-	if _, err := w.database.Pool.Exec(t.Context(), "analyze graph_nodes"); err != nil {
+	if err := testdb.ExecSetupMaintenance(t.Context(), w.database.Pool, "analyze graph_nodes"); err != nil {
 		t.Fatalf("analyze graph_nodes: %v", err)
 	}
 	for _, scope := range []struct {

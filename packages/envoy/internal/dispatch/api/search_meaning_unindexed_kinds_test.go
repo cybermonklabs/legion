@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -911,7 +912,7 @@ func growOwnWindows(t *testing.T, database *store.Store, identity string) {
 	if written.RowsAffected() != 2*ownWindowsGrown {
 		t.Fatalf("grew %d windows, want %d", written.RowsAffected(), 2*ownWindowsGrown)
 	}
-	if _, err := database.Pool.Exec(ctx, "analyze embeddings"); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "analyze embeddings"); err != nil {
 		t.Fatalf("analyze embeddings: %v", err)
 	}
 }

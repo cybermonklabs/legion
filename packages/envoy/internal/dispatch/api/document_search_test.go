@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // documentSearchIndex is the GIN index migration 20261101182447 builds over
@@ -171,7 +172,7 @@ func newDocumentSearchFixture(t *testing.T) documentSearchFixture {
 	}
 
 	processAllPending(t, database, embedder)
-	if _, err := database.Pool.Exec(ctx, "analyze"); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "analyze"); err != nil {
 		t.Fatalf("analyze the fixture: %v", err)
 	}
 	return documentSearchFixture{

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // TestAPriorityListAnswersAsTheMergeBaseAnswers checks that the optimized listing gives the
@@ -555,7 +556,7 @@ func attachListCorpusComponents(t *testing.T, corpus listCorpus) {
 			t.Fatalf("write the corpus's component attachments: %v", err)
 		}
 	}
-	if _, err := corpus.database.Pool.Exec(context.Background(),
+	if err := testdb.ExecSetupMaintenance(context.Background(), corpus.database.Pool,
 		"vacuum (analyze) architecture_sources, architecture_snapshots, components, issue_components, issue_component_members, issue_resolved"); err != nil {
 		t.Fatalf("vacuum and analyze the corpus's component tables: %v", err)
 	}

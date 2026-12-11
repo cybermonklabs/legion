@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // This file holds search's statements as main ran them at commit 497581c7, frozen for this
@@ -2116,7 +2117,7 @@ func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 		t.Fatalf("read each kind's oldest item: %v", err)
 	}
 	fixture.oldest = map[string]string{"issue": issue, "document": document, "comment": comment, "ask": ask, "message": message}
-	if _, err := database.Pool.Exec(ctx, "analyze"); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "analyze"); err != nil {
 		t.Fatalf("analyze the fixture: %v", err)
 	}
 	return fixture

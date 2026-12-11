@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // TestADayPastTheRunBoundIsRefusedByNameAndTheNextDayAnswered holds the clause of R2 of
@@ -44,7 +46,7 @@ func TestADayPastTheRunBoundIsRefusedByNameAndTheNextDayAnswered(t *testing.T) {
 	}
 	analyze := func(t *testing.T) {
 		t.Helper()
-		if _, err := pool.Exec(ctx, `analyze delivery_runs, delivery_run_jobs`); err != nil {
+		if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze delivery_runs, delivery_run_jobs`); err != nil {
 			t.Fatalf("analyze the runs: %v", err)
 		}
 	}

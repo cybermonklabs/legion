@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
@@ -454,7 +455,7 @@ func seed(ctx context.Context, database *store.Store, shape Shape) (Report, erro
 	if err := tx.Commit(ctx); err != nil {
 		return Report{}, fmt.Errorf("commit the seed: %w", err)
 	}
-	if _, err := database.Pool.Exec(ctx, `analyze`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze`); err != nil {
 		return Report{}, fmt.Errorf("analyze the seeded database: %w", err)
 	}
 	report := Report{Issue: shapeIssue, Shape: shape, Counts: map[string]int64{}}

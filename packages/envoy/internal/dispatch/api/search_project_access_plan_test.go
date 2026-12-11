@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // planCorpusGrowingTables are the tables of the plan corpus that grow with the data: a statement
@@ -111,22 +112,8 @@ func seedPlanCorpus(t *testing.T, f projectAccessFixture) {
 			select '%s', %s, %s, i.project_key, e.id, %d, e.created_at, %s, 'row', x.search from %s join events e on e.issue_key = %s and e.seq = %d
 			 where i.number between 2 and 601 on conflict do nothing`, row.kind, id, owner, row.seq, body, from, owner, row.seq))
 	}
-	// This corpus maintenance precedes the measured requests. A disposable session lifts
-	// the role's default for VACUUM without changing any pooled connection's bound.
-	ctx := context.Background()
-	connection, err := f.database.Pool.Dedicated(ctx, "project-access-plan-vacuum")
-	if err != nil {
-		t.Fatalf("open the plan corpus vacuum connection: %v", err)
-	}
-	defer func() {
-		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = connection.Close(closeCtx)
-	}()
-	if _, err := connection.Exec(ctx, `set statement_timeout = 0`); err != nil {
-		t.Fatalf("turn off the plan corpus vacuum timeout: %v", err)
-	}
-	if _, err := connection.Exec(ctx, `vacuum analyze`); err != nil {
+	// This corpus maintenance precedes the measured requests.
+	if err := testdb.ExecSetupMaintenance(context.Background(), f.database.Pool, `vacuum analyze`); err != nil {
 		t.Fatalf("seed vacuum and analyze the plan corpus: %v", err)
 	}
 }

@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	envoystore "github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -1602,7 +1603,7 @@ func (f *answersFixture) seedEvents(t *testing.T, rows int) {
 	`, f.issue, rows, contracts.LegacyAgentSubject("session-seed-")); err != nil {
 		t.Fatalf("seed %d events of other sessions: %v", rows, err)
 	}
-	if _, err := f.database.Pool.Exec(context.Background(), "analyze events"); err != nil {
+	if err := testdb.ExecSetupMaintenance(context.Background(), f.database.Pool, "analyze events"); err != nil {
 		t.Fatalf("analyze the seeded events: %v", err)
 	}
 }

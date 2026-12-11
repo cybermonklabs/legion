@@ -251,6 +251,36 @@ func WithRoleStatementTimeout(name string, d time.Duration) string {
 	return "alter role current_user in database " + name + " set statement_timeout = '" + strconv.FormatInt(d.Milliseconds(), 10) + "ms'"
 }
 
+// ExecSetupMaintenance runs statement, a VACUUM or an ANALYZE that a test's setup runs over the rows
+// it wrote, on a session of its own with statement_timeout off, then closes that session with a
+// fresh 5 s bound, as dispatch-seed's vacuum does. It is for maintenance in a test's setup, never
+// for a statement the test measures: the role's default (WithRoleStatementTimeout, and Dispatch's
+// store.RoleStatementTimeout) bounds every statement a test database's role sends, and a vacuum or
+// an analyze of a large corpus on a loaded runner can pass it. VACUUM runs in no transaction, so a
+// transaction-local statement_timeout cannot lift it. The session is a connection pool hands out
+// and Hijack takes out of it, so no pooled connection keeps the override; ctx still cancels the
+// statement. pool is a *pgxpool.Pool or Dispatch's *store.Pool: this package imports no store, so
+// store's own tests call it too.
+func ExecSetupMaintenance(ctx context.Context, pool interface {
+	Acquire(context.Context) (*pgxpool.Conn, error)
+}, statement string) error {
+	pooled, err := pool.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("acquire a session for %q: %w", statement, err)
+	}
+	connection := pooled.Hijack()
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = connection.Close(closeCtx)
+	}()
+	if _, err := connection.Exec(ctx, `set statement_timeout = 0`); err != nil {
+		return fmt.Errorf("turn the statement_timeout off for %q: %w", statement, err)
+	}
+	_, err = connection.Exec(ctx, statement)
+	return err
+}
+
 // NewDatabaseName is prefix, an underscore and eight random bytes in hex: the name of a database a
 // test, or a harness, makes of its own on a server others share.
 func NewDatabaseName(prefix string) (string, error) {
