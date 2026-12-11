@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Skill-scenario launcher runs assemble the selected checkout's raw role parts instead of remapping composed paths into that checkout.
+  The launcher's ordinary prompt snapshots and other launch inputs remain unchanged.
+time: 2026-12-11T06:57:56Z
+custom:
+  Issue: pr8294
