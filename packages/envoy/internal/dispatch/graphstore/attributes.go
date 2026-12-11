@@ -86,6 +86,62 @@ type InteractionAttributes struct {
 
 func (InteractionAttributes) HasSupertag(name string) bool { return name == KindInteraction }
 
+// PriorityAttributes holds the values projected from a priority's attribute tuples.
+type PriorityAttributes struct {
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	Owner       string `json:"owner"`
+	Rank        string `json:"rank"`
+}
+
+func (PriorityAttributes) HasSupertag(name string) bool { return name == "priority" }
+
+// StepAttributes holds the stored attributes of a workflow step run node. Pointers distinguish
+// absent fields from zero values such as step 0 or an empty string; Answers is JSON text.
+type StepAttributes struct {
+	Issue        *string         `json:"issue,omitzero"`
+	Project      *string         `json:"project,omitzero"`
+	Generation   *int64          `json:"generation,omitzero"`
+	Task         *string         `json:"task,omitzero"`
+	Step         *int            `json:"step,omitzero"`
+	Kind         *string         `json:"kind,omitzero"`
+	Role         *string         `json:"role,omitzero"`
+	Type         *string         `json:"type,omitzero"`
+	Agent        *string         `json:"agent,omitzero"`
+	Session      *string         `json:"session,omitzero"`
+	Model        *string         `json:"model,omitzero"`
+	SetModel     *string         `json:"set_model,omitzero"`
+	Answers      *jsontext.Value `json:"answers,omitzero"`
+	StartedAt    *string         `json:"started_at,omitzero"`
+	EndedAt      *string         `json:"ended_at,omitzero"`
+	Result       *string         `json:"result,omitzero"`
+	ReturnedTo   *int            `json:"returned_to,omitzero"`
+	Report       *string         `json:"report,omitzero"`
+	Rating       *int            `json:"rating,omitzero"`
+	RatingReason *string         `json:"rating_reason,omitzero"`
+	Experiment   *string         `json:"experiment,omitzero"`
+	Variant      *string         `json:"variant,omitzero"`
+	StartCommit  *string         `json:"start_commit,omitzero"`
+	EndCommit    *string         `json:"end_commit,omitzero"`
+	FixCheck     *string         `json:"fix_check,omitzero"`
+}
+
+func (StepAttributes) HasSupertag(name string) bool { return name == "step" }
+
+// PlanAttributes holds the stored attributes of a workflow plan node. Pointers distinguish
+// absent fields from zero values such as version 0 or an empty artifact_id; Tasks is JSON text.
+type PlanAttributes struct {
+	Issue      *string         `json:"issue,omitzero"`
+	Project    *string         `json:"project,omitzero"`
+	Generation *int64          `json:"generation,omitzero"`
+	Source     *string         `json:"source,omitzero"`
+	ArtifactID *string         `json:"artifact_id,omitzero"`
+	Version    *int64          `json:"version,omitzero"`
+	Tasks      *jsontext.Value `json:"tasks,omitzero"`
+}
+
+func (PlanAttributes) HasSupertag(name string) bool { return name == "plan" }
+
 // attributeShape is an attribute struct as a node read decodes a row into it: the supertags the
 // struct declares and the strict decode of a row into it (attributeShapeOf). A read picks the shape
 // for the supertag of each node it reads (shapePick) and decodes through it (decodeNodeAttributes).
@@ -118,6 +174,7 @@ func (attributeShapeOf[A]) decode(raw []byte, allowUnknown bool) (Attributes, er
 var storeAttributeShapes = [...]attributeShape{
 	attributeShapeOf[NoAttributes]{}, attributeShapeOf[LensAttributes]{}, attributeShapeOf[RiskAttributes]{},
 	attributeShapeOf[ConstraintAttributes]{}, attributeShapeOf[LensKindAttributes]{}, attributeShapeOf[InteractionAttributes]{},
+	attributeShapeOf[PriorityAttributes]{}, attributeShapeOf[StepAttributes]{}, attributeShapeOf[PlanAttributes]{},
 }
 
 // AttributeStructsDeclaring answers how many of this package's attribute structs declare supertag

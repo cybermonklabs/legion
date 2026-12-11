@@ -12,13 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestExpertPressSeedProfile(t *testing.T) {
 	const scale = 0.001
 	ctx := t.Context()
-	database := storetest.Open(t)
+	database := openSeedStore(t)
 	var stdout, stderr bytes.Buffer
 	if code := run(ctx, []string{"--database-url", databaseURLOf(t, database),
 		"--profile", "expert-press", "--scale", "0.001", "--no-migrate"}, &stdout, &stderr); code != 0 {

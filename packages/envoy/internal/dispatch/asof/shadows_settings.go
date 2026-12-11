@@ -167,11 +167,3 @@ func projectRankOrdersShadow(cut string) string {
 	) newest on true
 	where p.created_at <= ` + cut + ` and (r.project_key is not null or newest.rank_order is not null)`
 }
-
-// priorityTuplesShadow is each tuple written at or before the cut. The log is append-only, and
-// at is the writer's clock (api/priorities.go, writeIssueAdvances), later than its transaction's
-// start: a tuple whose write began before the cut and stated a later time is not seen (decision
-// 2, the error is that transaction's length).
-func priorityTuplesShadow(cut string) string {
-	return "select * from public.priority_tuples where at <= " + cut
-}

@@ -65,7 +65,7 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 	// A default plan states no document, so its version reads 0 (PlanWrite.Document).
 	version := write.Document.Version
 	written, appended, err := putNode(ctx, tx, nodeWrite{
-		kind: KindPlan, id: id, issue: write.Issue, stated: stated, makes: true, actor: actor, at: at,
+		kind: KindPlan, id: id, issue: write.Issue, project: *write.Project, stated: stated, makes: true, actor: actor, at: at,
 		replaces: func(held map[string]json.RawMessage) ([]string, error) {
 			heldVersion := 0
 			if raw, holds := held[AttributeVersion]; holds {
@@ -105,9 +105,12 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 	if strings.TrimSpace(write.Issue) == "" {
 		return "", nil, refusal(ErrPlanInput, "issue is required: the key of the issue plan %s is part of", id)
 	}
-	stated := []attribute{{AttributeIssue, write.Issue, write.Issue}}
-	if write.Project != nil && *write.Project != "" {
-		stated = append(stated, attribute{AttributeProject, *write.Project, *write.Project})
+	if write.Project == nil || strings.TrimSpace(*write.Project) == "" {
+		return "", nil, refusal(ErrPlanInput, "project is required: the key of the project of %s, which plan %s is kept under", write.Issue, id)
+	}
+	stated := []attribute{
+		{AttributeIssue, write.Issue, write.Issue},
+		{AttributeProject, *write.Project, *write.Project},
 	}
 
 	if write.Generation == nil {

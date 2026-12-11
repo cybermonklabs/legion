@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/storesmove"
 )
 
 // The shadows' tests seed rows and events in the shapes Dispatch's writers give them. The
@@ -30,9 +31,17 @@ type world struct {
 	database *store.Store
 }
 
+var movedStoresTemplate = storetest.Filled{
+	Key: "asof stores moved at boot",
+	Fill: func(ctx context.Context, database *store.Store) error {
+		_, err := storesmove.Move(ctx, database.Pool.Config().ConnString(), storesmove.Options{})
+		return err
+	},
+}
+
 func newWorld(t *testing.T) world {
 	t.Helper()
-	return world{t: t, database: storetest.Open(t)}
+	return world{t: t, database: storetest.OpenFilled(t, movedStoresTemplate)}
 }
 
 // when is a time of the seed, given in RFC 3339.

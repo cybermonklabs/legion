@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // How the corpus the two speed tests are measured over is built, and what is in it. It is a file
@@ -84,7 +83,7 @@ type speedCorpusShape struct {
 // the heaviest page the corpus holds, which is the one worth reading.
 func seedSpeedCorpus(t *testing.T) speedCorpusShape {
 	t.Helper()
-	database := storetest.Open(t)
+	database := openMovedTestStore(t)
 	at := time.Now().UTC().Add(-time.Hour)
 
 	projectKeys := make([]string, speedCorpusProjects)
@@ -203,12 +202,12 @@ func seedSpeedCorpus(t *testing.T) speedCorpusShape {
 	copySeededRows(t, database, "projects", seededProjectColumns, projects)
 	copySeededRows(t, database, "issues", seededIssueColumns, issues)
 	copySeededRows(t, database, "events", seededEventColumns, events)
-	copySeededRows(t, database, "priority_nodes", seededNodeColumns, priorities)
-	copySeededRows(t, database, "priority_tuples", seededTupleColumns, tuples)
+	copySeededRows(t, database, "graph_nodes", seededNodeColumns, priorities)
+	copySeededRows(t, database, "graph_tuples", seededTupleColumns, tuples)
 	// A deployment-sized corpus needs deployment planner statistics. Fresh COPY-loaded tables
 	// otherwise retain reltuples=-1 until an unrelated autovacuum happens to analyze them,
 	// changing the relation plan (and the ratio) independently of the code being measured.
-	if _, err := database.Pool.Exec(context.Background(), "ANALYZE projects, issues, events, priority_nodes, priority_tuples"); err != nil {
+	if _, err := database.Pool.Exec(context.Background(), "ANALYZE projects, issues, events, graph_nodes, graph_tuples"); err != nil {
 		t.Fatalf("analyze the speed corpus: %v", err)
 	}
 	assertSpeedCorpus(t, database)
@@ -311,8 +310,8 @@ func assertSpeedCorpus(t *testing.T, database *store.Store) {
 		{"projects", "projects", `select count(*) from projects`, speedCorpusProjects},
 		{"open issues", "issues", `select count(*) from issues where closed_at is null`, speedCorpusIssues},
 		{"events", "events", `select count(*) from events`, speedCorpusEvents},
-		{"priorities", "priority_nodes", `select count(*) from priority_nodes`, speedCorpusPriorities},
-		{"advances relations", "priority_tuples", `select count(*) from priority_tuples`, speedCorpusRelations},
+		{"priorities", "graph_nodes", `select count(*) from graph_nodes where kind = 'priority'`, speedCorpusPriorities},
+		{"advances relations", "graph_tuples", `select count(*) from graph_tuples where from_kind = 'issue' and kind = 'advances' and to_kind = 'priority'`, speedCorpusRelations},
 	} {
 		got := 0
 		if err := database.Pool.QueryRow(context.Background(), counted.query).Scan(&got); err != nil {

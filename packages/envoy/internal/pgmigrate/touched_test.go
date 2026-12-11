@@ -19,6 +19,8 @@ func TestTouchedTablesFindsEveryStatementFormTheMigrationsUse(t *testing.T) {
 		"ALTER TABLE IF EXISTS ONLY public.asks DROP CONSTRAINT x;":                                                               {"asks"},
 		"create unique index message_deliveries_one_acceptance on message_deliveries (message_id) where accepted_at is not null;": {"message_deliveries"},
 		"create index concurrently if not exists i on only \"events\" (id);":                                                      {"events"},
+		"create statistics if not exists graph_tuples_kinds (mcv, dependencies) on from_kind, kind, to_kind from graph_tuples;":   {"graph_tuples"},
+		"alter statistics graph_tuples_kinds set statistics 1000;":                                                                nil,
 		"drop table if exists old_a, old_b;":                                                                                      {"old_a", "old_b"},
 		"truncate table only t1, t2;":                                                                                             {"t1", "t2"},
 		"create index on events (id);":                                                                                            {"events"},

@@ -289,7 +289,7 @@ func seedValuesPastTheCap(t *testing.T, corpus listCorpus, priority string) []st
 	if _, err := corpus.database.Pool.Exec(ctx, `insert into issue_components (issue_key, mode, reason) values ($1, 'none', 'The root of a chain past the cap')`, chain[0]); err != nil {
 		t.Fatalf("attach the chain's root to no component: %v", err)
 	}
-	copySeededRows(t, corpus.database, "priority_tuples", seededTupleColumns, [][]any{seededAdvancesTuple(chain[0], priority, corpus.start)})
+	copySeededRows(t, corpus.database, "graph_tuples", seededTupleColumns, [][]any{seededAdvancesTuple(chain[0], priority, corpus.start)})
 	return chain
 }
 
@@ -380,7 +380,7 @@ func seedOriginPastTheCap(t *testing.T, corpus listCorpus, priority string) (dee
 		t.Fatalf("insert a chain of %d links: %v", length-1, err)
 	}
 	deepest, parent = seededIssueKey(project, length), seededIssueKey(project, length-1)
-	copySeededRows(t, corpus.database, "priority_tuples", seededTupleColumns, [][]any{
+	copySeededRows(t, corpus.database, "graph_tuples", seededTupleColumns, [][]any{
 		seededAdvancesTuple(seededIssueKey(project, 1), priority, corpus.start),
 		seededAdvancesTuple(deepest, priority, corpus.start),
 	})

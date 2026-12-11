@@ -73,6 +73,16 @@ The decoders that make this true are the listener's (`cmd/listener/delivery.go`)
 
 `../../../cmd/dispatch/README.md` has the rule for each surface ("Two builds at once") and for migrations with their examples ("Database migrations"), the naming and the identifiers a set is refused for, and the migration lint and timeouts.
 
+**The priority and workflow stores move at boot, not in a migration.**
+`20261211000615_stores_moved` creates the empty progress table and the three supertags with their attribute nodes and tuples.
+`20261211000616_graph_tuples_workflow_inbound_index` builds the index the previous release reads through its workflow view, and `20261211000617_graph_tuples_kinds_statistics` creates multivariate statistics at target 1000.
+No migration copies a row from `priority_nodes`, `priority_tuples`, `workflow_nodes` or `workflow_tuples`.
+After migrations, `internal/dispatch/storesmove` copies their rows in committed batches of 200 tuples, compares them under the swap's locks, and replaces their names with writable views.
+A mismatch rolls the swap back before any drop and fails the boot.
+The previous release's views and workflow-completion triggers remain until the newest announcement of another commit lists `stores_moved`, or the boot created the database from empty.
+The swap preserves the stored priority membership's current recompute and triggers over the graph tuples.
+The successful move analyzes `graph_tuples` before the server listens.
+
 **A read at a past time binds each statement to the cut.**
 Package `internal/dispatch/asof` reads Dispatch as it stood at a past time, the cut.
 A route that answers `as_of` runs its present statements under a context that carries the cut (`asof.WithCut`).
@@ -81,8 +91,9 @@ Under such a context `Pool` binds each statement before it sends it (`asof.Bind`
 PostgreSQL resolves the table's name to that member before the table, so the statement reads the table as it stood at the cut.
 So a read at a cut runs the filters, the joins, the order and the pages of the read at the present.
 A shadow answers the columns of its table at the cut (`asof.ShadowedTables`, `TestEveryShadowAnswersEveryColumnOfItsTable`).
-It reads `events`, the append-only tables, `post_body_history`, `schema_migrations`, and the present rows of `issues`, `issue_links`, `issue_components`, `priority_tuples`, `projects`, `project_rank_orders`, `asks`, `comments`, `messages`, `comment_deliveries`, `message_deliveries` and `artifacts`.
+It reads `events`, the append-only tables, `post_body_history`, `schema_migrations`, `graph_tuples` for historical priority facts, and the present rows of `issues`, `issue_links`, `issue_components`, `projects`, `project_rank_orders`, `asks`, `comments`, `messages`, `comment_deliveries`, `message_deliveries` and `artifacts`.
 It keeps a present row only where the row existed at the cut, and takes the row's values at the cut from the events where they record them.
+The graph-tuple shadow keeps priority tuples and issues' `advances` tuples whose `at` is at or before the cut; it needs no compatibility view.
 The cut is a `timestamptz` literal in each shadow, written from the parsed time and never from the text of a request.
 Each base table in a shadow is named with the schema `public`, so no shadow reads another shadow.
 `Bind` refuses a statement that is not a read, and a string that holds more than one statement, so the pool sends nothing and returns the refusal (`*asof.RefusedError`).

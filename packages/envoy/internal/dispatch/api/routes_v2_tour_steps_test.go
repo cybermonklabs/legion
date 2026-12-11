@@ -273,7 +273,7 @@ func TestV2StepWriteOfWhatTheRecordHoldsWritesNothing(t *testing.T) {
 		t.Fatalf("begin the transaction that holds the run: %v", err)
 	}
 	defer holding.Rollback(t.Context())
-	if _, err := holding.Exec(t.Context(), `select id from workflow_nodes where kind = $1 and id = $2 for update`,
+	if _, err := holding.Exec(t.Context(), `select id from graph_nodes where kind = $1 and id = $2 for update`,
 		workflowstore.KindStep, run); err != nil {
 		t.Fatalf("lock the run's row: %v", err)
 	}
@@ -371,7 +371,7 @@ func TestV2PlanAndRatingWritesOfWhatTheyHoldWriteNothing(t *testing.T) {
 			}},
 	} {
 		t.Run(again.name, func(t *testing.T) {
-			release := holdLock(t, tour.database, `select id from workflow_nodes where kind = $1 and id = $2 for update`,
+			release := holdLock(t, tour.database, `select id from graph_nodes where kind = $1 and id = $2 for update`,
 				again.kind, again.id)
 			answered := make(chan *httptest.ResponseRecorder, 1)
 			sending := tour.request(t, again.route, stepWriteOf(issue, again.id, again.body), "")

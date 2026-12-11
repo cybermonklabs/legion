@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -35,13 +36,13 @@ func (state *startupState) prepareServer() {
 	// announcement's commit as fleet_commit. It runs once serve registers this process
 	// (joinRegistry, registry.go). A process without NATS announces into the database and leaves
 	// the publish to a process whose bus answers. It announces only the commit it registers under,
-	// with the relation kinds this build writes as tuples, the list graph_edges' tuple arm renders.
+	// with the relation kinds this build writes as tuples and its retirement capabilities.
 	var announcements startup.Publisher
 	if natsClient != nil {
 		announcements = natsClient
 	}
 	announcer := startup.New(startup.Deps{
-		Pool: database.Pool, Publisher: announcements, Commit: buildCommit, TupleKinds: refs.TupleKinds,
+		Pool: database.Pool, Publisher: announcements, Commit: buildCommit, TupleKinds: tupleKinds,
 	})
 
 	routesHandler, background := routes.New(appCtx)
@@ -292,6 +293,14 @@ func (state *startupState) serve() {
 		slog.Error("dispatch: serve", "error", err)
 		os.Exit(1)
 	}
+}
+
+// tupleKinds adds this build's store-move capability to the relation kinds the installed schema
+// writes. It does not add a capability to graph_edges' tuple kinds.
+func tupleKinds() []string {
+	kinds := append(refs.TupleKinds(), processes.CapabilityStoresMoved)
+	slices.Sort(kinds)
+	return kinds
 }
 
 const (

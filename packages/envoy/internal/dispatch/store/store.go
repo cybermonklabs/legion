@@ -29,6 +29,9 @@ import (
 // Store is the shared Dispatch database handle.
 type Store struct {
 	Pool *Pool
+	// CreatedFromEmpty records that this handle's migration run started with no recorded version.
+	// The boot may then retire compatibility views without an earlier build's announcement.
+	CreatedFromEmpty bool
 	// TextVersionsReachMargin is the margin TextVersionsReach computes the keyword table's reach
 	// with (ComputeTextVersionsReach). Zero, as Open leaves it, is 1 s (textVersionsReachMargin);
 	// no deployment sets it. A test sets a shorter one, on its store and on the fill it compares
@@ -165,6 +168,10 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes) (*Store, err
 	return &Store{Pool: &Pool{pool: pool, sizes: sizes}}, nil
 }
 
+// StoresMovedWriterSetting marks every connection of a build whose store writes use graphstore.
+// The compatibility triggers act only on connections without this mark.
+const StoresMovedWriterSetting = "dispatch.stores_moved_writer"
+
 // sessionSettings are the server settings every connection Dispatch opens on its database sends in
 // its startup message (applySessionSettings): every pool PoolConfig configures, Open's shared pool
 // among them, and so every pool Pool.separate copies from its configuration and every connection
@@ -187,7 +194,7 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes) (*Store, err
 // optimized as well; the thread read in api/messages.go spent 780 ms compiling and 3 ms running on
 // production's own data. A statement that does read widely sets its own plan settings in its
 // transaction (embedqueue's coverageSettings).
-var sessionSettings = map[string]string{"jit": "off"}
+var sessionSettings = map[string]string{"jit": "off", StoresMovedWriterSetting: "on"}
 
 func applySessionSettings(config *pgx.ConnConfig) {
 	for name, value := range sessionSettings {
@@ -438,6 +445,9 @@ func (s *Store) migrateSet(ctx context.Context, load func() ([]pgmigrate.Migrati
 	recorded, err := s.prepareVersionTableWith(ctx, run, migrations)
 	if err != nil {
 		return err
+	}
+	if len(recorded) == 0 {
+		s.CreatedFromEmpty = true
 	}
 	for _, migration := range migrations {
 		if migration.Version > version {

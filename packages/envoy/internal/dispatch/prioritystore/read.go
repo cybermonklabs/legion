@@ -14,38 +14,53 @@ import (
 )
 
 // tupleColumns is what every tuple read answers, in the order scanTuples takes them.
-const tupleColumns = `seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted`
+const tupleColumns = `seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted`
 
 // nodeColumns is what every node read answers, in the order scanNode takes them.
 const nodeColumns = `kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event`
 
 // AdvancesTupleRead is the one reading of the tuple log the `advances` relation is answered by:
 // the newest tuple of each (from_id, to_id) pair of the relation, which a `where asserted` over
-// its answer then cuts to the relations standing now. It is SQL text rather than a read, because
-// every caller splices it into a statement over a page of issues or over a whole corpus: the
-// priorities read and the issue reads (api/priority_queries.go, api/issue_queries.go) and the
-// seed's report of its corpus (cmd/dispatch-seed). Those readings differ only in the columns each
-// carries out and the one predicate that narrows it, and one reading of the log written in each
-// of them would be several to keep in step, which is how the seed's report once counted a
-// retracted relation the route did not.
+// its answer then cuts to the relations standing now. Its seq is a `graph_tuples` seq, which is
+// what the revision of an issue's own set is read off (api/issue_queries.go). It is SQL text
+// rather than a read, because every caller splices it into a statement over a page of issues or
+// over a whole corpus: the priorities read and the issue reads (api/priority_queries.go,
+// api/issue_queries.go) and the seed's report of its corpus (cmd/dispatch-seed). Those readings
+// differ only in the columns each carries out and the one predicate that narrows it, and one
+// reading of the log written in each of them would be several to keep in step, which is how the
+// seed's report once counted a retracted relation the route did not.
 //
 // columns is what each row carries beside the two ids, written to follow them, and narrow is the
 // predicate that bounds the read, written inside the `where` so it cuts the rows the `distinct
 // on` sorts rather than its answer; an empty narrow reads the whole relation. The caller writes
 // both from its own text and never from a value a request carried.
 //
-// to_kind is bound by equality and not by `<> 'value'`: every `advances` tuple is written with
-// ToKind KindPriority (relate), so the two read the same rows, and only the equality is a path
-// key of priority_tuples_current, whose column order this `distinct on` walks (from_kind,
-// from_id, kind, to_kind, to_id, seq desc). With `<>` there the planner can use the index no
-// further than `kind` and sorts what it finds.
+// from_kind, kind and to_kind are each bound by equality: every `advances` tuple is written out
+// of an issue with ToKind KindPriority (relate), and `graph_tuples` holds every fact of the store,
+// so the three are what keep the read to this one relation. The equalities prove the predicate of
+// graph_tuples_current (to_kind <> 'value' and kind <> 'delivered_to'), whose column order this
+// `distinct on` walks (from_kind, from_id, kind, to_kind, to_id, seq desc), so a read narrowed to
+// a page of issues probes that index issue by issue. A read of the whole relation can take
+// graph_tuples_as_of_in instead, which leads with to_kind and holds kind third, and reads off it
+// the tuples into priorities alone.
 func AdvancesTupleRead(columns, narrow string) string {
 	return `select distinct on (t.from_id, t.to_id) t.from_id, t.to_id` + columns + `
-		from priority_tuples t
+		from graph_tuples t
 		where t.from_kind = '` + KindIssue + `' and t.kind = '` + RelationAdvances + `'
 			and t.to_kind = '` + KindPriority + `'
 			` + narrow + `
 		order by t.from_id, t.to_id, t.seq desc`
+}
+
+// AdvancesTupleReadOf probes each issue of a small chain once through the current-tuple index,
+// rather than trusting a whole-relation estimate to choose those probes. issues answers one key
+// column; callers construct both SQL fragments, never from request text.
+func AdvancesTupleReadOf(columns, issues string) string {
+	return `select newest.*
+		from (select distinct listed.key from (` + issues + `) listed (key)) issue
+		cross join lateral (
+			` + AdvancesTupleRead(columns, `and t.from_id = issue.key`) + `
+		) newest`
 }
 
 // AdvancesMemberWalk is the one descent the `advances` membership is answered by: the recursive
@@ -73,7 +88,7 @@ func AdvancesMemberWalk(children string, depthCap int) string {
 }
 
 // AdvancesLiveJoin joins the priority a relation names (cu.to_id) to the priority live now.
-const AdvancesLiveJoin = `priority_nodes live on live.kind = '` + KindPriority + `' and live.id = cu.to_id
+const AdvancesLiveJoin = `graph_nodes live on live.kind = '` + KindPriority + `' and live.id = cu.to_id
 			and live.state = '` + StateLive + `'`
 
 // AdvancesChainOf is advances_chain read from chain, a refs.IssueChainTerm the statement
@@ -106,8 +121,15 @@ func AdvancesChainOf(chain string) string {
 // of the priority that a relation names (cu.to_id) to a live priority, aliased live
 // (AdvancesLiveJoin, api.issueAdvancesLiveAtCut).
 func AdvancesTermsJoining(chain, live string) string {
-	return chain + `, advances_current as (
-		` + AdvancesTupleRead(`, t.seq, t.asserted`, `and t.from_id in (select issue_key from advances_chain)`) + `
+	return AdvancesTermsReading(chain, live,
+		AdvancesTupleRead(`, t.seq, t.asserted`, `and t.from_id in (select issue_key from advances_chain)`))
+}
+
+// AdvancesTermsReading retains the shared chain and cut-specific live join while allowing the
+// single-issue read to probe its small chain and bulk reads to scan the relation once.
+func AdvancesTermsReading(chain, live, current string) string {
+	return chain + `, advances_current as materialized (
+		` + current + `
 	), advances as (
 		select c.start as issue_key,
 		       coalesce(array_agg(distinct cu.to_id collate "C" order by cu.to_id collate "C")
@@ -126,31 +148,11 @@ func AdvancesTermsJoining(chain, live string) string {
 // with its value or its far end, its time and its writer. It is one read for an attribute and a
 // relation alike: an attribute's history is three values under one name, a relation's is the
 // asserting and retracting of far ends, and the rows have one shape, so a caller cannot tell from
-// the answer which of the two it asked for.
-//
-// It is written as two legs over one bound, an attribute's and a relation's, because every tuple
-// index is partial on to_kind: priority_tuples_values holds the rows where it is KindValue and
-// priority_tuples_current the rows where it is not. A single arm binding from_kind, from_id and
-// kind alone implies neither partial predicate, so the planner can take neither index and reads
-// the whole log. The column is `not null`, so the two legs are every row the one arm answered
-// and no row twice.
+// the answer which of the two it asked for. It is the store's own reading of one node's history
+// (graphstore.History), since a priority's facts, and an issue's `advances`, are the store's
+// tuples.
 func History(ctx context.Context, q store.Queryer, fromKind, fromID, kind string) ([]Tuple, error) {
-	rows, err := q.Query(ctx, `
-		select `+tupleColumns+` from (
-			select `+tupleColumns+`
-			from priority_tuples
-			where from_kind = $1 and from_id = $2 and kind = $3 and to_kind = '`+KindValue+`'
-			union all
-			select `+tupleColumns+`
-			from priority_tuples
-			where from_kind = $1 and from_id = $2 and kind = $3 and to_kind <> '`+KindValue+`'
-		) stated
-		order by seq
-	`, fromKind, fromID, kind)
-	if err != nil {
-		return nil, fmt.Errorf("read history of %s on %s/%s: %w", kind, fromKind, fromID, err)
-	}
-	return scanTuples(rows)
+	return graphstore.History(ctx, q, fromKind, fromID, kind)
 }
 
 // Read answers one priority's node row, the projection of its tuples, and whether the store holds
@@ -159,7 +161,7 @@ func History(ctx context.Context, q store.Queryer, fromKind, fromID, kind string
 func Read(ctx context.Context, q store.Queryer, id string) (Node, bool, error) {
 	node, err := scanNode(q.QueryRow(ctx, `
 		select `+nodeColumns+`
-		from priority_nodes
+		from graph_nodes
 		where kind = '`+KindPriority+`' and id = $1
 	`, id))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -181,7 +183,7 @@ func Read(ctx context.Context, q store.Queryer, id string) (Node, bool, error) {
 func ReadForWrite(ctx context.Context, tx pgx.Tx, id string) (Node, error) {
 	node, err := scanNode(tx.QueryRow(ctx, `
 		select `+nodeColumns+`
-		from priority_nodes
+		from graph_nodes
 		where kind = '`+KindPriority+`' and id = $1`+liveRow+`
 		for update
 	`, id))
@@ -195,14 +197,14 @@ func ReadForWrite(ctx context.Context, tx pgx.Tx, id string) (Node, error) {
 }
 
 // List answers every live priority with its attributes, in the order they are ranked, which is
-// the order the priorities page draws. It reads through the primary key, whose leading column it
-// binds, so it costs the priorities the store holds and nothing else. The id breaks a tie,
-// because nothing makes a rank unique. The order is the key's own byte order, which is what
-// rankKey (rank.go) names and why.
+// the order the priorities page draws. It reads through the primary key of `graph_nodes`, whose
+// leading column, the kind, it binds, so it costs the priorities the store holds and none of the
+// other nodes beside them. The id breaks a tie, because nothing makes a rank unique. The order is
+// the key's own byte order, which is what rankKey (rank.go) names and why.
 func List(ctx context.Context, q store.Queryer) ([]Node, error) {
 	rows, err := q.Query(ctx, `
 		select `+nodeColumns+`
-		from priority_nodes
+		from graph_nodes
 		where kind = '`+KindPriority+`' and state = $1
 		order by `+rankKey+`, id
 	`, StateLive)
@@ -226,28 +228,20 @@ func List(ctx context.Context, q store.Queryer) ([]Node, error) {
 
 // Timeline answers one priority's whole history, newest first: every attribute it was written
 // with, and every `advances` relation asserted or retracted on it, each with its writer and its
-// time. It is what the priority page's margin lists, and it is three index scans — the
-// attributes written on the node, the relations written on it, and the `advances` tuples into it
-// — merged on the log position they were appended at, which is the order they happened in.
-//
-// The tuples out of the node are read as two legs for the reason History's are: every tuple
-// index is partial on to_kind, so one leg binds KindValue and takes priority_tuples_values while
-// the other excludes it and takes priority_tuples_current. The column is `not null`, so the two
-// are every row out of the node and no row twice. The third leg binds to_kind to KindPriority,
-// which implies the inbound index's own predicate.
+// time. It is what the priority page's margin lists, and it is two index scans — the tuples
+// written on the node, which graph_tuples_as_of_out keys by the node with no predicate of its
+// own, and the `advances` tuples into it, which graph_tuples_as_of_in keys by the far end and
+// whose predicate to_kind <> 'value' the equality to_kind = 'priority' proves — merged on the log
+// position they were appended at, which is the order they happened in.
 func Timeline(ctx context.Context, q store.Queryer, id string) ([]Tuple, error) {
 	rows, err := q.Query(ctx, `
 		select `+tupleColumns+` from (
 			select `+tupleColumns+`
-			from priority_tuples
-			where from_kind = '`+KindPriority+`' and from_id = $1 and to_kind = '`+KindValue+`'
+			from graph_tuples
+			where from_kind = '`+KindPriority+`' and from_id = $1
 			union all
 			select `+tupleColumns+`
-			from priority_tuples
-			where from_kind = '`+KindPriority+`' and from_id = $1 and to_kind <> '`+KindValue+`'
-			union all
-			select `+tupleColumns+`
-			from priority_tuples
+			from graph_tuples
 			where to_kind = '`+KindPriority+`' and to_id = $1 and kind = '`+RelationAdvances+`'
 		) stated
 		order by seq desc
@@ -258,7 +252,7 @@ func Timeline(ctx context.Context, q store.Queryer, id string) ([]Tuple, error) 
 	return scanTuples(rows)
 }
 
-// scanNode reads one node row, as Read and List both take it.
+// scanNode reads one node row, as Read, List and a write's lockedNode take it.
 func scanNode(row pgx.Row) (Node, error) {
 	var node Node
 	var attributes, madeBy []byte
@@ -282,7 +276,7 @@ func scanTuples(rows pgx.Rows) ([]Tuple, error) {
 		var tuple Tuple
 		var who []byte
 		if err := rows.Scan(&tuple.Seq, &tuple.FromKind, &tuple.FromID, &tuple.Kind, &tuple.ToKind,
-			&tuple.ToID, &tuple.At, &who, &tuple.SourceEvent, &tuple.Asserted); err != nil {
+			&tuple.ToID, &tuple.At, &who, &tuple.SourceEvent, &tuple.LegacySourceSeq, &tuple.Asserted); err != nil {
 			return nil, fmt.Errorf("read priority tuple: %w", err)
 		}
 		if err := json.Unmarshal(who, &tuple.Who); err != nil {

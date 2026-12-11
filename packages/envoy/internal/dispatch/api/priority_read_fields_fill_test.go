@@ -149,7 +149,7 @@ func TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFi
 		insert into priority_members (priority_id, issue_key, own, inherited)
 		select m.priority_id, 'GONE-1', true, false
 		from priority_members m
-		join priority_nodes n on n.kind = 'priority' and n.id = m.priority_id and n.state = 'live'
+		join graph_nodes n on n.kind = 'priority' and n.id = m.priority_id and n.state = 'live'
 		group by m.priority_id
 		order by count(*) desc, m.priority_id
 		limit 1`); err != nil {

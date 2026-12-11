@@ -27,11 +27,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
+	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/internal/dispatch/storesmove"
+	"github.com/sjawhar/envoy/internal/dispatch/storesmove/storesmovetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -850,9 +854,10 @@ func seededDrives(database *store.Store) []StoreDrive {
 // writeTheStore runs every drive of the store's writers: the ones over the history
 // seedSizedHistory wrote on database (seededDrives), graphstore's own writers run on their own
 // (graphstoreDrives), the lens catalogue's writer and the backfill's passes over a run and a
-// prevented_by (runAndCatalogueDrives), the boot step's ask passes (askBackfillDrives), the seed
-// (seedRunDrives), and the drives of the sites whose packages import this one, which this
-// package's external test registers (ImportedDrives). It holds them to driving every site the
+// prevented_by (runAndCatalogueDrives), the boot step's ask passes (askBackfillDrives), the moved
+// stores' writers and boot move (storesDrives), the seed (seedRunDrives), and the drives of the
+// sites whose packages import this one, which this package's external test registers
+// (ImportedDrives). It holds them to driving every site the
 // register of the store's writers lists (requireEveryListedSiteDriven). Each drive is the writer
 // itself and not a copy of what it writes. It answers how many tuples of each kind each drive
 // appended, read off graph_tuples by the sequences the drive's tuples took, and the terms each
@@ -862,7 +867,7 @@ func writeTheStore(t *testing.T, database *store.Store) (map[writtenKind]int64, 
 	t.Helper()
 	ctx := context.Background()
 	drives := slices.Concat(seededDrives(database), graphstoreDrives(t), runAndCatalogueDrives(t), askBackfillDrives(t),
-		seedRunDrives(t))
+		storesDrives(t), seedRunDrives(t))
 	if ImportedDrives == nil {
 		t.Errorf("no drive of the sites whose packages import graphcensus is registered: ImportedDrives, which this package's external test sets, is nil")
 	} else {
@@ -1160,6 +1165,8 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 		"lens_kind":     {tuples: 8, writes: 22, assumed: true},
 		"constraint":    {tuples: 11, writes: 1 * sizingWindowDays, assumed: true},
 		"risk":          {tuples: 11, writes: 11 * sizingWindowDays, assumed: true},
+		// No table counts writes of the moved stores after the boot moves them into the store.
+		"moved_stores": {tuples: 1, writes: movedStoresTuplesADay * sizingWindowDays, assumed: true},
 	}
 	for _, name := range slices.Sorted(maps.Keys(want)) {
 		got, printedTerm := terms[name]
@@ -1346,4 +1353,200 @@ func TestTheSizingReadsAVersionOfATypeOnlyTheStoreDeclares(t *testing.T) {
 		t.Errorf("the sizing counts %d move(s) over the claim document's %d version(s) read, %d of them unreadable; want versions 1 and 2 read, neither unreadable, and the 1 move version 2 makes of a paragraph out of its claim counted, since the store's type nodes declare claim\n%s",
 			got.writes, got.read, got.unreadable, printed)
 	}
+}
+
+// The store writer sites whose tuples the moved_stores term counts.
+const (
+	priorityWriteDrive = "prioritystore/write.go#Write"
+	workflowWriteDrive = "workflowstore/write.go#putNode"
+	storesMoveDrive    = "storesmove/copy.go#writeBatch"
+)
+
+// storesDrives runs the priority and workflow writers in their callers' transactions, then
+// the boot move over a separate database containing the release before's rows.
+func storesDrives(t *testing.T) []StoreDrive {
+	t.Helper()
+	database, moved := storetest.Open(t), storetest.Open(t)
+	ctx := context.Background()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	daemon := model.Actor{Kind: "session", ID: "ses_daemon"}
+	inTransaction := func(t *testing.T, what string, write func(tx pgx.Tx) error) {
+		t.Helper()
+		if err := pgx.BeginFunc(ctx, database.Pool, write); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	const (
+		project  = "STORES"
+		issue    = "STORES-1"
+		priority = "sizing-goal"
+		plan     = "5a1e0000-0000-4000-8000-0000000000a1"
+		run      = "5a1e0000-0000-4000-8000-0000000000b2"
+		retro    = "5a1e0000-0000-4000-8000-0000000000b3"
+		handoff  = "5a1e0000-0000-4000-8000-0000000000c1"
+	)
+	return []StoreDrive{{
+		Name: priorityWriteDrive, Sites: []string{priorityWriteDrive, "graphstore/write.go#Write"},
+		Database: database,
+		Ready: func(t *testing.T) {
+			t.Helper()
+			storesmovetest.Issue(t, database.Pool, project, issue, 1)
+			inTransaction(t, "write the node of "+issue, func(tx pgx.Tx) error {
+				return graphstore.Write(ctx, tx, []graphstore.Node{graphstore.IssueNode(issue, project, alice, time.Now().UTC())}, nil)
+			})
+		},
+		Drive: func(t *testing.T) {
+			at := time.Now().UTC()
+			inTransaction(t, "create the priority", func(tx pgx.Tx) error {
+				return prioritystore.Create(ctx, tx, priority, prioritystore.Attributes{
+					Title: "Size the store", Description: "Its tuples a day.", Owner: "alice", Rank: "a0",
+				}, alice, at)
+			})
+			inTransaction(t, "move the priority's rank", func(tx pgx.Tx) error {
+				return prioritystore.SetAttributes(ctx, tx, priority, prioritystore.AttributesPatch{Rank: new("a1")}, alice, at)
+			})
+			inTransaction(t, "state that "+issue+" advances the priority", func(tx pgx.Tx) error {
+				return prioritystore.Advance(ctx, tx, issue, priority, alice, at)
+			})
+			inTransaction(t, "retract that "+issue+" advances the priority", func(tx pgx.Tx) error {
+				return prioritystore.Retract(ctx, tx, issue, priority, alice, at)
+			})
+			inTransaction(t, "delete the priority", func(tx pgx.Tx) error {
+				return prioritystore.SetState(ctx, tx, priority, prioritystore.StateGone, alice, at)
+			})
+		},
+		Counts: movedStoresCounted(map[string][]string{
+			prioritystore.KindPriority: {prioritystore.AttributeVisibility, prioritystore.AttributeState, prioritystore.AttributeTitle,
+				prioritystore.AttributeDescription, prioritystore.AttributeOwner, prioritystore.AttributeRank},
+			graphstore.KindIssue: {prioritystore.RelationAdvances},
+		}),
+	}, {
+		Name: workflowWriteDrive, Sites: []string{workflowWriteDrive, "graphstore/write.go#Write"},
+		Database: database,
+		Drive: func(t *testing.T) {
+			at := time.Now().UTC()
+			inTransaction(t, "write the plan of the run of "+issue, func(tx pgx.Tx) error {
+				_, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
+					ID: plan, Issue: issue, Project: new(project), Source: new(workflowstore.PlanSourceDefault), Generation: new(int64(1)),
+					Tasks: []workflowstore.PlanTask{{ID: "default", Steps: []string{"planner", "implementer"}}},
+				}, daemon, at)
+				return err
+			})
+			inTransaction(t, "start the run of the second step", func(tx pgx.Tx) error {
+				_, err := workflowstore.PutStep(ctx, tx, workflowstore.StepWrite{
+					ID: run, Issue: issue, Project: new(project), Generation: new(int64(1)), Task: new("default"),
+					Place: new(2), Kind: new(workflowstore.StepKindStep), Role: new("implementer"), Type: new("feature"),
+					Agent: new("claude"), Session: new("ses_implementer"), Model: new("a-model"), StartedAt: new(at),
+				}, daemon, at)
+				return err
+			})
+			inTransaction(t, "end the run failed, returned to the first step, with its report", func(tx pgx.Tx) error {
+				_, err := workflowstore.PutStep(ctx, tx, workflowstore.StepWrite{
+					ID: run, Issue: issue, Project: new(project), Result: new(workflowstore.ResultFailed), EndedAt: new(at),
+					ReturnedTo: new(1), Report: new(handoff),
+				}, daemon, at)
+				return err
+			})
+			inTransaction(t, "end the run's retro, rated", func(tx pgx.Tx) error {
+				_, err := workflowstore.PutStep(ctx, tx, workflowstore.StepWrite{
+					ID: retro, Issue: issue, Project: new(project), Generation: new(int64(1)), Task: new("default"),
+					Place: new(0), Kind: new(workflowstore.StepKindRetro), Role: new("implementer"),
+					Result: new(workflowstore.ResultPassed), EndedAt: new(at), Rating: &workflowstore.StepRating{Rating: 4, Reason: "It held."},
+				}, daemon, at)
+				return err
+			})
+		},
+		Counts: movedStoresCounted(map[string][]string{
+			workflowstore.KindStep: {graphstore.AttributeVisibility, graphstore.AttributeState, workflowstore.AttributeProject,
+				workflowstore.AttributeIssue, workflowstore.AttributeGeneration, workflowstore.AttributeTask, workflowstore.AttributeStep,
+				workflowstore.AttributeKind, workflowstore.AttributeRole, workflowstore.AttributeType, workflowstore.AttributeAgent,
+				workflowstore.AttributeSession, workflowstore.AttributeModel, workflowstore.AttributeStartedAt,
+				workflowstore.AttributeEndedAt, workflowstore.AttributeResult, workflowstore.AttributeReturnedTo,
+				workflowstore.AttributeReport, workflowstore.AttributeRating, workflowstore.AttributeRatingReason,
+				workflowstore.RelationPartOf, workflowstore.RelationReports},
+			workflowstore.KindPlan: {graphstore.AttributeVisibility, graphstore.AttributeState, workflowstore.AttributeProject,
+				workflowstore.AttributeIssue, workflowstore.AttributeGeneration, workflowstore.AttributeSource,
+				workflowstore.AttributeArtifactID, workflowstore.AttributeVersion, workflowstore.AttributeTasks,
+				workflowstore.RelationPartOf},
+		}),
+	}, {
+		Name: storesMoveDrive, Sites: []string{storesMoveDrive},
+		Database: moved,
+		Ready:    func(t *testing.T) { storesmovetest.Write(t, moved.Pool) },
+		Drive: func(t *testing.T) {
+			result, err := storesmove.Move(ctx, moved.Pool.Config().ConnString(), storesmove.Options{})
+			if err != nil || !result.Moved || result.Copied == 0 {
+				t.Fatalf("move the release before's corpus into the store: %+v, %v; want it moved, its tuples copied", result, err)
+			}
+		},
+		Counts: movedStoresCounted(map[string][]string{
+			prioritystore.KindPriority: {prioritystore.AttributeVisibility, prioritystore.AttributeState, prioritystore.AttributeTitle,
+				prioritystore.AttributeDescription, prioritystore.AttributeOwner, prioritystore.AttributeRank},
+			graphstore.KindIssue: {prioritystore.RelationAdvances},
+			workflowstore.KindStep: {graphstore.AttributeVisibility, graphstore.AttributeState, workflowstore.AttributeProject,
+				workflowstore.AttributeIssue, workflowstore.AttributeGeneration, workflowstore.AttributeTask, workflowstore.AttributeStep,
+				workflowstore.AttributeKind, workflowstore.AttributeRole, workflowstore.AttributeModel, workflowstore.AttributeStartedAt,
+				workflowstore.AttributeEndedAt, workflowstore.AttributeResult, workflowstore.AttributeReport,
+				workflowstore.AttributeRating, workflowstore.AttributeRatingReason, workflowstore.RelationPartOf,
+				workflowstore.RelationReports},
+			workflowstore.KindPlan: {graphstore.AttributeVisibility, graphstore.AttributeState, workflowstore.AttributeProject,
+				workflowstore.AttributeIssue, workflowstore.AttributeGeneration, workflowstore.AttributeSource,
+				workflowstore.AttributeArtifactID, workflowstore.AttributeVersion, workflowstore.AttributeTasks,
+				workflowstore.RelationPartOf},
+		}),
+	}}
+}
+
+func movedStoresCounted(kinds map[string][]string) map[StoredKind][]string {
+	counted := map[StoredKind][]string{}
+	for from, tuples := range kinds {
+		for _, kind := range tuples {
+			counted[StoredKind{from, kind}] = []string{"moved_stores"}
+		}
+	}
+	return counted
+}
+
+// TestTheSizingSumsTheMovedStoresRate holds the moved_stores term and its contribution to
+// graph_tuples growth to the measured rate, about 6,240 tuples a day, assumed after the move.
+func TestTheSizingSumsTheMovedStoresRate(t *testing.T) {
+	database := storetest.Open(t)
+	seedSizedHistory(t, database)
+	report, err := StoreCensus(context.Background(), database.Pool.Config().ConnString(), true, nil)
+	if err != nil {
+		t.Fatalf("take the sizing: %v", err)
+	}
+	var printed bytes.Buffer
+	report.Write(&printed)
+	var moved *StoreKind
+	var others float64
+	for index, kind := range report.Sizing.Kinds {
+		if kind.Name == "moved_stores" {
+			moved = &report.Sizing.Kinds[index]
+			continue
+		}
+		others += kind.TuplesADay
+	}
+	if moved == nil {
+		t.Fatalf("the sizing holds no term moved_stores:\n%s", printed.String())
+	}
+	t.Logf("the term: moved_by=%s tuples_a_write=%d writes=%d assumed=%d tuples_a_day=%.1f; the other terms' tuples a day %.1f",
+		moved.MovedBy, moved.Tuples, moved.Writes, moved.Assumed, moved.TuplesADay, others)
+	if moved.MovedBy != movedByTheRoot || moved.Assumed == 0 || moved.TuplesADay != 6240 {
+		t.Errorf("the term moved_stores is moved_by=%s assumed=%d at %.1f tuples a day, want the root's, assumed, at 6240", moved.MovedBy, moved.Assumed, moved.TuplesADay)
+	}
+	if !strings.Contains(printed.String(), "census: sizing tuples-a-write kind=moved_stores ") {
+		t.Errorf("the sizing prints no line of the term moved_stores:\n%s", printed.String())
+	}
+	for _, growth := range report.Sizing.Growth {
+		if growth.Name != "graph_tuples" {
+			continue
+		}
+		t.Logf("graph_tuples: %.1f rows a day, %d bytes in a year", growth.RowsADay, growth.YearBytes)
+		if diff := growth.RowsADay - others; diff < 6239.5 || diff > 6240.5 {
+			t.Errorf("the projection of graph_tuples grows by %.1f rows a day beside the other terms, want the moved stores' 6240", diff)
+		}
+		return
+	}
+	t.Fatalf("the sizing projects no graph_tuples:\n%s", printed.String())
 }

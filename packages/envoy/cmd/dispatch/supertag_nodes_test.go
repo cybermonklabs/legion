@@ -101,18 +101,20 @@ const blockSchemaFile = "../../internal/dispatch/pmdoc/schema/blocks.json"
 // and R6 of this change's): the twenty-seven this change creates, `lens_kind`, which the change
 // that moves lenses and lens kinds adds (migration 20261123174710), and `plan_role`, the typed
 // block of a role an owner's plan defines, which the type migration
-// 20261201075933_graph_supertags_plan_role adds, twenty-nine in all. `proposed` is a value of a
-// node's state and no type, and the role is the agent, so neither is a supertag. The store holds
-// one supertag node for each and no other. Each later change that creates a kind adds it to this
-// list in its own pull request: the change that moves issues and their documents adds `query` and
-// `query version`, the change that moves handoffs adds `handoff`, and the root adds `priority`,
-// `step` and `plan`. The list is written here as the test's own copy, so a seed that adds or drops
-// a name has to be read by a person before this test agrees with it.
+// 20261201075933_graph_supertags_plan_role adds, and `priority`, `step` and `plan`, which
+// 20261211000615_stores_moved adds, thirty-two in all. `proposed` is a value of a node's state and
+// no type, and the role is the agent, so neither is a supertag. The store holds one supertag node
+// for each and no other. Each later change that creates a kind adds it to this list in its own
+// pull request: the change that moves issues and their documents adds `query` and `query version`,
+// and the change that moves handoffs adds `handoff`. The list is written here as the test's own
+// copy, so a seed that adds or drops a name has to be read by a person before this test agrees
+// with it.
 var closedSupertags = []string{
 	"issue", "document", "document version", "block", "callout", "ask", "requirement",
 	"plan_task", "plan_role", "check", "result", "decision", "reading", "criterion",
 	"constraint", "lens", "lens_kind", "risk", "comment", "message", "person", "session", "role",
-	"page", "interaction", "delivery_attempt", "component", "supertag", "attribute",
+	"page", "interaction", "delivery_attempt", "component", "priority", "step", "plan", "supertag",
+	"attribute",
 }
 
 // TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt proves that a type is data: the seed

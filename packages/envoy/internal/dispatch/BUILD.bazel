@@ -127,6 +127,8 @@ filegroup(
         "//packages/envoy/internal/dispatch/store/searchtest:all_files",
         "//packages/envoy/internal/dispatch/store/storetest:all_files",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep:all_files",
+        "//packages/envoy/internal/dispatch/storesmove:all_files",
+        "//packages/envoy/internal/dispatch/storesmove/storesmovetest:all_files",
         "//packages/envoy/internal/dispatch/tables:all_files",
         "//packages/envoy/internal/dispatch/testlimits:all_files",
         "//packages/envoy/internal/dispatch/text:all_files",

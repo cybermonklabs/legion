@@ -17,18 +17,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// shadowedTables are the tables the plan's decision 2 gives a shadow, events among them, and
-// graph_tuples, whose shadow holds no row at any cut (emptyAtEveryCut).
+// shadowedTables are the tables the plan's decision 2 gives a shadow, events among them, and the
+// graph tuples of the priority store since its move into the graph.
 var shadowedTables = []string{
 	"events", "issues", "asks", "comments", "messages", "artifacts", "artifact_retirements",
 	"artifact_versions", "artifact_reviews", "check_results", "check_result_retractions",
-	"issue_links", "issue_external_links", "issue_components", "priority_tuples", "projects",
+	"issue_links", "issue_external_links", "issue_components", "projects",
 	"project_rank_orders", "ask_followers", "comment_deliveries", "message_deliveries", "graph_tuples",
 }
-
-// emptyAtEveryCut are the shadowed tables whose shadow holds no row at any cut: graph_tuples,
-// since no read at a cut takes a fact off a tuple (asof's graphTuplesShadow).
-var emptyAtEveryCut = map[string]bool{"graph_tuples": true}
 
 // column is one column by its name, its type, as pg_type names it (int4, _text, timestamptz),
 // and its collation, as information_schema names it: empty for a type that has none and for the
@@ -43,8 +39,7 @@ type column struct{ name, kind, collation string }
 // bytes), so a statement that orders or compares it at a cut answers in another order. Each
 // shadow also runs, bound in front of a statement at a cut of now, over a database with a row in
 // every shadowed table written as the writers write them, and at that cut answers each table's
-// rows, but for a table whose shadow holds none (emptyAtEveryCut), which answers no row of the
-// rows it holds.
+// rows. The graph answers only the priority store's slice, leaving unrelated kinds unseen.
 func TestEveryShadowAnswersEveryColumnOfItsTable(t *testing.T) {
 	w := newWorld(t)
 	ctx := context.Background()
@@ -77,7 +72,11 @@ func TestEveryShadowAnswersEveryColumnOfItsTable(t *testing.T) {
 	for _, table := range shadowed {
 		t.Run("rows of "+table+" at a cut of now", func(t *testing.T) {
 			var stored int
-			if err := w.database.Pool.QueryRow(ctx, "select count(*) from "+table).Scan(&stored); err != nil {
+			counted := table
+			if table == "graph_tuples" {
+				counted += ` where from_kind = 'priority' or (from_kind = 'issue' and kind = 'advances' and to_kind = 'priority')`
+			}
+			if err := w.database.Pool.QueryRow(ctx, "select count(*) from "+counted).Scan(&stored); err != nil {
 				t.Fatalf("count the rows of %s: %v", table, err)
 			}
 			if stored == 0 {
@@ -98,11 +97,8 @@ func TestEveryShadowAnswersEveryColumnOfItsTable(t *testing.T) {
 			if err := rows.Err(); err != nil {
 				t.Fatalf("select * from %s at a cut of now: %v", table, err)
 			}
-			switch {
-			case emptyAtEveryCut[table] && answered != 0:
-				t.Errorf("%s at a cut of now answers %d of the %d rows it holds, want none: its shadow holds no row at any cut", table, answered, stored)
-			case !emptyAtEveryCut[table] && answered != stored:
-				t.Errorf("%s at a cut of now answers %d rows, want the %d it holds", table, answered, stored)
+			if answered != stored {
+				t.Errorf("%s at a cut of now answers %d rows, want the %d visible rows it holds", table, answered, stored)
 			}
 		})
 	}
@@ -650,6 +646,34 @@ func TestATupleAssertedOrRetractedAfterTheCutIsNotSeenAtTheCut(t *testing.T) {
 	}
 	if len(history) != 1 || history[0].ToID != "ship" || !history[0].Asserted {
 		t.Errorf("the log at the cut is %+v, want the one tuple asserting ship", history)
+	}
+}
+
+// Only the priority store's slice of the graph is historical: its own facts and issue advances
+// keep their writer time, including equality with the cut. Other graph facts remain unseen.
+func TestTheGraphShadowKeepsOnlyPriorityFactsAtOrBeforeTheCut(t *testing.T) {
+	w := newWorld(t)
+	w.exec(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event) values
+		('priority', 'ship', 'title', 'value', 'Ship', '2026-11-10T09:00:00Z', '{}', 0),
+		('priority', 'ship', 'state', 'value', 'live', '2026-11-10T10:00:00Z', '{}', 0),
+		('priority', 'ship', 'state', 'value', 'gone', '2026-11-10T11:00:00Z', '{}', 0),
+		('issue', 'ASOF-1', 'advances', 'priority', 'ship', '2026-11-10T09:00:00Z', '{}', 0),
+		('issue', 'ASOF-1', 'related_to', 'priority', 'ship', '2026-11-10T09:00:00Z', '{}', 0),
+		('issue', 'ASOF-1', 'advances', 'issue', 'ASOF-2', '2026-11-10T09:00:00Z', '{}', 0),
+		('ask', 'question', 'answer_state', 'value', 'open', '2026-11-10T09:00:00Z', '{}', 0),
+		('step', 'run', 'state', 'value', 'live', '2026-11-10T09:00:00Z', '{}', 0)`)
+	// The boot retires this compatibility view. Native historical reads must not depend on it.
+	w.exec(`drop view priority_tuples`)
+	rows, err := w.database.Pool.Query(atCut(t, "2026-11-10T10:00:00Z"), `
+		select from_kind || '/' || from_id || '/' || kind || '/' || to_kind || '/' || to_id as fact
+		from graph_tuples order by 1`)
+	var facts []string
+	for _, row := range scanAll(t, rows, err) {
+		facts = append(facts, row["fact"].(string))
+	}
+	want := []string{"issue/ASOF-1/advances/priority/ship", "priority/ship/state/value/live", "priority/ship/title/value/Ship"}
+	if !slices.Equal(facts, want) {
+		t.Fatalf("the graph shadow answers %v, want only the priority facts at or before the cut: %v", facts, want)
 	}
 }
 

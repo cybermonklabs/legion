@@ -102,7 +102,7 @@ func TestAPlanWriteSignalsItsIssueAtCommit(t *testing.T) {
 	requirePlansSignals(t, conn, pool, "a write rolled back")
 
 	putPlan(t, pool, PlanWrite{
-		ID: id, Issue: "LEG-1", Generation: new(int64(1)), Source: new(PlanSourceOwner),
+		ID: id, Issue: "LEG-1", Project: new("LEG"), Generation: new(int64(1)), Source: new(PlanSourceOwner),
 		Document: PlanDocument{ArtifactID: uuid.NewString(), Version: 1},
 		Tasks:    []PlanTask{{ID: "work", Steps: []string{"implementer", "reviewer", "acceptance:owner"}}},
 	}, minute(3))

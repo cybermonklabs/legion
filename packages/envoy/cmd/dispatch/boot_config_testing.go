@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/storesmove"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -96,6 +97,9 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 		return bootConfig{}, err
 	}
 	boot.PoolBudget = budget
+	if boot.StoresMove, err = storesMoveOptions(env, boot.TestHooksEnabled); err != nil {
+		return bootConfig{}, err
+	}
 	return boot, nil
 }
 
@@ -196,6 +200,41 @@ func testHookCount(env settingValues, name string, testHooksEnabled bool, target
 	}
 	*target = value
 	return nil
+}
+
+// testHookPath reads a test-only file setting, without requiring the file to exist yet: the test
+// may create it after the process starts waiting for it.
+func testHookPath(env settingValues, name string, testHooksEnabled bool, target *string) error {
+	raw := strings.TrimSpace(env.get(name))
+	if raw == "" {
+		return nil
+	}
+	if !testHooksEnabled {
+		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
+	}
+	*target = raw
+	return nil
+}
+
+// storesMoveOptions reads the boot move's settings, each refused without DISPATCH_TEST_HOOKS=1.
+func storesMoveOptions(env settingValues, testHooksEnabled bool) (storesmove.Options, error) {
+	var options storesmove.Options
+	for _, setting := range []struct {
+		name   string
+		target *int
+	}{
+		{"DISPATCH_TEST_STORES_MOVE_BATCH", &options.Batch},
+		{"DISPATCH_TEST_STORES_MOVE_STOP_AFTER", &options.StopAfter},
+		{"DISPATCH_TEST_STORES_MOVE_SWAP_ATTEMPTS", &options.SwapAttempts},
+	} {
+		if err := testHookCount(env, setting.name, testHooksEnabled, setting.target); err != nil {
+			return storesmove.Options{}, err
+		}
+	}
+	if err := testHookPath(env, "DISPATCH_TEST_STORES_MOVE_HOLD_FILE", testHooksEnabled, &options.HoldFile); err != nil {
+		return storesmove.Options{}, err
+	}
+	return options, nil
 }
 
 // testHookPoolBudget reads DISPATCH_TEST_POOL_BUDGET, how many connections a test process may open

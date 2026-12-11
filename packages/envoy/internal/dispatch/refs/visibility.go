@@ -219,6 +219,10 @@ func init() {
 		graphstore.KindLensBlock:   authoredKind(loadReasoningNodes).storedAsBlock(),
 		graphstore.KindRisk:        authoredKind(loadReasoningNodes),
 		graphstore.KindInteraction: credentialAuthoredKind(loadInteractionNodes),
+		// The moved stores' nodes have visibility rules but no graph-reference loader.
+		"priority": unresolvedKind(),
+		"step":     unresolvedKind(),
+		"plan":     unresolvedKind(),
 		// The block schema's own nodes, which a type is (migration 20261109051232). Nothing
 		// writes one outside a migration, every one of them is project-visible and no read of
 		// the graph resolves one, so neither has a loader; but they are nodes of the store like

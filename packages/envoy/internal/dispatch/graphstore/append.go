@@ -385,7 +385,7 @@ func appendedNodeParams(nodes []Node, cause *int64, own map[baseAttribute]struct
 		visibilities[index], states[index] = node.Visibility, node.State
 		projects[index], parties[index] = node.Project, value
 		madeAts[index], madeBys[index] = node.MadeAt, madeBy
-		causes[index], skips[index] = node.SourceEvent, ownedAttributes(own, node.Kind, node.ID)
+		causes[index], skips[index] = node.SourceEvent, skippedAttributes(own, &node)
 		if cause != nil {
 			causes[index] = *cause
 		}
@@ -427,4 +427,12 @@ func ownedAttributes(own map[baseAttribute]struct{}, kind, id string) int32 {
 		}
 	}
 	return bits
+}
+
+// skippedAttributes suppresses base facts for a projection whose facts arrive as copied tuples.
+func skippedAttributes(own map[baseAttribute]struct{}, node *Node) int32 {
+	if node.Projection {
+		return markVisibility | markState | markProject | markParties
+	}
+	return ownedAttributes(own, node.Kind, node.ID)
 }

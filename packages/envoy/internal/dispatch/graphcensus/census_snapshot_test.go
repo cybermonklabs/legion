@@ -219,8 +219,8 @@ func TestTheStoreCensusRefusesAKindThatCheckedNoRow(t *testing.T) {
 				held.Kind, emptied.Rows(), emptied.Refused(), verdict, printed.String())
 		}
 	}
-	if optional != 8 {
-		t.Errorf("the census reads %d kinds a deployment may hold none of, want 8: the interaction, its frames, and the visibility and state of a run, a lens, a finding, a risk, a constraint and a lens kind", optional)
+	if optional != 11 {
+		t.Errorf("the census reads %d kinds a deployment may hold none of, want 11: the interaction, its frames, the visibility and state of a run, a lens, a finding, a risk, a constraint and a lens kind, and the priority, the step and the plan", optional)
 	}
 }
 

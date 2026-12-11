@@ -101,19 +101,6 @@ const tables = [
   // with 409 PROJECT_EXISTS.
   "project_rank_orders",
   "people",
-  // The cross-project priority and its tuple log (INFRA-2947, migration
-  // 20261112024320_priority_nodes). No foreign key reaches either table, so the closure below
-  // does not find them and they are named here: a priority a row wrote would otherwise stand
-  // in the next row's rail count, and its id would already be taken, since a priority is ended
-  // by its state and its node row stays.
-  "priority_tuples",
-  "priority_nodes",
-  // The step records Legion's daemon writes of an issue, and their tuple log (the
-  // `workflow_nodes` migration). No foreign key reaches either table, so the closure below does
-  // not find them: a step a row wrote would otherwise stand in the next row's Steps tab, under
-  // the issue key the next row's issue takes again.
-  "workflow_tuples",
-  "workflow_nodes",
   // The keyword table of each past version of the searchable text, the marks of its background
   // pass, and its fill's cursor row (the `search_text_versions` and `search_text_versions_spec`
   // migrations). No foreign key reaches any of them, so the closure below does not find them: a
@@ -255,6 +242,11 @@ const truncated = `WITH RECURSIVE truncated(rel) AS (
 // instead, by a delete of their own, and locked beside the closure's tables so the reset still
 // holds every table it empties. After the block commits, the reset vacuums these two tables so
 // their deleted row versions do not accumulate between scenarios.
+//
+// Priorities, workflow steps and plans are nodes of this store too, and an issue's advances is
+// a tuple out of its key. These deletes remove them along with the other scenario data. Their
+// former tables are compatibility views after the boot moves the stores, so the reset names
+// neither a priority nor a workflow view among the tables it empties.
 //
 // The schema's own nodes stay: migration 20261109051232 seeds one `supertag` node per block type
 // and one `attribute` node per attribute, with their base-attribute and `attribute_of` tuples,

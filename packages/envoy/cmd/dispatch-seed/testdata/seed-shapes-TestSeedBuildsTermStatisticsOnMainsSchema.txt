@@ -11,6 +11,8 @@
 # dropped from this list since: they answer only the rows that name no node, the seed names the
 # node of every asks and ask_followers row it writes, and arm 28, the store's own, answers those
 # edges, as it answers the comments' edges of arms 06 and 08.
+# The move into the graph renames the two priority table shapes below to store shapes; their
+# captured counts are unchanged, and the check still requires both kinds of row.
 anchor paragraph in another document asks	45
 anchor paragraph in another document comments	528
 anchor paragraph in the anchored document asks	8
@@ -44,6 +46,8 @@ size band 1-5 KB	1004
 size band 10-20 KB	390
 size band 100-660 KB	4
 size band 5-10 KB	602
+store priority nodes	20
+store priority tuples	160
 table architecture_snapshots	10
 table architecture_sources	10
 table artifact_versions	2000
@@ -85,8 +89,6 @@ table message_block_state	600
 table message_blocks	1512
 table messages	600
 table people	1
-table priority_nodes	20
-table priority_tuples	160
 table projects	10
 table refs	1023
 table refs_forms_owed	4300

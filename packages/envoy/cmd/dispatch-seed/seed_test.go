@@ -28,11 +28,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/storesmove"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
+func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m, movedSeedTemplate)) }
+
+var movedSeedTemplate = storetest.Filled{
+	Key: "dispatch-seed stores moved at boot",
+	Fill: func(ctx context.Context, database *store.Store) error {
+		_, err := storesmove.Move(ctx, database.Pool.Config().ConnString(), storesmove.Options{})
+		return err
+	},
+}
+
+func openSeedStore(t testing.TB) *store.Store {
+	t.Helper()
+	return storetest.OpenFilled(t, movedSeedTemplate)
+}
 
 // seedAtOnce seeds each of databases at scale at once, a goroutine each, and answers each run.
 // Each database is its test's own (storetest.Open) and each render its own block ids
@@ -99,7 +113,7 @@ const oldSchemaScale = 0.001
 // anchor shape of that census; what else its subtests need of the data set, pairScale says.
 func TestSeedAtASmallScale(t *testing.T) {
 	t.Parallel()
-	first, second := storetest.Open(t), storetest.Open(t)
+	first, second := openSeedStore(t), openSeedStore(t)
 	runs := seedAtOnce(t, pairScale, first, second)
 	firstRun := runs[0]
 	assertSeedKeepsItsShapes(t, seedShapes(t, first, firstRun))
@@ -332,7 +346,7 @@ func checkSeededPairs(t testing.TB, database *store.Store) {
 // disabled, holds no pair, and the check must fail it.
 func TestSeedPopulatesIssueSessionsThroughTheTrigger(t *testing.T) {
 	t.Parallel()
-	seeded, control := storetest.Open(t), storetest.Open(t)
+	seeded, control := openSeedStore(t), openSeedStore(t)
 	if _, err := control.Pool.Exec(context.Background(),
 		`alter table events disable trigger events_issue_sessions_inserted`); err != nil {
 		t.Fatalf("disable events_issue_sessions_inserted on the control's database: %v", err)
@@ -394,7 +408,7 @@ func writeFixtureEvents(t *testing.T, what string, database *store.Store) {
 func TestSeedBuildsTermStatisticsOnMainsSchema(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := storetest.Open(t)
+	database := openSeedStore(t)
 	if _, err := database.Pool.Exec(ctx,
 		`alter table search_term_totals drop column snapshot, drop column snapshot_at`); err != nil {
 		t.Fatalf("drop the snapshot columns 20261101182515 added: %v", err)
@@ -428,7 +442,7 @@ func TestSeedBuildsTermStatisticsOnMainsSchema(t *testing.T) {
 
 func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	database := openSeedStore(t)
 	rollback, err := os.ReadFile("../../internal/dispatch/store/migrations/20261105014808_comments_answers.down.sql")
 	if err != nil {
 		t.Fatal(err)
@@ -461,7 +475,7 @@ func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := storetest.Open(t)
+	database := openSeedStore(t)
 	if _, err := database.Pool.Exec(ctx, `
 		drop function search_items_queue_by_id, issues_search_items_queue, messages_search_items_queue,
 		              document_search_items_queue cascade;
@@ -496,7 +510,7 @@ func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
 func TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := storetest.Open(t)
+	database := openSeedStore(t)
 	if _, err := database.Pool.Exec(ctx, `drop table reference_excerpt_freshness`); err != nil {
 		t.Fatalf("drop what 20261204150510 made: %v", err)
 	}
@@ -538,7 +552,7 @@ func TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable(t *testing.T) {
 func TestSeedOnTheSchemaBeforeTheExcerptOwedTable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := storetest.Open(t)
+	database := openSeedStore(t)
 	if _, err := database.Pool.Exec(ctx, `
 		drop table reference_excerpt_owed;
 		drop table server_process_excerpts_owed_by_document`); err != nil {
@@ -847,7 +861,8 @@ func rowCountsOf(database *store.Store) (map[string]int, error) {
 // checksums are the sorted samples the repeatability check compares, by table. Each names its
 // columns: a column a trigger or a default fills with now() is left out, because two runs are not
 // at one instant, and so is every transaction-id column, which the queue of a later seam carries.
-// A long text column is compared by its md5, so one checksum is not the whole database again.
+// A long text column is compared by its md5, so one checksum is not the whole database again. A
+// table checksumRows names is sampled over the rows it keeps alone.
 var checksums = []struct {
 	table   string
 	columns string
@@ -860,10 +875,11 @@ var checksums = []struct {
 	{"issue_components", `issue_key, mode, reason, created_at, updated_at`},
 	{"issue_component_members", `issue_key, project_key, component_id`},
 	// The priority node row carries its own attributes and the tuple log carries how each got
-	// there, so both are compared whole; `seq` is in the tuple's sample because the log position
-	// is the order a history reads, as the events table's own `id` is.
-	{"priority_nodes", `kind, id, supertag, visibility, state, attributes::text, made_at, made_by::text, source_event`},
-	{"priority_tuples", `seq, from_kind, from_id, kind, to_kind, to_id, at, who::text, source_event, asserted`},
+	// there, so both are compared whole. The graph holds other writers' rows beside them, so the
+	// samples keep only the priority store's rows (checksumRows). The tuple's place among them is
+	// numbered by seq: its absolute seq also counts every other writer's tuples drawn before it.
+	{"graph_nodes", `kind, id, supertag, visibility, state, attributes::text, made_at, made_by::text, source_event`},
+	{"graph_tuples", `row_number() over (order by seq), from_kind, from_id, kind, to_kind, to_id, at, who::text, source_event, asserted`},
 	{"components", `project_key, id, title, prose, parent, snapshot_id, source_id`},
 	{"component_depends", `project_key, from_id, to_id`},
 	{"artifacts", `id::text, issue_key, project_key, slug, name, kind, is_primary, created_at, ref_key, last_seq`},
@@ -905,6 +921,13 @@ var checksums = []struct {
 		md5(text), md5(search::text)`},
 }
 
+// checksumRows narrows the shared store samples to the priority store's nodes, the tuples out of
+// them and the `advances` tuples into them.
+var checksumRows = map[string]string{
+	"graph_nodes":  `kind = 'priority'`,
+	"graph_tuples": `from_kind = 'priority' or (from_kind = 'issue' and kind = 'advances' and to_kind = 'priority')`,
+}
+
 func assertSameChecksums(t *testing.T, first, second *store.Store) {
 	t.Helper()
 	firstSums, secondSums := readBothAtOnce(t, first, second, checksumsOf)
@@ -929,10 +952,14 @@ func checksumsOf(database *store.Store) ([]string, error) {
 	summing.SetLimit(readsAtOnce)
 	for index, item := range checksums {
 		summing.Go(func() error {
+			rows := ""
+			if keep, narrowed := checksumRows[item.table]; narrowed {
+				rows = " where " + keep
+			}
 			query := fmt.Sprintf(
 				`select coalesce(md5(string_agg(row_text, '|' order by row_text)), 'empty')
-				 from (select concat_ws(':', %s) as row_text from %s) sample`,
-				item.columns, pgx.Identifier{item.table}.Sanitize())
+				 from (select concat_ws(':', %s) as row_text from %s%s) sample`,
+				item.columns, pgx.Identifier{item.table}.Sanitize(), rows)
 			if err := database.Pool.QueryRow(ctx, query).Scan(&sums[index]); err != nil {
 				return fmt.Errorf("checksum %s: %w", item.table, err)
 			}

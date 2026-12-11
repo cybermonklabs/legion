@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -96,7 +95,7 @@ func execIssues(t *testing.T, database *store.Store, what, sql string, args ...a
 func TestPriorityMembersKeepTheirIssueFieldsAfterEveryWriteKind(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := storetest.Open(t)
+	database := openMovedProjectionStore(t)
 	seedPriorityProject(t, database, "FLD")
 	seedPriorityProject(t, database, "FLDB")
 	createPriorityNode(t, database, "fld-alpha")
@@ -237,7 +236,7 @@ func TestPriorityMembersKeepTheirIssueFieldsAfterEveryWriteKind(t *testing.T) {
 // refusal is the fields' alone.
 func TestTheCensusNamesARowWhoseFieldsAreNotItsIssues(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	database := openMovedProjectionStore(t)
 	seedPriorityProject(t, database, "FLDC")
 	createPriorityNode(t, database, "fldc-alpha")
 	root := insertPriorityIssue(t, database, "FLDC", 1, nil)
@@ -292,8 +291,8 @@ func TestPriorityMembersFieldsFillWritesTheRowsStoredBeforeItsMigration(t *testi
 	database := openBefore(t, firstPriorityMembersFieldsMigration, "TestPriorityMembersFieldsFillWritesTheRowsStoredBeforeItsMigration")
 
 	seedPriorityProject(t, database, "FILF")
-	createPriorityNode(t, database, "filf-p1")
-	createPriorityNode(t, database, "filf-p2")
+	createLegacyPriorityNode(t, database, "filf-p1")
+	createLegacyPriorityNode(t, database, "filf-p2")
 	// 1,200 issues in trees four levels deep, a third of them in flight and a tenth of those
 	// claimed, and 60 relations: their rows take more than two batches of the fill below.
 	if _, err := database.Pool.Exec(ctx, `
@@ -317,7 +316,7 @@ func TestPriorityMembersFieldsFillWritesTheRowsStoredBeforeItsMigration(t *testi
 		if n%2 == 0 {
 			priority = "filf-p2"
 		}
-		writeAdvance(t, database, fmt.Sprintf("FILF-%04d", n), priority, true)
+		writeLegacyAdvance(t, database, fmt.Sprintf("FILF-%04d", n), priority, true)
 	}
 	if _, err := database.Pool.Exec(ctx, `update priority_members_fill set migration_xid = '0'::xid8`); err != nil {
 		t.Fatalf("set the membership fill's migration_xid below every transaction: %v", err)
@@ -331,7 +330,7 @@ func TestPriorityMembersFieldsFillWritesTheRowsStoredBeforeItsMigration(t *testi
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("apply the fields' migrations: %v", err)
 	}
-	before, err := CensusPriorityMembers(ctx, database)
+	before, err := censusLegacyPriorityMembers(ctx, database)
 	if err != nil {
 		t.Fatalf("census before the fill: %v", err)
 	}
@@ -342,6 +341,7 @@ func TestPriorityMembersFieldsFillWritesTheRowsStoredBeforeItsMigration(t *testi
 		t.Fatalf("before the fill the census reads %d rows of %d whose fields differ and %d pairs that differ, want every row's fields and no pair:\n%s",
 			before.FieldsDiffering, before.TableCount, before.OnlyInTable+before.OnlyInWalk, beforeLines.String())
 	}
+	moveProjectionStores(t, database)
 	if done, err := database.PriorityMembersFieldsFillDone(ctx); err != nil || done {
 		t.Fatalf("PriorityMembersFieldsFillDone = %t (%v) before the fill ran, want false", done, err)
 	}
@@ -446,7 +446,7 @@ func fillPriorityMembersOrder(t *testing.T, database *store.Store, stage string)
 // refuses them as only_in_table.
 func TestADeletedIssueLeavesNoRowOfPriorityMembers(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	database := openMovedProjectionStore(t)
 	seedPriorityProject(t, database, "DEL")
 	createPriorityNode(t, database, "del-p")
 	parent := insertPriorityIssue(t, database, "DEL", 1, nil)
@@ -505,12 +505,12 @@ func TestTheFieldsFillDeletesTheRowsOfAnIssueGoneBeforeItsTriggers(t *testing.T)
 	ctx := context.Background()
 	database := openBefore(t, firstPriorityMembersFieldsMigration, "TestTheFieldsFillDeletesTheRowsOfAnIssueGoneBeforeItsTriggers")
 	seedPriorityProject(t, database, "GONE")
-	createPriorityNode(t, database, "gone-p")
+	createLegacyPriorityNode(t, database, "gone-p")
 	kept := insertPriorityIssue(t, database, "GONE", 1, nil)
 	child := insertPriorityIssue(t, database, "GONE", 2, &kept)
 	stating := insertPriorityIssue(t, database, "GONE", 3, nil)
-	writeAdvance(t, database, kept, "gone-p", true)
-	writeAdvance(t, database, stating, "gone-p", true)
+	writeLegacyAdvance(t, database, kept, "gone-p", true)
+	writeLegacyAdvance(t, database, stating, "gone-p", true)
 	execIssues(t, database, "delete the child and the issue that states the priority", `delete from issues where key = any($1)`, []string{child, stating})
 	if gone := rowsOfGoneIssues(t, database, "before the fields' migrations"); gone != 2 {
 		t.Fatalf("%d rows of priority_members are of issues that are gone before the fields' migrations, want 2", gone)
@@ -519,7 +519,7 @@ func TestTheFieldsFillDeletesTheRowsOfAnIssueGoneBeforeItsTriggers(t *testing.T)
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("apply the fields' migrations: %v", err)
 	}
-	before, err := CensusPriorityMembers(ctx, database)
+	before, err := censusLegacyPriorityMembers(ctx, database)
 	if err != nil {
 		t.Fatalf("census before the fill: %v", err)
 	}
@@ -529,6 +529,7 @@ func TestTheFieldsFillDeletesTheRowsOfAnIssueGoneBeforeItsTriggers(t *testing.T)
 		t.Fatalf("before the fill the census reads %d rows the walk lacks and %d the table lacks, want 2 and 0:\n%s",
 			before.OnlyInTable, before.OnlyInWalk, lines.String())
 	}
+	moveProjectionStores(t, database)
 
 	if _, err := database.FillPriorityMembersFields(ctx); err != nil {
 		t.Fatalf("FillPriorityMembersFields: %v", err)

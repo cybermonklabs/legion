@@ -2770,6 +2770,18 @@ A load balancer that takes longer than 5 seconds to stop sending requests to a s
 A release rolls: while build N serves, build N+1 starts beside it on the same Postgres and NATS, and a page or a `dispatch` command of either build can reach a process of either build.
 So for each surface the two builds share, this is what build N+1 may change while build N serves:
 
+- **Priority and workflow rows.**
+  The priority store and the workflow store now write `graph_nodes` and `graph_tuples` through `graphstore`.
+  The boot moves the old rows before it listens, then leaves `priority_nodes`, `priority_tuples`, `workflow_nodes` and `workflow_tuples` as writable views with their old columns.
+  The previous release reads and writes through those views during a roll and after a rollback.
+  Two triggers complete the visibility, state and project of a workflow node that the previous release writes.
+  Every database connection of this build carries `dispatch.stores_moved_writer=on`, so those triggers pass over this build's writes.
+  The swap also moves the current priority-membership recompute and its immediate and deferred triggers to `graph_tuples`, preserving the stored membership and issue-order fields.
+  A later boot drops the compatibility views, the two workflow triggers and their functions, and `graph_tuples_workflow_inbound` only when the newest announcement of another commit lists `stores_moved`, or when that boot created the database from empty.
+  It keeps the objects after a failed drop and tries again at the next boot.
+  Neither the issue-tree arms of `graph_edges` nor `decisions_documents()` is retired by this move.
+  The read-cost driver holds the previous release's reads through the views to twice their old-table cost.
+
 - **Request bodies.**
   A new member is additive and ignorable.
   A route decodes a body into the members it declares and ignores every other one (`api/server.go`, `decodeJSON`;
@@ -3559,6 +3571,19 @@ It stops with the two delivery intakes, under the same 15 s from the signal, bef
 
 Boot applies `internal/dispatch/store/migrations/*.up.sql` in version order and records each version in `schema_migrations`, which it creates under the runner's advisory lock, so processes booting together against an empty database migrate one after the other.
 Version 8 is an empty file: that version was recorded from Go by the one-time conversion of pre-Proof `Y.Text` rooms and offset anchors into Proof trees and mark anchors, which every deployed database has already run.
+
+The priority and workflow stores move after the migrations and before `net.Listen` (`internal/dispatch/storesmove.Move`).
+The migrations create the empty `stores_moved_seqs` progress table, the `priority`, `step` and `plan` supertags and their attributes, the compatibility index, and extended statistics; no migration copies an old store row.
+One connection holds the session advisory lock `stores-moved` for the whole move, so another boot waits, then finds views or no old names and moves nothing.
+The copy commits at most 200 tuples and their old-sequence records per transaction.
+It preserves the tuples' writers, times, causes and assertion flags, and each node's tuple order.
+Before copying priority tuples it draws the graph sequence past the greatest old priority sequence, so a pre-move `advances` revision cannot equal the revision after the move.
+The swap bounds each lock wait at 500 ms, locks `graph_nodes` before the four old tables, copies missing tuples and compares both stores in both directions, counted and digested.
+A difference returns `storesmove.DifferenceError`, rolls the swap back before any drop, and fails the boot; committed copy batches remain for the next boot to resume.
+A lock timeout rolls the attempt back and pauses two seconds before the next attempt, for at most 120 attempts.
+The previous release keeps serving during a rolling deployment while this process has not listened.
+After a successful swap the move runs `analyze graph_tuples`, populating `graph_tuples_kinds`, whose statistics target is 1000, before serving reads.
+The boot's retirement step runs after the move.
 
 Dispatch's migration runner requires `current_schema()` to be `public` after it resets `session_authorization`, `role` and `search_path` to their connection defaults.
 It refuses another schema, or a null schema when no usable schema is on the path, before creating or changing `schema_migrations` or applying any migration.

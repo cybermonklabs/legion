@@ -22,6 +22,7 @@ go_library(
         "read.go",
         "reasoning.go",
         "scope.go",
+        "stores_moved.go",
         "supertag_check.go",
         "write.go",
     ],

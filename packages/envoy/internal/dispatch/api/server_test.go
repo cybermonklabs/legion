@@ -49,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/storesmove"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -87,6 +88,20 @@ func TestMain(m *testing.M) {
 	code := storetest.Main(m)
 	removeCountedWalkBuild()
 	os.Exit(code)
+}
+
+// movedStoresTemplate includes the boot's move, so priority membership triggers run on the graph
+// before any fixture writes a priority. Migration tests keep storetest.Open's unmoved template.
+var movedStoresTemplate = storetest.Filled{Key: "api stores moved at boot", Fill: moveTestStores}
+
+func openMovedTestStore(t testing.TB) *store.Store {
+	t.Helper()
+	return storetest.OpenFilled(t, movedStoresTemplate)
+}
+
+func moveTestStores(ctx context.Context, database *store.Store) error {
+	_, err := storesmove.Move(ctx, database.Pool.Config().ConnString(), storesmove.Options{})
+	return err
 }
 
 // sharedAgentTokens is a DISPATCH_AGENT_TOKEN setting parsed as the server parses it at boot.
@@ -520,7 +535,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	}
 	database := options.store
 	if database == nil {
-		database = storetest.Open(t)
+		database = openMovedTestStore(t)
+	} else if err := moveTestStores(t.Context(), database); err != nil {
+		t.Fatalf("move the test server's stores before serving: %v", err)
 	}
 	if options.tracer != nil {
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, options.tracer, nil)}

@@ -46,6 +46,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/storesmove"
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
@@ -164,11 +165,10 @@ type Options struct {
 }
 
 // Seed fills the database Options names and reports every row count, distribution and measurement
-// subject it wrote. It migrates the database with store.Migrate, the way cmd/dispatch's own
-// subcommands do (openMigrated), rather than by booting a server, whose loops would write to the
-// data set it is building. --no-migrate leaves that to the caller, which is what the two-commit
-// measurement needs: the "before" side migrates from the release before this one and seeds with
-// this tool.
+// subject it wrote. It migrates the database with store.Migrate and runs the stores' boot move
+// before seeding, without a server whose loops would write to the data set it is building.
+// --no-migrate leaves both steps to the caller, which is what the two-commit measurement needs:
+// the "before" side prepares its schema from the release before this one and seeds with this tool.
 //
 // The refusal comes before the migration, so a --database-url that names a database in use by
 // mistake is refused with that database as it was found. Migrating it first would apply this
@@ -200,6 +200,9 @@ func Seed(ctx context.Context, options Options) error {
 	if options.Migrate {
 		if err := database.Migrate(ctx); err != nil {
 			return fmt.Errorf("migrate database: %w", err)
+		}
+		if _, err := storesmove.Move(ctx, options.DatabaseURL, storesmove.Options{}); err != nil {
+			return fmt.Errorf("move stores: %w", err)
 		}
 	}
 	_, err = seed(ctx, database, s, out)

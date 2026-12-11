@@ -52,7 +52,7 @@ import (
 // project, which presentNodes reads past, so it is no difference either way. The node's source is
 // the table that projects it, going_requests, which no column of the row holds: the row side
 // states it as that constant, beside the columns the node's other attributes are held to.
-var projections = []projection{{
+var projections = append([]projection{{
 	name:     graphstore.KindComment,
 	nodeKind: graphstore.KindComment,
 	table:    "comments",
@@ -433,7 +433,7 @@ var projections = []projection{{
 	baseAttributeCensus(graphstore.KindRisk, graphstore.KindRisk, nil, ""),
 	baseAttributeCensus(graphstore.KindConstraint, graphstore.KindConstraint, nil, ""),
 	baseAttributeCensus(graphstore.KindLensKind, graphstore.KindLensKind, nil, graphstore.VisibilityProject),
-}
+}, storesProjections...)
 
 // addressBound is the store's address bound (graphstore.MaxAddressBytes) as a statement spells
 // it. It is written into the text rather than bound as a parameter because each side is spliced

@@ -702,8 +702,8 @@ func queueNodes(b *store.WriteBatch, nodes []Node, mark int64, stated int, tuple
 		}
 		for index := range nodes {
 			node := &nodes[index]
-			skip := ownedAttributes(own, node.Kind, node.ID)
-			restates[index], states[index] = node.Restates, skip != 0
+			skip := skippedAttributes(own, node)
+			restates[index], states[index] = node.Restates, skip != 0 && !node.Projection
 			if keepsCause {
 				keeps[index], skips[index] = node.KeepsCause, skip
 			}

@@ -158,7 +158,7 @@ var (
 // listing's members to one: it names no row, so the planner runs it once, as a one-time filter.
 const (
 	priorityPageMembers = `m.priority_id = $1 and (not $2::boolean or m.closed_at is null)`
-	priorityPageLive    = `exists (select from priority_nodes live where live.kind = '` + prioritystore.KindPriority + `'
+	priorityPageLive    = `exists (select from graph_nodes live where live.kind = '` + prioritystore.KindPriority + `'
 			and live.id = $1 and live.state = '` + prioritystore.StateLive + `')`
 )
 

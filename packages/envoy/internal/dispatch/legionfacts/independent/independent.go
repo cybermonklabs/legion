@@ -10,7 +10,7 @@
 // every issue against a reading of the requirement. A check whose two sides are one function can
 // never fail, so this package imports nothing it is compared with, legion/metrics and
 // workflowstore among them: it reads `events`, `handoffs`, `legion_observations` and the plan and
-// run rows of `workflow_nodes` and `workflow_tuples` itself, with statements of its own, and
+// run rows of `graph_nodes` and `graph_tuples` itself, with statements of its own, and
 // works the numbers out from the requirement's words. Where this reading and the computation
 // disagree, one of them is wrong and the check has found it.
 //

@@ -342,7 +342,7 @@ func TestPriorityPatchExpected(t *testing.T) {
 			t.Fatalf("begin the transaction that holds the row: %v", err)
 		}
 		release := sync.OnceFunc(func() { _ = holder.Rollback(ctx) })
-		if _, err := holder.Exec(ctx, `select 1 from priority_nodes where kind = $1 and id = $2 for update`,
+		if _, err := holder.Exec(ctx, `select 1 from graph_nodes where kind = $1 and id = $2 for update`,
 			prioritystore.KindPriority, id); err != nil {
 			release()
 			t.Fatalf("hold the priority's row: %v", err)
@@ -363,8 +363,8 @@ func TestPriorityPatchExpected(t *testing.T) {
 		}
 		// Each write is waiting when the backend running it waits on a lock with a statement
 		// of the priority's row in hand, whichever of the row's statements that is.
-		testwait.Until(t, fmt.Sprintf("the %d writes to wait on the priority's row (the count of backends waiting on a lock with a statement of priority_nodes)", len(titles)), func() (int, bool) {
-			waiting, err := storetest.CountLockWaits(ctx, database, "%priority_nodes%")
+		testwait.Until(t, fmt.Sprintf("the %d writes to wait on the priority's row (the count of backends waiting on a lock with a statement of graph_nodes)", len(titles)), func() (int, bool) {
+			waiting, err := storetest.CountLockWaits(ctx, database, "%graph_nodes%")
 			if err != nil {
 				t.Fatalf("read the writes waiting on the row: %v", err)
 			}

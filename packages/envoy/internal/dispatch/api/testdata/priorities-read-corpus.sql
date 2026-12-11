@@ -83,7 +83,7 @@
 --     median, 15; the rest of that spread is cut to what a build can write in the time it has
 --     (production's p90 194, p99 1,356, most 17,360, mean 94; here 120, 300, 499 and 44, which is
 --     783,292 events).
---   * The relations: 1,558 priority_tuples rows. 1,279 are `advances` (1,094
+--   * The relations: 1,558 priority-store rows in graph_tuples. 1,279 are `advances` (1,094
 --     asserted, 185 retracted): 899 asserted on the seeds, 31 seeds that also assert and retract
 --     a second live priority (961 tuples of the live priorities over 930 pairs),
 --     and 164 relations on gone priorities, 154 of them retracted. The other 279 are the
@@ -100,9 +100,9 @@
 --   * 3,807 heap pages for the issues against production's 3,512 for as many rows, and 13,677
 --     TOAST pages: the rows keep the width the earlier read gave them (pg_column_size 5,864 a row
 --     here against that read's 7,133), and production's table holds its rows more densely now.
---   * priority_tuples in a few dozen pages against production's 116, and priority_nodes in 1
---     against 13: the rows are production's rows, but its values are wider. Both tables are read
---     by an index here, and the read's statements take the same plan over them.
+--   * The priority store's tuples occupy a few dozen pages and its nodes about one page before
+--     sharing the graph tables with other kinds. The old production tables held 116 and 13
+--     pages respectively: this fixture's values are narrower.
 --   * route and repo are null on every issue, where production holds them on some (pg_stats
 --     avg_width 38 and 27).
 
@@ -410,7 +410,7 @@ where p.key = any (string_to_array(current_setting('priorities_read_corpus.proje
 -- made by that person with no event before any issue. The 14 live ones are what the read answers;
 -- the 6 gone ones are priorities the deployment has retired, which the read reads past and whose
 -- relations still stand in the tuples.
-insert into priority_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 select 'priority', 'priority-' || lpad(p::text, 2, '0'), 'priority', 'project',
        case when p <= c.priorities then 'live' else 'gone' end,
        jsonb_build_object(
@@ -428,10 +428,10 @@ from corpus_counts c cross join lateral generate_series(1, c.priorities + c.gone
 -- the most-written priority holding 27 of them. Each write states the value it wrote, so a
 -- description, a rank and a title is a value of its own, and the write below this one puts the
 -- newest of each on the node, which is where prioritystore keeps it.
-insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 select 'priority', n.id, stated.kind, 'value', stated.value,
        n.made_at + stated.turn * interval '3 days', n.made_by, 0, true
-from priority_nodes n
+from graph_nodes n
 cross join lateral (
   select 1 as turn, 'visibility' as kind, 'project' as value
   union all select 2, 'state', 'live'
@@ -456,18 +456,19 @@ cross join lateral (
   where t.place = substr(n.id, 10)::int
   union all select 50, 'state', 'gone' from corpus_counts c where substr(n.id, 10)::int > c.priorities
 ) as stated(turn, kind, value)
+where n.kind = 'priority'
 order by n.id, stated.turn;
 
 -- The node row is the projection of its own tuples (prioritystore's Create and the writes after
 -- it move both in one transaction), so each priority's attributes are the newest value its tuples
 -- state. It is a second write of each of the twenty rows, as a deployment's own writes are.
-update priority_nodes n
+update graph_nodes n
 set attributes = written.attributes
 from (
   select newest.from_id, jsonb_object_agg(newest.kind, newest.to_id) as attributes
   from (
     select distinct on (t.from_id, t.kind) t.from_id, t.kind, t.to_id
-    from priority_tuples t
+    from graph_tuples t
     where t.from_kind = 'priority' and t.to_kind = 'value'
       and t.kind in ('title', 'description', 'owner', 'rank')
     order by t.from_id, t.kind, t.seq desc
@@ -491,7 +492,7 @@ where t.stated is not null;
 -- priority the issue asserted and then retracted, as production holds 31 of; the first 164 places
 -- also carry a relation on a priority that has since gone, 154 of them retracted after it was
 -- stated.
-insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 select 'issue', r.key, 'advances', 'priority', 'priority-' || lpad(stated.priority::text, 2, '0'),
        r.created_at + stated.after, '{"kind": "user", "id": "alice"}'::jsonb, 0, stated.asserted
 from corpus_relations r
@@ -517,11 +518,11 @@ with recursive own as (
          max(newest.seq) as revision
   from (
     select distinct on (t.from_id, t.to_id) t.from_id, t.to_id, t.asserted, t.seq
-    from priority_tuples t
+    from graph_tuples t
     where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority'
     order by t.from_id, t.to_id, t.seq desc
   ) newest
-  left join priority_nodes live on live.kind = 'priority' and live.id = newest.to_id and live.state = 'live'
+  left join graph_nodes live on live.kind = 'priority' and live.id = newest.to_id and live.state = 'live'
   group by newest.from_id
 ), chain as (
   select i.key, i.parent_key as above, 1 as depth from corpus_issues i where i.parent_key is not null

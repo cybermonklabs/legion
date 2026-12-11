@@ -5087,13 +5087,13 @@ func requireAnnouncedTupleKinds(t *testing.T, database *store.Store, commits ...
 	if len(read) != len(commits) {
 		t.Fatalf("server_build_announcements holds %d rows, want %d naming %v: %+v", len(read), len(commits), commits, read)
 	}
-	want := refs.TupleKinds()
+	want := tupleKinds()
 	for i, row := range read {
 		if row.commit != commits[i] {
 			t.Errorf("announcement %d names the commit %s, want %s", i, row.commit, commits[i])
 		}
 		if !slices.Equal(row.kinds, want) {
-			t.Errorf("announcement %d, of %s, lists the tuple kinds %v; want %v, refs.TupleKinds, the list main wires into its announcer",
+			t.Errorf("announcement %d, of %s, lists the tuple kinds %v; want %v, tupleKinds, the relation kinds and capabilities main wires into its announcer",
 				i, row.commit, row.kinds, want)
 		}
 	}

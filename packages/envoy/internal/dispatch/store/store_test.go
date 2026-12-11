@@ -735,6 +735,14 @@ func TestTheFirstLockAuditAcceptsWhatTheFirstLockTakes(t *testing.T) {
 			first:  parents,
 			second: "update child set parent_id = 2; insert into child values (2, 1)",
 		},
+		"create statistics on a table": {
+			first:  "create table things (id integer, kind text)",
+			second: "create statistics if not exists things_id_kind (mcv, dependencies) on id, kind from things",
+		},
+		"alter statistics takes no table lock": {
+			first:  "create table things (id integer, kind text); create statistics things_id_kind (mcv, dependencies) on id, kind from things",
+			second: "alter statistics things_id_kind set statistics 1000",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

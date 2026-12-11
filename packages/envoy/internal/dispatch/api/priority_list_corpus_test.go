@@ -285,6 +285,9 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 	if err := database.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate the list corpus template: %w", err)
 	}
+	if err := moveTestStores(ctx, database); err != nil {
+		return fmt.Errorf("move the list corpus's stores: %w", err)
+	}
 
 	start := time.Now().UTC().Add(-30 * 24 * time.Hour).Truncate(time.Second)
 	corpus := listCorpus{gone: "priority-gone", start: start}
@@ -504,7 +507,7 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 	for _, stmt := range []string{
 		`alter table issues disable trigger issues_priority_members_insert`,
 		`alter table issues disable trigger issues_issue_resolved_insert`,
-		`alter table priority_tuples disable trigger priority_tuples_priority_members`,
+		`alter table graph_tuples disable trigger graph_tuples_priority_members`,
 	} {
 		if _, err := database.Pool.Exec(ctx, stmt); err != nil {
 			return fmt.Errorf("pause the projections' triggers for bulk seed: %w", err)
@@ -512,12 +515,12 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 	}
 	copySeededRows(t, database, "projects", seededProjectColumns, projectRows)
 	copySeededRows(t, database, "issues", listCorpusIssueColumns, issues)
-	copySeededRows(t, database, "priority_nodes", seededNodeColumns, priorityRows)
-	copySeededRows(t, database, "priority_tuples", seededTupleColumns, tuples)
+	copySeededRows(t, database, "graph_nodes", seededNodeColumns, priorityRows)
+	copySeededRows(t, database, "graph_tuples", seededTupleColumns, tuples)
 	for _, stmt := range []string{
 		`alter table issues enable trigger issues_priority_members_insert`,
 		`alter table issues enable trigger issues_issue_resolved_insert`,
-		`alter table priority_tuples enable trigger priority_tuples_priority_members`,
+		`alter table graph_tuples enable trigger graph_tuples_priority_members`,
 	} {
 		if _, err := database.Pool.Exec(ctx, stmt); err != nil {
 			return fmt.Errorf("re-enable the projections' triggers after bulk seed: %w", err)
@@ -584,7 +587,7 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 
 	// The one count copySeededRows cannot check: that the gone priority's state landed as gone.
 	live := 0
-	if err := database.Pool.QueryRow(ctx, `select count(*) from priority_nodes where state = 'live'`).Scan(&live); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select count(*) from graph_nodes where kind = 'priority' and state = 'live'`).Scan(&live); err != nil {
 		return fmt.Errorf("count the corpus's live priorities: %w", err)
 	}
 	if live != listCorpusPriorities {

@@ -8,11 +8,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -140,7 +138,7 @@ func moveAppendAssert(t *testing.T, ctx context.Context, tx pgx.Tx, moved, asser
 	t.Helper()
 	lockOrderExec(t, ctx, tx, "move the status of "+moved, `update issues set status = 'in_progress', updated_at = now() where key = $1`, moved)
 	appendTitled(t, ctx, tx, moved, "issue.updated")
-	if err := prioritystore.Advance(ctx, tx, asserted, priority, priorityMembersActor, time.Now().UTC()); err != nil {
+	if err := advanceLegacyPriority(ctx, tx, asserted, priority, true); err != nil {
 		t.Fatalf("assert %s on %s: %v", priority, asserted, err)
 	}
 }
@@ -220,8 +218,8 @@ func TestTwoTransactionsOfOneSessionCommitAtOnceAtEveryStopOfTheDeploy(t *testin
 	t.Parallel()
 	forms := []deployStopForm{
 		{"a_child_made_under_a_member_beside_a_comment", func(t *testing.T, ctx context.Context, stop deployStop, project, priority string) {
-			parent := lockOrderMember(t, stop.database, project, 1, priority)
-			commented := lockOrderMember(t, stop.database, project, 2, priority)
+			parent := legacyLockOrderMember(t, stop.database, project, 1, priority)
+			commented := legacyLockOrderMember(t, stop.database, project, 2, priority)
 			made := beginLockOrder(t, ctx, stop.database)
 			child := insertIssue(t, ctx, made, project, 3, &parent)
 			appendTitled(t, ctx, made, child, "issue.created")
@@ -235,8 +233,8 @@ func TestTwoTransactionsOfOneSessionCommitAtOnceAtEveryStopOfTheDeploy(t *testin
 				lockOrderCommit{name: "the comment", tx: comment, before: commentFired})
 		}},
 		{"two_status_moves_that_assert", func(t *testing.T, ctx context.Context, stop deployStop, project, priority string) {
-			movedFirst := lockOrderMember(t, stop.database, project, 1, priority)
-			movedSecond := lockOrderMember(t, stop.database, project, 2, priority)
+			movedFirst := legacyLockOrderMember(t, stop.database, project, 1, priority)
+			movedSecond := legacyLockOrderMember(t, stop.database, project, 2, priority)
 			assertedFirst := insertPriorityIssue(t, stop.database, project, 3, nil)
 			assertedSecond := insertPriorityIssue(t, stop.database, project, 4, nil)
 			first := beginLockOrder(t, ctx, stop.database)
@@ -251,8 +249,8 @@ func TestTwoTransactionsOfOneSessionCommitAtOnceAtEveryStopOfTheDeploy(t *testin
 				lockOrderCommit{name: "the second status move and assert", tx: second, before: secondFired})
 		}},
 		{"a_status_move_that_asserts_beside_a_status_patch", func(t *testing.T, ctx context.Context, stop deployStop, project, priority string) {
-			moved := lockOrderMember(t, stop.database, project, 1, priority)
-			patched := lockOrderMember(t, stop.database, project, 2, priority)
+			moved := legacyLockOrderMember(t, stop.database, project, 1, priority)
+			patched := legacyLockOrderMember(t, stop.database, project, 2, priority)
 			asserted := insertPriorityIssue(t, stop.database, project, 3, nil)
 			first := beginLockOrder(t, ctx, stop.database)
 			moveAppendAssert(t, ctx, first, moved, asserted, priority)
@@ -268,8 +266,8 @@ func TestTwoTransactionsOfOneSessionCommitAtOnceAtEveryStopOfTheDeploy(t *testin
 				lockOrderCommit{name: "the status patch", tx: patch, before: patchFired})
 		}},
 		{"an_append_then_a_child_made_under_a_member_beside_a_comment", func(t *testing.T, ctx context.Context, stop deployStop, project, priority string) {
-			parent := lockOrderMember(t, stop.database, project, 1, priority)
-			commented := lockOrderMember(t, stop.database, project, 2, priority)
+			parent := legacyLockOrderMember(t, stop.database, project, 1, priority)
+			commented := legacyLockOrderMember(t, stop.database, project, 2, priority)
 			first := beginLockOrder(t, ctx, stop.database)
 			appendTitled(t, ctx, first, parent, "comment.created")
 			insertIssue(t, ctx, first, project, 3, &parent)
@@ -283,8 +281,8 @@ func TestTwoTransactionsOfOneSessionCommitAtOnceAtEveryStopOfTheDeploy(t *testin
 				lockOrderCommit{name: "the comment", tx: comment, before: commentFired})
 		}},
 		{"two_status_moves_that_attach", func(t *testing.T, ctx context.Context, stop deployStop, project, priority string) {
-			movedFirst := lockOrderMember(t, stop.database, project, 1, priority)
-			movedSecond := lockOrderMember(t, stop.database, project, 2, priority)
+			movedFirst := legacyLockOrderMember(t, stop.database, project, 1, priority)
+			movedSecond := legacyLockOrderMember(t, stop.database, project, 2, priority)
 			attachedFirst := insertPriorityIssue(t, stop.database, project, 3, nil)
 			attachedSecond := insertPriorityIssue(t, stop.database, project, 4, nil)
 			first := beginLockOrder(t, ctx, stop.database)
@@ -309,11 +307,19 @@ func TestTwoTransactionsOfOneSessionCommitAtOnceAtEveryStopOfTheDeploy(t *testin
 					project := fmt.Sprintf("STOP%c", 'A'+at)
 					priority := fmt.Sprintf("stop-%c", 'a'+at)
 					seedPriorityProject(t, stop.database, project)
-					createPriorityNode(t, stop.database, priority)
+					createLegacyPriorityNode(t, stop.database, priority)
 					form.run(t, ctx, stop, project, priority)
 					requireSessionTitled(t, stop.database)
 				})
 			}
 		})
 	}
+}
+
+// legacyLockOrderMember seeds the table and deferred trigger that existed at each deploy stop.
+func legacyLockOrderMember(t *testing.T, database *store.Store, project string, number int, priority string) string {
+	t.Helper()
+	key := insertPriorityIssue(t, database, project, number, nil)
+	writeLegacyAdvance(t, database, key, priority, true)
+	return key
 }

@@ -270,7 +270,7 @@ const (
 	// values as listingWalk does.
 	listingStored
 	// listingAtCut walks as listingWalk does, for a read at a cut: it reads which priorities were
-	// live at the cut (prioritiesLiveAtCutTerm) in place of priority_nodes, which keeps only the
+	// live at the cut (prioritiesLiveAtCutTerm) in place of graph_nodes, which keeps only the
 	// present state, reads no component member (issueComponentsTermsAtCutOn), and filters in one
 	// term (issueListFilteredAtCut).
 	listingAtCut
@@ -641,24 +641,26 @@ const issueAdvancesColumnsUnread = `'{}'::text[], 0::bigint, '{}'::text[]`
 // rather than one per row. These terms walk on their own (issueAdvancesWalk); the listing reads
 // the same chains from the one walk its other values share instead (issueAdvancesTermsOn).
 //
-// `advances_current` is prioritystore.AdvancesTupleRead's reading of the log for every issue
-// those chains name at once (over priority_tuples_current): the newest tuple per (issue,
-// priority), asserted or not, read once however many subjects inherit from that issue.
+// `advances_current` is the newest tuple per (issue, priority), asserted or not, read once however
+// many subjects inherit from that issue. It is materialized so the listing's joins are planned
+// around its answer despite the correlated kinds of graph_tuples. A single-issue read instead
+// probes the log once per issue of its chain (issueAdvancesTermsOfOne), without scanning every
+// advances tuple when the planner underestimates the relation.
 //
 // `advances` groups the two back onto the subject. The ids are the asserted relations to live
 // priorities alone: a relation whose last word is a retraction is no relation now, and a priority
-// whose state is `gone` is no priority, so the join to priority_nodes leaves it out of both
+// whose state is `gone` is no priority, so the join to graph_nodes leaves it out of both
 // lists, as issueAdvancesFilterTerms' join leaves it out of the filter and priorityMemberTerms
 // out of the priorities read. Without it the issue read and every listing row would name a
 // priority that `advances=none` and the first fault already count as none. Depth 0 answers the
 // issue's own ids and the revision, and every greater depth answers what it inherits.
 //
-// The revision is the greatest seq of the issue's own set, retractions and relations to a gone
-// priority counted, because it is what the store holds for the issue rather than what it answers,
-// and a tuple a writer did not see must move it whichever of the two it is. The join to the live
-// priorities is a left join on their key, so it drops no tuple from the max. A tuple that is the
-// greatest of the issue is the newest of its own pair as well, so the max over these rows is the
-// max over every tuple.
+// The revision is the greatest graph_tuples seq of the issue's own set, retractions and relations
+// to a gone priority counted, because it is what the store holds for the issue rather than what
+// it answers, and a tuple a writer did not see must move it whichever of the two it is. An issue
+// that holds no tuple of the relation answers 0. The join to the live priorities is a left join on
+// their key, so it drops no tuple from the max. A tuple that is the greatest of the issue is the
+// newest of its own pair as well, so the max over these rows is the max over every tuple.
 //
 // Both lists come back in the byte order of the id, whatever the database's collation, which is
 // the order advancesScan merges them in with Go's own comparison of the strings. The `collate
@@ -668,10 +670,16 @@ const issueAdvancesColumnsUnread = `'{}'::text[], 0::bigint, '{}'::text[]`
 // `ci-fixes` first, and the merge then lists an id the issue holds both ways twice.
 var issueAdvancesTerms = prioritystore.AdvancesTermsJoining(issueAdvancesWalk, prioritystore.AdvancesLiveJoin)
 
+// issueAdvancesTermsOfOne reads the same chains with one lateral probe per issue instead of the
+// whole-relation read used by pages and bulk reads.
+var issueAdvancesTermsOfOne = prioritystore.AdvancesTermsReading(issueAdvancesWalk, prioritystore.AdvancesLiveJoin,
+	prioritystore.AdvancesTupleReadOf(`, t.seq, t.asserted`, `select issue_key from advances_chain`))
+
 // issueAdvancesTermsAtCut are issueAdvancesTerms for a read at a cut (asof): the priority of a
 // relation is live when it was live at the cut (prioritiesLiveAtCutTerm), which the statement
 // defines before these terms.
-var issueAdvancesTermsAtCut = prioritystore.AdvancesTermsJoining(issueAdvancesWalk, issueAdvancesLiveAtCut)
+var issueAdvancesTermsAtCut = prioritystore.AdvancesTermsReading(issueAdvancesWalk, issueAdvancesLiveAtCut,
+	prioritystore.AdvancesTupleReadOf(`, t.seq, t.asserted`, `select issue_key from advances_chain`))
 
 // issueAdvancesLiveAtCut joins the priority a relation names (cu.to_id) to the one live at the
 // cut, in place of prioritystore.AdvancesLiveJoin.
@@ -703,7 +711,7 @@ func issueAdvancesTermsOn(chain, live string) string {
 // of the stored rows that the climb's depth 0 and depth over 0 mean. The revision is the greatest
 // seq among the subject's own tuples of the relation, whatever their priority and whether they
 // assert it, which the table does not keep, so it is read from the subject's own tuples alone
-// (priority_tuples_current), not from every tuple on its chain.
+// (graph_tuples_current), not from every tuple on its chain.
 var issueAdvancesTermsStored = `advances_held as materialized (
 		select m.issue_key, m.priority_id, m.own, m.inherited
 		from priority_members m
@@ -711,7 +719,7 @@ var issueAdvancesTermsStored = `advances_held as materialized (
 		where m.issue_key in (select key from subjects)
 	), advances_revision as materialized (
 		select t.from_id as issue_key, max(t.seq) as revision
-		from priority_tuples t
+		from graph_tuples t
 		where t.from_kind = '` + prioritystore.KindIssue + `' and t.kind = '` + prioritystore.RelationAdvances + `'
 			and t.to_kind = '` + prioritystore.KindPriority + `'
 			and t.from_id in (select key from subjects)
@@ -730,18 +738,18 @@ var issueAdvancesTermsStored = `advances_held as materialized (
 // priorityMembersLive joins each row of priority_members m to its priority where that priority
 // is live: a priority that has gone is no priority, so its stored rows drop out as the walk drops
 // its relations (prioritystore.AdvancesLiveJoin, issueAdvancesFilterTerms).
-const priorityMembersLive = `join priority_nodes live on live.kind = '` + prioritystore.KindPriority + `' and live.id = m.priority_id
+const priorityMembersLive = `join graph_nodes live on live.kind = '` + prioritystore.KindPriority + `' and live.id = m.priority_id
 			and live.state = '` + prioritystore.StateLive + `'`
 
 // prioritiesLiveAtCutTerm is the term priorities_live_at_cut: each priority that was live at the
-// cut, for a read at a cut. priority_nodes keeps only the state that a priority has now, so a
+// cut, for a read at a cut. graph_nodes keeps only the state that a priority has now, so a
 // priority deleted or restored after the cut would read in its present state. The state of a
 // priority is its newest state tuple (prioritystore.Create, prioritystore.SetState), and the
-// shadow of priority_tuples holds the tuples at the cut.
+// shadow of graph_tuples holds the tuples at the cut.
 const prioritiesLiveAtCutTerm = `priorities_live_at_cut as (
 		select stated.id from (
 			select distinct on (t.from_id) t.from_id as id, t.to_id as state
-			from priority_tuples t
+			from graph_tuples t
 			where t.from_kind = '` + prioritystore.KindPriority + `' and t.kind = '` + prioritystore.AttributeState + `'
 				and t.to_kind = '` + prioritystore.KindValue + `'
 			order by t.from_id, t.seq desc
@@ -769,7 +777,7 @@ const issueListAdvancesJoin = issueAdvancesJoin + ` collate "C"`
 //
 // `advances_relations` is the relations the issues' own rows state now, one row per (issue,
 // priority), by the reading of the log issueAdvancesTerms makes for a page. A priority whose
-// state is `gone` is no priority, so the join to priority_nodes drops it and the work under it
+// state is `gone` is no priority, so the join to graph_nodes drops it and the work under it
 // advances none. The read is gated on the request naming an `advances` key at all: the clause
 // holds no column, so the planner makes it a one-time filter and a listing that asks for no
 // priority reads no tuple. `advances_stated` groups them by issue.
@@ -788,7 +796,7 @@ const issueListAdvancesJoin = issueAdvancesJoin + ` collate "C"`
 //
 // `advances_originating` is advancesOriginTerms over the issues that state a matched priority,
 // read only under `?own=true`: a request without the key climbs from no issue.
-var issueAdvancesFilterTerms = issueAdvancesFilterTermsJoining(`priority_nodes n on n.kind = '` + prioritystore.KindPriority + `' and n.id = newest.to_id
+var issueAdvancesFilterTerms = issueAdvancesFilterTermsJoining(`graph_nodes n on n.kind = '` + prioritystore.KindPriority + `' and n.id = newest.to_id
 			and n.state = '` + prioritystore.StateLive + `'`)
 
 // issueAdvancesFilterTermsAtCut are issueAdvancesFilterTerms for a read at a cut (asof): the
@@ -2042,10 +2050,10 @@ func (s *server) loadIssues(ctx context.Context, q queryer, keys []string) (map[
 // priority terms are package-level values of their own, so the concatenation is work a request
 // would repeat for a statement that never differs, and pgx caches a prepared plan per statement
 // text.
-var issueRowStatement = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false)
+var issueRowStatement = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTermsOfOne, issueComponentsTerms, issueProgressLateral, false)
 
 // issueRowStatementAtCut is issueRowStatement for a read at a cut (asof): it reads which
-// priorities were live at the cut (prioritiesLiveAtCutTerm) in place of priority_nodes, which
+// priorities were live at the cut (prioritiesLiveAtCutTerm) in place of graph_nodes, which
 // keeps only the present state, reads no component member (issueComponentsTermsAtCut), counts
 // the issue's children from their candidate keys (issueProgressLateralAtCut), and excludes
 // updates and checkpoints from the decisions document lookup.

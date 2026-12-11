@@ -1,13 +1,14 @@
 // priority_queries.go is the read behind GET /api/v1/priorities and GET /api/v2/priorities: every
 // live priority with the work that advances it, and the two faults. It is the query half of
-// priorities.go, as issue_queries.go is of the issue routes. It writes neither `priority_nodes` nor
-// `priority_tuples`, which prioritystore alone writes, nor `priority_members`, whose rows
+// priorities.go, as issue_queries.go is of the issue routes. It writes no priority, which
+// prioritystore alone writes through graphstore, nor `priority_members`, whose rows
 // `priority_members_recompute` alone writes and whose stored issue values the triggers on `issues`
 // and the fill of the fields update too (migrations 20261203101732 to 20261203101734 and
-// 20261206010100 to 20261206010102); it reads them through prioritystore.List and through the SQL below, which reads
-// the stored membership or splices prioritystore.AdvancesTupleRead, the one reading of the
-// `advances` relation, and joins either to the issues it counts. The rows of the second fault carry
-// their `advances` entries through issueAdvancesTerms, the inheritance walk every issue read climbs.
+// 20261206010100 to 20261206010102). It reads the priorities' graph_nodes rows through
+// prioritystore.List and the stored membership or graph_tuples through the SQL below, which
+// splices prioritystore.AdvancesTupleRead, the one reading of the `advances` relation, and joins
+// either to the issues it counts. The rows of the second fault carry their `advances` entries
+// through issueAdvancesTerms, the inheritance walk every issue read climbs.
 //
 // The body is two statements in two round trips. The priorities are prioritystore.List; then one
 // statement (priorityReadQuery) reads the issues that advance each of those priorities from
