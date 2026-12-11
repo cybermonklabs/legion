@@ -750,7 +750,7 @@ A carried gate line is a gate event, so a registration supplies `ran` and nothin
 A carried phase move that proves its run had started, or a pass's `first_phase` grant, shows physical work at its instant: the run's unknown start ends there, and a `first workflow-run start anchor` span begins there; no visit, segment or slot is replayed.
 A move proves the start under the build in force at it where it leaves a phase that build's run stands in only after its start, or where it is that build's start, its move out of `admitted`: into `planning` under the v19..v22 and untagged builds, into any working phase under `0101acdf`, into any working phase or `step` under `9d1aabcf`, `4803fa09` and `fca92741`, and into any first step under `main`.
 A move out of `held`, `awaiting_person` or `awaiting_children`, a move out of `admitted` into any other phase, and a move under no build the release record names and the reader reads prove nothing.
-At `9d1aabcf`, `4803fa09` and `fca92741`, a multi-task `workflow: phase changed` line carrying `task` and `issuePhase` retains the task transition in `timeline.taskMoves` and reads the physical standing from `issuePhase`, including in `carried/phases.jsonl`.
+At `9d1aabcf`, `4803fa09`, `fca92741` and the reader's HEAD profile (rule `main`), a multi-task `workflow: phase changed` line carrying `task` and `issuePhase` retains the task transition in `timeline.taskMoves` and reads the physical standing from `issuePhase`, including in `carried/phases.jsonl`.
 A task reaching `done` does not fence its root or members while that aggregate stays open.
 The task's native admitted-to-working start proof survives an aggregate change or an unchanged aggregate; it starts no work before the retained observation.
 Physical carry seeds initial state only, invents no earlier aggregate `from` and gives a task-only move no ready mark.
@@ -829,11 +829,12 @@ For these four v26 profiles, only the full 40-hex commit selects the build; thei
 The older `releaseCommits` fallback for the six v19..v22 labels remains unchanged.
 At `4803fa09` and `fca92741`, keeping a slot in `accepting`, `retro` or `merging` depends on a live persisted approval binding and held-before-retro state that raw logs do not carry, so slot inference there stays explicitly unread as a missing runtime fact.
 At all four v26 commits, snapshot catch-up remains unread because `applySummary` can defer or reject stale listings.
-At `9d1aabcf`, `4803fa09` and `fca92741`, a committed `workflow: the next change of an issue starts` line opens the named issue generation at `admitted` in its tree, keeping the tree's design gate anchor.
+At `9d1aabcf`, `4803fa09`, `fca92741` and the reader's HEAD profile (rule `main`), a committed `workflow: the next change of an issue starts` line opens the named issue generation at `admitted` in its tree, keeping the tree's design gate anchor.
 At `fca92741`, a retained native matcher line can independently identify that write's Dispatch event by `write_id` and the matched write sequence.
 Only that proved match is consumed without another status move, even after phase, leave or new-run progress.
 An actor/status resemblance proves no match; absent identity follows the ordinary status path and its existing uncertainty fences.
 The earlier two builds have no marked-write matcher.
+The HEAD profile keeps `markedNextChange` off and refuses a marked write.
 At `9d1aabcf`, `4803fa09` and `fca92741`, `outbox supervise row serves an earlier generation; finished without acting` computes `current` with `GenerationOf(op, role)` (tree run for a root architect start) and `admission: the controller was told a root's architect has stalled` logs `TreeRun()`, so those fields do not number the issue's own run where they name the tree run; `outbox issue branch serves an earlier generation; finished without acting` still names `issue.Generation`.
 For all four v26 profiles, historical tree liveness distinguishes a lingering root, a native person wait, a positively observed queued root, and the lifecycle's workflow authority with no cleanup reservation.
 An admitted or working visit, a slot row or a gate registration alone supplies no lifecycle state.
@@ -988,8 +989,18 @@ At `legion-v26.134.1`, rank coverage and ordering read the native post-release w
 Continuing slot holders stay out, except for the three native kinds that carry `Holds`: an answered root, a queued root awaiting promotion and an admitted first phase.
 A queued root joins only once its admission is due, unless its carried queued-root state already requires promotion.
 An unfinished link leaves a due queued root in the starting part and started work released for that link in the returned part.
+A started link waiter with no slot or wait-release mark also stays in the returned part while it owes a due start, at the owed-start time with a positive native ID.
 A released admitted root waiting on open children also stays in the returned part on every later pass.
 A started parent stopped for its children moves to `awaiting_children`, needs no slot and stays out of the line, including on the pass that releases it.
+That stop creates no wait-release mark: when the started parent returns, it enters the returned part at the return instant with a positive owed-start ID, even if a link still holds it.
+The return is recorded only once the tree runs; if its root was queued, this happens on the first admission pass after promotion, not in the promotion round.
+An `awaiting_children` member stays out of both the rank line and independent starts until that return.
+Stopped-parent provenance also expires at a native entry generation or tree-membership fence, even if the simulator's piece generation does not change.
+An active D rank read can require current-generation admission/owed-start or children-return time and ID provenance.
+If the saved inputs do not establish it, replay refuses with `missing-current-generation-return-provenance`.
+Shared wait-release fields cannot restore that expired provenance.
+Unread or expired rank holds do not request it.
+An admitted root released for its first-phase children wait instead keeps its release time and zero ID.
 Blocked entries stay in their band's part, but not in `waiting` or the final promotion set.
 Unread, expired, uncovered or misordered rank states hold promotion without holding releases, continuing holders' due starts or starts in phases that need no slot.
 Continuing holders use their existing rows, while slotless phases need none; both bypass the promotion line.

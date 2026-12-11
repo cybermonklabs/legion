@@ -57,6 +57,18 @@ body: |-
     same-pass releases. Rank holds stop neither continuing holders' due starts on existing rows
     nor starts in phases that need no slot; both bypass promotion in each round, including
     members released when a carried root opens its tree in that pass.
+    Started link waiters with no slot or wait-release mark stay in the returned part at their
+    owed-start time with a positive native ID. A started parent's stop for children writes no
+    wait-release mark: its return enters that part at the return instant with a positive owed
+    ID, even while a link holds it. Admitted roots released for first-phase children waits keep
+    their release time and zero ID.
+    Returns are recorded only once the tree runs; queued-tree members wait for the first pass
+    after promotion and stay out of both the rank line and independent starts until then.
+    Native generation and tree-membership fences expire stopped-parent provenance. If an active
+    rank read needs current-generation admission/owed-start or children-return time and ID facts
+    that saved inputs do not establish, replay refuses with
+    `missing-current-generation-return-provenance`, not the shared wait-release fallback.
+    Unread or expired rank holds do not request that provenance.
     Equal-time returns use native entry IDs before keys: zero-ID wait releases, answered roots
     and established gate-opening first phases precede positive-ID owed starts. Missing owed-row
     IDs or unestablished first-phase provenance in a tie refuse with

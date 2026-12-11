@@ -637,6 +637,9 @@ type run struct {
 	lineMarks    []lineMark
 	ordered      []IssueState
 	orderRead    bool
+	// frozenRankRound is D's promotion round within the admission pass.
+	// Only its first line read can return a member from awaiting_children.
+	frozenRankRound int
 	// orderBuf is the copy of line the priority rule orders. lineIn is the issues of line,
 	// and lineDirty the issues a change took back since the line was last read (marked in
 	// lineMarked), whose places in it are read again (run.readLine).
@@ -1369,6 +1372,9 @@ func (r *run) pass(kind PassKind) {
 	if r.binds() {
 		r.accountBindings()
 	}
+	if r.shaped && r.rule.dispatchRank {
+		r.frozenRankRound = 0
+	}
 	p := Pass{
 		At:      r.now,
 		Kind:    kind,
@@ -1424,6 +1430,9 @@ func (r *run) pass(kind PassKind) {
 		// Opening the lifecycle releases its carried phase workers and, under an open
 		// document gate, its first worker starts. Re-read in this pass without releasing
 		// rows twice (native startMidPhaseMembers and promoteHolds' opened round).
+		if r.shaped && r.rule.dispatchRank {
+			r.frozenRankRound++
+		}
 		r.readPassLine(&p)
 		if r.incomplete != nil {
 			return

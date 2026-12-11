@@ -248,6 +248,9 @@ type issueRun struct {
 	// frozenConflicts holds each PR's retained head, confirmation, ask and read stamp,
 	// scoped to its task, run stage and membership generation.
 	frozenConflicts map[raw.PullKey]frozenConflictState
+	// frozenChildrenReturn is D's owed-start provenance after a started parent's
+	// children stop its phase. It leaves shared wait-release and due-time state alone.
+	frozenChildrenReturn frozenChildrenReturn
 	// gen is the generation of the running piece: a fact the piece placed is stale once a wait
 	// stops the piece and the generation moves.
 	gen uint64

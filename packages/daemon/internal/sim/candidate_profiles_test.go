@@ -1556,6 +1556,260 @@ func TestCandidateRecordedPolicyMembershipGeneration(t *testing.T) {
 	}
 }
 
+func TestCandidateRecordedPolicyRankCoversOwedLinkWaiter(t *testing.T) {
+	t.Parallel()
+	waiter := fixtureIssue(t, "ACME-1", "10:00",
+		work(t, phase.Planning, "10:00", "10:30"),
+		work(t, phase.Accepting, "10:30", "11:00"),
+		work(t, phase.Implementing, "11:00", "12:00"))
+	// Unbound acceptance gives the slot back before this link begins, so the
+	// implementing start owes a row without carrying a wait-release mark.
+	waiter.BlockedBy = []window.BlockLink{{Blocker: "ACME-2", From: at(t, "10:45"), To: at(t, "12:00")}}
+	next := fixtureIssue(t, "ACME-3", "11:00", work(t, phase.Planning, "11:00", "12:00"))
+	w := fixtureWindow(t, 1, waiter, fixtureIssue(t, "ACME-2", "09:00"), next)
+	w.RankReads = []window.RankRead{
+		frozenRankReadFixture(t, "08:00", "11:00", nil, nil, []string{"ACME-1"}, []string{"ACME-1"}),
+		frozenRankReadFixture(t, "11:00", "12:00", nil, []string{"ACME-1"}, []string{"ACME-3"}, []string{"ACME-3"}),
+		frozenRankReadFixture(t, "12:00", "", nil, []string{"ACME-1"}, nil, []string{"ACME-1"}),
+	}
+	got := runFrozenRankFixture(t, w)
+	requireIssues(t, got, map[string]IssueResult{
+		"ACME-1": ran(t, "10:00", []string{"10:00-10:30", "12:00-13:00"}, "13:00"),
+		"ACME-2": ran(t, "", nil, ""),
+		"ACME-3": ran(t, "11:00", []string{"11:00-12:00"}, "12:00"),
+	})
+}
+
+func TestCandidateRecordedPolicyRankOrdersParentAtChildrenReturn(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"retained decision", "no-route fallback"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			w := childrenWaitFixture(t)
+			w.Caps[0].Cap = 1
+			w.Issues["ACME-3"] = fixtureIssue(t, "ACME-3", "10:00",
+				work(t, phase.Accepting, "10:00", "11:30"), work(t, phase.Planning, "11:30", "12:30"))
+			w.RankReads = []window.RankRead{
+				frozenRankReadFixture(t, "08:00", "11:00", nil, nil, []string{"ACME-1", "ACME-3"}, []string{"ACME-1", "ACME-3"}),
+				frozenRankReadFixture(t, "11:00", "11:30", nil, nil, []string{"ACME-2"}, []string{"ACME-2"}),
+				frozenRankReadFixture(t, "11:30", "12:00", []string{"ACME-2"}, []string{"ACME-3"}, nil, []string{"ACME-3"}),
+				frozenRankReadFixture(t, "12:00", "13:00", nil, []string{"ACME-3", "ACME-1"}, nil, []string{"ACME-1", "ACME-3"}),
+				frozenRankReadFixture(t, "13:00", "", nil, []string{"ACME-1"}, nil, []string{"ACME-1"}),
+			}
+			if mode == "no-route fallback" {
+				w.RankReads = []window.RankRead{{From: w.From, Evidence: "neutral no-route state", Unread: frozenRankReasonNoRoute}}
+			}
+			got := runFrozenRankFixture(t, w)
+			requireIssues(t, got, map[string]IssueResult{
+				"ACME-1": ran(t, "10:00", []string{"10:00-11:00", "13:00-16:00"}, "16:00"),
+				"ACME-2": ran(t, "11:00", []string{"11:00-12:00"}, "12:00"),
+				"ACME-3": ran(t, "10:00", []string{"12:00-13:00"}, "13:00"),
+			})
+		})
+	}
+}
+
+func TestCandidateRecordedPolicyRankDefersQueuedTreeParentReturn(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"retained decision", "no-route fallback", "slotless parent"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			w := childrenWaitFixture(t)
+			w.From, w.TickInterval = at(t, "09:30"), 0
+			root := fixtureIssue(t, "ACME-5", "08:00",
+				work(t, phase.Planning, "09:00", "13:30"), work(t, phase.Accepting, "13:30", "19:00"))
+			root.Gates = openedGate(t, "08:00")
+			root.Timeline.Entries = []window.Entry{{At: at(t, "08:00"), Tree: root.Key, Generation: 1,
+				Trees: []window.TreeAt{
+					{At: at(t, "11:15"), Tree: "ACME-9", Generation: 2},
+					{At: at(t, "11:30"), Tree: root.Key, Generation: 3},
+				}}}
+			root.Timeline.Slots = []window.SlotSpan{{Start: at(t, "09:00")}}
+			putNativeHandover(t, root, "11:30", "ACME-9", "")
+			parent := w.Issues["ACME-1"]
+			// Only the root changes membership; its stopped member keeps the
+			// same tree and native generation throughout the queued interval.
+			parent.Timeline.Entries = entered(t, root.Key, "10:00")
+			if mode == "slotless parent" {
+				parent.Timeline.Segments = []window.WorkSegment{
+					work(t, phase.Planning, "10:00", "10:30"),
+					work(t, phase.Accepting, "10:30", "14:30"),
+				}
+				parent.Timeline.Leaves[0].At = at(t, "14:30")
+			}
+			w.Issues["ACME-2"].Timeline.Entries = entered(t, "ACME-9", "11:00")
+			former := fixtureIssue(t, "ACME-9", "08:00")
+			former.Gates = openedGate(t, "08:00")
+			other := fixtureIssue(t, "ACME-6", "08:00",
+				work(t, phase.Accepting, "09:00", "12:30"), work(t, phase.Planning, "12:30", "13:30"))
+			other.Timeline.Entries = entered(t, other.Key, "08:00")
+			w.Issues[root.Key], w.Issues[former.Key], w.Issues[other.Key] = root, former, other
+			w.Caps = append(w.Caps, window.CapAt{At: at(t, "12:15"), Cap: 1})
+			w.RankReads = []window.RankRead{
+				frozenRankReadFixture(t, "09:30", "11:00", []string{root.Key}, nil, []string{parent.Key}, []string{parent.Key}),
+				frozenRankReadFixture(t, "11:00", "11:30", []string{root.Key}, nil, []string{"ACME-2"}, []string{"ACME-2"}),
+				{From: at(t, "11:30"), To: at(t, "13:00"), Evidence: "neutral unread rank while the root is queued", Unread: "rank read pending"},
+				frozenRankReadFixture(t, "13:00", "13:30", []string{root.Key}, []string{other.Key}, []string{root.Key}, []string{other.Key}),
+				frozenRankReadFixture(t, "13:30", "14:30", nil, []string{other.Key, parent.Key}, nil, []string{parent.Key, other.Key}),
+				frozenRankReadFixture(t, "14:30", "", nil, []string{parent.Key}, nil, []string{parent.Key}),
+			}
+			parentSlot, parentDone, otherSlot, otherDone := "14:30-17:30", "17:30", "13:30-14:30", "14:30"
+			if mode == "no-route fallback" {
+				// Spare capacity makes an incorrect same-promotion-round start
+				// observable, rather than merely hiding it behind the cap.
+				w.Caps[1].Cap = 3
+				w.RankReads = append(w.RankReads[:3],
+					window.RankRead{From: at(t, "13:00"), Evidence: "neutral no-route state after queuing", Unread: frozenRankReasonNoRoute})
+				parentSlot, parentDone, otherSlot, otherDone = "13:30-16:30", "16:30", "13:00-14:00", "14:00"
+			}
+			parentSlots := []string{"10:00-11:00", parentSlot}
+			if mode == "slotless parent" {
+				// Unbound acceptance needs no slot, so only the independent-start
+				// exclusion prevents the promotion round from resuming this parent.
+				w.RankReads[4] = frozenRankReadFixture(t, "13:30", "", nil, []string{other.Key}, nil, []string{other.Key})
+				w.RankReads = w.RankReads[:5]
+				parentSlots, parentDone = []string{"10:00-10:30"}, "17:00"
+			}
+			got := runFrozenRankFixture(t, w)
+			requireIssues(t, got, map[string]IssueResult{
+				parent.Key: ran(t, "10:00", parentSlots, parentDone),
+				"ACME-2":   ran(t, "11:00", []string{"11:00-12:00"}, "12:00"),
+				root.Key:   ran(t, "", []string{"09:30-13:30"}, "19:00"),
+				other.Key:  ran(t, "", []string{otherSlot}, otherDone),
+				former.Key: ran(t, "", nil, ""),
+			})
+		})
+	}
+}
+
+func TestCandidateRecordedPolicyRankRefusesUnprovedNativeChildrenReturn(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, tree, state, rank, context string
+		generation                       uint64
+	}{
+		{"untied no-route", "ACME-9", "", "no-route", "current native generation 2 tree ACME-9", 2},
+		{"retained decision", "ACME-9", "", "decision", "current native generation 2 tree ACME-9", 2},
+		{"same-tree generation fence", "ACME-1", "", "no-route", "current native generation 2 tree ACME-1", 2},
+		{"tree-only fence", "ACME-9", "", "no-route", "current native generation 1 tree ACME-9", 0},
+		{"unanchored fence", "ACME-9", "unanchored", "no-route", "current native generation 0 tree ACME-9", 0},
+		{"unread does not read provenance", "ACME-9", "", "unread", "", 2},
+		{"expired does not read provenance", "ACME-9", "", "expired", "", 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := childrenWaitFixture(t)
+			parent := w.Issues["ACME-1"]
+			parent.Timeline.Entries = []window.Entry{{
+				At: at(t, "10:00"), Tree: parent.Key, Generation: 1,
+				Trees: []window.TreeAt{{At: at(t, "12:30"), Tree: row.tree,
+					Generation: row.generation, GenerationState: row.state}},
+			}}
+			parent.Status = append(parent.Status, window.StatusAt{At: at(t, "12:30"), Status: "todo"})
+			w.Issues["ACME-2"].Timeline.Entries = entered(t, parent.Key, "11:00")
+			root := fixtureIssue(t, "ACME-9", "08:00")
+			root.Gates = openedGate(t, "08:00")
+			w.Issues[root.Key] = root
+			read := window.RankRead{From: at(t, "13:00"), Evidence: "neutral rank after native membership fence",
+				Unread: frozenRankReasonNoRoute}
+			switch row.rank {
+			case "decision", "expired":
+				read = frozenRankReadFixture(t, "13:00", "", nil, nil, []string{parent.Key}, []string{parent.Key})
+				if row.rank == "expired" {
+					read.Decision.HiddenInputs = true
+					read.Decision.RequestedAt = at(t, "12:00")
+				}
+			case "unread":
+				read.Unread = "rank read pending"
+			}
+			w.RankReads = []window.RankRead{
+				frozenRankReadFixture(t, "08:00", "11:00", nil, nil, []string{parent.Key}, []string{parent.Key}),
+				frozenRankReadFixture(t, "11:00", "12:00", nil, nil, []string{"ACME-2"}, []string{"ACME-2"}),
+				{From: at(t, "12:00"), To: at(t, "13:00"), Evidence: "neutral unread rank across native adoption", Unread: "rank read pending"},
+				read,
+			}
+			got, err := Run(w, Options{Admission: "legion-v26.134.1", Merge: "recorded", Priority: "rank", Seed: 1})
+			if row.context == "" {
+				if err != nil {
+					t.Fatalf("held rank read irrelevant return provenance: %v", err)
+				}
+				if want := ran(t, "10:00", []string{"10:00-11:00"}, ""); !reflect.DeepEqual(got.Issues[parent.Key], want) {
+					t.Fatalf("held rank promoted a fenced parent: %s", showIssue(got.Issues[parent.Key]))
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "rank-decision ACME-1: missing-current-generation-return-provenance") ||
+				!strings.Contains(err.Error(), row.context) ||
+				!strings.Contains(err.Error(), "admission/owed-start or awaiting_children return") {
+				t.Fatalf("native fence did not refuse the specific missing provenance: error=%v parent=%s",
+					err, showIssue(got.Issues[parent.Key]))
+			}
+			if !reflect.DeepEqual(got, Result{}) {
+				t.Fatalf("unproved native return produced a numeric result: %+v", got)
+			}
+		})
+	}
+	t.Run("qualified current-generation admission and return", func(t *testing.T) {
+		t.Parallel()
+		w := childrenWaitFixture(t)
+		parent := w.Issues["ACME-1"]
+		parent.Timeline.Entries = []window.Entry{{At: at(t, "10:00"), Tree: parent.Key,
+			Generation: 2, Source: "native-next-change"}}
+		w.Issues["ACME-2"].Timeline.Entries = entered(t, parent.Key, "11:00")
+		w.RankReads = []window.RankRead{
+			frozenRankReadFixture(t, "08:00", "11:00", nil, nil, []string{parent.Key}, []string{parent.Key}),
+			frozenRankReadFixture(t, "11:00", "12:00", nil, nil, []string{"ACME-2"}, []string{"ACME-2"}),
+			frozenRankReadFixture(t, "12:00", "", nil, []string{parent.Key}, nil, []string{parent.Key}),
+		}
+		got := runFrozenRankFixture(t, w)
+		requireIssues(t, got, map[string]IssueResult{
+			parent.Key: ran(t, "10:00", []string{"10:00-11:00", "12:00-15:00"}, "15:00"),
+			"ACME-2":   ran(t, "11:00", []string{"11:00-12:00"}, "12:00"),
+		})
+	})
+}
+
+func TestCandidateRecordedPolicyRankRefusesTiedChildrenReturns(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"retained decision", "no-route fallback"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			var issues []*window.Issue
+			for _, pair := range [][2]string{{"ACME-1", "ACME-2"}, {"ACME-3", "ACME-4"}} {
+				parent := fixtureIssue(t, pair[0], "10:00", work(t, phase.Planning, "10:00", "14:00"))
+				parent.Gates = openedGate(t, "10:00")
+				child := fixtureIssue(t, pair[1], "11:00", work(t, phase.Planning, "11:00", "12:00"))
+				child.Parents = []window.ParentLink{{Parent: parent.Key, From: at(t, "11:00")}}
+				issues = append(issues, parent, child)
+			}
+			w := fixtureWindow(t, 2, issues...)
+			w.To = at(t, "12:30")
+			readOrder := frozenRankReadFixture(t, "12:01", "", nil,
+				[]string{"ACME-1", "ACME-3"}, nil, []string{"ACME-1", "ACME-3"})
+			if mode == "no-route fallback" {
+				readOrder.Decision, readOrder.Unread = nil, frozenRankReasonNoRoute
+			}
+			// Hold promotion across both child completions so the next rank
+			// read must compare both owed starts created at the same instant.
+			w.RankReads = []window.RankRead{
+				frozenRankReadFixture(t, "08:00", "11:00", nil, nil, []string{"ACME-1", "ACME-3"}, []string{"ACME-1", "ACME-3"}),
+				frozenRankReadFixture(t, "11:00", "12:00", nil, nil, []string{"ACME-2", "ACME-4"}, []string{"ACME-2", "ACME-4"}),
+				{From: at(t, "12:00"), To: at(t, "12:01"), Evidence: "neutral unread state across both returns", Unread: "rank read pending"},
+				readOrder,
+			}
+			got, err := Run(w, Options{Admission: "legion-v26.134.1", Merge: "recorded", Priority: "rank", Seed: 1})
+			if err == nil || !strings.Contains(err.Error(), "unknown-returned-tie-order") ||
+				!strings.Contains(err.Error(), "ACME-1") || !strings.Contains(err.Error(), "ACME-3") ||
+				!strings.Contains(err.Error(), at(t, "12:00").Format(time.RFC3339Nano)) {
+				t.Fatalf("missing owed-row order did not refuse with both return keys and time: %v", err)
+			}
+			if !reflect.DeepEqual(got, Result{}) {
+				t.Fatalf("unread owed-row order returned a numeric result: %+v", got)
+			}
+		})
+	}
+}
+
 func TestCandidateRecordedPolicyReturnedEntryTieOrder(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"native zero-ID order", "wrong key order", "no-route fallback"} {

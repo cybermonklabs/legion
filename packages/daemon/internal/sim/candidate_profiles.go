@@ -185,6 +185,10 @@ func (r *run) applyFrozenRank(p *Pass) {
 	}
 	if rr.Unread != "" {
 		if rr.Unread == frozenRankReasonNoRoute {
+			if !r.requireFrozenChildrenReturn(line) {
+				p.Line = nil
+				return
+			}
 			p.Line = eligibleFrozenRank(r.lineBeforeRankFrozen(line))
 			return
 		}
@@ -221,6 +225,10 @@ func (r *run) applyFrozenRank(p *Pass) {
 		p.Line = nil
 		return
 	}
+	if !r.requireFrozenChildrenReturn(line) {
+		p.Line = nil
+		return
+	}
 	if !coversWaitingFrozen(d.Waiting, line) {
 		p.Line = nil
 		return
@@ -253,7 +261,99 @@ func (r *run) frozenRankHolds(iss *issueRun, root string) bool {
 // frozenRankIndependent is work released by an existing row or by a phase that
 // needs none. Neither is a promotion through D's Waiting line.
 func (r *run) frozenRankIndependent(iss *issueRun, state IssueState) bool {
+	if iss.frozenChildrenReturn.fenced || iss.frozenChildrenReturn.stopped && iss.frozenChildrenReturn.at.IsZero() {
+		return false
+	}
 	return (state.Slot || !r.rule.keepsSlotAt(state)) && !r.frozenRankHolds(iss, state.Root)
+}
+
+// frozenChildrenReturn scopes D's awaiting_children provenance to the simulated
+// piece and the native entry's membership. A fence cannot become a wait-release
+// mark through the simulator's shared forWait/givenAt fallback.
+type frozenChildrenReturn struct {
+	stage            *stage
+	pieceGeneration  uint64
+	nativeGeneration uint64
+	tree             string
+	membership       int
+	stopped          bool
+	fenced           bool
+	at               time.Time
+}
+
+// frozenChildrenReturnAt follows D's StopForChildren/ReturnFromChildren: the stop
+// writes no wait-release mark, and the return owes a start at that pass's instant
+// (admit/admit.go:3100-3118, workflow/awaiting_children.go:842-848,919-924).
+func (r *run) frozenChildrenReturnAt(iss *issueRun, waiting string) time.Time {
+	back := &iss.frozenChildrenReturn
+	if !back.stopped && !back.fenced && waiting != WaitChildren {
+		return time.Time{}
+	}
+	stage := iss.current()
+	if (back.stopped || back.fenced) &&
+		(back.stage != stage || back.pieceGeneration != iss.gen || iss.running || iss.slot) {
+		*back = frozenChildrenReturn{}
+	}
+	if !back.stopped && !back.fenced && waiting != WaitChildren || iss.running || iss.standsAtAdmitted() {
+		return time.Time{}
+	}
+	tree := r.treeOf(iss)
+	nativeGeneration := frozenStageGeneration(stage, r.now)
+	membership := 0
+	if stage != nil && stage.entry != nil {
+		for _, moved := range stage.entry.Trees {
+			if moved.At.After(r.now) {
+				break
+			}
+			membership++
+		}
+	}
+	if back.stopped && (back.nativeGeneration != nativeGeneration || back.tree != tree || back.membership != membership) {
+		back.stopped, back.fenced, back.at = false, true, time.Time{}
+	}
+	if back.fenced {
+		return time.Time{}
+	}
+	if r.treeStopped(tree) {
+		return back.at
+	}
+	_, held := r.startedHold(iss, tree)
+	if waiting == WaitChildren && held {
+		*back = frozenChildrenReturn{
+			stage: stage, pieceGeneration: iss.gen, nativeGeneration: nativeGeneration,
+			tree: tree, membership: membership, stopped: true,
+		}
+	} else if back.stopped && back.at.IsZero() && !held &&
+		(waiting == "" || waiting == WaitLink) && r.frozenRankRound == 0 {
+		back.at = r.now
+	}
+	return back.at
+}
+
+// requireFrozenChildrenReturn is read only by an active retained decision or
+// no-route ordering, never by an unread or expired rank hold.
+func (r *run) requireFrozenChildrenReturn(line []IssueState) bool {
+	for _, state := range line {
+		iss := r.issues[state.Key]
+		back := &iss.frozenChildrenReturn
+		if !back.fenced {
+			continue
+		}
+		if r.incomplete == nil {
+			r.incomplete = &window.UnreadableInput{
+				Kind: "rank-decision", Subject: iss.key,
+				Reason: "missing-current-generation-return-provenance",
+				Detail: fmt.Sprintf("Saved native generation %d tree %s expired. "+
+					"At %s, the saved entry reads current native generation %d tree %s. "+
+					"Current-generation admission/owed-start or awaiting_children return evidence is missing (time and ID provenance). "+
+					"Shared wait-release fields cannot establish it.",
+					back.nativeGeneration, back.tree, r.now.Format(time.RFC3339Nano),
+					frozenStageGeneration(iss.current(), r.now), r.treeOf(iss)),
+			}
+		}
+		return false
+	}
+	return true
 }
 
 // frozenRankLine reads D's Waiting after this pass's releases, independently of
@@ -270,6 +370,18 @@ func (r *run) frozenRankLine() []IssueState {
 			continue
 		}
 		waiting, _ := r.heldOf(iss)
+		returnedAt := r.frozenChildrenReturnAt(iss, waiting)
+		// A queued tree cannot return an awaiting_children member, and
+		// opening it cannot do so in a later promotion round of this pass.
+		if iss.frozenChildrenReturn.stopped && returnedAt.IsZero() {
+			continue
+		}
+		if iss.frozenChildrenReturn.fenced {
+			// Preserve the unresolved issue's identity, not an inferred native
+			// part, wait or time. An active rank read must request its provenance.
+			line = append(line, IssueState{Key: iss.key})
+			continue
+		}
 		switch waiting {
 		case "":
 			if !candidate {
@@ -290,7 +402,8 @@ func (r *run) frozenRankLine() []IssueState {
 				due && !iss.started && state.Root == iss.key && iss.standsAtAdmitted())
 			if !queued {
 				releasedWait := iss.started && r.rule.keepsSlotAt(state) &&
-					(!state.Slot && iss.forWait || state.Slot && r.rule.givesBack(state))
+					(!state.Slot && (iss.forWait || waiting == WaitLink && due) ||
+						state.Slot && r.rule.givesBack(state))
 				if !releasedWait {
 					continue
 				}
@@ -306,6 +419,8 @@ func (r *run) frozenRankLine() []IssueState {
 		}
 		if state.Slot && r.rule.givesBack(state) {
 			state.Slot, state.Due = false, r.now
+		} else if !returnedAt.IsZero() {
+			state.Due = returnedAt
 		} else if iss.forWait {
 			state.Due = iss.givenAt
 		}
@@ -342,6 +457,9 @@ func (r *run) returnedIDFrozen(state IssueState) uint8 {
 	iss := r.issues[state.Key]
 	if iss == nil {
 		return frozenReturnedIDUnknown
+	}
+	if !iss.frozenChildrenReturn.at.IsZero() {
+		return frozenReturnedIDOwed
 	}
 	if !iss.slot && iss.forWait || iss.slot && (state.WaitKind == WaitLink || state.WaitKind == WaitChildren) && r.rule.givesBack(state) {
 		return frozenReturnedIDZero
