@@ -607,9 +607,9 @@ describe("the boxes and the send (R9, R11)", () => {
       act(() => markCorrectedPost(client, { ...event, issue_key: KEY }, "alice"));
 
       expect(comments).toHaveBeenCalledTimes(before + 1);
-      expect(cancel.mock.calls.filter(([filters]) => filters?.queryKey?.[0] === "comments")).toEqual(
-        []
-      );
+      expect(
+        cancel.mock.calls.filter(([filters]) => filters?.queryKey?.[0] === "comments")
+      ).toEqual([]);
       expect(query?.promise).toBe(pending);
       expect(query?.state.fetchStatus).toBe("fetching");
       expect(post()?.edited_at).toBe(EDITED_AT);

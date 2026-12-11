@@ -1825,7 +1825,7 @@ const ISSUE_COMMENTS = ["comments", "CORE-1"];
 /** CORE-1's comments as a page that runs the event feed reads them (`commentsPage`). */
 interface CommentsPage {
   /** Each read after the first, out until the row answers it, in the order they went out. */
-  readonly asked: readonly PromiseWithResolvers<CommentWithTrees[]>[];
+  readonly asked: readonly ReturnType<typeof Promise.withResolvers<CommentWithTrees[]>>[];
   readonly client: QueryClient;
   readonly feed: CorrectionFeed;
   /** Unmounts the page and puts back its feed, its stub of the save and its cache. */
@@ -1846,7 +1846,7 @@ interface CommentsPage {
  * reads went out (`reading`) and what each lands. A save of a comment's body is answered at once.
  */
 async function commentsPage(): Promise<CommentsPage> {
-  const asked: PromiseWithResolvers<CommentWithTrees[]>[] = [];
+  const asked: ReturnType<typeof Promise.withResolvers<CommentWithTrees[]>>[] = [];
   let reads = 0;
   const fetchComments = (): Promise<CommentWithTrees[]> => {
     reads += 1;
