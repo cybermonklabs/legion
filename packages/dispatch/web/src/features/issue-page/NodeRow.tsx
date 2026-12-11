@@ -1663,6 +1663,9 @@ export interface SharedNodeRowProps {
    *  `data-node-visibility`, so every view's row says them as the read answered them. */
   readonly state?: string;
   readonly visibility?: string;
+  readonly nodeType?: string;
+  readonly parentId?: string | null;
+  readonly issueKey?: string;
   readonly fold?: {
     readonly folded: boolean;
     readonly summary: string;
@@ -1715,6 +1718,9 @@ export function SharedNodeRow({
   onFocus,
   state,
   visibility,
+  nodeType,
+  parentId,
+  issueKey,
   fold,
 }: SharedNodeRowProps): ReactNode {
   const row = useRef<HTMLDivElement | null>(null);
@@ -1730,9 +1736,12 @@ export function SharedNodeRow({
       className="relative grid min-w-0 grid-cols-[24px_minmax(0,1fr)_auto] gap-x-2 pb-4 outline-none [overflow-wrap:anywhere]"
       data-node-id={nodeId}
       data-node-layout={reserved ? "reserved-lines" : "inline-attribution"}
+      data-node-issue={issueKey}
       data-node-row=""
       data-node-state={state}
+      data-node-type={nodeType}
       data-node-visibility={visibility}
+      data-parent-id={parentId ?? undefined}
       onFocus={onFocus}
       onPointerDown={press}
       ref={row}
@@ -1796,7 +1805,7 @@ export function SharedNodeRow({
         <div
           className={`flex min-w-0 flex-wrap items-start gap-x-2 text-xs leading-4 ${reserved ? "min-h-10" : "col-span-2 row-start-3"}`}
           data-node-status=""
-          role="status"
+          role={status !== undefined && status !== null && status !== false ? "status" : undefined}
         >
           <NodeMarks marks={marks} place="state-line" />
           {status}
