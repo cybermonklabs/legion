@@ -179,36 +179,43 @@ func launchAdapterLink(path, target string) error {
 
 // buildLaunchAdapter builds the launch adapter from this checkout as `legion` in a directory of its
 // own under work, which the runtime puts first on every role's PATH (the directory of Tools.Legion),
-// and gives every role the run's node there (linkRoleNode).
+// and gives every role the run's node and jj there (linkRoleTools).
 func buildLaunchAdapter(t *testing.T, root, work string) string {
 	t.Helper()
 	binary := buildTestdataMain(t, root, "launch-adapter", filepath.Join(work, "adapter", "legion"))
-	linkRoleNode(t, filepath.Dir(binary))
+	linkRoleTools(t, filepath.Dir(binary))
 	return binary
 }
 
-// linkRoleNode gives every role the run's node, as the worker image gives a pod's: a start wrapper's
-// plugin check runs `node`, which a role finds on the PATH its pod is told, the directory of
-// Tools.Legion first and then the image's directories (sandbox's podPath), where the worker image
-// keeps its node. A host whose node is in none of the image's directories that a host has
-// (/usr/local/bin, /usr/bin, /bin), as a builds Job's under /opt/node/bin, gets a link to it in dir,
-// the adapter's own directory, which leads that PATH. The link is a file of the driver's, and the
-// adapter rewrites nothing for it.
-func linkRoleNode(t *testing.T, dir string) {
+// roleImageDirs are the worker image's directories that a role's PATH names after the directory of
+// Tools.Legion (sandbox's podPath).
+var roleImageDirs = []string{"/opt/legion/bin", "/opt/omp/bin", "/opt/codegraph/bin", "/usr/local/bin", "/usr/bin", "/bin"}
+
+// linkRoleTools gives every role the run's node and jj, as the worker image gives a pod's: a start
+// wrapper's plugin check runs `node`, and the worker-shim's adoption of a phase task's working copy
+// runs `jj`, each found on the PATH the role's pod is told, the directory of Tools.Legion first and
+// then the image's directories (roleImageDirs). A host that keeps a tool in none of those
+// directories, as a builds Job keeps its node under /opt/node/bin and a GitHub-hosted runner keeps
+// the jj install-jj gives it outside them, gets a link to it in dir, the adapter's own directory,
+// which leads that PATH. A link is a file of the driver's, and the adapter rewrites nothing for it.
+func linkRoleTools(t *testing.T, dir string) {
 	t.Helper()
-	for _, image := range []string{"/usr/local/bin/node", "/usr/bin/node", "/bin/node"} {
-		if _, err := os.Stat(image); err == nil {
-			return
+tools:
+	for _, tool := range []string{"node", "jj"} {
+		for _, image := range roleImageDirs {
+			if _, err := os.Stat(filepath.Join(image, tool)); err == nil {
+				continue tools
+			}
 		}
+		path, err := exec.LookPath(tool)
+		if err != nil {
+			t.Fatalf("no %s in %s, nor on PATH, and a role's PATH finds the image's %s there: %v", tool, strings.Join(roleImageDirs, ", "), tool, err)
+		}
+		if err := os.Symlink(path, filepath.Join(dir, tool)); err != nil {
+			t.Fatalf("link the run's %s %s into %s: %v", tool, path, dir, err)
+		}
+		fmt.Printf("   linked the run's %s %s into %s, the directory that leads every role's PATH\n", tool, path, dir)
 	}
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Fatalf("no node in /usr/local/bin, /usr/bin or /bin, nor on PATH, and a role's PATH finds the image's node there: %v", err)
-	}
-	if err := os.Symlink(node, filepath.Join(dir, "node")); err != nil {
-		t.Fatalf("link the run's node %s into %s: %v", node, dir, err)
-	}
-	fmt.Printf("   linked the run's node %s into %s, the directory that leads every role's PATH\n", node, dir)
 }
 
 // buildTestdataMain builds the standalone main under this package's testdata/<dir> from the

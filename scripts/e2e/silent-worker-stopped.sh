@@ -35,9 +35,9 @@
 # that first passed; its row in .github/e2e-scripts.json gives it 30 minutes.
 #
 # Run it from a checkout on a Linux host with go, git, jj 0.38 or later, awk, bash, node and
-# python3; a role's PATH is the adapter's directory and then the image's, so where node is in none
-# of /usr/local/bin, /usr/bin and /bin the driver links the run's node into the adapter's directory,
-# as
+# python3; a role's PATH is the adapter's directory and then the image's, so where node or jj is in
+# none of the image's directories (/opt/legion/bin, /opt/omp/bin, /opt/codegraph/bin,
+# /usr/local/bin, /usr/bin and /bin) the driver links the run's own into the adapter's directory, as
 #   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 #     bash scripts/e2e/silent-worker-stopped.sh
 # It needs no Oh My Pi and no bun. LEGION_TEST_PG_DSN is required and names the PostgreSQL the

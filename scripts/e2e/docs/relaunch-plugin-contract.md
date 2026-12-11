@@ -44,6 +44,7 @@ The pair the daemon's configuration names (`runtime.kubernetes.plugins`), which 
 
 Every role runs Oh My Pi in an Oh My Pi home and profile of the run's own, with one model stand-in that answers every turn.
 Every role's memory overlay turns Hindsight on at a stand-in of the driver's own, which a row has hold the next recall past the daemon's wait for the turn.
+Every role's Dispatch URL names a front of the driver's own over the rig's Dispatch board stand-in (`dispatch_board_test.go`): it answers the reads the real plugins make beside the rig's work, `whoami`, open asks, delivered answers and an issue's references, graph and coverage, as Dispatch answers them for a board that holds no ask, answer, document or reference, and hands every other request to the board, which fails the test on a route it does not serve.
 With `prompt_failure_limit` at 1, that one acknowledged prompt that starts no turn retires the process, and the retirement keeps the claim's session, so its relaunch is a Resume of that session.
 The rig's NATS comes from `internal/testnats`, which holds the server to nats-server 2.15.3 or later: on a host with Docker it starts `testnats.Image`, and elsewhere both `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL` name a server of 2.15.3 or later.
 The driver prints the version of the server it connected to.
@@ -78,7 +79,7 @@ Each runs as a subtest of its own, so a row that fails does not keep the next fr
 
 ## Prerequisites
 
-It runs on a Linux host with `go`, `git`, `jj` 0.38 or later, `awk`, `tar`, `python3`, `bun` (after `bun install --frozen-lockfile` at the checkout's root), `node` and `/usr/bin/flock`: a role's `PATH` is the one its pod is told, the launcher's directory and then the image's, so where `node` is in none of `/usr/local/bin`, `/usr/bin` and `/bin` (a `builds` Job keeps it under `/opt/node/bin`), the driver links the run's `node` into the adapter's own directory, which leads that `PATH`; the start wrapper names `flock` by its path.
+It runs on a Linux host with `go`, `git`, `jj` 0.38 or later, `awk`, `tar`, `python3`, `bun` (after `bun install --frozen-lockfile` at the checkout's root), `node` and `/usr/bin/flock`: a role's `PATH` is the one its pod is told, the launcher's directory and then the image's, so where `node` or `jj` is in none of the image's directories, `/opt/legion/bin`, `/opt/omp/bin`, `/opt/codegraph/bin`, `/usr/local/bin`, `/usr/bin` and `/bin` (a `builds` Job keeps its `node` under `/opt/node/bin`, and a GitHub-hosted runner its `jj` outside them), the driver links the run's own into the adapter's own directory, which leads that `PATH`; the start wrapper names `flock` by its path.
 `LEGION_OMP_PATH` is required and names the Oh My Pi every role runs, an absolute executable; the script exports it as `LEGION_TEST_OMP`, the name the driver reads.
 `LEGION_TEST_PG_DSN` is required and names the PostgreSQL the daemon migrates and runs on, on a loopback host.
 The run's work directory, the driver's `TMPDIR`, must be outside `/legion`, `/opt/legion` and `/var/run/legion`: the adapter moves every path under those, and the driver refuses to start where its own files would be one, so a Legion issue pod, whose `TMPDIR` is under `/legion`, does not run it.

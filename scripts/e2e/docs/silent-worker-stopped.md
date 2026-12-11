@@ -83,7 +83,7 @@ A send that reached the daemon's wire between the last refusal and the turn's st
 
 ## Prerequisites
 
-It runs on a Linux host with `go`, `git`, `jj` 0.38 or later, `awk`, `python3` and `node`: the rig makes its issue workspace with `jj`, and the shim adopts the working copy for each issue's phase task with it; a role's `PATH` is the one its pod is told, the launcher's directory and then the image's, so where `node` is in none of `/usr/local/bin`, `/usr/bin` and `/bin`, the driver links the run's `node` into the adapter's own directory, which leads that `PATH`.
+It runs on a Linux host with `go`, `git`, `jj` 0.38 or later, `awk`, `python3` and `node`: the rig makes its issue workspace with `jj`, and the shim adopts the working copy for each issue's phase task with it; a role's `PATH` is the one its pod is told, the launcher's directory and then the image's, so where `node` or `jj` is in none of the image's directories, `/opt/legion/bin`, `/opt/omp/bin`, `/opt/codegraph/bin`, `/usr/local/bin`, `/usr/bin` and `/bin` (a GitHub-hosted runner keeps its `jj` outside them), the driver links the run's own into the adapter's own directory, which leads that `PATH`.
 It needs no Oh My Pi and no bun.
 `LEGION_TEST_PG_DSN` is required and names the PostgreSQL the daemon migrates and runs on, on a loopback host.
 The run's work directory, the driver's `TMPDIR`, must be outside `/legion`, `/opt/legion` and `/var/run/legion`: the adapter moves every path under those, and the driver refuses to start where its own files would be one, so a Legion issue pod, whose `TMPDIR` is under `/legion`, does not run it.
