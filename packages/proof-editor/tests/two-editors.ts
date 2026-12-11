@@ -15,7 +15,9 @@ import { BLOCK_ID_ATTR, createHeadlessProof } from "../src/lib-headless.js";
 import { withDomWindow } from "./dom-window";
 import { textOf } from "./progressive-build-fixture";
 
-const RELAY = "relay";
+/** The origin the relay applies each update with, so an update a replica emits with any other
+ *  origin is a change its own editor made. */
+export const RELAY = "relay";
 
 export interface Room {
   alice: EditorView;
@@ -37,6 +39,9 @@ interface RoomOptions
   /** Rewrites the parsed seed before the relay's document takes it, for a seed stored otherwise
    *  than the editor parses it (`storedAsTheServerStoresIt`). */
   stored?: (parsed: ProseMirrorNode) => ProseMirrorNode;
+  /** Writes to the server's document after the seed and before any editor opens it, as the
+   *  document service writes a document it stores. */
+  store?: (server: Y.Doc) => void;
 }
 
 /**
@@ -165,6 +170,7 @@ export async function withTwoEditors(
     options.stored === undefined ? parsed : options.stored(parsed),
     server.getXmlFragment("prosemirror")
   );
+  options.store?.(server);
   const peers = [
     { name: "alice", doc: new Y.Doc(), access: "edit" },
     { name: "bob", doc: new Y.Doc(), access: "edit" },

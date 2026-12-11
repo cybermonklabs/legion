@@ -704,7 +704,7 @@ func tableCellFields(a TableCellAttrs, v attrVisit) (TableCellAttrs, attrVisit) 
 	visitAttr(&v, def("colspan", 1.0, true), &a.Colspan, coreNumber)
 	visitAttr(&v, def("rowspan", 1.0, true), &a.Rowspan, coreNumber)
 	visitAttr(&v, def("colwidth", nil, true), &a.Colwidth, coreWidths)
-	visitAttr(&v, def("alignment", "left", false).live("none"), &a.Alignment, valueAs[string])
+	visitAttr(&v, def("alignment", "none", false).live("none"), &a.Alignment, valueAs[string])
 	return a, v
 }
 
