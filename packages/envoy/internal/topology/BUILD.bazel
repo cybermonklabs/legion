@@ -29,6 +29,8 @@ go_test(
         "no-sandbox",
         "requires-network",
     ],  # keep
+    # forced-order.sh compiles this package's tests through //packages/envoy/scripts:forced_order_linked_go_srcs.
+    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",

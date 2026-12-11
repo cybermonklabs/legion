@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The topology tests bound each consumer-remake request to 10 seconds and repeat an unanswered
+  request instead of waiting until the test binary's deadline. Tests that must pass a deleted
+  store to the code under test first wait for every running member to apply the removal.
+  A forced-order proof recreates the durable 200 times on one three-member cluster, including
+  a consumer-info request that no member answers while the meta leader still holds the old assignment.
+time: 2026-12-11T16:30:36Z
+custom:
+  Issue: topology-consumer-remake

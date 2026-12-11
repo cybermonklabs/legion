@@ -478,7 +478,8 @@ exports_files(
 # The daemon refuses nats:2.10's server (envoy's natsversion.Refusal), so it has no v2.10.29 run.
 # envoy's runs on the linked server and on v2.15.3 take the hooks' own tests (hooktest), the
 # session consumers' rows (internal/bus), the naming protocol's rows (consumernames) and the
-# listener durable's (cmd/listener), with go test's -timeout at 12 minutes, since every row of
+# listener durable's (cmd/listener), and the linked run also the consumer remake's row
+# (internal/topology), with go test's -timeout at 12 minutes, since every row of
 # internal/bus and consumernames runs on one copy, an R1 cluster and R3: internal/bus took 409 s
 # on the linked server and 392 s on v2.15.3 in run 48123142241 (job 147684657931). A 12-minute
 # package deadline fits the target's 900-second bound when compilation and listing take at most
@@ -554,6 +555,7 @@ harness_test(
         "./consumernames/",
         "./cmd/listener/",
         "./internal/dispatch/legion/",
+        "./internal/topology/",
     ],
     checkout = True,
     data = [
@@ -567,6 +569,7 @@ harness_test(
         "//packages/envoy/internal/dispatch/legion:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
+        "//packages/envoy/internal/topology:all_files",
     ],
     tags = [
         "no-sandbox",
@@ -656,12 +659,15 @@ go_srcs(
     ],
 )
 
-# The linked-server run also compiles the Legion forced-order tests.
+# The linked-server run also compiles the Legion and topology forced-order tests.
 # keep
 go_srcs(
     name = "forced_order_linked_go_srcs",
     testonly = True,
-    deps = ["//packages/envoy/internal/dispatch/legion:legion_test"],
+    deps = [
+        "//packages/envoy/internal/dispatch/legion:legion_test",
+        "//packages/envoy/internal/topology:topology_test",
+    ],
 )
 
 # Job envoy-go (unit envoy-go/natslive-plain): callout-check.sh's proof of the hub behind the NATS

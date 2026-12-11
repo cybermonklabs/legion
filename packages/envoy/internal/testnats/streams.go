@@ -146,8 +146,8 @@ func leaderUnknown(err error) bool {
 	return errors.As(err, &answer) && answer.APIError() != nil && answer.APIError().ErrorCode == clusterNotAvailable
 }
 
-// readLost reports whether a read of the stream came to nothing UpdateStream can use: no answer
-// within its wait, or the server's 503 with no leader (leaderUnknown).
+// readLost reports whether a request came to nothing a sender can use, so it can be sent again:
+// no answer within its wait, or the server's 503 with no leader (leaderUnknown).
 func readLost(err error) bool {
 	return errors.Is(err, natsgo.ErrTimeout) || errors.Is(err, context.DeadlineExceeded) || leaderUnknown(err)
 }
@@ -633,6 +633,21 @@ type infoRead[T any] struct {
 }
 
 func (r infoRead[T]) String() string { return fmt.Sprintf("%s (%v)", r.describe(r.info), r.err) }
+
+// AwaitReply sends a fixture's request until it is answered, and returns the answer's error, nil
+// for a success. send makes one send, each request of it bounded by the wait it is given
+// (readWait), also where one send makes several requests, as nats.go's AddConsumer reads the
+// consumer before it creates it. A send that drew no answer within that wait, or the 503 with error
+// code 10008 a member answers while it knows no leader of the meta group or of the stream's or
+// consumer's own group (readLost), is sent again. Every other answer, a refusal among them, ends the
+// wait and is returned as it came. The wait's one bound is the test's deadline (until).
+func AwaitReply(t testing.TB, what string, send func(time.Duration) error) error {
+	t.Helper()
+	return until(t, boundOf(t), what+" to be answered", func() (error, bool) {
+		err := send(readWait)
+		return err, !readLost(err)
+	})
+}
 
 // awaitInfo reads an info, until the end of a wait on a server's own fact (until, testDeadline),
 // until a read succeeds and done holds for it, and returns that info. Each caller bounds its read

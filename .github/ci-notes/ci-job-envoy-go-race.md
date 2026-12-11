@@ -4,7 +4,7 @@
 
 The `envoy-go-race/forced-order` unit runs four targets from `packages/envoy/scripts/BUILD.bazel`.
 `forced_order_test` runs the refusal harness.
-`forced_order_linked_test` runs `forced-order.sh` on `./internal/testnats/hooktest/`, `./internal/bus/`, `./consumernames/`, `./cmd/listener/` and `./internal/dispatch/legion/` against the nats-server version the workspace links.
+`forced_order_linked_test` runs `forced-order.sh` on `./internal/testnats/hooktest/`, `./internal/bus/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/` against the nats-server version the workspace links.
 `forced_order_v2_15_3_test` runs hooktest, `./internal/bus/`, `./consumernames/` and listener against v2.15.3.
 `forced_order_v2_10_29_test` runs hooktest and `./consumernames/` against v2.10.29 and retains its `exclusive` tag because that server writes consumer state in place.
 The session consumers and the listener refuse 2.10.29, so the v2.10.29 target runs neither `internal/bus` nor listener.
@@ -26,6 +26,10 @@ The rig opens its database through `storetest.Open`, so the forced-order job sta
 It sets `DISPATCH_TEST_DATABASE_URL`, which the `test:ci` configuration in `.bazelrc` supplies to Bazel's tests.
 The job reads the service settings back and checks the connection ceiling before the tests run.
 An absent database must not turn this proof into skipped tests.
+
+The linked target is also the runner for `TestForcedOrderTheRemakeSendsAgainTheConsumerReadNoMemberAnswers` in `internal/topology/remake_forced_order_test.go`.
+It makes Dispatch's durable again 200 times on one three-member hub, and in one early cycle holds the meta leader's apply (`meta.apply`) of a decoy consumer's assignment, so that no member answers `AddConsumer`'s read of the durable after its delete.
+The target declares the topology package's `all_files`, and `forced_order_linked_go_srcs` depends on `topology_test`, whose visibility admits the scripts package.
 
 The linked and v2.15.3 targets set Go's timeout with `-timeout 12m`.
 The other targets keep the 10-minute `GO_TEST_TIMEOUT`.
