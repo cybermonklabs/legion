@@ -281,6 +281,7 @@ go_test(
         "//packages/daemon/internal/capabilities/capabilitiestest",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudebridge",
+        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/controller",
         "//packages/daemon/internal/daemon",
