@@ -1285,13 +1285,27 @@ func requireUnchanged(t *testing.T, before, after map[string]storeReading, why s
 			t.Fatalf("%s: %s's configuration changed:\nbefore %+v\nafter  %+v", why, name, b.Config, a.Config)
 		case !b.Created.Equal(a.Created):
 			t.Fatalf("%s: %s was created at %s and now at %s: the stream was made again", why, name, b.Created, a.Created)
-		case b.State.Msgs != a.State.Msgs || b.State.Bytes != a.State.Bytes || b.State.FirstSeq != a.State.FirstSeq || b.State.LastSeq != a.State.LastSeq:
+		case !storedRecordsEqual(b.State, a.State) || b.State.Bytes != a.State.Bytes:
 			t.Fatalf("%s: %s held %d messages, %d bytes, sequences %d..%d and holds %d, %d, %d..%d", why, name,
 				b.State.Msgs, b.State.Bytes, b.State.FirstSeq, b.State.LastSeq, a.State.Msgs, a.State.Bytes, a.State.FirstSeq, a.State.LastSeq)
 		case !maps.Equal(b.Subjects, a.Subjects):
 			t.Fatalf("%s: %s's records per key changed: %v, then %v", why, name, b.Subjects, a.Subjects)
 		}
 	}
+}
+
+// storedRecordsEqual compares the stored message count and sequences of two stream states.
+func storedRecordsEqual(a, b nats.StreamState) bool {
+	if a.Msgs != b.Msgs || a.LastSeq != b.LastSeq {
+		return false
+	}
+	if a.FirstSeq == b.FirstSeq {
+		return true
+	}
+	// nats-server 2.15.3's server/filestore.go recovery sets an empty stream's FirstSeq to LastSeq + 1.
+	return a.Msgs == 0 &&
+		(a.FirstSeq == 0 || a.FirstSeq == a.LastSeq+1) &&
+		(b.FirstSeq == 0 || b.FirstSeq == b.LastSeq+1)
 }
 
 // configEqual compares two configurations as JSON, every field and metadata key among them.
@@ -1336,7 +1350,7 @@ func requireDeclaredAndStamped(t *testing.T, settings streamset.Settings, readin
 				t.Fatalf("%s was created at %s and now at %s: the route made it again", name, b.Created, got.Created)
 			case beforeID != gotID:
 				t.Fatalf("%s's %s was %q and is %q", name, topology.StreamIDMetadataKey, beforeID, gotID)
-			case got.State.Msgs != b.State.Msgs || got.State.FirstSeq != b.State.FirstSeq || got.State.LastSeq != b.State.LastSeq:
+			case !storedRecordsEqual(b.State, got.State):
 				t.Fatalf("%s held %d messages at sequences %d..%d and holds %d at %d..%d", name, b.State.Msgs, b.State.FirstSeq, b.State.LastSeq,
 					got.State.Msgs, got.State.FirstSeq, got.State.LastSeq)
 			case !maps.Equal(b.Subjects, got.Subjects):

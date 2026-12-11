@@ -514,7 +514,7 @@ func (s *stack) requireLowerHeld(id string, before map[string]storeReading, byte
 		switch {
 		case !configEqual(want, got.Config):
 			s.t.Fatalf("lower changed %s beyond its permitted limits:\nwant %+v\ngot  %+v", name, want, got.Config)
-		case !b.Created.Equal(got.Created) || b.State.Msgs != got.State.Msgs || b.State.FirstSeq != got.State.FirstSeq || b.State.LastSeq != got.State.LastSeq:
+		case !b.Created.Equal(got.Created) || !storedRecordsEqual(b.State, got.State):
 			s.t.Fatalf("lower changed %s's stored records: %+v, then %+v", name, b.State, got.State)
 		}
 	}
