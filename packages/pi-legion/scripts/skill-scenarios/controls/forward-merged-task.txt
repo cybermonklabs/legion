@@ -1,0 +1,5 @@
+# ctl-merged-task (W14): root reporting only when the pull request already merged before the open retro started.
+# Source: ebadd9e07656 plus the matching report-first live-proof correction recorded in patches/README.md.
+# Keep ordinary beside-merge report-first and its closed-during-run fallback, closed/stacked routes, and MergedHeadApproval.
+patch controls/patches/forward-merged-route.patch
+patch controls/patches/forward-merged-task.patch

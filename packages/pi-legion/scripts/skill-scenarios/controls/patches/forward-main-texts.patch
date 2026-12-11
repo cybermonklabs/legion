@@ -1,0 +1,32 @@
+diff --git a/skills/legion-retro/SKILL.md b/skills/legion-retro/SKILL.md
+--- a/skills/legion-retro/SKILL.md
++++ b/skills/legion-retro/SKILL.md
+@@ -24,3 +24,3 @@
+ 2. **Start the goal check where no acceptance step exists.** Give `task(agent="goal-red-team")` the goal, requirements, plan and work evidence. Use the body and diff with a PR, else the task, reports and default-branch diff. Read its answer with `wait` in step 5.
+-3. **Answer bot threads only with a PR and no reviewer step.** Report a needed fix through step 6, reply and resolve its thread. Otherwise reply `Declined: <reason>` and resolve it. Name each declined node ID and reason in step 7. Also list unconcluded runs with the read time. Retro waits for none of them.
++3. **Answer bot threads only with a PR and no reviewer step.** Reply `Declined: <reason>` on a thread that needs no fix and resolve it. Name each declined node ID and reason in step 7. Also list unconcluded runs with the read time. Retro waits for none of them.
+ 4. **List the learnings.** Write what this issue taught that no skill says yet. It can be a constraint that the spec did not state, or a choice between two working options. It can also be an approach that failed, or reusable code.
+diff --git a/skills/legion-retro/references/report-defects.md b/skills/legion-retro/references/report-defects.md
+--- a/skills/legion-retro/references/report-defects.md
++++ b/skills/legion-retro/references/report-defects.md
+@@ -7,3 +7,2 @@
+-For a bot thread that needs a fix, use the `legion` tool's `report_defect` as step 3 says.
+-After the issue's close, or where its pull request merged into another issue's branch, your task names the tree's root architect's topic: publish each finding there instead.
++After the issue's close, or where its pull request merged into another issue's branch, your task names the tree's root architect's topic: publish each finding there.
+ That architect puts an unmet requirement to the person as one decision.
+@@ -17,3 +16,1 @@
+-- a bot thread that needs a fix, with the thread's URL
+-
+ A name that no run answers, other than a held-back job's, and a check whose `run` is a whole test suite have wrong words.
+@@ -23,10 +20,3 @@
+-## The call and its answer
++## Refusals
+ 
+-1. For a bot thread, give the issue, the defect with its evidence (a file and line, or a command and what it printed), and the last step's head as 40 lower-case hex.
+-   For a defect about a check, give the check's block id.
+-
+-2. An answer of `recorded`, `same` or `joined` gives the defect's id.
+-
+-3. On a bot thread that you reported, reply `Reported as defect <id>: <one line>` with the id of the answer, and resolve the thread with GitHub's `resolveReviewThread`.
+-
+ 4. `DEFECT_ISSUE_CLOSED` is no failed step: the issue closed meanwhile.

@@ -1,0 +1,279 @@
+diff --git a/packages/daemon/internal/prompts/roles/core/common.md b/packages/daemon/internal/prompts/roles/core/common.md
+--- a/packages/daemon/internal/prompts/roles/core/common.md
++++ b/packages/daemon/internal/prompts/roles/core/common.md
+@@ -9,3 +9,3 @@
+ - **No time, cost or attempt cap ends required work:** replan overruns, and let only a person narrow scope.
+-- **A defect is fixed where it is found,** in the change at hand. After the last step passed, `report_defect` sends it to the next change: no deferral. No code has an owner to send a defect to, and a fix needs no leave from another role. An open issue for the defect is no reason to wait. If its holder says that they work on it now, tell them what you need and by when. After that time, fix it yourself, and say so on that issue.
++- **A defect is fixed where it is found,** in the change at hand. No code has an owner to send a defect to, and a fix needs no leave from another role. An open issue for the defect is no reason to wait. If its holder says that they work on it now, tell them what you need and by when. After that time, fix it yourself, and say so on that issue.
+ - **Found work stays with the issue's team.** Fix a blocker in any repository your credentials reach. A defect or missing piece goes in one of the issue's pull requests, in any repository. Open it from that repository's branch, never a fork. Link the pull request on the issue (`dispatch issue-update --issue <KEY> --external-link <url>`). The work ends when none is open. Owners and workers file no Dispatch issue. Divide work into tasks of the issue's plan. Send work outside the plan to the owner. The owner adds a task.
+diff --git a/packages/daemon/internal/prompts/roles/implementer.md b/packages/daemon/internal/prompts/roles/implementer.md
+--- a/packages/daemon/internal/prompts/roles/implementer.md
++++ b/packages/daemon/internal/prompts/roles/implementer.md
+@@ -19,2 +19,2 @@
+-At a retro, follow `skill://legion-retro`. The retro changes no code and returns no work.
++At a retro, follow `skill://legion-retro`. The retro changes no code.
+ 
+@@ -29,3 +29,2 @@
+ - **Retro findings follow the task's route.** Read `skill://legion-retro/references/report-defects.md` before reporting.
+-  It gives the `report_defect` route for an ordinary open issue, beside the merge and after its pull request merged too.
+   It gives the root-architect route after close or a merge into another issue's branch, and the open-sibling pending exception.
+diff --git a/packages/daemon/internal/prompts/roles/architect.md b/packages/daemon/internal/prompts/roles/architect.md
+--- a/packages/daemon/internal/prompts/roles/architect.md
++++ b/packages/daemon/internal/prompts/roles/architect.md
+@@ -107,3 +107,3 @@
+ - **A `defect-reported` notice needs no answer.** The issue's next change carries it. Ask no role to move work back for it.
+-- **A retro finding sent to the root architect is not a `defect-reported` notice.** Put an unmet requirement to the person as one decision. A requirement that another open child of the same parent carries stays pending and goes to no one. The retro moves no work back and holds neither the merge nor the close.
++- **A retro finding sent to the root architect is not a `defect-reported` notice.** Put an unmet requirement to the person as one decision. A requirement that another open child of the same parent carries stays pending and goes to no one.
+ 
+diff --git a/packages/daemon/internal/prompts/roles/merger.md b/packages/daemon/internal/prompts/roles/merger.md
+--- a/packages/daemon/internal/prompts/roles/merger.md
++++ b/packages/daemon/internal/prompts/roles/merger.md
+@@ -18,3 +18,2 @@
+-- **Other defects do not hold the merge.** Report a defect that no check shows and no conflict explains with `report_defect`, then continue merging. The issue's next change carries it; the report starts no change and moves no phase. The merger can report in `merging`, or in `verifying` until its completion of the merged generation is recorded.
+-- **What moves work back.** Return a conflict whose two intents cannot both hold, a required check the change fails while the base passes, a head that approved design news makes stale, or an accepted ancestor that the architect asks you to take back so a child can start. Its reason names that cause and every adjacent defect. Send none of those defects to `report_defect`.
++- **Returns.** Return a fault in the change itself, a conflict whose two intents cannot both hold, a required check the change fails while the base passes, a head that approved design news makes stale, or an accepted ancestor that the architect asks you to take back so a child can start. Its reason names that cause and every adjacent defect. Send none of those defects to `report_defect`.
+ 
+@@ -37,2 +36,2 @@
+-4. **REQUIRED: merge the base forward** as `skill://legion-pr-state/references/merge-the-base.md` says. Fix in the merge what the newer base breaks. Move back only when the intents of both sides cannot hold, and name them.
++4. **REQUIRED: merge the base forward** as `skill://legion-pr-state/references/merge-the-base.md` says. Fix in the merge what the newer base breaks. Move back when the intents of both sides cannot hold, and name them.
+ 5. **REQUIRED: check a base merge two times before you push it.** First do the skill's check of the merged tree. Then give `task(agent="fresh-reader")` the merge's remerge diff and its diff from the first parent. Push as the skill says. Then ask for the new head's results and approvals, a repository rule's included, as its step 7 says. Return to step 1.
+@@ -43,2 +42,2 @@
+-   - The newer base breaks the change: adapt it in a base merge. Return only a required check the change itself fails and the base does not.
++   - The newer base breaks the change: adapt it in a base merge. Return a fault in the change's own logic, including a required check the change itself fails and the base does not.
+ 7. **REQUIRED: merge a GitHub stack one pull request at a time.** The pull requests below yours merge first, through their own issues. Where one has no active owner, ask the architect to start that issue's work again. Or ask it to take yours off the stack. When none below is open, remove the stack with GitHub's `unstack` call. Tell the architect which pull requests it removed, and return to step 1.
+diff --git a/skills/legion-retro/SKILL.md b/skills/legion-retro/SKILL.md
+--- a/skills/legion-retro/SKILL.md
++++ b/skills/legion-retro/SKILL.md
+@@ -8,5 +8,4 @@
+-Report what the change left, and record what it taught. The retro returns no work, and it holds neither the merge nor the close.
++Report what the change left, and record what it taught.
+ 
+ **Done when:**
+-- each defect that you found is recorded with `report_defect` or sent to the architect as step 6 says
+ - the learnings that passed a cross-check, the declined bot threads, the failed CI checks, the smaller findings and the runs still going are one comment on the issue
+@@ -17,2 +16,2 @@
+-The retro commits nothing and pushes nothing. The merger merges the head that the last step passed, and a push would put an unreviewed commit above it. Change no file of the workspace, no branch and no bookmark, and write no handoff. Outside the workspace, write only step 3's replies and resolutions, step 6's reports, step 7's comment, and step 8's `mktemp -d` directory and body. Set no label.
++The retro commits nothing and pushes nothing. The merger merges the head that the last step passed, and a push would put an unreviewed commit above it. Change no file of the workspace, no branch and no bookmark, and write no handoff. Outside the workspace, write only step 3's replies and resolutions, step 6's messages, step 7's comment, and step 8's `mktemp -d` directory and body. Set no label.
+ 
+@@ -35,5 +34,3 @@
+    It gives the report contents, open-sibling pending exception, routes, fields, answers and refusals.
+-   An ordinary open issue uses `report_defect`, beside the merge and after its pull request merged too.
+-   After close or a merge into another issue's branch, use the task's root-architect topic instead.
++   After close or a merge into another issue's branch, use the task's root-architect topic.
+-   Never call `request_backward_move`, and do not wait for an architect's answer.
+ 
+@@ -65,3 +62,3 @@
+ - A read-only diff from the assigned pushed branch, or the reviewed no-PR head, shows no own workspace change.
+-- Each defect is reported. With a PR, its head is the original head or a descendant shown by the merger's recorded forward-merge chain.
++- With a PR, its head is the original head or a descendant shown by the merger's recorded forward-merge chain.
+ - The comment is posted, or your summary says that it had nothing to record.
+diff --git a/skills/legion-retro/references/report-defects.md b/skills/legion-retro/references/report-defects.md
+--- a/skills/legion-retro/references/report-defects.md
++++ b/skills/legion-retro/references/report-defects.md
+@@ -7,3 +7,3 @@
+-While the issue is open, beside the merge too, report each defect with the `legion` tool's `report_defect`.
++For a bot thread that needs a fix, use the `legion` tool's `report_defect` as step 3 says.
+ After the issue's close, or where its pull request merged into another issue's branch, your task names the tree's root architect's topic: publish each finding there instead.
+ That architect puts an unmet requirement to the person as one decision.
+@@ -13,11 +13,7 @@
+-- each requirement that step 2 found unmet, except one another open sibling carries, which stays pending
++A requirement another open sibling carries stays pending.
+ 
+-- a `before_merge` check with no pass at the last step's head, other than a failed `ci_check`, or with a unit suite as its only evidence, with the result that stands
++A failed `ci_check` remains the merger's, as step 1 says.
+ 
+-- a defect that you see in the work, such as a bot thread that needs a fix, with the thread's URL
+-
+-- work that an approved new version of the design makes stale, with that version and the change
+-
+-- a finding that a review named as a defect of the change and that the work did not fix
++- a bot thread that needs a fix, with the thread's URL
+ 
+ A name that no run answers, other than a held-back job's, and a check whose `run` is a whole test suite have wrong words.
+@@ -25,2 +21,1 @@
+-That correction replaces no missing-pass defect above.
+ A smaller finding is no defect, since a defect holds the close: step 7 of the skill records it in the learnings comment.
+@@ -30,8 +25,7 @@
+-1. Give the issue, the defect with its evidence (a file and line, or a command and what it printed), and the last step's head as 40 lower-case hex.
++1. For a bot thread, give the issue, the defect with its evidence (a file and line, or a command and what it printed), and the last step's head as 40 lower-case hex.
+    For a defect about a check, give the check's block id.
+ 
+-2. An answer of `recorded`, `same` or `joined` records the defect for the issue's next change.
+-   The report starts no change and moves no phase.
++2. An answer of `recorded`, `same` or `joined` gives the defect's id.
+ 
+ 3. On a bot thread that you reported, reply `Reported as defect <id>: <one line>` with the id of the answer, and resolve the thread with GitHub's `resolveReviewThread`.
+ 
+diff --git a/skills/legion-pr-state/references/merge-queue.md b/skills/legion-pr-state/references/merge-queue.md
+--- a/skills/legion-pr-state/references/merge-queue.md
++++ b/skills/legion-pr-state/references/merge-queue.md
+@@ -15,2 +15,2 @@
+-| The change's own failure needs a new head | Push it: the push takes the entry out. Enqueue the new head once its required reviews and checks pass, its affected checks are judged there, and the merge window lets it in. A queued head's conflict with the base alone follows the next row. Report any other finding after the last step with `report_defect`: it pushes nothing and takes nothing out. |
++| The change's own failure needs a new head | Push it: the push takes the entry out. Enqueue the new head once its required reviews and checks pass, its affected checks are judged there, and the merge window lets it in. A queued head's conflict with the base alone follows the next row. |
+ | `DIRTY`, `UNMERGEABLE` or the daemon's merge-forward message, for a queued head | None shows a conflict with the base alone. Test the head with `git merge-tree` against the base's tip. A conflict: leave the entry queued. Do not push, dequeue, enqueue or call `request_backward_move`, because a push also removes the entry. Publish the retained entry's queue state and head, the base's SHA and every conflicting file once to the architect's topic. End with a `WAITING` line about that queue entry. A clean tree after `DIRTY` or the message: take nothing out and push nothing. |
+diff --git a/skills/legion-pr-state/references/merge-the-base.md b/skills/legion-pr-state/references/merge-the-base.md
+--- a/skills/legion-pr-state/references/merge-the-base.md
++++ b/skills/legion-pr-state/references/merge-the-base.md
+@@ -78,3 +78,3 @@
+ 2. An unmet requirement, a fault in the change, a conflict the merger cannot resolve or a required check the change itself fails keeps its role's return.
+-   A wording-only finding restarts no completed phase, and a retro finding returns no work.
++   A wording-only finding restarts no completed phase.
+ 3. Any other merge of the base restarts no phase, before or after approval, clean or conflict-resolving.
+diff --git a/skills/legion-pr-state/references/fix-work.md b/skills/legion-pr-state/references/fix-work.md
+--- a/skills/legion-pr-state/references/fix-work.md
++++ b/skills/legion-pr-state/references/fix-work.md
+@@ -103,2 +103,2 @@
+ During retro or merging, a new red starts no fix or pre-retro hold. The merger decides it under its ordinary procedure.
+-Retro reruns no job, returns no work and waits for no repair.
++Retro reruns no job.
+diff --git a/skills/legion-pr-state/references/no-pull-request.md b/skills/legion-pr-state/references/no-pull-request.md
+--- a/skills/legion-pr-state/references/no-pull-request.md
++++ b/skills/legion-pr-state/references/no-pull-request.md
+@@ -58,2 +58,2 @@
+-Read `skill://legion-retro` for the report and no-return procedure.
++Read `skill://legion-retro` for the retro procedure.
+ Read the last step's reported commit. If none exists, do not invent a `Handoff commit:`.
+@@ -65,2 +65,1 @@
+ Omit production-check, carrier and runner message fields where no production check opens.
+-A missing pass is a defect to report through the canonical retro route. Retro returns no work.
+diff --git a/skills/legion-plan-review/references/owner-steps.md b/skills/legion-plan-review/references/owner-steps.md
+--- a/skills/legion-plan-review/references/owner-steps.md
++++ b/skills/legion-plan-review/references/owner-steps.md
+@@ -97,2 +97,2 @@
+ When that retro says to tell the architect, the owner acts on the finding itself.
+-Retro commits nothing, returns no work and waits for no evidence repair.
++Retro commits nothing.
+diff --git a/skills/legion-plan-review/references/task-lifecycle.md b/skills/legion-plan-review/references/task-lifecycle.md
+--- a/skills/legion-plan-review/references/task-lifecycle.md
++++ b/skills/legion-plan-review/references/task-lifecycle.md
+@@ -86,3 +86,3 @@
+ An accepted ancestor that must permit a child follows the existing authorized take-back procedure.
+-The retro itself returns no work. Ask the phase's authorized agent, or use the permitted later release.
++Ask the phase's authorized agent, or use the permitted later release.
+ 
+diff --git a/packages/pi-shared/src/legion-phase-ops.ts b/packages/pi-shared/src/legion-phase-ops.ts
+--- a/packages/pi-shared/src/legion-phase-ops.ts
++++ b/packages/pi-shared/src/legion-phase-ops.ts
+@@ -387,6 +387,6 @@
+   reportDefect:
+-    "report_defect (`issue`, `defect`, `head`, and `check` where the defect is about a check) records a defect of the change of `issue`, found once its task's last step passed: " +
++    "report_defect (`issue`, `defect`, `head`, and `check` where the defect is about a check) records a defect of the change of `issue`: " +
+     "`defect` says what is wrong, with its evidence, `head` is the 40-character lower-case commit the pull request's head stood at when you saw it, " +
+     "and `check` is the block id of the issue's check it is about; the answer is the defect's id, whether the daemon `recorded` it, found it the " +
+-    "`same` as one it holds or `joined` it to one, and `nextChange`, the change that will carry it, and the call moves no phase, so go on with your step. " +
++    "`same` as one it holds or `joined` it to one, and `nextChange`. " +
+     "The daemon refuses it before the issue's last step passed (DEFECT_BEFORE_LAST_STEP), from a role or an issue that may not report it " +
+diff --git a/packages/pi-legion/src/tools.ts b/packages/pi-legion/src/tools.ts
+--- a/packages/pi-legion/src/tools.ts
++++ b/packages/pi-legion/src/tools.ts
+@@ -1050,4 +1050,3 @@
+         "task that names none runs the project's default steps. Legion runs the merge and the retro itself: the pass of the task's last " +
+-        "step starts the merger and the retro together, and the retro moves no work back, holds neither the merge nor the close and, " +
+-        "where the task has no acceptance:owner step, reports a requirement it finds unmet as a defect; a run that started before this " +
++        "step starts the merger and the retro together; a run that started before this " +
+         "release keeps the retro before the merge. Give it before the issue's " +
+diff --git a/packages/daemon/internal/workflow/retro.go b/packages/daemon/internal/workflow/retro.go
+--- a/packages/daemon/internal/workflow/retro.go
++++ b/packages/daemon/internal/workflow/retro.go
+@@ -519,10 +519,9 @@
+ // closed, the merger merges its pull request beside the retro, and the retro moves the issue
+-// nowhere and holds neither the merge nor the close. Its findings go to report_defect, and to the
+-// tree's root architect on topic for a report_defect that answers DEFECT_ISSUE_CLOSED
+-// (openFindingsClause).
++// nowhere and holds neither the merge nor the close. Its findings go to the tree's root
++// architect on topic (findingsClause).
+ func retroBesideMergeTask(stood record.Issue, at Standing, pr *record.PullRequest, topic string) string {
+-	return retroTask(stood, at, pr, openFindingsClause(topic), " This issue is not closed: the merger merges its pull request beside this retro. "+
++	return retroTask(stood, at, pr, findingsClause(topic), " This issue is not closed: the merger merges its pull request beside this retro. "+
+ 		"The retro moves the issue nowhere and holds neither the merge nor the close.")
+ }
+ 
+ // retroMergedTask is the task of the retro beside the merge of stood's issue (retroTask) where its
+diff --git a/packages/daemon/internal/workflow/retro_beside_merge_test.go b/packages/daemon/internal/workflow/retro_beside_merge_test.go
+--- a/packages/daemon/internal/workflow/retro_beside_merge_test.go
++++ b/packages/daemon/internal/workflow/retro_beside_merge_test.go
+@@ -63,5 +63,5 @@
+ // closed and that the retro holds neither the merge nor the close, and carries the open issue's
+-// findings clause built with the topic of the architect of key's tree root (openFindingsClause),
++// findings clause built with the topic of the architect of key's tree root (findingsClause),
+ // and the merger's task names the retro beside the merge and no wait for it (waitForTheRetro). It
+ // answers the merger's start and the retro's.
+ func assertMergerBesideTheRetro(t *testing.T, pool *pgxpool.Pool, key string, run uint64, mark int64) (merger, retro record.SuperviseRequest) {
+@@ -79,4 +79,4 @@
+-	open := openFindingsClause(architectTopic(t, issueRecord(t, pool, key).Tree))
++	open := findingsClause(architectTopic(t, issueRecord(t, pool, key).Tree))
+ 	for _, want := range []string{"This issue is not closed: the merger merges its pull request beside this retro.",
+ 		"holds neither the merge nor the close", "plan_rating and plan_reason", open} {
+ 		if !strings.Contains(retro.Task, want) {
+diff --git a/docs/site/src/content/docs/legion/concepts.md b/docs/site/src/content/docs/legion/concepts.md
+--- a/docs/site/src/content/docs/legion/concepts.md
++++ b/docs/site/src/content/docs/legion/concepts.md
+@@ -224,2 +224,2 @@
+-| `retro` | implementer | Writes down what the work taught, as one comment on the issue, and brings up to date whatever the repository's instructions require the pull request description to say about the paths it changes. It commits nothing, moves no work back and holds neither the merge nor the close: the pass of the task's last step gives it to the implementer as a task with no phase, beside the merger's start, and where the task has no acceptance step it reports a requirement it finds unmet as a defect. Only an issue whose run started before the retro moved beside the merge stands in this phase, before its merge. | implement App |
++| `retro` | implementer | Writes down what the work taught, as one comment on the issue, and brings up to date whatever the repository's instructions require the pull request description to say about the paths it changes. It commits nothing. The pass of the task's last step gives it to the implementer as a task with no phase, beside the merger's start. Only an issue whose run started before the retro moved beside the merge stands in this phase, before its merge. | implement App |
+ | `merging` | merger | Reads each pull request of the issue and merges it itself (a linked one only where an approval stands at its head), at the head it read and under the base branch's own rules. The merge closes nothing by itself: once the daemon reads the last one, the issue moves to `verifying`. | implement App |
+@@ -323,3 +323,2 @@
+ With no acceptance step, the last step passing starts the merger and the retro together.
+-The retro reports a requirement it finds unmet with `report_defect`, following [the next-change routes](#the-next-change).
+ 
+@@ -565,3 +564,2 @@
+ A worker whose work is stale moves its issue back, and a planner revises its plan instead and runs the plan review again.
+-A retro returns no task and reports the stale part with `report_defect` instead.
+ The daemon moves no issue and stops no turn itself, and an issue whose pull request has merged never moves back.
+@@ -887,3 +885,3 @@
+-For the merge itself, it uses `request_backward_move` only for an unresolvable conflict or a required check the change itself fails.
++For the merge itself, it uses `request_backward_move` for a fault in the change's own logic, an unresolvable conflict or a required check the change itself fails.
+ For that check failure, the base passes and no merge of the base resolves the change's faulty logic.
+ A design change that makes the head stale still sends it back under the design gate's rule.
+@@ -1019,15 +1017,6 @@
+-A role reports a defect found after the task's last step passed with the `legion` tool's `report_defect`.
+-The report records a defect, starts no change and moves no phase; the issue's next change carries it.
+-A gap found before that goes back as any gap does, and in `accepting` by the owner's return.
+-The retro moves no work back for any cause.
+-Its `report_defect` findings include:
+-
+-- a `before_merge` check with no pass at the last step's head, except a failed `ci_check`, which the merger handles
+-
+-- an unmet requirement
+-
+-- work made stale by an approved design change
++A gap goes back as any gap does, and in `accepting` by the owner's return.
++A failed `ci_check` remains the merger's.
+ 
+ Pending open-sibling requirements and corrections to check descriptions follow `skills/legion-retro/references/report-defects.md`.
+ 
+ The retro follows `skills/legion-retro/references/report-defects.md`, including its root-architect route after close or a merge into another issue's branch.
+@@ -1046,3 +1035,2 @@
+ request for approval in flight stand, and the notice `next-change` tells it of the change.
+-The next change is no deferral, because the issue stays open and Legion starts the work by itself.
+ 
+@@ -1271,8 +1259,6 @@
+-open child of the same parent carries is pending and goes to no one. If the issue is still open but
+-its pull request merged, the retro reports an unmet requirement as a defect with `report_defect`,
+-and the issue's next change carries it; the report starts no change. If the issue closes while that
+-retro runs, `report_defect` answers `DEFECT_ISSUE_CLOSED`, and the retro sends the finding to the
+-architect of the tree's root, whose topic its task names. A pull request that merged into another
+-issue's branch is the exception: that issue stays in `merging` until you, or for a child its
++open child of the same parent carries is pending and goes to no one. The retro of an open issue
++whose pull request already merged sends an unmet requirement to the architect of the tree's root
++on the topic its task names. A pull request that merged into another issue's branch leaves that
++issue in `merging` until you, or for a child its
+ architect, end it with `done`, so its retro sends an unmet requirement to the architect of the
+ tree's root, as after a close.
+diff --git a/docs/site/src/content/docs/legion/troubleshooting.md b/docs/site/src/content/docs/legion/troubleshooting.md
+--- a/docs/site/src/content/docs/legion/troubleshooting.md
++++ b/docs/site/src/content/docs/legion/troubleshooting.md
+@@ -2251,3 +2251,3 @@
+   re-reads, fix in its merge of the base what the base's newer code breaks, send the issue back
+-  only for an unresolvable conflict or a required check the change itself fails while the base passes.
++  for a fault in the change's own logic, an unresolvable conflict or a required check the change itself fails while the base passes.
+   Approved design news that makes the head stale and an architect-requested return of an accepted ancestor keep their separate return routes.
+diff --git a/docs/site/src/content/docs/legion/walkthrough.md b/docs/site/src/content/docs/legion/walkthrough.md
+--- a/docs/site/src/content/docs/legion/walkthrough.md
++++ b/docs/site/src/content/docs/legion/walkthrough.md
+@@ -69,3 +69,3 @@
+-its task instead. The implementer's retro runs beside the merge: it moves no work back and holds
+-neither the merge nor the close. An issue whose run started before the retro moved beside the merge
++its task instead. The implementer's retro runs beside the merge.
++An issue whose run started before the retro moved beside the merge
+ keeps the retro before the merge.

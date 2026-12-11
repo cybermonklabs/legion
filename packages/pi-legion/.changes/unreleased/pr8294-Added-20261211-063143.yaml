@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Committed recipes now define `ctl-forward-only`, `ctl-main-texts` and `ctl-merged-task` against the integrated text and tool source.
+  They cut the selected rules from generated tasks and loaded role, skill, tool and site copies, while preserving independent merge approval and unrelated controls.
+  Main-texts combines the forward-only, thread and recorded-other-issue base cuts in order.
+  Merged-task changes only the already-merged open retro's selected findings route and retains ordinary beside-merge reporting and its closed-during-run fallback.
+  The retro-after-close live proof now requires report-first, the correct root topic only inside the closed-refusal fallback, pending siblings and no direct-root findings clause for the feature route.
+  Recipe provenance records expected changed paths and input hashes without claiming construction, test or scored results.
+time: 2026-12-11T06:31:43Z
+custom:
+  Issue: pr8294
