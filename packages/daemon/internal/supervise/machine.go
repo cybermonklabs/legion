@@ -2391,10 +2391,13 @@ type Machine struct {
 	// bootRelaunchOwed is whether the boot released this claim's uncertain launch
 	// (ReleaseUncertainLaunch) and its relaunch of that launch (RequestSpawn.Unfinished) is still
 	// to be decided. The decision of that relaunch clears it, whatever it makes of it. A relaunch
-	// that fails leaves the claim queued, and the supervisor drops a failed decision's event
-	// (internal/daemon's decisionFailed), so nothing launches the claim before the next boot. It is
-	// published with the claim (publishedView), and SignOffLaunchOwed reads it. It is memory only:
-	// a restart restores the claim launch_uncertain.
+	// decided with the claim left queued (an admission the store failed without refusing it, or a
+	// refusal of the tree's lifecycle) leaves nothing to launch the claim before the next boot:
+	// the supervisor drops a failed decision's event (internal/daemon's decisionFailed). A release
+	// the boot settles without relaunching leaves it set, which no reader sees, since it is read
+	// only for a queued claim and only a release queues a claim again. It is published with the
+	// claim (publishedView), and SignOffLaunchOwed reads it. It is memory only: a restart restores
+	// the claim launch_uncertain.
 	bootRelaunchOwed bool
 	// cancelStart cancels the start in flight, and is nil between starts; startStopped is whether
 	// a suspension cancelled one, read once by that suspension's own row (stoppedAStart). startMu
@@ -2924,8 +2927,9 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		defer func() { m.reviewRaising = false }()
 	}
 	// The boot's relaunch of a launch it released (RequestSpawn.Unfinished) is decided by this
-	// decision, whatever the table makes of it and whichever step returns first, so no launch of
-	// the claim is owed past it (bootRelaunchOwed).
+	// decision, whatever the table makes of it and whichever step returns first, so it is no longer
+	// to be decided past it (bootRelaunchOwed): the claim's state then says whether its launch is
+	// still owed (SignOffLaunchOwed).
 	if request, ok := ev.(RequestSpawn); ok && request.Unfinished {
 		defer func() { m.bootRelaunchOwed = false }()
 	}
@@ -3701,11 +3705,12 @@ func (m *Machine) Published() Claim {
 // last published the claim; it never waits on the decision in flight, as Published does not. The
 // mark stands and the claim has not reached its agent's ready (unready). That includes a launch the
 // boot restores as launch_uncertain. A queued claim is owed its launch only while the boot's
-// relaunch of the launch it released is still to be decided (bootRelaunchOwed). A relaunch that
-// fails leaves the claim queued with nothing to launch it before the next boot, so a start row may
-// then bring the merger back without the mark. Another start row run against a claim whose launch
-// is owed (StartedBy) would end the mark before that launch reaches ready. The mark is what the
-// boot's placement, the gate's queue and the let-out's logged reason read (wakeReason, wakeRan).
+// relaunch of the launch it released is still to be decided (bootRelaunchOwed). A claim that
+// relaunch's decision leaves queued has nothing to launch it before the next boot, so a start row
+// may then bring the merger back without the mark. Another start row run against a claim whose
+// launch is owed (StartedBy) would end the mark before that launch reaches ready. The mark is
+// what the boot's placement, the gate's queue and the let-out's logged reason read (wakeReason,
+// wakeRan).
 func (m *Machine) SignOffLaunchOwed() bool {
 	p := m.view.Load()
 	c := p.Claim
