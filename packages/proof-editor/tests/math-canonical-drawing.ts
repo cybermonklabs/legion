@@ -1,4 +1,5 @@
 import { renderFormula } from "../src/math-katex";
+import { mathCanonicalData } from "./math-testdata";
 
 /** The editor's KaTeX drawing without the source annotation, or null for an error. */
 export function drawn(target: HTMLElement, source: string): string | null {
@@ -19,8 +20,10 @@ export function drawn(target: HTMLElement, source: string): string | null {
  *   with whitespace, where KaTeX draws a space and the canonical form none;
  * - `verbDollars`: a dollar inside a verb that no held `\text{` group of the written form holds
  *   gains a visible backslash, so Markdown can hold it;
- * - `splits`: a verb of the source split into several, whose parts hold its content in order,
- *   adds only the wrappers of each more verb to the HTML;
+ * - `splits`: a verb of the source split into several keeps its MathML and visible text, adding
+ *   only verb wrappers to the HTML; only in a table cell, where a macro or accent takes as its
+ *   argument a verb holding a backslash immediately before a pipe, splitting it may change the
+ *   drawing, but neither form may be a rendering error;
  * - `controlSpaceLines`: a control space in a text group whose whitespace holds two or more LF
  *   bytes, where KaTeX draws the whitespace from the second LF on as a space and the canonical
  *   form folds it into the control space.
@@ -31,6 +34,22 @@ export type DrawingException =
   | "verbDollars"
   | "splits"
   | "controlSpaceLines";
+
+/**
+ * Supplied only by a runner that independently establishes argument consumption, not by a
+ * source/canonical drawing difference. Indexes count the original source's lexer verbs from zero.
+ * The source binding prevents reusing a witness for another generated input.
+ */
+export interface CellVerbArgumentWitness {
+  source: string;
+  verbIndexes: readonly number[];
+  reason: string;
+}
+
+export interface DrawingContext {
+  cell: boolean;
+  argumentWitness?: CellVerbArgumentWitness;
+}
 
 /** A token of KaTeX 0.16.47's lexer, or a comment it skips, in UTF-16 units of its source. */
 interface KatexToken {
@@ -110,6 +129,30 @@ const textArguments: Record<string, boolean[]> = {
 };
 
 /**
+ * The tokens KaTeX's `\char` macro pops unexpanded (src/macros.ts), each as `backtick` or
+ * `character`: after `\char`, whose token already holds its trailing whitespace, the next token
+ * where it is a backtick, then the next token whatever it is. The lexer skips comments between
+ * them. Neither opens or closes a group, reads another argument or starts another `\char`.
+ */
+function charTakenTokens(tokens: KatexToken[]): Map<KatexToken, "backtick" | "character"> {
+  const taken = new Map<KatexToken, "backtick" | "character">();
+  let charArgument: "backtick" | "character" | undefined;
+  for (const token of tokens) {
+    if (token.kind === "comment") continue;
+    if (
+      charArgument === "character" ||
+      (charArgument === "backtick" && token.kind === "symbol" && token.text === "`")
+    ) {
+      taken.set(token, charArgument);
+      charArgument = charArgument === "backtick" ? "character" : undefined;
+      continue;
+    }
+    charArgument = token.kind === "controlWord" && token.text === "\\char" ? "backtick" : undefined;
+  }
+  return taken;
+}
+
+/**
  * `source` without each run of whitespace in a text group that KaTeX draws as a space and the
  * canonical form joins to what stands before it, where the first two exceptions or the fifth
  * apply, each of which it adds to `exceptions`. After a comment, that is the next line's leading
@@ -132,12 +175,20 @@ function withoutJoinedWhitespace(
   let args: boolean[] = [];
   let before: KatexToken | undefined;
   let commented = false;
+  const charTaken = charTakenTokens(tokens);
   let read = "";
   let written = 0;
   for (const token of tokens) {
     const group = groups[groups.length - 1];
     if (token.kind === "comment") {
       commented ||= group.text;
+      continue;
+    }
+    // The backtick and character `\char` takes (charTakenTokens) are neither groups nor arguments.
+    if (charTaken.has(token)) {
+      commented = false;
+      // Keep lexer adjacency for whitespace joining, without expanding the character.
+      before = token;
       continue;
     }
     if (token.kind === "space") {
@@ -284,23 +335,35 @@ function withBareVerbDollars(canonical: string, sourceVerbs: KatexToken[]): Cano
  * `bare` with each run of its verbs that splits a verb of the source written as that verb again,
  * or undefined where its verbs, in order, are not one run for each verb of the source: a run's
  * parts stand next to each other, none of them is empty, and together they hold that verb's
- * content.
+ * content. Also records whether every split is immediately before a pipe after an odd backslash
+ * run in the original content, the split a table cell requires.
  */
 function withJoinedVerbs(
   source: string,
   sourceVerbs: KatexToken[],
   bare: CanonicalVerbs
-): string | undefined {
+): { text: string; splits: { verbIndex: number; cellPipesOnly: boolean }[] } | undefined {
   let joined = "";
   let written = 0;
   let next = 0;
-  for (const verb of sourceVerbs) {
+  const splits: { verbIndex: number; cellPipesOnly: boolean }[] = [];
+  for (const [verbIndex, verb] of sourceVerbs.entries()) {
     const first = next;
     let at = 0;
+    let cellPipesOnly = true;
     do {
       const part = bare.verbs[next];
       if (part === undefined || (next > first && part.start !== bare.verbs[next - 1].end)) {
         return undefined;
+      }
+      if (
+        bare.text.startsWith("\\verb*", part.start) !== source.startsWith("\\verb*", verb.start)
+      ) {
+        return undefined;
+      }
+      if (next > first) {
+        const slashes = /\\+$/.exec(verb.text.slice(0, at))?.[0].length ?? 0;
+        cellPipesOnly &&= verb.text[at] === "|" && slashes % 2 === 1;
       }
       if ((part.content === "" && verb.text !== "") || !verb.text.startsWith(part.content, at)) {
         return undefined;
@@ -309,12 +372,19 @@ function withJoinedVerbs(
       next++;
     } while (at < verb.text.length);
     if (next - first > 1) {
+      let requiredCuts = 0;
+      for (const pipe of verb.text.matchAll(/(\\+)\|/g)) {
+        if (pipe[1].length % 2 === 1) requiredCuts++;
+      }
+      splits.push({ verbIndex, cellPipesOnly: cellPipesOnly && next - first - 1 === requiredCuts });
       joined += bare.text.slice(written, bare.verbs[first].start);
       joined += source.slice(verb.start, verb.end);
       written = bare.verbs[next - 1].end;
     }
   }
-  return next === bare.verbs.length ? joined + bare.text.slice(written) : undefined;
+  return next === bare.verbs.length
+    ? { text: joined + bare.text.slice(written), splits }
+    : undefined;
 }
 
 // Where one verb's HTML ends and the next one's begins: the `mord text` span of a verb closes
@@ -357,21 +427,84 @@ function splitsOnly(before: string, after: string, splits: number): boolean {
 }
 
 /**
+ * Compare reconstructed streams after only the existing whitespace fold and end trim. The lexer
+ * absorbs a control word's trailing whitespace; other whitespace folds only where it holds CR/LF.
+ * A control space folds with its following line whitespace and is `\space` at the source's end.
+ * The character `\char` takes unexpanded may be `$` or `\$`, which the canonical form writes
+ * outside a held group; `\char` reads both as the same character. Every other token keeps its
+ * spelling, ordinary dollars, macro definitions, comments and verb delimiters included. Rendering
+ * equality is checked separately: this is not a substitute for it.
+ */
+function sameTokensAfterWhitespaceFold(source: string, reconstructed: string): boolean {
+  function foldedTokens(text: string): [KatexToken["kind"], string][] | undefined {
+    const tokens = katexTokens(text);
+    const charTaken = charTakenTokens(tokens);
+    if ((tokens[tokens.length - 1]?.end ?? 0) !== text.length) return undefined;
+    let first = 0;
+    let last = tokens.length;
+    while (first < last && tokens[first].kind === "space") first++;
+    while (first < last && tokens[last - 1].kind === "space") last--;
+    const folded: [KatexToken["kind"], string][] = [];
+    for (let at = first; at < last; at++) {
+      const token = tokens[at];
+      const raw = text.slice(token.start, token.end);
+      if (token.kind === "space") {
+        const hasEnding = /[\r\n]/.test(raw);
+        if (hasEnding && folded[folded.length - 1]?.[0] === "controlSpace") continue;
+        folded.push(["space", hasEnding ? " " : raw]);
+      } else if (token.kind === "controlSpace") {
+        folded.push(["controlSpace", /[\r\n]/.test(raw) || at === last - 1 ? "\\ " : raw]);
+      } else if (token.kind === "controlWord" && token.text === "\\space" && at === last - 1) {
+        folded.push(["controlSpace", "\\ "]);
+      } else if (charTaken.get(token) === "character" && (raw === "$" || raw === "\\$")) {
+        folded.push(["symbol", "\\$"]);
+      } else {
+        // The control word's name excludes only the whitespace the lexer itself consumes.
+        folded.push([token.kind, token.kind === "controlWord" ? token.text : raw]);
+      }
+    }
+    return folded;
+  }
+  const before = foldedTokens(source);
+  const after = foldedTokens(reconstructed);
+  return (
+    before !== undefined &&
+    after !== undefined &&
+    before.length === after.length &&
+    before.every(([kind, text], index) => kind === after[index][0] && text === after[index][1])
+  );
+}
+
+// The Go-owned rows explicitly declare their sole verb as an argument, including forwarding
+// through braces. They do not assert a rule for arbitrary macro expansion. Unknown random/corpus
+// sources keep the strict splitsOnly comparison unless their runner supplies an independently
+// justified argument witness; merely containing a macro grants no exception.
+const declaredCellVerbArguments = new Set(
+  mathCanonicalData.cell_verb_arguments
+    .filter(({ cell, accepted_scope }) => cell && accepted_scope === "cell-verb-argument")
+    .map(({ source }) => source)
+);
+
+/**
  * The exceptions that explain how the canonical form's drawing, `after`, differs from the
  * source's, `before`, or null where they do not. Each exception that applies is undone before the
  * drawings are compared, so a drawing that two exceptions explain together is accepted: the first
  * two and the fifth in the source (withoutJoinedWhitespace), the third in the canonical form
- * (withBareVerbDollars), and the fourth in the comparison, where the canonical form with each
- * split joined again draws as the source (withJoinedVerbs) and the split drawing adds only verb
- * seams (splitsOnly). Splits apply inside and outside a table cell.
+ * (withBareVerbDollars), and the fourth in the comparison. Each split rejoins to the source's
+ * verb content (withJoinedVerbs). Normally only verb seams may differ (splitsOnly), in a cell
+ * or outside one. Declared or independently witnessed cell-argument cases instead require exact
+ * reconstruction up to the existing whitespace fold and only odd-backslash-pipe cuts. Rendering
+ * errors are never explained.
  */
 export function drawingException(
   source: string,
   canonical: string,
-  before: string,
+  context: DrawingContext,
+  before: string | null,
   after: string | null,
   draw: (source: string) => string | null
 ): DrawingException[] | null {
+  if (before === null || after === null) return null;
   const exceptions = new Set<DrawingException>();
   const sourceTokens = katexTokens(source);
   const read = withoutJoinedWhitespace(source, sourceTokens, exceptions);
@@ -383,12 +516,25 @@ export function drawingException(
   if (exceptions.size === 0) return null;
   const expected = read === source ? before : draw(read);
   if (expected === null) return null;
+  const joined = splits > 0 ? withJoinedVerbs(source, sourceVerbs, bare) : undefined;
   if (splits > 0) {
-    const joined = withJoinedVerbs(source, sourceVerbs, bare);
-    if (joined === undefined || (joined !== read && draw(joined) !== expected)) return null;
+    if (joined === undefined) return null;
+    if (joined.text !== read && draw(joined.text) !== expected) return null;
   }
   const drawing = bare.text === canonical ? after : draw(bare.text);
   if (drawing === null) return null;
-  const same = splits > 0 ? splitsOnly(expected, drawing, splits) : drawing === expected;
-  return same ? [...exceptions] : null;
+  if (splits > 0 && joined !== undefined) {
+    const cellArgumentSplits =
+      context.cell &&
+      joined.splits.every(
+        ({ verbIndex, cellPipesOnly }) =>
+          cellPipesOnly &&
+          ((sourceVerbs.length === 1 && declaredCellVerbArguments.has(source)) ||
+            (context.argumentWitness?.source === source &&
+              context.argumentWitness.verbIndexes.includes(verbIndex)))
+      ) &&
+      sameTokensAfterWhitespaceFold(read, joined.text);
+    return splitsOnly(expected, drawing, splits) || cellArgumentSplits ? [...exceptions] : null;
+  }
+  return drawing === expected ? [...exceptions] : null;
 }

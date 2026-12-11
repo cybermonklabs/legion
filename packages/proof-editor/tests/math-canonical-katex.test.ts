@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import type { DocumentJSON } from "../src/document-json";
-import { canonicalInlineSource } from "../src/math";
+import { canonicalInlineSource, readsBackAsItself } from "../src/math";
 import { withDomWindow } from "./dom-window";
 import { type DrawingException, drawingException, drawn } from "./math-canonical-drawing";
 import { mathCanonicalData, mathLargeCanonicalRows, mathPropertyRows } from "./math-testdata";
@@ -89,10 +89,11 @@ function oneClosedVerbOfDistinctCodePoints(source: string): boolean {
   );
 }
 
-// Compare shared rows other than open macro-argument cases, property sources and named sources
+// Compare shared rows other than the open dollar-macro cases, property sources and named sources
 // inside and outside a cell, and each large row that one closed verb holding each code point once
-// makes, which splits out of a cell too. Every source that draws keeps its drawing, but where the
-// named exceptions explain it by their rules, one alone or several together.
+// makes, after a space where only the editor makes it, which splits out of a cell too. Every
+// source that draws keeps its drawing, but where the named exceptions explain it by their rules,
+// one alone or several together.
 test("KaTeX draws each canonical inline source as it draws the source, where the source draws", async () => {
   await withDomWindow((window) => {
     const target = window.document.createElement("span") as unknown as HTMLElement;
@@ -122,11 +123,14 @@ test("KaTeX draws each canonical inline source as it draws the source, where the
     // canonical form, or draws otherwise than any exception explains. `name` names a failure.
     const explained = new Map<string, DrawingException[]>();
     const drawings = new Map<string, string | null>();
-    const openMacroArguments = new Set(
+    // KaTeX expands these typed macros before it reads the dollar the canonical form rewrites, so
+    // the rewrite can change what such a formula draws, a KaTeX error among them. Their drawing is
+    // an open case this comparison leaves out.
+    const dollarMacros = new Set(
       mathCanonicalData.open_macro_arguments.map(({ source }) => source)
     );
     const explain = (source: string, cell: boolean, name: string) => {
-      if (openMacroArguments.has(source)) return;
+      if (dollarMacros.has(source)) return;
       const key = JSON.stringify([source, cell]);
       if (!drawings.has(source)) drawings.set(source, draw(source));
       const before = drawings.get(source) ?? null;
@@ -134,7 +138,7 @@ test("KaTeX draws each canonical inline source as it draws the source, where the
       if (explained.has(key) || before === null || canonical === source) return;
       const after = draw(canonical);
       const exceptions =
-        after === before ? [] : drawingException(source, canonical, before, after, draw);
+        after === before ? [] : drawingException(source, canonical, { cell }, before, after, draw);
       if (exceptions === null) {
         failures.add(`${name}: ${after === null ? "a KaTeX error" : "drawn otherwise"}`);
         return;
@@ -162,8 +166,10 @@ test("KaTeX draws each canonical inline source as it draws the source, where the
     const warn = spyOn(console, "warn").mockImplementation(() => {});
     let outOfCellSplits = 0;
     try {
-      for (const [index, { source, cell }] of mathLargeCanonicalRows.entries()) {
-        if (!oneClosedVerbOfDistinctCodePoints(source)) continue;
+      for (const [index, { source, cell, canonical }] of mathLargeCanonicalRows.entries()) {
+        // A row whose dollar spelling reads back keeps its bytes, so it has no drawing to compare.
+        if (canonical === source || !oneClosedVerbOfDistinctCodePoints(source.trimStart()))
+          continue;
         explain(source, cell, `large row ${index}${cell ? " in a cell" : ""}`);
         expect([index, cell, explained.get(JSON.stringify([source, cell]))]).toEqual([
           index,
@@ -196,6 +202,18 @@ test("KaTeX draws each canonical inline source as it draws the source, where the
   });
 });
 
+test("named drawing sources keep their bytes when their dollar spelling reads back", () => {
+  for (const [source] of namedExceptions) {
+    for (const cell of [false, true]) {
+      if (readsBackAsItself(source, cell)) {
+        expect([source, cell, canonicalInlineSource(source, cell)]).toEqual([source, cell, source]);
+      }
+    }
+  }
+});
+
+// A row whose dollar spelling reads back keeps its bytes, so the same source after a space, which
+// only the editor makes, holds the pair's rewrite to its drawing.
 test("a dollar pair across a Markdown-held text group keeps its KaTeX math body", async () => {
   const rows = [
     " \\text{ $\\verb*%}|ab}\\$\\verb|;}%;$|}",
@@ -207,6 +225,7 @@ test("a dollar pair across a Markdown-held text group keeps its KaTeX math body"
     "\\text{\\char`$\\verb|}|$x$}",
     "\\text{\\char`$\\verb|}|\\char`$}",
     "\\text{$\\verb|}|\\verb|\\text{|x$}",
+    " \\text{$\\verb|}|\\verb|\\text{|x$}",
     "\\text{$\\\\{}$}",
     "\\char`$x\\char`$",
   ];
@@ -215,6 +234,15 @@ test("a dollar pair across a Markdown-held text group keeps its KaTeX math body"
     for (const source of rows) {
       const before = drawn(target, source);
       expect(before).not.toBeNull();
+      for (const cell of [false, true]) {
+        if (readsBackAsItself(source, cell)) {
+          expect([source, cell, canonicalInlineSource(source, cell)]).toEqual([
+            source,
+            cell,
+            source,
+          ]);
+        }
+      }
       const forms = new Set([false, true].map((cell) => canonicalInlineSource(source, cell)));
       for (const canonical of forms) {
         expect(drawn(target, canonical)).toBe(before);
@@ -235,7 +263,7 @@ test("the classifier refuses each wrong canonical form beside the difference an 
       if (before === null || after === null) failures.push(`${name}: a KaTeX error`);
       else if (after === before) failures.push(`${name}: drawn as the source`);
       else {
-        const exceptions = drawingException(source, wrong, before, after, draw);
+        const exceptions = drawingException(source, wrong, { cell: true }, before, after, draw);
         if (exceptions !== null) failures.push(`${name}: accepted as ${exceptions.join(", ")}`);
       }
     }
@@ -245,10 +273,12 @@ test("the classifier refuses each wrong canonical form beside the difference an 
 
 // A new verb delimiter can expose a brace that closes the written form's held group before a
 // dollar. That dollar gains a backslash under the verb-dollar exception, unlike a dollar that
-// remains inside a held group.
+// remains inside a held group. The source's leading space keeps its dollar spelling from opening
+// a formula, so only the editor makes it, and its canonical form is rewritten.
 test("the classifier uses the written form's held groups when a new verb delimiter moves a boundary", async () => {
-  const source = "\\text{\\text{b}\\verb\\}$b;b+=\\b}";
+  const source = " \\text{\\text{b}\\verb\\}$b;b+=\\b}";
   const written = "\\text{\\text{b}\\verb|}\\$b;b+=|b}";
+  expect(readsBackAsItself(source, false)).toBe(false);
   expect(canonicalInlineSource(source)).toBe(written);
   await withDomWindow((window) => {
     const target = window.document.createElement("span") as unknown as HTMLElement;
@@ -256,7 +286,9 @@ test("the classifier uses the written form's held groups when a new verb delimit
     const before = draw(source);
     const after = draw(written);
     expect([before === null, after === null, after === before]).toEqual([false, false, false]);
-    expect(drawingException(source, written, before ?? "", after, draw)).toEqual(["verbDollars"]);
+    expect(drawingException(source, written, { cell: false }, before, after, draw)).toEqual([
+      "verbDollars",
+    ]);
   });
 });
 

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { Fragment, type Node as ProseMirrorNode, Slice } from "@milkdown/kit/prose/model";
 import { documentFromJSON } from "../src/document-json";
 import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless";
-import { canonicalInlineSource } from "../src/math";
+import { canonicalInlineSource, readsBackAsItself } from "../src/math";
 import { serverBlockSchema } from "./block-schema-fixture";
 import { type CostShape, growthStep, parsedWithinCostBounds } from "./cpu-time";
 import {
@@ -90,6 +90,7 @@ test("the canonical form of an inline source is Go's", () => {
   for (const { source, cell, canonical } of [
     ...mathCanonicalData.canonical,
     ...mathCanonicalData.open_macro_arguments,
+    ...mathCanonicalData.cell_verb_arguments,
     ...mathLargeCanonicalRows,
   ]) {
     expect([source, cell, canonicalInlineSource(source, cell)]).toEqual([source, cell, canonical]);
@@ -106,6 +107,90 @@ test("the canonical form of an inline source is Go's", () => {
     ] as const) {
       expect([source, cell, canonicalInlineSource(source, cell)]).toEqual([source, cell, want]);
       expect([want, cell, canonicalInlineSource(want, cell)]).toEqual([want, cell, want]);
+    }
+  }
+});
+
+// Every shared, large and property source is written between dollars, in a one-column cell and
+// outside one, and read by the creating engine. Each inline formula it gives keeps its bytes in its
+// canonical form, whether the spelling holds the whole source as one formula or splits it into
+// several or none. The engine holds the whole source as one formula exactly where
+// readsBackAsItself says so. The spellings the engine refuses give no formula, and are counted.
+test("canonical sources keep every source the dollar reader already holds", async () => {
+  const engine = await creatingEngine();
+  const rows = [
+    ...mathCanonicalData.canonical,
+    ...mathCanonicalData.open_macro_arguments,
+    ...mathLargeCanonicalRows,
+    ...mathTakenDelimiterRows,
+    ...mathPropertyRows.flatMap(({ source }) => [false, true].map((cell) => ({ source, cell }))),
+  ];
+  const clip = (text: string) => (text.length > 160 ? `${text.slice(0, 160)}…` : text);
+  const failures: string[] = [];
+  let formulas = 0;
+  let whole = 0;
+  let refused = 0;
+  for (const [index, { source, cell }] of rows.entries()) {
+    const written = cell ? source.replaceAll("|", "\\|") : source;
+    let markdown = `Before $${written}$ after.\n`;
+    if (cell) markdown = `| h |\n| --- |\n| ${markdown.slice(0, -1)} |\n`;
+    const read: { source: string; cell: boolean }[] = [];
+    const walk = (node: ProseMirrorNode, inCell: boolean): void => {
+      if (node.type.name === "math_inline") {
+        read.push({ source: node.textContent, cell: inCell });
+        return;
+      }
+      const here = inCell || node.type.name === "table_cell" || node.type.name === "table_header";
+      node.forEach((child) => {
+        walk(child, here);
+      });
+    };
+    let doc: ProseMirrorNode | undefined;
+    try {
+      doc = engine.parseMarkdown(markdown);
+    } catch {
+      refused++;
+    }
+    if (doc !== undefined) walk(doc, false);
+    for (const formula of read) {
+      formulas++;
+      const canonical = canonicalInlineSource(formula.source, formula.cell);
+      if (canonical !== formula.source) {
+        failures.push(
+          `row ${index} cell=${formula.cell}: ${JSON.stringify(clip(formula.source))} became ${JSON.stringify(clip(canonical))}`
+        );
+      }
+    }
+    const one = read.length === 1 && read[0].source === source;
+    if (one) whole++;
+    if (readsBackAsItself(source, cell) !== one) {
+      failures.push(
+        `row ${index} cell=${cell}: readsBackAsItself(${JSON.stringify(clip(source))}) is not ${one}`
+      );
+    }
+  }
+  console.info(
+    `${rows.length} spellings: ${whole} read as their whole source, ${formulas} formulas kept their bytes, ${refused} refused by the engine`
+  );
+  expect(failures.slice(0, 12)).toEqual([]);
+  expect([formulas > 0, whole > 0]).toEqual([true, true]);
+});
+
+// Each readable verb spelling is read from Markdown and written back between the same dollars,
+// byte for byte, in a table cell and outside one; a table's padding may change around it.
+test("readable verb dollar spellings keep their bytes inside and outside cells", async () => {
+  const engine = await creatingEngine();
+  for (const source of ["\\verb?a?", "\\verb.a.", "\\verb#a#", "\\verb-x-", "\\verb!a|b!"]) {
+    for (const cell of [false, true]) {
+      const spelling = `$${cell ? source.replaceAll("|", "\\|") : source}$`;
+      let markdown = `Before ${spelling} after.\n`;
+      if (cell) markdown = `| h |\n| --- |\n| ${markdown.slice(0, -1)} |\n`;
+      expect([source, cell, readsBackAsItself(source, cell)]).toEqual([source, cell, true]);
+      expect([source, cell, canonicalInlineSource(source, cell)]).toEqual([source, cell, source]);
+      const tree = engine.parseMarkdown(markdown);
+      const written = engine.serializeMarkdown(tree);
+      expect([markdown, written.includes(spelling)]).toEqual([markdown, true]);
+      expect(withoutIds(engine.parseMarkdown(written).toJSON())).toEqual(withoutIds(tree.toJSON()));
     }
   }
 });
@@ -130,10 +215,36 @@ function expectCanonicalReadBack(
   );
 }
 
-test("open macro-argument canonical forms read back in a cell and outside one", async () => {
+// The dollar-macro rows are an open case whose drawing no test here compares; both writers still
+// agree on them, each canonical form is its own, and it reads back.
+test("open dollar-macro canonical forms read back in a cell and outside one", async () => {
   const engine = await creatingEngine();
   for (const { canonical, cell } of mathCanonicalData.open_macro_arguments) {
     expectCanonicalReadBack(engine, canonical, cell);
+  }
+});
+
+test("macro and accent verb arguments agree with Go, are fixed and read back as one formula", async () => {
+  const engine = await creatingEngine();
+  for (const row of mathCanonicalData.cell_verb_arguments) {
+    const { name, source, canonical, cell, accepted_scope } = row;
+    expect([name, cell, accepted_scope]).toEqual([
+      name,
+      cell,
+      cell ? "cell-verb-argument" : "strict",
+    ]);
+    expect([name, cell, canonicalInlineSource(source, cell)]).toEqual([name, cell, canonical]);
+    expect([name, cell, canonicalInlineSource(canonical, cell)]).toEqual([name, cell, canonical]);
+    expectCanonicalReadBack(engine, canonical, cell);
+    const template = engine.parseMarkdown(
+      cell ? inlineContainers["table cell"] : inlineContainers["top level"]
+    );
+    const tree = withSource(template, "math_inline", source);
+    const read: string[] = [];
+    engine.parseMarkdown(engine.serializeMarkdown(tree)).descendants((node) => {
+      if (node.type.name === "math_inline") read.push(node.textContent);
+    });
+    expect([name, cell, read]).toEqual([name, cell, [canonical]]);
   }
 });
 
@@ -198,6 +309,72 @@ test("inline dollar tries and their writing read as Pandoc reads them", async ()
     expect([markdown, inline(doc)]).toEqual([markdown, want]);
     expect([markdown, engine.serializeMarkdown(doc)]).toEqual([markdown, written]);
     expect(inline(engine.parseMarkdown(written))).toEqual(inline(doc));
+  }
+});
+
+// Go's shared line-ending rows: no formula crosses a CR, a CR LF or an LF, a balanced `\text{`
+// group ends at one, and a try after one reads its own line's groups, as Go's reader reads them.
+test("an inline formula ends at every line ending, as Go's reader ends it", async () => {
+  const engine = await creatingEngine();
+  for (const { markdown, formulas } of mathCanonicalData.line_endings) {
+    const read: string[] = [];
+    engine.parseMarkdown(markdown).descendants((node) => {
+      if (node.type.name === "math_inline") read.push(node.textContent);
+    });
+    expect([markdown, read]).toEqual([markdown, formulas]);
+  }
+});
+
+// Both readers take each named source's paragraph and both table spellings as that one formula.
+// The browser writes the paragraph back byte for byte and either table as exactly its padded
+// spelling, header and delimiter included, and a second save of what it wrote changes nothing; no
+// output normalization hides a difference.
+test("named sources read as Go reads them and write the exact paragraph and browser table", async () => {
+  const engine = await creatingEngine();
+  for (const row of mathCanonicalData.named_texts) {
+    const { paragraph, markdown, browser_markdown, formulas } = row;
+    const pairs: [string, string][] = [
+      [paragraph, paragraph],
+      [markdown, browser_markdown],
+      [browser_markdown, browser_markdown],
+    ];
+    for (const [input, want] of pairs) {
+      let written = input;
+      let previous: unknown;
+      for (const save of [1, 2]) {
+        const doc = engine.parseMarkdown(written);
+        const read: string[] = [];
+        doc.descendants((node) => {
+          if (node.type.name === "math_inline") read.push(node.textContent);
+        });
+        expect([input, save, read]).toEqual([input, save, formulas]);
+        const tree = withoutIds(doc.toJSON());
+        if (previous !== undefined) expect([input, save, tree]).toEqual([input, save, previous]);
+        previous = tree;
+        written = engine.serializeMarkdown(doc);
+        expect([input, save, written]).toEqual([input, save, want]);
+      }
+    }
+  }
+});
+
+// Go's shared math fences: a creating build reads each as a display formula without its last line
+// ending, a CR LF taken off whole and every CR before it kept, as Go's reader reads it, writes it as
+// the same dollar fence Go writes, and reads that back as the same source.
+test("a math fence's formula holds none of its last line ending, as Go's does", async () => {
+  const engine = await creatingEngine();
+  const sources = (doc: ProseMirrorNode) => {
+    const read: string[] = [];
+    doc.descendants((node) => {
+      if (node.type.name === "math_block") read.push(node.textContent);
+    });
+    return read;
+  };
+  for (const { markdown, source, written } of mathCanonicalData.fence_endings) {
+    const doc = engine.parseMarkdown(markdown);
+    expect([markdown, sources(doc)]).toEqual([markdown, [source]]);
+    expect([markdown, engine.serializeMarkdown(doc)]).toEqual([markdown, written]);
+    expect([written, sources(engine.parseMarkdown(written))]).toEqual([written, [source]]);
   }
 });
 

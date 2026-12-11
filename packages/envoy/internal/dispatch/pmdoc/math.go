@@ -294,12 +294,20 @@ func (mathInlineParser) Trigger() []byte { return []byte{'$'} }
 // Parse reads the formula a `$` opens as Pandoc 3.9's tex_math_dollars does (mathInlineWith).
 // Where the try from the `$` fails (closingDollar), the `$` is text and the line reads on after
 // it, where a later `$` may open: `$a $b$` is the text `$a ` and the formula `b`, `$x$5 y$` the
-// text `$x` and the formula `5 y`, and `$\text{if $x>0$}$` one formula.
+// text `$x` and the formula `5 y`, and `$\text{if $x>0$}$` one formula. No formula crosses a line
+// ending, a CR among them, as the browser's reader reads one.
 func (mathInlineParser) Parse(parent ast.Node, reader gmtext.Reader, pc parser.Context) ast.Node {
 	if !readsMath(pc) {
 		return nil
 	}
 	line, segment := reader.PeekLine()
+	// Goldmark ends a paragraph's line only at an LF, so the try's line ends at its first CR too:
+	// neither the closing dollar nor a held text group is read past it, and a try after that CR
+	// reads a line of its own (dollarLineOf).
+	if cr := bytes.IndexByte(line, '\r'); cr >= 0 {
+		segment.Stop -= len(line) - cr
+		line = line[:cr]
+	}
 	// A `$` written as a backslash escape is text, as one written as a character reference is,
 	// and keeps no following `$` from opening a formula, as Pandoc reads it: `a\$$y$` is the text
 	// `a$` and the formula `y`. Only a `$` written bare keeps it from opening.
@@ -323,7 +331,8 @@ func (mathInlineParser) Parse(parent ast.Node, reader gmtext.Reader, pc parser.C
 }
 
 // dollarLineOf reuses the indexes of an earlier try on this line, or builds them from this opener
-// to the line's end. The same parent and segment end identify a line within its container.
+// to the line's end, at a CR or an LF. The same parent and segment end identify a line within its
+// container.
 func dollarLineOf(pc parser.Context, parent ast.Node, line []byte, segment gmtext.Segment) *dollarLine {
 	tries, _ := pc.Get(dollarLineKey).(*dollarLine)
 	if tries != nil && tries.parent == parent && tries.to == segment.Stop && segment.Start >= tries.from {
@@ -480,11 +489,41 @@ func (m *compiledManifest) dropsFormula(source string) bool {
 	return emptyInlineSource(source) && m.nodes["math_inline"]
 }
 
-// CanonicalInlineSource is the one form of an inline formula's source: what every writer writes
-// between its dollars and what Go's read of a document gives, so that it reads back as itself;
-// cell is whether the formula stands in a table cell. The browser editor's math.ts holds the same
-// rule (canonicalInlineSource), and testdata/math-canonical-source.json holds the rows both are
-// held to.
+// readsBackAsItself asks the Markdown reader whether the writer's dollar spelling holds exactly
+// this source. Math is enabled independently of the creation gate, as on a creating build. The
+// Goldmark tree is inspected before conversion or writing; this read never canonicalizes a source.
+func readsBackAsItself(source string, cell bool) bool {
+	// The reader ends a formula's try at a CR or an LF, so a source holding one never reads back,
+	// and a long source of many lines is not parsed to learn it.
+	if strings.ContainsAny(source, "\r\n") {
+		return false
+	}
+	markdown := "Before $" + escapeTablePipes(source, cell) + "$ after.\n"
+	if cell {
+		markdown = "| h |\n| --- |\n| " + strings.TrimSuffix(markdown, "\n") + " |\n"
+	}
+	root, err := blockReader.withMath(true, true).parse([]byte(nulAsReplacement(markdown)), false, readBackBudget(), fromStart)
+	if err != nil {
+		return false
+	}
+	count, same := 0, false
+	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		if formula, ok := node.(*mathInline); entering && ok {
+			count++
+			same = formula.value == source
+			if count > 1 || !same {
+				return ast.WalkStop, nil
+			}
+		}
+		return ast.WalkContinue, nil
+	})
+	return count == 1 && same
+}
+
+// CanonicalInlineSource keeps source byte for byte when Markdown reads it back from its own
+// dollar spelling, in a table cell where cell says. Every rewrite below reaches only a source
+// that does not read back that way. It is the source every writer writes and Go's document read
+// gives. The browser's canonicalInlineSource and testdata/math-canonical-source.json share the rule.
 //
 // A verb region is the token KaTeX 0.16.47's lexer reads from `\verb` (eachVerb): a backslash that
 // ends an odd run, outside a comment, then an optional `*`, a delimiter of one UTF-16 unit (the
@@ -580,9 +619,12 @@ func (m *compiledManifest) dropsFormula(source string) bool {
 // arguments (`\text{…}`, `\fbox{…}`, `\colorbox` and others), a space or a control word before a
 // comment whose next line starts with whitespace can lose a space; a dollar inside `\verb` outside
 // a held group of the written form gains a visible backslash; a split verb, in a table cell or
-// where its content leaves no delimiter free, draws the same text in one more `texttt` span per
-// split; and inside text-mode arguments a control space whose whitespace holds two or more LF
-// bytes loses a space: KaTeX's control space takes the spaces, tabs and CRs after its backslash
+// where its content leaves no delimiter free, draws the same MathML and visible text with one more
+// `texttt` span per split, except only in a table cell where a macro or accent takes as its argument
+// a verb whose content holds a backslash immediately before a pipe: splitting that verb may change
+// the drawing, but both source and canonical form must draw without an error; and inside text-mode
+// arguments a control space whose whitespace holds two or more LF bytes loses a space: KaTeX's
+// control space takes the spaces, tabs and CRs after its backslash
 // with at most one LF and the spaces, tabs and CRs after that, so KaTeX draws the whitespace from
 // the second LF on as a space of its own, which the fold writes into the control space. No
 // one-line spelling draws that space in text mode while drawing none in math mode without a macro
@@ -599,6 +641,9 @@ func CanonicalInlineSource(source string, cell bool) string {
 		// new verb regions only take `$`, braces and comments out of the dollar and comment passes,
 		// which change no delimiter, and the one line holds no line ending that the fold reads.
 		canonical, _ = canonicalInlinePass(canonical, cell)
+	}
+	if canonical != source && readsBackAsItself(source, cell) {
+		return source
 	}
 	return canonical
 }

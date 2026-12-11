@@ -1082,7 +1082,7 @@ func parseBlock(node ast.Node, source []byte, footnotes map[int]string, depth in
 	case *ast.FencedCodeBlock:
 		language := string(current.Language(source))
 		if math, _ := current.Attribute(mathFenceAttr); math == true {
-			return &Node{Type: "math_block", Children: fencedCodeText(current, source)}, nil
+			return &Node{Type: "math_block", Children: fencedMathText(current, source)}, nil
 		}
 		value := Null[string]()
 		if language != "" {

@@ -913,7 +913,7 @@
     {
       "source": "\\verb\\\\",
       "cell": false,
-      "canonical": "\\verb||"
+      "canonical": "\\verb\\\\"
     },
     {
       "source": "\\verb\\a\\\\\\",
@@ -923,7 +923,7 @@
     {
       "source": "\\verb\\a\\\\",
       "cell": false,
-      "canonical": "\\verb|a|"
+      "canonical": "\\verb\\a\\\\"
     },
     {
       "source": "\\verb\\a\\\\ ",
@@ -958,7 +958,7 @@
     {
       "source": "\\verb\\a\\|b",
       "cell": false,
-      "canonical": "\\verb|a||b"
+      "canonical": "\\verb\\a\\|b"
     },
     {
       "source": "\\verb a \nb",
@@ -988,7 +988,7 @@
     {
       "source": "\\verb\u2028)\u2028x",
       "cell": false,
-      "canonical": "\\verb|)|x"
+      "canonical": "\\verb\u2028)\u2028x"
     },
     {
       "source": "\\verb\n{\\verb*\r\t\r\n)",
@@ -1248,22 +1248,22 @@
     {
       "source": "\\verb|\\verb\u2028|!+/:;=\u2028\\verb#|!+/:;=",
       "cell": false,
-      "canonical": "\\verb¢\\verb¡|!+/:;=¡\\verb¡|!+/:;="
+      "canonical": "\\verb|\\verb\u2028|!+/:;=\u2028\\verb#|!+/:;="
     },
     {
       "source": "\\verb|\\verb\u2028|!+/:;=\u2028\\verb#|!+/:;=",
       "cell": true,
-      "canonical": "\\verb¢\\verb¡|!+/:;=¡\\verb¡|!+/:;="
+      "canonical": "\\verb|\\verb\u2028|!+/:;=\u2028\\verb#|!+/:;="
     },
     {
       "source": "\\verb \\verb\u2028!+/:;=|\u2028\\verb£|!+/:;=",
       "cell": false,
-      "canonical": "\\verb¢\\verb¡!+/:;=|¡\\verb¡|!+/:;="
+      "canonical": "\\verb \\verb\u2028!+/:;=|\u2028\\verb£|!+/:;="
     },
     {
       "source": "\\verb \\verb\u2028!+/:;=|\u2028\\verb£|!+/:;=",
       "cell": true,
-      "canonical": "\\verb¢\\verb¡!+/:;=|¡\\verb¡|!+/:;="
+      "canonical": "\\verb \\verb\u2028!+/:;=|\u2028\\verb£|!+/:;="
     },
     {
       "source": " \\text{ $\\verb*%}|ab}\\$\\verb|;}%;$|}",
@@ -1274,6 +1274,16 @@
       "source": " \\text{ $\\verb*%}|ab}\\$\\verb|;}%;$|}",
       "cell": true,
       "canonical": "\\text{ \\(\\verb*!}|ab}\\$\\verb|;}!;\\)|}"
+    },
+    {
+      "source": "\\def\\a{} \\text{ $\\verb*%}|ab}\\$\\verb|;}%;$|}",
+      "cell": false,
+      "canonical": "\\def\\a{} \\text{ \\(\\verb*!}|ab}\\$\\verb|;}!;\\)|}"
+    },
+    {
+      "source": "\\def\\a{} \\text{ $\\verb*%}|ab}\\$\\verb|;}%;$|}",
+      "cell": true,
+      "canonical": "\\def\\a{} \\text{ \\(\\verb*!}|ab}\\$\\verb|;}!;\\)|}"
     },
     {
       "source": "\\text{$\\verb|}|$}",
@@ -1356,24 +1366,14 @@
       "canonical": "\\text{\\char`$\\verb|}|\\char`\\$}"
     },
     {
-      "source": "\\def\\a#1{}\\text{\\a$\\verb|}|$x$}",
-      "cell": false,
-      "canonical": "\\def\\a#1{}\\text{\\a$\\verb|}|\\(x\\)}"
-    },
-    {
-      "source": "\\def\\a#1{}\\text{\\a$\\verb|}|$x$}",
-      "cell": true,
-      "canonical": "\\def\\a#1{}\\text{\\a$\\verb|}|\\(x\\)}"
-    },
-    {
       "source": "\\text{$\\verb|}|\\verb|\\text{|x$}",
       "cell": false,
-      "canonical": "\\text{\\(\\verb|}|\\verb|\\text{|x\\)}"
+      "canonical": "\\text{$\\verb|}|\\verb|\\text{|x$}"
     },
     {
       "source": "\\text{$\\verb|}|\\verb|\\text{|x$}",
       "cell": true,
-      "canonical": "\\text{\\(\\verb|}|\\verb|\\text{|x\\)}"
+      "canonical": "\\text{$\\verb|}|\\verb|\\text{|x$}"
     },
     {
       "source": "\\text{$\\\\{}$}",
@@ -1394,6 +1394,178 @@
       "source": "\\char`$x\\char`$",
       "cell": true,
       "canonical": "\\char`\\$x\\char`\\$"
+    },
+    {
+      "source": "\\text{\\char \t`$\\verb|}|$x$}",
+      "cell": false,
+      "canonical": "\\text{\\char \t`$\\verb|}|\\(x\\)}"
+    },
+    {
+      "source": "\\text{\\char \t`$\\verb|}|$x$}",
+      "cell": true,
+      "canonical": "\\text{\\char \t`$\\verb|}|\\(x\\)}"
+    },
+    {
+      "source": "\\text{\\char` $\\verb|}|$}",
+      "cell": false,
+      "canonical": "\\text{\\char` \\(\\verb|}|\\)}"
+    },
+    {
+      "source": "\\text{\\char` $\\verb|}|$}",
+      "cell": true,
+      "canonical": "\\text{\\char` \\(\\verb|}|\\)}"
+    },
+    {
+      "source": "\\text{\\char``$\\verb|}|$}",
+      "cell": false,
+      "canonical": "\\text{\\char``\\(\\verb|}|\\)}"
+    },
+    {
+      "source": "\\text{\\char``$\\verb|}|$}",
+      "cell": true,
+      "canonical": "\\text{\\char``\\(\\verb|}|\\)}"
+    },
+    {
+      "source": "\\char`\\$x\\char`$",
+      "cell": false,
+      "canonical": "\\char`\\$x\\char`\\$"
+    },
+    {
+      "source": "\\char`\\$x\\char`$",
+      "cell": true,
+      "canonical": "\\char`\\$x\\char`\\$"
+    },
+    {
+      "source": "\\verb?a?",
+      "cell": false,
+      "canonical": "\\verb?a?"
+    },
+    {
+      "source": "\\verb?a?",
+      "cell": true,
+      "canonical": "\\verb?a?"
+    },
+    {
+      "source": "\\verb.a.",
+      "cell": false,
+      "canonical": "\\verb.a."
+    },
+    {
+      "source": "\\verb.a.",
+      "cell": true,
+      "canonical": "\\verb.a."
+    },
+    {
+      "source": "\\verb#a#",
+      "cell": false,
+      "canonical": "\\verb#a#"
+    },
+    {
+      "source": "\\verb#a#",
+      "cell": true,
+      "canonical": "\\verb#a#"
+    },
+    {
+      "source": "\\verb-x-",
+      "cell": false,
+      "canonical": "\\verb-x-"
+    },
+    {
+      "source": "\\verb-x-",
+      "cell": true,
+      "canonical": "\\verb-x-"
+    },
+    {
+      "source": "\\verb!a|b!",
+      "cell": false,
+      "canonical": "\\verb!a|b!"
+    },
+    {
+      "source": "\\verb!a|b!",
+      "cell": true,
+      "canonical": "\\verb!a|b!"
+    },
+    {
+      "source": "{\\verb!a\\!\\verb!|b!}",
+      "cell": false,
+      "canonical": "{\\verb!a\\!\\verb!|b!}"
+    },
+    {
+      "source": "{\\verb!a\\!\\verb!|b!}",
+      "cell": true,
+      "canonical": "{\\verb!a\\!\\verb!|b!}"
+    },
+    {
+      "source": "\\def\\a#1{}\\a{\\verb!a\\!\\verb!|b!}x",
+      "cell": false,
+      "canonical": "\\def\\a#1{}\\a{\\verb!a\\!\\verb!|b!}x"
+    },
+    {
+      "source": "\\def\\a#1{}\\a{\\verb!a\\!\\verb!|b!}x",
+      "cell": true,
+      "canonical": "\\def\\a#1{}\\a{\\verb!a\\!\\verb!|b!}x"
+    },
+    {
+      "source": "\\@secondoftwo\\text{\\def\\?{$}}\\def\\a#1{\\text{#1x#1}}\\a\\?\\a\\?",
+      "cell": false,
+      "canonical": "\\@secondoftwo\\text{\\def\\?{$}}\\def\\a#1{\\text{#1x#1}}\\a\\?\\a\\?"
+    },
+    {
+      "source": "\\@secondoftwo\\text{\\def\\?{$}}\\def\\a#1{\\text{#1x#1}}\\a\\?\\a\\?",
+      "cell": true,
+      "canonical": "\\@secondoftwo\\text{\\def\\?{$}}\\def\\a#1{\\text{#1x#1}}\\a\\?\\a\\?"
+    }
+  ],
+  "open_macro_arguments": [
+    {
+      "source": "\\def\\a#1{}\\text{\\a$\\verb|}|$x$}",
+      "cell": false,
+      "canonical": "\\def\\a#1{}\\text{\\a\\(\\verb|}|\\)x\\$}"
+    },
+    {
+      "source": "\\def\\a#1{}\\text{\\a$\\verb|}|$x$}",
+      "cell": true,
+      "canonical": "\\def\\a#1{}\\text{\\a\\(\\verb|}|\\)x\\$}"
+    },
+    {
+      "source": "\\newcommand{\\a}[1]{}\\text{\\a$\\verb|}|$x$}",
+      "cell": false,
+      "canonical": "\\newcommand{\\a}[1]{}\\text{\\a\\(\\verb|}|\\)x\\$}"
+    },
+    {
+      "source": "\\newcommand{\\a}[1]{}\\text{\\a$\\verb|}|$x$}",
+      "cell": true,
+      "canonical": "\\newcommand{\\a}[1]{}\\text{\\a\\(\\verb|}|\\)x\\$}"
+    },
+    {
+      "source": "\\def\\a#1{\\text{#1x#1}}\\a$\\a$",
+      "cell": false,
+      "canonical": "\\def\\a#1{\\text{#1x#1}}\\a\\(\\a\\)"
+    },
+    {
+      "source": "\\def\\a#1{\\text{#1x#1}}\\a$\\a$",
+      "cell": true,
+      "canonical": "\\def\\a#1{\\text{#1x#1}}\\a\\(\\a\\)"
+    },
+    {
+      "source": "\\text{\\@secondoftwo$\\verb|}|$x$}",
+      "cell": false,
+      "canonical": "\\text{\\@secondoftwo\\(\\verb|}|\\)x\\$}"
+    },
+    {
+      "source": "\\text{\\@secondoftwo$\\verb|}|$x$}",
+      "cell": true,
+      "canonical": "\\text{\\@secondoftwo\\(\\verb|}|\\)x\\$}"
+    },
+    {
+      "source": "\\def\\({}\\fbox{$x$}",
+      "cell": false,
+      "canonical": "\\def\\({}\\fbox{\\(x\\)}"
+    },
+    {
+      "source": "\\def\\({}\\fbox{$x$}",
+      "cell": true,
+      "canonical": "\\def\\({}\\fbox{\\(x\\)}"
     }
   ],
   "edges": [
@@ -5989,7 +6161,7 @@
       ],
       "cell": false,
       "canonical": [
-        "\\verb￿|!+/:;=",
+        "\\verb\\|!+/:;=",
         [
           161,
           5759
@@ -6022,7 +6194,7 @@
           57344,
           65535
         ],
-        "\\verb|￿𐀁|"
+        "𐀁"
       ]
     },
     {
@@ -6639,7 +6811,7 @@
       ],
       "cell": false,
       "canonical": [
-        "\\verb￿|!+/:;=",
+        "\\verb\\|!+/:;=",
         [
           161,
           5759
@@ -6670,44 +6842,6 @@
         ],
         [
           57344,
-          65535
-        ],
-        "\\verb￾￿|!+/:;=",
-        [
-          161,
-          5759
-        ],
-        [
-          5761,
-          8191
-        ],
-        [
-          8203,
-          8231
-        ],
-        [
-          8234,
-          8238
-        ],
-        [
-          8240,
-          8286
-        ],
-        [
-          8288,
-          12287
-        ],
-        [
-          12289,
-          55295
-        ],
-        [
-          57344,
-          65534
-        ],
-        "\\verb",
-        [
-          65533,
           65535
         ],
         "|!+/:;=",
@@ -6741,14 +6875,42 @@
         ],
         [
           57344,
-          65533
-        ],
-        "\\verb|",
-        [
-          65533,
           65535
         ],
-        "𐀁|"
+        "|!+/:;=",
+        [
+          161,
+          5759
+        ],
+        [
+          5761,
+          8191
+        ],
+        [
+          8203,
+          8231
+        ],
+        [
+          8234,
+          8238
+        ],
+        [
+          8240,
+          8286
+        ],
+        [
+          8288,
+          12287
+        ],
+        [
+          12289,
+          55295
+        ],
+        [
+          57344,
+          65535
+        ],
+        "𐀁"
       ]
     },
     {
@@ -7015,6 +7177,188 @@
       ],
       "cell": false,
       "canonical": [
+        "\\verb#|!+/:;=",
+        [
+          161,
+          1329
+        ],
+        [
+          1331,
+          1655
+        ],
+        [
+          1657,
+          5759
+        ],
+        [
+          5761,
+          8191
+        ],
+        [
+          8203,
+          8231
+        ],
+        [
+          8234,
+          8238
+        ],
+        [
+          8240,
+          8286
+        ],
+        [
+          8288,
+          12287
+        ],
+        [
+          12289,
+          55295
+        ],
+        [
+          57344,
+          65535
+        ],
+        "Բٸ#"
+      ]
+    },
+    {
+      "source": [
+        "\\verb#|!+/:;=",
+        [
+          161,
+          1329
+        ],
+        [
+          1331,
+          1655
+        ],
+        [
+          1657,
+          5759
+        ],
+        [
+          5761,
+          8191
+        ],
+        [
+          8203,
+          8231
+        ],
+        [
+          8234,
+          8238
+        ],
+        [
+          8240,
+          8286
+        ],
+        [
+          8288,
+          12287
+        ],
+        [
+          12289,
+          55295
+        ],
+        [
+          57344,
+          65535
+        ],
+        "Բٸ#"
+      ],
+      "cell": true,
+      "canonical": [
+        "\\verb#|!+/:;=",
+        [
+          161,
+          1329
+        ],
+        [
+          1331,
+          1655
+        ],
+        [
+          1657,
+          5759
+        ],
+        [
+          5761,
+          8191
+        ],
+        [
+          8203,
+          8231
+        ],
+        [
+          8234,
+          8238
+        ],
+        [
+          8240,
+          8286
+        ],
+        [
+          8288,
+          12287
+        ],
+        [
+          12289,
+          55295
+        ],
+        [
+          57344,
+          65535
+        ],
+        "Բٸ#"
+      ]
+    },
+    {
+      "source": [
+        " \\verb#|!+/:;=",
+        [
+          161,
+          1329
+        ],
+        [
+          1331,
+          1655
+        ],
+        [
+          1657,
+          5759
+        ],
+        [
+          5761,
+          8191
+        ],
+        [
+          8203,
+          8231
+        ],
+        [
+          8234,
+          8238
+        ],
+        [
+          8240,
+          8286
+        ],
+        [
+          8288,
+          12287
+        ],
+        [
+          12289,
+          55295
+        ],
+        [
+          57344,
+          65535
+        ],
+        "Բٸ#"
+      ],
+      "cell": false,
+      "canonical": [
         "\\verbٸ|!+/:;=",
         [
           161,
@@ -7061,7 +7405,7 @@
     },
     {
       "source": [
-        "\\verb#|!+/:;=",
+        " \\verb#|!+/:;=",
         [
           161,
           1329
@@ -7279,6 +7623,186 @@
       ],
       "cell": true,
       "canonical_sha256": "3f8c57e3b108b2cb28c8f781fc047eab72778534d9b89ea0fa9ab8339523c58e"
+    }
+  ],
+  "line_endings": [
+    {
+      "markdown": "Before $a\rb$ after.\n",
+      "formulas": []
+    },
+    {
+      "markdown": "Before $\\text{a\rb}$ after.\n",
+      "formulas": []
+    },
+    {
+      "markdown": "$\\text{a\r$b$}$ after.\n",
+      "formulas": [
+        "b"
+      ]
+    },
+    {
+      "markdown": "$\\text{a}x\r$\\text{$x$}$ after.\n",
+      "formulas": [
+        "\\text{$x$}"
+      ]
+    },
+    {
+      "markdown": "$a$\r$b$\n",
+      "formulas": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "markdown": "Before $a\r\nb$ after.\n",
+      "formulas": []
+    },
+    {
+      "markdown": "Before $\\text{a\r\nb}$ after.\n",
+      "formulas": []
+    },
+    {
+      "markdown": "$\\text{a\r\n$b$}$ after.\n",
+      "formulas": [
+        "b"
+      ]
+    },
+    {
+      "markdown": "$\\text{a}x\r\n$\\text{$x$}$ after.\n",
+      "formulas": [
+        "\\text{$x$}"
+      ]
+    },
+    {
+      "markdown": "$a$\r\n$b$\n",
+      "formulas": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "markdown": "Before $a\nb$ after.\n",
+      "formulas": []
+    },
+    {
+      "markdown": "Before $\\text{a\nb}$ after.\n",
+      "formulas": []
+    },
+    {
+      "markdown": "$\\text{a\n$b$}$ after.\n",
+      "formulas": [
+        "b"
+      ]
+    },
+    {
+      "markdown": "$\\text{a}x\n$\\text{$x$}$ after.\n",
+      "formulas": [
+        "\\text{$x$}"
+      ]
+    },
+    {
+      "markdown": "$a$\n$b$\n",
+      "formulas": [
+        "a",
+        "b"
+      ]
+    }
+  ],
+  "named_texts": [
+    {
+      "paragraph": "Before ${\\verb!a\\!\\verb!|b!}$ after.\n",
+      "markdown": "| h |\n| --- |\n| Before ${\\verb!a\\!\\verb!\\|b!}$ after. |\n",
+      "browser_markdown": "| h                                     |\n| ------------------------------------- |\n| Before ${\\verb!a\\!\\verb!\\|b!}$ after. |\n",
+      "formulas": [
+        "{\\verb!a\\!\\verb!|b!}"
+      ]
+    },
+    {
+      "paragraph": "Before $\\def\\a#1{}\\a{\\verb!a\\!\\verb!|b!}x$ after.\n",
+      "markdown": "| h |\n| --- |\n| Before $\\def\\a#1{}\\a{\\verb!a\\!\\verb!\\|b!}x$ after. |\n",
+      "browser_markdown": "| h                                                  |\n| -------------------------------------------------- |\n| Before $\\def\\a#1{}\\a{\\verb!a\\!\\verb!\\|b!}x$ after. |\n",
+      "formulas": [
+        "\\def\\a#1{}\\a{\\verb!a\\!\\verb!|b!}x"
+      ]
+    },
+    {
+      "paragraph": "Before $\\@secondoftwo\\text{\\def\\?{$}}\\def\\a#1{\\text{#1x#1}}\\a\\?\\a\\?$ after.\n",
+      "markdown": "| h |\n| --- |\n| Before $\\@secondoftwo\\text{\\def\\?{$}}\\def\\a#1{\\text{#1x#1}}\\a\\?\\a\\?$ after. |\n",
+      "browser_markdown": "| h                                                                           |\n| --------------------------------------------------------------------------- |\n| Before $\\@secondoftwo\\text{\\def\\?{$}}\\def\\a#1{\\text{#1x#1}}\\a\\?\\a\\?$ after. |\n",
+      "formulas": [
+        "\\@secondoftwo\\text{\\def\\?{$}}\\def\\a#1{\\text{#1x#1}}\\a\\?\\a\\?"
+      ]
+    }
+  ],
+  "cell_verb_arguments": [
+    {
+      "source": "\\def\\a#1{}\\a\\verb!a\\|b!x",
+      "cell": false,
+      "canonical": "\\def\\a#1{}\\a\\verb!a\\|b!x",
+      "name": "user macro",
+      "accepted_scope": "strict"
+    },
+    {
+      "source": "\\def\\a#1{}\\a\\verb!a\\|b!x",
+      "cell": true,
+      "canonical": "\\def\\a#1{}\\a\\verb!a\\!\\verb!|b!x",
+      "name": "user macro",
+      "accepted_scope": "cell-verb-argument"
+    },
+    {
+      "source": "\\text{\\=\\verb!a\\|b!}",
+      "cell": false,
+      "canonical": "\\text{\\=\\verb!a\\|b!}",
+      "name": "accent",
+      "accepted_scope": "strict"
+    },
+    {
+      "source": "\\text{\\=\\verb!a\\|b!}",
+      "cell": true,
+      "canonical": "\\text{\\=\\verb!a\\!\\verb!|b!}",
+      "name": "accent",
+      "accepted_scope": "cell-verb-argument"
+    },
+    {
+      "source": "\\def\\b#1{}\\def\\a#1{\\b#1}\\a{\\verb!a\\|b!}x",
+      "cell": false,
+      "canonical": "\\def\\b#1{}\\def\\a#1{\\b#1}\\a{\\verb!a\\|b!}x",
+      "name": "forwarding with braces",
+      "accepted_scope": "strict"
+    },
+    {
+      "source": "\\def\\b#1{}\\def\\a#1{\\b#1}\\a{\\verb!a\\|b!}x",
+      "cell": true,
+      "canonical": "\\def\\b#1{}\\def\\a#1{\\b#1}\\a{\\verb!a\\!\\verb!|b!}x",
+      "name": "forwarding with braces",
+      "accepted_scope": "cell-verb-argument"
+    }
+  ],
+  "fence_endings": [
+    {
+      "markdown": "```math\na\nb\n```\n",
+      "source": "a\nb",
+      "written": "$$\na\nb\n$$\n"
+    },
+    {
+      "markdown": "```math\na\r\nb\r\n```\n",
+      "source": "a\r\nb",
+      "written": "$$\na\r\nb\n$$\n"
+    },
+    {
+      "markdown": "```math\na\r\r\n```\n",
+      "source": "a\r",
+      "written": "$$\na\r\n$$\n"
+    },
+    {
+      "markdown": "```math\n%c\nb\\verb}\\!%%}\r\n```\n",
+      "source": "%c\nb\\verb}\\!%%}",
+      "written": "$$\n%c\nb\\verb}\\!%%}\n$$\n"
+    },
+    {
+      "markdown": "```math\n|\\verb* =|b:/ \\\\\\text{\n\\alphaa\\verb*|\\+|\\verb %: \\verb*V$aV\\verb\r%\r\n```\n",
+      "source": "|\\verb* =|b:/ \\\\\\text{\n\\alphaa\\verb*|\\+|\\verb %: \\verb*V$aV\\verb\r%",
+      "written": "$$\n|\\verb* =|b:/ \\\\\\text{\n\\alphaa\\verb*|\\+|\\verb %: \\verb*V$aV\\verb\r%\n$$\n"
     }
   ]
 }

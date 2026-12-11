@@ -9,6 +9,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"unicode"
@@ -39,6 +40,10 @@ func mathPropertySources() []string {
 		"\\text{if $x>0$}", "\\text{$a$ and $b$}", "\\text{$a\\$b$}", "a$b$c", "$a$ $b$ $",
 		// A control space that ends the source, after an odd run of backslashes and an even one.
 		"\\\t", "x\\\\\\ ", "x\\\\ ", "x\\   ", "x\\ %c\n", "a\n\\\n",
+		// Named drawing cases: two control-space lines, and a verb delimiter moving a held boundary,
+		// whose dollar spelling reads back, and the same after a space, which only the editor makes.
+		"\\text{a\\\n\nb}", "\\text{\\\n\n\\$%c\nb\\verb=/;}=}|a\\\\",
+		"\\text{\\text{b}\\verb\\}$b;b+=\\b}", " \\text{\\text{b}\\verb\\}$b;b+=\\b}",
 	}
 	random := rand.New(rand.NewSource(2768))
 	alphabet := []string{"a", "x", "1", " ", "\\", "$", "{", "}", "_", "^", "\n", "`", "|", "*", "&", "\t"}
@@ -255,14 +260,29 @@ func mathCanonicalRows() []mathCanonicalRow {
 		{"a\\|b % c\nd", true, "a\\Vert b d"},
 		{"a\\|%c\nb", true, "a\\Vert b"},
 	}, mathGroupedCanonicalRows()...)
-	return append(rows, mathCrossHeldDollarRows()...)
+	rows = append(rows, mathCrossHeldDollarRows()...)
+	return append(rows, mathReadBackIdentityRows()...)
+}
+
+// mathReadBackIdentityRows are dollar spellings whose verb delimiters, cell pipes and held dollars
+// stay intact, the named sources of mathNamedTextRows among them.
+func mathReadBackIdentityRows() []mathCanonicalRow {
+	var rows []mathCanonicalRow
+	sources := []string{`\verb?a?`, `\verb.a.`, `\verb#a#`, `\verb-x-`, `\verb!a|b!`}
+	for _, source := range append(sources, mathNamedReadBackSources...) {
+		for _, cell := range []bool{false, true} {
+			rows = append(rows, mathCanonicalRow{source, cell, source})
+		}
+	}
+	return rows
 }
 
 // mathCrossHeldDollarRows holds pairs that KaTeX reads across a Markdown-held group's boundary,
 // and the nested control whose outer held group still holds the whole pair. In the nested-brace
 // case the verb's brace moves that boundary to a brace after the verb; in the fbox case the held
 // group starts inside the verb and holds only the pair's second dollar.
-// A dollar that `\char` consumes is data rather than a member of a pair.
+// A dollar that `\char` consumes is data rather than a member of a pair. A row whose dollar
+// spelling reads back keeps its bytes.
 func mathCrossHeldDollarRows() []mathCanonicalRow {
 	return []mathCanonicalRow{
 		{` \text{ $\verb*%}|ab}\$\verb|;}%;$|}`, false, `\text{ \(\verb*!}|ab}\$\verb|;}!;\)|}`},
@@ -285,8 +305,8 @@ func mathCrossHeldDollarRows() []mathCanonicalRow {
 		{"\\text{\\char`$\\verb|}|$x$}", true, "\\text{\\char`$\\verb|}|\\(x\\)}"},
 		{"\\text{\\char`$\\verb|}|\\char`$}", false, "\\text{\\char`$\\verb|}|\\char`\\$}"},
 		{"\\text{\\char`$\\verb|}|\\char`$}", true, "\\text{\\char`$\\verb|}|\\char`\\$}"},
-		{`\text{$\verb|}|\verb|\text{|x$}`, false, `\text{\(\verb|}|\verb|\text{|x\)}`},
-		{`\text{$\verb|}|\verb|\text{|x$}`, true, `\text{\(\verb|}|\verb|\text{|x\)}`},
+		{`\text{$\verb|}|\verb|\text{|x$}`, false, `\text{$\verb|}|\verb|\text{|x$}`},
+		{`\text{$\verb|}|\verb|\text{|x$}`, true, `\text{$\verb|}|\verb|\text{|x$}`},
 		{`\text{$\\{}$}`, false, `\text{\(\\{}\)}`},
 		{`\text{$\\{}$}`, true, `\text{\(\\{}\)}`},
 		{"\\char`$x\\char`$", false, "\\char`\\$x\\char`\\$"},
@@ -310,12 +330,12 @@ func TestMathCanonicalDollarPairsAcrossHeldGroupsReadBack(t *testing.T) {
 	}
 }
 
-// mathOpenMacroArgumentRows holds sources whose `$` a macro takes as an argument or copies, or
-// whose `\(` the source redefines. Their drawing is not asserted: KaTeX expands the macro before
-// reading the `$`, so the canonical form's dollar rewrite can change what the macro takes.
-// Whether to refuse such a source, keep it with an exception or write it another way is an open
-// decision.
-func mathOpenMacroArgumentRows() []mathCanonicalRow {
+// mathDollarMacroRows holds typed sources whose macro takes, copies or redefines a bare `$`, or
+// that redefine `\(`. KaTeX expands the macro before it reads the dollar the canonical form
+// rewrites, so the rewrite can change what such a formula draws, a KaTeX error among them. Their
+// drawing is an open case that no test here compares; both writers still agree on them, each
+// canonical form is its own, and it reads back.
+func mathDollarMacroRows() []mathCanonicalRow {
 	return []mathCanonicalRow{
 		{`\def\a#1{}\text{\a$\verb|}|$x$}`, false, `\def\a#1{}\text{\a\(\verb|}|\)x\$}`},
 		{`\def\a#1{}\text{\a$\verb|}|$x$}`, true, `\def\a#1{}\text{\a\(\verb|}|\)x\$}`},
@@ -330,14 +350,69 @@ func mathOpenMacroArgumentRows() []mathCanonicalRow {
 	}
 }
 
-func TestMathOpenMacroArgumentRowsAreFixedAndReadBack(t *testing.T) {
+func TestMathDollarMacroRowsAreFixedAndReadBack(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
 	defer CreateStagedForTest()()
-	for _, row := range mathOpenMacroArgumentRows() {
+	for _, row := range mathDollarMacroRows() {
 		if got := CanonicalInlineSource(row.Source, row.Cell); got != row.Canonical {
 			t.Errorf("CanonicalInlineSource(%q, %t) = %q, want %q", row.Source, row.Cell, got, row.Canonical)
 		}
 		requireCanonicalReadsBack(t, row.Source, row.Canonical, row.Cell)
+	}
+}
+
+// mathCellVerbArgumentRow declares the sole verb of a named test-domain source as a macro or
+// accent argument. Only its cell form has the widened split exception; outside a cell it is strict.
+type mathCellVerbArgumentRow struct {
+	mathCanonicalRow
+	Name          string `json:"name"`
+	AcceptedScope string `json:"accepted_scope"`
+}
+
+func mathCellVerbArgumentRows() []mathCellVerbArgumentRow {
+	var rows []mathCellVerbArgumentRow
+	for _, row := range []struct{ name, source, cellCanonical string }{
+		{"user macro", `\def\a#1{}\a\verb!a\|b!x`, `\def\a#1{}\a\verb!a\!\verb!|b!x`},
+		{"accent", `\text{\=\verb!a\|b!}`, `\text{\=\verb!a\!\verb!|b!}`},
+		{"forwarding with braces", `\def\b#1{}\def\a#1{\b#1}\a{\verb!a\|b!}x`, `\def\b#1{}\def\a#1{\b#1}\a{\verb!a\!\verb!|b!}x`},
+	} {
+		rows = append(rows,
+			mathCellVerbArgumentRow{mathCanonicalRow{row.source, false, row.source}, row.name, "strict"},
+			mathCellVerbArgumentRow{mathCanonicalRow{row.source, true, row.cellCanonical}, row.name, "cell-verb-argument"},
+		)
+	}
+	return rows
+}
+
+func TestMathCellVerbArgumentsAgreeAreFixedAndReadBackAsOneFormula(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	defer CreateStagedForTest()()
+	for _, row := range mathCellVerbArgumentRows() {
+		t.Run(fmt.Sprintf("%s/cell=%t", row.Name, row.Cell), func(t *testing.T) {
+			if got := CanonicalInlineSource(row.Source, row.Cell); got != row.Canonical {
+				t.Fatalf("%q cell=%t gives %q, want %q", row.Source, row.Cell, got, row.Canonical)
+			}
+			requireCanonicalReadsBack(t, row.Name, row.Canonical, row.Cell)
+			markdown := "Before $X$ after.\n"
+			if row.Cell {
+				markdown = "| h |\n| --- |\n| Before $X$ after. |\n"
+			}
+			template, err := Parse(markdown)
+			if err != nil {
+				t.Fatal(err)
+			}
+			written, err := Render(withFormulaSource(t, template, "math_inline", row.Source))
+			if err != nil {
+				t.Fatal(err)
+			}
+			back, err := Parse(written)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sources := formulaSources(back, "math_inline"); !slices.Equal(sources, []string{row.Canonical}) {
+				t.Fatalf("%q writes %q, which reads %q, want one formula %q", row.Source, written, sources, row.Canonical)
+			}
+		})
 	}
 }
 
@@ -418,7 +493,8 @@ func mathGroupedCanonicalRows() []mathCanonicalRow {
 		{`\verb\x\\verb|%|c` + "\nb", false, `\verb|x|\verb|%|c b`},
 		{`\verb*\x\\verb*|%|c` + "\nb", false, `\verb*|x|\verb*|%|c b`},
 		// Every verb takes a listed delimiter, including one whose delimiter ends the source or
-		// stands before a backslash, a dollar or a cell bar.
+		// stands before a backslash, a dollar or a cell bar, but where its dollar spelling reads
+		// back, which keeps its own delimiter.
 		{`\verb\a\`, false, `\verb|a|`},
 		{`\verb*\a\`, false, `\verb*|a|`},
 		{`\verb\a\ `, false, `\verb|a|`},
@@ -426,25 +502,26 @@ func mathGroupedCanonicalRows() []mathCanonicalRow {
 		{`\verb a `, false, `\verb|a|`},
 		{`\verb* a `, false, `\verb*|a|`},
 		{"\\verb\ta\t", false, `\verb|a|`},
-		{`\verb\\`, false, `\verb||`},
+		{`\verb\\`, false, `\verb\\`},
 		{`\verb\a\\\`, false, `\verb|a|\\`},
-		{`\verb\a\\`, false, `\verb|a|`},
+		{`\verb\a\\`, false, `\verb\a\\`},
 		{`\verb\a\\ `, false, `\verb|a|\space`},
 		{`\verb\a\\$`, false, `\verb|a|\$`},
 		{`\verb*\a\\$`, false, `\verb*|a|\$`},
 		{`\verb\\$`, false, `\verb||\$`},
 		{`\verb\a\|b`, true, `\verb|a||b`},
 		{`\verb*\a\|b`, true, `\verb*|a||b`},
-		{`\verb\a\|b`, false, `\verb|a||b`},
+		{`\verb\a\|b`, false, `\verb\a\|b`},
 		// A fold leaves the verb's content intact, and its whitespace delimiter is respelled.
 		{`\verb a ` + "\nb", false, `\verb|a| b`},
 		{`\verb  ` + "\nb", false, `\verb|| b`},
 		// KaTeX reads a line terminator after `\verb` or `\verb*` as its delimiter. Every such
-		// delimiter is respelled; LF and CR outside verb regions fold to spaces.
+		// delimiter is respelled, but a U+2028 where its dollar spelling reads back; LF and CR
+		// outside verb regions fold to spaces.
 		{"\\verb*\na\n", false, `\verb*|a|`},
 		{"\\verb\na\nb", false, `\verb|a|b`},
 		{"\\verb\u2028)\u2028", false, `\verb|)|`},
-		{"\\verb\u2028)\u2028x", false, `\verb|)|x`},
+		{"\\verb\u2028)\u2028x", false, "\\verb\u2028)\u2028x"},
 		{"\\verb\n{\\verb*\r\t\r\n)", false, "\\verb!{\\verb*|\t|!)"},
 		// No delimiter the fold takes is that of a `\verb` earlier on the joined line that no
 		// delimiter closes on its own line, up to a U+2028 or U+2029 the joined line keeps.
@@ -508,13 +585,14 @@ func mathGroupedCanonicalRows() []mathCanonicalRow {
 		{`\text{\text{b}\verb\{a{\$y$}`, true, `\text{\text{b}\verb|{a{|\(y\)}`},
 		{`\text{\verb\a}}{\$y$}`, false, `\text{\verb|a}}{|\(y\)}`},
 		{`\text{\verb\a}}{\$y$}`, true, `\text{\verb|a}}{|\(y\)}`},
-		// Closed fallbacks are settled before open fallbacks on the same written line.
+		// Closed fallbacks are settled before open fallbacks on the same written line; a line whose
+		// U+2028 delimiters read back from its dollar spelling keeps its bytes.
 		{`\verb¥\verb$|!+/:;=$\verb |!+/:;=`, false, `\verb¢\verb¡|!+/:;=¡\verb¡|!+/:;=`},
 		{`\verb¥\verb$|!+/:;=$\verb |!+/:;=`, true, `\verb¢\verb¡|!+/:;=¡\verb¡|!+/:;=`},
-		{"\\verb|\\verb\u2028|!+/:;=\u2028\\verb#|!+/:;=", false, `\verb¢\verb¡|!+/:;=¡\verb¡|!+/:;=`},
-		{"\\verb|\\verb\u2028|!+/:;=\u2028\\verb#|!+/:;=", true, `\verb¢\verb¡|!+/:;=¡\verb¡|!+/:;=`},
-		{"\\verb \\verb\u2028!+/:;=|\u2028\\verb£|!+/:;=", false, `\verb¢\verb¡!+/:;=|¡\verb¡|!+/:;=`},
-		{"\\verb \\verb\u2028!+/:;=|\u2028\\verb£|!+/:;=", true, `\verb¢\verb¡!+/:;=|¡\verb¡|!+/:;=`},
+		{"\\verb|\\verb\u2028|!+/:;=\u2028\\verb#|!+/:;=", false, "\\verb|\\verb\u2028|!+/:;=\u2028\\verb#|!+/:;="},
+		{"\\verb|\\verb\u2028|!+/:;=\u2028\\verb#|!+/:;=", true, "\\verb|\\verb\u2028|!+/:;=\u2028\\verb#|!+/:;="},
+		{"\\verb \\verb\u2028!+/:;=|\u2028\\verb£|!+/:;=", false, "\\verb \\verb\u2028!+/:;=|\u2028\\verb£|!+/:;="},
+		{"\\verb \\verb\u2028!+/:;=|\u2028\\verb£|!+/:;=", true, "\\verb \\verb\u2028!+/:;=|\u2028\\verb£|!+/:;="},
 	}
 }
 
@@ -522,11 +600,13 @@ func mathGroupedCanonicalRows() []mathCanonicalRow {
 // fallback, once and then three times over, and then U+10001, which holds only two surrogates:
 // each closed by a backslash, and each with no closing delimiter, in a cell and out of one. The
 // content splits right before each code point that would complete the set in a piece, so piece k
-// takes U+FFFF-k and the last piece, which holds no listed delimiter, takes `|`; the unclosed
-// verb is closed at its line's end and splits the same way. Last, a verb closed by `#` holds the
-// seven and every fallback once, U+0532 and U+0678 last: its one split falls between those two,
-// which KaTeX draws in different font spans, and its first piece takes U+0678. Each row is in a
-// cell and out of one. testdata/math-canonical-source.json holds them as literals and ranges of
+// takes U+FFFF-k and the last piece, which holds no listed delimiter, takes `|`; in a cell the
+// unclosed verb is closed at its line's end and splits the same way, while out of one its dollar
+// spelling reads back, so it keeps its bytes. Last, a verb closed by `#` holds the seven and every
+// fallback once, U+0532 and U+0678 last: its dollar spelling reads back, so it keeps its bytes,
+// and after a space, which only the editor makes, its one split falls between those two, which
+// KaTeX draws in different font spans, and its first piece takes U+0678. Each row is in a cell
+// and out of one. testdata/math-canonical-source.json holds them as literals and ranges of
 // consecutive code points (mathSourceParts), which the browser decodes, so this function is their
 // one definition.
 func mathLargeCanonicalRows() []mathCanonicalRow {
@@ -554,13 +634,16 @@ func mathLargeCanonicalRows() []mathCanonicalRow {
 		for _, cell := range []bool{false, true} {
 			rows = append(rows, mathCanonicalRow{`\verb\` + body + `\`, cell, canonical.String()})
 		}
-		for _, cell := range []bool{false, true} {
-			rows = append(rows, mathCanonicalRow{`\verb\` + body, cell, canonical.String()})
-		}
+		unclosed := `\verb\` + body
+		rows = append(rows, mathCanonicalRow{unclosed, false, unclosed}, mathCanonicalRow{unclosed, true, canonical.String()})
 	}
 	first := verbDelimiters + strings.NewReplacer("\u0532", "", "\u0678", "").Replace(bmp) + "\u0532"
+	closed := `\verb#` + first + "\u0678#"
 	for _, cell := range []bool{false, true} {
-		rows = append(rows, mathCanonicalRow{`\verb#` + first + "\u0678#", cell, "\\verb\u0678" + first + "\u0678\\verb|\u0678|"})
+		rows = append(rows, mathCanonicalRow{closed, cell, closed})
+	}
+	for _, cell := range []bool{false, true} {
+		rows = append(rows, mathCanonicalRow{" " + closed, cell, "\\verb\u0678" + first + "\u0678\\verb|\u0678|"})
 	}
 	return rows
 }
@@ -866,13 +949,17 @@ type mathBoundaryReading struct {
 // mathCanonicalSourceFile is testdata/math-canonical-source.json: the rows of
 // TestMathCanonicalInlineSource and of TestMathEscapedDollarBeforeAFormulaReadsAsPandocReadsIt.
 type mathCanonicalSourceFile struct {
-	Canonical             []mathCanonicalRow      `json:"canonical"`
-	OpenMacroArguments    []mathCanonicalRow      `json:"open_macro_arguments"`
-	Edges                 []mathEdgeRow           `json:"edges"`
-	DollarsBeforeAFormula []mathDollarReading     `json:"dollars_before_a_formula"`
-	Boundaries            []mathBoundaryReading   `json:"boundaries"`
-	LargeCanonical        []mathLargeCanonicalRow `json:"large_canonical"`
-	TakenDelimiters       []mathTakenDelimiterRow `json:"taken_delimiters"`
+	Canonical             []mathCanonicalRow        `json:"canonical"`
+	OpenMacroArguments    []mathCanonicalRow        `json:"open_macro_arguments"`
+	Edges                 []mathEdgeRow             `json:"edges"`
+	DollarsBeforeAFormula []mathDollarReading       `json:"dollars_before_a_formula"`
+	Boundaries            []mathBoundaryReading     `json:"boundaries"`
+	LargeCanonical        []mathLargeCanonicalRow   `json:"large_canonical"`
+	TakenDelimiters       []mathTakenDelimiterRow   `json:"taken_delimiters"`
+	LineEndings           []mathFormulaReading      `json:"line_endings"`
+	NamedTexts            []mathNamedTextRow        `json:"named_texts"`
+	CellVerbArguments     []mathCellVerbArgumentRow `json:"cell_verb_arguments"`
+	FenceEndings          []mathFenceEndingRow      `json:"fence_endings"`
 }
 
 // mathLargeCanonicalRow is a mathLargeCanonicalRows row as the shared file holds it: its source and
@@ -888,7 +975,12 @@ type mathLargeCanonicalRow struct {
 // which holds them as this package's tests hold them: each edge with unicode.IsSpace's answer, and
 // each dollar row's inline content as that test reads it (inlineReading).
 func TestMathCanonicalSourceRowsAreTheBrowsersToo(t *testing.T) {
-	file := mathCanonicalSourceFile{Canonical: mathCanonicalRows(), OpenMacroArguments: mathOpenMacroArgumentRows(), TakenDelimiters: mathTakenDelimiterRows()}
+	file := mathCanonicalSourceFile{
+		Canonical: mathCanonicalRows(), OpenMacroArguments: mathDollarMacroRows(),
+		TakenDelimiters: mathTakenDelimiterRows(), LineEndings: mathLineEndingRows(),
+		NamedTexts: mathNamedTextRows(), CellVerbArguments: mathCellVerbArgumentRows(),
+		FenceEndings: mathFenceEndingRows(),
+	}
 	for _, row := range mathLargeCanonicalRows() {
 		file.LargeCanonical = append(file.LargeCanonical, mathLargeCanonicalRow{mathSourceParts(row.Source), row.Cell, mathSourceParts(row.Canonical)})
 	}
@@ -1038,6 +1130,107 @@ func TestMathSourcePropertyReadsBackInEveryContainer(t *testing.T) {
 	}
 }
 
+// eachInlineFormula calls visit with the source of each inline formula of node, in order, and
+// whether it stands in a table cell.
+func eachInlineFormula(node *Node, cell bool, visit func(source string, cell bool)) {
+	if node.Type == "math_inline" {
+		visit(MathSource(node), cell)
+		return
+	}
+	cell = cell || tableCellNode(node.Type)
+	for _, child := range node.Children {
+		eachInlineFormula(child, cell, visit)
+	}
+}
+
+// Every shared, large and property source is written between dollars, in a one-column cell and
+// outside one, and read by the math reader. Each inline formula it gives keeps its bytes in its
+// canonical form, whether the spelling holds the whole source as one formula or splits it into
+// several or none. The reader holds the whole source as one formula exactly where
+// readsBackAsItself says so. The spellings the reader refuses give no formula, and are counted.
+func TestMathCanonicalInlineSourceKeepsReadableSources(t *testing.T) {
+	rows := append(mathCanonicalRows(), mathDollarMacroRows()...)
+	rows = append(rows, mathLargeCanonicalRows()...)
+	taken := mathExpandParts(mathTakenDelimiterSource())
+	for _, cell := range []bool{false, true} {
+		rows = append(rows, mathCanonicalRow{Source: taken, Cell: cell})
+	}
+	for _, source := range mathPropertySources() {
+		for _, cell := range []bool{false, true} {
+			rows = append(rows, mathCanonicalRow{Source: source, Cell: cell})
+		}
+	}
+	clip := func(text string) string {
+		if len(text) > 160 {
+			return text[:160] + "…"
+		}
+		return text
+	}
+	formulas, whole, refused := 0, 0, 0
+	for index, row := range rows {
+		markdown := "Before $" + escapeTablePipes(row.Source, row.Cell) + "$ after.\n"
+		if row.Cell {
+			markdown = "| h |\n| --- |\n| " + strings.TrimSuffix(markdown, "\n") + " |\n"
+		}
+		var read []string
+		tree, err := ParseRendered(markdown, true)
+		if err != nil {
+			refused++
+			if refused <= 5 {
+				t.Logf("row %d cell=%t: the reader refuses %q: %v", index, row.Cell, clip(markdown), err)
+			}
+		} else {
+			eachInlineFormula(tree, false, func(source string, cell bool) {
+				read = append(read, source)
+				formulas++
+				if got := CanonicalInlineSource(source, cell); got != source {
+					t.Errorf("row %d cell=%t: the formula %q read from %q became %q", index, cell, clip(source), clip(markdown), clip(got))
+				}
+			})
+		}
+		one := len(read) == 1 && read[0] == row.Source
+		if one {
+			whole++
+		}
+		if readable := readsBackAsItself(row.Source, row.Cell); readable != one {
+			t.Errorf("row %d cell=%t: readsBackAsItself(%q) = %t, but the reader gives %d formulas", index, row.Cell, clip(row.Source), readable, len(read))
+		}
+	}
+	if formulas == 0 || whole == 0 {
+		t.Fatalf("the reader gives %d formulas, %d of them a whole source: the property holds nothing", formulas, whole)
+	}
+	t.Logf("%d spellings: %d read as their whole source, %d formulas kept their bytes, %d refused by the reader", len(rows), whole, formulas, refused)
+}
+
+// Each readable verb spelling is read from Markdown and written back between the same dollars,
+// byte for byte, in a table cell and outside one; a table's padding may change around it.
+func TestMathReadableVerbDollarSpellingsAreWrittenUnchanged(t *testing.T) {
+	for _, row := range mathReadBackIdentityRows() {
+		spelling := "$" + escapeTablePipes(row.Source, row.Cell) + "$"
+		markdown := "Before " + spelling + " after.\n"
+		if row.Cell {
+			markdown = "| h |\n| --- |\n| " + strings.TrimSuffix(markdown, "\n") + " |\n"
+		}
+		if !readsBackAsItself(row.Source, row.Cell) {
+			t.Fatalf("cell=%t: the reader did not hold %q", row.Cell, markdown)
+		}
+		tree, err := ParseRendered(markdown, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sources := formulaSources(tree, "math_inline"); len(sources) != 1 || sources[0] != row.Source {
+			t.Fatalf("cell=%t: %q reads the sources %q", row.Cell, markdown, sources)
+		}
+		written, err := Render(tree)
+		if err != nil || !strings.Contains(written, spelling) {
+			t.Fatalf("cell=%t: %q writes %q, want it to hold %q: %v", row.Cell, markdown, written, spelling, err)
+		}
+		if back, err := ReadBack(tree); err != nil || !back.Equal(tree) {
+			t.Fatalf("cell=%t: %q does not read back: %v", row.Cell, written, err)
+		}
+	}
+}
+
 // The shared rows and property sources hold the canonical form to its output and fixed point.
 func TestMathCanonicalInlineSource(t *testing.T) {
 	for _, row := range mathCanonicalRows() {
@@ -1105,6 +1298,154 @@ func TestMathEscapedDollarBeforeAFormulaReadsAsPandocReadsIt(t *testing.T) {
 				t.Fatalf("%q does not read back: %v", row.written, err)
 			}
 		})
+	}
+}
+
+// mathFormulaReading is a Markdown text and the source of each inline formula both readers read
+// from it, in order.
+type mathFormulaReading struct {
+	Markdown string   `json:"markdown"`
+	Formulas []string `json:"formulas"`
+}
+
+// mathLineEndingRows holds each line ending, CR, CR LF and LF: no formula crosses one, a balanced
+// `\text{` group ends at one, and a try after one reads the held groups of its own line.
+func mathLineEndingRows() []mathFormulaReading {
+	var rows []mathFormulaReading
+	for _, ending := range []string{"\r", "\r\n", "\n"} {
+		rows = append(rows,
+			mathFormulaReading{"Before $a" + ending + "b$ after.\n", []string{}},
+			mathFormulaReading{"Before $\\text{a" + ending + "b}$ after.\n", []string{}},
+			mathFormulaReading{"$\\text{a" + ending + "$b$}$ after.\n", []string{"b"}},
+			mathFormulaReading{"$\\text{a}x" + ending + "$\\text{$x$}$ after.\n", []string{"\\text{$x$}"}},
+			mathFormulaReading{"$a$" + ending + "$b$\n", []string{"a", "b"}},
+		)
+	}
+	return rows
+}
+
+// Go reads each line-ending row as a stored rendering in the math grammar, which keeps a lone CR
+// as written, and ends a formula's try at it as at an LF, as the browser's reader does.
+func TestMathInlineFormulaEndsAtEveryLineEnding(t *testing.T) {
+	for _, row := range mathLineEndingRows() {
+		tree, err := ParseRendered(row.Markdown, true)
+		if err != nil {
+			t.Fatalf("%q: %v", row.Markdown, err)
+		}
+		if got := formulaSources(tree, "math_inline"); !slices.Equal(got, row.Formulas) {
+			t.Errorf("%q reads the formulas %q, want %q", row.Markdown, got, row.Formulas)
+		}
+	}
+}
+
+// mathNamedReadBackSources are sources Markdown spells whose formula bytes both writers keep: a
+// cell's split verb in a group, alone and as a macro's argument, and a source that defines `\?`
+// as `$` inside a text group and hands `\?` to a macro where a bare dollar would close the formula.
+var mathNamedReadBackSources = []string{
+	`{\verb!a\!\verb!|b!}`,
+	`\def\a#1{}\a{\verb!a\!\verb!|b!}x`,
+	`\@secondoftwo\text{\def\?{$}}\def\a#1{\text{#1x#1}}\a\?\a\?`,
+}
+
+// mathNamedTextRow records both writers' complete spellings of one named source: alone in a
+// paragraph, which both write alike, and in a one-column table, which each spells its own way.
+type mathNamedTextRow struct {
+	Paragraph       string   `json:"paragraph"`
+	Markdown        string   `json:"markdown"`
+	BrowserMarkdown string   `json:"browser_markdown"`
+	Formulas        []string `json:"formulas"`
+}
+
+// In a table cell both readers unescape each `|` of a formula's source. The browser pads the
+// header and delimiter to the body cell's width (proof-editor/tests/paste-matrix.test.ts); Go does
+// not. These are exact expected outputs, not a normalization of either writer's actual output.
+func mathNamedTextRows() []mathNamedTextRow {
+	var rows []mathNamedTextRow
+	for _, source := range mathNamedReadBackSources {
+		cell := "Before $" + escapeTablePipes(source, true) + "$ after."
+		body := "| " + cell + " |\n"
+		rows = append(rows, mathNamedTextRow{
+			Paragraph:       "Before $" + source + "$ after.\n",
+			Markdown:        "| h |\n| --- |\n" + body,
+			BrowserMarkdown: "| h" + strings.Repeat(" ", len(cell)) + "|\n| " + strings.Repeat("-", len(cell)) + " |\n" + body,
+			Formulas:        []string{source},
+		})
+	}
+	return rows
+}
+
+// Both readers take each named source's paragraph and both table spellings as that one formula.
+// Go writes the paragraph back byte for byte and either table as exactly its own spelling, and a
+// second save of what it wrote changes nothing.
+func TestMathNamedSourcesReadAndWriteExactGoSpellings(t *testing.T) {
+	for _, row := range mathNamedTextRows() {
+		for _, pair := range [][2]string{{row.Paragraph, row.Paragraph}, {row.Markdown, row.Markdown}, {row.BrowserMarkdown, row.Markdown}} {
+			markdown, want := pair[0], pair[1]
+			written := markdown
+			for save := 1; save <= 2; save++ {
+				tree, err := ParseRendered(written, true)
+				if err != nil {
+					t.Fatalf("save %d of %q: %v", save, markdown, err)
+				}
+				if got := formulaSources(tree, "math_inline"); !slices.Equal(got, row.Formulas) {
+					t.Errorf("save %d of %q reads the formulas %q, want %q", save, markdown, got, row.Formulas)
+				}
+				if written, err = Render(tree); err != nil || written != want {
+					t.Errorf("save %d of %q writes %q, want the exact Go spelling %q: %v", save, markdown, written, want, err)
+					break
+				}
+			}
+		}
+	}
+}
+
+// mathFenceEndingRow is a math fence that a creating build reads as a display formula, that
+// formula's source, and the dollar fence both writers write it as.
+type mathFenceEndingRow struct {
+	Markdown string `json:"markdown"`
+	Source   string `json:"source"`
+	Written  string `json:"written"`
+}
+
+// mathFenceEndingRows end a math fence's last line with an LF, a CR LF, or a CR LF after a CR:
+// the formula holds none of that line ending, a CR LF taken off whole, and every CR before it.
+// The last two are fences whose CR LF the browser's reader took off whole and Go's reader did not.
+func mathFenceEndingRows() []mathFenceEndingRow {
+	verbs := "|\\verb* =|b:/ \\\\\\text{\n\\alphaa\\verb*|\\+|\\verb %: \\verb*V$aV\\verb\r%"
+	return []mathFenceEndingRow{
+		{"```math\na\nb\n```\n", "a\nb", "$$\na\nb\n$$\n"},
+		{"```math\na\r\nb\r\n```\n", "a\r\nb", "$$\na\r\nb\n$$\n"},
+		{"```math\na\r\r\n```\n", "a\r", "$$\na\r\n$$\n"},
+		{"```math\n%c\nb\\verb}\\!%%}\r\n```\n", "%c\nb\\verb}\\!%%}", "$$\n%c\nb\\verb}\\!%%}\n$$\n"},
+		{"```math\n" + verbs + "\r\n```\n", verbs, "$$\n" + verbs + "\n$$\n"},
+	}
+}
+
+// A creating build reads each math fence as a display formula without its last line ending, and
+// writes it as a dollar fence that reads back as the same source.
+func TestMathFenceFormulaHoldsNoneOfItsLastLineEnding(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	defer CreateStagedForTest()()
+	for _, row := range mathFenceEndingRows() {
+		tree, err := ParseRendering(row.Markdown)
+		if err != nil {
+			t.Fatalf("%q: %v", row.Markdown, err)
+		}
+		if got := formulaSources(tree, "math_block"); len(got) != 1 || got[0] != row.Source {
+			t.Errorf("%q reads the display sources %q, want %q", row.Markdown, got, row.Source)
+		}
+		written, err := Render(tree)
+		if err != nil || written != row.Written {
+			t.Errorf("%q writes %q, want %q: %v", row.Markdown, written, row.Written, err)
+			continue
+		}
+		back, err := ParseRendering(written)
+		if err != nil {
+			t.Fatalf("%q: %v", written, err)
+		}
+		if got := formulaSources(back, "math_block"); len(got) != 1 || got[0] != row.Source {
+			t.Errorf("%q reads back the display sources %q, want %q", written, got, row.Source)
+		}
 	}
 }
 

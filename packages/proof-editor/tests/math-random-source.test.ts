@@ -260,8 +260,13 @@ test("seeded sources keep their canonical form, read back and keep their KaTeX d
       counts.drawn++;
       const after = drawn(target, canonical);
       if (after === before) continue;
-      const exceptions = drawingException(row.source, canonical, before, after, (source) =>
-        drawn(target, source)
+      const exceptions = drawingException(
+        row.source,
+        canonical,
+        { cell: row.cell },
+        before,
+        after,
+        (source) => drawn(target, source)
       );
       if (exceptions === null) {
         counts.katexDifferences++;

@@ -16,7 +16,9 @@ import type {
   TokenizeContext,
   Tokenizer,
 } from "micromark-util-types";
-import type { Processor, Transformer } from "unified";
+import remarkGfm from "remark-gfm";
+import remarkParse from "remark-parse";
+import { type Processor, type Transformer, unified } from "unified";
 import { type BlockSchema, creatable } from "./block-schema";
 import { withBlockIdSpec } from "./editor/schema/block-ids";
 
@@ -53,8 +55,10 @@ const ending = (code: Code): boolean => code === null || code === -3 || code ===
 const controlWordLetter = /[A-Za-z@]/;
 
 /**
- * Follows pmdoc's CanonicalInlineSource; its testdata/math-canonical-source.json holds the shared
- * rows. The live editor keeps a source as typed. Markdown's balanced `\text{…}` groups hold their
+ * Keeps source byte for byte when Markdown reads it back from its own dollar spelling, in a cell
+ * where `cell` says. Every rewrite below reaches only a source that does not read back that way.
+ * Follows pmdoc's CanonicalInlineSource and its shared testdata/math-canonical-source.json rows.
+ * The live editor keeps a source as typed. Markdown's balanced `\text{…}` groups hold their
  * dollars, even where a brace inside a verb ends one before KaTeX's group ends. Dollars pair at
  * their KaTeX brace depth, ignoring verb regions: a pair wholly inside one held group stays bare,
  * and every other pair is written `\(` and `\)`, including a pair across that held boundary.
@@ -65,17 +69,55 @@ const controlWordLetter = /[A-Za-z@]/;
  * CanonicalInlineSource, which
  * tests/math-canonical-drawing.ts recognises by rule: in a text-mode argument, a space or a control
  * word before a comment whose next line starts with whitespace can lose a space; a dollar in a verb
- * outside a held group gains a visible backslash; a split verb draws one more `texttt` span per
- * split; and in a text-mode argument, a control space whose whitespace holds two or more LF bytes
- * loses a space, since KaTeX draws the whitespace from the second LF on as a space of its own.
+ * outside a held group gains a visible backslash; a split verb keeps the same MathML and visible
+ * text with one more `texttt` span per split, except only in a table cell where a macro or accent
+ * takes as its argument a verb whose content holds a backslash immediately before a pipe:
+ * splitting that verb may change the drawing, but both source and canonical form must draw without
+ * an error; and in a text-mode argument, a control space whose whitespace holds two or more LF
+ * bytes loses a space, since KaTeX draws the whitespace from the second LF on as a space of its own.
  */
 export function canonicalInlineSource(source: string, cell = false): string {
-  const [canonical, closed] = canonicalInlinePass(source, cell);
+  let [canonical, closed] = canonicalInlinePass(source, cell);
   // A closure consumes its line's first unclosed verb and all later verbs. The line then has
   // no open delimiter to reserve. Other lines retain a free delimiter as a witness for each
   // opener. Rereading the new closed content only changes dollar/comment handling, which adds
   // no listed or fallback unit, so the second run cannot close another verb.
-  return closed ? canonicalInlinePass(canonical, cell)[0] : canonical;
+  if (closed) [canonical] = canonicalInlinePass(canonical, cell);
+  if (canonical !== source && readsBackAsItself(source, cell)) return source;
+  return canonical;
+}
+
+let inlineSourceReader: Processor<Root> | undefined;
+
+/**
+ * Reads only a fixed paragraph or cell with the same micromark dollar extension and GFM table
+ * reader as the headless editor, with math enabled as on a creating build. Other document plugins
+ * cannot affect this context. Parsing uses no writer; the registered to-Markdown handlers are not
+ * called. Keeping this reader here avoids the headless editor's import cycle through math schemas.
+ */
+export function readsBackAsItself(source: string, cell: boolean): boolean {
+  if (/[\r\n]/.test(source)) return false;
+  let markdown = `Before $${cell ? escapeCellPipes(source) : source}$ after.\n`;
+  if (cell) markdown = `| h |\n| --- |\n| ${markdown.slice(0, -1)} |\n`;
+  inlineSourceReader ??= unified()
+    .use(remarkParse)
+    .use(remarkGfm)
+    .use(remarkMath, { enabled: true })
+    .freeze();
+  let count = 0;
+  let same = false;
+  function walk(node: { type: string; value?: string; children?: unknown[] }): void {
+    if (node.type === "math_inline") {
+      count++;
+      same = node.value === source;
+    }
+    for (const child of node.children ?? []) {
+      if (count > 1 || (count === 1 && !same)) return;
+      walk(child as typeof node);
+    }
+  }
+  walk(inlineSourceReader.parse(markdown));
+  return count === 1 && same;
 }
 
 /** One run of the canonical passes, and whether it closed a verb no delimiter could keep open. */

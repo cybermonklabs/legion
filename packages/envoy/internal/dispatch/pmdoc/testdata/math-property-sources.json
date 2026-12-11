@@ -470,6 +470,26 @@
     "cell_canonical": "a \\space"
   },
   {
+    "source": "\\text{a\\\n\nb}",
+    "canonical": "\\text{a\\ b}",
+    "cell_canonical": "\\text{a\\ b}"
+  },
+  {
+    "source": "\\text{\\\n\n\\$%c\nb\\verb=/;}=}|a\\\\",
+    "canonical": "\\text{\\ \\$b\\verb=/;}=}|a\\\\",
+    "cell_canonical": "\\text{\\ \\$b\\verb=/;}=}|a\\\\"
+  },
+  {
+    "source": "\\text{\\text{b}\\verb\\}$b;b+=\\b}",
+    "canonical": "\\text{\\text{b}\\verb\\}$b;b+=\\b}",
+    "cell_canonical": "\\text{\\text{b}\\verb\\}$b;b+=\\b}"
+  },
+  {
+    "source": " \\text{\\text{b}\\verb\\}$b;b+=\\b}",
+    "canonical": "\\text{\\text{b}\\verb|}\\$b;b+=|b}",
+    "cell_canonical": "\\text{\\text{b}\\verb|}\\$b;b+=|b}"
+  },
+  {
     "source": "* ",
     "canonical": "*",
     "cell_canonical": "*"
@@ -3806,8 +3826,8 @@
   },
   {
     "source": "\\verb\\\\",
-    "canonical": "\\verb||",
-    "cell_canonical": "\\verb||"
+    "canonical": "\\verb\\\\",
+    "cell_canonical": "\\verb\\\\"
   },
   {
     "source": "\\verb\\a\\\\\\",
@@ -3816,8 +3836,8 @@
   },
   {
     "source": "\\verb\\a\\\\",
-    "canonical": "\\verb|a|",
-    "cell_canonical": "\\verb|a|"
+    "canonical": "\\verb\\a\\\\",
+    "cell_canonical": "\\verb\\a\\\\"
   },
   {
     "source": "\\verb\\a\\\\ ",
@@ -3841,17 +3861,17 @@
   },
   {
     "source": "\\verb\\a\\|b",
-    "canonical": "\\verb|a||b",
+    "canonical": "\\verb\\a\\|b",
     "cell_canonical": "\\verb|a||b"
   },
   {
     "source": "\\verb*\\a\\|b",
-    "canonical": "\\verb*|a||b",
+    "canonical": "\\verb*\\a\\|b",
     "cell_canonical": "\\verb*|a||b"
   },
   {
     "source": "\\verb\\a\\|b",
-    "canonical": "\\verb|a||b",
+    "canonical": "\\verb\\a\\|b",
     "cell_canonical": "\\verb|a||b"
   },
   {
@@ -3881,8 +3901,8 @@
   },
   {
     "source": "\\verb\u2028)\u2028x",
-    "canonical": "\\verb|)|x",
-    "cell_canonical": "\\verb|)|x"
+    "canonical": "\\verb\u2028)\u2028x",
+    "cell_canonical": "\\verb\u2028)\u2028x"
   },
   {
     "source": "\\verb\n{\\verb*\r\t\r\n)",
@@ -4031,12 +4051,12 @@
   },
   {
     "source": "\\verb a\\|b",
-    "canonical": "\\verb!a\\|b",
+    "canonical": "\\verb a\\|b",
     "cell_canonical": "\\verb!a\\Vert b"
   },
   {
     "source": "\\verb*Va\\|b",
-    "canonical": "\\verb*!a\\|b",
+    "canonical": "\\verb*Va\\|b",
     "cell_canonical": "\\verb*!a\\Vert b"
   },
   {
@@ -4141,23 +4161,23 @@
   },
   {
     "source": "\\verb|\\verb\u2028|!+/:;=\u2028\\verb#|!+/:;=",
-    "canonical": "\\verb¢\\verb¡|!+/:;=¡\\verb¡|!+/:;=",
-    "cell_canonical": "\\verb¢\\verb¡|!+/:;=¡\\verb¡|!+/:;="
+    "canonical": "\\verb|\\verb\u2028|!+/:;=\u2028\\verb#|!+/:;=",
+    "cell_canonical": "\\verb|\\verb\u2028|!+/:;=\u2028\\verb#|!+/:;="
   },
   {
     "source": "\\verb|\\verb\u2028|!+/:;=\u2028\\verb#|!+/:;=",
-    "canonical": "\\verb¢\\verb¡|!+/:;=¡\\verb¡|!+/:;=",
-    "cell_canonical": "\\verb¢\\verb¡|!+/:;=¡\\verb¡|!+/:;="
+    "canonical": "\\verb|\\verb\u2028|!+/:;=\u2028\\verb#|!+/:;=",
+    "cell_canonical": "\\verb|\\verb\u2028|!+/:;=\u2028\\verb#|!+/:;="
   },
   {
     "source": "\\verb \\verb\u2028!+/:;=|\u2028\\verb£|!+/:;=",
-    "canonical": "\\verb¢\\verb¡!+/:;=|¡\\verb¡|!+/:;=",
-    "cell_canonical": "\\verb¢\\verb¡!+/:;=|¡\\verb¡|!+/:;="
+    "canonical": "\\verb \\verb\u2028!+/:;=|\u2028\\verb£|!+/:;=",
+    "cell_canonical": "\\verb \\verb\u2028!+/:;=|\u2028\\verb£|!+/:;="
   },
   {
     "source": "\\verb \\verb\u2028!+/:;=|\u2028\\verb£|!+/:;=",
-    "canonical": "\\verb¢\\verb¡!+/:;=|¡\\verb¡|!+/:;=",
-    "cell_canonical": "\\verb¢\\verb¡!+/:;=|¡\\verb¡|!+/:;="
+    "canonical": "\\verb \\verb\u2028!+/:;=|\u2028\\verb£|!+/:;=",
+    "cell_canonical": "\\verb \\verb\u2028!+/:;=|\u2028\\verb£|!+/:;="
   },
   {
     "source": "\\}\\text{\\verb|{|\\}\\textbf{}\\{\\\\%c\nb\\verb|{|{a%c\nb\\}}\\\\",
