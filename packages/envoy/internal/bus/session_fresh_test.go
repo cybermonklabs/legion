@@ -397,10 +397,9 @@ func (s *consumerCreateSpy) reset() {
 // fresh mode create no fixed name and no name twice, at every creation site of the session family,
 // a faulted create and a recovery included. Its control is the fixed mode's own relay restart of a
 // consumer with a message awaiting an ack, which the spy sees create s-<session id> twice.
+//
+//nolint:paralleltest // it holds a 50 ms wall-clock bound (consumerCreateSpy.settle): the spy's callback must record every create the server routed to it within 50 ms of its flush, which the load of the parallel tests could make it miss.
 func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
-	// Not parallel: it holds a 50 ms wall-clock bound (consumerCreateSpy.settle): the spy's callback
-	// must record every create the server routed to it within 50 ms of its flush, which the load of
-	// the parallel tests could make it miss.
 	ctx := context.Background()
 	t.Run("control: the fixed mode's restart", func(t *testing.T) {
 		owner, consumers := sessionConsumersOnStream(t)

@@ -72,12 +72,7 @@ go_test(
     timeout = "long",  # keep
     # A new migration's tests need no shared source-list edit. Gazelle preserves this glob.
     srcs = glob(["*_test.go"]),  # keep
-    data = glob(["testdata/**"]) + [
-        "check_look_way_back.sql",  # keep
-        "followed_topic_way_back.sql",  # keep
-        "plan_needs_way_back.sql",  # keep
-        "step_variant_way_back.sql",  # keep
-    ],
+    data = glob(["testdata/**"]),
     embed = [":store"],
     deps = [
         "//packages/daemon/internal/capabilities",
