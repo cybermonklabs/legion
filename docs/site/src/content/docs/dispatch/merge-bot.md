@@ -53,16 +53,21 @@ merely the window's readiness from being in the queue. The current head needs `c
 other required CI check to conclude strict success; neutral and skipped runs do not count.
 Readiness excludes the window's `merge-window` check and the bot's `merge-bot` check.
 
-Issue acceptance is separate from the `before_merge` checks. The bot reads the newest plan and
-the step records that `dispatch steps` prints. Each planned `acceptance:owner` step needs its newest
-matching run in that plan generation to pass at the current head. A pass without its full end
-commit proves no head.
+Issue acceptance is a separate fact from the `before_merge` checks. The bot reads the newest
+plan and the step records that `dispatch steps` prints. If the plan contains `acceptance:owner`,
+each such step's newest matching run in that plan's generation must have passed and recorded
+its full accepted commit. That commit must be the current head or satisfy the Git proof below.
 
-A pass at an earlier head counts only through the window's existing approval-carry method.
-The conflict worker must establish a clean base-merge suffix. That judgement uses the pull
-request's own base branch, including a lower branch in a stack. An own change inherits no
-acceptance. A default plan is a plan too. No linked issue, no plan, or no `acceptance:owner` step
-means no acceptance requirement.
+For an earlier accepted commit, the conflict worker's `ForwardMergeOnly` answer must prove that
+it is an ancestor of the current head. Every added commit not contained in the judged base
+history must be a two-parent merge with a parent in that history; re-merging those parents must
+be conflict-free and reproduce the recorded tree. The proof uses the pull request's own base
+branch, including a lower layer's branch in a stack. An own change does not inherit acceptance.
+This is a clean-base-merge Git proof, not the window's approval-check-mode or independent-review
+coverage decision. The window's approval rule remains a separate readiness condition.
+
+A default plan is a plan too. An issue with no plan or no `acceptance:owner` step, or a pull
+request with no Dispatch issue, has no acceptance requirement.
 
 A missing required pass produces `issue_acceptance_not_passed`, separately from
 `issue_results_not_passed` for `before_merge`. A failed plan, step, carry or check read leaves the
