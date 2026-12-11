@@ -255,9 +255,9 @@ describe("the dispatch command surface", () => {
     });
   });
 
-  test("retired project-update is refused", () => {
+  test.each(["on", "off"])("retired project-update %s is refused", (value) => {
     expect(
-      parseCommand(["project-update", "--project", "CORE", "--proven-sessions", "on"], noFiles)
+      parseCommand(["project-update", "--project", "CORE", "--proven-sessions", value], noFiles)
     ).toMatchObject({ kind: "refused" });
   });
 
