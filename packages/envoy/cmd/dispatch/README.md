@@ -5641,8 +5641,8 @@ The kinds are:
   A document whose row can be removed - one of an issue that is not its spec, plays no role and is a document - gives up its address to the next document of that issue and name, so a node there may be an earlier row's: the census reads the newest state statement a create, removal or backfill made as this row's only when the row's own `artifact.created` caused it, or when it is at the sentinel and the row has no such event; a later release's mark is passed over.
   Every release appends that event for such a document, so no shared time makes an earlier row's statement read as a later one's.
   Every other document keeps its address while the store holds it, and a node not `gone` is enough for it; not all of them record an `artifact.created` of their own (`issue.created` records a spec, and a conversation's upload appends no event).
-  The historical address-reuse rule is defined by `graphcensus.removableDocument` in the [project census](../../internal/dispatch/graphcensus/projects.go), independently of the delete route's eligibility.
-  A change that allows removal of another shape of row must update that predicate too.
+  The address-reuse rule is defined by `graphcensus.removableDocument` in the [project census](../../internal/dispatch/graphcensus/projects.go): the rows that a physical removal of a document's row can take away.
+  A change that lets a physical removal take another shape of row must update that predicate too.
 
   - A removal by a build that writes document nodes states the node gone as it deletes the row, and a build from before document nodes writes none, so during a roll or after a rollback each class can appear on a healthy database: `gone` is a document a build that writes no node created at an address a node-writing removal stated gone, which `backfill-graph-store` gives a live node, and `orphaned` is a document a build that writes no node removed after a later build wrote its node, which this build's block-index tick states gone during the roll; an orphaned node a delete outside the builds made has no in-band cure.
 
@@ -7609,7 +7609,7 @@ Each item below names a status and code, then its meaning.
 ## Document errors
 
 Each item below names a status and code, then its meaning.
-The [artifact lifecycle implementation](../../internal/dispatch/api/artifact_removal.go) describes document-lifecycle refusals that can precede these answers, including the pinned-block cases below.
+The [reference reads](../../internal/dispatch/api/references.go) check that the document is readable before they read a block's text or its pin, so a document-lifecycle refusal precedes the pinned-block answers below.
 
 - `404 TARGET_NOT_FOUND`
 
