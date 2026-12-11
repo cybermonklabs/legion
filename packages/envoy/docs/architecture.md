@@ -531,7 +531,8 @@ The relay's first receipt for a sequence at or below its stream's H counts in `e
 Every other first receipt counts as `received`, and a later receipt for the same message in the same relay, in any of its runs, counts nothing.
 The consumer's delivered position before a start kept or recreated it (`PriorDelivered`) classifies copies and never receipts: a first send of the relay at or below the largest such position of its starts on that same stream counts as `redelivered`.
 Neither a boundary nor a prior-delivered position from another stream classifies a new stream's messages.
-Where an earlier listener recreated the consumer before the hand-over, that position is lost, and such a copy counts as a first send.
+A copy of a message another relay framed counts as a first send, not as `redelivered`, when this relay has not sent it before, receives it as delivery 1, and holds it at a sequence above every delivered position its starts read, since no record across listeners says that an earlier relay framed it.
+Such a copy comes from a reset of the consumer's history between the two relays' pulls of the message, in either order and whichever relay frames it first, by a recreation or by a delete and a new create at any process, or, in the fresh naming mode (`ENVOY_CONSUMER_NAMES=fresh`), from a replaced consumer that still delivers to one relay while a later consumer of the session delivers to the other, from the replacement's publication until the replaced consumer's delete, which can come late or fail.
 
 An earlier relay stops framing only when its listener's session cache hears of the move, through the cache's KV watch (`sessionRelays.onChange` and `wanted`), and nothing bounds when it hears: `relayPruneInterval`, 30 s, bounds only lapsed records.
 While two relays of one session overlap, a new relay that kept the consumer can be sent a message after the earlier relay took its receipt, and both count it as delivered ("Moves", below).
