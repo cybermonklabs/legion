@@ -43,12 +43,12 @@ func seriesText(labels map[string]string) string {
 //	sum by (route, le) (increase(envoy_webhook_body_bytes_bucket[<span>]))
 //
 // A sample with an le label is a route's body-size bucket; any other is a delivery count. Hooks
-// are summed, and the action none, a delivery with no action, is the empty action. GitHub pairs
-// the listener counted as other or with no upstream schema, and Slack kinds with no published
-// body, are excluded with their share of the original read; retained shares are normalized over
-// retained deliveries. A route's histogram holds all its deliveries, excluded pairs' included,
-// since its buckets carry no event or action. Deliveries above a route's largest finite bound
-// are counted at that bound.
+// are summed, and event and action keep the listener's metric labels, including action none.
+// GitHub pairs the listener counted as other or with no upstream schema, and Slack kinds with
+// no generator body, are excluded with their share of the original read; retained shares are
+// normalized over retained deliveries. A route's histogram holds all its deliveries, excluded
+// pairs' included, since its buckets carry no event or action. Deliveries above a route's largest
+// finite bound are counted at that bound.
 func buildMix(read []byte, readName, reading string) (*mixFile, error) {
 	var answer promAnswer
 	if err := json.Unmarshal(read, &answer); err != nil {
@@ -133,22 +133,24 @@ func buildMix(read []byte, readName, reading string) (*mixFile, error) {
 			}
 			continue
 		}
-		// The listener serves a zero-valued cell for each action of an event that had a delivery.
+		// The listener serves a zero-valued cell for each action of an event that had a delivery,
+		// Slack's other included, though it counts each Slack delivery with the action none.
 		if v == 0 {
 			continue
 		}
-		if action == "none" || route == "slack" {
-			action = ""
-		}
 		key := pairKey{route, event, action}
+		if err := checkLabels(key, false); err != nil {
+			problems = append(problems, fmt.Sprintf("series %s: %v", seriesText(labels), err))
+			continue
+		}
 		reason := ""
 		switch {
 		case route == "github" && action == "other":
-			reason = "listener counted the action as other"
+			reason = "outside the listener's action list"
 		case route == "github" && !hasUpstreamSchema(event, action):
 			reason = "no schema at octokit/webhooks " + octokitCommit
 		case route == "slack" && slackBodies[event] == "":
-			reason = "no Slack-published body of kind " + event
+			reason = "no generator body of Slack kind " + event
 		}
 		if reason != "" {
 			excluded[key] += v

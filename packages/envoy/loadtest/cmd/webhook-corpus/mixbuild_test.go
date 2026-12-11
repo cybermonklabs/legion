@@ -141,14 +141,15 @@ func TestTheMixBuilderRefusesAReadWithNoActionLabel(t *testing.T) {
 	if mix.Provisional || mix.Reading != "a test read" {
 		t.Errorf("the built mix is provisional %v and names the reading %q", mix.Provisional, mix.Reading)
 	}
-	total := 7800.0 + 700 + 120 + 60 + 80 + 3
+	total := 7800.0 + 700 + 120 + 60 + 80 + 3 + 7
 	want := map[pairKey]float64{
 		{"github", "check_run", "completed"}:      7800 / total,
 		{"github", "check_suite", "completed"}:    700 / total,
 		{"github", "workflow_run", "in_progress"}: 120 / total,
 		{"github", "pull_request", "edited"}:      60 / total,
-		{"github", "push", ""}:                    80 / total,
-		{"slack", "message", ""}:                  3 / total,
+		{"github", "push", "none"}:                80 / total,
+		{"slack", "message", "none"}:              3 / total,
+		{"slack", "mention", "none"}:              7 / total,
 	}
 	if len(mix.Pairs) != len(want) {
 		t.Errorf("the mix holds %d pairs, want %d", len(mix.Pairs), len(want))
@@ -189,6 +190,7 @@ func TestTheMixBuilderExcludesPairsWithoutUsablePayloads(t *testing.T) {
 		{"github", "check_run", "none", "1", "0"},
 		{"slack", "message", "none", "none", "10"},
 		{"slack", "mention", "none", "none", "15"},
+		{"slack", "unknown", "none", "none", "5"},
 	}
 	var samples []any
 	for _, row := range rows {
@@ -200,7 +202,7 @@ func TestTheMixBuilderExcludesPairsWithoutUsablePayloads(t *testing.T) {
 	bounds := []string{"1024.0", "4096.0", "16384.0", "65536.0", "262144.0", "1048576.0", "4194304.0", "16777216.0", "+Inf"}
 	for route, counts := range map[string][]int{
 		"github": {40, 100, 170, 174, 174, 174, 174, 174, 175},
-		"slack":  {5, 20, 25, 25, 25, 25, 25, 25, 25},
+		"slack":  {5, 20, 30, 30, 30, 30, 30, 30, 30},
 	} {
 		for i, bound := range bounds {
 			samples = append(samples, map[string]any{
@@ -228,17 +230,17 @@ func TestTheMixBuilderExcludesPairsWithoutUsablePayloads(t *testing.T) {
 	}
 	wantExcluded := map[pairKey]excludedPair{
 		{"github", "issues", "other"}: {
-			Share: 50.0 / 200, Reason: "listener counted the action as other",
+			Share: 50.0 / 205, Reason: "outside the listener's action list",
 		},
-		{"github", "security_and_analysis", ""}: {
-			Share: 25.0 / 200, Reason: "no schema at octokit/webhooks " + octokitCommit,
+		{"github", "security_and_analysis", "none"}: {
+			Share: 25.0 / 205, Reason: "no schema at octokit/webhooks " + octokitCommit,
 		},
-		{"slack", "mention", ""}: {
-			Share: 15.0 / 200, Reason: "no Slack-published body of kind mention",
+		{"slack", "unknown", "none"}: {
+			Share: 5.0 / 205, Reason: "no generator body of Slack kind unknown",
 		},
 	}
 	if len(mix.Excluded) != len(wantExcluded) {
-		t.Fatalf("excluded pairs: %+v, want other-action, schema-less and Slack mention", mix.Excluded)
+		t.Fatalf("excluded pairs: %+v, want other-action, schema-less and unknown Slack kind", mix.Excluded)
 	}
 	for _, got := range mix.Excluded {
 		key := pairKey{got.Route, got.Event, got.Action}
@@ -248,10 +250,11 @@ func TestTheMixBuilderExcludesPairsWithoutUsablePayloads(t *testing.T) {
 		}
 	}
 	wantPairs := map[pairKey]float64{
-		{"github", "check_run", "completed"}:    60.0 / 110,
-		{"github", "workflow_job", "completed"}: 30.0 / 110,
-		{"github", "push", ""}:                  10.0 / 110,
-		{"slack", "message", ""}:                10.0 / 110,
+		{"github", "check_run", "completed"}:    60.0 / 125,
+		{"github", "workflow_job", "completed"}: 30.0 / 125,
+		{"github", "push", "none"}:              10.0 / 125,
+		{"slack", "message", "none"}:            10.0 / 125,
+		{"slack", "mention", "none"}:            15.0 / 125,
 	}
 	if len(mix.Pairs) != len(wantPairs) {
 		t.Fatalf("retained pairs: %+v, want %+v", mix.Pairs, wantPairs)
@@ -265,7 +268,7 @@ func TestTheMixBuilderExcludesPairsWithoutUsablePayloads(t *testing.T) {
 	}
 	wantRoutes := map[string][]bucket{
 		"github": {{1024, 40.0 / 175}, {4096, 100.0 / 175}, {16384, 170.0 / 175}, {65536, 174.0 / 175}, {262144, 174.0 / 175}, {1048576, 174.0 / 175}, {4194304, 174.0 / 175}, {16777216, 1}},
-		"slack":  {{1024, 5.0 / 25}, {4096, 20.0 / 25}, {16384, 1}, {65536, 1}, {262144, 1}, {1048576, 1}, {4194304, 1}, {16777216, 1}},
+		"slack":  {{1024, 5.0 / 30}, {4096, 20.0 / 30}, {16384, 1}, {65536, 1}, {262144, 1}, {1048576, 1}, {4194304, 1}, {16777216, 1}},
 	}
 	if len(mix.Routes) != len(wantRoutes) {
 		t.Fatalf("routes: %+v, want github and slack", mix.Routes)
@@ -316,6 +319,8 @@ func TestTheMixBuilderRefusesInvalidReadings(t *testing.T) {
 		{name: "missing hook", samples: strings.Replace(valid, `,"hook":"1"`, "", 1), want: `no "hook" label`},
 		{name: "missing action on push", samples: strings.Replace(valid, `"action":"none",`, "", 1), want: `no "action" label`},
 		{name: "missing action on zero cell", samples: valid + `,{"metric":{"route":"github","event":"push","hook":"2"},"value":[1796601600,"0"]}`, want: `no "action" label`},
+		{name: "empty action", samples: strings.Replace(valid, `"action":"none"`, `"action":""`, 1), want: "github/push/: an empty action"},
+		{name: "action on Slack", samples: valid + `,{"metric":{"route":"slack","event":"message","action":"reaction_added","hook":"none"},"value":[1796601600,"1"]}`, want: "slack/message/reaction_added: the listener counts every Slack delivery with the action none"},
 		{name: "unknown route", samples: strings.ReplaceAll(valid, `"github"`, `"unknown"`), want: "deliveries of"},
 		{name: "bucket with action", samples: valid + `,{"metric":{"route":"github","le":"4096","action":"none"},"value":[1796601600,"1"]}`, want: "exactly route and le"},
 		{name: "bucket with hook", samples: valid + `,{"metric":{"route":"github","le":"4096","hook":"1"},"value":[1796601600,"1"]}`, want: "exactly route and le"},
@@ -334,7 +339,7 @@ func TestTheMixBuilderRefusesInvalidReadings(t *testing.T) {
 		{name: "falling buckets", samples: valid + `,{"metric":{"route":"github","le":"4096"},"value":[1796601600,"0.1"]}`, want: "below the bucket before it or above +Inf"},
 		{name: "bucket exceeds infinity", samples: strings.Replace(valid, `"0.25"`, `"2"`, 1), want: "below the bucket before it or above +Inf"},
 		{name: "no retained delivery", samples: strings.Replace(valid, `"none"`, `"other"`, 1), want: "no retained delivery"},
-		{name: "excluded route without finite bucket", samples: valid + `,{"metric":{"route":"slack","event":"mention","action":"none","hook":"none"},"value":[1796601600,"1"]},{"metric":{"route":"slack","le":"+Inf"},"value":[1796601600,"1"]}`, want: "route slack: the read holds no finite bucket"},
+		{name: "excluded route without finite bucket", samples: valid + `,{"metric":{"route":"slack","event":"unknown","action":"none","hook":"none"},"value":[1796601600,"1"]},{"metric":{"route":"slack","le":"+Inf"},"value":[1796601600,"1"]}`, want: "route slack: the read holds no finite bucket"},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -354,32 +359,45 @@ func TestTheMixBuilderRefusesInvalidReadings(t *testing.T) {
 	if mix, err := buildMix([]byte("{"), "not-json", "a refusal test"); err == nil || mix != nil {
 		t.Errorf("non-JSON answer: mix %+v, error %v, want refusal", mix, err)
 	}
-	zero := `{"metric":{"route":"github","event":"check_run","action":"other","hook":"2"},"value":[1796601600,"0"]}`
+	// The listener's zero cells include Slack's other, which counts no delivery and makes no pair.
+	zero := `{"metric":{"route":"github","event":"check_run","action":"other","hook":"2"},"value":[1796601600,"0"]},` +
+		`{"metric":{"route":"slack","event":"message","action":"other","hook":"none"},"value":[1796601600,"0"]}`
 	read := fmt.Sprintf(`{"status":"success","data":{"resultType":"vector","result":[%s,%s]}}`, valid, zero)
 	mix, err := buildMix([]byte(read), "fractional.json", "fractional counts and zero cells")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(mix.Pairs) != 1 || mix.Pairs[0].Action != "" || mix.Pairs[0].Share != 1 || len(mix.Excluded) != 0 || math.Abs(mix.route("github").BodyBytes[0].Share-1) > 1e-12 {
+	if len(mix.Pairs) != 1 || mix.Pairs[0].Action != "none" || mix.Pairs[0].Share != 1 || len(mix.Excluded) != 0 || math.Abs(mix.route("github").BodyBytes[0].Share-1) > 1e-12 {
 		t.Errorf("fractional counts and zero cells: %+v", mix)
 	}
 }
 
-// The published Slack callback is a message under the listener's inner-event rule.
-// A different kind, outer type or action cannot silently select that body.
+// The published Slack callback is a message; the generated app_mention is a mention under the
+// listener's inner-event rule. A different kind, outer type or action cannot select those bodies.
 func TestTheSlackPayloadUsesTheListenersKind(t *testing.T) {
 	t.Parallel()
-	key := pairKey{"slack", "message", ""}
 	cfg := generateConfig{slack: slackDir}
-	p, findings, err := loadPayload(cfg, nil, key)
-	if err != nil {
-		t.Fatal(err)
+	for _, event := range []string{"message", "mention"} {
+		key := pairKey{"slack", event, "none"}
+		p, findings, err := loadPayload(cfg, nil, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantFile := "event_callback.json"
+		if event == "mention" {
+			wantFile = "payloads/derived/slack-mention.json"
+		}
+		doc, err := decodeJSON(p.natural)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.key != key || p.file != wantFile || len(findings) != 0 ||
+			padFields[event] != "event_context" || slackKind(doc) != event {
+			t.Errorf("Slack %s: payload %+v, scan %v", event, p, findings)
+		}
 	}
-	if p.key != key || p.file != "event_callback.json" || len(findings) != 0 || padFields[key.Event] != "event_context" {
-		t.Errorf("Slack message: payload %+v, scan %v", p, findings)
-	}
-	if p, _, err := loadPayload(cfg, nil, pairKey{"slack", "mention", ""}); err == nil || p != nil || !strings.Contains(err.Error(), "no Slack-published body of kind mention") {
-		t.Errorf("Slack mention: payload %+v, error %v, want no published body", p, err)
+	if p, _, err := loadPayload(cfg, nil, pairKey{"slack", "unknown", "none"}); err == nil || p != nil || !strings.Contains(err.Error(), "no generator body of Slack kind unknown") {
+		t.Errorf("unknown Slack kind: payload %+v, error %v, want no generator body", p, err)
 	}
 	source, err := os.ReadFile(filepath.Join(slackDir, "event_callback.json"))
 	if err != nil {
@@ -388,9 +406,10 @@ func TestTheSlackPayloadUsesTheListenersKind(t *testing.T) {
 	for _, row := range []struct {
 		name, path, value, action string
 	}{
-		{name: "wrong outer type", path: "type", value: "url_verification"},
-		{name: "inner mention", path: "event.type", value: "app_mention"},
+		{name: "wrong outer type", path: "type", value: "url_verification", action: "none"},
+		{name: "inner mention", path: "event.type", value: "app_mention", action: "none"},
 		{name: "action on Slack pair", action: "reaction_added"},
+		{name: "empty Slack action"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			doc, err := decodeJSON(source)
@@ -406,7 +425,7 @@ func TestTheSlackPayloadUsesTheListenersKind(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "event_callback.json"), compact(doc), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if p, _, err := loadPayload(generateConfig{slack: dir}, nil, pairKey{"slack", "message", row.action}); err == nil || p != nil || !strings.Contains(err.Error(), "not slack message") {
+			if p, _, err := loadPayload(generateConfig{slack: dir}, nil, pairKey{"slack", "message", row.action}); err == nil || p != nil || !strings.Contains(err.Error(), "not slack/message/") {
 				t.Errorf("payload %+v, error %v, want a kind/type refusal", p, err)
 			}
 		})

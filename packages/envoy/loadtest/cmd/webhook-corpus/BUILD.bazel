@@ -33,10 +33,7 @@ go_test(
         "inputs_test.go",
         "mixbuild_test.go",
     ],
-    data = glob([
-        "schemas/**",
-        "testdata/**",
-    ]) + [
+    data = glob(["testdata/**"]) + [
         "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
         "//packages/envoy/scripts:files_fixtures_slack_any",  # keep
     ],

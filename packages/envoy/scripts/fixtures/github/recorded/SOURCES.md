@@ -44,7 +44,7 @@ All entries use only these rules; none has a manual redaction or mapper-field ch
 ## Uses that retain these bytes
 
 A `github/<event>/<action>` pair below is present in `packages/envoy/loadtest/cmd/webhook-corpus/mix/provisional-2026-12-07.json`.
-`github/push/` has an empty action.
+`github/push/none` has the action `none`, the listener's label for an event with no action, and reads `push.json`.
 `recordedName` and `loadPayload` read the matching file; the generator records its SHA256 before compacting and padding the delivery body.
 A derived pair below is also present in that mix, with this file as its `From` in `derived.go`.
 
@@ -216,7 +216,7 @@ They belong to that later issue.
 - Raw SHA256: `909b4665b3d1ee7c6c0430f0d4d25167169954e57bfb0c80c9f70152b5fed288`
 - Committed SHA256: `ec077a8be81c2f7bb1fd2d5587400f4dd21c4a4d4ee293dc4d4b25a950fe866b`
 - Redactions: 1 login, 2 numeric ids, 2 node ids; hosts in 67 fields; emails in 2 fields.
-- Use: pair `github/push/`.
+- Use: pair `github/push/none`.
 
 ### workflow_job-completed.json
 

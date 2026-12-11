@@ -60,13 +60,6 @@ const (
 	ciLaneBody  = 2 << 20
 )
 
-// slackBodies is the published body of each Slack kind the generator makes deliveries of. A kind
-// is the listener's: mention for a body whose inner event is app_mention, otherwise message.
-// Slack's one published body here has the inner event reaction_added, so it is a message.
-var slackBodies = map[string]string{
-	"message": "event_callback.json",
-}
-
 // padFields are the text field of each event that the generator pads to reach a body size.
 var padFields = map[string]string{
 	"check_run":                   "check_run.output.text",
@@ -80,6 +73,7 @@ var padFields = map[string]string{
 	"push":                        "repository.description",
 	"merge_group":                 "merge_group.head_commit.message",
 	"message":                     "event_context",
+	"mention":                     "event_context",
 }
 
 // padWords are the padding's words: lower-case letters alone, so the padding holds no host, no
@@ -226,11 +220,12 @@ func sha256Hex(b []byte) string {
 // loadPayload reads a pair's payload, derives it where the pair has no recorded payload, and
 // answers what the scan found in it.
 func loadPayload(cfg generateConfig, schemas *schemaSet, key pairKey) (*payload, []string, error) {
-	p := &payload{key: key}
+	var p *payload
 	var doc any
 	display := ""
 	switch key.Route {
 	case "github":
+		p = &payload{key: key}
 		name := recordedName(key.Event, key.Action)
 		b, err := os.ReadFile(filepath.Join(cfg.payloads, name))
 		switch {
@@ -238,7 +233,12 @@ func loadPayload(cfg generateConfig, schemas *schemaSet, key pairKey) (*payload,
 			if doc, err = decodeJSON(b); err != nil {
 				return nil, nil, fmt.Errorf("%s: %w", name, err)
 			}
-			if got, _ := lookup(doc, "action"); key.Action != "" && got != key.Action {
+			got, hasAction := lookup(doc, "action")
+			if key.Action == "none" {
+				if hasAction {
+					return nil, nil, fmt.Errorf("%s: %s requires no action field", name, key)
+				}
+			} else if got != key.Action {
 				return nil, nil, fmt.Errorf("%s: its action is %v, not %s", name, got, key.Action)
 			}
 			p.file, p.sha256, display = name, sha256Hex(b), name
@@ -273,26 +273,12 @@ func loadPayload(cfg generateConfig, schemas *schemaSet, key pairKey) (*payload,
 			return nil, nil, err
 		}
 	case "slack":
-		name, ok := slackBodies[key.Event]
-		if !ok {
-			return nil, nil, fmt.Errorf("%s: no Slack-published body of kind %s", key, key.Event)
-		}
-		b, err := os.ReadFile(filepath.Join(cfg.slack, name))
+		var err error
+		p, doc, err = loadSlackPayload(cfg.slack, key)
 		if err != nil {
-			return nil, nil, fmt.Errorf("%s: no Slack body: %w", key, err)
+			return nil, nil, err
 		}
-		if doc, err = decodeJSON(b); err != nil {
-			return nil, nil, fmt.Errorf("%s: %w", name, err)
-		}
-		inner, _ := lookup(doc, "event.type")
-		kind := "message"
-		if inner == "app_mention" {
-			kind = "mention"
-		}
-		if got, _ := lookup(doc, "type"); got != "event_callback" || kind != key.Event || key.Action != "" {
-			return nil, nil, fmt.Errorf("%s: a body of type %v and inner event %v (kind %s), not %s", name, got, inner, kind, key)
-		}
-		p.file, p.sha256, display = name, sha256Hex(b), name
+		display = p.file
 	default:
 		return nil, nil, fmt.Errorf("%s: no route %s", key, key.Route)
 	}
@@ -306,7 +292,10 @@ func loadPayload(cfg generateConfig, schemas *schemaSet, key pairKey) (*payload,
 	if _, isString := text.(string); !ok || (text != nil && !isString) {
 		return nil, nil, fmt.Errorf("%s: %s is no text field (%v)", display, padPath, text)
 	}
-	p.natural = compact(doc)
+	p.natural = p.derivedBody
+	if p.natural == nil {
+		p.natural = compact(doc)
+	}
 	orig, _ := text.(string)
 	if err := setField(doc, padPath, orig+padSentinel); err != nil {
 		return nil, nil, err
@@ -383,9 +372,9 @@ func writeCorpus(cfg generateConfig) (string, error) {
 	}
 	rng.Shuffle(len(order), func(i, j int) { order[i], order[j] = order[j], order[i] })
 
-	// Each route's body sizes are its histogram's quantiles at even steps, the smallest to the
-	// delivery of the smallest payload, so that a size below a payload's own falls to the
-	// payloads that can take it and each quantile stays where the histogram puts it.
+	// Each route samples its histogram with targetQuantile, pinning a sparse route's p50 and
+	// p99. The smallest target goes to the smallest payload, so a size below a payload's own
+	// falls to the payloads that can take it.
 	targets := make([]int64, len(order))
 	for _, route := range mix.Routes {
 		var at []int
@@ -396,7 +385,7 @@ func writeCorpus(cfg generateConfig) (string, error) {
 		}
 		slices.SortStableFunc(at, func(a, b int) int { return len(order[a].natural) - len(order[b].natural) })
 		for k, j := range at {
-			targets[j] = int64(route.quantile((float64(k) + 0.5) / float64(len(at))))
+			targets[j] = int64(route.quantile(targetQuantile(k, len(at))))
 		}
 	}
 

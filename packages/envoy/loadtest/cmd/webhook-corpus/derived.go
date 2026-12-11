@@ -79,9 +79,9 @@ func findDerivationOf(event, action string) (derivation, bool) {
 }
 
 // recordedName is the file of a pair's recorded GitHub payload: <event>-<action>.json, or
-// <event>.json for an event with no action.
+// <event>.json for an event with the action none.
 func recordedName(event, action string) string {
-	if action == "" {
+	if action == "none" {
 		return event + ".json"
 	}
 	return event + "-" + action + ".json"
@@ -89,7 +89,7 @@ func recordedName(event, action string) string {
 
 // schemaPath is the file of a pair's schema under schemas/api.github.com, as octokit lays it out.
 func schemaPath(event, action string) string {
-	if action == "" {
+	if action == "none" {
 		action = "event"
 	}
 	return event + "/" + action + ".schema.json"

@@ -1,5 +1,7 @@
 package main
 
+//ci:reads packages/envoy/scripts/fixtures/github/recorded/** TestTheGitHubPayloadMatchesItsActionLabel reads and plants action fields in copies of the committed GitHub bodies
+
 import (
 	"bytes"
 	"os"
@@ -119,4 +121,60 @@ func TestTheGeneratorRefusesAnUnscrubbedLogin(t *testing.T) {
 		{name: "a bot email's local part", file: "check_run-created.json", old: `"text": null`, new: `"text": "1000001+example[bot]@example.invalid"`, names: []string{"1000001+example[bot]", ".check_run.output.text"}},
 		{name: "a mention", file: "issue_comment-created.json", old: "You are totally right!", new: "You are totally right, @octocat!", names: []string{"octocat", ".comment.body"}},
 	})
+}
+
+// The action none requires an absent payload action, not an empty, null or literal none value.
+// Every other action label must equal the payload action. The committed sources satisfy both.
+func TestTheGitHubPayloadMatchesItsActionLabel(t *testing.T) {
+	t.Parallel()
+	for _, key := range []pairKey{{"github", "push", "none"}, {"github", "check_run", "created"}} {
+		if p, findings, err := loadPayload(generateConfig{payloads: recordedDir}, nil, key); err != nil || p == nil || len(findings) != 0 {
+			t.Fatalf("the committed %s: payload %v, error %v, scan %v", key, p, err, findings)
+		}
+	}
+	for _, row := range []struct {
+		name, event, action string
+		value               any
+		remove              bool
+		want                string
+	}{
+		{name: "none is not a payload action", event: "push", action: "none", value: "none", want: "requires no action field"},
+		{name: "empty is not an absent action", event: "push", action: "none", value: "", want: "requires no action field"},
+		{name: "null is not an absent action", event: "push", action: "none", value: nil, want: "requires no action field"},
+		{name: "different action", event: "check_run", action: "created", value: "completed", want: "not created"},
+		{name: "missing action", event: "check_run", action: "created", remove: true, want: "not created"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			dir := copyDir(t, recordedDir)
+			name := recordedName(row.event, row.action)
+			path := filepath.Join(dir, name)
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc, err := decodeJSON(b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch {
+			case row.remove:
+				err = removeField(doc, "action")
+			case row.action == "none":
+				err = addField(doc, "action", row.value)
+			default:
+				err = setField(doc, "action", row.value)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, compact(doc), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			key := pairKey{"github", row.event, row.action}
+			if p, _, err := loadPayload(generateConfig{payloads: dir}, nil, key); err == nil || p != nil ||
+				!strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), row.want) {
+				t.Errorf("%s: payload %v, error %v, want a refusal naming %s and %q", key, p, err, name, row.want)
+			}
+		})
+	}
 }

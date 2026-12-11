@@ -19,9 +19,13 @@ Slack prints four-space indentation; it does not claim that these are a delivere
 - Committed SHA256: `c97805cc3870f2c0e0986875f3c17faf6c644ea41dcbc3cc010bf384f5ebf3cc`.
 - Redactions: none.
   Every field and value is Slack's, including its public example `token`, `z26uFbvR1xHJEdHE1OQiO6t8`; that value is not a credential.
-- Use: pair `slack/message` (the listener's Slack kind, with an empty action) in `packages/envoy/loadtest/cmd/webhook-corpus/mix/provisional-2026-12-07.json`.
+- Use: pair `slack/message/none` (the listener's Slack kind `message`, with the action `none`) in `packages/envoy/loadtest/cmd/webhook-corpus/mix/provisional-2026-12-07.json`.
   The generator's `loadPayload` reads this file, checks its outer type and inner event type, records its SHA256, then compacts and pads each delivery body.
   `sharedCorpus` and `TestEveryCorpusDeliveryVerifiesWithTheManifestsSecret` in `corpus_test.go` consume those deliveries.
+- Use: the source of the generated `slack/mention/none` body in a mix that has that pair.
+  `loadSlackPayload` in `packages/envoy/loadtest/cmd/webhook-corpus/slack.go` derives it in the corpus only, as `payloads/derived/slack-mention.json`: it changes `event.type` to `app_mention`, adds `event.channel`, `event.text` and `event.ts` with test values, removes `event.item`, `event.item_user` and `event.reaction`, and keeps `event.user` and `event.event_ts`.
+  The manifest marks that body derived, with this file as its `from` and the committed SHA256 above as its `from_sha256`; this file's bytes do not change.
+  `TestTheGeneratedSlackMentionIsDerivedAndSigned` and `TestTheSlackMentionRequiresItsDocumentedFields` in `slack_test.go` check it.
 
 The earlier “Events dispatched as JSON” block on the page is not a complete JSON body: it contains `...` and a trailing comma.
 This file uses the complete example without filling in or changing any fields.

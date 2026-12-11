@@ -7,16 +7,17 @@
 // The first form writes 10,000 mixed deliveries, two minute templates (2 MiB and 25 MiB),
 // and 289 CI-lane bodies totaling 604,604,194 bytes. All supplemental bodies are check_run
 // deliveries padded in output.text. Inputs are scrubbed recorded GitHub examples, Slack's
-// published bodies and schema-checked derivations. Each delivery has a body file and a signed
-// deliveries.jsonl entry. manifest.json lists every file's sha256 and the test signing secret.
+// published callback, schema-checked GitHub derivations and a documented-field Slack mention.
+// Each delivery has a body file and a signed deliveries.jsonl entry. manifest.json lists every
+// file's sha256 and the test signing secret.
 // The same inputs and seed give the same bytes. Unsafe input strings and invalid derivations
 // are refused.
 //
 // The mix builder reads one Prometheus HTTP API vector: delivery counts by route, event, action
 // and hook, and body-size buckets by route and le. It requires action on every delivery series,
-// maps none to an empty action and sums hooks. It reports other-action and schema-less GitHub
-// pairs and Slack kinds without a published body with their original-read shares. Retained
-// shares normalize separately; route-only histograms still include excluded deliveries.
+// keeps the listener's event/action labels and sums hooks. It reports other-action and
+// schema-less GitHub pairs and Slack kinds without a generator body with their original-read
+// shares. Retained shares normalize separately; route-only histograms include excluded deliveries.
 //
 // Each exits 0 when it wrote what it says, 1 on a refusal or a failure, having written no
 // manifest or mix file, and 2 on a usage error.
@@ -69,7 +70,7 @@ func runGenerate(args []string, stdout, stderr io.Writer) int {
 	flags.Uint64Var(&cfg.seed, "seed", 0, "the seed of the order, the delivery ids and the padding (required)")
 	flags.StringVar(&cfg.out, "out", "", "the corpus's directory, new or empty (required)")
 	flags.StringVar(&cfg.payloads, "payloads", "scripts/fixtures/github/recorded", "the scrubbed recorded GitHub payloads")
-	flags.StringVar(&cfg.slack, "slack", "scripts/fixtures/slack", "Slack's published bodies")
+	flags.StringVar(&cfg.slack, "slack", "scripts/fixtures/slack", "Slack's published callback, the source of each Slack kind")
 	flags.StringVar(&cfg.schemas, "schemas", "loadtest/cmd/webhook-corpus/schemas", "octokit/webhooks' schemas at "+octokitCommit)
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {

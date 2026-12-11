@@ -24,7 +24,7 @@ var upstreamSchemas = func() map[string][]string {
 }()
 
 func hasUpstreamSchema(event, action string) bool {
-	if action == "" {
+	if action == "none" {
 		action = "event"
 	}
 	return slices.Contains(upstreamSchemas[event], action)

@@ -181,9 +181,9 @@ func TestTheSameMixAndSeedGiveTheSameCorpus(t *testing.T) {
 	}
 }
 
-// The corpus's deliveries by route, event and action are the mix's shares within 1 point, and
-// each route's body sizes at p50 and p99 are the mix's histogram's within 5%. A route of fewer
-// than 100 deliveries (Slack's 3) has no delivery above its p99, so only its share is held.
+// The corpus's deliveries by route, event and action are the mix's shares within 1 point.
+// Each route with at least two bodies has nearest-rank p50 and p99 within 5% of its histogram,
+// including the provisional mix's three Slack deliveries.
 func TestTheCorpusFollowsItsMixFile(t *testing.T) {
 	t.Parallel()
 	dir := sharedCorpus(t)
@@ -194,10 +194,10 @@ func TestTheCorpusFollowsItsMixFile(t *testing.T) {
 	requireFollows(t, dir, mix)
 }
 
-// A mix built from the captured session-listener answer holds the read's mapped pair shares,
-// exclusions and route histograms, names the reading and is not provisional, and a corpus made
-// at it follows it. The expectations come from the read file itself, so another capture can
-// replace it with no change here.
+// A mix built from the captured session-listener answer holds the read's pair shares under the
+// listener's own event and action labels, its exclusions and its route histograms, names the
+// reading and is not provisional, and a corpus made at it follows it. The expectations come from
+// the read file itself, so another capture can replace it with no change here.
 func TestAMixFileIsBuiltFromAReading(t *testing.T) {
 	t.Parallel()
 	mixPath := filepath.Join(t.TempDir(), "read-mix.json")
@@ -257,17 +257,14 @@ func TestAMixFileIsBuiltFromAReading(t *testing.T) {
 			continue
 		}
 		key := pairKey{route, sample.Metric["event"], sample.Metric["action"]}
-		if key.Action == "none" || route == "slack" {
-			key.Action = ""
-		}
 		reason := ""
 		switch {
 		case route == "github" && key.Action == "other":
-			reason = "listener counted the action as other"
+			reason = "outside the listener's action list"
 		case route == "github" && !hasUpstreamSchema(key.Event, key.Action):
 			reason = "no schema at octokit/webhooks " + octokitCommit
 		case route == "slack" && slackBodies[key.Event] == "":
-			reason = "no Slack-published body of kind " + key.Event
+			reason = "no generator body of Slack kind " + key.Event
 		}
 		original += n
 		deliveries[route] += n
@@ -333,7 +330,7 @@ func TestAMixFileIsBuiltFromAReading(t *testing.T) {
 }
 
 // requireFollows holds the corpus in dir to mix: its share of each pair within 1 point, and each
-// route of 100 deliveries or more at the histogram's p50 and p99 within 5%.
+// route with at least two deliveries at the histogram's nearest-rank p50 and p99 within 5%.
 func requireFollows(t *testing.T, dir string, mix *mixFile) {
 	t.Helper()
 	counts := map[pairKey]int{}
@@ -370,7 +367,7 @@ func requireFollows(t *testing.T, dir string, mix *mixFile) {
 	}
 	for _, route := range mix.Routes {
 		got := sizes[route.Route]
-		if len(got) < 100 {
+		if len(got) < 2 {
 			continue
 		}
 		slices.Sort(got)
@@ -383,7 +380,7 @@ func requireFollows(t *testing.T, dir string, mix *mixFile) {
 		}
 	}
 	if len(sizes["github"]) < 100 {
-		t.Errorf("the corpus holds %d GitHub deliveries, too few to hold its p99", len(sizes["github"]))
+		t.Errorf("the corpus holds %d GitHub deliveries, too few to exercise dense-route sampling", len(sizes["github"]))
 	}
 }
 
@@ -727,5 +724,104 @@ func TestAProvisionalMixIsNamedSoInTheManifest(t *testing.T) {
 	}
 	if got := readManifest(t, out).Mix; got.Provisional || got.File != "settled.json" {
 		t.Errorf("the manifest of a settled mix names it %+v, want settled.json, not provisional", got)
+	}
+}
+
+// The committed provisional mix keeps the listener's labels: GitHub push with the action none,
+// and Slack's message kind with the action none. A copy that brings back the empty action or
+// names a Slack inner event and action is refused by parseMix, naming the pair, and the
+// generator writes no manifest of it; a copy with Slack's other kind, mention, parses.
+func TestAMixFileUsesTheListenersLabels(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile(provisionalMix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseMix(b); err != nil {
+		t.Fatalf("the committed provisional mix: %v", err)
+	}
+	const push = "\"event\": \"push\",\n      \"action\": \"none\""
+	const message = "\"event\": \"message\",\n      \"action\": \"none\""
+	const excluded = "\"action\": \"status_changed\""
+	for _, row := range []struct {
+		name, old, new, refusal string
+	}{
+		{name: "push with an empty action", old: push, new: "\"event\": \"push\",\n      \"action\": \"\"", refusal: "github/push/: "},
+		{name: "Slack's inner event and action", old: message, new: "\"event\": \"event_callback\",\n      \"action\": \"reaction_added\"", refusal: "slack/event_callback/reaction_added: "},
+		{name: "Slack's outer event with action none", old: message, new: "\"event\": \"event_callback\",\n      \"action\": \"none\"", refusal: "slack/event_callback/none: "},
+		{name: "Slack's message with a payload action", old: message, new: "\"event\": \"message\",\n      \"action\": \"reaction_added\"", refusal: "slack/message/reaction_added: "},
+		{name: "Slack's message with an empty action", old: message, new: "\"event\": \"message\",\n      \"action\": \"\"", refusal: "slack/message/: "},
+		{name: "an exclusion with an empty action", old: excluded, new: "\"action\": \"\"", refusal: "excluded github/issues/: "},
+		{name: "Slack's mention kind", old: message, new: "\"event\": \"mention\",\n      \"action\": \"none\""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			planted := bytes.Replace(b, []byte(row.old), []byte(row.new), 1)
+			if bytes.Equal(planted, b) {
+				t.Fatalf("%s holds no %q to replace", provisionalMix, row.old)
+			}
+			_, err := parseMix(planted)
+			if row.refusal == "" {
+				if err != nil {
+					t.Errorf("parseMix: %v, want the copy to parse", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), row.refusal) {
+				t.Fatalf("parseMix: %v, want a refusal naming %q", err, row.refusal)
+			}
+			dir := t.TempDir()
+			mixPath := filepath.Join(dir, "planted.json")
+			if err := os.WriteFile(mixPath, planted, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			out := filepath.Join(dir, "corpus")
+			if code, stderr := generate("-mix", mixPath, "-seed", "1", "-out", out); code != 1 || !strings.Contains(stderr, row.refusal) {
+				t.Errorf("the generator: exit %d, want 1 naming %q; stderr:\n%s", code, row.refusal, stderr)
+			}
+			if _, err := os.Stat(filepath.Join(out, manifestName)); !os.IsNotExist(err) {
+				t.Errorf("a refused mix wrote %s (stat: %v)", manifestName, err)
+			}
+		})
+	}
+}
+
+// Sparse routes pin distinct nearest-rank p50 and p99 positions, preserve the other midpoint
+// samples and stay ordered. Dense routes retain every midpoint sample.
+func TestSparseRoutesKeepTheirHistogramQuantiles(t *testing.T) {
+	t.Parallel()
+	route := mixRoute{BodyBytes: []bucket{{LE: 10_000, Share: 1}}}
+	for count := 2; count < 100; count++ {
+		t.Run(strconv.Itoa(count), func(t *testing.T) {
+			samples := make([]float64, count)
+			for index := range count {
+				samples[index] = targetQuantile(index, count)
+			}
+			if !slices.IsSorted(samples) {
+				t.Fatalf("%d targets are not ordered: %v", count, samples)
+			}
+			pinned := map[int]bool{}
+			for _, q := range []float64{0.5, 0.99} {
+				rank := int(math.Ceil(q*float64(count))) - 1
+				pinned[rank] = true
+				if got, want := route.quantile(samples[rank]), route.quantile(q); math.Abs(got-want) > 1e-9 {
+					t.Errorf("%d bodies: nearest-rank p%g target %g bytes, want %g", count, q*100, got, want)
+				}
+			}
+			if len(pinned) != 2 {
+				t.Fatalf("%d bodies did not give p50 and p99 distinct ranks", count)
+			}
+			for index, got := range samples {
+				if want := (float64(index) + 0.5) / float64(count); !pinned[index] && got != want {
+					t.Errorf("%d bodies: unpinned sample %d = %g, want midpoint %g", count, index, got, want)
+				}
+			}
+		})
+	}
+	for _, count := range []int{100, 101, 1000, corpusDeliveries} {
+		for index := range count {
+			if got, want := targetQuantile(index, count), (float64(index)+0.5)/float64(count); got != want {
+				t.Errorf("%d bodies: dense sample %d = %g, want unchanged midpoint %g", count, index, got, want)
+			}
+		}
 	}
 }

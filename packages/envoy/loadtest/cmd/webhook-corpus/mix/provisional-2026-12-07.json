@@ -8,7 +8,7 @@
     "That reading's issues status_changed (2 of the 2,338) is left out: octokit/webhooks holds no schema for it at the pinned commit, so no derived payload of it can be checked. The other 26 pairs share the 9% by their counts over 2,336.",
     "The other 91% are the deliveries that publish nothing, which the listener does not log. They are check_run and check_suite in the ratio that testdata/ratio gives: its 8,386 check runs of 50 heads are 8,386 created and 8,386 completed deliveries, its 1,553 check suites of the App github-actions are 1,553 check_suite completed deliveries, and its 50 heads are 50 check_suite requested deliveries, one for the suite GitHub makes on each head for legion-envoy, which holds checks: write. A pair's 'ratio' basis is its count there, of 18,375. [inference: no reading gives the events of the deliveries that do not publish; the records of the CI state bucket keep the latest observation of each check and no delivery; GitHub's page 'Webhook events and payloads' sends check_suite requested only to an App with write access, for its own suites.]",
     "So a GitHub pair's share is (12,892,939 / 12,896,602) * (0.09 * published / 2,336 + 0.91 * ratio / 18,375), rounded to 8 places.",
-    "Slack's one pair is message with an empty action, the listener's kind for any inner event other than app_mention (whose kind is mention). It uses the published event_callback body with inner event reaction_added (scripts/fixtures/slack/event_callback.json). [inference: no reading gives the kinds of Slack's deliveries.]",
+    "Slack's one pair is message with action none, the listener's kind for any inner event other than app_mention (whose kind is mention). It uses the published event_callback body with inner event reaction_added (scripts/fixtures/slack/event_callback.json). [inference: no reading gives the kinds of Slack's deliveries.]",
     "Body sizes, GitHub. The relay reads a request with its headers: p50 15.1 KB, p99 67 to 68 KB, a mean of 17,902 and 18,313 bytes in the two largest hours of 2026-11-30, 3,172 requests above 512 KiB in the 7 days (0.025%), the largest 13,976,537 bytes. The histogram is of body bytes: each reading less 485 bytes, the request line, the header lines and the empty line that ends them of GitHub's documented example delivery (GitHub's page 'Webhook events and payloads', section 'Delivery headers', https://docs.github.com/en/webhooks/webhook-events-and-payloads#delivery-headers, read 2026-12-07T11:26:21Z, with CRLF line ends). So p50 is 14,615 bytes, p99 67,015, the share above 524,288 bytes 0.025%, the largest 13,976,052, and the two means 17,417 and 17,828. [inference: KB read as 1,000 bytes, p99 as 67,500 bytes of request; the points at 4,096, 8,192, 12,288, 20,480, 32,768, 49,152, 131,072, 262,144 and 2,097,152 bytes are chosen so that the histogram's mean, 17,853 bytes, is near those two; no reading gives them.]",
     "Body sizes, Slack. None above 13,262 bytes and a mean of 5,722, taken as body sizes with the headers left in. [inference: the points at 1,024 and 8,192 bytes are chosen so that the histogram's mean is 5,709 bytes; no reading gives them.]",
     "A bucket's share is the share of deliveries whose body is at most its le bytes, as in a Prometheus histogram; within a bucket the sizes spread evenly."
@@ -96,7 +96,7 @@
     {
       "route": "github",
       "event": "push",
-      "action": "",
+      "action": "none",
       "share": 0.00793439,
       "basis": { "published": 206 }
     },
@@ -257,7 +257,7 @@
     {
       "route": "slack",
       "event": "message",
-      "action": "",
+      "action": "none",
       "share": 0.00028403,
       "basis": { "slack": 3663, "all": 12896602 }
     }

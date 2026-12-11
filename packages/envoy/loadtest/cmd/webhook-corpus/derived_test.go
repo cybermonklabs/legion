@@ -124,10 +124,10 @@ func TestThePinnedInventoryDistinguishesMissingAndUnvendoredSchemas(t *testing.T
 	for _, names := range upstreamSchemas {
 		count += len(names)
 	}
-	if count != 291 || !hasUpstreamSchema("push", "") || !hasUpstreamSchema("workflow_job", "completed") ||
+	if count != 291 || !hasUpstreamSchema("push", "none") || !hasUpstreamSchema("workflow_job", "completed") ||
 		hasUpstreamSchema("issues", "status_changed") {
 		t.Fatalf("pinned inventory: %d schemas, push %v, workflow_job completed %v, issues status_changed %v",
-			count, hasUpstreamSchema("push", ""), hasUpstreamSchema("workflow_job", "completed"), hasUpstreamSchema("issues", "status_changed"))
+			count, hasUpstreamSchema("push", "none"), hasUpstreamSchema("workflow_job", "completed"), hasUpstreamSchema("issues", "status_changed"))
 	}
 	if _, err := os.Stat(filepath.Join(schemasDir, "api.github.com", "workflow_job", "completed.schema.json")); !os.IsNotExist(err) {
 		t.Fatalf("workflow_job completed must exercise an unvendored upstream schema, stat: %v", err)
