@@ -4463,9 +4463,9 @@ func (s *Postgres) GatesOnBasisOfOtherProjects(ctx context.Context, tx pgx.Tx, p
 // seed with no step, written before a deployment named steps, reads the spec step
 // (DesignStep.OrSpec).
 func (s *Postgres) QueuedSeedSteps(ctx context.Context, tx pgx.Tx, project string) (map[SeedStep]struct{}, error) {
-	rows, err := tx.Query(ctx, `select distinct issue, kind, coalesce(nullif(payload->>'step', ''), $3) from outbox
-		where kind = any($2) and project = $1`,
-		project, []string{string(OutboxKindGateSeed), string(OutboxKindPendingBasisSeed)}, string(DesignStepSpec))
+	rows, err := tx.Query(ctx, `select distinct issue, kind, coalesce(nullif(payload->>'step', ''), $2) from outbox
+		where kind in ('`+string(OutboxKindGateSeed)+`', '`+string(OutboxKindPendingBasisSeed)+`') and project = $1`,
+		project, string(DesignStepSpec))
 	if err != nil {
 		return nil, fmt.Errorf("list the queued seeds of %s: %w", project, err)
 	}
