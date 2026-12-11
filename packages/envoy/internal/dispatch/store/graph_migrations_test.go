@@ -581,8 +581,8 @@ func TestBothArrivalTriggersTakeTheGraphArrivalGate(t *testing.T) {
 		err = testwait.Receive(t, registration.name+" to be refused at its bound on the graph arrival gate", registered)
 	}
 	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "55P03" || !strings.Contains(pgErr.Where, "graph_legacy_process_arrival") {
-		t.Fatalf("%s behind the graph arrival gate ended with %v, want 55P03 inside graph_legacy_process_arrival", registration.name, err)
+	if !errors.As(err, &pgErr) || pgErr.Code != "GX012" || !strings.Contains(pgErr.Message, "graph arrival gate") || !strings.Contains(pgErr.Where, "graph_legacy_process_arrival") {
+		t.Fatalf("%s behind the graph arrival gate ended with %v, want GX012 naming the graph arrival gate inside graph_legacy_process_arrival", registration.name, err)
 	}
 	if gate := gateOf(holderPID); gate.Mode != "ShareLock" || !gate.Granted {
 		t.Fatalf("when the registration was refused, the graph arrival gate holder has %+v, want it still held shared", gate)

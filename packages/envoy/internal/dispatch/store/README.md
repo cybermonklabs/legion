@@ -81,7 +81,15 @@ No server code of this tree opens a graph identity, and no build of this tree wr
 Migration `20261210183001_graph_transaction_arrivals` adds the two constant-default protocol columns and BEFORE INSERT arrival triggers.
 Every dashboard publish and process registration whose row advertises protocol 0, a heartbeat's readmission after a lapse included, records an arrival; a plain heartbeat does not.
 The registration trigger waits at most five seconds for the gate (its function's `lock_timeout`); the publish trigger sets no bound of its own, and a publish keeps its boot deadline.
-Every current build's publish (`dashboard.Publish`) takes the gate in its insert and holds it until its transaction commits, after its asset write, so a registration or a lapsed readmission that overlaps a publish waits up to five seconds and then fails with 55P03.
+Every current build's publish (`dashboard.Publish`) takes the gate in its insert and holds it until its transaction commits, after its asset write.
+A registration whose wait for this gate reaches five seconds gets GX012, naming the graph arrival gate and explaining that another arrival, such as a dashboard publish, holds it.
+Only a `lock_not_available` (55P03) from acquiring that gate becomes GX012; every other error propagates unchanged.
+Registration treats GX012 as a refusal, logs every gate refusal at WARN, including the final one at the admission bound, and counts every refused try in the log's `refusals` field.
+It retries every `HeartbeatInterval` within its existing `LiveWindow + HeartbeatInterval` admission bound.
+Key-set refusal logging still suppresses consecutive duplicate text.
+Admission after refusals logs their total at INFO; a gate refusal returned at the bound includes that total.
+A deployed build without this retry stops on GX012 before serving, and its pod restarts.
+A lapsed heartbeat's readmission keeps its shorter heartbeat deadline and retries a failed readmission on its next tick.
 The triggers are `dashboard_builds_z_graph_legacy_arrival` and `server_processes_z_graph_legacy_arrival`.
 Postgres fires them in name order after the corresponding owner-lock arrival triggers, so an arrival waiting for the owner-lock gate holds no graph arrival gate.
 `TestGraphArrivalTriggersFireAfterTheOwnerArrival` reads that order from `pg_trigger` on both tables; its negative control renames both triggers so each sorts before its owner-lock trigger.
@@ -96,7 +104,8 @@ It reads every embedded migration, including untaken branches, through `pgmigrat
 In graph-writing files it refuses transaction/savepoint controls and PL/pgSQL EXCEPTION blocks.
 Every file above the foundation is refused for statistics resets or a write/reset of `track_counts`, including decoded setting names in executable bodies and role/database/system settings.
 The reader also refuses graph-table DDL in graph-writing files, protocol-table DDL in every later file, changes to the close trigger or protocol functions, and raw protocol-table DML, even when it would match no row.
-In every later file it refuses a view whose query reads a graph or protocol table, and a table made an inheritance child of one (`CREATE TABLE … INHERITS` or `PARTITION OF`, `ALTER TABLE … INHERIT`): a write through either reaches that table under a name the reader does not match, so the file would pass as one that writes no graph table, and an untaken branch's write would pass the observer too.
+In every later file it refuses an automatically updatable, single-table view over a graph or protocol table, and a table made an inheritance child of one (`CREATE TABLE … INHERITS` or `PARTITION OF`, `ALTER TABLE … INHERIT`): a write through either reaches that table under a name the reader does not match, so the file would pass as one that writes no graph table, and an untaken branch's write would pass the observer too.
+It admits non-updatable views, including the `graph_edges` UNION view: their reads do not let PostgreSQL write through them.
 Its only exceptions are the sixteen historical files, read as pinned legacy writers, and the foundation's two files, which the test skips.
 Only that CI test calls it: no runner, boot or deployment path does.
 The marker is set by the file itself, never by its Go applier.

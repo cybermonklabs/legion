@@ -480,28 +480,26 @@ func graphRawWriteTable(m protoreflect.Message) string {
 	return ""
 }
 
-// graphViewTable names the first graph or protocol table (graphTable) that m, a CREATE VIEW, reads
-// in its query, and "" for any other node. PostgreSQL writes through a view that reads one table
-// to that table, so a statement that writes the view under its own name writes the graph table,
-// and the reader, which matches a write by its target's name, would not count the file as
-// graph-writing. A later file is refused for the view itself, whether or not a statement, a DO
-// branch or a function body then writes through it.
+// graphViewTable names the graph or protocol base table of a simple, single-relation CREATE VIEW,
+// or "" when the query has a clause that prevents automatic updates. A write through such a view
+// names only the view, so the reader would miss its graph target. Non-updatable queries, including
+// graph_edges' UNION, do not provide that write path.
 func graphViewTable(m protoreflect.Message) string {
 	view, ok := m.Interface().(*pg_query.ViewStmt)
 	if !ok {
 		return ""
 	}
-	_, query, ok := nodeOf(view.GetQuery())
-	if !ok {
+	query := view.GetQuery().GetSelectStmt()
+	if query == nil || query.GetOp() != pg_query.SetOperation_SETOP_NONE || query.GetWithClause() != nil ||
+		len(query.GetDistinctClause()) != 0 || len(query.GetGroupClause()) != 0 || query.GetHavingClause() != nil ||
+		query.GetLimitCount() != nil || query.GetLimitOffset() != nil || len(query.GetWindowClause()) != 0 ||
+		len(query.GetFromClause()) != 1 {
 		return ""
 	}
-	table := ""
-	walk(query, func(read protoreflect.Message) {
-		if relation, ok := read.Interface().(*pg_query.RangeVar); ok && table == "" && graphTable(relation.GetRelname()) {
-			table = relation.GetRelname()
-		}
-	})
-	return table
+	if name := query.GetFromClause()[0].GetRangeVar().GetRelname(); graphTable(name) {
+		return name
+	}
+	return ""
 }
 
 // graphParentTable names the graph or protocol table (graphTable) that m makes the parent of

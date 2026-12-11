@@ -2042,6 +2042,15 @@ Each step of a rotation (Identity, above) passes the check beside processes stil
 A process whose heartbeat lapsed (frozen, or cut from the database, for longer than the live window) or whose row was pruned drops out of the registry while it runs, so a process started meanwhile is checked without it;
 the first one checks its keys again before it counts as live once more, and beside a live process whose keys it does not share it logs `msg="dispatch: this server process no longer shares its signing keys with a live server process"` at ERROR, stops serving as a SIGTERM stops it (the listener closes at once, the requests in flight are answered, its row is deleted), and exits 1.
 
+**A registration retries a refusal from the graph arrival gate.**
+Every dashboard publish takes that gate in its build insert and holds it through its asset write until the transaction commits (`internal/dispatch/store/migrations/20261210183001_graph_transaction_arrivals.up.sql`).
+A registration whose insert waits five seconds for that gate gets SQLSTATE `GX012`, naming the gate and saying another arrival, such as a dashboard publish, holds it.
+This build treats GX012 as a refusal and retries at each `HeartbeatInterval` within the same `LiveWindow + HeartbeatInterval` admission bound as a key-set refusal, serving nothing meanwhile.
+It logs every gate refusal at WARN, including the final one at the admission bound, and counts every refused try in the log's `refusals` field.
+Key-set refusal logging still suppresses consecutive duplicate text.
+Admission after refusals logs their total at INFO, and a gate refusal returned at the bound includes that total.
+A deployed build without this change stops on GX012 before serving, and its pod restarts.
+
 **Every release keeps the build before it working** (Two builds at once, below):
 a rolling update runs the old build and the new build against one database and one NATS at once, and the page and the `dispatch` command of either build reach either process.
 A release is an exception to it only where this document says so, and each exception is named here or in the section that owns it.

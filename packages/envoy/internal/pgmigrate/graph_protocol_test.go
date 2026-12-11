@@ -173,6 +173,62 @@ func TestTheGraphReaderRefusesAViewOverAGraphTable(t *testing.T) {
 	}
 }
 
+// A later file may create a view that reads a graph table where PostgreSQL cannot write through
+// it: graph_edges, the UNION earlier migrations restate, and every other shape PostgreSQL does not
+// update on its own. Each is admitted with no refusal, so a refusal widened back to every view that
+// reads a graph table fails here.
+func TestTheGraphReaderAdmitsAViewPostgreSQLCannotWriteThrough(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, sql string }{
+		{"a UNION shaped like graph_edges", `create view graph_route_union (from_kind, from_id, kind, to_kind, to_id, created_at) as
+			select from_kind, from_id, kind, to_kind, to_id, created_at from refs
+			union all
+			select edge.from_kind, edge.from_id, edge.kind, edge.to_kind, edge.to_id, edge.at
+			from (
+				select distinct on (tuple.to_kind, tuple.to_id, tuple.kind, tuple.from_kind, tuple.from_id) tuple.*
+				from graph_tuples tuple
+				order by tuple.to_kind, tuple.to_id, tuple.kind, tuple.from_kind, tuple.from_id, tuple.seq desc
+			) edge
+			join graph_nodes node on node.kind = edge.from_kind and node.id = edge.from_id
+			where edge.asserted and node.state <> 'gone'
+			union all
+			select from_kind, from_id, kind, to_kind, to_id, at from graph_tuples where to_kind = 'value'`},
+		{"a join", `create view graph_route_join as select t.* from graph_tuples t join graph_nodes n on n.kind = t.from_kind and n.id = t.from_id`},
+		{"two tables in FROM", `create view graph_route_pair as select t.* from graph_tuples t, graph_nodes n where n.id = t.from_id`},
+		{"a subquery in FROM", `create view graph_route_subquery as select * from (select * from graph_tuples) t`},
+		{"GROUP BY", `create view graph_route_grouped as select kind, count(*) from graph_tuples group by kind`},
+		{"HAVING", `create view graph_route_having as select count(*) from graph_tuples having count(*) > 0`},
+		{"DISTINCT", `create view graph_route_distinct as select distinct kind from graph_tuples`},
+		{"LIMIT", `create view graph_route_limited as select * from graph_tuples limit 10`},
+		{"OFFSET", `create view graph_route_offset as select * from graph_tuples offset 10`},
+		{"WINDOW", `create view graph_route_window as select row_number() over w from graph_tuples window w as (order by seq)`},
+		{"WITH", `create view graph_route_with as with recent as (select * from graph_tuples) select * from recent`},
+	} {
+		m := Migration{Version: 20261211120000, Name: "20261211120000_graph_view_admitted.up.sql", SQL: tc.sql}
+		if refusals := GraphMigrationRefusals(m, 20261210183000, false); len(refusals) != 0 {
+			t.Errorf("%s: a view PostgreSQL cannot write through was refused: %q", tc.name, refusals)
+		}
+	}
+}
+
+// WHERE, ORDER BY, ONLY, qualification, aliases and check options leave a simple graph view's
+// write path intact.
+func TestTheGraphReaderRefusesAnUpdatableViewWithReadClauses(t *testing.T) {
+	t.Parallel()
+	want := []string{"statement 1: a view that reads graph/protocol table graph_tuples routes a write past the reader"}
+	for _, tc := range []struct{ name, sql string }{
+		{"WHERE", `create view graph_route_where as select from_kind, from_id, kind from graph_tuples where kind = 'x'`},
+		{"ORDER BY", `create view graph_route_ordered as select * from graph_tuples order by seq`},
+		{"ONLY, a schema and an alias", `create view graph_route_only as select t.* from only public.graph_tuples t`},
+		{"a check option", `create or replace view graph_route_checked as select * from graph_tuples where asserted with check option`},
+	} {
+		m := Migration{Version: 20261211120000, Name: "20261211120000_graph_view_refused.up.sql", SQL: tc.sql}
+		if refusals := GraphMigrationRefusals(m, 20261210183000, false); !slices.Equal(refusals, want) {
+			t.Errorf("%s: refusals=%q; want %q", tc.name, refusals, want)
+		}
+	}
+}
+
 // A later file that makes a table an inheritance child of a graph table, at its creation or by
 // ALTER TABLE … INHERIT, is refused for each link: the inserts into the children in the DO branch
 // name only the children. Without the inheritance refusal the fixture is admitted.
