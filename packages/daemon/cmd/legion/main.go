@@ -725,7 +725,7 @@ func stopLegion(configPath string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	if gone {
-		fmt.Fprintf(stdout, "legion %s: not running (removed the entry of pid %d, which is gone)\n", cfg.Project, entry.PID)
+		_, _ = fmt.Fprintf(stdout, "legion %s: not running (removed the entry of pid %d, which is gone)\n", cfg.Project, entry.PID)
 		return 0
 	}
 	fmt.Fprintf(stdout, "legion %s: stopped (pid %d)\n", cfg.Project, entry.PID)
