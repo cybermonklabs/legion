@@ -152,7 +152,7 @@ func emptyIndexWrites(t *testing.T, reader, state string) map[string]int {
 	case "held role forward":
 		forwardOnCoreLane(t, rig, item)
 	case "kept walk":
-		runKeptRoleDrain(rig.cfg(), role)
+		runKeptRoleDrain(ctx, rig.cfg(), role)
 		rig.idle(rig.cfg(), role)
 	case "own holder relay", "moved holder relay":
 		stand := rig.relayed(holder, answerDone)
@@ -167,7 +167,7 @@ func emptyIndexWrites(t *testing.T, reader, state string) map[string]int {
 		if _, err := runTakeoverPass(ctx, rig.cfg(), records[0]); err != nil {
 			t.Fatal(err)
 		}
-		runKeptRoleDrain(rig.cfg(), role)
+		runKeptRoleDrain(ctx, rig.cfg(), role)
 		rig.idle(rig.cfg(), role)
 	}
 	return emptyIndexWritesSince(t, rig, before)

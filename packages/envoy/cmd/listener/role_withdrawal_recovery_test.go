@@ -200,7 +200,7 @@ func runTimedOriginalRecovery(t *testing.T) {
 	if onTimed != 1 || onDefault != 0 {
 		t.Fatalf("the takeover copied the replacement %d times to %s and %d times to %s, want once, to the lane of its keep", onTimed, timed.subject(), onDefault, bus.KeptRoleSubject(role))
 	}
-	runKeptRoleDrain(rig.cfg(), role)
+	runKeptRoleDrain(ctx, rig.cfg(), role)
 	stand := rig.relayed(last, answerDone)
 	if got := framesOf(rig.throughHandover(stand, last, role), item.PayloadSummary); len(got) != 1 || got[0].item.EventID != item.EventID {
 		t.Fatalf("%s, the role's last holder, received %v, want event %s once", last, frameEvents(got), item.EventID)

@@ -354,7 +354,7 @@ func runIndexReader(t *testing.T, reader, state string, phase time.Duration) {
 		if err != nil || result.record.Record.Next <= original.Sequence {
 			t.Fatalf("recovered original held the takeover cursor: %+v %v", result.record, err)
 		}
-		runKeptRoleDrain(rig.cfg(), role)
+		runKeptRoleDrain(ctx, rig.cfg(), role)
 	case "own holder relay", "moved holder relay", "edge relay":
 		stand := rig.relayed(holder, answerDone)
 		got := rig.throughHandover(stand, holder, role)

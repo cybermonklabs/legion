@@ -39,7 +39,7 @@ func runWithdrawalRecoveryInvariants(t *testing.T) {
 		if err != nil || result.record.Record.Next <= unread.Sequence {
 			t.Fatalf("recovery prevented progress to unread G: next=%d G=%d err=%v", result.record.Record.Next, unread.Sequence, err)
 		}
-		runKeptRoleDrain(rig.cfg(), role)
+		runKeptRoleDrain(testwait.Context(t), rig.cfg(), role)
 		stand := rig.relayed(b, answerDone)
 		got := rig.throughMarker(stand, b)
 		crashRequireOneEach(t, "the real recipient after recovery and unread G", relayedEventIDs(got), []string{first.EventID, later.EventID})
