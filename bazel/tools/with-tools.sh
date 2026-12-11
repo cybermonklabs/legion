@@ -12,6 +12,7 @@ resolve() {
   printf '%s/%s' "$runfiles" "$1"
 }
 
+declared_go=false
 if [ -n "${LEGION_TOOL_PATH:-}" ]; then
   read -ra tools <<<"$LEGION_TOOL_PATH"
   first=
@@ -22,6 +23,7 @@ if [ -n "${LEGION_TOOL_PATH:-}" ]; then
     if [ "${file##*/}" = go ]; then
       real=$(readlink -f "$file")
       export GOROOT=${real%/bin/go}
+      declared_go=true
     fi
   done
   export PATH="$first$PATH"
@@ -30,10 +32,33 @@ for variable in ${LEGION_TOOL_FILES:-}; do
   file=$(resolve "${!variable}")
   export "$variable=$file"
 done
+go_workspace_proxy=
 for variable in ${LEGION_TOOL_DIRS:-}; do
   file=$(resolve "${!variable}")
   export "$variable=${file%/*}"
+  if [ "$variable" = LEGION_GO_WORKSPACE_PROXY ]; then
+    go_workspace_proxy=${file%/*}
+  fi
 done
+
+if [ -n "$go_workspace_proxy" ]; then
+  [ "$declared_go" = true ] || { echo "with-tools.sh: go_workspace requires the declared Go SDK" >&2; exit 2; }
+  [ -n "${TEST_TMPDIR:-}" ] || { echo "with-tools.sh: go_workspace requires TEST_TMPDIR" >&2; exit 2; }
+  # Never reuse an ambient module cache. Each invocation populates its writable
+  # cache solely from declared protocol runfiles, outside any real checkout.
+  go_state=$(mktemp -d "$TEST_TMPDIR/go-workspace.XXXXXX")
+  export GOMODCACHE="$go_state/modcache" GOPATH="$go_state/gopath"
+  export GO111MODULE=on GOENV=off GOTOOLCHAIN=local GOSUMDB=off
+  export GOPRIVATE= GONOPROXY= GONOSUMDB=
+  export GOPROXY="file://$go_workspace_proxy"
+  # Search from the command's own directory. A worktree/overlay command must
+  # load its own workspace, not the checkout used to materialize this proxy.
+  export GOWORK=
+  # An existing writable action cache is derived state, not module authority.
+  if [ -z "${GOCACHE:-}" ] || [ ! -d "$GOCACHE" ] || [ ! -w "$GOCACHE" ]; then
+    export GOCACHE="$go_state/buildcache"
+  fi
+fi
 
 if [ -n "${LEGION_BUN_CHECKOUT_INSTALL:-}" ]; then
   root=$(dirname "$(readlink -f "$runfiles/_main/.bazelrc")")

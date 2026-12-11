@@ -41,6 +41,12 @@ ci_tools_archive(
 # root workspace (packages/daemon, packages/envoy, packages/envoy/infra and tools).
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
 go_sdk.from_file(go_work = "//:go.work")
+use_repo(go_sdk, "go_host_compatible_sdk_label")
+
+# Only opt-in native Go tests use this proxy. Materialization verifies against
+# the existing workspace sums; target execution uses the resulting file proxy.
+go_workspace_proxy = use_repo_rule("//bazel/tools:repositories.bzl", "go_workspace_proxy")
+go_workspace_proxy(name = "go_workspace_proxy")
 
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_work = "//:go.work")

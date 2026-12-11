@@ -1,4 +1,6 @@
-"""Expose the existing pinned Bun install as a single runfile, preserving its links."""
+"""Declare pinned dependency bytes for opt-in native test tools."""
+
+load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
 
 def _bun_checkout_impl(rctx):
     # @bun_deps already performs the frozen, script-free install. Its package.json
@@ -43,4 +45,51 @@ bun_checkout = repository_rule(
         "install": attr.label(default = "@bun_deps//:package.json", allow_single_file = True),
     },
     doc = "The complete existing Bun install, with deterministic archive metadata.",
+)
+
+def _go_workspace_proxy_impl(rctx):
+    # This is the same host-compatible SDK label Gazelle consumes. ROOT is a
+    # source file in that package; host_compatible_root_file is a filegroup.
+    sdk = rctx.path(rctx.attr.go_root).dirname
+    go = sdk.get_child("bin/go")
+    rctx.watch(go)
+    helper = rctx.path(rctx.attr._materializer)
+    rctx.watch(helper)
+    python = rctx.which("python3")
+    if python == None:
+        fail("go_workspace_proxy requires python3")
+    workspace = rctx.path(rctx.attr.go_work).dirname
+    command = [python, helper, "inputs", "--go", go, "--workspace", workspace]
+    inputs = rctx.execute(command, timeout = 30)
+    if inputs.return_code != 0:
+        fail("go_workspace_proxy: cannot read workspace members: " + inputs.stderr)
+    for name in json.decode(inputs.stdout):
+        # Include absent go.sum files: adding one must invalidate this repository.
+        rctx.watch(workspace.get_child(name))
+    result = rctx.execute(
+        [python, helper, "materialize", "--go", go, "--workspace", workspace, "--output", rctx.path("proxy"), "--goproxy", rctx.attr.goproxy],
+        timeout = 1800,
+    )
+    if result.return_code != 0:
+        fail("go_workspace_proxy: cannot materialize verified module files: " + result.stderr)
+    # ROOT is only the directory anchor. The actual protocol bytes are all
+    # declared runfiles, not a directory proxy represented by a go.mod marker.
+    rctx.file("BUILD.bazel", """package(default_visibility = ["//visibility:public"])
+exports_files(["proxy/ROOT"])
+filegroup(
+    name = "proxy",
+    srcs = ["proxy/ROOT"],
+    data = glob(["proxy/**"], exclude = ["proxy/ROOT"], allow_empty = True),
+)
+""")
+
+go_workspace_proxy = repository_rule(
+    implementation = _go_workspace_proxy_impl,
+    attrs = {
+        "go_root": attr.label(default = HOST_COMPATIBLE_SDK.same_package_label("ROOT"), allow_single_file = True),
+        "go_work": attr.label(default = "//:go.work", allow_single_file = True),
+        "goproxy": attr.string(default = "https://proxy.golang.org"),
+        "_materializer": attr.label(default = "//bazel/tools:go_workspace_proxy.py", allow_single_file = True),
+    },
+    doc = "The go.work graph as a committed-sum-verified native Go file proxy.",
 )

@@ -11,6 +11,11 @@ TOOLS = {
     "bun": struct(path = ["@bun//:bun"]),
     "bun_checkout": struct(files = {"LEGION_BUN_CHECKOUT_INSTALL": "@bun_checkout//:install"}, data = ["//:bun_install_inputs"]),
     "go": struct(path = ["//bazel/tools:go"]),
+    "go_workspace": struct(
+        path = ["//bazel/tools:go"],
+        dirs = {"LEGION_GO_WORKSPACE_PROXY": "@go_workspace_proxy//:proxy"},
+        data = ["//:go_work"],
+    ),
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
 }
 

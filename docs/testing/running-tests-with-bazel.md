@@ -31,7 +31,7 @@ The wrapper is not a global setting.
 The Go `go_test` and `go_test_part`, shell `harness_test` and `step_test`, and Bun `bun_test` and `bun_script_test` macros accept `tools = [...]` and merge those fields for the caller.
 A Go part never inherits its base target's tool activation; it names its own `tools`.
 Declaring `tools` supplies runfiles and environment metadata; the suite must still pass `--run_under=//bazel/tools:with_tools` to activate them.
-The tool names are `bun`, `bun_checkout`, `go` and `postgresql`:
+The tool names are `bun`, `bun_checkout`, `go`, `go_workspace` and `postgresql`:
 
 - `bun` declares the binary pinned by `.bun-version` and `.github/ci-tools.yaml`.
 
@@ -42,6 +42,28 @@ The tool names are `bun`, `bun_checkout`, `go` and `postgresql`:
 - `go` declares `//bazel/tools:go`, with the complete SDK selected by `go.work`, not only the `go` executable.
   The wrapper puts it first on `PATH` and sets its `GOROOT`.
   A target that runs host Go also declares `//:go_work` and its source inputs.
+
+- `go_workspace` is the opt-in native-Go alternative to `go`.
+  It declares the same complete SDK, `//:go_work`, and `@go_workspace_proxy//:proxy`.
+  The repository rule copies `go.work`, `go.work.sum` and all four workspace members' `go.mod`/`go.sum` files at their relative paths, preserving local replacements.
+  It runs the declared SDK's `go mod download all` with a fresh module cache and the checksum database disabled.
+  Go checks ZIPs and required `go.mod` files against the committed workspace/member sums; materialization fails if Go reports a mismatch or changes any copied input, including adding a missing checksum.
+  No write reaches the committed inputs.
+  The proxy's actual `.info`, `.mod` and `.zip` files are declared runfiles, including unselected versions' `.mod` files needed to load the graph.
+  Mutable version lists, `@latest`, sumdb state and module-cache bookkeeping are not published.
+  Downloads occur only during repository materialization; no second version or URL lock table is maintained.
+  Targets still declare their own source and overlay inputs.
+
+  With `--run_under=//bazel/tools:with_tools`, `LEGION_TOOL_DIRS` resolves `LEGION_GO_WORKSPACE_PROXY` from the proxy's `ROOT` runfile to its directory.
+  The wrapper selects only that `file://` proxy, sets `GOTOOLCHAIN=local`, `GOENV=off` and `GOSUMDB=off`, and clears private/direct-proxy exemptions.
+  Each invocation gets a fresh writable `GOMODCACHE` and `GOPATH` under `TEST_TMPDIR`, outside the real checkout.
+  An existing writable `GOCACHE` remains a derived action cache; otherwise the wrapper gives it a directory under the same temporary root.
+  The wrapper leaves overlay flags intact and lets Go discover the command's own workspace, including a copied checkout or worktree.
+  Missing modules fail against the file proxy without network or direct fallback.
+  The existing `go` tool does not enable this policy.
+
+  `bazel test //bazel/tools:go_workspace_proxy_test` exercises real checksum failures, unchanged source inputs, deterministic proxy publication, native offline list/build/test commands and an absent-module network-fallback control with a tiny local proxy.
+  It does not fetch the repository's full module closure.
 
 - `postgresql` declares the locked PostgreSQL 18 clients and matching libpq, including all unpacked package files and executable wrappers.
   `PGBIN` and `PATH` select those clients ahead of a runner's older installation.
