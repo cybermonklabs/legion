@@ -130,7 +130,7 @@ func (c *Client) publishConfirmedWithin(ctx context.Context, window clientWindow
 	if err := windowSpent(ctx, deadline); err != nil {
 		return windowEndedBeforePublish{fmt.Errorf("%w: %w", errWindowElapsed(msg.Subject), err)}
 	}
-	before, answered := observeWithin(ctx, conn)
+	before, answered := observeWithin(ctx, c.ownClock(), conn)
 	if !answered {
 		return windowEndedBeforePublish{reconnectWaitEnded(ctx)}
 	}
@@ -171,13 +171,7 @@ func (c *Client) confirmFlushed(ctx context.Context, conn *nats.Conn, subject st
 	if err := c.flushWithin(ctx, conn, remaining, window); err != nil {
 		return fmt.Errorf("bus: flush publish to %q: %w", subject, err)
 	}
-	return confirmPublished(ctx, conn, subject, before)
-}
-
-// confirmFlushed confirms a core publish without a configured window clock, its window ctx's
-// alone and its deadline a moment of the wall clock.
-func confirmFlushed(ctx context.Context, conn *nats.Conn, subject string, before connState, deadline time.Time) error {
-	return (&Client{}).confirmFlushed(ctx, conn, subject, before, deadline, clientWindow{})
+	return confirmPublished(ctx, c.ownClock(), conn, subject, before)
 }
 
 // flushWithin flushes conn and waits for the server's PONG. On the real clock with no window clock,
@@ -234,8 +228,8 @@ func observe(conn *nats.Conn) connState {
 
 // observeWithin is observe, made within ctx (readWithin), since each of its reads waits for
 // nats.go's connection lock. answered is false when the reads have not answered when ctx ends.
-func observeWithin(ctx context.Context, conn *nats.Conn) (connState, bool) {
-	return readWithin(ctx, func() connState { return observe(conn) })
+func observeWithin(ctx context.Context, clk clock.Clock, conn *nats.Conn) (connState, bool) {
+	return readWithin(ctx, clk, func() connState { return observe(conn) })
 }
 
 // confirmPublished reports whether a core publish to subject, made after before was observed and
@@ -289,8 +283,8 @@ func observeWithin(ctx context.Context, conn *nats.Conn) (connState, bool) {
 // comes near; every other subscription keeps nats.go's defaults (500,000 messages, 64 MiB per
 // subscription), at which one that falls far enough behind to report a slow consumer, twice around
 // one publish, is rare. So it is accepted.
-func confirmPublished(ctx context.Context, conn *nats.Conn, subject string, before connState) error {
-	after, answered := observeWithin(ctx, conn)
+func confirmPublished(ctx context.Context, clk clock.Clock, conn *nats.Conn, subject string, before connState) error {
+	after, answered := observeWithin(ctx, clk, conn)
 	after.connected = after.connected && answered
 	return confirmedAcross(subject, before, after)
 }

@@ -752,7 +752,7 @@ func (w *window) observeToSend(timeout time.Duration, deadline time.Time) (connS
 		}
 		defer cancelWindow()
 	}
-	before, answered := observeWithin(ctx, w.conn)
+	before, answered := observeWithin(ctx, w.client.ownClock(), w.conn)
 	if err := w.expired(); err != nil {
 		return connState{}, err
 	}

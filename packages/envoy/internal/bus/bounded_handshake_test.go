@@ -141,6 +141,7 @@ func TestABoundedCallAnswersAtItsBoundDuringAHeldHandshake(t *testing.T) {
 	t.Parallel()
 	client, hold := heldHandshakeClient(t, WithReconnectWait(shortReconnectWait))
 	conn := client.Connection()
+	clk := clockOwning(conn)
 	runs := func(t *testing.T, when string) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), heldBound)
@@ -174,7 +175,7 @@ func TestABoundedCallAnswersAtItsBoundDuringAHeldHandshake(t *testing.T) {
 			return unanswered(Bounded(ended, conn, call))
 		}},
 		{what: "endedUnsent under a ctx that had ended", want: waitEnded, run: func() error {
-			return endedUnsent(ended, conn)
+			return endedUnsent(ended, clk, conn)
 		}},
 	})
 	if n := started.Load(); n != 0 {
@@ -412,21 +413,24 @@ func TestAClientsStateReadsHoldNoLockOfItsOwnDuringAHeldHandshake(t *testing.T) 
 // row's release ends, and the wait for their answers gives up, naming the first.
 //
 // The bucket's open (EnsureKeyValue) arms its RequestTimeout, its read limits and its hang guard on
-// the client's clock (WithClock), here a fake that nothing moves before the test's give-up
-// (clocktest.Held, movedAtTheGiveUp), which holds off every client timer, so no bound of the bus's
-// ends the open however long the server takes, and the row waits for it to return through the
+// the client's clock (WithClock), here a fake whose moment stands still (clocktest.New,
+// movedAtTheGiveUp), which holds off every client timer until the row moves it. No bound ends the
+// open however long the server takes, and the row waits for it to return through the
 // shared wait (testwait.Returns), which names an open that does not.
 // The open's requests wait to the test's give-up (heldHandshakeClient, answered), since each must
 // be answered. The calls under the ended ctx and the leader read under testnats.Context carry a
 // deadline of their own, so none arms RequestTimeout.
+// During the hold, the row waits for all four read-grace timers to arm, then expires only that
+// unchanged grace on the client's clock.
 func TestARequestWhoseContextEndedIsNamedWithinItDuringAHeldHandshake(t *testing.T) {
 	t.Parallel()
 	const key = "never-written"
-	client, hold := heldHandshakeClient(t, WithClock(movedAtTheGiveUp(t, clocktest.Held())), WithReconnectWait(shortReconnectWait))
+	fake := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	client, hold := heldHandshakeClient(t, WithClock(fake), WithReconnectWait(shortReconnectWait))
 	conn := client.Connection()
 	var kv KeyValue
 	var err error
-	testwait.Returns(t, "the bucket's open to return, on a client whose clock the row never moves", func() {
+	testwait.Returns(t, "the bucket's open to return, while the row holds the client's clock", func() {
 		kv, err = EnsureKeyValue(t.Context(), client.Conn, client.JS(), &nats.KeyValueConfig{Bucket: "held-handshake-leader-read"})
 	})
 	if err != nil {
@@ -467,7 +471,18 @@ func TestARequestWhoseContextEndedIsNamedWithinItDuringAHeldHandshake(t *testing
 	bare(t, "before the hold")
 
 	hold.HoldReconnectUntilEnded(t, conn)
-	answerByName(t, hold, conn, rows)
+	graceEnd := fake.Now().Add(ConnLockWait)
+	heldRows := slices.Clone(rows)
+	for i, row := range rows {
+		called := runCall(func() (struct{}, error) { return struct{}{}, row.run() })
+		heldRows[i].run = func() error {
+			<-called.done
+			return called.err
+		}
+	}
+	fake.AwaitArmedCountAt(t, "each ended request's read grace during the held handshake", graceEnd, len(rows))
+	fake.Set(graceEnd)
+	answerByName(t, hold, conn, heldRows)
 
 	releaseUntilConnected(t, hold, conn)
 	bare(t, "once the hold was released")
@@ -729,21 +744,18 @@ func (d *doneWatch) Done() <-chan struct{} {
 // (doneWatch), cancels ctx, then releases the hold, so nats.go completes the handshake and lets the
 // lock go, and the read answers. The publish answers
 // `bus: window elapsed before the publish to "<subject>" was flushed: context canceled`, and its
-// publish is never called; its answer is waited for through the shared wait. The read must answer
-// within readWithin's floor after its start, ConnLockWait (100 ms), which a handshake released
-// under the race detector can outlast; the row raises the floor to 3 s (readFloor), so it reads the
-// case it is for and not the machine's speed.
+// publish is never called; its answer is waited for through the shared wait. The client has its
+// own stationary clock (WithClock), which the row keeps unmoved until the handshake and state
+// read finish. So the unchanged ConnLockWait grace cannot end the read before it answers.
 //
 // The controls: a publish with a live ctx before the hold and once the connection is back is
 // confirmed and calls its publish once each; and the answer is not ErrReconnecting, so the read
 // answered after ctx ended rather than leaving the publish unsent at the floor. The negative
 // control has publishConfirmed read ctx only before the read: then it publishes.
 func TestAPublishWhoseContextEndsInItsLockWaitPublishesNothing(t *testing.T) {
-	// Not parallel: it changes readFloor, which every readWithin in the process reads.
-	const raisedFloor = 3 * time.Second
-	floor := readFloor.Swap(int64(raisedFloor))
-	t.Cleanup(func() { readFloor.Store(floor) })
-	client, hold := heldHandshakeClient(t, WithReconnectWait(shortReconnectWait))
+	t.Parallel()
+	fake := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	client, hold := heldHandshakeClient(t, WithClock(fake), WithReconnectWait(shortReconnectWait))
 	conn := client.Connection()
 	subject := fmt.Sprintf("held-handshake.publish.%d", time.Now().UnixNano())
 	var published atomic.Int64
@@ -781,7 +793,7 @@ func TestAPublishWhoseContextEndsInItsLockWaitPublishesNothing(t *testing.T) {
 	want := fmt.Sprintf("bus: window elapsed before the publish to %q was flushed: context canceled", subject)
 	err := testwait.Receive(t, "the publish whose ctx ended in its lock wait to answer once the hold was released", answered)
 	if errors.Is(err, ErrReconnecting) {
-		t.Fatalf("control: the publish answered %v: its read did not answer within %s of its start, so the row did not reach its case", err, raisedFloor)
+		t.Fatalf("control: the publish answered %v: its read did not answer while the row held its grace clock, so the row did not reach its case", err)
 	}
 	if err == nil || err.Error() != want || !errors.Is(err, context.Canceled) {
 		t.Errorf("the publish whose ctx ended in its lock wait answered %v, want %q", err, want)
@@ -834,7 +846,8 @@ func TestAPublishWhoseContextEndsInItsLockWaitPublishesNothing(t *testing.T) {
 func TestAWindowRequestAnswersAtItsDeadlineWhenAHandshakeIsHeldBeforeItsSend(t *testing.T) {
 	t.Parallel()
 	acknowledgements := clocktest.New(time.Now())
-	client, hold := heldHandshakeClient(t, WithReconnectWait(shortReconnectWait), WithPublishAcknowledgementClock(acknowledgements))
+	reads := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	client, hold := heldHandshakeClient(t, WithClock(reads), WithReconnectWait(shortReconnectWait), WithPublishAcknowledgementClock(acknowledgements))
 	conn := client.Connection()
 	silent := testnats.Connect(t, testnats.URL(t))
 	subject := fmt.Sprintf("held-handshake.window.%d", time.Now().UnixNano())
@@ -896,6 +909,9 @@ func TestAWindowRequestAnswersAtItsDeadlineWhenAHandshakeIsHeldBeforeItsSend(t *
 	standJustBefore(t, acknowledgements, readDue, "the timeout of the read of the request whose read met the held handshake")
 	requireNothingYet(t, requested.done, "the answer of the request whose read met the held handshake")
 	acknowledgements.Set(readDue)
+	graceEnd := reads.Now().Add(ConnLockWait)
+	awaitArmedWhileRunning(t, reads, graceEnd, "the held state read's grace after the acknowledgement deadline", requested)
+	reads.Set(graceEnd)
 	hold.AnswersWithinAttempt(t, conn, "the request whose read of the connection's state met the held handshake", func() error {
 		<-requested.done
 		return requested.err

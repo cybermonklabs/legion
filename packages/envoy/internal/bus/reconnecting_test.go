@@ -9,6 +9,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -149,9 +150,9 @@ func TestAJetStreamSendWhileNATSReconnectsFailsByName(t *testing.T) {
 // The control: while the connection is up, the same call under a live ctx starts and is answered,
 // so a call that started under an ended ctx would be seen.
 func TestABucketCallWhoseContextEndedWhileNATSReconnectsFailsByName(t *testing.T) {
-	// Not parallel: its connected rows' reads have a wall-clock bound, ConnLockWait.
+	t.Parallel()
 	srv, uri := testnats.Start(t)
-	client, err := ConnectOwningStream([]string{uri}, answered(t)...)
+	client, err := ConnectOwningStream([]string{uri}, answered(t, WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

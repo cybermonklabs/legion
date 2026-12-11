@@ -29,7 +29,7 @@ func TestASpentFlushWindowKeepsItsText(t *testing.T) {
 		if err := w.conn.Publish(subject, []byte("{}")); err != nil {
 			t.Fatalf("publish: %v", err)
 		}
-		return confirmFlushed(context.Background(), w.conn, subject, before, deadline)
+		return client.confirmFlushed(context.Background(), w.conn, subject, before, deadline, clientWindow{})
 	}
 	// The control's window ends at testnats.Context's deadline, so a slow server can still answer.
 	control, _ := testnats.Context(t).Deadline()

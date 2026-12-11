@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sync/atomic"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -134,7 +132,8 @@ func namedWith[O any](j namedRequests, err error, opts []O) error {
 	if err == nil {
 		return nil
 	}
-	return namedOn(requestContext(opts), j.conn, err)
+	clk := clockOwning(j.conn)
+	return namedOn(requestContext(opts), clk, j.conn, err)
 }
 
 // requestContext is the context nats.go makes a request with opts under: the one the last
@@ -189,11 +188,11 @@ func requestContext[O any](opts []O) context.Context {
 // (namedRequests), a request this package builds itself (Client.requestConfirmed), a call that
 // waits for such a request another call made (streamRead.wait), and the create of a bucket's
 // stream, whose check of the server's version is no request of a context (createBucket).
-func namedOn(ctx context.Context, conn *nats.Conn, err error) error {
+func namedOn(ctx context.Context, clk clock.Clock, conn *nats.Conn, err error) error {
 	if err == nil || errors.Is(err, ErrReconnecting) || conn == nil {
 		return Reconnecting(err)
 	}
-	if reconnecting, answered := readWithin(ctx, func() bool { return connecting(conn) }); answered && !reconnecting {
+	if reconnecting, answered := readWithin(ctx, clk, func() bool { return connecting(conn) }); answered && !reconnecting {
 		return Reconnecting(err)
 	}
 	return reconnectingSend{refusal: err}
@@ -224,7 +223,11 @@ func namedRead[T any](j namedRequests, opts []nats.JSOpt, read func(...nats.JSOp
 		}
 	}
 	value, _, err := Bounded(ctx, nil, func() (T, error) { return read(opts...) })
-	return value, namedOn(ctx, j.conn, err)
+	if err == nil {
+		return value, nil
+	}
+	clk := clockOwning(j.conn)
+	return value, namedOn(ctx, clk, j.conn, err)
 }
 
 func (j namedRequests) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
@@ -306,11 +309,11 @@ func reconnectWaitEnded(ctx context.Context) error {
 // The read of conn's state waits for nats.go's connection lock, so it is made through readWithin.
 // ctx has ended, so the read gets ConnLockWait. When the read has not answered by then, nats.go
 // holds the lock through a reconnect's handshake, and endedUnsent gives reconnectWaitEnded.
-func endedUnsent(ctx context.Context, conn *nats.Conn) error {
+func endedUnsent(ctx context.Context, clk clock.Clock, conn *nats.Conn) error {
 	if conn == nil {
 		return ctx.Err()
 	}
-	if reconnecting, answered := readWithin(ctx, func() bool { return connecting(conn) }); !answered || reconnecting {
+	if reconnecting, answered := readWithin(ctx, clk, func() bool { return connecting(conn) }); !answered || reconnecting {
 		return reconnectWaitEnded(ctx)
 	}
 	return ctx.Err()
@@ -335,11 +338,11 @@ func endedUnsent(ctx context.Context, conn *nats.Conn) error {
 // It is ensureConnWithContext's wait for one connection alone. It is for a send on a handle that
 // holds only its connection, a KV bucket's (Bounded): such a handle cannot dial a replacement,
 // and the client that owns the connection does that.
-func awaitConnected(ctx context.Context, conn *nats.Conn) error {
+func awaitConnected(ctx context.Context, clk clock.Clock, conn *nats.Conn) error {
 	if conn == nil {
 		return nil
 	}
-	err, answered := readWithin(ctx, func() error { return waitWhileConnecting(ctx, conn) })
+	err, answered := readWithin(ctx, clk, func() error { return waitWhileConnecting(ctx, clk, conn) })
 	if !answered {
 		return reconnectWaitEnded(ctx)
 	}
@@ -349,9 +352,7 @@ func awaitConnected(ctx context.Context, conn *nats.Conn) error {
 // waitWhileConnecting is awaitConnected's wait, on the goroutine readWithin starts. It removes each
 // status listener it registers before it returns. When awaitConnected has returned without its
 // answer, it goes on until nats.go lets its connection lock go, then finds ctx ended and returns.
-// It finds the clock its recheck runs on once it first waits.
-func waitWhileConnecting(ctx context.Context, conn *nats.Conn) error {
-	var rechecks clock.Clock
+func waitWhileConnecting(ctx context.Context, clk clock.Clock, conn *nats.Conn) error {
 	for connecting(conn) {
 		if ctx.Err() != nil {
 			return reconnectWaitEnded(ctx)
@@ -363,10 +364,7 @@ func waitWhileConnecting(ctx context.Context, conn *nats.Conn) error {
 			conn.RemoveStatusListener(changed)
 			return nil
 		}
-		if rechecks == nil {
-			rechecks = clockOwning(conn)
-		}
-		recheck := rechecks.NewTimer(reconnectRecheck)
+		recheck := clk.NewTimer(reconnectRecheck)
 		select {
 		case <-ctx.Done():
 			recheck.Stop()
@@ -397,7 +395,7 @@ func waitWhileConnecting(ctx context.Context, conn *nats.Conn) error {
 // names a request's error (namedOn), and a publish's read of the connection's advertised max
 // payload before its send (checkEnvelopePayload).
 //
-// The wait lasts at least ConnLockWait from the start (readFloor), whatever ctx does. A read with
+// The wait lasts at least ConnLockWait from the start on clk, whatever ctx does. A read with
 // the lock free answers in that time, so a ctx that has ended already, or that ends a moment after
 // the start, still gets the read's answer. So a caller can answer up to ConnLockWait (100 ms) after
 // its ctx ended, for each such read it makes once ctx has ended. A ctx that can never end
@@ -429,11 +427,11 @@ func waitWhileConnecting(ctx context.Context, conn *nats.Conn) error {
 // Each send and subscribe is made right after a read found the connection connected, so it waits
 // for a handshake only when the connection drops and nats.go begins an attempt within those few
 // microseconds; a write to a slow socket holds the lock for as long as that write takes.
-func readWithin[T any](ctx context.Context, read func() T) (value T, answered bool) {
+func readWithin[T any](ctx context.Context, clk clock.Clock, read func() T) (value T, answered bool) {
 	if ctx.Done() == nil {
 		return read(), true
 	}
-	began := time.Now()
+	began := clk.Now()
 	answer := make(chan T, 1)
 	go func() { answer <- read() }()
 	select {
@@ -441,13 +439,13 @@ func readWithin[T any](ctx context.Context, read func() T) (value T, answered bo
 		return value, true
 	case <-ctx.Done():
 	}
-	if rest := time.Duration(readFloor.Load()) - time.Since(began); rest > 0 {
-		floor := time.NewTimer(rest)
+	if rest := ConnLockWait - clk.Now().Sub(began); rest > 0 {
+		floor := clk.NewTimer(rest)
 		defer floor.Stop()
 		select {
 		case value = <-answer:
 			return value, true
-		case <-floor.C:
+		case <-floor.C():
 		}
 	}
 	// select picks at random among ready cases, so an answer that came with the end is read here.
@@ -458,14 +456,6 @@ func readWithin[T any](ctx context.Context, read func() T) (value T, answered bo
 		return value, false
 	}
 }
-
-// readFloor is how long readWithin waits for a read at the least, whatever its ctx does. It is
-// ConnLockWait outside tests. A row that must have a read answer after its ctx ended, once a held
-// handshake ends, raises it, since under the race detector a handshake can take longer than
-// ConnLockWait to end once it is released.
-var readFloor atomic.Int64
-
-func init() { readFloor.Store(int64(ConnLockWait)) }
 
 // endReplies unsubscribes sub, the reply inbox of a request whose wait has ended. The unsubscribe
 // waits for nats.go's connection lock. replied says a reply answered the request over a live link

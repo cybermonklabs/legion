@@ -74,7 +74,7 @@ func (c *Client) watchConnection() connWatch {
 // reconnecting connection that ctx ended (reconnectWaitEnded), rather than holding its caller
 // until the attempt ends. A ctx that can never end reads it at once on the caller's goroutine.
 func (c *Client) watchConnectionWithin(ctx context.Context) (connWatch, bool) {
-	return readWithin(ctx, c.watchConnection)
+	return readWithin(ctx, c.ownClock(), c.watchConnection)
 }
 
 // lost reports whether a connection event of the client (ConnectionChanged) has dropped the

@@ -519,7 +519,8 @@ func WithStartClock(c clock.Clock) ConnectOption {
 // (PublishCoreContext) and the window of a forward (StartRequestStoredTo), each armed by windowOn;
 // the forward's Wait for the stream's acknowledgement, which ends at the window's deadline on c
 // (PendingForward.Wait); the back-off between two attempts of a recovery (recoverUntilHealthy);
-// the re-read of a connection a send waits for (reconnectRecheck); Drain's deadline and its
+// the re-read of a connection a send waits for (reconnectRecheck); the ConnLockWait grace for a
+// connection-state read whose context ends (readWithin); Drain's deadline and its
 // deliveries' share of it; the period of each connection's life check (lifeCheckEvery); renewal
 // of a service credential's token by its keeper (natscred.WithClock); and, with
 // WithConnectInBackground, the second between two reads of the first connection's refusals of the
@@ -3079,6 +3080,7 @@ const reconnectRecheck = time.Second
 // (ensureConn) reads at once on the caller's goroutine, and waits for the lock as long as nats.go
 // holds it.
 func (c *Client) ensureConnWithContext(ctx context.Context) error {
+	clk := c.ownClock()
 	for {
 		c.mu.Lock()
 		conn := c.Conn
@@ -3093,7 +3095,7 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 		var status nats.Status
 		if conn != nil {
 			var answered bool
-			if status, answered = readWithin(ctx, conn.Status); !answered {
+			if status, answered = readWithin(ctx, clk, conn.Status); !answered {
 				return reconnectWaitEnded(ctx)
 			}
 		}
@@ -3115,7 +3117,7 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 				default:
 				}
 			}
-			recheck := c.ownClock().NewTimer(reconnectRecheck)
+			recheck := clk.NewTimer(reconnectRecheck)
 			select {
 			case <-ctx.Done():
 				recheck.Stop()
@@ -3139,7 +3141,7 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 			nc.Close()
 			return err
 		}
-		maxPayload, _ := readWithin(ctx, nc.MaxPayload)
+		maxPayload, _ := readWithin(ctx, clk, nc.MaxPayload)
 
 		c.mu.Lock()
 		// Drain and Close read c.Conn under c.mu after stopping the client, so checking here, under
@@ -3701,11 +3703,11 @@ func envelopeTooLarge(size int, maxPayload int64) error {
 // so only an answered read of the connection's advertised limit can refuse anything. readWithin
 // bounds that read even when nats.go holds its lock, and lets a free lock answer an ended ctx.
 // A missing connection, unanswered read or unknown limit leaves the send's errors intact.
-func checkEnvelopePayload(ctx context.Context, conn *nats.Conn, msg *nats.Msg) error {
+func checkEnvelopePayload(ctx context.Context, clk clock.Clock, conn *nats.Conn, msg *nats.Msg) error {
 	if conn == nil {
 		return nil
 	}
-	maxPayload, answered := readWithin(ctx, conn.MaxPayload)
+	maxPayload, answered := readWithin(ctx, clk, conn.MaxPayload)
 	if !answered || maxPayload <= 0 {
 		return nil
 	}
@@ -3914,7 +3916,7 @@ func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item
 	// events keep (ConnectedConn): that flag still reads down for a connection nats.go has
 	// reconnected while the reconnect's event waits behind an earlier callback. The send's options
 	// add no header, so the check weighs every header the send writes.
-	if err := checkEnvelopePayload(ctx, c.Connection(), msg); err != nil {
+	if err := checkEnvelopePayload(ctx, c.ownClock(), c.Connection(), msg); err != nil {
 		return StoredAck{}, err
 	}
 	return c.sendStored(ctx, msg, nats.Context(ctx))
@@ -4302,7 +4304,7 @@ func (c *Client) PublishCoreContext(ctx context.Context, subject string, item co
 	}
 	conn := c.Connection()
 	msg := &nats.Msg{Subject: subject, Data: data}
-	if err := checkEnvelopePayload(ctx, conn, msg); err != nil {
+	if err := checkEnvelopePayload(ctx, clk, conn, msg); err != nil {
 		return err
 	}
 	return c.publishConfirmedWithin(ctx, window, conn, msg, conn.PublishMsg)

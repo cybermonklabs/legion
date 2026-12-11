@@ -294,7 +294,8 @@ func ensureKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duratio
 func createBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) error {
 	err := createBucketStream(ctx, conn, js, config)
 	if errors.Is(err, errKeyValueServerTooOld) {
-		return namedOn(ctx, conn, err)
+		clk := clockOwning(conn)
+		return namedOn(ctx, clk, conn, err)
 	}
 	return err
 }

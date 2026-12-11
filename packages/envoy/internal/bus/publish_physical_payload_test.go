@@ -276,16 +276,24 @@ func TestAnUnansweredEnvelopeLimitReadRefusesNothing(t *testing.T) {
 	msg := &nats.Msg{Subject: "notifications.team.unanswered-payload-limit", Data: make([]byte, limit+1)}
 	past, cancel := context.WithDeadline(testwait.Context(t), time.Unix(0, 0))
 	defer cancel()
+	fake := movedAtTheGiveUp(t, clocktest.New(time.Now()))
 	release := hold.HoldWriteLockUnfrozen(t, conn)
+	checked := runCall(func() (struct{}, error) {
+		return struct{}{}, checkEnvelopePayload(past, fake, conn, msg)
+	})
+	graceEnd := fake.Now().Add(ConnLockWait)
+	awaitArmedWhileRunning(t, fake, graceEnd, "the payload limit read's grace under the held lock", checked)
+	fake.Set(graceEnd)
 	held := hold.AnswersWithinAttempt(t, conn, "the payload check under a held lock", func() error {
-		return checkEnvelopePayload(past, conn, msg)
+		<-checked.done
+		return checked.err
 	})[0]
 	testnats.RequireLockHeld(t, conn)
 	release()
 	if held != nil {
 		t.Fatalf("payload check without an answered limit read = %v, want no refusal", held)
 	}
-	if err := checkEnvelopePayload(past, conn, msg); !errors.Is(err, ErrTooLarge) || !errors.Is(err, ErrRefused) {
+	if err := checkEnvelopePayload(past, fake, conn, msg); !errors.Is(err, ErrTooLarge) || !errors.Is(err, ErrRefused) {
 		t.Fatalf("control: payload check once the lock is free = %v, want ErrTooLarge", err)
 	}
 }
@@ -304,7 +312,7 @@ func TestAnUnansweredEnvelopeLimitReadRefusesNothing(t *testing.T) {
 // was stored.
 func TestAnOversizedStoredPublishIsRefusedWhileTheConnectedFlagLags(t *testing.T) {
 	t.Parallel()
-	client, hold := heldHandshakeClient(t, answered(t)...)
+	client, hold := heldHandshakeClient(t, answered(t, WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
 	conn := client.Connection()
 	limit := conn.MaxPayload()
 	before := conn.Stats().Reconnects

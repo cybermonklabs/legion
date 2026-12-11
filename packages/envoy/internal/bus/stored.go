@@ -417,7 +417,7 @@ func (c *Client) request(ctx context.Context, msg *nats.Msg, gated bool) (*nats.
 		}
 		reply, err := c.requestConfirmedOn(ctx, watch, msg, gated)
 		if !sentNothingWhileDown(ctx, err) {
-			return reply, namedOn(ctx, watch.conn, err)
+			return reply, namedOn(ctx, c.ownClock(), watch.conn, err)
 		}
 	}
 }

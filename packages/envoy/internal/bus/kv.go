@@ -636,12 +636,13 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 		return Bounded(ctx, nil, call)
 	}
 	if ctx.Done() != nil {
+		clk := kv.owner.ownClock()
 		var zero T
-		if err := awaitConnected(ctx, conn); err != nil {
+		if err := awaitConnected(ctx, clk, conn); err != nil {
 			return zero, false, err
 		}
 		if ctx.Err() != nil {
-			return zero, false, endedUnsent(ctx, conn)
+			return zero, false, endedUnsent(ctx, clk, conn)
 		}
 	}
 	return boundedBeside(ctx, func() connWatch {
@@ -1189,11 +1190,12 @@ func Bounded[T any](ctx context.Context, conn *nats.Conn, call func() (T, error)
 		value, err = call()
 		return value, true, err
 	}
-	if err := awaitConnected(ctx, conn); err != nil {
+	clk := clockOwning(conn)
+	if err := awaitConnected(ctx, clk, conn); err != nil {
 		return value, false, err
 	}
 	if ctx.Err() != nil {
-		return value, false, endedUnsent(ctx, conn)
+		return value, false, endedUnsent(ctx, clk, conn)
 	}
 	type answer struct {
 		value T

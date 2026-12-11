@@ -7,6 +7,11 @@ Each other timer of the bus's own code that a test depends on runs on a clock th
 The test uses `clock.Clock`, which `clocktest` fakes.
 The test moves that clock after the code has armed the timer.
 The clock options are `WithClock`, `WithDialClock`, `WithStartClock`, `WithKeepClock`, `WithPullClock`, `WithStreamSubjectsRefreshClock`, `WithWindowClock` and `WithPublishAcknowledgementClock`.
+`WithClock` also runs the `ConnLockWait` grace for a connection-state read whose context ends (`readWithin`).
+The grace stays 100 ms and is independent of an already-ended context.
+A connection-only call captures its owning client's clock before the read starts, or the real clock if no client owns it.
+A test that needs an unanswered read to end moves that clock only after the grace timer is armed.
+A test that releases a held read and needs its answer keeps the clock held until the read answers.
 `WithReconnectErrClock` is not a clock with timers: it takes a function that reads the present, `time.Now` by default.
 The throttle of the warning that a failed reconnect attempt logs, and the stall that `HookStall` reports, read that function, so a test gives it the `Now` of a moment it holds (`reconnectErrClock` in the bus's tests) and advances that moment, with no timer to fire.
 
