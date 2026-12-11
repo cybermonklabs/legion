@@ -1047,6 +1047,17 @@ func (s *SessionConsumers) ProbeConsumerCalls(ctx context.Context) error {
 	return err
 }
 
+// ConsumerCallAnswered reports whether the server has answered a consumer API request on this
+// handle's client (consumerRequest). An API error, such as consumer not found, counts: the reply
+// proves the connection's user could publish that request. The record belongs to the client and
+// stays true once set. A grant refusal (ErrConsumerNotGranted) or a request the marker gate keeps
+// unsent (ErrMarkerUnread) records nothing.
+//
+// A Delete answered without a consumer API request proves nothing: an id the fixed naming rule
+// refuses (SessionConsumerName), a key the fresh naming rule refuses (consumernames.CheckKey), or
+// a fresh selection record with no current consumer leaves the record unchanged.
+func (s *SessionConsumers) ConsumerCallAnswered() bool { return s.client.consumerAnswered.Load() }
+
 type consumerListPage struct {
 	Total     int                       `json:"total"`
 	Consumers []*jetstream.ConsumerInfo `json:"consumers"`
@@ -1740,10 +1751,11 @@ func (s *SessionConsumers) delete(ctx context.Context, name string) error {
 }
 
 // consumerRequest sends request, JSON or nothing when nil, to a consumer API subject and decodes the
-// answer into response. It is every consumer API request of this package: the session consumers'
-// and the adoption check's (ConsumerAdoptable). A request the server refuses under the connection's
-// grant is ErrConsumerNotGranted. On a client with a marker gate (GateOnMarker) a request the gate
-// does not admit on the connection it would go out on is ErrMarkerUnread, unsent.
+// answer into response. The session consumers' create, update, info, delete and paged list requests,
+// the grant probe and the adoption check all go through it. A request the server refuses under the
+// connection's grant is ErrConsumerNotGranted. On a client with a marker gate (GateOnMarker) a
+// request the gate does not admit on the connection it would go out on is ErrMarkerUnread, unsent.
+// A reply records the answered call before decoding it (SessionConsumers.ConsumerCallAnswered).
 func (c *Client) consumerRequest(ctx context.Context, subject string, request, response any) error {
 	var data []byte
 	if request != nil {
@@ -1759,6 +1771,7 @@ func (c *Client) consumerRequest(ctx context.Context, subject string, request, r
 	if err != nil {
 		return err
 	}
+	c.consumerAnswered.Store(true)
 	if err := json.Unmarshal(reply.Data, response); err != nil {
 		return fmt.Errorf("bus: read the answer of %s: %w", subject, err)
 	}

@@ -72,7 +72,7 @@ const (
 // names of the first kind alone: a consumer no delete reached would otherwise wait for the
 // server's inactive threshold, which records no resume floor. A delete the server refused for
 // want of a grant keeps no name. An observed delete keeps one only on a listener that has shown it
-// holds the grant, by a session consumer call that succeeded (consumerGrantHeld), and not while a
+// holds the grant, by a session consumer call the server answered (consumerGrantHeld), and not while a
 // refusal episode stands (grantRefused). A listener whose user may not manage session consumers,
 // Dispatch's or a host's, observes every record delete of the fleet, and its retry drops at most
 // one name each episode, since the server refuses the first try and the episode that refusal
@@ -157,7 +157,7 @@ func (m *sessionDelivery) retryFailedDeletes(ctx context.Context, d *listenerDep
 // delete refused, which keeps no name - and the record's end arms no list of the sweep, so without
 // this the consumer would wait out the server's inactive threshold and go with no resume floor.
 // A listener that runs the sweep's passes hooks it (startSessionConsumerSweep). It keeps a name
-// only once a session consumer call of this listener has succeeded (consumerGrantHeld), and not
+// only once the server has answered a session consumer call (consumerGrantHeld), and not
 // while a refusal episode stands (grantRefused), as failedDeletes says: a listener with no
 // session-consumer connection, or whose user may not manage session consumers, keeps none.
 func (m *sessionDelivery) keepObserved(sessionID string) {

@@ -320,10 +320,6 @@ type sessionDelivery struct {
 	noGrantUntil  time.Time
 	noGrantLogged bool
 	grantedAt     time.Time
-	// grantHeld is set, once, when a session consumer call of this listener has succeeded
-	// (markConsumerGrantHeld): from then on the listener's NATS user is known to hold the session
-	// consumers' calls, and keepObserved keeps an observed delete's name (consumerGrantHeld).
-	grantHeld atomic.Bool
 	// grantProbeMu holds one probe of the grant at a time (holdsConsumerGrant), so callers that ask
 	// together, a sweep and the handovers of claims granted at once, send one read between them.
 	grantProbeMu sync.Mutex
@@ -1141,33 +1137,22 @@ func (m *sessionDelivery) refusingAt(now time.Time) bool {
 	return !m.noGrantUntil.IsZero() && now.Before(m.noGrantUntil)
 }
 
-// granted ends a refusal episode once a consumer call succeeds: the grant now carries session
-// consumers, and a later refusal is logged again. It also records that this listener's user holds
-// those calls (markConsumerGrantHeld).
+// granted ends a refusal episode after a consumer operation reports success, including a no-op
+// delete, so a later refusal is logged again. consumerGrantHeld reads the server's proof separately.
 func (m *sessionDelivery) granted() {
 	m.grantMu.Lock()
 	m.noGrantUntil = time.Time{}
 	m.noGrantLogged = false
 	m.grantedAt = m.now()
 	m.grantMu.Unlock()
-	m.markConsumerGrantHeld()
 }
 
-// markConsumerGrantHeld records that a session consumer call of this listener succeeded: granted's
-// record of a registration's, a delete's or a grant probe's call, and the list of the session
-// consumers that gaining the durable binding reads (sessionRelays.listConsumers), which ends no
-// refusal episode of the creates, since a grant may allow the list and refuse them. Only the grant
-// of a listener that gives its sessions consumer delivery holds those calls (natsgrant.Listener
-// and natsgrant.ListenerHost); a listener connecting as a host or Dispatch user is refused every
-// one of them, so it never records this.
-func (m *sessionDelivery) markConsumerGrantHeld() {
-	m.grantHeld.Store(true)
-}
-
-// consumerGrantHeld reports whether a session consumer call of this listener has succeeded
-// (markConsumerGrantHeld). keepObserved keeps an observed delete's name only once it has.
+// consumerGrantHeld reports whether the server has answered a consumer API request on this
+// listener's session-consumer connection (bus.SessionConsumers.ConsumerCallAnswered). keepObserved
+// keeps an observed delete's name only once it has. natsgrant.Listener and natsgrant.ListenerHost,
+// and the grants built on them, allow these calls; a host or Dispatch user is refused every one.
 func (m *sessionDelivery) consumerGrantHeld() bool {
-	return m.grantHeld.Load()
+	return m != nil && m.consumers != nil && m.consumers.ConsumerCallAnswered()
 }
 
 // grantKnown is the grant's answer while one stands, under one hold of grantMu: no while a refusal

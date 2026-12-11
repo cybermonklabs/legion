@@ -2308,6 +2308,70 @@ func TestDeleteRemovesTheConsumerAndIsNoErrorWithoutOne(t *testing.T) {
 	}
 }
 
+// Only a consumer request the server answered proves that the client may make that call. No-op
+// deletes and requests the grant refuses leave no such record; a not-found API answer still counts.
+func TestOnlyAConsumerRequestTheServerAnsweredIsRecorded(t *testing.T) {
+	t.Parallel()
+	t.Run("fixed mode: an id that names no consumer", func(t *testing.T) {
+		_, consumers := sessionConsumersOnStream(t)
+		if consumers.ConsumerCallAnswered() {
+			t.Fatal("precondition: the new client's consumer request was already answered")
+		}
+		if floor, err := consumers.Delete(testwait.Context(t), "ses.no.consumer", nil); err != nil || floor != 0 {
+			t.Fatalf("Delete of an id that names no consumer = %d, %v; want 0, nil", floor, err)
+		}
+		if consumers.ConsumerCallAnswered() {
+			t.Fatal("a fixed-mode delete that sent no consumer request recorded an answer")
+		}
+	})
+	t.Run("fresh mode: a key the naming rule refuses", func(t *testing.T) {
+		_, consumers, _ := freshSessionConsumersOnStream(t)
+		if consumers.ConsumerCallAnswered() {
+			t.Fatal("precondition: the new client's consumer request was already answered")
+		}
+		if floor, err := consumers.Delete(testwait.Context(t), "ses.no.consumer", nil); err != nil || floor != 0 {
+			t.Fatalf("Delete of a key the naming rule refuses = %d, %v; want 0, nil", floor, err)
+		}
+		if consumers.ConsumerCallAnswered() {
+			t.Fatal("a fresh-mode delete of a refused key recorded a consumer answer")
+		}
+	})
+	t.Run("fresh mode: no selection record", func(t *testing.T) {
+		_, consumers, _ := freshSessionConsumersOnStream(t)
+		if consumers.ConsumerCallAnswered() {
+			t.Fatal("precondition: the new client's consumer request was already answered")
+		}
+		if floor, err := consumers.Delete(testwait.Context(t), "ses_no_selection_record", nil); err != nil || floor != 0 {
+			t.Fatalf("Delete of a session with no selection record = %d, %v; want 0, nil", floor, err)
+		}
+		if consumers.ConsumerCallAnswered() {
+			t.Fatal("a fresh-mode delete with no current consumer recorded a consumer answer")
+		}
+	})
+	t.Run("a request the grant refuses", func(t *testing.T) {
+		conn, _ := grantedClient(t, clocktest.New(time.Now()))
+		consumers := sessionConsumersOn(clientOwning(conn), 0, nil)
+		if _, err := consumers.Info(testwait.Context(t), "ses_without_the_grant"); !errors.Is(err, ErrConsumerNotGranted) {
+			t.Fatalf("Info without the consumer grant = %v; want ErrConsumerNotGranted", err)
+		}
+		if consumers.ConsumerCallAnswered() {
+			t.Fatal("a consumer request the grant refused recorded an answer")
+		}
+	})
+	t.Run("control: a not-found consumer answer", func(t *testing.T) {
+		_, consumers := sessionConsumersOnStream(t)
+		if consumers.ConsumerCallAnswered() {
+			t.Fatal("precondition: the new client's consumer request was already answered")
+		}
+		if _, err := consumers.Info(testwait.Context(t), "ses_missing_consumer"); !errors.Is(err, ErrSessionConsumerNotFound) {
+			t.Fatalf("Info of a missing consumer = %v; want ErrSessionConsumerNotFound", err)
+		}
+		if !consumers.ConsumerCallAnswered() {
+			t.Fatal("the server's not-found consumer answer was not recorded")
+		}
+	})
+}
+
 // A restart whose create faulted leaves the consumer's pending start behind, and every later call
 // would create the consumer there whatever it was asked for. Delete drops it, recording the floor
 // before it on the session's resume lane, so the next registration creates the consumer from that

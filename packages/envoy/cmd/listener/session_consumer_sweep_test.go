@@ -947,13 +947,14 @@ func TestAFailedConsumerDeleteIsTriedAgainByNameWithNoList(t *testing.T) {
 // which shares Dispatch's user, and one connecting as a host user (natsgrant.Host) - runs the
 // sweep's passes over the shared session bucket, so its session copy observes every record delete
 // another listener makes. It keeps the name of none of them for its retry by name: not before its
-// first refusal, not while a refusal episode stands, and not once that episode ended. Its retry
+// first refusal, not while a refusal episode stands, and not once that episode ended, even after
+// the route's cleanup of an absent session returns success without making a consumer call. Its retry
 // then makes no call. A name it kept would be tried once an episode and refused, which starts the
 // next episode and leaves the rest untried, so the names would grow for the life of the process;
 // the listeners that hold the grant try those consumers instead
 // (TestTheSweepDeletesTheConsumerOfASessionThatAListenerWithoutTheGrantReaped). The control is the
-// same listener once a session consumer call of its own succeeded, as a registration's create
-// does: the next record delete it observes keeps the session's name.
+// same listener once the server has answered a session consumer call of its own, as a registration's
+// create does: the next record delete it observes keeps the session's name.
 func TestAListenerThatNeverHeldTheConsumerGrantKeepsNoObservedDelete(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
@@ -994,7 +995,15 @@ func TestAListenerThatNeverHeldTheConsumerGrantKeepsNoObservedDelete(t *testing.
 		})
 	}
 	if observing.deps.consumers.consumerGrantHeld() {
-		t.Fatal("precondition: the observing listener made a session consumer call that succeeded")
+		t.Fatal("precondition: the server answered a session consumer call of the observing listener")
+	}
+	// deregister drives the DELETE route and waits for its asynchronous consumer cleanup.
+	observing.deregister(t, "ses.no.consumer", "")
+	if made := calls.Load(); made != 0 {
+		t.Fatalf("the cleanup of a session that names no consumer made %d consumer calls, want none", made)
+	}
+	if observing.deps.consumers.consumerGrantHeld() {
+		t.Fatal("the cleanup that made no consumer call recorded the session-consumer grant as held")
 	}
 	// observe deletes sessionID's record on the registering listener and returns once the
 	// observing listener's copy reads it gone.
@@ -1038,8 +1047,8 @@ func TestAListenerThatNeverHeldTheConsumerGrantKeepsNoObservedDelete(t *testing.
 		t.Fatalf("the retry by name of the listener that never held the grant made %d consumer calls, want none", made)
 	}
 
-	// The control. The observing listener's own registration creates the session's consumer, a
-	// session consumer call that succeeds, and the registering listener then deletes its record.
+	// The control. The server answers the observing listener's create during its own registration,
+	// and the registering listener then deletes the session's record.
 	observing.deps.consumers.consumers.SetInfoFault(nil)
 	observing.deps.consumers.consumers.SetDeleteSendFault(nil)
 	const control = "ses_sweep_no_grant_control"
@@ -1050,7 +1059,7 @@ func TestAListenerThatNeverHeldTheConsumerGrantKeepsNoObservedDelete(t *testing.
 	})
 	observe(control)
 	if names := kept(); !slices.Equal(names, []string{control}) {
-		t.Fatalf("once a session consumer call of its own succeeded, the listener kept %v for its retry by name, want %s", names, control)
+		t.Fatalf("once the server answered a session consumer call of its own, the listener kept %v for its retry by name, want %s", names, control)
 	}
 }
 

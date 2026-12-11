@@ -687,6 +687,9 @@ type Client struct {
 	// consumerNames is how the client's session consumers are named (WithConsumerNames): the
 	// empty mode is consumernames.ModeFixed.
 	consumerNames consumernames.Mode
+	// consumerAnswered records that consumerRequest received a reply from requestGated with no
+	// error. It stays true for this client's lifetime (SessionConsumers.ConsumerCallAnswered).
+	consumerAnswered atomic.Bool
 	// beforeRequestWait, when not nil, runs on a Request's wait for its answer each time the wait
 	// is about to sleep, with the channel whose close is the loss the wait answers: the end of the
 	// life its window pinned (window.request). It is nil outside tests: a test sets it
