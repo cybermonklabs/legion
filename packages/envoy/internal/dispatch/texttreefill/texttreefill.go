@@ -1,6 +1,6 @@
 // Package texttreefill is the background pass that gives every stored text written before its
-// display tree was stored one, and the retention that keeps the text_trees table to the two
-// newest display parser versions (texttrees, migration 20261105121325).
+// display tree was stored one, and the retention that keeps the versions read by this build and
+// the build before it (texttrees, migration 20261105121325).
 //
 // Every path of the server that stores a text stores that text's display tree beside it
 // (api/text_trees.go, docs/ledger.go, architecture/importer.go), so a read of it copies the stored
@@ -89,7 +89,7 @@ const fillChunk = 50
 // It is a variable only so a test can make a pass take several batches over a handful of texts.
 var fillBatch = 1000
 
-// retainBatch is how many rows of the versions below the two newest one statement of the
+// retainBatch is how many rows below the retention bound one statement of the
 // retention deletes. A version is every stored text's tree - 1.2 million rows and tens of GB of
 // TOAST for one version on production - and one statement over all of it would hold its locks and
 // its transaction, and write its whole share of the write-ahead log, as one; a thousand rows is
@@ -306,8 +306,16 @@ func treeSourceAt(kind string) (int, error) {
 	return at, nil
 }
 
+// RecordBuild records this build before it serves or runs a retention pass. A restart leaves its
+// first-seen time and version unchanged.
+func RecordBuild(ctx context.Context, pool *store.Pool, commit string) error {
+	_, err := pool.Exec(ctx, `insert into text_tree_builds (build_commit, version) values ($1, $2) on conflict (build_commit) do nothing`, commit, pmdoc.DisplayTreeVersionNow())
+	return err
+}
+
 // Run fills the display trees of the stored texts that have none at this build's display parser
-// version, and then keeps the table to the two newest versions, once an aligned hour across every
+// version, and then retains the versions read by this build and the newest other recorded build,
+// once an aligned hour across every
 // process that serves the database and across restarts (duty.Exclusive, fillLease), at the pace
 // newPacer gives it on the wall clock, logging to the default logger. It runs until ctx ends.
 //
@@ -321,11 +329,11 @@ func treeSourceAt(kind string) (int, error) {
 // A process that must not fill - DISPATCH_TEXT_TREE_FILL=off, which cmd/dispatch reads at boot -
 // does not call Run. A pass it would have run is left where its cursor stands, and the next
 // process that runs Run takes the batch past that cursor.
-func Run(ctx context.Context, pool *store.Pool, leases duty.Leases) {
+func Run(ctx context.Context, pool *store.Pool, leases duty.Leases, commit string) {
 	ctx = store.WithTransactionTracking(ctx)
 	pace := newPacer(clock.Real(), slog.Default())
 	duty.RunLeased(ctx, leases, fillLease, fillPeriod, duty.TickAtStart, func(ctx context.Context) {
-		pass(ctx, pool, pace)
+		pass(ctx, pool, pace, commit)
 	})
 }
 
@@ -335,7 +343,7 @@ func Run(ctx context.Context, pool *store.Pool, leases duty.Leases) {
 // and a version is dropped only once the version this build reads has a tree of every stored text.
 // Every tick after the fill has finished runs the retention, because it is a deploy of another
 // build and not this pass's own work that leaves a version behind.
-func pass(ctx context.Context, pool *store.Pool, pace pacer) {
+func pass(ctx context.Context, pool *store.Pool, pace pacer, commit string) {
 	fill, err := pool.TextTrees()
 	if err != nil {
 		pace.logger.Error("dispatch: display tree fill could not open its pool", "error", err)
@@ -359,13 +367,13 @@ func pass(ctx context.Context, pool *store.Pool, pace pacer) {
 	if !done.finished {
 		return
 	}
-	retained, err := retain(ctx, fill, version, pace)
+	retained, err := retain(ctx, fill, version, commit, pace)
 	switch {
 	case err != nil && ctx.Err() == nil:
 		pace.logger.Error("dispatch: display tree retention", "error", err, "version", version,
 			"kept_from", retained.keptFrom, "trees", retained.trees, "batches", retained.batches)
 	case retained.trees > 0 || retained.cursors > 0:
-		pace.logger.Info("dispatch: display tree retention dropped the versions before the two newest",
+		pace.logger.Info("dispatch: display tree retention dropped older versions",
 			"version", version, "kept_from", retained.keptFrom, "trees", retained.trees, "cursors", retained.cursors,
 			"batches", retained.batches, "longest_batch_ms", retained.longest.Milliseconds(),
 			"rested_seconds", retained.rested.Seconds())
@@ -754,30 +762,15 @@ func storeTexts(ctx context.Context, table texttrees.Table, texts []texttrees.Mo
 	return group.Wait()
 }
 
-// retainBoundQuery is the oldest display parser version the retention keeps: the older of the two
-// newest versions the table holds.
-//
-// Two versions, not one, because a rolling deploy runs two builds at once and a rollback runs the
-// build before this one again. Rows of the version the other build reads are rows it would
-// otherwise miss on, and every miss is stored back by the read that made it (api's display tree
-// reader): deleting them would cost those pods a markdown read per text and undo the delete at
-// the same time, and a pass of that build would start again and never end while this one kept
-// deleting what it wrote.
-// Older versions than those two no running build can ask for, since no deploy rolls back past the
-// build before this one.
-//
-// The bound is never above the version this build runs at: a build two versions behind the newest
-// rows in the table would otherwise delete the rows its own pass is writing, which is the endless
-// pass again. least ignores a null, so an empty table bounds it at this build's version and
-// deletes nothing of it, and a table of one version bounds it at the older of that version and
-// this build's. Each max reads the version index (text_trees_version) from its top, so the bound
-// costs a few index pages however many rows the versions below it hold.
+// retainBoundQuery keeps this build's version and the newest other recorded build's version.
+// A rolling deploy can run both builds at once, and a rollback can run the build before this one.
+// A read that misses a deleted tree parses and stores it again.
+// The bound never rises above this build's version, even when the other build reads a newer one.
+// With no other recorded build it is this build's version.
 const retainBoundQuery = `
-	select least(
-	         coalesce((select max(version) from text_trees
-	                    where version < (select max(version) from text_trees)),
-	                  (select max(version) from text_trees)),
-	         $1::integer)`
+	select least($1::integer, coalesce(
+	  (select version from text_tree_builds where build_commit <> $2 order by first_seen desc, build_commit desc limit 1),
+	  $1::integer))`
 
 // retainBatchQuery deletes at most $2 rows of the versions below $1: the first rows the version
 // index holds below that bound, lowest version first, by their row addresses. The order by keeps
@@ -802,16 +795,16 @@ type retained struct {
 	longest, rested time.Duration
 }
 
-// retain deletes every tree of the versions below the two newest (retainBoundQuery), in batches
+// retain deletes every tree below the build-version bound (retainBoundQuery), in batches
 // of at most retainBatch rows, one statement each, each but the last followed by a rest as long as
 // it ran (pacer), and then the cursors of those versions. It logs at most once each progressEvery
 // while it works (retainProgressMessage). Its first batch's time counts the read of the bound. A
 // stop between two batches leaves the rest for the next pass, whose bound is the same; ctx ending
 // or a rest of pace's that fails ends it with that error.
-func retain(ctx context.Context, fill *store.Pool, version int, pace pacer) (retained, error) {
+func retain(ctx context.Context, fill *store.Pool, version int, commit string, pace pacer) (retained, error) {
 	began := pace.now()
 	var done retained
-	if err := fill.QueryRow(ctx, retainBoundQuery, version).Scan(&done.keptFrom); err != nil {
+	if err := fill.QueryRow(ctx, retainBoundQuery, version, commit).Scan(&done.keptFrom); err != nil {
 		return done, fmt.Errorf("read the oldest display tree version to keep: %w", err)
 	}
 	started, logged := began, began

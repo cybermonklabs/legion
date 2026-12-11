@@ -21,7 +21,10 @@ go_library(
 
 go_test(
     name = "texttreefill_test",
-    srcs = ["texttreefill_test.go"],
+    srcs = [
+        "retention_builds_test.go",
+        "texttreefill_test.go",
+    ],
     embed = [":texttreefill"],
     deps = [
         "//packages/envoy/internal/clock",

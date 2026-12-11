@@ -92,6 +92,13 @@ func TestDispatchTextTreeFillOffDefersTheFillAndOnTakesItUpAtItsCursor(t *testin
 	off := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: map[string]string{"DISPATCH_TEXT_TREE_FILL": "off"}})
 	off.waitHealthy(t)
 	awaitRegistryAdmission(t, database, off)
+	var recordedVersion int
+	if err := database.Pool.QueryRow(ctx, `select version from text_tree_builds where build_commit = ''`).Scan(&recordedVersion); err != nil {
+		t.Fatalf("read the unstamped serving build's display version: %v", err)
+	}
+	if recordedVersion != pmdoc.DisplayTreeVersionNow() {
+		t.Errorf("unstamped serving build recorded version %d, want %d", recordedVersion, pmdoc.DisplayTreeVersionNow())
+	}
 	testwait.Span(t, 2*time.Second, "No test state can show that the fill never started: the off path "+
 		"writes nothing a later action could read. A fill that started anyway takes its lease and its "+
 		"first batch at its first tick, at the moment the process starts its loops, well inside this span.")

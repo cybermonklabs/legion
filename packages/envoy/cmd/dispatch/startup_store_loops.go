@@ -149,9 +149,9 @@ func (startup *startupState) startStoreLoops() {
 	go documentService.RunCompactionSweep(ctx, documentCompactionLeases)
 	// Every stored text written before display trees were stored, and every stored text at all
 	// after a deploy raises pmdoc.DisplayTreeVersion, gets its tree without waiting for a reader to
-	// open it; once that fill has finished, the same pass drops the trees of every version below
-	// both the older of the two newest and this build's own (texttreefill's retainBoundQuery), which
-	// is what lets a rolling deploy and a rollback read each other's rows.
+	// open it; once that fill has finished, the same pass drops trees below this build's version
+	// and the newest other recorded build's version (texttreefill's retainBoundQuery), so a
+	// rolling deploy and a rollback can read each other's rows.
 	// Both rest after a batch as long as it ran (texttreefill's pacer).
 	// DISPATCH_TEXT_TREE_FILL=off starts neither: the lease it would take stays reserved, the
 	// cursor stays where the last pass left it, and a read of a text with no tree still reads the
@@ -159,7 +159,7 @@ func (startup *startupState) startStoreLoops() {
 	if boot.TextTreeFillOff {
 		slog.Info(textTreeFillDeferredLine, "setting", "DISPATCH_TEXT_TREE_FILL", "value", "off")
 	} else {
-		go texttreefill.Run(ctx, database.Pool, textTreeFillLeases)
+		go texttreefill.Run(ctx, database.Pool, textTreeFillLeases, buildCommit)
 	}
 	// Each document's edit notice goes once its quiet window after a person's last
 	// settled version ends, as one artifact.human_edited event; the window is a row, so a notice

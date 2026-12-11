@@ -825,7 +825,7 @@ func TestAFillStoppedInItsRestResumesWhereItStopped(t *testing.T) {
 }
 
 // The retention drops no version while this build's own fill is unfinished: a pass stopped before
-// its fill reached the end leaves the version below the two newest whole, and the pass that
+// its fill reached the end leaves the old version whole, and the pass that
 // finishes the fill then drops it. The two would otherwise run over the same table at the same
 // time, the delete of one version beside the inserts of another.
 func TestTheRetentionWaitsUntilThisBuildsFillHasFinished(t *testing.T) {
@@ -834,19 +834,20 @@ func TestTheRetentionWaitsUntilThisBuildsFillHasFinished(t *testing.T) {
 	now := pmdoc.DisplayTreeVersionNow()
 	seedTrees(t, database, now-2, 5)
 	seedTrees(t, database, now-1, 5)
+	seed(t, database, fmt.Sprintf(`insert into text_tree_builds (build_commit, version) values ('previous', %d)`, now-1))
 	seedBroadcasts(t, database, 6)
 	withFillBatch(t, 2)
 	fake := clocktest.New(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
 	stopped := newRestRecorder(fake)
 	stopped.stop = func(rests int) bool { return rests == 0 }
 
-	pass(ctx, database.Pool, stopped.pace(discard))
+	pass(ctx, database.Pool, stopped.pace(discard), "current")
 	if counts := versionCounts(t, database); counts[now-2] != 5 || counts[now] != 2 {
 		t.Fatalf("a pass stopped after its first batch left %v, want the 5 rows of version %d kept and the 2 trees of that batch at %d",
 			counts, now-2, now)
 	}
 
-	pass(ctx, database.Pool, newRestRecorder(fake).pace(discard))
+	pass(ctx, database.Pool, newRestRecorder(fake).pace(discard), "current")
 	if counts := versionCounts(t, database); len(counts) != 2 || counts[now-1] != 5 || counts[now] != 6 {
 		t.Errorf("the pass that finished the fill left %v, want 5 rows at version %d and 6 at %d and none at %d",
 			counts, now-1, now, now-2)
@@ -893,13 +894,9 @@ func seedTrees(t *testing.T, database *store.Store, version, count int) {
 	}
 }
 
-// The retention keeps the two newest versions and deletes what is older in batches of at most
-// retainBatch rows, one statement each and a rest after each as long as it ran, and then the cursor
-// of every version it dropped. Two versions, because a rolling deploy runs two builds at once: the
-// rows of the build beside this one are rows it would otherwise miss on and store again. Batches,
-// because one statement over the whole of an old version holds its transaction, its locks and its
-// write-ahead log for the whole of that version's rows.
-func TestTheRetentionDeletesInBatchesAndKeepsTheTwoNewestVersions(t *testing.T) {
+// The retention deletes older versions in batches of at most retainBatch rows, one statement each
+// and a rest after each as long as it ran, and then the cursor of every version it dropped.
+func TestTheRetentionDeletesInBatchesAndKeepsTheBuildVersions(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	now := pmdoc.DisplayTreeVersionNow()
@@ -907,12 +904,13 @@ func TestTheRetentionDeletesInBatchesAndKeepsTheTwoNewestVersions(t *testing.T) 
 	seedTrees(t, database, now-2, 18)
 	seedTrees(t, database, now-1, 4)
 	seedTrees(t, database, now, 3)
+	seed(t, database, fmt.Sprintf(`insert into text_tree_builds (build_commit, version) values ('previous', %d)`, now-1))
 	withRetainBatch(t, 10)
 	fake := clocktest.New(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
 	fill, tracer := tracedFill(t, database, fake, 100*time.Millisecond)
 	rests := newRestRecorder(fake)
 
-	done, err := retain(ctx, fill, now, rests.pace(discard))
+	done, err := retain(ctx, fill, now, "current", rests.pace(discard))
 	if err != nil {
 		t.Fatalf("run the retention: %v", err)
 	}
@@ -947,7 +945,7 @@ func TestTheRetentionDeletesInBatchesAndKeepsTheTwoNewestVersions(t *testing.T) 
 	}
 
 	// Nothing is deleted twice, and a second pass of the retention finds nothing to do.
-	again, err := retain(ctx, fill, now, rests.pace(discard))
+	again, err := retain(ctx, fill, now, "current", rests.pace(discard))
 	if err != nil {
 		t.Fatalf("run the retention again: %v", err)
 	}
@@ -956,10 +954,7 @@ func TestTheRetentionDeletesInBatchesAndKeepsTheTwoNewestVersions(t *testing.T) 
 	}
 }
 
-// A build whose version is older than the two newest rows in the table keeps its own rows: the
-// bound never rises above the version this build runs at. Deleting them would cost this build's
-// readers a markdown read apiece and its pass would write every one of them straight back, which
-// is a pass that never ends.
+// The bound never rises above the version this build runs at, even when newer trees exist.
 func TestTheRetentionNeverDeletesTheVersionThisBuildRunsAt(t *testing.T) {
 	ctx := context.Background()
 	database, fill := openFill(t)
@@ -973,7 +968,7 @@ func TestTheRetentionNeverDeletesTheVersionThisBuildRunsAt(t *testing.T) {
 		restore()
 	}
 
-	done, err := retain(ctx, fill, now, unpaced())
+	done, err := retain(ctx, fill, now, "current", unpaced())
 	if err != nil {
 		t.Fatalf("run the retention: %v", err)
 	}
