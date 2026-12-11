@@ -52,7 +52,7 @@ func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	if err := observer.Flush(); err != nil {
+	if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 	transports := []struct {
@@ -202,7 +202,7 @@ func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing
 							if err := conn.Publish(transport.subject, marker); err != nil {
 								t.Fatalf("publish the ordered marker: %v", err)
 							}
-							if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+							if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 								t.Fatalf("flush the ordered marker: %v", err)
 							}
 						}
