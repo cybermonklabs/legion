@@ -68,12 +68,16 @@ export function discardOutsidePopulation(db:Store,day:string,issues:readonly str
   if (!issues.length) throw new Error('cannot replace a reading with an empty population');
   const allowed=new Set(issues);
   db.transaction(() => {
-    for (const table of ['accounts','issue_clocks','agent_classes','open_rework','slot_unknown','slot_call_evidence','dependency_waits','return_causes','source_failures']) {
+    for (const table of ['accounts','issue_clocks','account_receipts','agent_classes','open_rework','slot_unknown','slot_call_evidence','dependency_waits','return_causes','source_failures']) {
       const rows=db.query<{issue:string},[string]>(`SELECT DISTINCT issue FROM ${table} WHERE day=?`).all(day);
       const remove=db.query(`DELETE FROM ${table} WHERE day=? AND issue=?`);
       for (const row of rows) if (!allowed.has(row.issue)) remove.run(day,row.issue);
     }
   })();
+}
+
+export function recordAccountReceipt(db:Store,day:string,issue:string,revision:string,runId:string,checksComplete:boolean):void {
+  db.query('INSERT OR REPLACE INTO account_receipts(day,issue,revision,run_id,recorded_at,checks_complete) VALUES(?,?,?,?,?,?)').run(day,issue,revision,runId,new Date().toISOString(),checksComplete ? 1 : 0);
 }
 
 export function recordFailure(db:Store,day:string,issue:string,stage:string,reason:string,startedAt:string | null):void {
@@ -87,6 +91,7 @@ export function recordFailure(db:Store,day:string,issue:string,stage:string,reas
     db.query('DELETE FROM slot_unknown WHERE day=? AND issue=?').run(day,issue);
     db.query('DELETE FROM dependency_waits WHERE day=? AND issue=?').run(day,issue);
     db.query('DELETE FROM slot_call_evidence WHERE day=? AND issue=?').run(day,issue);
+    db.query('DELETE FROM account_receipts WHERE day=? AND issue=?').run(day,issue);
     db.query('DELETE FROM issue_clocks WHERE day=? AND issue=?').run(day,issue);
     db.query('INSERT INTO issue_clocks(day,issue,started_at,merged_at,hours,reason) VALUES(?,?,?,?,?,?)').run(day,issue,startedAt,null,null,`${stage} not read`);
   })();
@@ -217,7 +222,7 @@ async function populateHeads(db:Store,reader:GithubReader,prepared:readonly Prep
   }
 }
 
-async function recordIssue(db:Store,item:Prepared,prs:CachedPr[] | null,prsReason:string | undefined,day:string,at:Date,client:() => DispatchClient):Promise<OutcomeAccount> {
+async function recordIssue(db:Store,item:Prepared,prs:CachedPr[] | null,prsReason:string | undefined,day:string,at:Date,receipt:{revision:string;runId:string},client:() => DispatchClient):Promise<OutcomeAccount> {
   const {issue} = item;
   const steps=item.steps.map(toStep);
   const first = steps.filter(step => step.role === 'implementer').sort((a,b) => ms(a.started_at)-ms(b.started_at))[0];
@@ -328,6 +333,7 @@ async function recordIssue(db:Store,item:Prepared,prs:CachedPr[] | null,prsReaso
     if (waitsReason) db.query('INSERT INTO source_failures(day,issue,stage,reason) VALUES(?,?,?,?)').run(day,issue.key,'dependencies',waitsReason);
     db.query('DELETE FROM issue_clocks WHERE day=? AND issue=?').run(day,issue.key);
     db.query('INSERT INTO issue_clocks(day,issue,started_at,merged_at,hours,reason) VALUES(?,?,?,?,?,?)').run(day,issue.key,first.started_at,merged,typeof calculated.clock === 'number' ? calculated.clock : null,reason);
+    recordAccountReceipt(db,day,issue.key,receipt.revision,receipt.runId,prs !== null && heads !== null);
   })();
   return {project:issue.project,issue:issue.key,started_at:first.started_at,merged_at:merged,clock:calculated.clock,admission_to_production:null,unknownReason:reason ?? undefined};
 }
@@ -352,7 +358,15 @@ async function main():Promise<void> {
   const options=parseArguments(Bun.argv.slice(2));
   const lock=acquireRunLock();
   const db=openStore();
+  const runId=crypto.randomUUID();
+  let completed=false;
   try {
+    const root=join(import.meta.dir,'../..');
+    const head=(await command(['git','-C',root,'rev-parse','HEAD'])).trim();
+    const dirty=(await command(['git','-C',root,'status','--porcelain','--','scripts/superv'])).trim().length > 0;
+    const revision=`${head}${dirty ? '+dirty' : ''}`;
+    const runStarted=new Date().toISOString();
+    db.query('INSERT INTO runs(id,kind,started_at,ok,note) VALUES(?,?,?,?,?)').run(runId,'ledger_run',runStarted,0,JSON.stringify({day:options.day,revision,dryRun:options.dryRun,issues:options.issues ?? null}));
     const config=await readConfig();
     const resolution=await sessionDispatchSettings(sessionConfigFile('command',process.env),process.env,{cwd:process.cwd()});
     const dispatch=resolution.dispatch;
@@ -396,7 +410,7 @@ async function main():Promise<void> {
         db.query('INSERT INTO runs(id,kind,started_at,ended_at,ok,note) VALUES(?,?,?,?,?,?)').run(crypto.randomUUID(),'github_batch',batchAt,new Date().toISOString(),1,JSON.stringify({...cost,issues:batch.length}));
         console.log(`GitHub batch ${JSON.stringify(cost)}`);
         return parallelMap(batch,4,async item => {
-          try { return await recordIssue(db,item,prs.values.get(item.issue.key) ?? null,prs.errors.get(item.issue.key),options.day,new Date(until),() => new DispatchClient(dispatch.url,dispatch.credential)); }
+          try { return await recordIssue(db,item,prs.values.get(item.issue.key) ?? null,prs.errors.get(item.issue.key),options.day,new Date(until),{revision,runId},() => new DispatchClient(dispatch.url,dispatch.credential)); }
           catch (error) {
             const first=item.steps.find(step => step.role === 'implementer' && typeof step.started_at === 'string');
             recordFailure(db,options.day,item.issue.key,'records',String(error).slice(0,500),typeof first?.started_at === 'string' ? first.started_at : null);
@@ -406,6 +420,7 @@ async function main():Promise<void> {
       });
     if (options.issues) {
       console.log(`issues: ${accounts.length}; GitHub unknown: ${countBudgetUnknown(db,options.day,options.issues)}`);
+      completed=true;
       return;
     }
     recordOutcomes(db,options.day,projectKeys,accounts);
@@ -414,7 +429,7 @@ async function main():Promise<void> {
     const reading=renderReading(db,options.day,projectKeys);
     await Bun.write(path,reading);
     console.log(`reading: ${path}; issues: ${accounts.length}; GitHub unknown: ${countBudgetUnknown(db,options.day)}`);
-    if (options.dryRun) return;
+    if (options.dryRun) { completed=true; return; }
     const issue=JSON.parse(await command(['dispatch','api','--path',`/api/v1/issues/${config.readingIssue}`])) as {artifacts?:{name:string;versions:{token?:string}[]}[]};
     const artifact=issue.artifacts?.find(item => item.name === 'ledger-reading.md');
     const token=artifact?.versions.at(-1)?.token;
@@ -425,7 +440,11 @@ async function main():Promise<void> {
     const message=`${options.day}: ledger-reading.md is ready on ${config.readingIssue}.`;
     if (message.length > 600) throw new Error('wake exceeds 600 characters');
     await command([join(homedir(),'.dotfiles/scripts/envoy'),'send','--source','envoy','--message-file','-',`notifications.role.${config.wakeRole}`],message);
-  } finally { db.close(); lock.close(); }
+    completed=true;
+  } finally {
+    db.query('UPDATE runs SET ended_at=?,ok=? WHERE id=?').run(new Date().toISOString(),completed ? 1 : 0,runId);
+    db.close(); lock.close();
+  }
 }
 
 if (import.meta.main) await main();

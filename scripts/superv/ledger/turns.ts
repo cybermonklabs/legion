@@ -50,7 +50,7 @@ export function madeChange(turn: Turn, changes: readonly Change[], heads: readon
   for (const call of turn.calls) if (call.exit_code === 0 && !call.is_error && call.command) {
     const parts = segments(call.command);
     const certain = call.command.includes('||') ? [] : call.command.includes(';') ? parts.slice(-1) : parts;
-    for (const segment of certain) if (commandPattern.test(segment)) kinds.add(/\bpush\b/.test(segment) ? 'push' : 'commit');
+    for (const segment of certain) if (commandPattern.test(segment) && !/(?:^|\s)--dry-run(?:\s|$)/.test(segment) && !(/\bpush\b/.test(segment) && /(?:^|\s)-n(?:\s|$)/.test(segment))) kinds.add(/\bpush\b/.test(segment) ? 'push' : 'commit');
   }
   for (const change of changes) if ((!change.session || change.session === turn.session) && inside(change.at)) kinds.add(change.kind);
   for (const head of heads) if (inside(head.pushed_at)) {

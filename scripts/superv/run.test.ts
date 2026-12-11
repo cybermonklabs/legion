@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { parseArguments, sessionsForSteps, orderBackfill, recordFailure, countBudgetUnknown, pullRequests, processBatches, batchCost, discardOutsidePopulation } from './run';
+import { parseArguments, sessionsForSteps, orderBackfill, recordFailure, countBudgetUnknown, pullRequests, processBatches, batchCost, discardOutsidePopulation, recordAccountReceipt } from './run';
 import { openStore } from './store';
 
 test('requires a real calendar day and recognises dry run', () => {
@@ -132,5 +132,21 @@ test('refreshes an open pull request that had no checks yet', async () => {
   const issue={key:'ACME-1',project:'ACME',repo:'example/app',status:'done',parent:null,root:null,sessions:[],linkedPrs:[],children:[],updatedAt:null,closedAt:null};
   const result=await pullRequests(db,{graphql:async () => {throw Error('unexpected network');}},[{issue,steps:[]}]);
   expect(result.values.get('ACME-1')?.[0].heads).toBeNull();
+  db.close();
+});
+
+test('a failed re-read removes the prior source revision receipt', () => {
+  const db=openStore(':memory:');
+  db.run("INSERT INTO account_receipts(day,issue,revision,run_id,recorded_at) VALUES('2026-12-11','ACME-1','revision','run','2026-12-11T01:00:00Z')");
+  recordFailure(db,'2026-12-11','ACME-1','records','request failed','2026-12-10T00:00:00Z');
+  expect(db.query<{n:number},[]>("SELECT count(*) AS n FROM account_receipts WHERE issue='ACME-1'").get()?.n).toBe(0);
+  db.close();
+});
+
+test('records the source revision and whether checks were actually read', () => {
+  const db=openStore(':memory:');
+  recordAccountReceipt(db,'2026-12-11','ACME-1','revision','run',false);
+  const row=db.query<{revision:string;run_id:string;checks_complete:number},[]>("SELECT revision,run_id,checks_complete FROM account_receipts").get();
+  expect(row).toEqual({revision:'revision',run_id:'run',checks_complete:0});
   db.close();
 });

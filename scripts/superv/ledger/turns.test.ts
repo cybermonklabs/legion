@@ -86,3 +86,13 @@ test('an idle Envoy delivery starts a new turn, but a delivery during a pending 
   expect(turns[0].ended_at).toBe('2026-12-10T17:38:40Z');
   expect(turns.map(turn => madeChange(turn,[],[]).made)).toEqual([false,true]);
 });
+
+test('a dry-run push does not make a change', () => {
+  const turn={session:'s',started_at:'2026-12-10T12:00:00Z',ended_at:'2026-12-10T12:01:00Z',calls:[{session_id:'s',call_id:'p',started_at:'2026-12-10T12:00:00Z',ended_at:'2026-12-10T12:01:00Z',exit_code:0,is_error:false,command:'jj git push --dry-run'}]};
+  expect(madeChange(turn,[],[]).made).toBe(false);
+});
+
+test('git commit -n still records a real commit', () => {
+  const turn={session:'s',started_at:'2026-12-10T12:00:00Z',ended_at:'2026-12-10T12:01:00Z',calls:[{session_id:'s',call_id:'c',started_at:'2026-12-10T12:00:00Z',ended_at:'2026-12-10T12:01:00Z',exit_code:0,is_error:false,command:'git commit -n -m message'}]};
+  expect(madeChange(turn,[],[]).made).toBe(true);
+});
