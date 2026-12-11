@@ -71,9 +71,9 @@
 # passes. One case holds that the job's if: skips it on that merge group's second attempt, and one
 # reads ci.yaml for the job's needs: changes alone, and no job but ci-ok needing it.
 #
-# The browser and pgvector-textsearch image jobs are native whole-job checks instead: their
-# policy-only outputs admit both on a merge group even when no target was reached or the
-# selector failed, and ci-ok refuses a skip, failure or cancellation of either admitted job.
+# The browser, pgvector-textsearch and tar-build image jobs are native whole-job checks instead:
+# their policy-only outputs admit all three on a merge group even when no target was reached or
+# the selector failed, and ci-ok refuses a skip, failure or cancellation of any admitted job.
 # Both specialized alone dispatches exclude the images, and ci-ok accepts those policy skips.
 #
 # Run from anywhere: .github/scripts/ci-router-outputs.test.sh
@@ -199,7 +199,7 @@ check "the full lane still needs a reached target" "$(is "$(value "$got" dispatc
 check "the native ask-card caller does not need a reached target" "$(is "$(value "$got" dispatch_browser_pr)" true)"
 
 echo "case: an answer for an output the select step does not write is refused"
-for name in no_such_output test browser_image pgvector_textsearch_image; do
+for name in no_such_output test browser_image pgvector_textsearch_image tar_build_image; do
   set +e
   err=$("$script_dir/ci_router_outputs.py" "$repo/.github/workflows/ci.yaml" \
     --event pull_request --verdict "$name=false" 2>&1 >/dev/null)
@@ -1610,7 +1610,7 @@ check "a second attempt of a merge group whose change reaches the image's target
     --verdict worker_image=true --run-attempt 2 --ci-jobs)" worker-image)" false)"
 
 echo "case: native CI image jobs run whole on admitted events and ci-ok requires their success"
-native_image_jobs=(browser-image pgvector-textsearch-image)
+native_image_jobs=(browser-image pgvector-textsearch-image tar-build-image)
 for failed in false true; do
   args=(--event merge_group --verdicts false --verdict "selector_failed=$failed")
   got=$(outputs "${args[@]}")
@@ -1618,6 +1618,7 @@ for failed in false true; do
   check "selector_failed=$failed: no graph unit is selected" "$(is "$(value "$got" bazel_units)" "{}")"
   check "  both native image policy outputs are true" \
     "$(is "$(value "$got" browser_image)/$(value "$got" pgvector_textsearch_image)" "true/true")"
+  check "  the tar-build native image policy output is true" "$(is "$(value "$got" tar_build_image)" true)"
   for job in "${native_image_jobs[@]}"; do
     check "  $job still runs" "$(is "$(value "$native_jobs" "$job")" true)"
   done

@@ -409,6 +409,7 @@ exports_files(
         ".github/changelog-packages",
         ".github/ci-images.yaml",
         ".github/docker/browser.Dockerfile",
+        ".github/docker/tar-build.Dockerfile",
         ".github/e2e-scripts.json",
         ".github/private-names.toml",
         ".github/workflows/ci-image-build.yaml",
@@ -508,8 +509,8 @@ filegroup(
     visibility = ["//docs/site:__pkg__"],
 )
 
-# The browser image's build recipe, which ci_images.recipe_sha256 hashes whole: every file of
-# .github/docker, for the harnesses that hash it.
+# The browser and tar-build images' shared context, which ci_images.recipe_sha256 hashes whole:
+# every file of .github/docker, for the image steps and harnesses that hash it.
 # keep
 filegroup(
     name = "github_docker",

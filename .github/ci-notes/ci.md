@@ -18,7 +18,7 @@ where every one of these comments first stood.
 No path filter or generated filter table is consulted for selection.
 Modelled tests, checks, builds and harnesses have Bazel targets beside their code.
 Complete native fallbacks remain for `test`, `envoy-go`'s five unit legs, `envoy-go-race-docs`,
-the pull-request lane's `ask-card`, and the browser and pgvector-textsearch image jobs.
+the pull-request lane's `ask-card`, and the browser, pgvector-textsearch and tar-build image jobs.
 Their prepared graph declarations do not select or execute those native units.
 Each modelled job declares its runner shape as one or
 more Bazel *units* in the `env:` of the sub-job that runs it (in the workflow its ci.yaml job
@@ -417,7 +417,7 @@ ubuntu-24.04, each a reason of its own machine and not of the job's code:
   * a browser: dispatch-browser and dispatch-browser-pr (the container of
     their shard and alone legs is an image built for linux/amd64 alone), dispatch-two-builds and
     docs (Playwright's Chromium on the runner's own libraries);
-  * an image of this repository built for linux/amd64: worker-image, browser-image, and
+  * an image of this repository built for linux/amd64: worker-image, browser-image, tar-build-image, and
     envoy-smoke;
   * envoy-go-build, whose pack step builds the release's listener archives with no
     CGO_ENABLED, as release-envoy-listener.yaml does on ubuntu-24.04: Go's default turns cgo on
@@ -950,11 +950,11 @@ absent one fails the verdict, since nothing else says the job ran. `changes` is 
 it selects the modelled jobs, `lint` because every change is linted, and `priority-conflicts`
 because any change can conflict with a priority pull request
 (.github/ci-notes/ci.md#why-a-change-that-conflicts-with-a-priority-pull-request-fails).
-The native `browser-image` and `pgvector-textsearch-image` jobs have no Bazel execution unit.
-Their policy-only outputs, `browser_image` and `pgvector_textsearch_image`, admit both jobs on non-draft runs except `two-builds-previous` and `formal-models-deep` dispatches.
+The native `browser-image`, `pgvector-textsearch-image` and `tar-build-image` jobs have no Bazel execution unit.
+Their policy-only outputs, `browser_image`, `pgvector_textsearch_image` and `tar_build_image`, admit each job on non-draft runs except `two-builds-previous` and `formal-models-deep` dispatches.
 ci-ok maps the callers to those outputs in `selected_by`, not `always_run`, and accepts those dispatch skips.
-Both callers remain in ci-ok's `needs:`, and an admitted caller must succeed.
-A cancelled run or a merge-group re-run attempt does not start either caller; a failed `changes` job does not suppress them.
+All callers remain in ci-ok's `needs:`, and an admitted caller must succeed.
+A cancelled run or a merge-group re-run attempt does not start any caller; a failed `changes` job does not suppress them.
 ci-ok.sh reads each job's class rather than knowing its name, and every job of ci.yaml but those CI_OK_EXEMPT names is in exactly one of the four classes.
 
 ## The jobs outside ci-ok's accounting
@@ -3788,7 +3788,7 @@ This preserves the recipe check for the image pinned by the shard and alone jobs
 
 GitHub refuses a run whose calling job grants less than the called workflow declares,
 even if a job that needs the scope would skip.
-The browser-image and pgvector-textsearch-image callers grant `contents: read` for checkout
+The browser-image, pgvector-textsearch-image and tar-build-image callers grant `contents: read` for checkout
 and `packages: write` for the build and publish jobs.
 The `prepare`, `build` and `publish` jobs need `actions: read` and `checks: write` for the ci-ok
 report step that ends each job.
@@ -3811,9 +3811,28 @@ A different or missing label runs the complete native build and publication sequ
 The ci-images job checks that the row's digest exists and that each registered platform
 carries the correct recipe hash.
 
-Both image jobs call the same workflow to stay inside the reusable-workflow limit.
+All image jobs call the same workflow to stay inside the reusable-workflow limit.
 Each call passes its own Dockerfile, context and job ID. The concurrency key includes
-the Dockerfile so one call cannot cancel the other.
+the Dockerfile so one call cannot cancel another.
+
+## The tar-build image is published before the worker pins it
+
+`.github/docker/tar-build.Dockerfile` carries only the tar stage's Alpine 3.24.4 base and its existing apk package list.
+The worker keeps source compilation, builder setup and every tar assertion.
+The `tar-build-image` caller uses the same native admission, permissions and ci-ok accounting as `pgvector-textsearch-image`.
+Its policy-only output shares the other image outputs' YAML value anchor so the router stays below its size limit without changing their expressions.
+Its one registered platform is `linux/amd64`, built on `ubuntu-24.04` through the existing image workflow.
+
+The first publication has no `built:` row.
+`ci_images.build_outputs` emits an empty digest, so the shared workflow builds, publishes and reports the actual digest and tag.
+A later push records those observed values in `.github/ci-images.yaml` before moving the worker's tar stage to that digest.
+No placeholder row or guessed digest is needed.
+
+The carrier shares `.github/docker` with the browser recipe.
+Adding or editing it changes the browser recipe hash too, so the subsequent pin update must record the browser digest that the same publishing workflow reports.
+Both prepared image-step targets declare the complete `//:github_docker` context.
+The pgvector-textsearch target declares only its separate `//:github_pgvector_textsearch` context.
+The gate and image-policy harnesses already declare both context directories.
 
 ## Why the CI images build on native runners
 

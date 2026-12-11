@@ -271,7 +271,7 @@ filegroup(
 )
 
 # check-ci-images.sh's shared inputs: its tree mode scans image references for lint, and its
-# package mode hashes the shared publishing workflow and both registered image contexts.
+# package mode hashes the shared publishing workflow and all registered image contexts.
 # .github/scripts/check-ci-images.sh
 filegroup(
     name = "check_ci_images",
@@ -458,10 +458,9 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_install_crane",
         "//:.github/ci-images.yaml",
-        "//:.github/docker/browser.Dockerfile",
         "//:.github/workflows/ci-image-build.yaml",
         "//.github/scripts:ci_images.py",
-        "//:github_pgvector_textsearch",
+        "//:github_docker",
     ],
 )
 
@@ -1086,7 +1085,6 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_install_crane",
         "//:.github/ci-images.yaml",
-        "//:.github/docker/browser.Dockerfile",
         "//:.github/workflows/ci-image-build.yaml",
         "//.github/scripts:ci_images.py",
         "//:github_pgvector_textsearch",
@@ -1218,6 +1216,19 @@ job_steps_test(
         "//:bun_install_inputs",
         "//packages/daemon:go.mod",
         "//packages/daemon/internal/testnats:nats.go",
+    ],
+)
+
+# tar-build-image: .github/workflows/ci-image-build.yaml.
+job_steps_test(
+    name = "tar-build-image_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_install_crane",
+        "//:.github/ci-images.yaml",
+        "//:.github/workflows/ci-image-build.yaml",
+        "//.github/scripts:ci_images.py",
+        "//:github_docker",
     ],
 )
 
