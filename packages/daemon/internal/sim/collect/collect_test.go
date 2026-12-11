@@ -3,15 +3,19 @@ package collect
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
@@ -266,6 +270,154 @@ func TestTheCollectorWritesAWindowThatBuilds(t *testing.T) {
 	}
 	if got := repo.HeadSHAs[pair.Head2]; got != fixture.head20 {
 		t.Errorf("the pair's second head = %q, want %q", got, fixture.head20)
+	}
+}
+
+// Creation and detail-only links come from the whole first detail response, even
+// when links change after interruption before or after the event outcome is saved.
+func TestCollectionRetainsAuthoritativeIssueCreation(t *testing.T) {
+	t.Parallel()
+	dirs := t.TempDir()
+	whole, resumed := filepath.Join(dirs, "whole"), filepath.Join(dirs, "resumed")
+	journaled := filepath.Join(dirs, "journaled")
+	fixture := newFixture(t, whole)
+	firstDetail := strings.NewReplacer(
+		"2001-03-05T09:10:00Z", "2001-03-03T08:00:00Z",
+		`"parent":"OTHERA-1"`, `"parent":"FIRST-1"`,
+		`"blocked_by":[]`, `"blocked_by":["ACME-9"]`,
+	).Replace(issueDetail("ACME-1"))
+	laterDetail := strings.NewReplacer(
+		"2001-03-03T08:00:00Z", "2001-03-04T08:00:00Z",
+		"FIRST-1", "LATER-1",
+		"ACME-9", "ACME-11",
+	).Replace(firstDetail)
+	var stopEvents, changed atomic.Bool
+	var detailReads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/issues/ACME-1" {
+			detailReads.Add(1)
+			detail := firstDetail
+			if changed.Load() {
+				detail = laterDetail
+			}
+			fmt.Fprint(w, detail)
+			return
+		}
+		if r.URL.Path == "/api/v1/issues/ACME-1/events" && stopEvents.Load() {
+			http.Error(w, "interrupted event read", http.StatusBadRequest)
+			return
+		}
+		key, issue := strings.CutPrefix(r.URL.Path, "/api/v1/issues/")
+		if issue {
+			if rest, events := strings.CutSuffix(key, "/events"); events {
+				if rest == "FIRST-1" || rest == "ACME-9" {
+					fmt.Fprintf(w, "[%s]", issueReuseEvent(rest, 1, "2001-03-04T09:00:00Z", "", nil))
+					return
+				}
+			} else if key == "FIRST-1" || key == "ACME-9" {
+				fmt.Fprint(w, issueReuseDetail(key, "", nil))
+				return
+			}
+		}
+		fixture.serveDispatch(t, w, r)
+	}))
+	t.Cleanup(server.Close)
+	fixture.cfg.DispatchURL = server.URL
+	if _, err := Collect(context.Background(), fixture.cfg); err != nil {
+		t.Fatalf("the uninterrupted collection: %v", err)
+	}
+	wantEvents := []string{"ACME-1", "ACME-9", "FIRST-1", "OTHERA-1"}
+	requireIssueEventKeys(t, whole, wantEvents)
+
+	cfg := fixture.cfg
+	cfg.Out = resumed
+	stopEvents.Store(true)
+	if _, err := Collect(context.Background(), cfg); err == nil {
+		t.Fatal("the event read did not stop the collection")
+	}
+	name := rawPath(raw.RawIssuesDir, "ACME-1.json")
+	recorded, err := os.ReadFile(filepath.Join(resumed, name))
+	if err != nil || string(recorded) != firstDetail {
+		t.Fatalf("the stopped collection's first detail = %s, error %v; want %s", recorded, err, firstDetail)
+	}
+	if _, err := os.Stat(filepath.Join(resumed, raw.RawEventsDir, "ACME-1.jsonl")); !os.IsNotExist(err) {
+		t.Fatalf("the stopped collection retained an events file: %v", err)
+	}
+
+	// Copy the interrupted prefix, then append its outcome from the uninterrupted
+	// recording: keepIssueRead has completed, but putLines has not published events.
+	copyRawDir(t, resumed, journaled)
+	checkpoint, err := os.ReadFile(filepath.Join(journaled, collectIssuesFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	records, err := os.ReadFile(filepath.Join(whole, collectIssuesFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var outcome json.RawMessage
+	for _, line := range linesOf(records) {
+		var record issueRecord
+		if err := json.Unmarshal(line, &record); err != nil {
+			t.Fatal(err)
+		}
+		if record.Issue != nil && record.Issue.Key == "ACME-1" {
+			if record.Issue.Missing || record.Issue.Events <= 0 {
+				t.Fatalf("the uninterrupted issue outcome = %+v, want kept events", record.Issue)
+			}
+			outcome = line
+			break
+		}
+	}
+	if outcome == nil {
+		t.Fatal("the uninterrupted recording has no ACME-1 outcome")
+	}
+	writeRaw(t, journaled, collectIssuesFile, append(append(checkpoint, outcome...), '\n'))
+
+	changed.Store(true)
+	stopEvents.Store(false)
+	cfg.Resume = true
+	for _, dir := range []string{resumed, journaled} {
+		t.Run(filepath.Base(dir), func(t *testing.T) {
+			cfg.Out = dir
+			mark := detailReads.Load()
+			if _, err := Collect(context.Background(), cfg); err != nil {
+				t.Fatalf("the resumed collection: %v", err)
+			}
+			if got := detailReads.Load() - mark; got != 0 {
+				t.Errorf("resume reread the retained issue detail %d times, want none", got)
+			}
+			requireIssueEventKeys(t, dir, wantEvents)
+			sameRawDirectories(t, whole, dir)
+		})
+	}
+
+	for _, dir := range []string{whole, resumed, journaled} {
+		recorded, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || string(recorded) != firstDetail {
+			t.Errorf("%s's retained detail = %s, error %v; want %s", dir, recorded, err, firstDetail)
+		}
+		built, err := raw.Build(dir, raw.BuildOptions{})
+		if err != nil {
+			t.Fatalf("raw.Build of %s: %v", dir, err)
+		}
+		manifest := rawManifest(t, dir)
+		if digest := manifest.Files[name]; digest == "" || built.RawFiles[name] != digest {
+			t.Errorf("%s lost the authoritative detail's manifest digest", dir)
+		}
+		file := filepath.Join(t.TempDir(), "window.json.gz")
+		digest, _, err := window.Write(file, built)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read, _, err := window.Read(file, digest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := time.Date(2001, time.March, 3, 8, 0, 0, 0, time.UTC)
+		if issue := read.Issues["ACME-1"]; issue == nil || !issue.Created.Equal(want) {
+			t.Errorf("%s's round-tripped creation = %+v, want %s", dir, issue, want)
+		}
 	}
 }
 

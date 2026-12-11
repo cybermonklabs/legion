@@ -113,33 +113,50 @@ func TestARefreshOfAFinishedDirectorySendsNoIssueReads(t *testing.T) {
 	requireCarriedSlot(t, w, "ACME-1", "returning")
 }
 
-// No reusable events is still a full read, not permission to treat metadata as events. A 404
-// remains missing rather than an empty successful issue; a cold read still asks both endpoints.
+// Without reusable events, a positive outcome resumes from retained detail. Zero-event
+// and missing outcomes still reread details; a cold collection asks both endpoints.
 func TestIssueReadsWithoutReusableEventsKeepTheirBehavior(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name    string
 		key     string
 		remove  bool
+		resume  bool
+		zero    bool
+		legacy  bool
 		missing bool
 		cold    bool
 		want    [2]int
 	}{
 		{name: "cold collection", key: "ACME-1", cold: true, want: [2]int{1, 1}},
 		{name: "404 issue", key: "ACME-404", missing: true, want: [2]int{1, 0}},
-		{name: "issue without reusable events", key: "ACME-1", remove: true, want: [2]int{1, 1}},
+		{name: "retained positive outcome without events", key: "ACME-1", remove: true, want: [2]int{0, 1}},
+		{name: "zero kept events", key: "ACME-7", zero: true, want: [2]int{1, 1}},
+		{name: "resumed zero kept events", key: "ACME-7", resume: true, zero: true, want: [2]int{1, 1}},
+		{name: "legacy zero kept events", key: "ACME-7", resume: true, zero: true, legacy: true, want: [2]int{1, 1}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			fixture := newFixture(t, filepath.Join(t.TempDir(), "raw"))
 			dispatch := newIssueReuseDispatch(t, fixture)
 			cfg := fixture.cfg
-			if row.remove {
+			var firstDetail []byte
+			if row.remove || row.resume {
 				if _, err := Collect(context.Background(), cfg); err != nil {
 					t.Fatal(err)
 				}
-				removeRaw(t, cfg.Out, rawPath(raw.RawEventsDir, row.key+".jsonl"))
-				removeRaw(t, cfg.Out, raw.RawManifestFile)
+				firstDetail = rawFiles(t, cfg.Out)[rawPath(raw.RawIssuesDir, row.key+".json")]
+				if row.remove {
+					removeRaw(t, cfg.Out, rawPath(raw.RawEventsDir, row.key+".jsonl"))
+					removeRaw(t, cfg.Out, raw.RawManifestFile)
+				}
+				if row.legacy {
+					removeIssueDetailInputs(t, cfg.Out)
+					firstDetail = nil
+				}
+				if row.resume {
+					dispatch.changeLinks()
+				}
 				cfg.Resume = true
 			}
 			mark := dispatch.reads.count()
@@ -158,9 +175,38 @@ func TestIssueReadsWithoutReusableEventsKeepTheirBehavior(t *testing.T) {
 					}
 				}
 			}
-			_, held := rawFiles(t, cfg.Out)[rawPath(raw.RawEventsDir, row.key+".jsonl")]
-			if held == row.missing || slices.Contains(collected.Missing, row.key) != row.missing {
-				t.Errorf("held=%t missing=%v, want missing=%t", held, collected.Missing, row.missing)
+			files := rawFiles(t, cfg.Out)
+			_, held := files[rawPath(raw.RawEventsDir, row.key+".jsonl")]
+			if held != (!row.missing && !row.zero) || slices.Contains(collected.Missing, row.key) != row.missing {
+				t.Errorf("held=%t missing=%v, want missing=%t zero=%t", held, collected.Missing, row.missing, row.zero)
+			}
+			detail := files[rawPath(raw.RawIssuesDir, row.key+".json")]
+			if row.missing || row.legacy {
+				if detail != nil {
+					t.Error("an issue without a first-read detail acquired a detail input")
+				}
+			} else if _, err := raw.ParseIssue(detail); err != nil {
+				t.Fatalf("the retained issue detail: %v", err)
+			}
+			if firstDetail != nil && !bytes.Equal(detail, firstDetail) {
+				t.Error("rereading an issue without reusable events replaced its first detail")
+			}
+			if row.zero {
+				built, err := raw.Build(cfg.Out, raw.BuildOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if row.legacy {
+					for key, issue := range built.Issues {
+						if !issue.Created.IsZero() {
+							t.Errorf("legacy issue %s acquired creation %s", key, issue.Created)
+						}
+					}
+				}
+				if built.Issues[row.key] != nil || collected.Issues != 6 {
+					t.Errorf("a detail-only issue changed discovery: window issue=%+v, collected issues=%d",
+						built.Issues[row.key], collected.Issues)
+				}
 			}
 		})
 	}
@@ -181,6 +227,7 @@ func TestAFinishedLegacyDirectoryRestoresItsDispatchInputsOffline(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
+			before.Files = removeIssueDetailInputs(t, out)
 			if err := os.Remove(filepath.Join(out, "collect-issues.jsonl")); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				t.Fatal(err)
 			}
@@ -213,8 +260,35 @@ func TestAFinishedLegacyDirectoryRestoresItsDispatchInputsOffline(t *testing.T) 
 				t.Errorf("legacy restoration invented summary evidence: issues=%d missing=%v", after.Issues, after.Missing)
 			}
 			requireIssueEventKeys(t, out, []string{"ACME-1", "ACME-9", "LATEST-1", "OTHERA-1", "TOP-1"})
+			built, err := raw.Build(out, raw.BuildOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for key, issue := range built.Issues {
+				if !issue.Created.IsZero() {
+					t.Errorf("legacy issue %s acquired creation %s", key, issue.Created)
+				}
+			}
 		})
 	}
+}
+
+// removeIssueDetailInputs recreates an inventory from before detail inputs were kept.
+func removeIssueDetailInputs(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	manifest := rawManifest(t, dir)
+	for name := range manifest.Files {
+		if strings.HasPrefix(name, raw.RawIssuesDir+"/") {
+			removeRaw(t, dir, name)
+			delete(manifest.Files, name)
+		}
+	}
+	content, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeRaw(t, dir, raw.RawManifestFile, append(content, '\n'))
+	return manifest.Files
 }
 
 func requireIssueEventKeys(t *testing.T, dir string, want []string) {
@@ -332,7 +406,11 @@ func newIssueReuseDispatch(t *testing.T, fixture *fixture) *issueReuseDispatch {
 				fmt.Fprint(w, issueReuseDetail(key, "TOP-1", nil))
 				return
 			case "ACME-9", "TOP-1", "ACME-7", "ACME-11":
-				fmt.Fprint(w, issueReuseDetail(key, "", nil))
+				detail := issueReuseDetail(key, "", nil)
+				if changed {
+					detail = strings.Replace(detail, "2001-03-04T09:00:00Z", "2001-03-03T08:00:00Z", 1)
+				}
+				fmt.Fprint(w, detail)
 				return
 			}
 		}
@@ -401,6 +479,53 @@ func TestAnIncompleteLegacyDirectoryRefusesBeforeRequestsOrWrites(t *testing.T) 
 				t.Errorf("the refused resume changed existing files: %v", changed)
 			}
 		})
+	}
+}
+
+// First-read link records alone cannot prove creation, even for issues with zero
+// kept events. Refusal leaves partial records, part files and the marker untouched.
+func TestAnIncompleteLegacyDirectoryWithoutIssueDetailsRefusesBeforeMutation(t *testing.T) {
+	t.Parallel()
+	for _, key := range []string{"ACME-1", "ACME-7"} {
+		for _, refresh := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/refresh=%t", key, refresh), func(t *testing.T) {
+				t.Parallel()
+				out := filepath.Join(t.TempDir(), "raw")
+				fixture := newFixture(t, out)
+				dispatch := newIssueReuseDispatch(t, fixture)
+				if _, err := Collect(context.Background(), fixture.cfg); err != nil {
+					t.Fatal(err)
+				}
+				name := rawPath(raw.RawIssuesDir, key+".json")
+				removeRaw(t, out, name)
+				removeRaw(t, out, raw.RawManifestFile)
+				writeRaw(t, out, "events/ACME-1.cut.part", []byte(`{"seq":`))
+				records, err := os.ReadFile(filepath.Join(out, collectIssuesFile))
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeRaw(t, out, collectIssuesFile, append(records, []byte(`{"issue":`)...))
+				held := rawFiles(t, out)
+				cfg := fixture.cfg
+				cfg.Resume, cfg.RefreshLogs = true, refresh
+				mark, dispatchMark := fixture.mark(), dispatch.reads.count()
+				_, err = Collect(context.Background(), cfg)
+				if err == nil {
+					t.Fatal("the legacy recording without first-read detail was accepted")
+				}
+				for _, want := range []string{out, name, "created_at", "separate new directory"} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("refusal %q does not identify %q", err, want)
+					}
+				}
+				if sent := append(dispatch.reads.since(dispatchMark), fixture.since(mark)...); len(sent) != 0 {
+					t.Errorf("the refused resume sent requests: %v", sent)
+				}
+				if changed := changedFiles(held, rawFiles(t, out)); len(changed) != 0 {
+					t.Errorf("the refused resume changed existing files: %v", changed)
+				}
+			})
+		}
 	}
 }
 

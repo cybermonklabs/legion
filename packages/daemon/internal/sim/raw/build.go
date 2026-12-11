@@ -165,6 +165,7 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 			continue
 		}
 		wi := buildWindowIssue(iss, priorities)
+		wi.Created = data.issueCreated[key].UTC()
 		w.Issues[key] = wi
 		for _, ask := range wi.Asks {
 			signalAsks = append(signalAsks, window.SignalAsk{

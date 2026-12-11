@@ -64,6 +64,7 @@ type rawDirData struct {
 	carriedSlots []carriedSlot
 	launcher     []LauncherLine
 	events       map[string][]readEvent
+	issueCreated map[string]time.Time
 	settings     []SettingsEvent
 	provider     []ProviderMinute
 	repos        map[string]*rawRepoData
@@ -573,6 +574,21 @@ func (d *rawDirData) loadFile(name string, source *rawSource) error {
 
 	parts := strings.Split(name, "/")
 	switch {
+	case len(parts) == 2 && parts[0] == RawIssuesDir && strings.HasSuffix(parts[1], ".json"):
+		content, err := source.whole()
+		if err != nil {
+			return err
+		}
+		issue, err := ParseIssue(content)
+		if err != nil {
+			return err
+		}
+		if d.issueCreated == nil {
+			d.issueCreated = make(map[string]time.Time)
+		}
+		// Detail status, links and rank are collection-current, not historical courses.
+		d.issueCreated[issue.Key] = issue.Created
+		return nil
 	case len(parts) == 2 && parts[0] == RawEventsDir && strings.HasSuffix(parts[1], ".jsonl"):
 		key := strings.TrimSuffix(parts[1], ".jsonl")
 		return scanJSONLines(source, func(lineNo int, line []byte) error {
@@ -790,6 +806,7 @@ func listRawInputFiles(dir string) ([]string, error) {
 	var files []string
 	knownDirs := map[string]bool{
 		RawEventsDir:    true,
+		RawIssuesDir:    true,
 		RawPullsDir:     true,
 		RawTimelinesDir: true,
 		RawRunsDir:      true,

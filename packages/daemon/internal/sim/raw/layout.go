@@ -18,6 +18,7 @@ const RawFormat = 1
 //	  carried/gates.jsonl                      (optional) pre-reach gate lines and their gathered source digests (SourcedLine)
 //	  carried/slots.jsonl                      (optional) outstanding pre-reach grants, selected per issue (CarriedSlotLine)
 //	  launcher/log.jsonl                       (optional) issue pod launcher lines, one per line (ParseLauncherEntry)
+//	  issues/<KEY>.json                        (optional) first issue detail response; only immutable created_at is a window fact (ParseIssue)
 //	  events/<KEY>.jsonl                       each issue's Dispatch events, oldest first, one per line (ParseDispatchEvent)
 //	  settings/events.jsonl                    (optional) project settings events from Dispatch (ParseSettingsEvent)
 //	  pulls/<owner>__<repo>/<number>.json      (optional) GitHub REST pull request object (ParsePullRequest)
@@ -122,6 +123,7 @@ const (
 	RawLogFile      = "log.jsonl"
 	RawLauncherFile = "launcher/log.jsonl"
 	RawEventsDir    = "events"
+	RawIssuesDir    = "issues"
 	RawSettingsFile = "settings/events.jsonl"
 	RawPullsDir     = "pulls"
 	RawTimelinesDir = "timelines"

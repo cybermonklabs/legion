@@ -587,6 +587,8 @@ func kindOf(name string) (rawKind, bool) {
 	switch dir, _, found := strings.Cut(name, "/"); {
 	case !found:
 		return rawKind{}, false
+	case dir == raw.RawIssuesDir:
+		return rawKind{parse: func(body []byte) error { _, err := raw.ParseIssue(body); return err }}, true
 	case dir == raw.RawEventsDir:
 		return ofLines(func(line []byte) error { _, err := raw.ParseDispatchEvent(line); return err })
 	case dir == raw.RawTimelinesDir:

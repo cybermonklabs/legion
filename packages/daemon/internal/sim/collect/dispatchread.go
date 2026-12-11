@@ -151,6 +151,17 @@ type issueFacts struct {
 // of those, in any project, up to raw.AncestorLevels above it. It writes each issue's events as
 // an input of the raw directory and keeps each issue Dispatch does not have.
 func (c *collection) readDispatch(ctx context.Context) error {
+	// Reuse first-read details independently of event discovery: zero-event and missing
+	// outcomes may be read again, but their earlier immutable facts must not be replaced.
+	if c.earlier != nil {
+		for _, name := range sortedKeys(c.earlier.takes) {
+			if strings.HasPrefix(name, raw.RawIssuesDir+"/") {
+				if _, _, err := c.reuseDispatch(name); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	if c.finished != nil || c.cfg.RefreshLogs {
 		return c.restoreDispatch(ctx)
 	}
@@ -376,21 +387,48 @@ func (c *collection) readIssue(ctx context.Context, key string) error {
 		}
 		return c.reuseIssue(key, read)
 	}
+	detailName := rawPath(raw.RawIssuesDir, key+".json")
 	var body json.RawMessage
-	err := c.dispatch.get(ctx, "/api/v1/issues/"+url.PathEscape(key), &body)
-	if errors.Is(err, errNotFound) {
-		if err := c.keepIssueRead(issueRead{Key: key, Missing: true}); err != nil {
+	read, completed := c.keptIssue(key)
+	if c.takes(detailName) && (!completed || (!read.Missing && read.Events > 0)) {
+		// Resume the first read from its retained detail. A positive outcome can
+		// be journaled before its events file is published; only completed
+		// zero-event or missing outcomes need live detail rediscovery.
+		content, _, err := c.held(detailName)
+		if err != nil {
 			return err
 		}
-		c.gone(key)
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("collect: read the issue %s from Dispatch: %w", key, err)
+		body = content
+	} else {
+		// Completed zero-event and missing outcomes still need live rediscovery.
+		err := c.dispatch.get(ctx, "/api/v1/issues/"+url.PathEscape(key), &body)
+		if errors.Is(err, errNotFound) {
+			if err := c.keepIssueRead(issueRead{Key: key, Missing: true}); err != nil {
+				return err
+			}
+			c.gone(key)
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("collect: read the issue %s from Dispatch: %w", key, err)
+		}
 	}
 	issue, err := raw.ParseIssue(body)
 	if err != nil {
 		return fmt.Errorf("collect: the issue %s: %w", key, err)
+	}
+	persistDetail := !c.takes(detailName)
+	if persistDetail && c.finished != nil {
+		// A later discovery read must not fill creation in an older completed
+		// recording. A previously missing issue, however, has no first detail yet.
+		_, recordedEvents := c.finished.Files[name]
+		read, held := c.keptIssue(key)
+		persistDetail = !recordedEvents && (!held || read.Missing)
+	}
+	if persistDetail {
+		if err := c.put(detailName, body); err != nil {
+			return err
+		}
 	}
 	facts := &issueFacts{}
 	if issue.Parent != "" {

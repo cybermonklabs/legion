@@ -33,6 +33,107 @@ func mustAt(t *testing.T, s string) time.Time {
 	return parsed.UTC()
 }
 
+func TestRawBuildKeepsAuthoritativeCreationAcrossEventNormalization(t *testing.T) {
+	t.Parallel()
+	detail := `{"key":"ACME-1","project":"ACME","status":"done","priority":0,"resolved_priority":0,` +
+		`"rank":"z","parent":"CURRENT-1","blocked_by":["CURRENT-2"],"created_at":"2001-03-05T08:15:00Z"}`
+	dir := writeRawDir(t, shortWindow(t), map[string]string{
+		RawLogFile:                    jsonLines(bootLine),
+		RawIssuesDir + "/ACME-1.json": detail,
+		RawIssuesDir + "/ACME-2.json": strings.Replace(detail, "ACME-1", "ACME-2", 1),
+		RawEventsDir + "/ACME-1.jsonl": jsonLines(
+			`{"id":101,"seq":1,"issue_key":"ACME-1","project":"ACME","type":"issue.updated","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T10:20:00Z","payload":{"key":"ACME-1","status":"todo","priority":2,"rank":"a0","parent":null,"blocked_by":[],"changed":["status"]}}`,
+			`{"id":102,"seq":2,"issue_key":"ACME-1","project":"ACME","type":"issue.created","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T09:30:00Z","payload":{"key":"ACME-1","status":"todo","priority":2,"rank":"a0","parent":null,"blocked_by":[],"changed":["status"]}}`,
+		),
+	})
+	w, err := Build(dir, BuildOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := w.Issues["ACME-1"]
+	if issue == nil {
+		t.Fatal("the event-backed issue is absent")
+	}
+	if want := mustAt(t, "2001-03-05T08:15:00Z"); !issue.Created.Equal(want) {
+		t.Errorf("Created = %s, want the detail's %s", issue.Created, want)
+	}
+	if len(issue.Status) != 1 || issue.Status[0].Status != "todo" ||
+		!issue.Status[0].At.Equal(mustAt(t, "2001-03-05T10:20:00Z")) {
+		t.Errorf("Status = %+v, want the normalized event course, not today's detail", issue.Status)
+	}
+	if len(issue.Rank) != 1 || issue.Rank[0].Rank != "a0" ||
+		len(issue.Priority) != 1 || issue.Priority[0].Priority != "P2" ||
+		len(issue.Parents) != 0 || len(issue.BlockedBy) != 0 {
+		t.Errorf("collection-current detail changed historical rank, priority or links: %+v", issue)
+	}
+	if w.Issues["ACME-2"] != nil {
+		t.Error("a detail without events or daemon history introduced an issue")
+	}
+}
+
+func TestLegacyRawWithoutIssueMetadataKeepsCreationUnknown(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"issue.created", "issue.updated", "reopen"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			event := func(seq int, eventType, status, at string) string {
+				return fmt.Sprintf(`{"id":%d,"seq":%d,"issue_key":"ACME-1","project":"ACME","type":%q,"actor":{"kind":"user","id":"person-1"},"created_at":%q,"payload":{"key":"ACME-1","status":%q,"priority":2,"rank":"a0","parent":null,"blocked_by":[],"changed":["status"]}}`,
+					100+seq, seq, eventType, at, status)
+			}
+			var events string
+			if kind == "reopen" {
+				events = jsonLines(
+					event(1, "issue.updated", "done", "2001-03-05T09:30:00Z"),
+					event(2, "issue.updated", "todo", "2001-03-05T10:00:00Z"),
+				)
+			} else {
+				events = jsonLines(event(1, kind, "todo", "2001-03-05T10:00:00Z"))
+			}
+			dir := writeRawDir(t, shortWindow(t), map[string]string{
+				RawLogFile:                     jsonLines(bootLine),
+				RawEventsDir + "/ACME-1.jsonl": events,
+			})
+			w, err := Build(dir, BuildOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if issue := w.Issues["ACME-1"]; issue == nil || !issue.Created.IsZero() {
+				t.Fatalf("an issue without authoritative metadata acquired creation: %+v", issue)
+			}
+		})
+	}
+}
+
+func TestRawIssueDetailsRequireManifestIntegrity(t *testing.T) {
+	t.Parallel()
+	const name = RawIssuesDir + "/ACME-1.json"
+	const detail = `{"key":"ACME-1","status":"todo","priority":2,"resolved_priority":2,"created_at":"2001-03-05T08:15:00Z"}`
+	for _, manifested := range []bool{false, true} {
+		t.Run(fmt.Sprintf("manifested=%t", manifested), func(t *testing.T) {
+			t.Parallel()
+			files := map[string]string{RawLogFile: jsonLines(bootLine)}
+			if manifested {
+				files[name] = detail
+			}
+			dir := writeRawDir(t, shortWindow(t), files)
+			if err := os.MkdirAll(filepath.Join(dir, RawIssuesDir), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(detail+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			want := "not listed in raw.json"
+			if manifested {
+				want = "sha256"
+			}
+			if _, err := Build(dir, BuildOptions{}); err == nil || !strings.Contains(err.Error(), name) ||
+				!strings.Contains(err.Error(), want) {
+				t.Fatalf("Build = %v, want %s refusal naming %s", err, want, name)
+			}
+		})
+	}
+}
+
 // Inventory over every clause of R2's list of inputs: each row names the clause, the format field
 // that holds it, and verifies that Build on testdata/raw/r2-complete fills that field with the
 // hand-written expected value.

@@ -184,16 +184,25 @@ func (c *collection) finishIssueReads() error {
 // checkDispatchReuse runs before logs, records, parts or remote requests can change. A valid
 // completion manifest proves the input set even when original detail links were never saved.
 func (c *collection) checkDispatchReuse() error {
+	missingDetail := func(name string) error {
+		return fmt.Errorf("collect: cannot resume %s exactly: no whole first-read issue detail %s proves its immutable "+
+			"created_at. Keep this directory for build, or collect into a separate new directory", c.in(), name)
+	}
 	if c.finished != nil {
 		if c.finished.Project != c.cfg.Project || !c.finished.From.Equal(c.cfg.From) || !c.finished.To.Equal(c.cfg.To) ||
 			int64(c.finished.Before) != int64(c.cfg.Before) || int64(c.finished.After) != int64(c.cfg.After) {
 			return fmt.Errorf("collect: %s is the completion manifest of another window", raw.RawManifestFile)
 		}
 		for _, name := range sortedKeys(c.earlier.present) {
-			if _, events := eventFileKey(name); events {
+			if _, events := eventFileKey(name); events || strings.HasPrefix(name, raw.RawIssuesDir+"/") {
 				if _, named := c.finished.Files[name]; !named {
 					return fmt.Errorf("collect: %s is not in the finished directory's %s.Files", name, raw.RawManifestFile)
 				}
+			}
+		}
+		for name := range c.finished.Files {
+			if strings.HasPrefix(name, raw.RawIssuesDir+"/") && !c.takes(name) {
+				return missingDetail(name)
 			}
 		}
 		if c.cfg.RefreshLogs {
@@ -213,6 +222,22 @@ func (c *collection) checkDispatchReuse() error {
 					"links for %s, and no valid %s records the completed input set. Its events omit links changed after "+
 					"the window cutoff. Keep this directory for build, or collect into a separate new directory",
 					c.in(), collectIssuesFile, key, raw.RawManifestFile)
+			}
+		}
+	}
+	for _, name := range sortedKeys(c.earlier.present) {
+		if key, events := eventFileKey(name); events {
+			if detail := rawPath(raw.RawIssuesDir, key+".json"); !c.takes(detail) {
+				return missingDetail(detail)
+			}
+		} else if strings.HasPrefix(name, raw.RawIssuesDir+"/") && !c.takes(name) {
+			return missingDetail(name)
+		}
+	}
+	for _, key := range sortedKeys(c.keptIssues) {
+		if !c.keptIssues[key].Missing {
+			if detail := rawPath(raw.RawIssuesDir, key+".json"); !c.takes(detail) {
+				return missingDetail(detail)
 			}
 		}
 	}

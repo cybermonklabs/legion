@@ -249,9 +249,11 @@ type Ask struct {
 
 // Issue holds an issue's Dispatch facts over time and its recorded daemon timeline.
 type Issue struct {
-	Key              string            `json:"key"`
-	Project          string            `json:"project"`
-	Repo             string            `json:"repo,omitempty"`
+	Key     string `json:"key"`
+	Project string `json:"project"`
+	Repo    string `json:"repo,omitempty"`
+	// Created is the recorded creation fact. Zero means it was not collected.
+	Created          time.Time         `json:"created,omitzero"`
 	Priority         []PriorityAt      `json:"priority,omitempty"`
 	ResolvedPriority []ResolvedAt      `json:"resolvedPriority,omitempty"`
 	Rank             []RankAt          `json:"rank,omitempty"`
