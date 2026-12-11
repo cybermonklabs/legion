@@ -2455,7 +2455,7 @@ ARG COREPACK_YARN
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
     set -eu; \
     corepack=/opt/node/lib/node_modules/corepack/dist/lib/corepack.cjs; \
-    defaults="$(awk '/^var config_default = \{$/ { config = 1; next } config && /^  definitions: \{$/ { defs = 1; next } defs && /^  [^ ]/ { exit } defs && /^    [a-z]+: \{$/ { name = $1; sub(/:$/, "", name); next } defs && name != "" && /^      default: "[^"]*",$/ { split($0, part, "\""); print name "@" part[2]; name = "" }' "$corepack")"; \
+    defaults=$(awk '/^var config_default = \{$/ { config = 1; next } config && /^  definitions: \{$/ { defs = 1; next } defs && /^  [^ ]/ { exit } defs && /^    [a-z]+: \{$/ { name = $1; sub(/:$/, "", name); next } defs && name != "" && /^      default: "[^"]*",$/ { split($0, part, "\""); print name "@" part[2]; name = "" }' "$corepack"); \
     printf 'corepack defaults in %s:\n%s\n' "$corepack" "$defaults"; \
     test "$(printf '%s\n' "$defaults" | grep '^pnpm@')" = "$COREPACK_PNPM" \
       || { echo "corepack: $corepack names another pnpm default than ARG COREPACK_PNPM, $COREPACK_PNPM" >&2; exit 1; }; \
@@ -2853,7 +2853,7 @@ RUN --network=none --mount=type=bind,source=packages/pi-envoy/package.json,targe
     test "$version" = "$expected"; \
     contracts="$(legion version --contracts)"; echo "$contracts"; \
     last="$(jq -e max /tmp/source/released-contracts.json)"; \
-    expected="$(printf '%s\n' "${LEGION_CONTRACT_ORDER:-}" | awk -F, -v l="$last" 'sub(/^v1:/, "") { print "contract", l + NF; print "order stamped"; for (k = 1; k <= NF; k++) print $k, l + k }')"; \
+    expected=$(printf '%s\n' "${LEGION_CONTRACT_ORDER:-}" | awk -F, -v l="$last" 'sub(/^v1:/, "") { print "contract", l + NF; print "order stamped"; for (k = 1; k <= NF; k++) print $k, l + k }'); \
     test "$(printf '%s\n' "$contracts" | awk 'NR > 2 && NF == 3 { print $1, $2; next } 1')" = "$expected"; \
     legion probe-image --plugin-root /opt/legion/pi-legion --envoy-plugin-root /opt/legion/pi-envoy --claude-root /opt/legion/claude-envoy --claude-code-pin /opt/legion/claude-code --skip-agent-models; \
     agent-secrets --help >/dev/null; \
