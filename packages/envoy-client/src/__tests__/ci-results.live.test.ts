@@ -967,10 +967,10 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
     if (
       !before.some(
         (member) =>
-          member.pid !== pid && member.state !== "Z" && member.state !== "X" && member.gatedScript
+          member.state !== "Z" && member.state !== "X" && member.gatedScript
       )
     ) {
-      throw new Error("A4 observation prerequisite: the real gated shell descendant is not live");
+      throw new Error("A4 observation prerequisite: the real gated producer is not live");
     }
     // Move only this row's gate: the shell still polls the absent original go path.
     const heldGate = `${gate}.negative-held`;
