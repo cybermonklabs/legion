@@ -8,10 +8,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestBothReplacementLastWordsRequireTheCurrentPauseDiskProof(t *testing.T) {
@@ -190,6 +192,173 @@ func TestNoReaderConfirmationDoesNotRetryAPauseStoppedRound(t *testing.T) {
 		t.Errorf("the waiting implementer holds round %q, want the unread keep to suppress another round", c.UpdateRound)
 	}
 	wantUnused(t, rig.st, podUpdateIssue, confirmed.ID)
+}
+
+// A round over P, or a launch into the round's pod, whose read of every head of P's disk finds no
+// reader while a recorded stop of a project's pause covers P and a person's confirmation of P
+// holds, keeps P by the round's own keep (keepPodForRound): only a clean read of every head lets
+// such a pod go, so the confirmation decides nothing. The store refuses a confirmation once such
+// a stop is recorded while the issue is in the workflow (store.ErrPodReleasePauseStopped), so the
+// person confirms first, over the round's earlier keep of P (the round) or a decline of P that no
+// path can read (a launch), and the stop's row lands after the confirmation, as the row of a stop
+// its machine owed lands once a later decision repairs the write. The keep writes the decline of
+// P again, logs the keep of a stopped pod that no path can read, and ends the round; the
+// confirmation stays unused, and no replacement is recorded, fenced or asked of the runtime. The
+// notices of P were queued once, at the first read of P (store's recordNoReader), so this keep
+// queues none and its notices' case is not read here.
+//
+// control:_no_stop: the round's replacement, and the launch's, goes on by the confirmation, which
+// reads used by the update round.
+//
+// Where a confirmation that holds skips the keep over a pod a stop covers, nothing records or logs
+// the keep: the round's replacement record reads the stop and is fenced, and the round stays open;
+// the launch keeps the pod for the refusal of its read again alone.
+func TestARoundKeepsAPodAPauseStopCoversOverAConfirmationThatHolds(t *testing.T) {
+	t.Parallel()
+	for _, at := range []string{"the round", "a launch"} {
+		for _, stop := range []bool{true, false} {
+			name := at + "/a recorded stop covers the pod"
+			if !stop {
+				name = at + "/control: no stop"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				if at == "a launch" {
+					launchOverAConfirmedPodAStopCovers(t, stop)
+					return
+				}
+				roundOverAConfirmedPodAStopCovers(t, stop)
+			})
+		}
+	}
+}
+
+// roundOverAConfirmedPodAStopCovers is the round of TestARoundKeepsAPodAPauseStopCoversOverAConfirmationThatHolds:
+// the controller's round over P, live in the implementer and the tester, keeps P over its read
+// that found no reader (controllersRoundOverRead); the implementer's turn ends that keep's
+// decline, so the next round's ask reaches its session, and a person confirms; with stop, a stop
+// of the tester in P is recorded after the confirmation. The controller then asks for the round
+// again, and both roles answer it.
+func roundOverAConfirmedPodAStopCovers(t *testing.T, stop bool) {
+	t.Helper()
+	const implementer, tester = claim.RoleImplementer, claim.RoleTester
+	rig, out := controllersRoundOverRead(t, readsNoReader)
+	wantNoReaderKept(t, out, podUpdatePod, store.PodReleaseUpdateRound)
+	rig.noRoundOver("after the first keep", implementer, tester)
+	rig.turn(implementer, nil)
+	confirmed := confirmRelease(t, rig.st, podUpdateIssue, podUpdatePod)
+	if !stop {
+		rig.answerControllersRound(implementer, tester)
+		rig.awaitReplacement(1, "by the person's confirmation")
+		wantUsed(t, rig.st, podUpdateIssue, confirmed.ID, store.PodReleaseUpdateRound)
+		return
+	}
+	rig.stoppedInPod(tester, podUpdatePod)
+	wantPauseStoppedRefusal(t, rig.st, podUpdateIssue, podUpdatePod)
+	version := declineVersion(t, rig.pool, podUpdateIssue)
+	rig.answerControllersRound(implementer, tester)
+	ended := func() bool {
+		return rig.claimOf(implementer).UpdateRound == "" && rig.claimOf(tester).UpdateRound == ""
+	}
+	testwait.Eventually(t, "the round over P to end, or its replacement to be fenced or asked of the runtime", func() bool {
+		rig.tick()
+		rig.settleAll()
+		return ended() || rig.replacementAsked() || len(loggedMessages(t, rig.logs.String(), replacementFencedLine)) > 0
+	})
+	if !ended() {
+		t.Errorf("the round over P stays open, want it ended by its keep of P")
+	}
+	rig.wantKeptOverAStopAndAConfirmation(version, confirmed.ID)
+}
+
+// launchOverAConfirmedPodAStopCovers is the launch of TestARoundKeepsAPodAPauseStopCoversOverAConfirmationThatHolds:
+// the tester, which the daemon released before the controller's round over P asked it, is
+// launched into P, which no role process runs in (launchRoundOverRead's round), and the launch
+// reads the round (roundPodEndsAtLaunch). Before it, a decline of P that no path can read stands,
+// with its record, as a keep of P records it, and a person confirms; with stop, a stop of the
+// implementer in P is recorded after the confirmation.
+func launchOverAConfirmedPodAStopCovers(t *testing.T, stop bool) {
+	t.Helper()
+	const launching = claim.RoleTester
+	rig := newPodUpdateRig(t, controllers(releasedUnasked(launching)), controllers(answeredThenSuspended(claim.RoleImplementer)),
+		controllers(podlessMember(claim.RoleReviewer, supervise.StateSuspended, supervise.SuspendedByReleased, false)))
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+	readsNoReader(rig.rt, podUpdateIssue, podUpdatePod)
+	decline, err := noReaderDecline(podUpdateIssue, claim.RoleArchitect, store.PodReleaseUpdateRound, rig.clock.Now(),
+		noReaderRead(podUpdateIssue, podUpdatePod), store.DeclinedWork{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.st.DeclinePodReplacement(rig.ctx, "legion", podUpdateIssue, decline); err != nil {
+		t.Fatalf("record the unread pod before the person's confirmation: %v", err)
+	}
+	confirmed := confirmRelease(t, rig.st, podUpdateIssue, podUpdatePod)
+	if stop {
+		rig.stoppedInPod(claim.RoleImplementer, podUpdatePod)
+		wantPauseStoppedRefusal(t, rig.st, podUpdateIssue, podUpdatePod)
+	}
+	version := declineVersion(t, rig.pool, podUpdateIssue)
+	ends, err := rig.s.roundPodEndsAtLaunch(rig.ctx, rig.tokens[launching], podUpdatePod)
+	if err != nil {
+		t.Fatalf("the launch's reading of the round: %v", err)
+	}
+	if !stop {
+		if !ends {
+			t.Fatal("the launch kept P, want it replaced by the person's confirmation: no stop covers P")
+		}
+		wantUsed(t, rig.st, podUpdateIssue, confirmed.ID, store.PodReleaseUpdateRound)
+		if records := rig.replacementRecords(); records != 1 {
+			t.Errorf("the store holds %d records of the replacement, want the launch's one", records)
+		}
+		return
+	}
+	if ends {
+		t.Fatal("the launch replaced P, want it kept: a stop of a project's pause covers P and its read found no reader")
+	}
+	kept := loggedMessages(t, rig.logs.String(), "supervise: a launch goes into the pod of an update round that keeps its pod")
+	if len(kept) != 1 {
+		t.Fatalf("the launch logged its keep %d times, want once: %+v", len(kept), kept)
+	}
+	if reason, _ := kept[0]["reason"].(string); !strings.Contains(reason, "found no path of the pod that can read it") {
+		t.Errorf("the launch kept P because %q, want because its read found no path of the pod that can read it", reason)
+	}
+	rig.wantKeptOverAStopAndAConfirmation(version, confirmed.ID)
+}
+
+// replacementAsked is whether the runtime was asked to replace the round's pod, whatever it
+// answered: through a process, by issue, or at a launch, and refused by the last word or not.
+func (r *podUpdateRig) replacementAsked() bool {
+	return len(r.podDeletions())+len(r.rt.CallsOf("ReplacePodNotDue"))+len(r.byIssueAsks()) > 0
+}
+
+// wantKeptOverAStopAndAConfirmation holds the rig to the round's keep of P over its read that
+// found no reader, while a recorded stop covers P and the person's confirmation confirmed holds
+// (keepPodForRound): one keep line of a stopped pod that no path can read, naming P and the cause
+// pause_stopped_round_keep; the decline of P that no path can read written again since version,
+// with the one record of P's reads; no replacement recorded, fenced or asked of the runtime; and
+// the confirmation unused.
+func (r *podUpdateRig) wantKeptOverAStopAndAConfirmation(version string, confirmed int64) {
+	r.t.Helper()
+	if kept := loggedMessages(r.t, r.logs.String(), noReaderStoppedKeptLine); len(kept) != 1 || kept[0]["pod"] != podUpdatePod ||
+		kept[0]["cause"] != "pause_stopped_round_keep" {
+		r.t.Errorf("the keep of P was logged %+v, want once, naming P and the cause pause_stopped_round_keep", kept)
+	}
+	if fenced := loggedMessages(r.t, r.logs.String(), replacementFencedLine); len(fenced) != 0 {
+		r.t.Errorf("the replacement's record was fenced %+v, want no record tried: the round keeps P", fenced)
+	}
+	if reason, pod := r.keptReason(); reason != pods.DeclineWorkspaceNoReader || pod != podUpdatePod {
+		r.t.Errorf("the decline row reads %q of pod %q, want %s of P", reason, pod, pods.DeclineWorkspaceNoReader)
+	}
+	if got := declineVersion(r.t, r.pool, podUpdateIssue); got == version {
+		r.t.Errorf("the decline of P stands at version %s as before the read, want the keep to write it again", got)
+	}
+	if records, err := r.st.WorkspaceReleaseRecords(r.ctx, podUpdateProject, podUpdateIssue); err != nil || len(records.Observations) != 1 {
+		r.t.Errorf("the records of %s = %+v, %v; want the one record of P's reads", podUpdateIssue, records, err)
+	}
+	if records := r.replacementRecords(); records != 0 || r.replacementAsked() {
+		r.t.Errorf("the store holds %d records of a replacement and the runtime was asked %v, want neither: the round keeps P", records, r.rt.Calls())
+	}
+	wantUnused(r.t, r.st, podUpdateIssue, confirmed)
 }
 
 func TestAPostPauseDeclineNamesThePodActuallyReadWithoutWakingIt(t *testing.T) {

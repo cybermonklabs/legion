@@ -325,3 +325,79 @@ func TestAMachineInADecisionAtTheTeardownsViewsKeepsThePod(t *testing.T) {
 		})
 	}
 }
+
+// A release's teardown row that binds no pod (record.IssueRelease.PodUID ""), as a release a daemon
+// before the row's pod field wrote, or a pass whose runtime could not name the pod, still fences
+// the pod: the teardown hands the commit's stop fence the pod the runtime holds now (livePod). A
+// row older than its scope field names no scope either, and the idle release reads it as its
+// ordinary read (teardownScope). The pass marks the idle release of P over the implementer's
+// ordinary read, and the rig rewrites the queued teardown row as such a row; a stop row naming P
+// lands after the release's check and before its teardown (stopRowIn):
+//
+// a_row_that_binds_no_pod and a_row_older_than_its_scope_field: the commit reads the stop over P
+// and cancels the release with the hold pause_stopped_after_check, and the teardown takes nothing
+// (wantCancelledAfterCheck).
+//
+// control:_no_stop: the teardown commits the release and takes P once.
+//
+// Where the teardown hands the fence the row's own pod, "", the fence reads no stop, and the
+// teardown takes P over an ordinary read that a stopped role's work on another head escapes.
+func TestATeardownRowThatBindsNoPodFencesThePodTheRuntimeHolds(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name      string
+		dropScope bool
+		stop      bool
+	}{
+		{name: "a row that binds no pod", stop: true},
+		{name: "a row older than its scope field", dropScope: true, stop: true},
+		{name: "control: no stop"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			rig, logs, watch := stopReadRig(t)
+			queued := rig.queuedBy(t, func() { rig.w.releaseIdlePods(ctx) })
+			if want := []string{"issue_bundle", "supervise:release", "issue_release"}; !slices.Equal(queued, want) {
+				t.Fatalf("queued rows = %v, want the workspace check, the implementer's stop and the teardown", queued)
+			}
+			dropped := `payload - 'podUid'`
+			if c.dropScope {
+				dropped = `payload - 'podUid' - 'readScope'`
+			}
+			if _, err := rig.pool.Exec(ctx, `update outbox set payload = `+dropped+` where issue = $1 and kind = 'issue_release'`, rig.issue.Key); err != nil {
+				t.Fatalf("rewrite the queued teardown as a row that binds no pod: %v", err)
+			}
+			var teardown record.IssueRelease
+			rig.queuedPayload(t, record.OutboxKindIssueRelease, &teardown)
+			if teardown.PodUID != "" || (teardown.ReadScope == "") != c.dropScope {
+				t.Fatalf("the rewritten teardown = %+v, want it to bind no pod and to name its scope %t", teardown, !c.dropScope)
+			}
+			holdTeardownBack(t, rig)
+			rig.drain(t)
+			if got := rig.machine.Claim(); !got.Released() || !rig.marked(t) {
+				t.Fatalf("the implementer = %s by %s and the mark stands = %t; want the release checked and stopped, its teardown to come", got.State, got.SuspendedBy, rig.marked(t))
+			}
+
+			if c.stop {
+				rig.stopRowIn(t, stoppedReleasePod)
+			}
+			teardownDueAgain(t, rig, false)
+			rig.drain(t)
+
+			if c.stop {
+				rig.wantCancelledAfterCheck(t, logs, watch, shimwire.ReadScopeOrdinary, idleRigIdleCancel)
+				return
+			}
+			if asked, suspended := rig.rt.teardownsAsked(), rig.rtSuspended(); !slices.Equal(asked, []string{"ReleaseIssue"}) || suspended != 1 {
+				t.Fatalf("the runtime was asked for the teardowns %v and took %d pods, want P's one release: no stop covers P", asked, suspended)
+			}
+			if commits := watch.commits.Load(); commits != 1 {
+				t.Errorf("the runtime's read committed the release %d times, want once", commits)
+			}
+			if released := loggedMessages(t, logs.String(), idleRigIdleTeardown); len(released) != 1 || released[0]["workspaceReadScope"] != shimwire.ReadScopeOrdinary {
+				t.Errorf("the release was logged %+v, want once, naming the ordinary read", released)
+			}
+		})
+	}
+}
