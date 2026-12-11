@@ -143,6 +143,17 @@
       "jj": false
     },
     {
+      "script": "issue-create-clients.sh",
+      "go_version_file": "packages/envoy/go.mod",
+      "apt": ["libpq5", "patch"],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "ISSUE_CREATE_CLIENTS_EVIDENCE_DIR",
+      "timeout_minutes": 150,
+      "why_hosted": "The hosted pgvector service supplies the loopback database server. The proof builds real Dispatch, broker and dashboard artifacts, downloads and verifies the pinned public @sjawhar/pi-envoy@21.115.0 CLI archive, launches Playwright Chromium against the built dashboard, and repeats the check serially under eight independent source patches. It needs no outside credential or container. Each case keeps the 12m test bound; timeout_minutes is a provisional outer limit until real build and control timings are measured.",
+      "jj": false
+    },
+    {
       "script": "dispatch-openapi-document.sh",
       "go_version_file": "packages/envoy/go.mod",
       "needs": "Go, git, tar, curl, jq, python3, libpq and a loopback PostgreSQL server with pgvector (LEGION_TEST_PG_DSN)",

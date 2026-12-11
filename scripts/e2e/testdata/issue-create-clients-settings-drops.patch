@@ -1,0 +1,9 @@
+--- a/packages/dispatch/web/src/features/settings/AgentTokensSection.tsx
++++ b/packages/dispatch/web/src/features/settings/AgentTokensSection.tsx
+@@ -455,5 +455,5 @@
+                           offered={writingScopes}
+                           onChoose={(scopes) =>
+-                            setTokenScopes.mutate({ id: token.id, name: token.name, scopes })
++                            setTokenScopes.mutate({ id: token.id, name: token.name, scopes: scopes.filter((scope) => scope !== "issue-create") })
+                           }
+                           subject={token.name}

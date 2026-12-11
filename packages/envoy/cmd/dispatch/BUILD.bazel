@@ -222,6 +222,7 @@ go_test(
         "graph_cost_test.go",
         "history_memory_test.go",
         "issue_ask_repair_test.go",
+        "issue_create_clients_e2e_test.go",
         "issue_create_receiver_e2e_test.go",
         "issue_sessions_boot_test.go",
         "issuer_down_test.go",
