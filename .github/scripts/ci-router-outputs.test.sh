@@ -279,11 +279,11 @@ echo "case: the answer step is told how each step it reads ended"
 got=$("$script_dir/ci_router_outputs.py" "$ci" --event merge_group --step-outputs plan="$work/plan-query.out" \
   --step-env "Answer which jobs and units run, and on which targets")
 check "on a merge group the plan queries: every step it reads ran" \
-  "$(is "$got" '{"OUTCOMES": "plan=success setup=success affected=success"}')"
+  "$(is "$got" '{"EVENT_FIELDS": "/home/runner/work/_temp/event-fields/event-fields.json", "OUTCOMES": "plan=success setup=success affected=success"}')"
 got=$("$script_dir/ci_router_outputs.py" "$ci" --event schedule \
   --step-env "Answer which jobs and units run, and on which targets")
 check "on a scheduled run: the plan ran and every Bazel step was skipped" \
-  "$(is "$got" '{"OUTCOMES": "plan=success setup=skipped affected=skipped"}')"
+  "$(is "$got" '{"EVENT_FIELDS": "/home/runner/work/_temp/event-fields/event-fields.json", "OUTCOMES": "plan=success setup=skipped affected=skipped"}')"
 
 # A dispatch that names two-builds-previous runs the two-build job alone
 # (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone):
