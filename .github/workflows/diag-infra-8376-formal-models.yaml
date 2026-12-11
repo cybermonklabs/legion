@@ -8,6 +8,7 @@ jobs:
   formal-models:
     uses: ./.github/workflows/ci-job-formal-models.yaml
     with:
-      ci-ok-changes: "{}"
+      # ci-ok-report reads a changes result on every event and posts nothing outside a merge group.
+      ci-ok-changes: '{"result":"success","outputs":{}}'
       depth: ci
       models: ci-fold
