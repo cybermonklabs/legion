@@ -775,8 +775,10 @@ jobs:
   dispatch-memory-group:
     needs: changes
     if: needs.changes.outputs.dispatch_memory_group == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions: *bazel-cache
-    secrets: *cache-secrets
+    permissions:
+      contents: read
+      actions: read
+      checks: write
     uses: ./.github/workflows/ci-job-dispatch-memory.yaml
     with:
       job: dispatch-memory-group
