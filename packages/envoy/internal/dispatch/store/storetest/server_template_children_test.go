@@ -358,6 +358,60 @@ func TestRunLeavesOpensTemplateAndDropsTheBinarysOwn(t *testing.T) {
 	t.Logf("the copy left %s and dropped its clones, its OpenFrom template %s and its Filled template %s", template, openFrom, filled)
 }
 
+// TestRunEagerBuiltMakesItsTemplateBeforeTheTests: RunEagerBuilt makes each Built its TestMain
+// names before the first test, so no test pays for it, and Run drops that template and each clone
+// of it by the time the binary exits, as it drops every template of the binary's own, and leaves
+// Open's template, which the Built copies. A copy whose TestMain is RunEagerBuilt of eagerBuilt
+// (eagerBuiltChildEnv) runs one test (TestRunEagerBuiltMakesItsTemplateBeforeTheTestsChild), which
+// opens a store of eagerBuilt's template, and exits. The copy must write its line that it made
+// eagerBuilt's template before its first === RUN, in the one stream it writes; its one clone line
+// must name a template of the binary's own; afterwards that template and the clone must not be on
+// the server, the set's template must be; and the copy's last listing must name the set's template
+// alone.
+func TestRunEagerBuiltMakesItsTemplateBeforeTheTests(t *testing.T) {
+	// Not parallel: it and its copy make and drop templates (`create database … strategy file_copy`,
+	// `drop database`), each of which forces a checkpoint on the server's one checkpointer. The
+	// package's parallel template tests wait on each, so it runs in the serial phase, before them.
+	s := rowScheme(t)
+	admin := rowAdmin(t, s)
+	digest := rowDigest(t)
+	template := s.templateName(digest, currentLogin(t, admin))
+	child := startRowChild(t, admin, "of the eager-Built row", rowSet(s, digest, ""), []string{"-test.run=^TestRunEagerBuiltMakesItsTemplateBeforeTheTestsChild$", "-test.v"}, eagerBuiltChildEnv+"=1")
+	if err := child.wait(t); err != nil {
+		t.Fatalf("the copy failed: %v\n%s", err, child.report())
+	}
+	output := child.output.String()
+	madeAt := strings.Index(output, fmt.Sprintf("storetest: template %q made in ", eagerBuilt.Key))
+	runAt := strings.Index(output, "=== RUN")
+	if madeAt < 0 || runAt < 0 || madeAt > runAt {
+		t.Fatalf("the copy wrote no line that it made %q before its first === RUN: its test paid for the template\n%s", eagerBuilt.Key, child.report())
+	}
+	if !strings.Contains(output, "--- PASS: TestRunEagerBuiltMakesItsTemplateBeforeTheTestsChild (") {
+		t.Fatalf("the copy's test did not pass, so it opened no store of eagerBuilt's template\n%s", child.report())
+	}
+	clones := cloneLines(output)
+	if len(clones) != 1 || !strings.HasPrefix(clones[0].template, "dispatch_template_") {
+		t.Fatalf("the copy's clone lines are %+v; want one, of a template of the binary's own, dispatch_template_…\n%s", clones, child.report())
+	}
+	built := clones[0].template
+	if !databaseExists(t, admin, template) {
+		t.Fatalf("the set's template %s is gone after the copy exited: Run dropped Open's template\n%s", template, child.report())
+	}
+	for _, name := range []string{clones[0].database, built} {
+		if databaseExists(t, admin, name) {
+			t.Fatalf("%s, which the copy made for itself, is still on the server after it exited\n%s", name, child.report())
+		}
+	}
+	listings := sharedTemplatesLine.FindAllStringSubmatch(output, -1)
+	if len(listings) == 0 {
+		t.Fatalf("the copy listed no shared templates after its tests\n%s", child.report())
+	}
+	if last := listings[len(listings)-1]; last[1] != shared.server.Host || last[2] != template {
+		t.Fatalf("the copy's last listing names %s on %s; want %s on %s\n%s", last[2], last[1], template, shared.server.Host, child.report())
+	}
+	t.Logf("the copy made eagerBuilt's template %s before its first test, which cloned it, dropped both and left %s", built, template)
+}
+
 // TestMainMakesOpensTemplateBeforeTheFirstTest: the template is ready before a test of the job
 // opens a database (D1): Main makes it in TestMain, before the first test, and makes nothing under
 // go test -list. A copy of a fresh set under -test.list must list its test and make no template of

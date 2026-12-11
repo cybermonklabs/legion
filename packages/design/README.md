@@ -39,10 +39,10 @@ The other entries:
 
 | Entries | What they hold |
 | --- | --- |
-| `@legion/design/components/` `DisclosureToggle`, `TruncatedText`, `control-names`, `focus-place`, `held-press`, `panel-nesting`, `row-marker`, `surface` | The support code of the controls: the disclosure toggle, truncated text, the control marks (`CONTROL`), the focus hand-off of a press, the hold on a control that cannot be pressed now, nested panels, what counts as a row, and the surface looks. |
-| `@legion/design/shell/` `keymap`, `KeymapProvider`, `ChordIndicator`, `roving`, `ViewportAnchor`, `readers-place`, `readers-scroll`, `hear-presses` | The keyboard registry and its provider, the chord indicator, roving focus, the anchor that keeps the reader's row in place across a commit, and the reader's place and scroll. |
-| `@legion/design/hooks/` `inputMethodKey`, `observe-strip`, `useCopyFeedback`, `useFootInset` | The hooks the controls use. |
-| `@legion/design/lib/clipboard` | `copyText`, the clipboard write. |
+| `@legion/design/components/` `DisclosureToggle`, `TruncatedText`, `control-names`, `focus-place`, `held-press`, `narrow-bar`, `reader-acts`, `panel-nesting`, `row-marker`, `surface` | The support code of the controls: the disclosure toggle, truncated text, the control marks (`CONTROL`), the focus hand-off of a press, the hold on a control that cannot be pressed now, reader-owned bar narrowing, delayed focus permissions, nested panels, what counts as a row, and the surface looks. |
+| `@legion/design/shell/` `keymap`, `KeymapProvider`, `ChordIndicator`, `roving`, `ViewportAnchor`, `native-anchoring`, `readers-place`, `readers-scroll`, `hear-presses` | The keyboard registry and its provider, the chord indicator, roving focus and focus-leaving watches, the anchor that keeps the reader's row in place across a commit, shared native-scroll-anchoring holds, and the reader's place and scroll. |
+| `@legion/design/hooks/` `inputMethodKey`, `observe-strip`, `useCopyFeedback`, `useFocusHandOff`, `useFootInset` | The hooks the controls use, including the focus hand-off of a removed element and its reader-leaving watch. |
+| `@legion/design/lib/clipboard` | `copyText`, the clipboard write, and `COPY_FALLBACK_ATTRIBUTE`, the marker of its temporary fallback field. |
 | `@legion/design/config` | `configureDesign`, `designConfig` and `DesignNotConfigured` (section "Host configuration"). |
 | `@legion/design/theme/` `palette`, `classes`, `shell-classes`, `color-tokens`, `contrast` | The swatches, the class recipes, the contrast registry (`CONTRAST_CHECKS`, `pair`, `registerText`), `THEME_COLORS` and the colour conversions. |
 | `@legion/design/fonts/subset-script` | `subsetScriptValue` and `subsetRanges`, which read `fonts/inter/subset.sh`. |
@@ -176,6 +176,14 @@ A unit test builds a registry of its own with `createKeymap`.
 Under the provider, those controls draw with the host's class strings, keep full values visible and draw no pointer tooltip (`useTooltips()` is `false`).
 Without a provider, they draw with their own classes and may carry tooltips.
 Dispatch builds its value in `packages/dispatch/web/src/features/issue-page/page-looks.ts`, and `features/issue-page/NoTooltips.tsx` mounts the provider with it.
+
+## Focus and scroll
+
+The focus and scroll support shares one instance across an app and the controls.
+An app imports `focus-place`, `reader-acts`, `narrow-bar`, `roving` and `native-anchoring` through their public entries, rather than keeping local copies.
+`watchFocusLeaving` cancels a pending hand-off once the reader moves elsewhere, even if a later removal drops that focus onto the body.
+`AnchoringHold` restores a box's inline anchoring rule only when its last holder releases it.
+The dialog hook's `restoreFocusTo` callback returns `undefined` for its saved opener, `null` to veto both restoration and target inheritance, or an element to override the target.
 
 ## DesignApp
 

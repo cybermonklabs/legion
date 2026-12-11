@@ -256,6 +256,16 @@
       "bun": "./src/components/held-press.ts",
       "default": "./src/components/held-press.ts"
     },
+    "./components/narrow-bar": {
+      "types": "./src/components/narrow-bar.ts",
+      "bun": "./src/components/narrow-bar.ts",
+      "default": "./src/components/narrow-bar.ts"
+    },
+    "./components/reader-acts": {
+      "types": "./src/components/reader-acts.ts",
+      "bun": "./src/components/reader-acts.ts",
+      "default": "./src/components/reader-acts.ts"
+    },
     "./components/SearchBox": {
       "types": "./src/components/SearchBox.tsx",
       "bun": "./src/components/SearchBox.tsx",
@@ -346,6 +356,11 @@
       "bun": "./src/shell/ViewportAnchor.tsx",
       "default": "./src/shell/ViewportAnchor.tsx"
     },
+    "./shell/native-anchoring": {
+      "types": "./src/shell/native-anchoring.ts",
+      "bun": "./src/shell/native-anchoring.ts",
+      "default": "./src/shell/native-anchoring.ts"
+    },
     "./hooks/observe-strip": {
       "types": "./src/hooks/observe-strip.ts",
       "bun": "./src/hooks/observe-strip.ts",
@@ -365,6 +380,11 @@
       "types": "./src/hooks/inputMethodKey.ts",
       "bun": "./src/hooks/inputMethodKey.ts",
       "default": "./src/hooks/inputMethodKey.ts"
+    },
+    "./hooks/useFocusHandOff": {
+      "types": "./src/hooks/useFocusHandOff.ts",
+      "bun": "./src/hooks/useFocusHandOff.ts",
+      "default": "./src/hooks/useFocusHandOff.ts"
     },
     "./lib/clipboard": {
       "types": "./src/lib/clipboard.ts",

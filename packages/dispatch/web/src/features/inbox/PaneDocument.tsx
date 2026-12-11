@@ -8,6 +8,7 @@
  * placement problem, and the same pane.
  */
 
+import { ARM_ON_PRESS } from "@legion/design/components/focus-place";
 import { moveTheBox, putTheBoxAt } from "@legion/design/shell/readers-place";
 import { quoteAccentBorder } from "@legion/design/theme/classes";
 import { focusVisibleRing } from "@legion/design/theme/shell-classes";
@@ -144,7 +145,10 @@ export function useSettledOnDocument(artifactId: string): boolean {
 
 /** The column's frame: the head above the one scroller every flow draws in, with the section
  *  bar beside the drawn content. The refs are the flow's, which measures and scrolls what it
- *  drew; the card flow measures nothing and passes none. */
+ *  drew; the card flow measures nothing and passes none. A press in the frame - in its head, in
+ *  its body, or in a list either of them opens - arms the page's hand-off at the frame
+ *  (`armOnPress`), so the Inbox's own hand-off for a question that goes reads it as the reader's
+ *  (`Inbox.tsx`, below `paneScroller`). */
 export function PaneFrame({
   children,
   content,
@@ -167,6 +171,7 @@ export function PaneFrame({
       className="flex h-full min-h-0 flex-col gap-3"
       data-testid="inbox-pane"
       id="inbox-pane"
+      {...ARM_ON_PRESS}
     >
       {head}
       {/* The one scroller every flow draws in is a focus stop of its own, so a reader who has
@@ -393,7 +398,8 @@ function useDocumentAtBlock({
   // reading effect: the old hold goes before the new one is armed. A change of `showsDocument`
   // or `blockId` alone runs neither half of this effect, so a read of the document that fails
   // and recovers arms no second placement for the item the reader is still on.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `item` is what this effect is of - it holds the placement for as long as that item is the open one - and the release below reads only refs.
+  // `item` is what this effect is of - it holds the placement for as long as that item is the
+  // open one - and the release below reads only refs.
   useEffect(() => {
     return () => {
       placement.current?.hold.release();

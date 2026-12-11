@@ -1,5 +1,6 @@
 import { EmptyState } from "@legion/design/components/EmptyState";
 import { focusLost, landWhole } from "@legion/design/components/focus-place";
+import { armBarFor } from "@legion/design/components/narrow-bar";
 import { Tabs, tabButtonId } from "@legion/design/components/Tabs";
 import { useKeymapScope } from "@legion/design/shell/keymap";
 import { textPrimaryOnCanvas } from "@legion/design/theme/shell-classes";
@@ -235,14 +236,18 @@ export function PrioritiesPage(): ReactNode {
   // of the commit, so the going reads the render React commits.
   const writtenNow = useRef(written);
   writtenNow.current = written;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `written` is the trigger, not a read; a change to false finds no share owed, since the change to true ended them all and the table's New priority adds none
+  // `written` is the trigger, not a read; a change to false finds no share owed, since the change
+  // to true ended them all and the table's New priority adds none.
   useEffect(() => {
     if (owedLandings.current === 0) return;
     owedLandings.current = 0;
     landingDrops.current += 1;
     if (!emptyHeldFocus.current || !focusLost()) return;
     const opener = newPriorityActionIn(orderPanel.current);
-    if (opener !== null) landWhole(opener);
+    // The table's bar has read its first layout but draws it after this landing, and where it is
+    // laid out narrow New priority moves into More then: the landing is the reader's Add's, so it
+    // arms the bar for it, and the focus follows the action there (`armBarFor`).
+    if (opener !== null && landWhole(opener)) armBarFor(opener);
   }, [written]);
   if (priorities.isPending) return <LoadingSkeleton label="Loading priorities" />;
   if (priorities.isError)

@@ -1,3 +1,4 @@
+import { useFocusHandOff } from "@legion/design/hooks/useFocusHandOff";
 import { useQuery } from "@tanstack/react-query";
 import {
   memo,
@@ -12,7 +13,6 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { pageMarkBg, pageRowAct } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { MarkdownBody } from "../refs/MarkdownBody";
@@ -365,7 +365,7 @@ function HandoffData({ level, value }: { level: number; value: unknown }): React
     return (
       <ol className="flex min-w-0 list-decimal flex-col gap-1 pl-5" data-handoff-list="">
         {value.map((item, index) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: a list can hold one value twice, so an item's place is its identity
+          // A list can hold one value twice, so an item's place is its identity and its key.
           <li className="min-w-0" key={index}>
             <HandoffData level={level + 1} value={item} />
           </li>

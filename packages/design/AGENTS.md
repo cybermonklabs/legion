@@ -32,6 +32,12 @@ An app's own guide holds its product rules: Dispatch's are `packages/dispatch/AG
 - `components/focus-place.ts`: a component's own hand-off of a control a press takes out of it (`useFocusPlace`), armed by the reader's press at the component's root (`armOnPress`).
   `components/row-marker.ts` says what it treats as a row.
 
+- A delayed focus landing starts with the reader's act, not with a mount or stored data.
+  `components/reader-acts.ts` owns delayed landings and one-shot grants, `hooks/useFocusHandOff.ts` owns element-removal hand-offs and leaving watches, and `shell/roving.ts` owns the shared focus-leaving watch.
+  A later unrelated act or focus move expires permission, so a live update that then drops focus onto the body cannot revive it.
+  `components/narrow-bar.ts` distinguishes the reader's narrowing from another tab's or a live update's box resize.
+  `shell/native-anchoring.ts` shares each box's anchoring hold between the controls and an app's own place keepers.
+
 - `components/held-press.ts`: the hold on a control that cannot be pressed now: one whose press started a write or a read that is still out, a step with no page to go to (`StepButton.tsx`, `Pager.tsx`), or a control with nothing to do, such as Dispatch's Rename with no new name (`packages/dispatch/web/src/features/delivery/SessionGroupsEditor.tsx`) and Move with no epic staged (`packages/dispatch/web/src/features/project/issues-table-page.tsx`).
   A hold through a write's answer (`useHeldThroughAnswer`) keeps the armed hand-off of the press that started the write live (`holdHandOff`).
   A control held with nothing to do, before its press or once what answers its press has ended, keeps no press live (`components/focus-place.ts`).
