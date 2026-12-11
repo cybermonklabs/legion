@@ -885,7 +885,7 @@ echo "dev-stack: dev-oidc-issuer $ISSUER_URL" >&2
 # first start claims that address for this script (-claim-for $$), so the claim outlasts a restart
 # and no other stack's natsd takes the address while this one is down. Nothing removes the claim's
 # file: it names this script's process, so once this script has exited the address is free, and
-# the next claim on this machine sweeps the file (internal/testport's Claim).
+# the next claim on this machine sweeps the file (testport's Claim).
 #
 # start_natsd PORT MONITOR starts it on the client port PORT and, with --callout, the monitor port
 # MONITOR in place of callout_natsd_args's -1: -1 both at the start, and at a restart the ports it

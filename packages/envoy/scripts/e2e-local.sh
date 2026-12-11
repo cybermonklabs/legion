@@ -343,7 +343,7 @@ stop_nats() {
 # nats://<address>:<port>, the address and port that server reports; it fails otherwise. natsd
 # listens on a loopback address of its own (127.0.0.1 off Linux), which it names on the line that
 # names its port, so no client of another stack that claims its address the same way
-# (internal/testport's Claim) reaches it. It must never pass on another server: something already
+# (testport's Claim) reaches it. It must never pass on another server: something already
 # holding an E2E_NATS_PORT — a run left behind, or another program — greets a connection exactly as
 # ours would. On Linux such a stack holds 127.0.0.1 or an address of its own, never the one ours
 # claimed, while a program that claims nothing can bind any address; off Linux ours exits with
