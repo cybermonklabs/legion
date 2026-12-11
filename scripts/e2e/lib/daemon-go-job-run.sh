@@ -36,6 +36,8 @@ daemon_go_main() {
   mkdir -p "$out/artifacts" "$scratch/testpg" "$scratch/bin" "$scratch/nats"
   export LEGION_TESTPG_DIR="$scratch/testpg"
   export LEGION_TEST_PG_DSN='postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable'
+  export DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN"
+  export BROKER_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN"
   export LEGION_GO_JOB_ARTIFACTS="$out/artifacts"
   legion-testpg ensure
   local pg_bin pg_user rolsuper max_connections max_prepared_transactions

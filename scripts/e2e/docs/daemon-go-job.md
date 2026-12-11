@@ -6,6 +6,7 @@ The PostgreSQL server has the extensions installed by `legion-testpg`.
 The test role is a superuser.
 The server allows at most 1,030 connections and 10 prepared transactions.
 The Job checks these values and records them in `run.json`.
+The Job exports its PostgreSQL URL as `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, and `BROKER_TEST_DATABASE_URL`, as the daemon and Envoy tests expect.
 
 `LEGION_BUILD_JOB_SETTINGS` names an untracked JSON file with `bucket`, `labelDomain`, `managerKubeconfig`, `nodeSelector`, `owner` and `project`.
 The optional `namespace` defaults to `builds`.

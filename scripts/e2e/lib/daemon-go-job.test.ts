@@ -174,18 +174,20 @@ test("the client refuses a settings file missing a required key", () => {
 });
 
 test("the client refuses an unrelated environment variable", () => {
-  const result = run(
-    "--ref",
-    "HEAD",
-    "--step",
-    "packages/daemon:./internal/admit:TestExample",
-    "--env",
-    "HOME=/other",
-    "--out",
-    "/nonexistent"
-  );
-  expect(result.exitCode).toBe(2);
-  expect(result.stderr.toString()).toContain("invalid --env");
+  for (const name of ["HOME", "DISPATCH_TEST_DATABASE_URL", "BROKER_TEST_DATABASE_URL"]) {
+    const result = run(
+      "--ref",
+      "HEAD",
+      "--step",
+      "packages/daemon:./internal/admit:TestExample",
+      "--env",
+      `${name}=wrong`,
+      "--out",
+      "/nonexistent"
+    );
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr.toString()).toContain("invalid --env");
+  }
 });
 
 test("the client refuses a runner-owned environment name", () => {
@@ -1182,6 +1184,58 @@ esac`
   expect(JSON.parse(readFileSync(join(remote, "run.json"), "utf8")).env).toEqual({
     LEGION_EXAMPLE: "value with spaces",
   });
+});
+
+test("the runner exports its PostgreSQL to daemon, Dispatch and broker tests", () => {
+  const dir = scratch();
+  const bin = join(dir, "bin");
+  const out = join(dir, "out");
+  const remote = join(dir, "remote");
+  mkdirSync(bin);
+  mkdirSync(remote);
+  fakePostgres(bin);
+  writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  writeFileSync(
+    join(bin, "go"),
+    `#!/bin/bash
+if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi
+printf '%s\\n' "\${LEGION_TEST_PG_DSN-}" "\${DISPATCH_TEST_DATABASE_URL-}" "\${BROKER_TEST_DATABASE_URL-}" > "$LEGION_GO_JOB_ARTIFACTS/database-env.txt"
+echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"TestFake"}'
+`,
+    { mode: 0o755 }
+  );
+  writeFileSync(
+    join(bin, "gcloud"),
+    '#!/bin/bash\nshift 2; if [ "$1" = --recursive ]; then shift; cp -R "$1" "$2"; else cp "$1" "$2"; fi',
+    { mode: 0o755 }
+  );
+  const config = join(dir, "run.json");
+  writeFileSync(
+    config,
+    JSON.stringify({
+      env: {},
+      nats: false,
+      race: false,
+      timeout: "60m",
+      steps: [{ dir: "packages/daemon", packages: ["./internal/intake"], tests: ["TestFake"] }],
+    })
+  );
+  const result = Bun.spawnSync(["bash", runner, config, out, remote, join(dir, "work")], {
+    cwd: root,
+    env: {
+      ...process.env,
+      DISPATCH_TEST_DATABASE_URL: "",
+      BROKER_TEST_DATABASE_URL: "",
+      PATH: `${bin}:${process.env.PATH}`,
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  expect(result.exitCode).toBe(0);
+  const expected = "postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable";
+  expect(readFileSync(join(remote, "artifacts/database-env.txt"), "utf8")).toBe(
+    `${expected}\n${expected}\n${expected}\n`
+  );
 });
 
 test("an invalid PostgreSQL role or limit cannot produce a verdict", () => {
