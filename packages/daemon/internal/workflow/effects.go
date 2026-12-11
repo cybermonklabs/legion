@@ -668,7 +668,7 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 		begun.Readmission = readmissionIn(ctx, s.issue.Key)
 	}
 	if s.walk.Wait == record.StepWaitJoin {
-		return e.waitForJoin(ctx, tx, s, role, begun)
+		return e.prepareTaskBranch(ctx, tx, s, role, begun)
 	}
 	if role == "" {
 		return nil
@@ -704,12 +704,13 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 	return e.started(ctx, tx, s, role, sent, entry, marks)
 }
 
-// waitForJoin queues the join of the needs of s's task, the task_branch row of the attempt its step
-// waits for (record.TaskBranch, Walk.JoinAttempt), and keeps begun, what the start that waits would
-// have raised and told, on the task's row (record.Store.KeepWaitedStart), so the start after the
-// join raises the entry and tells the task this start would have. Nothing of the step starts: no
-// entry is raised, no start is counted or queued and no record of the step is written.
-func (e *Engine) waitForJoin(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart) error {
+// prepareTaskBranch queues preparation of s's task branch: the task_branch row of the join
+// attempt its step waits for (record.TaskBranch, Walk.JoinAttempt). It keeps begun, what the
+// waiting start would have raised and told, on the task's row (record.Store.KeepWaitedStart),
+// so the start after the join raises the entry and tells the task this start would have.
+// Nothing of the step starts: no entry is raised, no start is counted or queued and no record
+// of the step is written.
+func (e *Engine) prepareTaskBranch(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart) error {
 	issue, w := s.issue, s.walk
 	if err := e.enqueue(ctx, tx, issue.Key, record.TaskBranch{Generation: issue.Generation, Task: w.Task, Attempt: w.JoinAttempt}); err != nil {
 		return err

@@ -290,10 +290,10 @@ func TestAnIssueOfThisReleaseJudgesALaterPlanAsALaterVersion(t *testing.T) {
 // joins. Before that selection there is no recorded mode or prepared head.
 // Drive the real gate opening, not a fixture with JoinedHead already populated.
 //
-// Control: disable arrive's join check after selecting the mode. The fresh
+// Control: remove arrive's waitForJoin call after selecting the mode. The fresh
 // pre-implementation cases fail "a's first start did not wait for its branch read".
-// Remove its StepWaitNone guard instead, and the already-joining case counts two
-// attempts rather than one.
+// Remove that call's StepWaitNone guard instead, and the already-joining case counts
+// two attempts rather than one.
 func TestFirstStartOfAnOwnAttesterWaitsForItsPreparedHead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

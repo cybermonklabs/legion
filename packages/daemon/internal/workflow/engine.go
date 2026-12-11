@@ -4696,23 +4696,12 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 				w.TaskAttestations = run.TaskAttestations
 				s.plan.TaskAttestations = run.TaskAttestations
 				// moveTask judged the first start before this run's mode existed.
-				// Finalize the new own-attester head read now that the mode is known,
-				// without replacing a join that moveTask already arranged.
+				// Initialize the new own-attester head read now that the mode is known,
+				// without replacing a join that moveTask already arranged. waitForJoin
+				// keeps putScopeAt's plan snapshot current for startReady and the plan record.
 				if !wasAttesting && run.TaskAttestations && w.Wait == record.StepWaitNone && joinsNeeds(*w, issue.Key) {
-					since := e.now()
-					attempt, err := e.store.WaitForJoin(ctx, tx, issue.Key, issue.Generation, w.Task, since)
-					if err != nil {
+					if err := e.waitForJoin(ctx, tx, s); err != nil {
 						return "", record.Issue{}, err
-					}
-					w.Wait, w.WaitSince, w.JoinAttempt = record.StepWaitJoin, &since, attempt
-					// putScopeAt already refreshed the plan before the mode was selected.
-					// Keep its changed task current for startReady and the plan record.
-					for i := range s.plan.Tasks {
-						task := &s.plan.Tasks[i]
-						if task.Task == w.Task {
-							task.StepWait, task.StepWaitSince, task.JoinAttempt = w.Wait, w.WaitSince, w.JoinAttempt
-							break
-						}
 					}
 				}
 			}

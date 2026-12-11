@@ -434,8 +434,9 @@ func orderRank(p phase.Phase) int {
 // except that a task already left stays left. The issue's write keeps verifying over the done its
 // tasks derive (derivedStanding).
 //
-// Starts from waiting or stopped join their inputs before an agent starts.
-// Every other move clears the old wait. The issue's own state is derived from all its tasks.
+// Starts from waiting or stopped wait for their join where joinsNeeds requires it (waitForJoin).
+// Every other actual move clears the old wait; an unchanged place and state keep it.
+// The issue's own state is derived from all its tasks.
 func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase.Phase, place record.TaskPlace, state record.TaskState) error {
 	issue, w := &s.issue, &s.walk
 	own := ownStateOf(to)
@@ -461,12 +462,9 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 		w.Place, w.State, w.HoldOriginUnknown, w.Wait, w.WaitSince = place, state, false, record.StepWaitNone, nil
 		s.run = record.StepRef{}
 		if starts && joinsNeeds(*w, issue.Key) {
-			since := e.now()
-			attempt, err := e.store.WaitForJoin(ctx, tx, issue.Key, issue.Generation, w.Task, since)
-			if err != nil {
+			if err := e.waitForJoin(ctx, tx, s); err != nil {
 				return err
 			}
-			w.Wait, w.WaitSince, w.JoinAttempt = record.StepWaitJoin, &since, attempt
 		}
 	}
 	if own != record.IssueStateNone {
@@ -485,6 +483,29 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 		return err
 	}
 	issue.Running = running
+	return nil
+}
+
+// waitForJoin writes that s's task waits for a new join attempt and keeps the wait fields on
+// its walk and its plan's task current (record.Store.WaitForJoin). Its callers choose when to
+// wait: moveTask after a start from waiting or stopped, and arrive after selecting the run's
+// attestation mode. It reads no plan: putScopeAt refreshes the moved task's plan before arrive
+// selects that mode, and startReady uses that snapshot after the arrival.
+func (e *Engine) waitForJoin(ctx context.Context, tx pgx.Tx, s *TaskScope) error {
+	issue, w := s.issue, &s.walk
+	since := e.now()
+	attempt, err := e.store.WaitForJoin(ctx, tx, issue.Key, issue.Generation, w.Task, since)
+	if err != nil {
+		return err
+	}
+	w.Wait, w.WaitSince, w.JoinAttempt = record.StepWaitJoin, &since, attempt
+	for i := range s.plan.Tasks {
+		task := &s.plan.Tasks[i]
+		if task.Task == w.Task {
+			task.StepWait, task.StepWaitSince, task.JoinAttempt = w.Wait, w.WaitSince, w.JoinAttempt
+			break
+		}
+	}
 	return nil
 }
 
