@@ -277,8 +277,8 @@ function sublistAt(item: Item, at: number, original: (offset: number) => number)
  *  item at the first level ends its list, the blocks after the list stood outside it, since the
  *  empty item held none of them; once its marker goes, a block at or past the content column of
  *  the item before would go on with that item, so each moves to the list's own column, where the
- *  editor writes it, as Tab keeps blocks out of the item it makes the list's last
- *  (`keepBlocksOut`). */
+ *  editor writes it (`keepBlocksOut`), as Tab and Shift+Tab keep blocks out of the item they make
+ *  a list's last (`shiftBlocksOut` in `textarea-list-move.ts`). */
 function emptyItemEdit(
   text: string,
   start: number,
@@ -423,9 +423,9 @@ function escapeChangesBlocks(markdown: string, at: number): boolean {
  *  number's `.` or `)`, changes them, the backslash goes there, as the editor's writer escapes a
  *  line that would read otherwise (`lineReadsAsText` in
  *  `packages/envoy/internal/dispatch/pmdoc/escape.go`). A line that read as that block before the
- *  key keeps it, as a heading or a quote on the marker line does: the editor's Enter splits a
- *  heading into two headings and a quote's words inside the quote, and keeps the syntax typed
- *  there as syntax. Undefined where the line reads as it read before the key, or as words, as
+ *  key keeps it, as the editor keeps the syntax typed there as syntax; in a heading or a quote on
+ *  the marker line, whose words start past its syntax, the key splits the block inside the item
+ *  (`markerLineBlock`). Undefined where the line reads as it read before the key, or as words, as
  *  where its words before `cut` open with none of the characters that open a block. */
 function leftLineEscape(
   text: string,
@@ -572,7 +572,7 @@ function continuationEscape(
   const wordsAt = at + indent.indentEnd;
   const inWords = blockSyntaxEscape(line.slice(indent.indentEnd));
   const span = inWords === undefined ? undefined : codeSpanAt(text, nodes, wordsAt);
-  const escape =
+  const escapeEdits =
     span !== undefined
       ? newItemCodeSpan(text, span, wordsAt).edits
       : inWords === undefined
@@ -585,10 +585,10 @@ function continuationEscape(
     indent.indent < contentIndent(head) ||
     indent.indent + shift < itemColumn + 4
   ) {
-    return escape.length === 0 ? undefined : { edits: escape };
+    return escapeEdits.length === 0 ? undefined : { edits: escapeEdits };
   }
   const placed = { end: wordsAt, start: at + indent.prefixEnd, text: " ".repeat(itemColumn) };
-  return { edits: [placed, ...escape], line: at };
+  return { edits: [placed, ...escapeEdits], line: at };
 }
 
 /** The item the newline key acts on with the caret at `caret`, as `caretLineItem` reads it, with
@@ -659,6 +659,51 @@ function tableRowAt(text: string, nodes: readonly Block[], line: number): boolea
   return false;
 }
 
+/** The heading or the quote that opens the item whose marker `head` reads, on its marker line,
+ *  which starts at `start`: `first`, the item's first block, where it is a heading written with
+ *  `#` or a quote whose first block is a paragraph, and its words start on that line. The Proof
+ *  editor's Enter in such a block splits it inside the item (`listNewlineEdit`). It gives where
+ *  those words start and end (`words`, `end`), their nodes (`nodes`), the run of `#` that opens a
+ *  heading (`hashes`, undefined for a quote), and what goes before a later line of the item's
+ *  content (`prefix`): the line's quotes, then spaces up to the item's content column, and one
+ *  more after a last quote with no space after it, which CommonMark reads as that space.
+ *  `original` maps an offset of the source `first` was parsed from onto `text`. Undefined for any
+ *  other block, and for a heading underlined on a later line. */
+function markerLineBlock(
+  text: string,
+  first: Block | undefined,
+  start: number,
+  head: ListMarker,
+  original: (offset: number) => number
+) {
+  const quoted = first?.type === "blockquote" ? first.children[0] : undefined;
+  const nodes =
+    first?.type === "heading"
+      ? first.children
+      : quoted?.type === "paragraph"
+        ? quoted.children
+        : undefined;
+  const opening = nodes?.[0]?.position?.start.offset;
+  const closing = nodes?.at(-1)?.position?.end.offset;
+  const blockStart = first?.position?.start.offset;
+  if (
+    nodes === undefined ||
+    opening === undefined ||
+    closing === undefined ||
+    blockStart === undefined
+  ) {
+    return undefined;
+  }
+  const words = original(opening);
+  if (words > lineEndAt(text, start)) return undefined;
+  const hashes =
+    first?.type === "heading" ? /^#+/.exec(text.slice(original(blockStart)))?.[0] : undefined;
+  if (first?.type === "heading" && hashes === undefined) return undefined;
+  const indent = contentIndent(head) + (head.needsQuoteSpace ? 1 : 0);
+  const prefix = `${text.slice(start, start + head.prefixEnd)}${" ".repeat(indent)}`;
+  return { end: original(closing), hashes, nodes, prefix, words };
+}
+
 /** What the newline key does with the caret on a list item's line, its own or a later line of one
  *  of its paragraphs, lazy or indented (`newlineItem`), as the Proof editor's Enter does at the
  *  same place, where the editor has no place before the item's words (`itemPlace`), nor in a later
@@ -695,9 +740,13 @@ function tableRowAt(text: string, nodes: readonly Block[], line: number): boolea
  *  caret are gone, as `-` under a paragraph's line, which underlines a heading, `-|-` under a
  *  line that holds a `|`, which makes the two a table, or `#` after a marker, a backslash goes
  *  before its words, judged with the lines before it; a line that read as that block before the
- *  key, as a heading or a quote on the marker line, keeps it (`leftLineEscape`). At the start of
- *  the marker line's words, the new item takes all of them, a task's box with them, and the item
- *  left before the caret gets the empty box, but where the box stood alone on the line. Where the
+ *  key keeps it (`leftLineEscape`). Under the new item's first line, the words after the caret,
+ *  the paragraph's next line can read as a table's delimiter row where under the whole line,
+ *  which held more cells, it read as none, as `-|-` under `x | y`, the end of `a | x | y`: a
+ *  backslash goes before its first character too, judged in the text as the key writes it, so
+ *  GFM reads the new item's words as a paragraph. At the start of the marker line's words, the
+ *  new item takes all of them, a task's box with them, and the item left before the caret gets
+ *  the empty box, but where the box stood alone on the line. Where the
  *  line that item leaves holds nothing after its marker and opens right after a paragraph
  *  (`lineParagraph`), which an item with nothing after its marker cannot interrupt, nor a line of
  *  markers that ends with one, as where markers share the line, a blank line goes before it
@@ -766,6 +815,20 @@ function tableRowAt(text: string, nodes: readonly Block[], line: number): boolea
  *  runs of both, the span keeps its fence and its code goes on the new item's first line as GFM
  *  reads it, each line ending in it written as one space and each column of a later line past
  *  its containers' kept, so GFM reads the editor's code span there (`newItemCodeSpan`).
+ *  In a heading written with `#` or a quote that opens the item on its marker line, with words
+ *  there (`markerLineBlock`), the key splits the block inside the item, as the editor's Enter
+ *  does, and starts no item: the words after the caret go on the item's next line, at its content
+ *  column, as a heading of the same level, or as the quote's next paragraph after a line of
+ *  nothing but its `>`, where block syntax they open with takes a backslash
+ *  (`blockSyntaxEscape`). The caret ends at their start, past the marks that open again there,
+ *  or before the blanks kept before them: a heading keeps every blank, a quote fewer than four
+ *  spaces, which make no code. A caret at the start of the block's words, or before them, stands
+ *  there, and at the start of a heading's words the heading moves whole to the next line and the
+ *  marker line keeps nothing after its marker (`emptied`), as the editor puts an empty paragraph
+ *  before it, and the caret stays at the start of its words. At the end of a
+ *  heading's words, before a closing run of `#` too, the key starts a new item, as the editor's
+ *  Enter does; at the end of a quote's words the quote's next paragraph is empty. The item's later
+ *  lines stay where they are.
  *  An empty item, one that holds nothing beyond its marker line, is `emptyItemEdit`'s. Undefined
  *  on a row of a GFM table the item holds, its marker line included where the table starts
  *  there, which is no line of the item's words: there the newline is the browser's own, as in a
@@ -776,7 +839,7 @@ function tableRowAt(text: string, nodes: readonly Block[], line: number): boolea
 export function listNewlineEdit(text: string, caret: number): NewlineEdit | undefined {
   const located = newlineItem(text, caret);
   if (located === undefined) return undefined;
-  const { found, head, lead, nodes, offset, original, paragraph, start } = located;
+  const { found, head, lead, offset, original, paragraph, start } = located;
   const itemEnd = found.item.position?.end.offset;
   if (itemEnd === undefined) return undefined;
   const end = original(itemEnd);
@@ -796,11 +859,18 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
   const words = head.at + head.token.length + head.padding.length;
   // A bare marker gets the space after it that typing into the new item needs.
   const padding = head.padding === "" ? " " : head.padding;
-  const { marks, place } = splitMarks(
-    text,
-    nodes,
-    unitEdge(text, nodes, offset, lineEndAt(text, offset))
-  );
+  // A heading or a quote that opens the item on its marker line (`markerLineBlock`): the caret
+  // stands in its words, at their start where it stands before them, as the editor's caret does.
+  const opened = markerLineBlock(text, paragraph, start, head, original);
+  const nodes = opened?.nodes ?? located.nodes;
+  const caretAt = Math.max(offset, opened?.words ?? offset);
+  const marked = splitMarks(text, nodes, unitEdge(text, nodes, caretAt, lineEndAt(text, caretAt)));
+  const { marks } = marked;
+  // At the start of a heading's words the editor's Enter puts an empty paragraph before the
+  // heading, inside the item: the heading moves whole to the next line, and the marker line keeps
+  // nothing after its marker (`emptied`).
+  const headingStart = opened?.hashes !== undefined && marked.place <= opened.words;
+  const place = headingStart ? words : marked.place;
   // The caret stands on a marker line that holds nothing after the marker but maybe a task's box,
   // of an item that holds more, but no words that open on a later line: where it holds such words,
   // the caret stands at their start (`newlineItem`), and the split is in them, as anywhere else in
@@ -829,7 +899,15 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
   // closing delimiter of a mark that goes on past that line, as a link's title or destination on
   // the next line, the line where the mark ends, so the mark stays whole in the item.
   const lineEnd = lineEndAt(text, place);
-  const atEnd = /^[ \t]*$/.test(text.slice(place, lineEnd));
+  // Past a heading's words, the closing run of `#` after them included, which is no word of it,
+  // the caret stands at their end, as the editor's does.
+  const atEnd =
+    /^[ \t]*$/.test(text.slice(place, lineEnd)) ||
+    (opened?.hashes !== undefined && place >= opened.end);
+  // The heading or the quote the key splits inside the item, as the editor's Enter does in its
+  // words, at the end of a quote's words too; at the end of a heading's words that Enter starts a
+  // new item, as at the end of an item's paragraph.
+  const block = opened?.hashes !== undefined && atEnd ? undefined : opened;
   // Whether the words the key splits, a paragraph's or a heading's, go on past the split's line:
   // a backslash right before the line's end is a hard break only there, as in a heading underlined
   // on a later line, and a word at the end of their last line (`closingPlace`).
@@ -855,7 +933,19 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     emptied && followsParagraph(text, head, lineParagraph(found, original))
       ? quotedBlankLine(text, start, head)
       : "";
-  const newMarker = `\n${lead}${token}${padding}`;
+  // A heading goes on as a heading of its level on the item's next line, but where it moves whole
+  // (`headingStart`), and a quote's words as the quote's next paragraph, after a line of nothing
+  // but its `>`. The words after the caret open that line, after what GFM reads before them
+  // there (`opener`).
+  const blockOpener =
+    block === undefined || headingStart
+      ? ""
+      : block.hashes === undefined
+        ? `>\n${block.prefix}> `
+        : `${block.hashes} `;
+  const newMarker =
+    block === undefined ? `\n${lead}${token}${padding}` : `\n${block.prefix}${blockOpener}`;
+  const opener = block === undefined ? `${token}${padding}` : "> ";
   const column = head.baseColumn + head.indent;
   const edits: SourceEdit[] = [];
   // The edits of the line the split leaves before its marker's end, which come first.
@@ -868,7 +958,7 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
   // the quotes and indent on a later line.
   const lineWordsAt = (at: number) => {
     const from = lineStart(text, at);
-    if (from === start) return words;
+    if (from === start) return block?.words ?? words;
     return from + indentation(text.slice(from, at), found.quotes).indentEnd;
   };
   // The padding that sets the new item's content column: the new marker's own, and the blanks
@@ -882,6 +972,9 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
   let placedLine: number | undefined;
   // Where the split mark opens again on a later line.
   let reopen: number | undefined;
+  // Where the words start on the paragraph's line under the new item's first line, which can read
+  // as a table's delimiter row there though it read as none before the key (`tableRowAt`).
+  let row: number | undefined;
   // The escape of the words the new item's content opens with, which GFM would read as block
   // syntax there (`blockSyntaxEscape`, `continuationEscape`), or how a code span they open with is
   // written so that its fence opens no fenced code there (`newItemCodeSpan`).
@@ -956,10 +1049,12 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     // A blank marker line's own box, if any, goes on to the new item's line, after its marker, and
     // the line left is a plain empty item (`emptied`), as the editor's Enter in a task's empty
     // first paragraph moves the item's box and all it holds to the new item and leaves an empty
-    // item.
+    // item. A quote's next paragraph goes right after the line, where the quote's words end.
     const { place: split, sublist } = blankMarkerLine
       ? { place: words, sublist: undefined }
-      : newItemPlace(text, head, end, found.quotes, lineEnd);
+      : block !== undefined
+        ? { place: lineEnd, sublist: undefined }
+        : newItemPlace(text, head, end, found.quotes, lineEnd);
     // Before a sublist whose first item cannot interrupt a paragraph (`newItemPlace`), and which
     // CommonMark reads as the item's list after its words (`sublistAt`), the new marker takes that
     // item's marker on its line, in place of the line break, the blank lines and that line's
@@ -1039,7 +1134,9 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     // but where the box stood alone on it (`emptied`).
     const line = `${emptied ? "" : emptyBox}${newMarker}`;
     edits.push({ end: words, start: words, text: line });
-    lineCaret = boxEnd + blank.length + line.length + afterOpeners(text, nodes, boxEnd) - boxEnd;
+    // A heading that moves whole keeps the caret at the start of its words (`headingStart`).
+    const wordsAt = afterOpeners(text, nodes, block?.words ?? boxEnd);
+    lineCaret = boxEnd + blank.length + line.length + wordsAt - boxEnd;
   } else {
     // The editor's caret stands before the blanks after it, at the start of the new item's
     // words, so the blanks go after the new marker, and after a task's new box, and the caret
@@ -1123,9 +1220,16 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     const paddingEnd = /^[ \t]*/.exec(blanks)?.[0].length ?? 0;
     const widened = `${padding}${blanks.slice(0, paddingEnd)}`;
     const widens =
-      box === null && markerWidth(token, widened, column) > markerWidth(token, padding, column);
+      box === null &&
+      block === undefined &&
+      markerWidth(token, widened, column) > markerWidth(token, padding, column);
     if (widens) newPadding = widened;
-    const kept = box !== null || widens ? blanks : blanks.slice(paddingEnd);
+    // A heading keeps every blank as words; a quote's next paragraph keeps the spaces it opens
+    // with where fewer than four, which make no code there.
+    const blockKeeps =
+      block !== undefined &&
+      (block.hashes !== undefined || /^ {0,3}$/.test(blanks.slice(0, paddingEnd)));
+    const kept = box !== null || widens || blockKeeps ? blanks : blanks.slice(paddingEnd);
     const left = breakAt === undefined ? text.slice(cut, place) : "";
     const leftEnd = `${backslash}${codeBreak}${closers}${left}`;
     // A task's box alone on the marker line goes on to the new item with the words that open on
@@ -1156,10 +1260,10 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     // first line (`newItemCodeSpan`).
     let codeOpen = inner?.code ? inner.open : "";
     const outerOpeners = openers.slice(0, openers.length - codeOpen.length);
-    if (inner?.code && outerOpeners === "" && box === null) {
+    if (inner?.code && outerOpeners === "" && box === null && block?.hashes === undefined) {
       const opens = `${inner.open}${text.slice(resume, lineEnd)}`;
       const span =
-        blockSyntaxEscape(opens, `${token}${padding}`) === undefined
+        blockSyntaxEscape(opens, opener) === undefined
           ? undefined
           : codeSpanAt(text, nodes, inner.start);
       if (span !== undefined) {
@@ -1181,19 +1285,28 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     // only spaces and tabs, widen the new marker's padding or go (`blockSyntaxEscape`). A code
     // span they open with whose fence would open fenced code is written so it does not, in place
     // of the backslash (`newItemCodeSpan`).
-    if (inner === undefined && box === null) {
-      const at = blockSyntaxEscape(text.slice(resume, lineEnd), `${token}${padding}${kept}`);
+    if (inner === undefined && box === null && block?.hashes === undefined) {
+      const at = blockSyntaxEscape(text.slice(resume, lineEnd), `${opener}${kept}`);
       if (at !== undefined) {
         const span = codeSpanAt(text, nodes, resume);
         if (span === undefined) escapes.push({ end: resume + at, start: resume + at, text: "\\" });
         else escapes.push(...newItemCodeSpan(text, span, resume).edits);
       }
     }
+    // The paragraph's next line goes on in the new item under its first line, the words after the
+    // split; a row of a table GFM read before the key stays one.
+    const next = text.indexOf("\n", lineEnd) + 1;
+    if (table !== undefined && goesOn && !tableRowAt(text, table.children, next)) {
+      row = next + indentation(text.slice(next, lineEndAt(text, next)), found.quotes).indentEnd;
+    }
   }
-  const shift = markerWidth(token, newPadding, column) - head.width;
-  const blankLine = atEnd && joinedEnd === undefined && placedLine === undefined;
-  const after = placedLine ?? joinedEnd ?? lineEnd;
-  shiftLaterLines(text, head, end, shift, found.quotes, edits, blankLine, after);
+  // A split inside a heading or a quote starts no item, so the item's later lines stay.
+  if (block === undefined) {
+    const shift = markerWidth(token, newPadding, column) - head.width;
+    const blankLine = atEnd && joinedEnd === undefined && placedLine === undefined;
+    const after = placedLine ?? joinedEnd ?? lineEnd;
+    shiftLaterLines(text, head, end, shift, found.quotes, edits, blankLine, after);
+  }
   if (bullet !== undefined) {
     // The later items of the list take the other bullet too, so they stay in it.
     const items = found.list.children;
@@ -1221,6 +1334,20 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     edits.push(...added);
     edits.sort((a, b) => a.start - b.start);
   }
-  const joined = joinEdits(text, edits[0].start, edits[edits.length - 1].end, edits);
+  let joined = joinEdits(text, edits[0].start, edits[edits.length - 1].end, edits);
+  // Judged in the text as the key writes it, where no edit takes it in, as one that puts a code
+  // span on the new item's first line can (`newItemCodeSpan`), the line under that first line
+  // reads as a table's row only as its delimiter row, under a header row of as many cells: `-|-`
+  // under `x | y`, the end of `a | x | y`. A backslash goes before its first character, as on the
+  // line the split leaves (`leftLineEscape`), so GFM reads the new item's words as a paragraph.
+  if (row !== undefined && !edits.some((edit) => edit.start <= row && row < edit.end)) {
+    const after = `${text.slice(0, joined.start)}${joined.replacement}${text.slice(joined.end)}`;
+    const line = lineStart(after, joined.map(row));
+    if (tableRowAt(after, fromMarkdown(after, TABLES).children, line)) {
+      edits.push({ end: row, start: row, text: "\\" });
+      edits.sort((a, b) => a.start - b.start);
+      joined = joinEdits(text, edits[0].start, edits[edits.length - 1].end, edits);
+    }
+  }
   return { caret: lineCaret, end: joined.end, start: joined.start, text: joined.replacement };
 }

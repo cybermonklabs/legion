@@ -1,10 +1,11 @@
 /**
  * The newline key on a list item's line, as the Proof editor's Enter acts there: at the end of
  * the line, inside its words and at their start; the block syntax it escapes in the words it puts
- * first in the new item, and the blocks the line it leaves keeps; the backslash it keeps at a
- * paragraph's end; where it stays the browser's, a table's row among those places; after item
- * 999999999; a list written with it and Tab; its one native command; and a box that takes no
- * typing. The key's other cases are in the `textarea-list-newline-*.test.ts` suites.
+ * first in the new item and in the line it leaves; a heading or a quote on the marker line, which
+ * it splits inside the item; the backslash it keeps at a paragraph's end; where it stays the
+ * browser's, a table's row among those places; after item 999999999; a list written with it and
+ * Tab; its one native command; and a box that takes no typing. The key's other cases are in the
+ * `textarea-list-newline-*.test.ts` suites.
  */
 
 import { expect, test } from "bun:test";
@@ -1424,41 +1425,110 @@ for (const [before, after, runs, typed] of [
   });
 }
 
-// A line the key leaves keeps the block it read as before the key, a heading or a quote on the
-// marker line, with no backslash: the editor's Enter keeps a heading a heading and a quote a quote,
-// and keeps the syntax typed there as syntax. GFM reads the item left with that block and the words
-// before the caret, and the new item with the words after it (`blocks`). The editor's Enter there
-// keeps one item where the box splits it: it splits a heading into two headings and a quote's words
-// into two paragraphs inside the quote, and before a heading's words it puts an empty paragraph
-// before the heading. `|` marks the caret, before the key and after it.
-for (const [before, after, blocks] of [
-  ["- # Title| more", "- # Title\n- | more", [["heading 1: Title"], ["more"]]],
-  ["- ## Plan |today", "- ## Plan \n- |today", [["heading 2: Plan"], ["today"]]],
-  ["1. # Heading |words", "1. # Heading \n2. |words", [["heading 1: Heading"], ["words"]]],
-  ["- # |Title", "- # \n- |Title", [["heading 1: "], ["Title"]]],
-  ["- > a |b", "- > a \n- |b", [["quote: a"], ["b"]]],
+// In a heading or a quote that opens an item on its marker line, the newline key does what the
+// editor's Enter does there: it splits the block inside the item and starts no item. A heading goes
+// on as a heading of its level on the item's next line, at the item's content column, with the
+// words after the caret, at the first level, in a numbered item and in a sublist item. At the start
+// of its words the heading moves whole to that line, where the editor puts an empty paragraph
+// before it, which GFM reads as nothing; at their end, before a closing run of `#` too, the key
+// starts a new item, as the editor's Enter does. A quote's words after the caret go on as its next
+// paragraph, after a line of nothing but its `>`, at the start and at the end of its words too,
+// where the editor's empty paragraph reads as nothing, and before a line its paragraph goes on
+// with; words that would read as block syntax there take a backslash. GFM reads the item's blocks
+// as it reads the editor's stored Markdown (`blocks`), and so after `Zed` typed at the caret
+// (`typed`). `|` marks the caret, before the key and after it.
+for (const [before, after, blocks, typed] of [
+  [
+    "- # Title |more",
+    "- # Title \n  # |more",
+    [["heading 1: Title", "heading 1: more"]],
+    [["heading 1: Title", "heading 1: Zedmore"]],
+  ],
+  [
+    "- # Title| more",
+    "- # Title\n  # | more",
+    [["heading 1: Title", "heading 1: more"]],
+    [["heading 1: Title", "heading 1: Zed more"]],
+  ],
+  [
+    "- ## Plan |today",
+    "- ## Plan \n  ## |today",
+    [["heading 2: Plan", "heading 2: today"]],
+    [["heading 2: Plan", "heading 2: Zedtoday"]],
+  ],
+  [
+    "1. # Heading |words",
+    "1. # Heading \n   # |words",
+    [["heading 1: Heading", "heading 1: words"]],
+    [["heading 1: Heading", "heading 1: Zedwords"]],
+  ],
+  [
+    "- Alpha\n  - # Title |more",
+    "- Alpha\n  - # Title \n    # |more",
+    [
+      ["Alpha", "list"],
+      ["heading 1: Title", "heading 1: more"],
+    ],
+    [
+      ["Alpha", "list"],
+      ["heading 1: Title", "heading 1: Zedmore"],
+    ],
+  ],
+  ["- # |Title", "- \n  # |Title", [["heading 1: Title"]], [["heading 1: ZedTitle"]]],
+  ["- # Title|", "- # Title\n- |", [["heading 1: Title"], []], [["heading 1: Title"], ["Zed"]]],
+  ["- # Title| #", "- # Title #\n- |", [["heading 1: Title"], []], [["heading 1: Title"], ["Zed"]]],
+  ["- > a |b", "- > a \n  >\n  > |b", [["quote: a / b"]], [["quote: a / Zedb"]]],
+  ["1. > a |b", "1. > a \n   >\n   > |b", [["quote: a / b"]], [["quote: a / Zedb"]]],
+  [
+    "- Alpha\n  - > a |b",
+    "- Alpha\n  - > a \n    >\n    > |b",
+    [["Alpha", "list"], ["quote: a / b"]],
+    [["Alpha", "list"], ["quote: a / Zedb"]],
+  ],
+  ["- > a b|", "- > a b\n  >\n  > |", [["quote: a b"]], [["quote: a b / Zed"]]],
+  ["- > |a b", "- > \n  >\n  > |a b", [["quote: a b"]], [["quote: Zeda b"]]],
+  [
+    "- > a b|\n  > c",
+    "- > a b\n  >\n  > |\n  > c",
+    [["quote: a b / c"]],
+    [["quote: a b / Zed\nc"]],
+  ],
+  ["- > a |- b", "- > a \n  >\n  > |\\- b", [["quote: a / - b"]], [["quote: a / Zed- b"]]],
 ] as const) {
-  test(`the newline key keeps the block the line it leaves read as: ${JSON.stringify(before)}`, () => {
+  test(`the newline key splits a heading or a quote inside its item: ${JSON.stringify(before)}`, () => {
     const caret = after.indexOf("|");
     const text = after.replace("|", "");
     expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toEqual({ caret, text });
     expect(itemBlocks(text)).toEqual(blocks);
+    expect(itemBlocks(typeZed(text, caret))).toEqual(typed);
   });
 }
 
 // The line the key leaves can read as a table's delimiter row under a line that holds a `|`, which
 // GFM would read with it as a table, where both were words of one paragraph: `-|-`, `:-|-:` and
 // `|-|-|`, at the caret, and where a hard break ended the line, for a caret at its end and at the
-// start of the next line. A backslash escapes its first character, as the editor's writer escapes a
-// line that would read so, and GFM reads both lines as the item's words, in no table (`blocks`), as
-// the editor's items hold them. `^` marks the caret, before the key and after it, since `|` is a
-// table's.
+// start of the next line. So can the paragraph's next line under the new item's first line, the
+// words after the caret, where it read as none under the whole line, which held more cells:
+// `-|-` under `x | y`, the end of `a | x | y`, before the next item, in a numbered item and in a
+// quote, `:-|-:` there too, and `-|-` under `b | c` with no item after it. A backslash escapes its
+// first character, as the editor's writer escapes a line that would read so, and GFM reads both
+// lines as the item's words, in no table (`blocks`), as the editor's items hold them. `^` marks the
+// caret, before the key and after it, since `|` is a table's.
 for (const [before, after, blocks] of [
   ["- a | b\n  -|-^x", "- a | b\n  \\-|-\n- ^x", [["a | b\n-|-"], ["x"]]],
   ["- a | b\n  :-|-:^x", "- a | b\n  \\:-|-:\n- ^x", [["a | b\n:-|-:"], ["x"]]],
   ["- a | b\n  |-|-|^x", "- a | b\n  \\|-|-|\n- ^x", [["a | b\n|-|-|"], ["x"]]],
   ["- a | b\n  -|-\\^\n  x", "- a | b\n  \\-|-\n- ^\n  x", [["a | b\n-|-"], ["x"]]],
   ["- a | b\n  -|-\\\n  ^x", "- a | b\n  \\-|-\n- ^x", [["a | b\n-|-"], ["x"]]],
+  [
+    "- a | ^x | y\n  -|-\n- Bravo",
+    "- a | \n- ^x | y\n  \\-|-\n- Bravo",
+    [["a |"], ["x | y\n-|-"], ["Bravo"]],
+  ],
+  ["- a | ^b | c\n  -|-", "- a | \n- ^b | c\n  \\-|-", [["a |"], ["b | c\n-|-"]]],
+  ["1. a | ^x | y\n   -|-", "1. a | \n2. ^x | y\n   \\-|-", [["a |"], ["x | y\n-|-"]]],
+  ["> - a | ^x | y\n>   -|-", "> - a | \n> - ^x | y\n>   \\-|-", [["a |"], ["x | y\n-|-"]]],
+  ["- a | ^x | y\n  :-|-:", "- a | \n- ^x | y\n  \\:-|-:", [["a |"], ["x | y\n:-|-:"]]],
 ] as const) {
   test(`the newline key leaves no table delimiter row: ${JSON.stringify(before)}`, () => {
     const caret = after.indexOf("^");
