@@ -14,6 +14,7 @@ import {
   type GfmItem,
   gfmItems,
   gfmTree,
+  itemWords,
   type MarkdownNode,
 } from "../../__tests__/markdown-list-items";
 import { itemRuns, listBlocks, pressNewline, type Run, typeZed } from "./textarea-list-fixture";
@@ -1562,31 +1563,107 @@ for (const [later, laterItems] of [
   }
 }
 
-// Where blank lines and then a paragraph follow the box, the editor's new task holds that paragraph
-// after its empty first one, and the server writes it as the item's words, with no box and no blank
-// line: `- more`. So the new item takes the paragraph on its own marker line, the box and the blank
-// lines gone, wherever the caret stands on the box's line, and the caret ends before its words,
-// where the editor's caret stands before them. GFM reads the editor's items after the key; `Zed`
-// typed at the caret joins the paragraph's words, where the editor keeps it a paragraph of its own
-// before them: difference (3). `|` marks the caret after the key.
-for (const at of [25, 28, 29, 30, 33]) {
-  test(`the newline key on a task's box alone on its marker line before a blank line takes the later paragraph to the new item's line: at ${at}`, () => {
-    const before = "- [ ] Zero\n  - [ ] Alpha\n  - [x] \n\n    more\n- [x] Bravo";
-    const after = "- [ ] Zero\n  - [ ] Alpha\n  - \n  - |more\n- [x] Bravo";
-    const caret = after.indexOf("|");
-    const text = after.replace("|", "");
-    expect(pressNewline(before, at)).toEqual({ caret, text });
-    const items = (words: string): readonly GfmItem[] => [
-      ["Zero", null, 1, false],
-      ["Alpha", "Zero", 2, false],
-      ["", "Zero", 2, null],
-      [words, "Zero", 2, null],
-      ["Bravo", null, 1, true],
-    ];
-    expect(gfmItems(text)).toEqual(items("more"));
-    expect(itemRuns(text)).toEqual(plainRuns(items("more")));
-    expect(gfmItems(typeZed(text, caret))).toEqual(items("Zedmore"));
-  });
+/** The items GFM reads where the newline key left a plain empty item before a task's box in the
+ *  sublist under `Zero`: the item that keeps the box holds `words`. */
+function sublistItems(words: string, checked: boolean | null): readonly GfmItem[] {
+  return [
+    ["Zero", null, 1, false],
+    ["Alpha", "Zero", 2, false],
+    ["", "Zero", 2, null],
+    [words, "Zero", 2, checked],
+    ["Bravo", null, 1, true],
+  ];
+}
+
+/** The items GFM reads where the newline key left a plain empty item before a task's box at the
+ *  first level: the item that keeps the box holds `words`. */
+function firstLevelItems(words: string, checked: boolean | null): readonly GfmItem[] {
+  return [
+    ["", null, 1, null],
+    [words, null, 1, checked],
+  ];
+}
+
+// Where blank lines and then a paragraph follow the box, they stay as they are, as any later block
+// does: wherever the caret stands on the box's line, the line left is a plain empty item, and the
+// new item keeps the box's line, the blank lines and the paragraph as they were written, with the
+// caret after the box. The editor's new task holds that paragraph after an empty first one, which
+// Markdown cannot write, and its stored Markdown drops the box and the blank lines, as `- more`,
+// where GFM reads the box alone as words: difference (3). `Zed` typed after the box's space is the
+// task's words, with the paragraph after them in the same item, as the editor holds them; after a
+// box with no space, `Zed` joins the box's words, as it did before the key. GFM reads the items
+// after the key and once `Zed` is typed (`items`): the item that keeps the box holds the words
+// `kept` after the key, and `typed` with the box `checked` once `Zed` is typed, and the paragraph
+// after them (`blockWords`). `|` marks the caret after the key.
+for (const [before, carets, after, items, [kept, typed, checked]] of [
+  [
+    "- [ ] Zero\n  - [ ] Alpha\n  - [x] \n\n    more\n- [x] Bravo",
+    [25, 26, 27, 28, 29, 30, 31, 32, 33],
+    "- [ ] Zero\n  - [ ] Alpha\n  - \n  - [x] |\n\n    more\n- [x] Bravo",
+    sublistItems,
+    ["[x]", "Zed", true],
+  ],
+  [
+    "- [ ] Zero\n  - [ ] Alpha\n  - [ ] \n\n    more\n- [x] Bravo",
+    [25, 26, 27, 28, 29, 30, 31, 32, 33],
+    "- [ ] Zero\n  - [ ] Alpha\n  - \n  - [ ] |\n\n    more\n- [x] Bravo",
+    sublistItems,
+    ["[ ]", "Zed", false],
+  ],
+  [
+    "- [ ] Zero\n  - [ ] Alpha\n  - [x]\n\n    more\n- [x] Bravo",
+    [25, 26, 27, 28, 29, 30, 31, 32],
+    "- [ ] Zero\n  - [ ] Alpha\n  - \n  - [x]|\n\n    more\n- [x] Bravo",
+    sublistItems,
+    ["[x]", "[x]Zed", null],
+  ],
+  [
+    "- [ ] Zero\n  - [ ] Alpha\n  - [x] \n\n\n    more\n- [x] Bravo",
+    [25, 26, 27, 28, 29, 30, 31, 32, 33],
+    "- [ ] Zero\n  - [ ] Alpha\n  - \n  - [x] |\n\n\n    more\n- [x] Bravo",
+    sublistItems,
+    ["[x]", "Zed", true],
+  ],
+  [
+    "- [x] \n\n  more",
+    [0, 1, 2, 3, 4, 5, 6],
+    "- \n- [x] |\n\n  more",
+    firstLevelItems,
+    ["[x]", "Zed", true],
+  ],
+  [
+    "1. [x] \n\n   more",
+    [0, 1, 2, 3, 4, 5, 6, 7],
+    "1. \n2. [x] |\n\n   more",
+    firstLevelItems,
+    ["[x]", "Zed", true],
+  ],
+  [
+    "> - [x] \n>\n>   more",
+    [0, 1, 2, 3, 4, 5, 6, 7, 8],
+    "> - \n> - [x] |\n>\n>   more",
+    firstLevelItems,
+    ["[x]", "Zed", true],
+  ],
+] as const) {
+  for (const at of carets) {
+    test(`the newline key on a task's box alone on its marker line keeps the blank lines and the paragraph after it: ${JSON.stringify(before)} at ${at}`, () => {
+      const caret = after.indexOf("|");
+      const text = after.replace("|", "");
+      expect(pressNewline(before, at)).toEqual({ caret, text });
+      expect(gfmItems(text)).toEqual(items(kept, null));
+      expect(itemRuns(text)).toEqual(plainRuns(items(kept, null)));
+      const zed = typeZed(text, caret);
+      expect(gfmItems(zed)).toEqual(items(typed, checked));
+      for (const [markdown, words] of [
+        [text, kept],
+        [zed, typed],
+      ] as const) {
+        const item = firstItem(gfmTree(markdown), (node) => itemWords(node) === words);
+        expect(blockWords(item)).toEqual([words, "more"]);
+      }
+    });
+  }
 }
 
 // Where such an item's words open on the line after its marker line, the editor's caret has no

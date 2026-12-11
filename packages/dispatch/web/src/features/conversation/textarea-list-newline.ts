@@ -772,10 +772,10 @@ function rowsOutsideTables(
  *  on a later line, the line keeps a plain empty item, as at the start of the marker line's words
  *  where the box stood alone, and the new item takes the box as it is: the editor holds a box alone
  *  on its marker line as an empty task, whose Enter leaves the item empty and makes a new task of
- *  what it held. Where blank lines and then a paragraph follow that box, the editor's new task
- *  holds that paragraph after an empty first one, which the server writes with no box and as the
- *  item's words: there the new item takes the paragraph on its own marker line, the box and the
- *  blank lines gone, with the caret before its words (`boxParagraph`). Right after a task's box
+ *  what it held. Blank lines and a paragraph after that box stay as they are under it, like any
+ *  later block, and the plain empty item goes above the box: Markdown cannot write the editor's
+ *  new task, which holds that paragraph after an empty first one, and the box, which GFM reads as
+ *  words until words follow it after a space, then reads as that task. Right after a task's box
  *  that words follow, as in `[x]Zed`, which GFM reads as words, the editor's Enter makes the item
  *  the task the box asks for, so the key puts in the space after which GFM reads a task's words.
  *  The lines the item reads lazily right after its marker line,
@@ -1033,20 +1033,6 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     const { place: split, sublist } = blankMarkerLine
       ? { place: words, sublist: undefined }
       : newItemPlace(text, head, end, found.quotes, lineEnd);
-    // Where blank lines and then a paragraph follow that box, the editor's new task holds the
-    // paragraph after an empty first one, which the server writes as the item's words, with no box
-    // and no blank line: the new marker line takes the paragraph's first line, in place of the box,
-    // the blank lines and that line's quotes and indent, and the caret ends before its words.
-    const following = found.item.children[1];
-    const followingStart =
-      following?.type === "paragraph" ? following.position?.start.offset : undefined;
-    const boxParagraph =
-      blankMarkerLine &&
-      box !== null &&
-      followingStart !== undefined &&
-      text.slice(lineEnd + 1, original(followingStart)).includes("\n")
-        ? original(followingStart)
-        : undefined;
     // Before a sublist whose first item cannot interrupt a paragraph (`newItemPlace`), and which
     // CommonMark reads as the item's list after its words (`sublistAt`), the new marker takes that
     // item's marker on its line, in place of the line break, the blank lines and that line's
@@ -1065,17 +1051,7 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
         ? undefined
         : sublistAt(found.item, sublist.at, original);
     const listEnd = list?.position?.end.offset;
-    if (boxParagraph !== undefined) {
-      edits.push({ end: boxParagraph, start: split, text: newMarker });
-      const firstLine = text.slice(boxParagraph, lineEndAt(text, boxParagraph));
-      const wordsEscape = blockSyntaxEscape(firstLine, `${token}${padding}`);
-      if (wordsEscape !== undefined) {
-        const at = boxParagraph + wordsEscape;
-        escapes.push({ end: at, start: at, text: "\\" });
-      }
-      joinedEnd = lineEndAt(text, boxParagraph);
-      lineCaret = split + blank.length + newMarker.length;
-    } else if (sublist !== undefined && list !== undefined && listEnd !== undefined) {
+    if (sublist !== undefined && list !== undefined && listEnd !== undefined) {
       const line = `\n${lead}${token}${" ".repeat(width - token.length)}`;
       edits.push({ end: sublist.at, start: split, text: line });
       // The new item's content column, where each item of the sublist goes.
