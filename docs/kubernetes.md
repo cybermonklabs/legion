@@ -1022,9 +1022,15 @@ Where the digest is published:
 A run that pushes the worker image publishes its `sha-<12 hex of the built commit>` tag.
 This includes `release.yaml` runs and dispatched `Worker Image` runs.
 Every run but a merge group's reads that tag first.
-Where it names an image that a run on `main` attested as built from that commit, which the command below checks, the run keeps that image and builds and pushes nothing.
-A `release.yaml` run that releases `legion` also requires that image's version label to be the release's version.
-Otherwise the run builds its own image and moves the tag to it; no release named the image it replaces, since `worker_image_release` checks the same attestation before it names a digest (`.github/ci-notes/ci-job-worker-image.md`, "Why the build keeps the image its commit's tag already names").
+A non-release run that finds the tag reads only its digest, keeps that image and attests nothing: it reads no attestations or labels, even on `main`.
+Only a release's own build may move an existing tag.
+It keeps the image only when `main`'s attestation for that commit verifies under the command below and its `org.opencontainers.image.version` label equals the release's version; otherwise it builds, pushes and moves the tag.
+With no tag, a run builds, pushes and attests its own image, subject to release.yaml's plugin-pair gate.
+Registry and attestation read failures other than not found fail the job instead of causing a rebuild (`.github/ci-notes/ci-job-worker-image.md`, "Why the build keeps the image its commit's tag already names").
+A non-release run keeps the image even before its builder attests it, closing the interval between push and attestation.
+On 2026-12-10, release run 48631120051 at `b7563a82` finished pushing `sha-b7563a8277b6` at 21:02:55Z, attested it at 21:22:18Z and named it from 21:40:38Z to 21:41:04Z.
+Branch dispatch 48644803840 pushed another build under that tag from 21:15:13Z to 21:26:12Z; under this rule it would have kept the release's image at 21:15Z and attested nothing.
+The linked CI notes give the Actions API timeline.
 A merge group's build publishes no tag.
 
 Only a `main` run adds a `<legion version>` tag, through `release.yaml`'s `worker_image_release` job.
@@ -1037,13 +1043,16 @@ each holds an attestation, not a worker image, so inspecting one does not print 
 
 A tag does not say which run published it.
 A dispatched `Worker Image` run of a branch publishes the `sha-` tag of the branch's head too.
-A run keeps the image a `sha-` tag names only where a run on `main` attested it as built from that commit; otherwise it builds again and moves the tag.
 A pull request can edit the workflow, whose token can push, to point a `sha-` tag at any digest already in the package.
 The digest's GitHub artifact attestation does say.
-A dispatched `Worker Image` run attests the digest it pushed or kept with `actions/attest-build-provenance` and stores the attestation with GitHub.
-`release.yaml` uses a second call after `publish`, and on `main` attests an image it built only when both plugins that image links are on npm; an image it kept already holds a `main` attestation for its commit.
+A dispatched `Worker Image` run attests only the digest it built and pushed with `actions/attest-build-provenance` and stores the attestation with GitHub.
+`release.yaml` uses a second call after `publish`, and on `main` attests an image it built only when both plugins that image links are on npm; the call attests nothing when the build call kept an image.
 Its Sigstore certificate carries what the run's OIDC token says, which no workflow edit can change:
 its identity is the workflow file at the ref it was read from, and its source ref and source digest are the ref and commit the run started on.
+A dispatch, also on `main`, that finds the tag keeps it and attests nothing.
+The image therefore carries `main`'s attestation only where a run on `main` built it.
+If another run pushed a non-release commit's tag first, a later run on `main` keeps it without adding `main`'s attestation.
+Agent-infra's legion-pins check refuses a hand pin of that image: pin a release's image, or the image of a later `main` commit whose tag `main`'s own run pushed first.
 To accept a digest only when a run on `main` built it from commit `<C>`, the commit its `sha-` tag names:
 
 ```bash
@@ -1082,7 +1091,7 @@ It runs (1) from `release.yaml` on every `main` run (its push paths include ever
 a build-only call beside the `publish` job, linking the plugin pair `legion_build` decided, then an attest-only call after `publish`;
 (2) from the `worker-image` job of `ci.yaml` on the first attempt of a merge group whose change reaches that job's Bazel targets (its `worker_image` output): the image target `//packages/daemon:worker_image`, whose data hold every file the build reads, and the job's step files, `//.github/ci/jobs:worker-image_steps`
 — building and probing the group's commit, and pushing and attesting nothing
-— and (3) by `gh workflow run worker-image.yaml --ref <ref>`, which builds that ref's head, pushes its `sha-` tag and attests it, or, where that tag names an image a run on `main` attested for that commit, keeps and attests that image.
+— and (3) by `gh workflow run worker-image.yaml --ref <ref>`, which builds that ref's head, pushes its `sha-` tag and attests it when no tag exists, or keeps the image an existing tag names and attests nothing, including on `main`.
 `e2e.yaml`'s `head-worker-image` job makes that dispatch on the e2e run's branch before each kind proof that reads its own head's image.
 No pull request run builds the image (`.github/ci-notes/ci-job-worker-image.md`, "Why the job runs on merge groups only").
 Builds of one commit share one concurrency group, and no run cancels a build that has started.
@@ -1114,9 +1123,9 @@ Never build it on a workstation — no `docker build`, `docker buildx`, or `dock
 an unrelated buildx job took the devbox host to load 646 on 2026-09-12 and the Legion daemon with it (the CI runner is not a workstation).
 Iterate on a branch by dispatching the build there (trigger 3, `gh workflow run worker-image.yaml --ref <branch>`), not by pushing to a pull request, whose run builds no image;
 check the Dockerfile and workflow statically (`hadolint`, and actionlint with the command in `.github/ci-notes/README.md`, which runs the actionlint, the shellcheck and the severity that CI runs) and run `bun test` for the TypeScript.
-A branch's dispatch pushes the `sha-` tag of the branch's head, and its attestation names the branch, so the verify command above refuses it:
+A branch's dispatch builds and pushes the `sha-` tag of the branch's head only where no tag exists, and that build's attestation names the branch, so the verify command above refuses it:
 pin a deployment only to a digest a run on `main` built.
-The build keeps no image whose only attestations name a branch, so a second dispatch at the same head builds again and moves the tag.
+A second dispatch at the same head keeps the tagged image and attests nothing, even when its only attestation names a branch.
 Pulling and running the published image locally is fine.
 Read a failed build's log before you run it again.
 A dispatched or `release.yaml` build that failed for a cause outside the change, such as a lost runner (`docs/testing.md`, "A CI job that failed with no log at all") or a download that still failed after its retries, is re-run once with `gh run rerun <run-id> --failed`;

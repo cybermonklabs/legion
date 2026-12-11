@@ -498,10 +498,10 @@ The worker image of this run's commit. This first call of worker-image.yaml buil
 plugin pair legion_build decided (empty off main, where legion_build skips and the Dockerfile
 links none), labels it with the legion version legion_build decided (`legion_version`; empty when
 legion_build skips or has nothing to release, which leaves the label `sha-<short>`) and pushes its
-sha- tag only (`skip_attest`): worker_image_attest attests it and worker_image_release tags it
-with that version and names it on the legion release once publish released it and that
-attestation verifies. Where that tag already names an image a run on main attested as built from
-this commit, the call keeps that image and builds nothing, under the rule in
+sha- tag only (`skip_attest`): worker_image_attest attests a digest this call built and pushed,
+and worker_image_release tags it with that version and names it on the legion release once
+publish released it and its attestation verifies. Where the tag already exists, the call keeps
+or replaces its image under the rule in
 .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names.
 
 ## Why the worker image call declares every scope worker-image.yaml names
@@ -512,7 +512,7 @@ PR-authored Dockerfile. This job's permissions must cover every scope `.github/w
 block, which applies to the build (packages: write, actions: read and checks: write for the
 ci-ok report its build runs only on ci.yaml's merge_group call,
 .github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only, and attestations:
-read for its kept step's read of the image's attestations), and the block its `attest` job
+read for its kept step's read of the image's attestations on a release build), and the block its `attest` job
 declares for itself (id-token and attestations: write, for the image's GitHub attestation).
 worker_image_release needs contents: write for `gh release edit`, which writes the release note.
 It needs packages: write for the legion version tag on ghcr.io.
@@ -529,13 +529,12 @@ attests only when publish's pair_ok says so of the pair legion_build decided, wh
 links. That condition is the `skip_attest` input rather than this job's `if:`, because
 check-image-trigger-paths.sh reads the `if:` of a job calling worker-image.yaml as an image gate
 and refuses one that tests another job's outputs or the ref. Off main (a workflow_dispatch from a
-branch) publish skips and the image is attested, as a branch dispatch's image always was; on a
+branch) publish skips and an image this run built and pushed is attested; on a
 branch named `Main` or `MAIN`, which that `github.ref` comparison takes for main, publish skips
-and the image is not attested. An image worker_image kept already holds a main attestation for
-this commit, so this call adds one of the same workflow, ref and commit. In a release,
-worker_image keeps only an image a main run attested with this release's own version label,
-which only an earlier attempt of this release can be, and that attempt attested it only once its
-own pair_ok held.
+and the image is not attested.
+The call also sets `skip_attest` when worker_image's `kept` output is `true`: it attests nothing when the build call kept an image.
+The call still runs, so worker_image_release can run after it succeeds and name the kept image after its own existing verify.
+The rule is in .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names.
 
 This call needs the same scopes as worker_image.
 The grant must cover every permissions block in worker-image.yaml, including the build job that this call skips.
@@ -560,8 +559,8 @@ needs. So a run whose worker_image_attest call fails or is skipped names no vers
 
 A successful call is no proof that an attestation exists: under `skip_attest` the call's inner
 attest job skips and attests nothing, and the call's own result need not show it. The job's
-"Verify the image's attestation" step refuses that case too. After the registry login and before
-the steps that tag and name the image, it runs the consumers' `gh attestation verify`
+"Verify the image's attestation" step refuses a digest without a passing attestation, whether the call attested nothing because it kept the image or because its plugin pair did not publish.
+After the registry login and before the steps that tag and name the image, it runs the consumers' `gh attestation verify`
 (docs/kubernetes.md, "Pin by digest, never by tag") over the digest worker_image gave: the
 attestation must name worker-image.yaml at `refs/heads/main` as its signer, `refs/heads/main` as
 its source ref and this run's commit as its source digest, from a GitHub-hosted runner. A digest

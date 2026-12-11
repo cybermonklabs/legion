@@ -20,12 +20,12 @@ on:
         required: false
         default: ""
       skip_attest:
-        description: Attest nothing in this call (release.yaml's build-only call, and its attest-only call when the plugin pair did not publish)
+        description: Attest nothing in this call (release.yaml's build-only call, and its attest-only call when the plugin pair did not publish or the build call kept an image)
         type: boolean
         required: false
         default: false
       attest_digest:
-        description: Attest only this digest the caller's earlier call pushed or kept; the build job skips
+        description: Attest only this digest the caller built and pushed earlier in the same run; the build job skips
         type: string
         required: false
         default: ""
@@ -49,16 +49,20 @@ on:
       digest:
         description: The pushed or kept image's digest (sha256:…)
         value: ${{ jobs.build.outputs.digest }}
+      # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
+      kept:
+        description: Whether this call kept an existing image instead of building and pushing it
+        value: ${{ jobs.build.outputs.kept }}
   # Post-merge only: GitHub dispatches a workflow only once it exists on the default branch.
   workflow_dispatch:
     inputs:
       pi_legion_version:
-        description: Optional resolved @sjawhar/pi-legion version to link into the smoke-tested binary and to set as /opt/legion/pi-legion's manifest version in the image; a dispatch whose commit's sha- tag already names an image a run on main attested for that commit keeps that image and links nothing it passed
+        description: Optional resolved @sjawhar/pi-legion version to link into the smoke-tested binary and to set as /opt/legion/pi-legion's manifest version in the image; a dispatch whose commit's sha- tag already names an image keeps that image and links nothing it passed
         type: string
         required: false
         default: ""
       pi_envoy_version:
-        description: Optional resolved @sjawhar/pi-envoy version to link into the smoke-tested binary and to set as /opt/legion/pi-envoy's manifest version in the image; a dispatch whose commit's sha- tag already names an image a run on main attested for that commit keeps that image and links nothing it passed
+        description: Optional resolved @sjawhar/pi-envoy version to link into the smoke-tested binary and to set as /opt/legion/pi-envoy's manifest version in the image; a dispatch whose commit's sha- tag already names an image keeps that image and links nothing it passed
         type: string
         required: false
         default: ""
@@ -69,7 +73,7 @@ permissions:
   packages: write # ghcr.io push
   actions: read
   checks: write
-  attestations: read # the kept step's read of the tagged image's attestations
+  attestations: read # the release build's kept step reads the tagged image's attestations
 
 jobs:
   build:
@@ -95,6 +99,8 @@ jobs:
       ref: ${{ steps.record.outputs.ref }}
       image: ${{ steps.record.outputs.image }}
       digest: ${{ steps.record.outputs.digest }}
+      # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
+      kept: ${{ steps.kept.outputs.kept }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -287,7 +293,7 @@ jobs:
   # why: .github/ci-notes/ci-job-worker-image.md#why-the-image-has-a-github-attestation
   attest:
     needs: build
-    if: ${{ !cancelled() && github.event_name != 'merge_group' && !inputs.skip_attest && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.attest_digest != '')) }}
+    if: ${{ !cancelled() && github.event_name != 'merge_group' && !inputs.skip_attest && needs.build.outputs.kept != 'true' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.attest_digest != '')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # id-token: write is the OIDC token Sigstore issues the signing certificate for; attestations:

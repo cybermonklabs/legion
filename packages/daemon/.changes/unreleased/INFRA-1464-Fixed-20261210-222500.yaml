@@ -1,12 +1,9 @@
 kind: Fixed
 body: >-
-  Worker Image runs keep the image a commit's existing `sha-` tag names, instead of rebuilding
-  and moving the tag, when a `main` run attested that image as built from that commit; a release
-  build also needs the image's version label to be the release's version. Otherwise they rebuild
-  and move the tag, which no release has named, so an image a branch pushed under the tag is never
-  kept or signed as `main`'s build. A release rerun keeps the image an earlier attempt attested.
-  Registry and attestation read failures stop the job rather than count as a missing tag or
-  attestation. Merge groups still build and probe without reading or pushing a tag.
+  Non-release Worker Image runs that find a commit's existing `sha-` tag keep its image and
+  attest nothing they did not build and push. Only a release's own build may move an existing tag: it keeps
+  the image only when main's attestation for that commit verifies and its version label
+  matches the release's version; otherwise it builds, pushes and moves the tag.
 time: 2026-12-10T22:25:00Z
 custom:
     Issue: INFRA-1464
