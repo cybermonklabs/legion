@@ -155,6 +155,10 @@ function fixture(ledger = false): Fixture {
       `\nimport { MultiSelect } from "../../components/MultiSelect";\nimport { statusText } from "../project/board-model";\nexport const StatusPick = ({ label }) => <>${exceptionOf(table, "features/issue/IssueHeader.tsx").elements[0].text}</>;\n`;
     files["features/search/SearchPalette.tsx"] +=
       `\nimport { MultiSelect } from "../../components/MultiSelect";\nimport { statusText } from "../project/board-model";\nexport const StatusList = () => <>${exceptionOf(table, "features/search/SearchPalette.tsx").elements[0].text}</>;\n`;
+    files["features/project/board-keys.ts"] =
+      `import { statusLabel } from "./board-model";\nexport function announceMove(key, status, position, count) {\nreturn status === "done" ? \`\${key} → \${statusLabel(status)}, closed\` : \`\${key} → \${statusLabel(status)}, position \${position} of \${count}\`;\n}\n`;
+    files["features/project/IssueBoard.tsx"] +=
+      '\nimport { announceMove } from "./board-keys";\nexport function BoardAnnouncements({key, target, position, column, setAnnouncement, announcement}) {\nconst placed = () => { setAnnouncement(announceMove(key, target.status, position + 1, column.length)); };\nreturn <p aria-label="Board announcements" aria-live="polite" className="sr-only" role="status">{announcement}</p>;\n}\n';
     files["features/inbox/Inbox.tsx"] +=
       `\nimport { ListFrame } from "../../components/list/ListFrame";\nimport { ShortRowFrame } from "../../components/list/InboxRowFrame";\nexport const Inbox = () => <ListFrame box={${INBOX_FRAME_BOX}}><ShortRowFrame/></ListFrame>;\n`;
     files["components/list/status.tsx"] +=
@@ -214,7 +218,7 @@ test(
       expect(result.output).toContain(`member ${member.file} takes `);
     expect(result.output).toContain("count list parts defined: 11");
     expect(result.output).toContain(`count inventory members: ${built.table.inventory.length}`);
-    expect(result.output).toContain("count exceptions used: 12");
+    expect(result.output).toContain(`count exceptions used: ${built.table.exceptions.length}`);
     expect(result.output).toContain("view issues-list: not at this head");
   },
   rowLimit("short")
@@ -4252,6 +4256,25 @@ test(
         /^hit features\/consumer\/Consumer\.tsx:\d+: outside-the-set status: status words through an unread call of first$/
       ),
     ]);
+  },
+  rowLimit("short")
+);
+
+test(
+  "the announcement exception permits only its exact call, not a private span using the same helper",
+  async () => {
+    const built = fixture(true);
+    const file = "features/project/IssueBoard.tsx";
+    built.files[file] +=
+      "\nexport const PrivateMove = ({key, target, position, column}) => <span>{announceMove(key, target.status, position + 1, column.length)}</span>;\n";
+    const result = await census(treeOf(built));
+    expect(result.code, result.output).toBe(1);
+    expect(result.hits, result.output).toEqual([
+      expect.stringMatching(
+        /^hit features\/project\/IssueBoard\.tsx:\d+: outside-the-set status: status words drawn in <span>$/
+      ),
+    ]);
+    expect(result.output).toContain(`count exceptions used: ${built.table.exceptions.length}`);
   },
   rowLimit("short")
 );

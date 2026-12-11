@@ -7,8 +7,9 @@
  *  reads a name by its lexical binding, not its spelling: a `require(...)` loads a module, for a
  *  binding it resolves and for the imports by which a view or member reaches a part alike, only
  *  where `require` has no declaration outside a declaration file and `declare`, so a call of a
- *  function, variable, parameter or import of the file named `require` loads none, and the local
- *  name of an `export {name}` that names no module stands for the local it exports.
+ *  function, variable, parameter or import of the file named `require` loads none; the local
+ *  name of an `export {name}` that names no module stands for the local it exports; and a
+ *  variable a module outside the parts exports itself stands for what its declaration holds.
  *  It also refuses private urgency maps, claim.actor drawings, intrinsic time elements, private
  *  labels-array JSX maps, CappedGroup name="labels", data-header-label definitions and feature
  *  chip-shape props. Canonical labels composition and measurement selectors are not drawings.
@@ -80,13 +81,22 @@
  *  initializer, an export, a literal a name holds (`in a literal in the initializer of box`),
  *  an exported `const` whose references are all accepted (`in the exported const todoWord`),
  *  and so on.
- *  It judges each source where it stands and reads no flow: no parameter, return, run, field,
- *  write or class is followed. So a value that leaves the accepted positions is a hit even where
- *  it would never be drawn (a field of a literal beside the field drawn, an argument of a
- *  function that drops it), and a hit names where the source stands, not where it is drawn. It
- *  sees only the sources it resolves: words another module's function returns, and a words
- *  function read at a key it cannot name (`model[key]`), are out of its view. It is no complete
- *  analysis of JavaScript.
+ *  In a declared view's inventory members held to the status part, an imported helper is also a
+ *  source where its written returns can carry status words. This includes entry and member files,
+ *  but not view files outside that inventory. The lexical origin resolver finds the function
+ *  through imports, barrels and immutable aliases. Only synchronous non-generator functions are
+ *  read: explicit return expressions and arrow bodies, without entering nested functions.
+ *  Returned words calls are followed through templates, concatenation, conditional and logical
+ *  branches, local simple `const` initializers and further lexical helper calls. A recursive
+ *  route stops at a repeated function or const. No call arguments or parameters are substituted.
+ *  Each helper reference uses the same positions above. Its call is not thereby a known scalar
+ *  for positions 4 and 5: another return could hold a function or object.
+ *  Outside declared views, words another module's helper returns remain a documented limit.
+ *  Otherwise each source is judged where it stands, without following parameters, runs, fields,
+ *  writes, state or classes. A value outside the accepted positions is a hit even where it would
+ *  never be drawn (a field beside the field drawn, an argument of a function that drops it).
+ *  A hit names the source's position, not a later drawing. A words function read at a key the
+ *  resolver cannot name (`model[key]`) is invisible. This is no complete analysis of JavaScript.
  *  view-draws-frame refuses intrinsic overflow-auto/overflow-y-auto and ViewportAnchor in a
  *  view; view-draws-control refuses non-checkbox inputs, selects and picker/menu roles;
  *  view-draws-age-words refuses formatter calls in a view, even from the canonical age part.
@@ -155,8 +165,10 @@ const group: CensusGroup = {
     const words = statusWordRules({
       parts: table.parts,
       memberParts: reachability.memberParts,
+      allViewFiles: reachability.allViewFiles,
       owner,
       origin: identity.origin,
+      functionOf: identity.functionOf,
       checker: identity.checker,
       add,
     });

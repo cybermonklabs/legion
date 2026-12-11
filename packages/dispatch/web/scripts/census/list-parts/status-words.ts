@@ -3,14 +3,25 @@
 import ts from "typescript";
 import { type ModuleIdentity, named, type Origin, symbolAt } from "./module-identity";
 import type { FaultSink } from "./reporting";
-import { fieldOf, intrinsic, normal, primitive, reference, unwrapped, walk } from "./syntax";
+import {
+  fieldOf,
+  intrinsic,
+  normal,
+  primitive,
+  reference,
+  returned,
+  unwrapped,
+  walk,
+} from "./syntax";
 import type { Part, Signal } from "./table";
 
 export interface StatusWordContext {
   parts: Part[];
   memberParts: Map<string, string[]>;
+  allViewFiles: Set<string>;
   owner: Map<string, string>;
   origin: ModuleIdentity["origin"];
+  functionOf: ModuleIdentity["functionOf"];
   checker: ts.TypeChecker;
   add: FaultSink;
 }
@@ -173,8 +184,10 @@ function placeName(parent: ts.Node, child: ts.Node): string {
 export function statusWordRules({
   parts,
   memberParts,
+  allViewFiles,
   owner,
   origin,
+  functionOf,
   checker,
   add,
 }: StatusWordContext): StatusWordRules {
@@ -292,11 +305,10 @@ export function statusWordRules({
   };
   /** The positions of one part's words (`positions`), and the words of a hit. */
   const positions = (words: Signal[], part: string) => {
-    /** Whether a node is a source of the words: a reference, outside imports, type queries
-     *  (`inTypeQuery`) and the names declarations give, that resolves to one of the words'
-     *  functions; the local name of an `export {name}` that names no module resolves as the
-     *  local it exports (`symbolAt`). A field read is the reference, not its name. */
-    const wordSource = (node: ts.Node): boolean => {
+    /** The binding of a runtime reference outside imports and declaration names. A field read is
+     *  the reference, not its name. The local name of an `export {name}` resolves as the local it
+     *  exports (`symbolAt`). */
+    const sourceBinding = (node: ts.Node): Origin | undefined => {
       if (ts.isIdentifier(node)) {
         const parent = node.parent;
         if (
@@ -313,11 +325,61 @@ export function statusWordRules({
           (ts.isBindingElement(parent) && parent.propertyName === node) ||
           inTypeQuery(node)
         )
-          return false;
+          return undefined;
       } else if (!ts.isPropertyAccessExpression(node) && !ts.isElementAccessExpression(node))
+        return undefined;
+      return origin(node);
+    };
+    /** A direct words reference, or an imported helper's returned words when the view rule asks.
+     *  The may-return summary never makes a helper call `plain` or `resolved`: another return
+     *  could hold a function or object, including one handed beside a choice-label callback. */
+    const wordSource = (node: ts.Node, followHelpers = false): boolean => {
+      const binding = sourceBinding(node);
+      return (
+        binding !== undefined && (named(words, binding) || (followHelpers && helperWords(node)))
+      );
+    };
+    const helpersWithWords = new Set<ts.FunctionLikeDeclaration>();
+    /** Whether a written, synchronous non-generator helper can return words. Only explicit
+     *  return expressions and arrow bodies are read, through calls, local consts, templates,
+     *  concatenation and choice branches. No arguments are substituted or statements executed.
+     *  Only positive summaries are cached: a cycle can hide a return on the current route. */
+    const helperWords = (node: ts.Node, seen = new Set<ts.Node>()): boolean => {
+      const fn = functionOf(node);
+      if (
+        !fn ||
+        fn.asteriskToken ||
+        (ts.getCombinedModifierFlags(fn) & ts.ModifierFlags.Async) !== 0 ||
+        seen.has(fn)
+      )
         return false;
-      const binding = origin(node);
-      return binding !== undefined && named(words, binding);
+      if (helpersWithWords.has(fn)) return true;
+      seen.add(fn);
+      const carries = (value: ts.Expression): boolean => {
+        const inner = unwrapped(value);
+        if (ts.isCallExpression(inner))
+          return wordSource(unwrapped(inner.expression)) || helperWords(inner.expression, seen);
+        if (ts.isTemplateExpression(inner))
+          return inner.templateSpans.some((span) => carries(span.expression));
+        if (ts.isBinaryExpression(inner))
+          return (
+            (inner.operatorToken.kind === ts.SyntaxKind.PlusToken ||
+              choiceOperators.has(inner.operatorToken.kind)) &&
+            (carries(inner.left) || carries(inner.right))
+          );
+        if (ts.isConditionalExpression(inner))
+          return carries(inner.whenTrue) || carries(inner.whenFalse);
+        const declaration = ts.isIdentifier(inner) ? constOf(inner) : undefined;
+        if (!declaration?.initializer || seen.has(declaration)) return false;
+        seen.add(declaration);
+        const answer = carries(declaration.initializer);
+        seen.delete(declaration);
+        return answer;
+      };
+      const answer = returned(fn).some(carries);
+      seen.delete(fn);
+      if (answer) helpersWithWords.add(fn);
+      return answer;
     };
     /** Whether `node` is the whole value of an attribute or spread attribute, or a whole child,
      *  of an element of the part's mark: the mark draws it. */
@@ -629,14 +691,15 @@ export function statusWordRules({
       const wordParts = wordPositions.filter(
         ({ part }) => !part.files.includes(file) && memberParts.get(file)?.includes(part.part)
       );
+      const followHelpers = allViewFiles.has(file);
       return (node) => {
         if (wordParts.length === 0) return;
         for (const { part, wordSource, functionAccepted, where } of wordParts) {
-          if (!wordSource(node)) continue;
+          if (!wordSource(node, followHelpers)) continue;
           // A field read off a source is that source's own place, not a second source.
           if (
             (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) &&
-            wordSource(unwrapped(node.expression))
+            wordSource(unwrapped(node.expression), followHelpers)
           )
             continue;
           if (functionAccepted(node, new Set())) continue;
