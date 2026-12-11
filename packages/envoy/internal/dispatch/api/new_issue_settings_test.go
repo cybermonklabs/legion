@@ -173,6 +173,8 @@ func TestNewIssueSettingsWritesAreSharedAndValidateInput(t *testing.T) {
 			{"session": "session-2"},
 			{"label": nil, "session": ""},
 			{"label": "", "session": nil},
+			{"Label": "x", "session": ""},
+			{"label": "x", "Session": ""},
 		} {
 			refused := dispatchRequest(t, first, http.MethodPut, path, bad, "alice")
 			if refused.Code != http.StatusBadRequest {
