@@ -25,9 +25,9 @@ import type { ItemId, ItemRange } from "./item-ranges";
 import {
   ALIGNMENT_BOUND,
   alignTokens,
+  alignTokensBanded,
   explainLogged,
   type TargetToken,
-  trimTokens,
   type UnitToken,
   WILDCARD,
 } from "./structural-carry-alignment";
@@ -120,9 +120,9 @@ export interface CarryPlan {
   /** The unit block ids of the pending records this transaction's paste took. */
   readonly taken: readonly string[];
   /**
-   * For each replaced element that took the fallback, the tokens of its trimmed middle, the
-   * element's and its target's: its whole table and its trimmed middle's both need more than
-   * `ALIGNMENT_BOUND` entries, or the platform cannot allocate its table. The page reports it.
+   * For each replaced element that took the fallback, its tokens and its target's: its whole
+   * table needs more than `ALIGNMENT_BOUND` entries and the band that aligns it more cells than
+   * that, or the platform cannot allocate its table or band. The page reports it.
    */
   readonly fallbacks: readonly (readonly [number, number])[];
 }
@@ -196,8 +196,8 @@ export interface PendingMoves {
 /**
  * The work `planCarry` has done since `resetCarryWork`, for tests: the transactions that passed
  * its fast path, the items of the document it walked, the structs a transaction added that it
- * scanned for block ids, and the elements it aligned, leaving out each one that took the fallback
- * above the alignment's size bound.
+ * scanned for block ids, and the elements it aligned, by their whole table or a band, leaving out
+ * each one that took the fallback.
  */
 export const carryWork = { alignments: 0, passed: 0, scanned: 0, walked: 0 };
 
@@ -387,10 +387,7 @@ interface AlignedUnit extends AlignmentInput {
   readonly copyClock: number;
   /** The replacer's characters the page's logged deletes in the unit explain, to delete. */
   readonly deletes: readonly CarryDelete[];
-  /**
-   * For a unit that took the fallback, the tokens of its trimmed middle and of its target's: its
-   * matches are then the trimmed pairs alone.
-   */
+  /** For a unit that took the fallback, its tokens and its target's: its matches are then none. */
   readonly fallback: readonly [number, number] | undefined;
 }
 
@@ -710,50 +707,37 @@ class Carry {
    * The alignment of a unit's characters as they stood before it was replaced with its target's,
    * then of the page's logged deletes in the unit with the replacer's characters the first
    * alignment left over (section "The boundary and the alignment"). A unit whose whole table
-   * holds at most `ALIGNMENT_BOUND` entries is aligned whole, untrimmed, so the trim changes no
-   * result there. Above the bound, the common prefix and suffix (`trimTokens`) are matched pair
-   * by pair, and the table aligns only the middle between them.
+   * holds at most `ALIGNMENT_BOUND` entries is aligned by that table (`alignTokens`). Above the
+   * bound, a band of the table's diagonals (`alignTokensBanded`) aligns it, with the whole
+   * table's matches, and the cells it computes over all its widths are held to the same bound.
    *
-   * A middle whose table would hold more than `ALIGNMENT_BOUND` entries, or a table the platform
-   * cannot allocate, takes the fallback: the trimmed pairs are the unit's only matches. Its copy's
-   * clock and its evidence then come from those pairs and from the origins of the replacer's
-   * items, and `lostRuns` carries the page's own characters of the middle above the boundary
-   * after the common prefix, where a character the copy also holds reads twice. A fallback
-   * explains no logged delete: every target character within the trimmed pairs is matched, so a
-   * logged delete could explain only within a gap that spans the whole middle, where nothing
-   * places it and another writer's equal character would go in its stead.
+   * A unit the band cannot align within that bound, or whose table or band the platform cannot
+   * allocate, takes the fallback: it matches nothing, so no pair the alignment did not make counts
+   * as evidence. Its copy's clock is then the replacer's own clocks on the target, its evidence
+   * what needs no table, the origins of the replacer's items and the other units' matches, and
+   * `lostRuns` carries the page's own characters above that boundary at the target's start, where
+   * a character the copy also holds reads twice. A fallback explains no logged delete: with no
+   * match, a logged delete could explain only within a gap that spans the whole unit, where
+   * nothing places it and another writer's equal character would go in its stead.
    */
   private align(input: AlignmentInput): AlignedUnit {
     const { logged, replacer, target, targetTokens, tokens } = input;
-    const whole = (tokens.length + 1) * (targetTokens.length + 1) <= ALIGNMENT_BOUND;
-    let { prefix, suffix } = whole ? { prefix: 0, suffix: 0 } : trimTokens(tokens, targetTokens);
-    let middle = tokens.length - prefix - suffix;
-    let targetMiddle = targetTokens.length - prefix - suffix;
-    const matches = new Int32Array(tokens.length).fill(-1);
-    let fallback = (middle + 1) * (targetMiddle + 1) > ALIGNMENT_BOUND;
-    if (!fallback && middle > 0 && targetMiddle > 0) {
-      try {
-        const inner = alignTokens(
-          whole ? tokens : tokens.slice(prefix, prefix + middle),
-          whole ? targetTokens : targetTokens.slice(prefix, prefix + targetMiddle),
-          replacer
-        );
-        inner.forEach((index, at) => {
-          if (index >= 0) matches[prefix + at] = prefix + index;
-        });
-      } catch {
-        fallback = true;
+    let matches: Int32Array | undefined;
+    try {
+      if (tokens.length === 0 || targetTokens.length === 0) {
+        matches = new Int32Array(tokens.length).fill(-1);
+      } else if ((tokens.length + 1) * (targetTokens.length + 1) <= ALIGNMENT_BOUND) {
+        matches = alignTokens(tokens, targetTokens, replacer);
+      } else {
+        matches = alignTokensBanded(tokens, targetTokens, replacer, ALIGNMENT_BOUND);
       }
+    } catch {
+      // The platform could not allocate the table or the band.
+      matches = undefined;
     }
-    if (fallback && whole) {
-      // The platform could not allocate the whole element's table: the trimmed pairs stand alone.
-      ({ prefix, suffix } = trimTokens(tokens, targetTokens));
-      middle = tokens.length - prefix - suffix;
-      targetMiddle = targetTokens.length - prefix - suffix;
-    }
-    for (let at = 0; at < prefix; at++) matches[at] = at;
-    for (let at = 1; at <= suffix; at++) matches[tokens.length - at] = targetTokens.length - at;
+    const fallback = matches === undefined;
     if (!fallback) carryWork.alignments += 1;
+    matches ??= new Int32Array(tokens.length).fill(-1);
     let copyClock = this.elementClock(target, replacer);
     for (const index of matches) {
       const matched = index < 0 ? undefined : targetTokens[index];
@@ -770,7 +754,7 @@ class Carry {
       ...input,
       copyClock,
       deletes,
-      fallback: fallback ? [middle, targetMiddle] : undefined,
+      fallback: fallback ? [tokens.length, targetTokens.length] : undefined,
       matches,
     };
   }

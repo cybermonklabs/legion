@@ -58,8 +58,8 @@ export const PROMOTION_TR_META = "proof-editor:promotion";
 
 /**
  * The case a report names: a fresh character of another writer or a paste that the page's log of
- * deliberate deletes deleted, or a replaced element whose trimmed middle took the fallback above
- * the alignment's size bound.
+ * deliberate deletes deleted, or a replaced element that took the fallback: no band within the
+ * alignment's size bound aligned it, or the page could not allocate its table.
  */
 export type DeliberateDeleteCase = CarryDeleteKind | "alignment-fallback";
 
@@ -67,8 +67,8 @@ export type DeliberateDeleteCase = CarryDeleteKind | "alignment-fallback";
  * The host's report of each compensating delete the page makes through its log of deliberate
  * deletes, and of each replaced element that takes the fallback above the alignment's size bound.
  * `enabled` is asked first, and when it answers false nothing more is built or called. `report`
- * is told the case and, for a fallback, the characters of the element's trimmed middle and of its
- * target's: no document text, no block id and no item id.
+ * is told the case and, for a fallback, the characters of the whole element and of its target's:
+ * no document text, no block id and no item id.
  */
 export interface DeliberateDeleteReporter {
   enabled(): boolean;
@@ -294,7 +294,7 @@ export class StructuralCarry {
     if (plan === undefined) return;
     for (const [element, target] of plan.fallbacks) {
       console.warn(
-        `structural carry: aligned an element by its common start and end alone: its middle of ${element} characters and its target's of ${target} need more than ${ALIGNMENT_BOUND} table entries, or a table the page could not allocate, so the page's own characters of that middle go after the common start`
+        `structural carry: matched no character of an element of ${element} characters with its target's ${target}: its band needed more than ${ALIGNMENT_BOUND} cells, or the page could not allocate its table or band, so the page's own characters of the element that the writer is not shown to have seen go at the start of its target`
       );
       if (this.reporter?.enabled() === true) {
         this.reporter.report("alignment-fallback", [element, target]);

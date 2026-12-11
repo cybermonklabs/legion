@@ -2,10 +2,10 @@
  * The token alignment of the structural carry (./structural-carry.ts, section "The boundary and
  * the alignment" of its plan): a replaced unit's characters as they stood before the transaction,
  * aligned with its target's after it, and the replacer's characters the page's logged deletes in
- * the unit explain. An element whose whole table is above the size bound has its common prefix
- * and suffix trimmed first, as diff libraries do, and only the middle between them is aligned by
- * the table; within the bound the table aligns the whole element, so the trim changes no result
- * there. It reads no Yjs document: the planner hands it the tokens it read.
+ * the unit explain. An element whose whole table is within the size bound is aligned by the whole
+ * table; one above it by a band of the table's diagonals (`alignTokensBanded`), widened until it
+ * holds the whole table's best alignment, so that both give the same matches. It reads no Yjs
+ * document: the planner hands it the tokens it read.
  */
 
 import type { ItemId, ItemRange } from "./item-ranges";
@@ -19,11 +19,11 @@ export const WILDCARD = "";
 /**
  * The most entries one alignment's table may hold: (m+1)·(n+1) for a unit of m tokens and its
  * target of n, so 999 characters on each side is at the bound and 1,000 on each side (1,002,001)
- * is past it. The planner aligns an element within the bound whole, untrimmed. Past it, the
- * planner trims the common prefix and suffix (`trimTokens`) and holds the middle's table to the
- * same bound; it allocates no table for an element whose middle needs a larger one: that element
- * takes the fallback, whose matches are the trimmed pairs alone, which keeps one alignment short
- * and the apply of an update clear of a failed allocation.
+ * is past it. The planner aligns an element within the bound by its whole table. Past it, the
+ * planner aligns it in a band (`alignTokensBanded`) and holds the cells the band computes, over
+ * all its widths, to the same bound: an element the band cannot align within that takes the
+ * fallback, which matches nothing, so one alignment stays short and the apply of an update clear
+ * of a failed allocation.
  */
 export const ALIGNMENT_BOUND = 1_000_000;
 
@@ -137,54 +137,6 @@ function gapOf(
   return after === null ? count : undefined;
 }
 
-/**
- * How many tokens `unit` and `target` share at their start, and then at their end, by content, a
- * wildcard matching any key: the common prefix pairs unit token i with target token i, and the
- * common suffix pairs them counted from the ends. Neither ends inside a run of one repeated key
- * that goes on into the middle on either side: each backs off to the start of that run, so that
- * the alignment's own preference rules, not the trim, choose which of those equal characters
- * match (case 1, a third writer's duplicate character, at the trim's edge). The planner trims
- * only an element whose whole table is above `ALIGNMENT_BOUND`: it counts these pairs as matches
- * and aligns only the middle between them, the part the size bound then applies to.
- */
-export function trimTokens(
-  unit: readonly UnitToken[],
-  target: readonly TargetToken[]
-): { readonly prefix: number; readonly suffix: number } {
-  const shorter = Math.min(unit.length, target.length);
-  let prefix = 0;
-  while (prefix < shorter && matchable(unit[prefix], target[prefix])) prefix++;
-  // Back off while the prefix's last run goes on into the middle: the unit token after it has its
-  // key, or the target token after it can be matched with it.
-  while (prefix > 0) {
-    const edge = unit[prefix - 1];
-    const goesOn =
-      (prefix < unit.length && unit[prefix].key === edge.key) ||
-      (prefix < target.length && matchable(edge, target[prefix]));
-    if (!goesOn) break;
-    while (prefix > 0 && unit[prefix - 1].key === edge.key) prefix--;
-  }
-  let suffix = 0;
-  while (
-    suffix < shorter - prefix &&
-    matchable(unit[unit.length - 1 - suffix], target[target.length - 1 - suffix])
-  ) {
-    suffix++;
-  }
-  // The same for the suffix's first run, against the tokens before it that are in the middle.
-  while (suffix > 0) {
-    const edge = unit[unit.length - suffix];
-    const unitBefore = unit.length - suffix - 1;
-    const targetBefore = target.length - suffix - 1;
-    const goesOn =
-      (unitBefore >= prefix && unit[unitBefore].key === edge.key) ||
-      (targetBefore >= prefix && matchable(edge, target[targetBefore]));
-    if (!goesOn) break;
-    while (suffix > 0 && unit[unit.length - suffix].key === edge.key) suffix--;
-  }
-  return { prefix, suffix };
-}
-
 /** Whether a unit token and a target token can be matched: equal keys, or a wildcard target. */
 function matchable(token: UnitToken, matched: TargetToken): boolean {
   return matched.key === WILDCARD || matched.key === token.key;
@@ -201,98 +153,185 @@ const DIAGONAL = 3;
  * characters of other clients than the page's; then the page's own characters matched with the
  * lowest clocks; then the replacer's characters matched with the lowest clocks. Among equal
  * alignments it matches each character as early in the unit as it can. Answers, for each unit
- * token, the index of the target token it is matched to, or -1. Its table holds
- * `(unit.length + 1) * (target.length + 1)` entries: the planner hands it a whole element within
- * `ALIGNMENT_BOUND`, or above it the middle `trimTokens` leaves, and holds that table to the bound.
+ * token, the index of the target token it is matched to, or -1. It computes every cell of the
+ * table: the planner hands it an element whose `(unit.length + 1) * (target.length + 1)` entries
+ * are within `ALIGNMENT_BOUND`.
  */
 export function alignTokens(
   unit: readonly UnitToken[],
   target: readonly TargetToken[],
   replacer: number | undefined
 ): Int32Array {
-  const width = target.length + 1;
-  const moves = new Uint8Array((unit.length + 1) * width);
-  const row = () => ({
-    copy: new Float64Array(width),
-    count: new Float64Array(width),
-    others: new Float64Array(width),
-    own: new Float64Array(width),
-  });
-  let previous = row();
-  let current = row();
-  for (let i = 1; i <= unit.length; i++) {
+  const { length: m } = unit;
+  const { length: n } = target;
+  return alignBand(unit, target, replacer, -m, n, m * n).matches;
+}
+
+/** The width of the first band `alignTokensBanded` tries, unless the lengths differ by more. */
+const FIRST_BAND = 8;
+
+/**
+ * `alignTokens`'s alignment of an element whose whole table is above `ALIGNMENT_BOUND`, computed
+ * over a band of the table's diagonals. Cell (i, j) lies on diagonal d = j - i, and with
+ * Δ = target.length - unit.length a path from (0, 0) to the corner through it leaves at least
+ * |d| + |Δ - d| tokens unmatched: the band of width w holds the cells where that is at most w,
+ * and a cell off it is unreachable, so no move of a cell in the band comes from it. The first
+ * band is w = max(8, |Δ|), since every path leaves at least |Δ| unmatched, and each next one
+ * doubles w, until the band's best path leaves at most w tokens unmatched: that path's matches
+ * are the answer, and no band's before it are read. A band of width m + n holds the whole table,
+ * so one always does. Before a band would take the cells computed over all of them above `limit`,
+ * it stops and answers undefined.
+ *
+ * The band is exact because `outscores` ranks the match count strictly first, before every
+ * preference: keep it so. Every best path of the whole table leaves e = m + n - 2·(the most
+ * matches) tokens unmatched, so it lies in each band of width w >= e. A band's best path that
+ * leaves e' <= w unmatched has e <= e' <= w: the whole table's chosen path then lies in the band
+ * with its full score at each of its cells, each other neighbour's score in the band is at most
+ * its score in the whole table, and the same tie order takes each move of that path again. A
+ * preference ranked before the count could make a path with fewer matches, outside the band, the
+ * best.
+ */
+export function alignTokensBanded(
+  unit: readonly UnitToken[],
+  target: readonly TargetToken[],
+  replacer: number | undefined,
+  limit: number
+): Int32Array | undefined {
+  const { length: m } = unit;
+  const { length: n } = target;
+  const skew = n - m;
+  let computed = 0;
+  for (let width = Math.max(FIRST_BAND, Math.abs(skew)); ; width *= 2) {
+    const low = Math.ceil((skew - width) / 2);
+    const high = Math.floor((skew + width) / 2);
+    const cells = bandCells(m, n, low, high);
+    if (computed + cells > limit) return undefined;
+    computed += cells;
+    const { matches, unmatched } = alignBand(unit, target, replacer, low, high, cells);
+    // Only a band whose best path leaves at most `width` unmatched certainly holds the whole
+    // table's best path, the match count ranking first in `outscores`: another band's matches can
+    // differ from the whole table's, so they are dropped.
+    if (unmatched <= width) return matches;
+  }
+}
+
+/** The cells (i, j), 1 <= i <= m and 1 <= j <= n, on the diagonals j - i from `low` to `high`. */
+function bandCells(m: number, n: number, low: number, high: number): number {
+  let cells = 0;
+  for (let d = low; d <= high; d++) {
+    cells += Math.max(0, Math.min(m, n - d) - Math.max(1, 1 - d) + 1);
+  }
+  return cells;
+}
+
+/**
+ * The best path through the cells (i, j) of `unit` against `target` on the diagonals j - i from
+ * `low` to `high`, which hold (0, 0) and the corner: each cell takes UP, then LEFT only where it
+ * outscores, then DIAGONAL only where the tokens match and it outscores, from its neighbours on
+ * those diagonals alone, and the path is traced back from the corner. `cells` is how many cells
+ * with i and j above 0 those diagonals hold (`bandCells`). Answers, for each unit token, the index
+ * of the target token it is matched to, or -1, and how many tokens of both the path leaves
+ * unmatched.
+ */
+function alignBand(
+  unit: readonly UnitToken[],
+  target: readonly TargetToken[],
+  replacer: number | undefined,
+  low: number,
+  high: number,
+  cells: number
+): { readonly matches: Int32Array; readonly unmatched: number } {
+  const { length: m } = unit;
+  const { length: n } = target;
+  // One score per diagonal, at d - low, overwritten row by row: when cell (i, j) is reached, its
+  // diagonal still holds (i - 1, j - 1), its DIAGONAL neighbour; the next diagonal up holds
+  // (i - 1, j), its UP neighbour; and the next one down, already of row i, (i, j - 1), its LEFT
+  // one. Row 0 and column 0 score zero, and no row overwrites one of their cells before reading it.
+  const span = high - low + 1;
+  const counts = new Float64Array(span);
+  const others = new Float64Array(span);
+  const owns = new Float64Array(span);
+  const copies = new Float64Array(span);
+  // Each row's moves, from its first cell on the diagonals to its last, after the row before's.
+  const moves = new Uint8Array(cells);
+  let at = 0;
+  for (let i = 1; i <= m; i++) {
     const token = unit[i - 1];
-    current.count[0] = 0;
-    current.others[0] = 0;
-    current.own[0] = 0;
-    current.copy[0] = 0;
-    for (let j = 1; j <= target.length; j++) {
-      let move = UP;
-      let count = previous.count[j];
-      let others = previous.others[j];
-      let own = previous.own[j];
-      let copy = previous.copy[j];
+    const first = Math.max(1, i + low);
+    const last = Math.min(n, i + high);
+    for (let j = first, k = first - i - low; j <= last; j++, k++) {
+      // A count of -1 is no neighbour yet: every cell on the diagonals outscores it.
+      let move = 0;
+      let count = -1;
+      let other = 0;
+      let own = 0;
+      let copy = 0;
+      if (k + 1 < span) {
+        move = UP;
+        count = counts[k + 1];
+        other = others[k + 1];
+        own = owns[k + 1];
+        copy = copies[k + 1];
+      }
       if (
-        outscores(
-          current.count[j - 1],
-          current.others[j - 1],
-          current.own[j - 1],
-          current.copy[j - 1],
-          count,
-          others,
-          own,
-          copy
-        )
+        k > 0 &&
+        outscores(counts[k - 1], others[k - 1], owns[k - 1], copies[k - 1], count, other, own, copy)
       ) {
         move = LEFT;
-        count = current.count[j - 1];
-        others = current.others[j - 1];
-        own = current.own[j - 1];
-        copy = current.copy[j - 1];
+        count = counts[k - 1];
+        other = others[k - 1];
+        own = owns[k - 1];
+        copy = copies[k - 1];
       }
       const matched = target[j - 1];
       if (matchable(token, matched)) {
-        const c = previous.count[j - 1] + 1;
-        const o = previous.others[j - 1] + (token.own ? 0 : 1);
-        const w = previous.own[j - 1] + (token.own ? token.clock : 0);
-        const p =
-          previous.copy[j - 1] + (matched.fresh && matched.client === replacer ? matched.clock : 0);
-        if (outscores(c, o, w, p, count, others, own, copy)) {
+        const c = counts[k] + 1;
+        const o = others[k] + (token.own ? 0 : 1);
+        const w = owns[k] + (token.own ? token.clock : 0);
+        const p = copies[k] + (matched.fresh && matched.client === replacer ? matched.clock : 0);
+        if (outscores(c, o, w, p, count, other, own, copy)) {
           move = DIAGONAL;
           count = c;
-          others = o;
+          other = o;
           own = w;
           copy = p;
         }
       }
-      current.count[j] = count;
-      current.others[j] = others;
-      current.own[j] = own;
-      current.copy[j] = copy;
-      moves[i * width + j] = move;
+      counts[k] = count;
+      others[k] = other;
+      owns[k] = own;
+      copies[k] = copy;
+      moves[at] = move;
+      at++;
     }
-    [previous, current] = [current, previous];
   }
-  const matches = new Int32Array(unit.length).fill(-1);
-  for (let i = unit.length, j = target.length; i > 0 && j > 0; ) {
-    const move = moves[i * width + j];
+  const matches = new Int32Array(m).fill(-1);
+  // Back from the corner, row by row: `end` is where the moves of row i end.
+  let end = cells;
+  for (let i = m, j = n; i > 0 && j > 0; ) {
+    const first = Math.max(1, i + low);
+    const start = end - (Math.min(n, i + high) - first + 1);
+    const move = moves[start + j - first];
     if (move === DIAGONAL) {
       matches[i - 1] = j - 1;
       i--;
       j--;
+      end = start;
     } else if (move === UP) {
       i--;
+      end = start;
     } else {
       j--;
     }
   }
-  return matches;
+  return { matches, unmatched: m + n - 2 * counts[n - m - low] };
 }
 
 /**
  * Whether the score (matched, of other clients, sum of own clocks, sum of the replacer's clocks)
  * beats the second: more matched, then more of other clients, then lower own clocks, then lower
- * clocks of the replacer.
+ * clocks of the replacer. The count decides first, strictly: no preference chooses a path with
+ * fewer matches, which is what makes `alignTokensBanded` exact.
  */
 function outscores(
   count: number,

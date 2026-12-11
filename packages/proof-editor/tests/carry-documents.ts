@@ -1,8 +1,9 @@
 /**
  * What the suites of the structural carry and the promotion yield share: the readers of a
  * ProseMirror document and of a Yjs document, the write of a change as the editor's binding
- * writes it, and the capture of what a room emits while it applies an update. Each suite keeps its
- * own writers, rooms and delivery schedules.
+ * writes it, the capture of what a room emits while it applies an update, and the texts of the
+ * items above the alignment's size bound. Each suite keeps its own writers, rooms and delivery
+ * schedules.
  */
 
 import type { Node, Schema } from "@milkdown/kit/prose/model";
@@ -10,6 +11,17 @@ import { EditorState } from "@milkdown/kit/prose/state";
 import { initProseMirrorDoc, updateYFragment, ySyncPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
 import { withBlockIds } from "../src/lib-headless";
+
+// ---------------------------------------------------------------------------------------------
+// The items above the alignment's size bound.
+
+const SENTENCES = "Each change keeps the build green, ".repeat(33);
+
+/** The reader's list item of 1,200 characters, which ends "…the unit tests.". */
+export const UNIT_TESTS_ITEM = `${SENTENCES}and so every release rechecks the unit tests.`;
+
+/** A list item of 1,193 characters, which ends "…the docs.". */
+export const DOCS_ITEM = `${SENTENCES}and so every release rereads the docs.`;
 
 // ---------------------------------------------------------------------------------------------
 // A ProseMirror document.

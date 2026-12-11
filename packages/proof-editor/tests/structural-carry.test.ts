@@ -45,7 +45,7 @@ import {
   planCarry,
   resetCarryWork,
 } from "../src/structural-carry";
-import { ALIGNMENT_BOUND } from "../src/structural-carry-alignment";
+import * as alignment from "../src/structural-carry-alignment";
 import {
   DELETION_LOG_BOUND,
   DeliberateDeleteLog,
@@ -57,12 +57,14 @@ import {
   applyInRoom,
   type Change,
   contentOf,
+  DOCS_ITEM,
   elementById,
   type Piece,
   positionIn,
   retypeList,
   textblockId,
   textOf,
+  UNIT_TESTS_ITEM,
   writeAsBinding,
 } from "./carry-documents";
 import { pressKey, typeText } from "./marks-editor";
@@ -104,7 +106,7 @@ interface Watch {
   readonly plans: Planned[];
   /** The pending records of moves in two transactions the plans kept, which carry nothing yet. */
   readonly kept: PendingMoveRecord[];
-  /** The trimmed middles, the unit's and the target's, of the elements that took the fallback. */
+  /** The tokens, the unit's and the target's, of the elements that took the fallback. */
   readonly fallbacks: (readonly [number, number])[];
   readonly own: Set<number>;
   /** Whether a call of `planCarry` changed the document it read. */
@@ -736,6 +738,25 @@ function warnings(run: () => void): string[] {
     return warn.mock.calls.map((call) => String(call[0]));
   } finally {
     warn.mockRestore();
+  }
+}
+
+/**
+ * Runs `run` with both alignments watched, and answers the lengths, the unit's and the target's,
+ * each was called with: the whole table (`alignTokens`) and the band (`alignTokensBanded`).
+ */
+function alignmentsOf(run: () => void): { band: number[][]; whole: number[][] } {
+  const whole = spyOn(alignment, "alignTokens");
+  const band = spyOn(alignment, "alignTokensBanded");
+  try {
+    run();
+    return {
+      band: band.mock.calls.map(([unit, target]) => [unit.length, target.length]),
+      whole: whole.mock.calls.map(([unit, target]) => [unit.length, target.length]),
+    };
+  } finally {
+    whole.mockRestore();
+    band.mockRestore();
   }
 }
 
@@ -2880,10 +2901,11 @@ describe("the log's bound", () => {
 describe("the alignment table's size bound", () => {
   /**
    * The page types K at the start of an item that reads `m - 1` a's while Alice, unseen, types
-   * q's at its end to `n` characters and Tabs it: the unit and its target share no first and no
-   * last character, so nothing trims and the middle is the whole element, m by n.
+   * q's at its end to `n` characters and Tabs it: the unit is the K and the a's, m characters, its
+   * target the a's and the q's, n, and the best alignment leaves the K and the q's unmatched,
+   * n - m + 2 in all. Answers the lengths each alignment was called with.
    */
-  function untrimmed(m: number, n: number) {
+  function typedAtBothEnds(m: number, n: number) {
     const base = "a".repeat(m - 1);
     const added = "q".repeat(n - base.length);
     const list = seed(`- first\n- ${base}\n`);
@@ -2899,25 +2921,23 @@ describe("the alignment table's size bound", () => {
     const before = textOf(elementById(page.doc, unit));
     const target = textOf(elementById(alice.doc, unit));
     expect([before.length, target.length]).toEqual([m, n]);
-    expect(before[0]).not.toBe(target[0]);
-    expect(before.at(-1)).not.toBe(target.at(-1));
     resetCarryWork();
-    const lines = warnings(() => {
-      expect(() => page.receive(alice.flush())).not.toThrow();
+    const sizes = alignmentsOf(() => {
+      expect(warnings(() => page.receive(alice.flush()))).toEqual([]);
     });
-    expect(lines).toEqual([]);
-    return { added, base, unit, watch };
+    return { added, base, sizes, unit, watch };
   }
 
   for (const [m, n, entries] of [
-    [999, 999, ALIGNMENT_BOUND],
-    [9, 99_999, ALIGNMENT_BOUND],
-    [2, 333_332, ALIGNMENT_BOUND - 1],
+    [999, 999, alignment.ALIGNMENT_BOUND],
+    [9, 99_999, alignment.ALIGNMENT_BOUND],
+    [2, 333_332, alignment.ALIGNMENT_BOUND - 1],
     [998, 999, 999_000],
   ] as const) {
-    test(`${m} by ${n} characters of untrimmed middle: ${entries} entries aligns`, () => {
+    test(`${m} by ${n} characters, ${entries} entries: the whole table aligns them`, () => {
       expect((m + 1) * (n + 1)).toBe(entries);
-      const { added, base, unit, watch } = untrimmed(m, n);
+      const { added, base, sizes, unit, watch } = typedAtBothEnds(m, n);
+      expect(sizes).toEqual({ band: [], whole: [[m, n]] });
       expect(carryWork.alignments).toBe(1);
       expect(watch.fallbacks).toEqual([]);
       const planned = onlyPlan(watch);
@@ -2926,21 +2946,35 @@ describe("the alignment table's size bound", () => {
     });
   }
 
-  for (const [m, n, entries] of [
-    [100, 9_900, ALIGNMENT_BOUND + 1],
-    [1_000, 1_000, 1_002_001],
+  for (const [m, n, band] of [
+    [1_000, 1_000, "the first band, 8 wide, holds the K and the q"],
+    [1_000, 1_006, "the first band, 8 wide, holds the K and the 7 q's on its edge"],
+    [1_000, 1_020, "the K and 21 q's need the second band, 40 wide, not the first, 20"],
   ] as const) {
-    test(`${m} by ${n} characters of untrimmed middle: ${entries} entries takes the fallback and carries the page's K`, () => {
-      expect((m + 1) * (n + 1)).toBe(entries);
-      const { added, base, unit, watch } = untrimmed(m, n);
-      expect(carryWork.alignments).toBe(0);
-      expect(watch.fallbacks).toEqual([[m, n]]);
-      const planned = onlyPlan(watch);
-      expect(textOf(elementById(carried(planned), unit))).toBe(`K${base}${added}`);
+    test(`${m} by ${n} characters, above the bound: ${band}, so the band aligns them and the page's K is carried`, () => {
+      expect((m + 1) * (n + 1)).toBeGreaterThan(alignment.ALIGNMENT_BOUND);
+      const { added, base, sizes, unit, watch } = typedAtBothEnds(m, n);
+      expect(sizes).toEqual({ band: [[m, n]], whole: [] });
+      expect(carryWork.alignments).toBe(1);
+      expect(watch.fallbacks).toEqual([]);
+      expect(textOf(elementById(carried(onlyPlan(watch)), unit))).toBe(`K${base}${added}`);
     });
   }
 
-  test("case 1 inside an element whose whole table is above the bound: the trim stops short of the repeated y, so both copies of y read as at its own size", () => {
+  for (const [m, n, cells] of [
+    [100, 9_900, "the first band, 9,800 wide, takes 980,100 cells, the second 990,000 more"],
+    [1_000, 2_001, "the first band, 1,001 wide, takes 1,002,000 cells"],
+  ] as const) {
+    test(`${m} by ${n} characters: ${cells}, more than the bound, so the element takes the fallback and the page's K is carried at its start`, () => {
+      const { added, base, sizes, unit, watch } = typedAtBothEnds(m, n);
+      expect(sizes).toEqual({ band: [[m, n]], whole: [] });
+      expect(carryWork.alignments).toBe(0);
+      expect(watch.fallbacks).toEqual([[m, n]]);
+      expect(textOf(elementById(carried(onlyPlan(watch)), unit))).toBe(`K${base}${added}`);
+    });
+  }
+
+  test("case 1 inside an element whose whole table is above the bound: the band aligns it as the whole table would, so both copies of y read as at its own size", () => {
     const text = `B${"a".repeat(998)}`;
     const list = seed(`- A\n- ${text}\n`);
     const b = textblockId(list.doc, text);
@@ -2953,19 +2987,83 @@ describe("the alignment table's size bound", () => {
     page.receive(carol.flush());
     alice.receive(page.flush()).write(tab(b));
     resetCarryWork();
-    page.receive(alice.flush());
-    // The page's 1,001 characters against the copy's 1,000 need more than the bound, so the
-    // element trims. A greedy prefix would end on the page's y, paired with the copy's y; the
-    // trim backs off the run of y on both ends, and the table aligns y, y against y.
-    expect(1_002 * 1_001).toBeGreaterThan(ALIGNMENT_BOUND);
+    const sizes = alignmentsOf(() => page.receive(alice.flush()));
+    // The page's 1,001 characters against the copy's 1,000 need more than the bound: the band
+    // aligns them, y, y against y, as the whole table does at the element's own size.
+    expect(1_002 * 1_001).toBeGreaterThan(alignment.ALIGNMENT_BOUND);
+    expect(sizes).toEqual({ band: [[1_001, 1_000]], whole: [] });
     expect(watch.fallbacks).toEqual([]);
     expect(carryWork.alignments).toBe(1);
     expect(resultText(page, watch, b)).toBe(`${text}yy`);
   });
 });
 
-describe("the fallback above the alignment's size bound", () => {
-  test("the writer saw the page's w and v, deleted w and the element's first and last characters: no evidence is left outside the middle, so w comes back and v reads twice", () => {
+describe("an element above the alignment's size bound: the band, or the fallback once its cells run out", () => {
+  /**
+   * The reader's item, `UNIT_TESTS_ITEM`, into which the page types "Note: " at its start and
+   * " Add more tests." at its end, after typing " too" into a small item where `small` says so;
+   * a writer who saw none of it Tabs the item, and the small one, in one frame.
+   */
+  function readersItem(small: boolean) {
+    expect(UNIT_TESTS_ITEM).toHaveLength(1_200);
+    const list = seed(`- A\n- ${UNIT_TESTS_ITEM}\n- small\n`);
+    const item = textblockId(list.doc, UNIT_TESTS_ITEM);
+    const other = textblockId(list.doc, "small");
+    const page = new Writer(PAGE, list);
+    const watch = watchCarry(page.doc);
+    const alice = new Writer(ALICE, list);
+    if (small) page.write(typing(other, " too"));
+    page.write(typing(item, "Note: ", 0)).write(typing(item, " Add more tests."));
+    alice.write(tab(item));
+    if (small) alice.write(tab(other));
+    resetCarryWork();
+    const sizes = alignmentsOf(() => page.receiveMerged(alice.flush()));
+    return { item, other, page, sizes, watch };
+  }
+
+  test('the reader\'s item: the page types "Note: " at the start of a 1,200-character item that ends "…the unit tests." and " Add more tests." at its end, and a writer who saw neither Tabs it: the band aligns it, and both runs are carried whole', () => {
+    const { item, page, sizes, watch } = readersItem(false);
+    expect(resultText(page, watch, item)).toBe(`Note: ${UNIT_TESTS_ITEM} Add more tests.`);
+    expect(watch.fallbacks).toEqual([]);
+    expect(sizes).toEqual({ band: [[1_222, 1_200]], whole: [] });
+    expect(carryWork.alignments).toBe(1);
+  });
+
+  test('the reader\'s item, with " too" typed first into a small item the same frame Tabs: the band aligns the first and the table the second, and all three runs are carried whole', () => {
+    const { item, other, page, sizes, watch } = readersItem(true);
+    expect(resultText(page, watch, item)).toBe(`Note: ${UNIT_TESTS_ITEM} Add more tests.`);
+    expect(resultText(page, watch, other)).toBe("small too");
+    expect(watch.fallbacks).toEqual([]);
+    expect(sizes).toEqual({ band: [[1_222, 1_200]], whole: [[9, 5]] });
+    expect(carryWork.alignments).toBe(2);
+  });
+
+  test('the page\'s "the guide and " stands before the item\'s own "the docs" at the end of a 1,193-character item, and a writer who saw nothing Tabs it: the band matches the item\'s own "the " to the copy\'s, and no "the " is lost', () => {
+    expect(DOCS_ITEM).toHaveLength(1_193);
+    const list = seed(`- A\n- ${DOCS_ITEM}\n`);
+    const item = textblockId(list.doc, DOCS_ITEM);
+    const page = new Writer(PAGE, list);
+    const watch = watchCarry(page.doc);
+    const alice = new Writer(ALICE, list);
+    const at = DOCS_ITEM.indexOf("the docs");
+    // Written into Yjs at `at`, the page's characters stand before the item's own "the docs", not
+    // after its "the " as the binding's diff writes them: the page's "the " and the item's then
+    // both match the copy's, and the band matches the item's, another writer's characters.
+    const text = elementById(page.doc, item).get(0);
+    if (!(text instanceof Y.XmlText)) throw new Error("the item holds no text");
+    text.insert(at, "the guide and ");
+    alice.write(tab(item));
+    const sizes = alignmentsOf(() => page.receive(alice.flush()));
+    expect(resultText(page, watch, item)).toBe(`${DOCS_ITEM.slice(0, at)}the guide and the docs.`);
+    expect(watch.fallbacks).toEqual([]);
+    expect(sizes).toEqual({ band: [[1_207, 1_193]], whole: [] });
+  });
+
+  /**
+   * The page types w and v after the first character of an item, P, 999 a's and Q; Alice saw
+   * both, deletes w, P and Q, types `typed` at the end, and Tabs the item, all in one merged frame.
+   */
+  function seenAndDeleted(typed: string) {
     const text = `P${"a".repeat(999)}Q`;
     const list = seed(`- A\n- ${text}\n`);
     const v = textblockId(list.doc, text);
@@ -2974,13 +3072,27 @@ describe("the fallback above the alignment's size bound", () => {
     const alice = new Writer(ALICE, list);
     page.write(typing(v, "w", 1)).write(typing(v, "v", 2));
     alice.receive(page.flush());
-    alice.write(deleteAt(v, 1)).write(deleteAt(v, 0)).write(deleteAt(v, 1_000)).write(tab(v));
+    alice.write(deleteAt(v, 1)).write(deleteAt(v, 0)).write(deleteAt(v, 1_000));
+    if (typed !== "") alice.write(typing(v, typed));
+    alice.write(tab(v));
     page.receiveMerged(alice.flush());
-    expect(watch.fallbacks).toEqual([[1_003, 1_000]]);
-    expect(resultText(page, watch, v)).toBe(`wvv${"a".repeat(999)}`);
+    return { page, v, watch };
+  }
+
+  test("the writer saw the page's w and v, deleted w and the element's first and last characters: the band matches v to its copy, so w stays deleted and v reads once", () => {
+    const { page, v, watch } = seenAndDeleted("");
+    expect(watch.fallbacks).toEqual([]);
+    expect(watch.plans).toEqual([]);
+    expect(resultText(page, watch, v)).toBe(`v${"a".repeat(999)}`);
   });
 
-  test("the same with v in the trimmed suffix: its match bounds the page's characters, and w stays deleted", () => {
+  test("the same, and the writer typed 1,000 b's at the end: the element takes the fallback, nothing shows the writer held w or v, so w comes back and v reads twice", () => {
+    const { page, v, watch } = seenAndDeleted("b".repeat(1_000));
+    expect(watch.fallbacks).toEqual([[1_003, 2_000]]);
+    expect(resultText(page, watch, v)).toBe(`wvv${"a".repeat(999)}${"b".repeat(1_000)}`);
+  });
+
+  test("the page types w and v at the end of 1,000 a's, and the writer saw both and wrote 1,000 b's over the a's and w: the element takes the fallback, the b's name v as their right origin, so w stays deleted and v reads once", () => {
     const text = "a".repeat(1_000);
     const list = seed(`- A\n- ${text}\n`);
     const v = textblockId(list.doc, text);
@@ -2999,15 +3111,55 @@ describe("the fallback above the alignment's size bound", () => {
     );
     alice.write(tab(v));
     page.receiveMerged(alice.flush());
-    expect(watch.fallbacks).toEqual([[1_001, 1_000]]);
+    expect(watch.fallbacks).toEqual([[1_002, 1_001]]);
     expect(watch.plans).toEqual([]);
     expect(resultText(page, watch, v)).toBe(`${"b".repeat(1_000)}v`);
+  });
+
+  test("the page types K at the start of 1,000 a's, and a writer who did not see it writes 1,000 b's over them: the element takes the fallback, and the K is carried at its start", () => {
+    const text = "a".repeat(1_000);
+    const list = seed(`- A\n- ${text}\n`);
+    const v = textblockId(list.doc, text);
+    const page = new Writer(PAGE, list);
+    const watch = watchCarry(page.doc);
+    const alice = new Writer(ALICE, list);
+    page.write(typing(v, "K", 0));
+    alice.write(
+      (state) =>
+        state.tr.insertText(
+          "b".repeat(1_000),
+          positionIn(state.doc, v, 0),
+          positionIn(state.doc, v, 1_000)
+        ).doc
+    );
+    alice.write(tab(v));
+    page.receiveMerged(alice.flush());
+    expect(watch.fallbacks).toEqual([[1_001, 1_000]]);
+    expect(resultText(page, watch, v)).toBe(`K${"b".repeat(1_000)}`);
+  });
+
+  test('with no evidence, all of the page\'s own text in an element that takes the fallback reads twice: the writer saw "Note: " and " (see above)", typed 1,000 b\'s at the end and Tabbed it', () => {
+    const text = "a".repeat(1_000);
+    const list = seed(`- A\n- ${text}\n`);
+    const v = textblockId(list.doc, text);
+    const page = new Writer(PAGE, list);
+    const watch = watchCarry(page.doc);
+    const alice = new Writer(ALICE, list);
+    page.write(typing(v, "Note: ", 0)).write(typing(v, " (see above)", 506));
+    alice.receive(page.flush());
+    alice.write(typing(v, "b".repeat(1_000))).write(tab(v));
+    page.receiveMerged(alice.flush());
+    expect(watch.fallbacks).toEqual([[1_018, 2_018]]);
+    const half = "a".repeat(500);
+    expect(resultText(page, watch, v)).toBe(
+      `Note:  (see above)Note: ${half} (see above)${half}${"b".repeat(1_000)}`
+    );
   });
 
   /**
    * The page types x into a small item U, then y into an item V of `text`, at `offset` (its end
    * by default); Alice saw both, deletes x, rewrites V as `edit` says, and Tabs V, then U, all
-   * in one merged frame. V's trimmed middle is over the bound; U aligns.
+   * in one merged frame.
    */
   function mixedTransaction(text: string, offset: number | undefined, edit: (v: string) => Change) {
     const list = seed(`- A\n- ${text}\n- C\n- small\n`);
@@ -3023,7 +3175,20 @@ describe("the fallback above the alignment's size bound", () => {
     return { page, u, v, watch };
   }
 
-  test("the mixed transaction with y in V's trimmed suffix: y's match shows the writer held x, which stays deleted", () => {
+  /** Deletes V's first and last characters, then types `typed` at its end. */
+  const dropsTheEnds =
+    (typed: string) =>
+    (v: string): Change =>
+    (state) => {
+      const tr = state.tr;
+      const end = positionIn(state.doc, v);
+      const start = positionIn(state.doc, v, 0);
+      tr.delete(end - 1, end).delete(start, start + 1);
+      if (typed !== "") tr.insertText(typed, tr.mapping.map(end));
+      return tr.doc;
+    };
+
+  test("the mixed transaction, V rewritten before y: V takes the fallback, the b's name y as their right origin, which shows the writer held x, so x stays deleted", () => {
     const { page, u, v, watch } = mixedTransaction(
       "a".repeat(1_000),
       undefined,
@@ -3034,25 +3199,37 @@ describe("the fallback above the alignment's size bound", () => {
           positionIn(state.doc, v, 1_000)
         ).doc
     );
-    expect(watch.fallbacks).toEqual([[1_000, 1_000]]);
+    expect(watch.fallbacks).toEqual([[1_001, 1_001]]);
     expect(watch.plans).toEqual([]);
     expect(resultText(page, watch, u)).toBe("small");
     expect(resultText(page, watch, v)).toBe(`${"b".repeat(1_000)}y`);
   });
 
-  test("the mixed transaction with y in V's untrimmed middle: no evidence shows the writer held x, so x comes back, and y reads twice", () => {
-    const { page, u, v, watch } = mixedTransaction(`P${"a".repeat(999)}Q`, 1, (v) => (state) => {
-      const tr = state.tr;
-      const end = positionIn(state.doc, v);
-      const start = positionIn(state.doc, v, 0);
-      return tr.delete(end - 1, end).delete(start, start + 1).doc;
-    });
-    expect(watch.fallbacks).toEqual([[1_002, 1_000]]);
-    expect(resultText(page, watch, u)).toBe("smallx");
-    expect(resultText(page, watch, v)).toBe(`yy${"a".repeat(999)}`);
+  test("the mixed transaction, y after V's first character, which the writer drops with the last: the band matches y to its copy, which shows the writer held x, so x stays deleted and y reads once", () => {
+    const { page, u, v, watch } = mixedTransaction(`P${"a".repeat(999)}Q`, 1, dropsTheEnds(""));
+    expect(watch.fallbacks).toEqual([]);
+    expect(watch.plans).toEqual([]);
+    expect(resultText(page, watch, u)).toBe("small");
+    expect(resultText(page, watch, v)).toBe(`y${"a".repeat(999)}`);
   });
 
-  test("a logged delete in an element that takes the fallback explains nothing: the copy's character comes back, and another writer's equal one stays", () => {
+  test("the same, and the writer typed 1,000 b's at V's end: V takes the fallback, nothing shows the writer held x or y, so x comes back in U and y reads twice in V", () => {
+    const { page, u, v, watch } = mixedTransaction(
+      `P${"a".repeat(999)}Q`,
+      1,
+      dropsTheEnds("b".repeat(1_000))
+    );
+    expect(watch.fallbacks).toEqual([[1_002, 2_000]]);
+    expect(resultText(page, watch, u)).toBe("smallx");
+    expect(resultText(page, watch, v)).toBe(`yy${"a".repeat(999)}${"b".repeat(1_000)}`);
+  });
+
+  /**
+   * The page deletes the z of P, 500 a's, z, 499 a's and Q; Alice, who has not seen the delete,
+   * types a z of her own after the 250th a, drops P and Q, types `typed` at the end and Tabs it.
+   * Answers the page's document once its plan, if it made one, is written, and its z's.
+   */
+  function loggedDelete(typed: string) {
     const text = `P${"a".repeat(500)}z${"a".repeat(499)}Q`;
     const list = seed(`- A\n- ${text}\n`);
     const v = textblockId(list.doc, text);
@@ -3061,25 +3238,42 @@ describe("the fallback above the alignment's size bound", () => {
     page.write(deleteAt(v, 501));
     expect(books.log.characters(v)).toHaveLength(1);
     page.flush();
-    // Alice, who has not seen the delete, types a z of her own and drops P and Q before her Tab.
     alice
       .write(typing(v, "z", 251))
       .write(deleteAt(v, 0))
-      .write(deleteAt(v, 1_001))
-      .write(tab(v));
+      .write(deleteAt(v, 1_001));
+    if (typed !== "") alice.write(typing(v, typed));
+    alice.write(tab(v));
     page.receiveMerged(alice.flush());
-    expect(watch.fallbacks).toEqual([[1_001, 1_001]]);
-    // The page's document once its plan, if it made one, is written.
     const [planned] = watch.plans;
     const result = planned === undefined ? page.doc : carried(planned);
+    const zs = liveCharacters(result, v).filter(({ text: character }) => character === "z");
+    return { result, v, watch, zs };
+  }
+
+  test("a logged delete in an element the band aligns explains the copy's character, which is deleted, and another writer's equal one stays", () => {
+    const { result, v, watch, zs } = loggedDelete("");
+    expect(watch.fallbacks).toEqual([]);
+    expect(textOf(elementById(result, v))).toBe(`${"a".repeat(250)}z${"a".repeat(749)}`);
+    // Alice's copy's text starts at her clock 5: her own z, at 250, stays, and the copy of the z
+    // the page deleted, at 501, is deleted by its id.
+    expect(zs).toEqual([{ id: { client: ALICE, clock: 255 }, text: "z" }]);
+    expect(watch.plans[0].plan.deletes).toEqual([
+      { id: { client: ALICE, clock: 506 }, kind: "fresh-character", length: 1 },
+    ]);
+  });
+
+  test("a logged delete in an element that takes the fallback explains nothing: the copy's character comes back, and another writer's equal one stays", () => {
+    const { result, v, watch, zs } = loggedDelete("b".repeat(1_000));
+    expect(watch.fallbacks).toEqual([[1_001, 2_001]]);
     expect(textOf(elementById(result, v))).toBe(
-      `${"a".repeat(250)}z${"a".repeat(250)}z${"a".repeat(499)}`
+      `${"a".repeat(250)}z${"a".repeat(250)}z${"a".repeat(499)}${"b".repeat(1_000)}`
     );
-    // Each z is an item of Alice's copy, whose text starts at her clock 5, by its id: her own z at
-    // 250, then the copy of the z the page deleted, at 501, which comes back.
-    expect(liveCharacters(result, v).filter(({ text: character }) => character === "z")).toEqual([
-      { id: { client: ALICE, clock: 255 }, text: "z" },
-      { id: { client: ALICE, clock: 506 }, text: "z" },
+    // Each z is an item of Alice's copy, whose text starts at her clock 1,005, after her b's, by
+    // its id: her own z at 250, then the copy of the z the page deleted, at 501, which comes back.
+    expect(zs).toEqual([
+      { id: { client: ALICE, clock: 1_255 }, text: "z" },
+      { id: { client: ALICE, clock: 1_506 }, text: "z" },
     ]);
     expect(watch.plans).toEqual([]);
   });
