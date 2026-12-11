@@ -1,0 +1,38 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "restoreverify",
+    srcs = ["restoreverify.go"],
+    importpath = "github.com/sjawhar/envoy/infra/internal/restoreverify",
+    visibility = ["//packages/envoy/infra:__subpackages__"],
+    deps = [
+        "//packages/envoy/infra/archivecheck",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/streamset",
+        "@com_github_nats_io_jsm_go//:jsm_go",
+        "@com_github_nats_io_jsm_go//api",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "restoreverify_test",
+    srcs = [
+        "records_test.go",
+        "restoreverify_test.go",
+    ],
+    embed = [":restoreverify"],
+    deps = [
+        "//packages/envoy/infra/archivecheck",
+        "//packages/envoy/infra/streams",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/streamset",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "@com_github_klauspost_compress//s2",
+        "@com_github_nats_io_jsm_go//:jsm_go",
+        "@com_github_nats_io_jsm_go//api",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_server_v2//server/archive",
+    ],
+)

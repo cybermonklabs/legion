@@ -2237,6 +2237,28 @@ A newer archive-only directory is not a complete run.
 Before setting a hold or changing a target, restore checks the selected schema, complete backed-up inventory, bucket, exact archive references, whole-archive SHA-256 and each archive's run/capture/last-sequence binding.
 A mixed, partial or corrupt selected run is refused, never replaced silently with an older run.
 
+Both `store restore` (including `--as rehearsal`) and `buckets restore` verify the restored physical records against the original compressed DATA, not the archive's snapshot-start message count.
+Each restore verifies immediately after its data restore returns; a held restore's postcheck runs the same verifier again.
+Every comparison re-hashes the entire original DATA against the authenticated archive hash.
+The restore answer, verification archive and postcheck must keep the archive's exact last sequence, including trailing sequence holes.
+Every present record must match its sequence, subject, raw headers, body and timestamp exactly.
+No unexpected record or server deletion marker is permitted.
+
+Verification fixes `T_r` from the first serving `STREAM.INFO` after the restore returns and before its verification snapshot.
+It takes `T_c` from another serving `STREAM.INFO` after the last snapshot chunk, so the entire lazy transfer lies inside that bracket.
+Every read must keep the same leader, `leader_since` and `raft_group`, stream identity and configuration, with no backward server timestamp.
+A named one-copy member keeps the existing serving exception for a stream with no Raft tenure.
+Neither the stream's `created` nor the operator's local clock supplies an expiry bound.
+Only individual expiry permits absence: a record due at or before `T_r` must be absent, one due after `T_c` must be present, and one due inside the bracket may be absent or exact.
+Expiry uses the authenticated archive configuration's `max_age`; `Nats-TTL: never` exempts a record from both MaxAge and message TTL.
+
+Only an otherwise-valid comparison that finds already-expired records still present may repeat, within the original monotonic 60-second settle limit beginning when that data restore returns.
+The callback postcheck does not restart that limit, and the limit is not a timeout for transferring a whole snapshot.
+Every other error fails immediately and remains sticky in that verifier instance.
+Immediate verification failure preserves the restored stream and records it as restored but unverified; it neither deletes it nor takes the cut-restore rerun path.
+No success line is printed for that store, and no later archive starts.
+This verification adds no destructive restart command and does not change workflow admission, abort or release policy.
+
 A 30-minute schedule alone does not prove the one-hour recovery point.
 The deployment must measure the maximum complete-run duration `D` at ten times the load and choose an interval no greater than `(60m-D)/2`, allowing one failed run.
 Alert when the newest complete run's earliest cutoff is older than `60m-D`.
@@ -2248,7 +2270,8 @@ One restore writes one intent naming the selected manifest, exact archive refere
 Its done entry names every restored store and both stream ids; per-store output is not whole-run completion.
 A failure stops before any later store starts and journals every restored id, any planned id a lost restore answer may have created, and every unstarted store.
 The hold stays set and release is refused after partial progress.
-Keep serving stopped and restart the store-loss procedure from empty stores; there is no automatic continuation.
+Keep serving stopped after a verification failure; do not use `new-epoch`, abort or a new verification baseline to dismiss it.
+The verifier provides no empty-store restart command and never continues from the next archive.
 `envoy-infra hold status --hold <hold id>` prints the journal.
 The broker that serves the hold routes must carry the `store-recovery` workflow (`internal/holdrecord`'s table) before a held restore runs: an older broker refuses the workflow's commands.
 The archive's read uses the operator's own Google sign-in (Application Default Credentials).
@@ -2436,13 +2459,15 @@ When every server's store is lost, the stores marked for backup come back from t
      --bucket <backup bucket> --manifest-prefix <prefix>/manifests/ --lost-at <fault time, RFC3339>
    ```
 
-   Each restored store prints `{"event":"envoy_store_restore","store":"<store>","bucket":…,"object":…,"generation":…,"previous_stream_id":"<archive's id>","stream_id":"<new id>","messages":<n>,"last_seq":<n>}`.
+   Each store prints `{"event":"envoy_store_restore","store":"<store>","bucket":…,"object":…,"generation":…,"previous_stream_id":"<archive's id>","stream_id":"<new id>","messages":<n>,"last_seq":<n>}` only after its immediate record verification passes.
+   `messages` is the data restore's reported count; it need not equal the snapshot-start count when records expire.
    Only after the whole held operation completes does it print `envoy_store_restore_run`, naming the run, exact manifest, recovery point and every restored store.
    All targets are preflighted before the first is cleared or restored.
    Without `--replace-empty` all must be absent; with it each existing target must hold zero messages and consumers.
    A restore JetStream cannot place yet, as for a while after the hold's restart, is sent again for up to 10 minutes, printing `restore <store>: JetStream could not place it yet (attempt <n>)` before each try.
    A restore that stops part way records every restored or possibly created id and every unstarted store, stays held and refuses release.
-   Keep serving stopped and restart the store-loss procedure from empty targets; do not continue from the next archive.
+   Keep serving stopped after failure; do not continue from the next archive or try verification alone.
+   Preserve the restored-but-unverified data and journal; verification supplies no destructive restart command.
 7. Take the holder-generation advance with the recovery id, and record `show` before and after.
 8. End the hold: `envoy-infra hold release --hold <hold id> --reason "the store is restored"`.
 

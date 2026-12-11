@@ -10,6 +10,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/infra/internal/flagerr",
+        "//packages/envoy/infra/internal/restoreverify",
         "//packages/envoy/infra/writerhold",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/holdrecord",
@@ -31,6 +32,7 @@ go_test(
         "manifest_read_test.go",
         "placement_test.go",
         "recreate_signed_test.go",
+        "restore_verify_test.go",
         "startrefused_test.go",
         "usage_test.go",
     ],

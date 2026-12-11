@@ -1,87 +1,91 @@
 package writerhold
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/streamset"
 )
 
-// A restored stream's counts after the command's writes cannot tell a key the restore lost and
-// the command wrote again from a key the command replaced, so the command states the stream's
-// reading taken right after the restore, before any write (Change.Restored), and the postcheck
-// requires it to be the archive's, then counts the writes from it. On a real KV stream whose
-// archive holds keys a and b (last_seq 2, 2 messages), the command writes a new barrier key and the
-// sentinel a, Writes 2 and Replaced 1:
-//   - a whole restore reads 2 messages to seq 2 after the restore, and passes;
-//   - a restore that lost a (purged) reads 1 message to seq 2 after it, and is refused naming the
-//     reading and the archive, though its final state, 3 messages to seq 4, is the whole one's.
-//
-// Control: a compare that counts from the archive alone, which passes the lost restore with
-// Replaced 1.
-func TestThePostcheckCountsARestoredStreamFromItsReadingAfterTheRestore(t *testing.T) {
+// A restored stream's counts after a write cannot tell a key the restore lost and the command
+// wrote again from a key the command replaced, so a restored stream takes no write: the command
+// states none, and its verification (Change.Verify) compares its records one for one with its
+// archive. A change that states writes to a restored stream, two of them one replacing a key, is
+// refused before any stream is read or any verification runs (Postcheck is given no connection).
+// The record comparison that finds a key the restore lost is the verifier's own
+// (infra/internal/restoreverify, TestARestoreThatLostAKeyFailsAndStaysFailed). Control: the same
+// restore stating no write passes compare at the archive's last_seq.
+func TestThePostcheckRefusesAWriteToARestoredStream(t *testing.T) {
 	archive := ArchiveState{LastSeq: 2, Messages: 2}
-	for _, row := range []struct {
-		name string
-		lost bool
-	}{{"control: a whole restore", false}, {"a restore that lost a key the command then wrote", true}} {
-		t.Run(row.name, func(t *testing.T) {
-			ctx := t.Context()
-			_, url := testnats.Start(t)
-			nc, err := testnats.ConnectSeed(t, url, "")
-			require.NoError(t, err)
-			t.Cleanup(nc.Close)
-			js, err := jetstream.New(nc)
-			require.NoError(t, err)
-			kv, err := js.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: "roles", History: 1})
-			require.NoError(t, err)
-			for _, key := range []string{"a", "b"} {
-				_, err = kv.Put(ctx, key, []byte("1"))
-				require.NoError(t, err)
-			}
-			stream, err := js.Stream(ctx, "KV_roles")
-			require.NoError(t, err)
-			if row.lost {
-				require.NoError(t, stream.Purge(ctx, jetstream.WithPurgeSubject("$KV.roles.a")))
-			}
-			restored, err := stream.Info(ctx)
-			require.NoError(t, err)
-			_, err = kv.Put(ctx, "barrier.h1", []byte("1"))
-			require.NoError(t, err)
-			_, err = kv.Put(ctx, "a", []byte("sentinel"))
-			require.NoError(t, err)
-			info, err := stream.Info(ctx)
-			require.NoError(t, err)
-			now := StreamReading{Name: "KV_roles", Created: info.Created, LastSeq: info.State.LastSeq, Messages: info.State.Msgs}
-			require.Equal(t, StreamReading{Name: "KV_roles", Created: info.Created, LastSeq: 4, Messages: 3}, now, "both restores end in the same state")
-			was := StreamReading{Name: "KV_roles", Created: info.Created.Add(-time.Hour), LastSeq: 2, Messages: 2}
-			change := Change{Kind: ChangeRestored, Writes: 2, Replaced: 1, Archive: archive,
-				Restored: ArchiveState{LastSeq: restored.State.LastSeq, Messages: restored.State.Msgs}}
-
-			err = compare(now.Name, was, now, change)
-			if !row.lost {
-				require.NoError(t, err)
-				return
-			}
-			var refused *Refusal
-			require.ErrorAs(t, err, &refused, "a restore that lost a key passed")
-			require.ErrorContains(t, err, "1 messages to seq 2 right after the restore")
-			require.ErrorContains(t, err, "the archive's 2 messages to seq 2")
-		})
+	step1 := []StreamReading{{Name: "KV_envoy_roles", Created: time.Unix(1, 0), LastSeq: 2, Messages: 2}}
+	verify := func(context.Context) (streamset.Info, error) {
+		t.Fatal("the postcheck verified a restore whose change it must refuse first")
+		return streamset.Info{}, nil
 	}
+	changes := map[string]Change{"KV_envoy_roles": {Kind: ChangeRestored, Writes: 2, Replaced: 1, Archive: archive, Restored: archive, Verify: verify}}
+	_, err := Postcheck(context.Background(), nil, step1, changes)
+	requireRefusal(t, err, StepPostcheck, "KV_envoy_roles", "2 writes", "after its restore")
+
+	now := StreamReading{Name: "KV_envoy_roles", Created: time.Unix(2, 0), LastSeq: 2, Messages: 2}
+	require.NoError(t, compare(now.Name, step1[0], now, Change{Kind: ChangeRestored, Archive: archive, Restored: archive, Verify: verify}),
+		"control: the restore with no write")
 }
 
-// A restored stream's change must state its reading after the restore: one that states the
-// archive and no reading (a zero reading for an archive that holds messages) is refused, so a
-// caller that forgets it fails closed. Control: a postcheck with no reading to check.
+// A restored stream's change must carry its verification: one that states the archive and the
+// restore's answer and no Verify is refused before any stream is read, so a caller that forgets
+// the verifier fails closed. Control: the postcheck refuses it with no connection to read on.
+func TestThePostcheckRefusesARestoreWithNoVerification(t *testing.T) {
+	archive := ArchiveState{LastSeq: 2, Messages: 2}
+	step1 := []StreamReading{{Name: "KV_envoy_roles", Created: time.Unix(1, 0), LastSeq: 2, Messages: 2}}
+	_, err := Postcheck(context.Background(), nil, step1, map[string]Change{"KV_envoy_roles": {Kind: ChangeRestored, Archive: archive, Restored: archive}})
+	requireRefusal(t, err, StepPostcheck, "KV_envoy_roles", "no verification of its records")
+}
+
+// A restored stream's change must state the last sequence its restore answered: one that states
+// the archive and no answer (a zero reading for an archive that holds messages) is refused, so a
+// caller that forgets it fails closed, and so is one whose restore answered another last sequence.
+// Control: the archive's own last sequence passes.
 func TestThePostcheckRefusesARestoreWithNoReadingAfterIt(t *testing.T) {
 	was := StreamReading{Name: "KV_roles", Created: time.Unix(1, 0), LastSeq: 2, Messages: 2}
 	now := StreamReading{Name: "KV_roles", Created: time.Unix(2, 0), LastSeq: 2, Messages: 2}
-	err := compare(now.Name, was, now, Change{Kind: ChangeRestored, Archive: ArchiveState{LastSeq: 2, Messages: 2}})
-	var refused *Refusal
-	require.ErrorAs(t, err, &refused)
-	require.ErrorContains(t, err, "0 messages to seq 0 right after the restore")
+	archive := ArchiveState{LastSeq: 2, Messages: 2}
+	err := compare(now.Name, was, now, Change{Kind: ChangeRestored, Archive: archive})
+	requireRefusal(t, err, StepPostcheck, "KV_roles", "restore answered last_seq 0, and not the archive's 2")
+	err = compare(now.Name, was, now, Change{Kind: ChangeRestored, Archive: archive, Restored: ArchiveState{LastSeq: 3, Messages: 2}})
+	requireRefusal(t, err, StepPostcheck, "KV_roles", "restore answered last_seq 3, and not the archive's 2")
+	require.NoError(t, compare(now.Name, was, now, Change{Kind: ChangeRestored, Archive: archive, Restored: archive}), "control")
+}
+
+// A restored stream's message count is no check of the postcheck: the archive's count is the one
+// at its snapshot's start, which can exceed the records it holds, and the server removes each
+// expired record after the restore. A restored stream whose verification's reading holds 1 message
+// to the archive's seq 2, its other record gone, passes compare; its verification found each record
+// the archive requires. Control: the same reading at seq 3, a write after the restore, is refused.
+func TestThePostcheckLeavesARestoredStreamsRecordsToItsVerification(t *testing.T) {
+	was := StreamReading{Name: "KV_roles", Created: time.Unix(1, 0), LastSeq: 2, Messages: 2}
+	archive := ArchiveState{LastSeq: 2, Messages: 2}
+	change := Change{Kind: ChangeRestored, Archive: archive, Restored: ArchiveState{LastSeq: 2, Messages: 1}}
+	now := StreamReading{Name: "KV_roles", Created: time.Unix(2, 0), LastSeq: 2, Messages: 1}
+	require.NoError(t, compare(now.Name, was, now, change))
+	now.LastSeq = 3
+	requireRefusal(t, compare(now.Name, was, now, change), StepPostcheck, "KV_roles", "last_seq is 3 at its verification's reading, and the archive's is 2")
+}
+
+// A callback failure is terminal to this postcheck. The nil connection ensures that Postcheck
+// cannot fall back to an unrelated STREAM.INFO after the failed content proof.
+func TestThePostcheckDoesNotReadPastAFailedRestoreVerification(t *testing.T) {
+	name := streamset.HoldStreams()[0]
+	planted := errors.New("record sequence 2 body differs")
+	calls := 0
+	changes := map[string]Change{name: {Kind: ChangeRestored, Verify: func(context.Context) (streamset.Info, error) {
+		calls++
+		return streamset.Info{}, planted
+	}}}
+	_, err := Postcheck(context.Background(), nil, []StreamReading{{Name: name, Absent: true}}, changes)
+	requireRefusal(t, err, StepPostcheck, name, planted.Error())
+	require.Equal(t, 1, calls)
 }

@@ -16,6 +16,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/infra/internal/restoreverify"
 	"github.com/sjawhar/envoy/infra/writerhold"
 )
 
@@ -67,11 +68,12 @@ type RestoredRun struct {
 // every archive was captured at or before opts.LostAt. It chooses the run (chooseRun) and downloads
 // and checks every archive the run names into a scratch directory of its own (stageRun) before
 // anything reaches the hub; then it reads every store it restores and restores each in the table's
-// order (restoreStores), printing each store's Restored line, and last the RestoredRun line, which
-// it returns. It is `restore --as rehearsal`, on the connection of the rehearsal's synthetic held
-// operator; `restore --as operator` runs the same steps inside a store-recovery hold
-// (runHeldRestore). A failure after the hub changed is a *writerhold.Left naming what the restore
-// left (restoreStores).
+// order (restoreStores), verifying each restored store's records against its archive as its
+// restore returns and printing each store's Restored line once it verified, and last the
+// RestoredRun line, which it returns. It is `restore --as rehearsal`, on the connection of the
+// rehearsal's synthetic held operator; `restore --as operator` runs the same steps inside a
+// store-recovery hold (runHeldRestore), whose postcheck verifies each store again. A failure after
+// the hub changed is a *writerhold.Left naming what the restore left (restoreStores).
 func RestoreRun(ctx context.Context, nc *nats.Conn, storage *Storage, opts RestoreRunOptions, stdout io.Writer) (_ RestoredRun, err error) {
 	scratch, err := os.MkdirTemp("", "envoy-store-restore-")
 	if err != nil {
@@ -82,7 +84,7 @@ func RestoreRun(ctx context.Context, nc *nats.Conn, storage *Storage, opts Resto
 	if err != nil {
 		return RestoredRun{}, err
 	}
-	restored, err := restoreStores(ctx, nc, run, opts.ReplaceEmpty, opts.PlacementBound, stdout)
+	restored, _, err := restoreStores(ctx, nc, run, opts.ReplaceEmpty, opts.PlacementBound, stdout)
 	if err != nil {
 		return RestoredRun{}, err
 	}
@@ -338,14 +340,16 @@ func stageArchive(ctx context.Context, storage *Storage, runID string, entry Man
 // it restores (checkTarget): one that exists is refused, unless replaceEmpty finds it holding no
 // message and no consumer, and any refusal refuses the whole run, naming each, before the first
 // store is cleared or restored. Then it restores each store (restoreUnpacked: the store read again
-// and cleared, restored under a new stream id, its placement sent again within placementBound). A
-// store whose restore fails stops the run, and no later store is started: after a change the
-// error is a *writerhold.Left naming what the run left (stagedRun.stopped). Nothing continues a
-// stopped run; it runs again from empty stores.
-func restoreStores(ctx context.Context, nc *nats.Conn, run stagedRun, replaceEmpty bool, placementBound time.Duration, stdout io.Writer) ([]Restored, error) {
+// and cleared, restored under a new stream id, its placement sent again within placementBound,
+// and its records verified against its archive as its restore returns). A store whose restore or
+// verification fails stops the run, and no later store is started: after a change the error is a
+// *writerhold.Left naming what the run left (stagedRun.stopped). Nothing continues a stopped run;
+// it runs again from empty stores. It returns each store's Restored line and its verifier, at the
+// same index.
+func restoreStores(ctx context.Context, nc *nats.Conn, run stagedRun, replaceEmpty bool, placementBound time.Duration, stdout io.Writer) ([]Restored, []*restoreverify.Verifier, error) {
 	js, err := nc.JetStream()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var refused []error
 	for _, store := range run.stores {
@@ -354,24 +358,27 @@ func restoreStores(ctx context.Context, nc *nats.Conn, run stagedRun, replaceEmp
 		}
 	}
 	if len(refused) > 0 {
-		return nil, errors.Join(refused...)
+		return nil, nil, errors.Join(refused...)
 	}
 	restored := make([]Restored, 0, len(run.stores))
+	verifiers := make([]*restoreverify.Verifier, 0, len(run.stores))
 	for i, store := range run.stores {
-		one, err := restoreUnpacked(ctx, nc, store.archive, restoreOptions{archive: store.entry.ref(), replaceEmpty: replaceEmpty, placementBound: placementBound}, stdout)
+		one, verifier, err := restoreUnpacked(ctx, nc, store.archive, restoreOptions{archive: store.entry.ref(), replaceEmpty: replaceEmpty, placementBound: placementBound}, stdout)
 		if err != nil {
-			return nil, run.stopped(err, restored, i)
+			return nil, nil, run.stopped(err, restored, i)
 		}
 		restored = append(restored, one)
+		verifiers = append(verifiers, verifier)
 	}
-	return restored, nil
+	return restored, verifiers, nil
 }
 
 // stopped is err, the failed restore of r's store at, with what r's restore left before it stopped,
-// as a *writerhold.Left: each store restored before it under its new stream id, what the failed
-// store's restore left (a stream it may have made part way under the new stream id it planned among
-// it), or that it left that store as it was, and each later store, not started. With no store
-// restored and nothing left by the failed one, the hub is as it was and err is returned alone.
+// as a *writerhold.Left: each store restored and verified before it under its new stream id, what
+// the failed store's restore left (a stream it may have made part way under the new stream id it
+// planned, or one it restored and could not verify, among it), or that it left that store as it
+// was, and each later store, not started. With no store restored and nothing left by the failed
+// one, the hub is as it was and err is returned alone.
 func (r stagedRun) stopped(err error, restored []Restored, at int) error {
 	store := r.stores[at].entry.Store
 	var left []string
@@ -424,15 +431,17 @@ func (r stagedRun) inputs(replaceEmpty bool) map[string]string {
 	return inputs
 }
 
-// changes are a held restore's account of restored, every store of r: each restored, with its
-// archive's state and its own right after its restore.
-func (r stagedRun) changes(restored []Restored) map[string]writerhold.Change {
+// changes are a held restore's account of restored, every store of r, each with its verifier at
+// the same index of verifiers: each restored, with its archive's state, the state its restore
+// answered, and its verifier's Verify, which the postcheck runs again.
+func (r stagedRun) changes(restored []Restored, verifiers []*restoreverify.Verifier) map[string]writerhold.Change {
 	changes := make(map[string]writerhold.Change, len(restored))
 	for i, one := range restored {
 		meta := r.stores[i].archive.meta
 		changes[one.Store] = writerhold.Change{Kind: writerhold.ChangeRestored,
 			Archive:  writerhold.ArchiveState{LastSeq: meta.LastSeq, Messages: meta.Messages},
-			Restored: writerhold.ArchiveState{LastSeq: one.LastSeq, Messages: one.Messages}}
+			Restored: writerhold.ArchiveState{LastSeq: one.LastSeq, Messages: one.Messages},
+			Verify:   verifiers[i].Verify}
 	}
 	return changes
 }

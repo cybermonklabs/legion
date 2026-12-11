@@ -152,6 +152,13 @@ type archivedRun struct {
 func archives(t *testing.T, fake *fakeStorage, written map[string]int) archivedRun {
 	t.Helper()
 	_, uri := testnats.Start(t)
+	return archivesOn(t, fake, written, uri, 1)
+}
+
+// archivesOn captures real stores at replicas copies on uri. A three-member source produces
+// three-copy archives, so the held target must restore and verify actual Raft-group tenures.
+func archivesOn(t *testing.T, fake *fakeStorage, written map[string]int, uri string, replicas int) archivedRun {
+	t.Helper()
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -163,7 +170,7 @@ func archives(t *testing.T, fake *fakeStorage, written map[string]int) archivedR
 			continue
 		}
 		config := row.Config()
-		config.Replicas, config.MaxBytes = 1, -1
+		config.Replicas, config.MaxBytes = replicas, -1
 		if config.Metadata == nil {
 			config.Metadata = map[string]string{}
 		}
@@ -582,15 +589,15 @@ func (h *heldStore) emptyBackedUpStores() {
 //     writes its done entry naming that id, which completes the record;
 //   - the prepare phase's connection sends the info of every stream the preflight reads
 //     (streamset.HoldStreams) and no request that names the CI events stream; a held one sends
-//     the stream's restore and then its info, the postcheck's reading; and no connection sends the
+//     the stream's restore, verification snapshots and their STREAM.INFO bracket reads; no connection sends the
 //     stream's create or update.
 //
 // The control is the same restore again in that hold, the restored stream deleted first, with a
 // republish set on the stream as the held operator, through the spy, between the restore and its
 // postcheck (at the restore's own line on stdout): the spy reads that update, so it would have read
-// one the restore sent, and the postcheck refuses the stream for its republish, which no other step
-// reads (the census refuses only a republish onto a protected subject), and writes a stop naming
-// the restored stream. It fails when the restore refuses a store outside the preflight's streams,
+// one the restore sent. The postcheck's verifier refuses the changed configuration against its
+// immediate verification baseline and writes a stop naming the restored stream. It fails when the
+// restore refuses a store outside the preflight's streams,
 // when the preflight reads the stream (the prepare grant refuses its info, so no hold is set), when
 // the postcheck does not read it, or when the restore sends a stream update.
 func TestAHeldStoreRestoreRestoresTheCIEventsStreamAsTheOperator(t *testing.T) {
@@ -719,7 +726,7 @@ func TestAHeldStoreRestoreRestoresTheCIEventsStreamAsTheOperator(t *testing.T) {
 	if !slices.ContainsFunc(spy.requests()[mark:], held("$JS.API.STREAM.UPDATE."+ci)) {
 		t.Fatalf("control: the spy read no update of %s, which the republish sent through it", ci)
 	}
-	refusal := fmt.Sprintf("the protected stream %s has republish %q", ci, source+" -> "+destination)
+	refusal := fmt.Sprintf("the reading of %s shows another configuration than T_r's", ci)
 	if code != 1 || !strings.Contains(stderr, refusal) {
 		t.Fatalf("control: the restore whose stream republishes before its postcheck = %d, want 1 naming %q", code, refusal)
 	}

@@ -12,10 +12,11 @@
 // restore lists only its explicit manifest prefix and chooses the newest complete run captured
 // whole at or before the stated fault time. It reads exact generations, checks every archive and
 // every target before clearing any target, and restores every store under a new StreamIDMetadataKey
-// with jsm.go's RestoreSnapshotFromDirectory and no update afterward. new-epoch stamps a new
-// StreamIDMetadataKey on a stream that a recovery from a lost quorum kept, since new writes after a
-// lossy recovery reuse the lost sequence numbers and a resume whose cursor they pass reads no gap
-// from its sequence alone.
+// with jsm.go's RestoreSnapshotFromDirectory and no update afterward, verifying each restored
+// store's records against its archive as its restore returns (infra/internal/restoreverify); a
+// held restore's postcheck verifies them again. new-epoch stamps a new StreamIDMetadataKey on a
+// stream that a recovery from a lost quorum kept, since new writes after a lossy recovery reuse the
+// lost sequence numbers and a resume whose cursor they pass reads no gap from its sequence alone.
 //
 // In production restore and new-epoch run as the writer hold's operator (--as operator), each a
 // held command of the store-recovery workflow (holdrecord.WorkflowStoreRecovery): with the hold's
@@ -44,6 +45,7 @@ import (
 	"github.com/nats-io/jsm.go/api"
 	"github.com/nats-io/nuid"
 
+	"github.com/sjawhar/envoy/infra/internal/restoreverify"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -196,12 +198,21 @@ func addFile(archive *tar.Writer, path string, modTime time.Time) error {
 }
 
 // unpacked is an archive extracted into a directory: its metadata, jsm.go's meta file as a restore
-// request (the stream's configuration and its state at the snapshot), and the directory, which
-// RestoreSnapshotFromDirectory reads.
+// request (the stream's configuration and its state at the snapshot), the directory, which
+// RestoreSnapshotFromDirectory reads, and the path of the snapshot's data file in it.
 type unpacked struct {
 	meta    Metadata
 	request api.JSApiStreamRestoreRequest
 	dir     string
+	data    string
+}
+
+// source is what a restore of a's store is verified against (restoreverify.Source): the data file,
+// the sha256 the metadata records for it, the archive's last sequence, and the max_age of the
+// configuration its meta file holds, which the whole archive's hash (ManifestArchive.ArchiveSHA256)
+// covered before the restore.
+func (a unpacked) source() restoreverify.Source {
+	return restoreverify.Source{Stream: a.meta.Store, Data: a.data, SHA256: a.meta.SHA256, LastSeq: a.meta.LastSeq, MaxAge: a.request.Config.MaxAge}
 }
 
 // readArchive extracts the archive at path into dir and checks it before any restore: each entry
@@ -251,6 +262,7 @@ func readArchive(path, dir string) (unpacked, error) {
 	if err != nil {
 		return unpacked{}, fmt.Errorf("the archive's snapshot data: %w", err)
 	}
+	out.data = data
 	sum, err := fileSHA256(data)
 	if err != nil {
 		return unpacked{}, err

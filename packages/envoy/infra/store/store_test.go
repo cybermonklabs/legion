@@ -422,7 +422,8 @@ func restoreOne(t *testing.T, ctx context.Context, nc *natsgo.Conn, storage *Sto
 	if err != nil {
 		return Restored{}, err
 	}
-	return restoreUnpacked(ctx, nc, archive, opts, stdout)
+	restored, _, err := restoreUnpacked(ctx, nc, archive, opts, stdout)
+	return restored, err
 }
 
 // streamID is stream's StreamIDMetadataKey on js.

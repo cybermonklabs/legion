@@ -25,7 +25,9 @@ const (
 
 // ArchiveState is the state of the archive a command restored a stream from, as the archive's own
 // snapshot answer stated it and the command validated it before the restore: its last sequence and
-// its message count.
+// its message count. The message count is the one at the snapshot's start, which can exceed the
+// records the archive holds, so the postcheck compares the last sequence alone and the restore's
+// verification (Change.Verify) compares the records.
 type ArchiveState struct {
 	LastSeq  uint64 `json:"last_seq"`
 	Messages uint64 `json:"messages"`
@@ -33,21 +35,27 @@ type ArchiveState struct {
 
 // Change is a held command's own account of one protected stream: what it did (Kind), how many
 // writes it made to it (Writes: since step 1 for a kept stream, after its create for a recreated
-// one, after the restore for a restored one), how many of those writes replaced a key the stream
-// already held (Replaced: a KV put to a key there raises last_seq and leaves the message count, as
-// `buckets create`'s sentinel replaces a restored archive's or a census barrier replaces an
-// existing hold.barrier), and, for a restore, the archive's
-// state (Archive) and the stream's own reading taken right after the restore, before any write
-// (Restored), which must be the archive's: the counts after the writes cannot tell a key the
-// restore lost and the command wrote again from one the command replaced. Replaced is never more
-// than Writes. A write whose answer was lost counts when the command read its own record or
-// revision back: the command states it here, and the postcheck does not guess.
+// one), how many of those writes replaced a key the stream already held (Replaced: a KV put to a
+// key there raises last_seq and leaves the message count, as a census barrier replaces an existing
+// hold.barrier), and, for a restore, the archive's state (Archive), the stream's state the
+// restore answered (Restored), whose last sequence must be the archive's, and the verification of
+// the stream's records against the archive (Verify). Replaced is never more than Writes. A write
+// whose answer was lost counts when the command read its own record or revision back: the command
+// states it here, and the postcheck does not guess.
+//
+// A restored stream takes no write: its records are verified one for one against its archive, and
+// a write after the restore is a record the archive lacks. Verify is the verifier the command began
+// when the restore returned (infra/internal/restoreverify's Verifier.Verify), run again by the
+// postcheck. It answers the STREAM.INFO reading it took after its snapshot's last chunk, which the
+// postcheck reads in place of a reading of its own, or the verification's failure, which ends the
+// postcheck. writerhold calls it and builds no archive reader itself.
 type Change struct {
 	Kind     ChangeKind
 	Writes   uint64
 	Replaced uint64
 	Archive  ArchiveState
 	Restored ArchiveState
+	Verify   func(context.Context) (streamset.Info, error)
 }
 
 // Postcheck is the postcheck of a held command, per stream incarnation and per operation, on nc,
@@ -65,10 +73,11 @@ type Change struct {
 //   - a restored stream's `created` is not compared, since no version keeps it the same way:
 //     nats-server 2.15.1 snapshots in its V2 archive (stream.go:9477), whose restore
 //     (stream_backup.go's RestoreStreamV2) sets a new one, while the V1 restore of 2.10.29 keeps
-//     the archive's (stream.go:9622-9623). Its reading right after the restore, before any write
-//     (Change.Restored), must be the archive's, and from it its `last_seq` is that reading's plus
-//     the command's writes, and its message count that reading's plus those writes less the ones
-//     that replaced a key (Replaced);
+//     the archive's (stream.go:9622-9623). The command states no write to it, and its reading is
+//     the one its verification (Change.Verify) took after the snapshot it compared with the
+//     archive record for record; that reading's `last_seq`, and the one the restore answered
+//     (Change.Restored), are the archive's. Its message count is not compared: expiry removes
+//     records one at a time, and the verification found each record the archive requires;
 //   - a stream step 1 found absent and the command did not create stays absent, and no other
 //     stream is absent.
 //
@@ -98,6 +107,15 @@ func Postcheck(ctx context.Context, nc *nats.Conn, step1 []StreamReading, change
 		if change.Replaced > change.Writes {
 			return nil, refusef(StepPostcheck, "the command states %d replaced keys of %s among its %d writes: a replaced key is one of the writes", change.Replaced, name, change.Writes)
 		}
+		if change.Kind != ChangeRestored {
+			continue
+		}
+		if change.Verify == nil {
+			return nil, refusef(StepPostcheck, "the command states it restored %s with no verification of its records against the archive: a restore is never taken unverified", name)
+		}
+		if change.Writes > 0 {
+			return nil, refusef(StepPostcheck, "the command states %d writes to %s after its restore: a restored stream is verified record for record against its archive, which no write keeps", change.Writes, name)
+		}
 	}
 	readings := make([]StreamReading, 0, len(names))
 	var present []string
@@ -110,9 +128,21 @@ func Postcheck(ctx context.Context, nc *nats.Conn, step1 []StreamReading, change
 		if !stated {
 			change = Change{Kind: ChangeKept}
 		}
-		info, found, err := StreamInfo(ctx, nc, name)
-		if err != nil {
-			return nil, unknownf(StepPostcheck, err, "STREAM.INFO of %s", name)
+		var info streamset.Info
+		found := true
+		if change.Kind == ChangeRestored {
+			var err error
+			if info, err = change.Verify(ctx); err != nil {
+				return nil, refusef(StepPostcheck, "%s, which the command restored, is not verified against its archive: %v", name, err)
+			}
+			if info.Config.Name != name {
+				return nil, refusef(StepPostcheck, "%s's verification answered a reading of stream %q", name, info.Config.Name)
+			}
+		} else {
+			var err error
+			if info, found, err = StreamInfo(ctx, nc, name); err != nil {
+				return nil, unknownf(StepPostcheck, err, "STREAM.INFO of %s", name)
+			}
 		}
 		if !found {
 			if was.Absent && change.Kind == ChangeKept && change.Writes == 0 {
@@ -137,10 +167,10 @@ func Postcheck(ctx context.Context, nc *nats.Conn, step1 []StreamReading, change
 	return readings, nil
 }
 
-// compare refuses a stream whose reading after the command, now, is not what step 1's reading,
-// was, and the command's change make it. A restored stream's created is not compared: nats-server
-// 2.15.1 gives a restored stream a new created and 2.10.29 keeps the archive's
-// (TestHoldThePostcheck), so its last_seq and messages against the archive's are the check.
+// compare checks the command's sequence/write account. A restored stream's created is not
+// compared with step 1: V2 restore sets a new one and V1 restore keeps the archive's. Its now is
+// its verification's closing reading; both that reading and the restore answer must keep the
+// archive's last sequence. Verification compares the records themselves.
 func compare(name string, was, now StreamReading, change Change) error {
 	switch change.Kind {
 	case ChangeKept:
@@ -165,16 +195,12 @@ func compare(name string, was, now StreamReading, change Change) error {
 			return refusef(StepPostcheck, "%s's last_seq is %d, and the command states %d writes to the stream it created", name, now.LastSeq, change.Writes)
 		}
 	case ChangeRestored:
-		restored := change.Restored
-		if restored != change.Archive {
-			return refusef(StepPostcheck, "%s held %d messages to seq %d right after the restore, and not the archive's %d messages to seq %d: the restore lost or added messages",
-				name, restored.Messages, restored.LastSeq, change.Archive.Messages, change.Archive.LastSeq)
+		if change.Restored.LastSeq != change.Archive.LastSeq {
+			return refusef(StepPostcheck, "%s's restore answered last_seq %d, and not the archive's %d: the restore lost or added sequences",
+				name, change.Restored.LastSeq, change.Archive.LastSeq)
 		}
-		if now.LastSeq != restored.LastSeq+change.Writes {
-			return refusef(StepPostcheck, "%s's last_seq is %d, and its %d right after the restore plus the command's %d writes after it is %d", name, now.LastSeq, restored.LastSeq, change.Writes, restored.LastSeq+change.Writes)
-		}
-		if now.Messages != restored.Messages+change.Writes-change.Replaced {
-			return refusef(StepPostcheck, "%s holds %d messages, and its %d right after the restore plus the command's %d writes after it less its %d replaced keys is %d", name, now.Messages, restored.Messages, change.Writes, change.Replaced, restored.Messages+change.Writes-change.Replaced)
+		if now.LastSeq != change.Archive.LastSeq {
+			return refusef(StepPostcheck, "%s's last_seq is %d at its verification's reading, and the archive's is %d: a write reached the restored stream", name, now.LastSeq, change.Archive.LastSeq)
 		}
 	}
 	return nil

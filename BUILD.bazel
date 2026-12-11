@@ -852,6 +852,7 @@ filegroup(
         "//packages/envoy/infra/internal/operatorname:all_files",
         "//packages/envoy/infra/internal/providers:all_files",
         "//packages/envoy/infra/internal/pulumitest:all_files",
+        "//packages/envoy/infra/internal/restoreverify:all_files",
         "//packages/envoy/infra/internal/textcheck:all_files",
         "//packages/envoy/infra/nats:all_files",
         "//packages/envoy/infra/provider:all_files",

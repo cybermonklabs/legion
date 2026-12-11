@@ -178,22 +178,28 @@ func BucketConfig(bucket string, s Settings) *nats.KeyValueConfig {
 }
 
 // Info is a stream's info as STREAM.INFO and STREAM.LIST answer it, read whole: nats.go's
-// StreamInfo, and the settings of a nats-server newer than nats.go v1.55.0 decodes, which a census
-// must still see. It decodes from that JSON (UnmarshalJSON).
+// StreamInfo, and what a nats-server sends beside it that nats.go v1.55.0 does not decode: a
+// setting a census must still see, and the server's time of the answer. It decodes from that
+// JSON (UnmarshalJSON).
 type Info struct {
 	nats.StreamInfo
 	// AllowMsgSchedules is config.allow_msg_schedules: messages the server publishes later, on a
 	// subject the message names.
 	AllowMsgSchedules bool
+	// TimeStamp is the answer's top-level ts: the answering server's clock when it gathered the
+	// info (nats-server's StreamInfo.TimeStamp). It is zero when the answer carries none. A restore's
+	// verification (infra/internal/restoreverify) takes its expiry bounds from it.
+	TimeStamp time.Time `json:"ts"`
 }
 
 // UnmarshalJSON reads raw, one stream's info as nats-server sends it: nats.go's StreamInfo, and
-// config.allow_msg_schedules beside it.
+// config.allow_msg_schedules and the top-level ts beside it.
 func (i *Info) UnmarshalJSON(raw []byte) error {
 	var newer struct {
 		Config struct {
 			AllowMsgSchedules bool `json:"allow_msg_schedules"`
 		} `json:"config"`
+		TimeStamp time.Time `json:"ts"`
 	}
 	if err := json.Unmarshal(raw, &newer); err != nil {
 		return err
@@ -202,6 +208,7 @@ func (i *Info) UnmarshalJSON(raw []byte) error {
 		return err
 	}
 	i.AllowMsgSchedules = newer.Config.AllowMsgSchedules
+	i.TimeStamp = newer.TimeStamp
 	return nil
 }
 

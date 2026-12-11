@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/jsm.go/api"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/infra/internal/restoreverify"
 	"github.com/sjawhar/envoy/infra/writerhold"
 	"github.com/sjawhar/envoy/internal/bus"
 )
@@ -43,9 +44,12 @@ type restoreOptions struct {
 	placementBound time.Duration
 }
 
-// Restored is what the restore of one store of a complete run made, the line it prints: the store,
-// its archive's exact name, the stream id the archive carried and the new one the restored stream
-// carries, and the restored stream's message count and last sequence, which equal the archive's.
+// Restored is what the restore of one store of a complete run made, the line it prints once the
+// restored stream verified against its archive: the store, its archive's exact name, the stream id
+// the archive carried and the new one the restored stream carries, and the message count and last
+// sequence the restore answered. The last sequence is the archive's. The message count can be
+// below the archive's, which is the count at its snapshot's start and counts records the server
+// removes once they expire; the verification compared the records themselves.
 type Restored struct {
 	Event            string `json:"event"`
 	Store            string `json:"store"`
@@ -67,18 +71,22 @@ type Restored struct {
 // it: a resume that names the archive's id is answered as a gap. A restore JetStream refuses to
 // place, as it does for a while after a hold's restart, stores nothing and is sent again
 // (writerhold.RetryPlacement, as `envoy-infra buckets` sends its creates and restores). A
-// restored stream whose message count or last sequence is not the archive's is an error. A
-// failure after the hub changed is a *writerhold.Left naming what it left, which a held restore's
-// stop records: the empty store it deleted or perhaps deleted, a stream a restore that stopped
-// after its start may have made part way under the new stream id it planned, or a stream restored
-// with another state than the archive's; a failure before any change is the error alone. It
-// prints the Restored line to stdout and returns it.
-func restoreUnpacked(ctx context.Context, nc *nats.Conn, archive unpacked, opts restoreOptions, stdout io.Writer) (Restored, error) {
+// restored stream whose last sequence is not the archive's is an error. When the restore returns,
+// the verification of the restored stream's records against the archive begins
+// (restoreverify.Start, its settle limit running from then) and runs once (Verify). A failure after
+// the hub changed is a *writerhold.Left naming what it left, which a held restore's stop records:
+// the empty store it deleted or perhaps deleted, a stream a restore that stopped after its start
+// may have made part way under the new stream id it planned, a stream restored with another last
+// sequence than the archive's, or a restored-but-unverified stream whose requested id is recorded
+// as unconfirmed. Its data stays in place; a failure before any change is the error alone. Only a verified
+// store's Restored line is printed to stdout. It returns that line and the verifier, which a held
+// restore's postcheck runs again (writerhold.Change.Verify).
+func restoreUnpacked(ctx context.Context, nc *nats.Conn, archive unpacked, opts restoreOptions, stdout io.Writer) (Restored, *restoreverify.Verifier, error) {
 	ref := opts.archive
 	store := archive.meta.Store
 	cleared, err := clearTarget(ctx, nc, store, opts.replaceEmpty)
 	if err != nil {
-		return Restored{}, err
+		return Restored{}, nil, err
 	}
 	config := archive.request.Config
 	previous := config.Metadata[bus.StreamIDMetadataKey]
@@ -86,9 +94,13 @@ func restoreUnpacked(ctx context.Context, nc *nats.Conn, archive unpacked, opts 
 	id := newStreamID(previous)
 	config.Metadata[bus.StreamIDMetadataKey] = id
 	var state *api.StreamState
+	var verifier *restoreverify.Verifier
 	err = writerhold.RetryPlacement(ctx, opts.placementBound, "restore "+store, stdout, func() error {
 		var err error
 		state, err = restoreRun(ctx, nc, archive.dir, config)
+		if err == nil {
+			verifier = restoreverify.Start(nc, archive.source())
+		}
 		return err
 	})
 	if err != nil {
@@ -97,12 +109,19 @@ func restoreUnpacked(ctx context.Context, nc *nats.Conn, archive unpacked, opts 
 		if !writerhold.PlacementRefused(err) {
 			partial = store + " perhaps made part way under the new stream id " + id + " by its stopped restore"
 		}
-		return Restored{}, leftBehind(err, cleared, partial)
+		return Restored{}, nil, leftBehind(err, cleared, partial)
 	}
-	if state.Msgs != archive.meta.Messages || state.LastSeq != archive.meta.LastSeq {
-		return Restored{}, leftBehind(fmt.Errorf("restore %s restored %d messages to seq %d, and the archive holds %d to seq %d",
-			store, state.Msgs, state.LastSeq, archive.meta.Messages, archive.meta.LastSeq),
-			cleared, store+" restored under the new stream id "+id+" with another state than its archive's")
+	var verifyErr error
+	if state.LastSeq != archive.meta.LastSeq {
+		verifyErr = fmt.Errorf("restore %s answered %d messages to seq %d, and the archive's last sequence is %d",
+			store, state.Msgs, state.LastSeq, archive.meta.LastSeq)
+	} else if _, err := verifier.Verify(ctx); err != nil {
+		verifyErr = fmt.Errorf("restore %s from gs://%s/%s#%s: %w", store, ref.Bucket, ref.Object, ref.Generation, err)
+	}
+	if verifyErr != nil {
+		return Restored{}, nil, leftBehind(verifyErr, cleared,
+			fmt.Sprintf("%s restored but unverified; requested new stream id %s (not confirmed); restore answered %d messages to seq %d",
+				store, id, state.Msgs, state.LastSeq))
 	}
 	restored := Restored{
 		Event: RestoreEvent, Store: store, Bucket: ref.Bucket, Object: ref.Object, Generation: ref.Generation,
@@ -110,9 +129,9 @@ func restoreUnpacked(ctx context.Context, nc *nats.Conn, archive unpacked, opts 
 		Messages: state.Msgs, LastSeq: state.LastSeq,
 	}
 	if err := printJSON(stdout, restored); err != nil {
-		return Restored{}, leftBehind(err, cleared, store+" restored under the new stream id "+restored.StreamID)
+		return Restored{}, nil, leftBehind(err, cleared, store+" restored under the new stream id "+restored.StreamID)
 	}
-	return restored, nil
+	return restored, verifier, nil
 }
 
 // leftBehind is err with what the restore left before it failed, each part of what that is not

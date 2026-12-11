@@ -332,8 +332,12 @@ before clearing any target. A store outside the
 streams the preflight reads, such as the CI events stream `ENVOY_CI_EVENTS`, is the restore's
 extra stream (`HeldCommand.ExtraStreams`): its info is the held operator's grant's alone, so the
 preflight, under the prepare grant, never reads it. The restore reads it under the held grant
-right before its change, as expected absence when the store is lost, and its postcheck reads and
-compares it again after the change. On a hub that lost its quorum, its store or its region, its
+right before its change, as expected absence when the store is lost.
+After each data restore returns, the restore verifies the physical records against its authenticated archive.
+Postcheck requires that same verifier for every restored stream and uses its exact closing `STREAM.INFO`, taken after the last snapshot chunk, for its reading and server-writer checks.
+The verifier keeps the first server-time/leader-tenure baseline and the original 60-second expiry-settle deadline across both calls.
+It compares records with individual expiry, never a message-count shortfall budget; kept/recreated write and replaced-key invariants remain exact.
+On a hub that lost its quorum, its store or its region, its
 set is the recovery mode (`hold set --recovery`, above), which prepares this workflow's hold. A
 command client or a broker built before the workflow refuses its commands ("the workflow does not
 admit this command"), so the broker that serves the hold routes must carry this table before a
@@ -342,7 +346,9 @@ held restore runs in production.
 The restore intent records the fault time, every capture cutoff, recovery-point age and exact chosen references.
 Its one done entry records every restored store/id.
 A partial failure records all restored or possibly created ids and all unstarted stores through `Left`; the hold stays set and release remains refused.
-Restart from empty stores with serving still stopped, not at the next archive.
+Keep serving stopped after verification failure; do not dismiss it with a new baseline or continue at the next archive.
+The failed verifier remains failed without more I/O.
+Verification adds no empty-store restart command and changes no workflow admission, abort or release policy.
 `HeldCommand.Left` supplements the ordinary change account with those ids if the later postcheck or done write fails; callers without it keep their existing stop records.
 
 Every command writes an `intent` entry before its first change, and then `done`, or `stop` with

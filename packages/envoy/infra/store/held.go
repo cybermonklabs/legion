@@ -9,6 +9,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/infra/internal/restoreverify"
 	"github.com/sjawhar/envoy/infra/writerhold"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/streamset"
@@ -99,6 +100,7 @@ func runHeldRestore(ctx context.Context, h held, opts RestoreRunOptions, deps De
 		return err
 	}
 	var restored []Restored
+	var verifiers []*restoreverify.Verifier
 	err = h.run(ctx, deps, op, writerhold.HeldCommand{
 		Command:      CommandRestore,
 		ExtraStreams: extra,
@@ -106,11 +108,11 @@ func runHeldRestore(ctx context.Context, h held, opts RestoreRunOptions, deps De
 		Left:         func() string { return restoredLeft(restored) },
 		Change: func(ctx context.Context, nc *nats.Conn, _ string) (map[string]writerhold.Change, map[string]string, error) {
 			var err error
-			restored, err = restoreStores(ctx, nc, run, opts.ReplaceEmpty, op.RestartLimit, stdout)
+			restored, verifiers, err = restoreStores(ctx, nc, run, opts.ReplaceEmpty, op.RestartLimit, stdout)
 			if err != nil {
 				return nil, nil, err
 			}
-			return run.changes(restored), run.outputs(restored), nil
+			return run.changes(restored, verifiers), run.outputs(restored), nil
 		},
 	}, stdout)
 	if err != nil {

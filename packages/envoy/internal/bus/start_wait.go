@@ -153,14 +153,14 @@ func pause(ctx context.Context, d time.Duration) error {
 }
 
 // leaderless reports whether info describes a stream of more than one copy that has no leader
-// that takes a write yet (leaderNotServing): one whose group has not elected one yet after a
+// that takes a write yet (LeaderNotServing): one whose group has not elected one yet after a
 // create or a raise, or whose new leader has not yet applied its first entry as leader. A stream
 // of one copy is its one member's, and needs no election.
 func leaderless(info *nats.StreamInfo) bool {
-	return info.Config.Replicas > 1 && leaderNotServing(info) != ""
+	return info.Config.Replicas > 1 && LeaderNotServing(info) != ""
 }
 
-// leaderNotServing says why the stream info describes has no leader that takes a write yet, and
+// LeaderNotServing says why the stream info describes has no leader that takes a write yet, and
 // is empty when it has one. A read names a group's new leader before that leader takes a write:
 // nats-server reports the Raft node's leader (Cluster.Leader) from the moment the node wins its
 // election (switchToLeader), and the stream takes a write only once that leader has applied its
@@ -180,8 +180,10 @@ func leaderless(info *nats.StreamInfo) bool {
 // LeaderSince, the member's own, and reads as not serving yet, so the wait reads again. A stream
 // of one copy has no Raft node, takes a write from its member at once and reports no LeaderSince
 // (jetstream_cluster.go:14013-14019), so its named member is its serving leader: a start waits on
-// such a stream when the provisioning step made a bucket at one copy.
-func leaderNotServing(info *nats.StreamInfo) string {
+// such a stream when the provisioning step made a bucket at one copy. infra's restore verification
+// (infra/internal/restoreverify) accepts a STREAM.INFO reading of a restored stream only when this
+// answers empty for it.
+func LeaderNotServing(info *nats.StreamInfo) string {
 	switch {
 	case info.Cluster == nil || info.Cluster.Leader == "":
 		return "the stream has no leader yet"
@@ -191,7 +193,7 @@ func leaderNotServing(info *nats.StreamInfo) string {
 	return ""
 }
 
-// awaitStreamLeader waits until stream has a leader that takes a write (leaderNotServing), for as
+// awaitStreamLeader waits until stream has a leader that takes a write (LeaderNotServing), for as
 // long as ctx lasts, after step: a create of more than one copy (afterCreate), a raise of a
 // stream's copies (afterRaise), or a read of a stream the provisioning step created or raised a
 // moment ago (afterOpen, OpenKeyValueAtStart). A create sent again while the stream's first
@@ -204,7 +206,7 @@ func leaderNotServing(info *nats.StreamInfo) string {
 // (TestOneServerStoppedACreateAtThreeCopiesLandsAndTheStoppedMemberCatchesUp), and the
 // notification stream is read through consumers, which its leader serves.
 func awaitStreamLeader(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, step streamStep, stream string) error {
-	return awaitStream(ctx, logger, js, step, stream, "the stream had no leader that takes writes", "envoy nats stream has no leader yet, waiting", leaderNotServing)
+	return awaitStream(ctx, logger, js, step, stream, "the stream had no leader that takes writes", "envoy nats stream has no leader yet, waiting", LeaderNotServing)
 }
 
 // awaitStream reads stream every bucketAppliedInterval until short, given what a read answered,
