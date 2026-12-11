@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/streamset"
+	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -25,7 +26,7 @@ const recordsStream = "KV_" + bus.SessionConsumersBucket
 // prevents only undeclared-stream deletion: the census still checks settings the server cannot
 // turn off, removes server writes it can turn off and reconciles consumers. Retention neither
 // creates the stream nor adds it to streams update's declared set.
-const retainedTaskStream = "KV_legion_tasks"
+const retainedTaskStream = "KV_" + legiontasks.Bucket
 
 // CutoverDone is a family's cutover row's state once the writer hold's convert has moved it.
 const CutoverDone = "done"

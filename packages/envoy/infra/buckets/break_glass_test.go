@@ -85,7 +85,7 @@ func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
 	logged := strings.Split(strings.TrimSuffix(stderr, "\n"), "\n")
 	if len(logged) != 1 || !strings.Contains(logged[0], "break-glass") || !strings.Contains(logged[0], "operator operator@example.com") ||
 		!strings.Contains(logged[0], " "+bus.SessionBucket+" ") || !strings.Contains(logged[0], " on "+uri+",") ||
-		!strings.Contains(logged[0], "as the environment's NATS nkey user "+listenerPublic) {
+		!strings.Contains(logged[0], "as the environment's NATS nkey user "+strconv.Quote(listenerPublic)) {
 		t.Fatalf("create --break-glass logged %q, want one line naming break-glass, the operator, the bucket, the server and nkey user %s", stderr, listenerPublic)
 	}
 	if strings.Contains(stdout+stderr, seed) {
@@ -116,7 +116,7 @@ func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
 		if code != 0 || stdout != "created "+bus.InterestBucket+" (1 copies)\n" {
 			t.Fatalf("create --break-glass with NATS_NKEY_SEED_FILE = %d\n%s%s", code, stdout, stderr)
 		}
-		if !strings.Contains(stderr, "as the environment's NATS nkey user "+listenerPublic) {
+		if !strings.Contains(stderr, "as the environment's NATS nkey user "+strconv.Quote(listenerPublic)) {
 			t.Fatalf("create --break-glass with NATS_NKEY_SEED_FILE logged %q, want nkey user %s", stderr, listenerPublic)
 		}
 		if strings.Contains(stdout+stderr, seed) {
@@ -796,5 +796,27 @@ func TestBreakGlassLeavesABucketMadeAfterItsReadAsItIs(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The audit line names the credential kind nats.go sends for each --nats URL form: a userinfo with
+// a password is a user and a password even when the user is empty, and only a userinfo with no
+// password is a token. It names no secret.
+func TestBreakGlassUserNamesTheCredentialKindNatsSends(t *testing.T) {
+	t.Parallel()
+	const secret = "s3cret-value-0123456789"
+	for _, c := range []struct{ url, want string }{
+		{"nats://operator:" + secret + "@127.0.0.1:4222", `as URL user "operator"`},
+		{"nats://:" + secret + "@127.0.0.1:4222", "as the --nats URL's empty user with a password"},
+		{"nats://" + secret + "@127.0.0.1:4222", "as the --nats URL's auth token"},
+		{"nats://127.0.0.1:4222", "with no NATS credential"},
+	} {
+		got := breakGlassUser(c.url, nil)
+		if got != c.want {
+			t.Errorf("breakGlassUser(%q) = %q, want %q", c.url, got, c.want)
+		}
+		if strings.Contains(got, secret) {
+			t.Errorf("breakGlassUser(%q) = %q names the secret", c.url, got)
+		}
 	}
 }

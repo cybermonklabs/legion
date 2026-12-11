@@ -65,7 +65,7 @@ func TestADriftedServerWriteIsReportedQuoted(t *testing.T) {
 }
 
 // The active task declaration remains a file-backed bucket with one revision, no age limit and
-// the deployment's replicas, even though the task-value API no longer owns a configuration.
+// the deployment's replicas.
 func TestDeclaredTaskBucketKeepsItsConfiguration(t *testing.T) {
 	t.Parallel()
 	for _, replicas := range []int{0, 1, 3} {
