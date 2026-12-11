@@ -170,11 +170,12 @@ export async function resolveCommentCommand(context: CommandContext): Promise<Di
 }
 
 /**
- * The full id of the comment `reference` names for a follow or a leave of its thread. A reference
- * resolves as every comment argument does (`resolveCommentArgument`); a bare whole uuid is that
- * comment; a bare 8+ hex prefix is read from Dispatch, whose prefix layer resolves it as the
- * follower routes do, so the write names the comment's full id and the result can print it.
- * `argumentProblems` refused a value that is none of these.
+ * The full id of the comment `reference` names for a follow or a leave of its thread, or for the
+ * read of the thread's followers (`followersCommand`). A reference resolves as every comment
+ * argument does (`resolveCommentArgument`); a bare whole uuid is that comment; a bare 8+ hex
+ * prefix is read from Dispatch, whose prefix layer resolves it as the follower routes do, so the
+ * request names the comment's full id and the result can print it. `argumentProblems` refused a
+ * value that is none of these.
  */
 async function threadCommentId(
   tool: string,
@@ -259,7 +260,7 @@ export async function followersCommand(context: CommandContext): Promise<Dispatc
         `${key}: ${subscribers.length} subscribers`,
         ...subscribers.map(
           (subscriber) =>
-            `${subscriber.session_id} ${orDash(subscriber.state ?? null)} ${orDash(subscriber.title)}`
+            `${subscriber.session_id} ${orDash(subscriber.state)} ${orDash(subscriber.title)}`
         ),
       ].join("\n"),
       details: { issue: key, subscribers },

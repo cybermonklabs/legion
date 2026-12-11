@@ -269,12 +269,6 @@ func (f *answersFixture) threadFollowersOf(t *testing.T, version, commentID stri
 	return decodeBody[commentThreadFollowers](t, response).Followers
 }
 
-// titledSession is the actor of session writing under a title it stamps, which Dispatch stores as
-// the session's title (delivery.ResolveSessionTitles).
-func titledSession(session, title string) map[string]any {
-	return map[string]any{"kind": "session", "id": session, "origin": map[string]any{"session_title": title}}
-}
-
 // The deployment's shared token, which holds no scope, reads who follows a comment thread on both
 // versions: the session that wrote in it, the session its document credits and nothing else names,
 // and the session that followed it without writing there, in that order, each with the title it
@@ -288,7 +282,7 @@ func TestTheThreadFollowersReadListsEachSessionTheThreadReachesToTheSharedToken(
 	edited := sessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+f.issue+"/artifacts/spec/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "A line the editor wrote."}},
 		"summary": "The editor's line",
-		"actor":   titledSession(editor, "The editor"),
+		"actor":   claimActorBody(editor, "The editor"),
 	})
 	if edited.Code != http.StatusOK {
 		t.Fatalf("%s writes a version of %s's spec: status=%d body=%s", editor, f.issue, edited.Code, edited.Body.String())
@@ -297,7 +291,7 @@ func TestTheThreadFollowersReadListsEachSessionTheThreadReachesToTheSharedToken(
 		"body": "Is this the spec we ship?", "anchor": map[string]any{"artifact": "spec", "quote": "The issue's spec."},
 	}, "alice")
 	replied := sessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+f.issue+"/comments", map[string]any{
-		"body": "It is.", "reply_to": root, "actor": titledSession(answersSession, "The writer"),
+		"body": "It is.", "reply_to": root, "actor": claimActorBody(answersSession, "The writer"),
 	})
 	if replied.Code != http.StatusCreated {
 		t.Fatalf("%s replies in the thread: status=%d body=%s", answersSession, replied.Code, replied.Body.String())
@@ -306,7 +300,7 @@ func TestTheThreadFollowersReadListsEachSessionTheThreadReachesToTheSharedToken(
 		ID string `json:"id"`
 	}](t, replied).ID
 	followed := sessionRequest(t, f.handler, http.MethodPut, "/api/v1/comments/"+root+"/followers/"+answersOther, map[string]any{
-		"actor": titledSession(answersOther, "The follower"),
+		"actor": claimActorBody(answersOther, "The follower"),
 	})
 	if followed.Code != http.StatusNoContent {
 		t.Fatalf("%s follows the thread: status=%d body=%s", answersOther, followed.Code, followed.Body.String())

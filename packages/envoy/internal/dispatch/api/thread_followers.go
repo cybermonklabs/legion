@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -95,8 +94,7 @@ func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, fo
 		return
 	}
 	if root == "" {
-		writeError(w, r, apicode.ThreadRootless, fmt.Sprintf(
-			"comment %s's thread has no root comment within %d replies above it", comment.ID, threadreach.MaxDepth))
+		writeThreadRootless(w, r, comment.ID)
 		return
 	}
 	changed, err := setThreadFollow(ctx, tx, root, sessionID, follow)
@@ -209,6 +207,14 @@ func threadRootOf(ctx context.Context, q queryer, commentID string) (root, askID
 	return *rootID, "", nil
 }
 
+// writeThreadRootless writes the 409 THREAD_ROOTLESS refusal of the comment commentID, whose
+// thread reaches no root comment within threadreach.MaxDepth replies (threadRootOf): the follow,
+// the leave and the read of a thread's followers each refuse such a comment with it.
+func writeThreadRootless(w http.ResponseWriter, r *http.Request, commentID string) {
+	writeError(w, r, apicode.ThreadRootless, fmt.Sprintf(
+		"comment %s's thread has no root comment within %d replies above it", commentID, threadreach.MaxDepth))
+}
+
 // setThreadFollow records that sessionID follows (follow) or left the thread rooted at root, in the
 // caller's transaction, and reports whether that changed anything: a follow changes nothing for a
 // session the thread already reaches (threadFollowState.following), and a leave nothing for one
@@ -271,22 +277,12 @@ func (s *server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Reque
 		s.writeHandlerError(w, r, missing)
 		return
 	}
-	var project *string
-	err := pool.QueryRow(ctx, `
-		select coalesce(i.project_key, a.project_key)
-		from comments c
-		left join issues i on i.key = c.issue_key
-		left join artifacts a on a.id = c.artifact_id
-		where c.id = $1
-	`, id).Scan(&project)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		s.writeHandlerError(w, r, missing)
-		return
-	case err != nil:
+	project, _, err := s.projectOfComment(ctx, pool, r)
+	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read the project of comment %s: %w", id, err))
 		return
-	case project == nil || !viewerReadsProject(viewer, *project):
+	}
+	if project == "" || !viewerReadsProject(viewer, project) {
 		s.writeHandlerError(w, r, missing)
 		return
 	}
@@ -302,11 +298,10 @@ func (s *server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if root == "" {
-		writeError(w, r, apicode.ThreadRootless, fmt.Sprintf(
-			"comment %s's thread has no root comment within %d replies above it", id, threadreach.MaxDepth))
+		writeThreadRootless(w, r, id)
 		return
 	}
-	followers, err := s.readCommentThreadFollowers(ctx, pool, root)
+	followers, err := readCommentThreadFollowers(ctx, pool, root)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -318,23 +313,22 @@ func (s *server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Reque
 // threadreach.RecipientsQuery in its order, less the sessions of threadreach.LeavesQuery, both
 // sent in one batch, then the stored title of each (delivery.ResolveSessionTitles). It answers an
 // empty list, never nil, for a thread nobody follows.
-func (s *server) readCommentThreadFollowers(ctx context.Context, q queryer, root string) ([]commentThreadFollower, error) {
+func readCommentThreadFollowers(ctx context.Context, q queryer, root string) ([]commentThreadFollower, error) {
 	followers := []commentThreadFollower{}
 	left := map[string]bool{}
 	thread := []string{root}
 	batch := &pgx.Batch{}
 	batch.Queue(threadreach.RecipientsQuery, thread, threadreach.MaxDepth).Query(func(rows pgx.Rows) error {
-		var key string
 		var follower commentThreadFollower
-		_, err := pgx.ForEachRow(rows, []any{&key, &follower.SessionID, &follower.How}, func() error {
+		_, err := pgx.ForEachRow(rows, []any{nil, &follower.SessionID, &follower.How}, func() error {
 			followers = append(followers, follower)
 			return nil
 		})
 		return err
 	})
 	batch.Queue(threadreach.LeavesQuery, thread, threadreach.MaxDepth).Query(func(rows pgx.Rows) error {
-		var key, sessionID string
-		_, err := pgx.ForEachRow(rows, []any{&key, &sessionID}, func() error {
+		var sessionID string
+		_, err := pgx.ForEachRow(rows, []any{nil, &sessionID}, func() error {
 			left[sessionID] = true
 			return nil
 		})

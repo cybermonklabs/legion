@@ -4,9 +4,10 @@ import { jsonEscape } from "../runner-log";
 import type { CommandContext, DispatchToolResult } from "./context";
 import { oneLineJson } from "./one-line-json";
 
-/** A field the record holds empty or null prints `-`, so every line keeps its columns. */
-export function orDash(value: string | null): string {
-  return value === null || value === "" ? "-" : value;
+/** A field the record holds empty or null, or does not hold at all, prints `-`, so every line
+ *  keeps its columns. */
+export function orDash(value: string | null | undefined): string {
+  return value === null || value === undefined || value === "" ? "-" : value;
 }
 
 /** The characters that show nothing: each combining mark (`\p{Mn}`, such as the variation selector

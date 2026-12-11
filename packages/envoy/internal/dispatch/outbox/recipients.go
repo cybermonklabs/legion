@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
@@ -99,9 +100,12 @@ func loadThreadRecipients(ctx context.Context, db store.Queryer, what, query str
 		return nil, fmt.Errorf("%s: %w", what, err)
 	}
 	recipients := map[string][]threadRecipient{}
-	var key, sessionID, how string
+	var key, sessionID string
+	// how is read as the driver's bytes, which no row copies into a string of its own: the
+	// comparison below is all this read needs of it.
+	var how pgtype.DriverBytes
 	if _, err := pgx.ForEachRow(rows, []any{&key, &sessionID, &how}, func() error {
-		recipients[key] = append(recipients[key], threadRecipient{sessionID: sessionID, fromThread: how != threadreach.HowDocument})
+		recipients[key] = append(recipients[key], threadRecipient{sessionID: sessionID, fromThread: string(how) != threadreach.HowDocument})
 		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("%s: %w", what, err)

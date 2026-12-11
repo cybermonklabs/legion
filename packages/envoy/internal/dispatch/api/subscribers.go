@@ -111,22 +111,20 @@ func (s *server) listIssueSubscribers(w http.ResponseWriter, r *http.Request) {
 }
 
 // readableIssue answers whether the issue key names exists and the caller of r reads its project
-// (viewerReadsProject), and where either fails writes missing: an issue of a project the caller
-// does not read answers exactly as one that does not exist. Both versions of an issue's
+// (issueProject, viewerReadsProject), and where either fails writes missing: an issue of a project
+// the caller does not read answers exactly as one that does not exist. Both versions of an issue's
 // subscribers ask it, each with its own not-found.
 func (s *server) readableIssue(w http.ResponseWriter, r *http.Request, key string, missing error) bool {
 	_, viewer, ok := s.actingViewer(w, r)
 	if !ok {
 		return false
 	}
-	var project string
-	err := s.deps.Store.Pool.QueryRow(r.Context(), `select project_key from issues where key = $1`, key).Scan(&project)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-	case err != nil:
+	project, _, err := issueProject(r.Context(), s.deps.Store.Pool, key)
+	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read the project of issue %s: %w", key, err))
 		return false
-	case viewerReadsProject(viewer, project):
+	}
+	if project != "" && viewerReadsProject(viewer, project) {
 		return true
 	}
 	s.writeHandlerError(w, r, missing)
