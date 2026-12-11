@@ -113,11 +113,9 @@ func TestABootInsideAProjectPauseStartsNothing(t *testing.T) {
 	})
 }
 
-// A P0 issue, which the daemon's own rule starts outside the cap, waits for the project's resume
-// like any other (R10: every other hold on a start stays, a paused project among them): ACME-1 is
-// P0 and reaches the line at 11:30, inside the pause, while ACME-2 holds the cap's one slot, and
-// starts at the resume at 11:45.
-func TestAP0IssueWaitsForTheProjectsResume(t *testing.T) {
+// Resuming the project does not give P0 a second capacity pool. Its ordinary admission still
+// waits until the existing runnable holder finishes.
+func TestAP0IssueWaitsForResumeAndOrdinaryCapacity(t *testing.T) {
 	t.Parallel()
 	holder := fixtureIssue(t, "ACME-2", "10:00", work(t, phase.Planning, "10:00", "14:00"))
 	urgent := fixtureIssue(t, "ACME-1", "11:30", work(t, phase.Planning, "11:30", "12:30"))
@@ -127,7 +125,7 @@ func TestAP0IssueWaitsForTheProjectsResume(t *testing.T) {
 	w.Pauses = projectPause(t, "11:00", "11:45")
 	got := runFixture(t, w, Options{Admission: "main+cap=1", Merge: "recorded", Priority: "priority-first", Seed: 1})
 	requireIssues(t, got, map[string]IssueResult{
-		"ACME-1": ran(t, "11:45", []string{"11:45-12:45"}, "12:45"),
+		"ACME-1": ran(t, "14:00", []string{"14:00-15:00"}, "15:00"),
 		"ACME-2": ran(t, "10:00", []string{"10:00-14:00"}, "14:00"),
 	})
 }

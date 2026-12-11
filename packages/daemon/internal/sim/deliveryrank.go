@@ -2,18 +2,18 @@ package sim
 
 import (
 	"cmp"
+	"fmt"
 	"math/bits"
 	"slices"
 	"strconv"
 	"strings"
 )
 
-// This file is the simulator's model of the delivery rank decision Dispatch makes for the
-// daemon's waiting line. The decision itself lives in an internal package of Dispatch's own Go
-// module, which this module cannot import, so the model is a port of it, from the commits the
-// tests of this step name.
+// This file holds independent reference rules for the daemon's delivery-rank decisions.
+// The historical deliveryRankRule preserves the project-specific settings; sharedRankRule
+// models the live total order across projects. Neither calls Dispatch's ranking helpers.
 //
-// The delivery rank setting's spec, version 8, states the order the model follows. Each
+// The historical delivery rank setting's spec, version 8, states the order below. Each
 // project reads its issues' ranks one of two ways, priority first or board rank alone, and an
 // issue's base rank is what that setting reads of it (its R1). In each band the work that came
 // back stands first, oldest first, and then each new start by its own effective rank and never
@@ -472,7 +472,116 @@ func (r deliveryRankRule) base(state *IssueState, own string) rankBase {
 	}
 }
 
+// sharedRankRule is the live board order across projects. Returned entries retain the
+// daemon line's age order; continuations are restored before this order spends new capacity.
+type sharedRankRule struct {
+	err   error
+	ranks []sharedRankCandidate
+}
+
+type sharedRankCandidate struct {
+	at        int
+	effective *IssueState
+}
+
+func (r *sharedRankRule) Order(line []IssueState) []IssueState {
+	if r.err != nil {
+		return nil
+	}
+	if len(line) < 2 {
+		return line
+	}
+	ranks := slices.Grow(r.ranks[:0], len(line))[:len(line)]
+	r.ranks = ranks
+	for i := range line {
+		ranks[i] = sharedRankCandidate{at: i, effective: &line[i]}
+		if !line[i].Returned && !line[i].Permitted {
+			ranks[i].effective = r.sharedEffective(&line[i])
+		}
+	}
+	slices.SortFunc(ranks, func(a, b sharedRankCandidate) int {
+		left, right := &line[a.at], &line[b.at]
+		leftReturned, rightReturned := left.Returned || left.Permitted, right.Returned || right.Permitted
+		if leftReturned != rightReturned {
+			if leftReturned {
+				return -1
+			}
+			return 1
+		}
+		if leftReturned {
+			if order := left.Due.Compare(right.Due); order != 0 {
+				return order
+			}
+			return strings.Compare(left.Key, right.Key)
+		}
+		if order := r.compareShared(a.effective, b.effective); order != 0 {
+			return order
+		}
+		return r.compareShared(left, right)
+	})
+	if r.err != nil {
+		return nil
+	}
+	// Apply the sorted positions in place, as orderLine does for historical orders.
+	// Each pointer-rich state moves once; the index buffer is reused on the next pass.
+	for i := range line {
+		if ranks[i].at == i {
+			continue
+		}
+		saved := line[i]
+		for at := i; ; {
+			next := ranks[at].at
+			ranks[at].at = at
+			if next == i {
+				line[at] = saved
+				break
+			}
+			line[at] = line[next]
+			at = next
+		}
+	}
+	return line
+}
+
+// sharedEffective follows only the unfinished links present in this pass's state. The
+// lifecycle's cycle-bounded state builder supplies the transitive graph, not a rank answer.
+func (r *sharedRankRule) sharedEffective(state *IssueState) *IssueState {
+	best := state
+	for i := range state.Blocking {
+		if candidate := r.sharedEffective(&state.Blocking[i]); r.compareShared(candidate, best) < 0 {
+			best = candidate
+		}
+	}
+	return best
+}
+
+func (r *sharedRankRule) compareShared(a, b *IssueState) int {
+	if a.Key == b.Key {
+		return 0
+	}
+	if order := strings.Compare(a.Rank, b.Rank); order != 0 {
+		return order
+	}
+	if a.Created.IsZero() || b.Created.IsZero() {
+		if r.err == nil {
+			r.err = fmt.Errorf("sim: missing issue creation time needed to order %s and %s at shared board rank %q", a.Key, b.Key, a.Rank)
+		}
+		return 0
+	}
+	if order := a.Created.Compare(b.Created); order != 0 {
+		return order
+	}
+	return strings.Compare(a.Key, b.Key)
+}
+
 func init() {
+	mustRegister(Priority, Rule[PriorityRule]{
+		Name: lineBySharedRank,
+		Doc:  "shared board bytes, creation time and key across projects, with transitive prerequisite inheritance",
+		New: func(Params) (PriorityRule, error) {
+			return &sharedRankRule{}, nil
+		},
+	})
 	mustRegister(Priority, Rule[PriorityRule]{
 		Name: "delivery-rank",
 		Doc:  "the delivery rank decision: priority first, then each issue's own board place, a prerequisite at the rank of the work it blocks",

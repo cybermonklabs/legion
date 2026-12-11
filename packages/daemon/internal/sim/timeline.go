@@ -105,14 +105,15 @@ type Stand struct {
 type placed struct {
 	key, root, rank, rootRank, priority string
 	returned                            bool
-	arrived, due                        time.Time
+	permitted                           bool
+	arrived, due, created               time.Time
 }
 
 // state is the issue as a priority rule reads it.
 func (p placed) state() IssueState {
 	return IssueState{
 		Key: p.key, Priority: p.priority, Rank: p.rank, Root: p.root, RootRank: p.rootRank,
-		Returned: p.returned, Arrived: p.arrived, Due: p.due,
+		Returned: p.returned, Arrived: p.arrived, Due: p.due, Created: p.created, Permitted: p.permitted,
 	}
 }
 
@@ -120,8 +121,8 @@ func (p placed) state() IssueState {
 func placedOf(state IssueState) placed {
 	return placed{
 		key: state.Key, root: state.Root, rank: state.Rank, rootRank: state.RootRank,
-		priority: state.Priority, returned: state.Returned,
-		arrived: state.Arrived.UTC(), due: state.Due.UTC(),
+		priority: state.Priority, returned: state.Returned, permitted: state.Permitted,
+		arrived: state.Arrived.UTC(), due: state.Due.UTC(), created: state.Created.UTC(),
 	}
 }
 
@@ -358,7 +359,7 @@ func (c *Course) add(at time.Time, stand Stand) {
 func recordPlace(w window.Window, in *window.Issue, root string, at time.Time, stand Stand) placed {
 	place := placed{
 		key: in.Key, root: root, rank: rankOf(in, at), priority: priorityOf(in, at),
-		arrived: arrivalOf(in).UTC(),
+		arrived: arrivalOf(in).UTC(), created: in.Created.UTC(),
 	}
 	if above := w.Issues[root]; above != nil {
 		place.rootRank = rankOf(above, at)

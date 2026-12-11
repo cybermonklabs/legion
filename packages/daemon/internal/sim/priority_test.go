@@ -643,3 +643,71 @@ func show(order map[string]int) string {
 	keys := slices.SortedFunc(maps.Keys(order), func(a, b string) int { return order[a] - order[b] })
 	return strings.Join(keys, " ")
 }
+
+func TestSharedRankUsesOneBoardAcrossProjectsAndCreationTies(t *testing.T) {
+	t.Parallel()
+	line := []IssueState{
+		{Key: "OTHER-2", Project: "OTHER", Rank: "b", Priority: "P0", Created: at(t, "09:00")},
+		{Key: "ACME-20", Project: "ACME", Rank: "a", Priority: "P3", Created: at(t, "09:30")},
+		{Key: "OTHER-1", Project: "OTHER", Rank: "a", Created: at(t, "09:00")},
+		{Key: "ACME-10", Project: "ACME", Rank: "a", Created: at(t, "09:30")},
+	}
+	rule := &sharedRankRule{}
+	var got []string
+	for _, state := range rule.Order(line) {
+		got = append(got, state.Key)
+	}
+	want := []string{"OTHER-1", "ACME-10", "ACME-20", "OTHER-2"}
+	if rule.err != nil || !slices.Equal(got, want) {
+		t.Fatalf("order=%v err=%v; want %v", got, rule.err, want)
+	}
+}
+
+func TestSharedRankDoesNotInventMissingCreationTimes(t *testing.T) {
+	t.Parallel()
+	for _, tied := range []bool{false, true} {
+		rule := &sharedRankRule{}
+		line := []IssueState{{Key: "ACME-1", Rank: "a"}, {Key: "OTHER-1", Rank: "b"}}
+		if tied {
+			line[1].Rank = "a"
+		}
+		rule.Order(line)
+		if (rule.err != nil) != tied {
+			t.Fatalf("tied=%t: error=%v; missing creation matters only for a board-place tie", tied, rule.err)
+		}
+	}
+}
+
+// The kept reader must drop transitive borrowed rank when either edge disappears. This drives
+// the existing run's cached line, rather than constructing an already ordered answer.
+func TestSharedRankDropsTransitiveInheritanceWhenTheLinkEnds(t *testing.T) {
+	t.Parallel()
+	for _, ends := range []bool{false, true} {
+		holder := fixtureIssue(t, "ACME-1", "10:00", work(t, phase.Planning, "10:00", "12:00"))
+		fresh := fixtureIssue(t, "ACME-2", "11:00", work(t, phase.Planning, "11:00", "12:00"))
+		prerequisite := fixtureIssue(t, "ACME-3", "11:00", work(t, phase.Planning, "11:00", "12:00"))
+		rank(t, holder, "", "0")
+		rank(t, fresh, "P0", "b")
+		rank(t, prerequisite, "P3", "z")
+		middle := &window.Issue{Key: "OTHER-1", Project: "OTHER",
+			Status:    []window.StatusAt{{At: at(t, "09:00"), Status: "in_progress"}},
+			Rank:      []window.RankAt{{At: at(t, "09:00"), Rank: "m"}},
+			BlockedBy: []window.BlockLink{{Blocker: prerequisite.Key, From: at(t, "09:00")}}}
+		top := &window.Issue{Key: "THIRD-1", Project: "THIRD",
+			Status:    []window.StatusAt{{At: at(t, "09:00"), Status: "in_progress"}},
+			Rank:      []window.RankAt{{At: at(t, "09:00"), Rank: "a"}},
+			BlockedBy: []window.BlockLink{{Blocker: middle.Key, From: at(t, "09:00")}}}
+		if ends {
+			top.BlockedBy[0].To = at(t, "11:30")
+		}
+		got := runFixture(t, fixtureWindow(t, 1, holder, fresh, prerequisite, middle, top),
+			Options{Admission: "main", Merge: "recorded", Priority: "shared-rank", Seed: 1})
+		first := prerequisite.Key
+		if ends {
+			first = fresh.Key
+		}
+		if !got.Issues[first].FirstStart.Equal(at(t, "12:00")) {
+			t.Fatalf("link ends=%t: %s starts at %s; want 12:00", ends, first, got.Issues[first].FirstStart)
+		}
+	}
+}

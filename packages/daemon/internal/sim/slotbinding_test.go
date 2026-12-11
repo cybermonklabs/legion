@@ -8,11 +8,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
-// This file holds the tests of the binding of an issue's slot to the approving review of its
-// head, which the daemon's own rule keeps a slot past the review by (record.MainRule's
-// BindsPastReview), and of the retro the daemon runs beside the merge. Each window runs under a
-// cap of one, so a slot the first issue keeps or gives back past its review decides when the
-// issue behind it starts.
+// Runnable post-review work counts without an approval binding. Historical releases retain
+// their phase-based release rules; the live rule keeps permission through every transition.
 
 // approvedReview is a recorded review from one moment of the fixtures' day to another that
 // ends in the reviewer's approval of the head, the move the daemon binds the slot at.
@@ -39,11 +36,9 @@ func waitingBehind(t *testing.T, from, to string) *window.Issue {
 	return fixtureIssue(t, "ACME-2", "10:30", work(t, phase.Planning, from, to))
 }
 
-// Under the daemon's own rule an issue keeps its slot through accepting and merging only while
-// the approving review of its head binds it, and the merge ends that binding; an issue that
-// reaches accepting with no approval holds no slot there. A recorded release keeps no slot past
-// the review at all, approval or none.
-func TestUnderMainAnApprovalKeepsTheSlotPastTheReviewUntilTheMerge(t *testing.T) {
+// Live accepting and merging count equally with and without an approval. Release 22.14.1
+// still returns its slot at review.
+func TestUnderMainPostReviewWorkCountsWithoutAnApproval(t *testing.T) {
 	t.Parallel()
 	fixture := func(t *testing.T, review window.WorkSegment) window.Window {
 		t.Helper()
@@ -58,8 +53,7 @@ func TestUnderMainAnApprovalKeepsTheSlotPastTheReviewUntilTheMerge(t *testing.T)
 		want      map[string]IssueResult
 	}{
 		{
-			// The approval at 11:00 binds the slot, which ACME-1 keeps through accepting and
-			// merging until the merge at 13:00; ACME-2 starts there.
+			// The runnable run keeps its row until all work ends.
 			name: "an approved issue keeps its slot through accepting and merging", admission: "main+cap=1",
 			review: func(t *testing.T) window.WorkSegment { return approvedReview(t, "10:00", "11:00") },
 			want: map[string]IssueResult{
@@ -68,13 +62,11 @@ func TestUnderMainAnApprovalKeepsTheSlotPastTheReviewUntilTheMerge(t *testing.T)
 			},
 		},
 		{
-			// No approval binds the slot, so it comes back when ACME-1 reaches accepting at
-			// 11:00, and ACME-2 takes it there.
-			name: "an issue that reaches accepting with no approval gives its slot back", admission: "main+cap=1",
+			name: "an unapproved issue keeps its runnable row", admission: "main+cap=1",
 			review: func(t *testing.T) window.WorkSegment { return work(t, phase.Reviewing, "10:00", "11:00") },
 			want: map[string]IssueResult{
-				"ACME-1": ran(t, "10:00", []string{"10:00-11:00"}, "13:00"),
-				"ACME-2": ran(t, "11:00", []string{"11:00-12:00"}, "12:00"),
+				"ACME-1": ran(t, "10:00", []string{"10:00-13:00"}, "13:00"),
+				"ACME-2": ran(t, "13:00", []string{"13:00-14:00"}, "14:00"),
 			},
 		},
 		{
@@ -97,11 +89,8 @@ func TestUnderMainAnApprovalKeepsTheSlotPastTheReviewUntilTheMerge(t *testing.T)
 	}
 }
 
-// The merge ends the binding, so the retro that runs after the merge holds no slot under the
-// daemon's own rule, which runs the retro beside the merge rather than on its path: ACME-1
-// keeps its slot until its merge at 12:00 and ACME-2 takes it there, while ACME-1's retro runs
-// on to 13:00.
-func TestUnderMainTheMergeEndsTheBindingAndTheRetroAfterItHoldsNoSlot(t *testing.T) {
+// A retro still running after the merge remains runnable work and retains its row.
+func TestUnderMainRunnableRetroAfterMergeStillCounts(t *testing.T) {
 	t.Parallel()
 	approved := fixtureIssue(t, "ACME-1", "10:00", approvedReview(t, "10:00", "11:00"),
 		mergedWork(t, "11:00", "12:00"), work(t, phase.Retro, "12:00", "13:00"))
@@ -109,20 +98,14 @@ func TestUnderMainTheMergeEndsTheBindingAndTheRetroAfterItHoldsNoSlot(t *testing
 		Admission: "main+cap=1", Merge: "recorded", Priority: "rank", Seed: 1,
 	})
 	requireIssues(t, got, map[string]IssueResult{
-		"ACME-1": ran(t, "10:00", []string{"10:00-12:00"}, "13:00"),
-		"ACME-2": ran(t, "12:00", []string{"12:00-13:00"}, "13:00"),
+		"ACME-1": ran(t, "10:00", []string{"10:00-13:00"}, "13:00"),
+		"ACME-2": ran(t, "13:00", []string{"13:00-14:00"}, "14:00"),
 	})
 }
 
-// The binding ends where the run merges the pull request, and not where the merging ends while
-// its pull request still stands in the queue: the daemon keeps the slot in merging until the
-// merge (closeMerged). ACME-1's record, under legion-v20.42.5, runs its retro from 11:00 to 12:00
-// and merges from 12:00 to 12:30, with its pull request 10 in the queue from 12:10 to 12:25. The
-// daemon's own rule runs the retro beside the merge, so a run under `main` merges from 11:00 to
-// 11:30, the pull request entering the queue at 11:10 and merging at its recorded 12:25, and the
-// retro runs from 11:30 to 12:30. ACME-1 keeps the slot of its approval from the merging's end
-// to the merge at 12:25, and ACME-2 takes it there.
-func TestUnderMainTheBindingEndsAtTheMergeOfThePullRequest(t *testing.T) {
+// The retro moved beside merging still runs after the queued pull merges, so its row counts
+// until that remaining work ends.
+func TestUnderMainPostMergeRetroCountsUntilItsWorkEnds(t *testing.T) {
 	t.Parallel()
 	approved := fixtureIssue(t, "ACME-1", "10:00", approvedReview(t, "10:00", "11:00"),
 		work(t, phase.Retro, "11:00", "12:00"), mergedWork(t, "12:00", "12:30"))
@@ -131,20 +114,14 @@ func TestUnderMainTheBindingEndsAtTheMergeOfThePullRequest(t *testing.T) {
 		pull(firstPull, "ACME-1", nil, queueStay(t, "12:10", "12:25", "merged")))
 	got := runFixture(t, w, Options{Admission: "main+cap=1", Merge: "recorded", Priority: "rank", Seed: 1})
 	requireIssues(t, got, map[string]IssueResult{
-		"ACME-1": ran(t, "10:00", []string{"10:00-12:25"}, "12:30"),
-		"ACME-2": ran(t, "12:25", []string{"12:25-13:25"}, "13:25"),
+		"ACME-1": ran(t, "10:00", []string{"10:00-12:30"}, "12:30"),
+		"ACME-2": ran(t, "12:30", []string{"12:30-13:30"}, "13:30"),
 	})
 }
 
-// A merge of the issue's pull request before the issue reaches merging ends no binding: the
-// daemon takes a merge only where the issue stands in merging (workflow's merged and
-// awaitsMerge), tells the architect of an earlier one and keeps the binding, and its move into
-// merging takes that merge (startMove, closeMerged). ACME-1's approval at 11:00 binds its slot,
-// it accepts from 11:00 to 14:00 and merges from 14:00 to 14:30, and its pull request 10 stays in
-// the queue from 12:00 to 13:00, where it merges while ACME-1 accepts. Under `main` ACME-1 keeps
-// its slot past that merge until it reaches merging at 14:00, and ACME-2 takes the slot there.
-// Release 22.14.1 keeps no slot past the review, so ACME-2 takes it at the approval.
-func TestUnderMainAMergeBeforeMergingEndsTheBindingWhereTheIssueReachesMerging(t *testing.T) {
+// An early external merge does not make acceptance or subsequent merging zero-work waits.
+// The immutable release still returns its row at review.
+func TestUnderMainAnEarlyMergeDoesNotReleaseRunnableWork(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		admission string
@@ -153,8 +130,8 @@ func TestUnderMainAMergeBeforeMergingEndsTheBindingWhereTheIssueReachesMerging(t
 		{
 			admission: "main+cap=1",
 			want: map[string]IssueResult{
-				"ACME-1": ran(t, "10:00", []string{"10:00-14:00"}, "14:30"),
-				"ACME-2": ran(t, "14:00", []string{"14:00-15:00"}, "15:00"),
+				"ACME-1": ran(t, "10:00", []string{"10:00-14:30"}, "14:30"),
+				"ACME-2": ran(t, "14:30", []string{"14:30-15:30"}, "15:30"),
 			},
 		},
 		{
@@ -178,17 +155,15 @@ func TestUnderMainAMergeBeforeMergingEndsTheBindingWhereTheIssueReachesMerging(t
 	}
 }
 
-// A merge before the approval is remembered through that approval: the binding it writes
-// ends when the issue reaches merging, not when its merging piece finishes. The recorded
-// release still gives the slot back at the approval, as it does for a later merge.
-func TestUnderMainAMergeBeforeApprovalEndsTheBindingAtTheMoveIntoMerging(t *testing.T) {
+// A merge before approval also leaves the remaining work counted.
+func TestUnderMainAMergeBeforeApprovalDoesNotReleaseRunnableWork(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		admission string
 		released  string
 		done      string
 	}{
-		{"main+cap=1", "14:00", "15:00"},
+		{"main+cap=1", "14:30", "15:30"},
 		{"legion-v22.14.1+cap=1", "11:00", "12:00"},
 	} {
 		t.Run(row.admission, func(t *testing.T) {
@@ -227,10 +202,8 @@ func TestUnderMainALinkWaitPastTheReviewGivesNoSlotBack(t *testing.T) {
 	})
 }
 
-// A pull request of another number for the issue ends the binding of its approval
-// (workflow's putPullRequest), and a push to the bound pull request ends nothing, as the daemon
-// keeps the binding across a push (record.Issue.LiveSlotBinding reads no head).
-func TestUnderMainAPullRequestOfAnotherNumberEndsTheBindingAndAPushDoesNot(t *testing.T) {
+// Neither a push nor a replacement pull request ends the current run's permission or row.
+func TestUnderMainPullChangesDoNotEndRunPermission(t *testing.T) {
 	t.Parallel()
 	const bound, replacement = 10, 11
 	fixture := func(t *testing.T, pulls ...window.PullRequest) window.Window {
@@ -268,9 +241,7 @@ func TestUnderMainAPullRequestOfAnotherNumberEndsTheBindingAndAPushDoesNot(t *te
 			},
 		},
 		{
-			// The pull request opened at 12:00 ends the binding, so ACME-1 in accepting holds
-			// no slot from then on and ACME-2 takes it.
-			name: "a pull request of another number gives the slot back",
+			name: "a replacement pull request keeps runnable acceptance counted",
 			pulls: func(t *testing.T) []window.PullRequest {
 				return []window.PullRequest{
 					opened(t, bound, "09:30", head(t, "h1", "09:30")),
@@ -278,8 +249,8 @@ func TestUnderMainAPullRequestOfAnotherNumberEndsTheBindingAndAPushDoesNot(t *te
 				}
 			},
 			want: map[string]IssueResult{
-				"ACME-1": ran(t, "10:00", []string{"10:00-12:00"}, "14:00"),
-				"ACME-2": ran(t, "12:00", []string{"12:00-13:00"}, "13:00"),
+				"ACME-1": ran(t, "10:00", []string{"10:00-14:00"}, "14:00"),
+				"ACME-2": ran(t, "14:00", []string{"14:00-15:00"}, "15:00"),
 			},
 		},
 	} {
@@ -293,18 +264,9 @@ func TestUnderMainAPullRequestOfAnotherNumberEndsTheBindingAndAPushDoesNot(t *te
 	}
 }
 
-// A parent held before its merge and its retro for an open child keeps no slot (record's
-// SlotRule.KeepsSlotAt), does not start them while the child stands open, and its release owes
-// it the slot of its approval again, which the pass gives it outside the cap (#6689: workflow's
-// holdBeforeRetro and StartHeldRetro, admit's restoreOwedSlots). ACME-1's approval at 11:00
-// binds its slot, and the last step of its task is a step of a deployment's role, from 11:00 to
-// 11:30, under which ACME-3 is filed at 11:15: an open child holds no start of a step
-// (record.OpenChildHolds), so the step ends and its pass holds ACME-1 before its merge, which
-// gives its slot back, and ACME-2 takes it. Dispatch closes ACME-3, which releases ACME-1 at
-// that close with a slot of its own beside ACME-2's, and its merge starts at the moment its
-// record gives or at the release, whichever is later. A recorded release keeps no slot in a
-// step or past the review and holds no merge for a child.
-func TestUnderMainAParentHeldBeforeItsRetroKeepsNoSlotAndItsReleaseOwesItOne(t *testing.T) {
+// A parent held before retro counts zero, but its permission restores the row at the child's
+// close, before new capacity is considered, even when another issue filled the ceiling.
+func TestUnderMainAParentHeldBeforeRetroContinuesAboveTheCeiling(t *testing.T) {
 	t.Parallel()
 	fixture := func(t *testing.T, closes, mergeFrom, mergeTo string) window.Window {
 		t.Helper()
@@ -365,11 +327,9 @@ func TestUnderMainAParentHeldBeforeItsRetroKeepsNoSlotAndItsReleaseOwesItOne(t *
 	}
 }
 
-// An approval owes the issue its slot where it holds none (workflow's oweSlot), and the pass
-// gives it one outside the cap (admit's restoreOwedSlots). ACME-1 gives its slot back for a link
-// wait at 11:30 while it is reviewed, and ACME-2 takes it; the approval at 12:00 gives ACME-1 a
-// slot beside ACME-2's for its acceptance, which the link no longer holds past the review.
-func TestUnderMainAnApprovalGivesASlotBackToAnIssueThatGaveItsSlotForAWait(t *testing.T) {
+// Once review advances into runnable acceptance, the old stored link no longer holds it.
+// Continuation restores the row even while the ceiling is full.
+func TestUnderMainPostReviewContinuationIgnoresStoredLinks(t *testing.T) {
 	t.Parallel()
 	approved := fixtureIssue(t, "ACME-1", "10:00", work(t, phase.Implementing, "10:00", "11:00"),
 		approvedReview(t, "11:00", "12:00"), work(t, phase.Accepting, "12:00", "13:00"))

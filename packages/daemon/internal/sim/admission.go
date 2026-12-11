@@ -22,21 +22,13 @@ import (
 // choices the recorded releases made are no longer values the daemon can be given. The
 // simulator therefore holds each of those choices itself, written out release by release from
 // the record's own replay, so that a later change of the daemon moves no forecast of a recorded
-// window. The daemon's own value (`main`) is the one rule read from the daemon's code
-// (record.MainRule), field by field, with each choice the daemon now always makes stated below
-// as a constant beside the code that makes it; a change of that code is meant to fail the test
-// that drives the daemon and the simulator over one trace, and nothing else.
+// window. The live reference reads only the configurable phase list, link-wait choice and
+// signal mode from record.MainRule. Permission, counting and ordering are decided here,
+// independently of production admission and ordering helpers.
 //
-// The pass follows the daemon's own order (admit's promoteHolds): the waits of a started issue
-// are judged first, then the slots that come back, and only then the line is walked and each
-// candidate offered a slot, so a slot released at a pass is free at that pass. What a started
-// issue gives its slot back for follows record.NeedsSlot, whose tree terms every rule shares,
-// and blockers' waitsOf, and what the cap and the P0 bound let through follows admit's capHold
-// with record's StartsOutsideCap and CapCounted. Under a rule that binds a slot past the review,
-// as the daemon's own does, an issue keeps a slot in accepting, retro and merging only on a live
-// binding of the approving review of its head and not while it is held before its retro
-// (record.SlotRule.KeepsSlotAt), and no wait on a blocked_by link stands over it there
-// (blockers' waitsOf).
+// A live pass releases zero-work waits, restores every runnable permitted continuation,
+// then considers ordinary new runs against one ceiling and its signals. Historical rules
+// retain their own slot and wait behavior.
 
 // conflictPath is what a head that conflicts with its base does under a rule: the choice a
 // release made, which the moves its record holds show.
@@ -84,10 +76,7 @@ const (
 	// alwaysMergesForward: a head that conflicts with its base keeps its phase while the base is
 	// merged forward (workflow's merge_forward.go, classify's decisions.go).
 	alwaysMergesForward = conflictMergeForward
-	// neverReleasesAtReady: no slot goes back at the merger's ready mark. The daemon keeps a
-	// slot in merging only on the binding of the approval of the issue's head, which the merge
-	// ends and the mark does not (record.SlotRule.KeepsSlotAt, workflow's closeMerged and
-	// enterVerifying).
+	// neverReleasesAtReady: the merger's ready mark does not end runnable work.
 	neverReleasesAtReady = false
 	// alwaysRetroAfterClose: the close of an issue whose newest run started and had no retro
 	// opens that retro after the close (workflow's retroAtClose, in retro.go and linger.go).
@@ -127,18 +116,15 @@ func pastReviewSlotPhase(at phase.Phase) bool {
 	return at == phase.Accepting || at == phase.Retro || at == phase.Merging
 }
 
-// priorityP0 is the priority an issue admission starts outside the cap stands at, the one
-// Dispatch resolved for it where the window holds one and its own otherwise (IssueState.Priority,
-// record.Issue.StartsNow).
+// priorityP0 is the priority historical rules can admit outside their ordinary cap.
+// They read Dispatch's resolved priority where recorded, and the issue's own otherwise.
 const priorityP0 = "P0"
 
-// The names of the priority rules the recorded releases and the daemon ran their line in: the
-// recorded releases banded no priority, and ordered the work that came back first and the
-// rest by the board's rank (`rank`); the daemon's line bands by the priority admission reads
-// before that order (`priority-first`).
+// Historical and explicitly selected what-if line orders remain available.
 const (
 	lineByRank          = "rank"
 	lineByPriorityFirst = "priority-first"
+	lineBySharedRank    = "shared-rank"
 )
 
 // slotRule is one rule of which issues hold one of the cap's admission slots and how the waiting
@@ -150,6 +136,8 @@ type slotRule struct {
 	// order is the name of the priority rule the line of this rule ran in, which a forecast
 	// of a window this rule recorded runs under (R5: the rule that its daemon ran).
 	order string
+	// continuation distinguishes live runnable-run accounting from immutable release rules.
+	continuation bool
 	// keepsSlotIn is every phase in which an issue the daemon has started keeps its slot. A
 	// phase it leaves out holds none, and a start of such a phase waits for no slot.
 	keepsSlotIn []phase.Phase
@@ -211,13 +199,13 @@ type slotRule struct {
 	// project is paused gives back every slot of its tree at once, rather than leaving the tree
 	// to come back holding them (run.releaseReadmittedTree).
 	readmissionReleasesTree bool
-	// cap is the most slots the rule gives below P0 and p0Bound the most P0 issues that hold one
-	// outside the cap at once, each nil where the rule reads the window's own in force at the
-	// pass.
+	// cap overrides the window's ceiling. Live rules count every runnable run; historical
+	// rules may exclude P0 and use p0Bound for that separate pool.
+	// A nil override reads the window's value at the pass.
 	cap     *int
 	p0Bound *int
-	// signals is the mode in which a pass admits a start below P0 by the signals, and limits the
-	// limit set on each signal by name; a signal with no limit holds nothing.
+	// signals governs ordinary new admissions, and limits names each signal's limit.
+	// Historical outside-cap starts bypass these readings.
 	signals signals.Mode
 	limits  map[string]float64
 }
@@ -235,12 +223,10 @@ func (r slotRule) LineOrder() string { return r.order }
 // keepsSlot says whether an issue standing at at keeps one of the cap's slots under r.
 func (r slotRule) keepsSlot(at phase.Phase) bool { return slices.Contains(r.keepsSlotIn, at) }
 
-// keepsSlotAt says whether the issue state keeps one of the cap's slots where it stands under r:
-// its phase keeps one, and, under a rule that binds a slot past the review, in accepting, retro
-// and merging only a live binding of the approval of its head does, which a parent held before
-// its retro keeps none for (record.SlotRule.KeepsSlotAt).
+// keepsSlotAt separates runnable phases from waits. Live post-review work needs no approval
+// binding, and a parent held before retro has no runnable work.
 func (r slotRule) keepsSlotAt(state IssueState) bool {
-	if !r.keepsSlot(state.Phase) {
+	if !r.keepsSlot(state.Phase) || r.continuation && state.HeldForChildren {
 		return false
 	}
 	if !r.bindsPastReview || !pastReviewSlotPhase(state.Phase) {
@@ -254,7 +240,7 @@ func (r slotRule) keepsSlotAt(state IssueState) bool {
 // (blockers' waitsOf). Past admitted, run.waitingOn also requires linkWaitGivesBack: a rule that
 // keeps the slot counts no link wait of a started issue, so it holds no later phase start.
 func (r slotRule) linkWaitHolds(at phase.Phase) bool {
-	return !r.bindsPastReview || !pastReviewSlotPhase(at)
+	return !(r.continuation || r.bindsPastReview) || !pastReviewSlotPhase(at)
 }
 
 // WaitStopsPhase answers whether a wait of the kind wait stops the work under way under r. An
@@ -283,6 +269,9 @@ func (r slotRule) WaitStopsPhase(wait string) bool {
 // signal that has a limit under it. A cap that admits nothing starts nothing at all.
 func (r slotRule) Pass(p Pass) Decision {
 	var decision Decision
+	if r.continuation {
+		return r.livePass(p)
+	}
 	capped, urgent := 0, 0
 	for _, state := range p.Holding {
 		switch {
@@ -326,6 +315,58 @@ func (r slotRule) Pass(p Pass) Decision {
 			capped++
 		}
 		decision.Start = append(decision.Start, Start{Key: state.Key, Slot: takes})
+	}
+	return decision
+}
+
+// livePass counts every continuation before offering any new ordinary admission. Permission
+// is evidence supplied by the run lifecycle, never inferred from Returned or priority.
+func (r slotRule) livePass(p Pass) Decision {
+	var decision Decision
+	count := 0
+	for _, state := range p.Holding {
+		if r.givesBack(state) || !state.Permitted {
+			decision.Release = append(decision.Release, state.Key)
+		} else {
+			count++
+		}
+	}
+	for _, state := range p.Line {
+		if !state.Permitted || state.Waiting || state.TreeStopped {
+			continue
+		}
+		takes := !state.Slot && r.keepsSlotAt(state)
+		if takes {
+			count++
+		}
+		decision.Start = append(decision.Start, Start{Key: state.Key, Slot: takes})
+	}
+	ceiling := r.ceiling(p)
+	var snapshot signals.Snapshot
+	read, lets := false, false
+	for _, state := range p.Line {
+		if state.Permitted || state.Waiting || state.TreeStopped {
+			continue
+		}
+		// Playing an external person wait starts no runnable work and grants no permit.
+		if state.Phase == phase.AwaitingPerson {
+			decision.Start = append(decision.Start, Start{Key: state.Key})
+			continue
+		}
+		if !r.keepsSlotAt(state) || count >= ceiling {
+			continue
+		}
+		if !read {
+			if r.signals != signals.Off && p.Kind != PassTick && len(r.limits) > 0 {
+				snapshot = holdingOnly(r.snapshot(p))
+			}
+			read, lets = true, r.lets(p.Kind, snapshot, count, ceiling)
+		}
+		if !lets {
+			continue
+		}
+		count++
+		decision.Start = append(decision.Start, Start{Key: state.Key, Slot: true})
 	}
 	return decision
 }
@@ -378,6 +419,8 @@ func (r slotRule) givesBack(state IssueState) bool {
 	case state.TreeStopped, !r.keepsSlotAt(state):
 		return true
 	case r.releaseAtReady && state.Phase == phase.Merging && state.Ready:
+		return true
+	case r.continuation && state.WaitKind == WaitGate:
 		return true
 	case state.WaitKind == WaitLink:
 		return r.linkWaitGivesBack && r.linkWaitHolds(state.Phase)
@@ -566,25 +609,14 @@ func windowThreeRule() slotRule {
 	}
 }
 
-// mainRuleFrom is the daemon's own rule as the simulator runs it, read from the value the daemon
-// is built with: the phases that keep a slot, whether an issue keeps one past the review only on
-// the binding of an approval of its head, whether a link wait gives the slot back, whether a P0
-// issue starts outside the cap and the mode it admits by signals in are read from main itself,
-// so a change of any of them in the daemon changes the rule the simulator runs; every other
-// choice is one the daemon now always makes, stated above as a constant with the code that
-// makes it.
-//
-// The order of the line that main also names (record.SlotRule.Order, the work that came back
-// first and the rest by rank, banded by the priority the daemon's line always bands by) is the
-// rule's own line order, `priority-first`: a run orders its line by the priority rule it
-// names, and a forecast of a window under the rule its daemon ran takes that order from the
-// rule itself (LineOrder). The recorded releases banded no priority, so their order is `rank`.
+// mainRuleFrom takes configuration as input, not production's expected decision. The live
+// reference has one runnable-run ceiling, durable generation permission and shared rank.
 func mainRuleFrom(main record.SlotRule) slotRule {
 	return slotRule{
 		name:                     main.Name,
-		order:                    lineByPriorityFirst,
+		order:                    lineBySharedRank,
+		continuation:             true,
 		keepsSlotIn:              slices.Clone(main.KeepsSlotIn),
-		bindsPastReview:          main.BindsPastReview,
 		linkWaitGivesBack:        main.LinkWaitGivesBack,
 		childrenWaitGivesBack:    alwaysChildrenWaitGivesBack,
 		childrenWaitStopsPhase:   alwaysChildrenWaitStopsPhase,
@@ -593,7 +625,6 @@ func mainRuleFrom(main record.SlotRule) slotRule {
 		verifyingChildClosed:     alwaysVerifyingChildClosed,
 		conflict:                 alwaysMergesForward,
 		releaseAtReady:           neverReleasesAtReady,
-		startsNow:                main.StartsNow,
 		retroAfterClose:          alwaysRetroAfterClose,
 		retroBesideMerge:         alwaysRetroBesideMerge,
 		conflictDefersForRound:   alwaysDefersConflictForRound,

@@ -41,7 +41,11 @@ func TestAGatedRootRunsItsPersonWaitBeforeItsFirstWorkerPhase(t *testing.T) {
 			w := gatedPersonWindow(t)
 			delete(w.Issues, "ACME-2")
 			got := runFixture(t, w, Options{Admission: admission, Merge: "recorded", Priority: "rank", Seed: 1})
-			requireIssues(t, got, map[string]IssueResult{"ACME-1": ran(t, "09:00", []string{"09:00-12:00"}, "12:00")})
+			slots := []string{"09:00-12:00"}
+			if admission == "main" {
+				slots = []string{"09:00-10:00", "11:00-12:00"}
+			}
+			requireIssues(t, got, map[string]IssueResult{"ACME-1": ran(t, "09:00", slots, "12:00")})
 		})
 	}
 }
@@ -52,8 +56,12 @@ func TestAClosedTreeGateStillHoldsAMembersFirstWorkerStart(t *testing.T) {
 		t.Run(admission, func(t *testing.T) {
 			t.Parallel()
 			got := runFixture(t, gatedPersonWindow(t), Options{Admission: admission, Merge: "recorded", Priority: "rank", Seed: 1})
+			slots := []string{"09:00-12:00"}
+			if admission == "main" {
+				slots = []string{"09:00-10:00", "11:00-12:00"}
+			}
 			requireIssues(t, got, map[string]IssueResult{
-				"ACME-1": ran(t, "09:00", []string{"09:00-12:00"}, "12:00"),
+				"ACME-1": ran(t, "09:00", slots, "12:00"),
 				"ACME-2": ran(t, "11:00", []string{"11:00-12:00"}, "12:00"),
 			})
 		})
@@ -189,7 +197,7 @@ func TestReplayKeepsAPersonPiecesRecordedOffsetWhenItsStartMoves(t *testing.T) {
 	one := w.Issues["ACME-1"]
 	one.Holds = []window.HoldSpan{{Start: at(t, "09:00"), End: at(t, "11:00")}}
 	got := runFixture(t, w, Options{Admission: "main", Merge: "recorded", Priority: "rank", Seed: 1})
-	requireIssues(t, got, map[string]IssueResult{"ACME-1": ran(t, "11:00", []string{"11:00-14:00"}, "14:00")})
+	requireIssues(t, got, map[string]IssueResult{"ACME-1": ran(t, "11:00", []string{"11:00-12:00", "13:00-14:00"}, "14:00")})
 }
 
 // A second answer draw would be an hour later. Consumer-visible completion and admission
@@ -377,7 +385,7 @@ func TestAPersonPieceAndApprovalsReleaseUseTheSameAnswer(t *testing.T) {
 	got := runFixture(t, w, Options{Admission: "main+cap=2+signals=ceiling+limit.approvals=1", Merge: "recorded", Priority: "rank", Seed: 1,
 		Lengths: &personAnswerSequence{personClockLengths: personClockLengths{lead: 30 * time.Minute, worker: 30 * time.Minute, person: 6 * time.Hour}}})
 	requireIssues(t, got, map[string]IssueResult{
-		one.Key:      ran(t, "09:00", []string{"09:00-11:00"}, "11:00"),
+		one.Key:      ran(t, "09:00", []string{"09:00-09:30", "10:30-11:00"}, "11:00"),
 		ordinary.Key: ran(t, "10:30", []string{"10:30-11:00"}, "11:00"),
 	})
 }

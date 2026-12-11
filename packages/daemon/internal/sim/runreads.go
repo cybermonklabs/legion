@@ -646,11 +646,12 @@ func (r *run) keptState(iss *issueRun, waiting string) IssueState {
 // the chain of waiters read alike in the same place.
 func sameState(a, b IssueState) bool {
 	return a.Key == b.Key && a.Project == b.Project && a.Phase == b.Phase &&
-		a.Priority == b.Priority && a.Rank == b.Rank && a.Root == b.Root &&
+		a.Priority == b.Priority && a.Rank == b.Rank && a.Created == b.Created && a.Root == b.Root &&
 		a.RootRank == b.RootRank && a.Arrived == b.Arrived && a.Due == b.Due &&
 		a.Returned == b.Returned && a.Waiting == b.Waiting && a.WaitKind == b.WaitKind &&
 		a.Ready == b.Ready && a.Slot == b.Slot && a.Since == b.Since && a.TreeStopped == b.TreeStopped &&
 		a.Bound == b.Bound && a.HeldForChildren == b.HeldForChildren &&
+		a.Generation == b.Generation && a.Permitted == b.Permitted &&
 		slices.EqualFunc(a.Blocking, b.Blocking, sameState)
 }
 

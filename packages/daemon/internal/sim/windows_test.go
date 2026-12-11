@@ -39,12 +39,12 @@ var k1Rows = []k1Row{
 	},
 	{
 		file:  "p0-child-inherits-p0",
-		fact:  "a child with no priority of its own under a P0 parent starts outside the cap",
+		fact:  "a child with resolved P0 waits for the same runnable-run ceiling",
 		rules: []string{"main"},
 	},
 	{
 		file:  "p0-bound",
-		fact:  "a P0 issue at the P0 bound waits first in the line",
+		fact:  "numeric P0 creates no separate admission capacity",
 		rules: []string{"main"},
 	},
 	{
@@ -221,7 +221,7 @@ var k1Rows = []k1Row{
 var simRules = map[sim.Kind][]string{
 	sim.Admission: {"legion-v19.57.3", "legion-v20.42.5", "legion-v22.14.1", "main"},
 	sim.Merge:     {"github-queue", "merge-window", "recorded"},
-	sim.Priority:  {"board-rank-alone", "delivery-rank", "priority-first", "rank"},
+	sim.Priority:  {"board-rank-alone", "delivery-rank", "priority-first", "rank", "shared-rank"},
 }
 
 // Every fixture window runs under each rule and seed its own file names, and each measure of
