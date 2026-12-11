@@ -825,8 +825,7 @@ test("a chunk's read fails: that chunk's states are unknown, and its failure is 
 
 // A failure answers for the read that failed, not for the sessions it named: a read the page sent
 // before a newer one that answered the same session must not hide that answer when it fails late
-// (a slow read, or one whose retry the page's growing set cancelled). Found on the stub replay of
-// `agent-name.stub.e2e.ts:91` at b31c096a, where the chip stayed unknown for a whole poll.
+// (a slow read, or one whose retry the page's growing set cancelled).
 test("a chunk read that fails after a newer read answered its sessions leaves them in the newer answer's state", async () => {
   const listed = [session("s-1"), session("s-2"), session("s-3")];
   const view = page(() => listed);

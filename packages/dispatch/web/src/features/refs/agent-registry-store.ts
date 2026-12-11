@@ -244,8 +244,8 @@ class RegistryPage extends Subscribed {
 }
 
 interface StatesEntry {
-  /** The rows of the newest read naming the value that answered, kept through a newer failure,
-   *  so a session's title goes on naming it. */
+  /** The rows of the last answer the value took (`#settle`), kept through a newer failure, so a
+   *  session's title goes on naming it. */
   readonly rows: readonly AgentStateRow[] | undefined;
   readonly current: boolean;
   /** Why the newest read naming the value failed, kept until a newer read naming it answers,
@@ -394,7 +394,6 @@ const failures = new WeakMap<Query, Error>();
 const sentReads = new WeakMap<Query, number>();
 let readsSent = 0;
 
-// Numbers only grow, so a larger number is a read sent later.
 function nextRead(): number {
   readsSent += 1;
   return readsSent;

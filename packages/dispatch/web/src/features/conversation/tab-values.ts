@@ -40,9 +40,11 @@ export interface TabValuesStore {
   readonly subscribeUnreadFrom: (listener: () => void) => () => void;
   /** Holds `agents` and tells readers only when `sameObjects` finds different rows or order.
    *  States reads return new arrays, but the client keeps unchanged parties' row objects. Keeping
-   *  the stored array means neither the tab's read returning its seed nor an answer about a party
-   *  that is no delivery target draws a reader again. Two unknown rosters match; an unknown roster
-   *  (`undefined`) is never an empty one. */
+   *  the stored array means neither the tab's read returning its seed nor a states read's answer
+   *  about a party that is no delivery target draws a reader again. While a full-list reader is
+   *  open and the list's latest read succeeded, `agents` is the whole list, so a changed row of
+   *  any party draws them. Two unknown rosters match; an unknown roster (`undefined`) is never an
+   *  empty one. */
   readonly setAgents: (agents: TabValues["agents"]) => void;
   /** Holds `unreadFrom`, and tells its readers where it changed. */
   readonly setUnreadFrom: (unreadFrom: TabValues["unreadFrom"]) => void;
