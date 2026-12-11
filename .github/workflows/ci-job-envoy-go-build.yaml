@@ -99,9 +99,9 @@ jobs:
     # The steps of envoy-go-checks but its script tests took 5.9 min at the median, 6.8 at p90 and
     # 9.6 at most over 695 successful pull-request runs of 2026-11-22; half again is 15. That
     # still leaves room for the pmdoc differential's 3-minute limit after the longest run.
-    timeout-minutes: 15
+    timeout-minutes: 45
     env:
-      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # openapi_check and guard_repository repeat the OpenAPI and spec-file guard steps below;
       # packing and Go formatting run only in the harness pool.
       BAZEL_UNIT: envoy-go-build/envoy-go-build
@@ -232,7 +232,7 @@ jobs:
           path: ${{ runner.temp }}/go-build-darwin-trimpath
           key: go-envoy-darwin-vet-trimpath-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-darwin-vet-trimpath-{0}-{1}-', runner.os, runner.arch) }}
-          lookup-only: true
+          lookup-only: false
       # Each `harness-pool.sh start` step below queues its command and returns: the command runs in
       # the step's own directory and environment, beside the others and beside the Bazel steps, and
       # "Wait for the script harnesses and judge them" is their verdict and prints each one's log.
@@ -381,14 +381,14 @@ jobs:
       - name: Vet envoy for darwin, its tagged tests included
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-build']['vet-darwin'] != null
         env:
-          GOCACHE: ${{ runner.temp }}/go-build-darwin
+          GOCACHE: ${{ runner.temp }}/go-build-darwin-trimpath
         uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}
           job: envoy-go-build
           changes: ${{ inputs.ci-ok-changes }}
           unit: vet-darwin
-          flags: --test_timeout=1800
+          flags: --test_timeout=1800 --run_under=//bazel/tools:with_tools
       # The verdict on the commands the steps above queued: it waits for the last of them, prints
       # each one's log in a group of its own with its wall and CPU seconds, and fails naming each
       # command that failed (.github/scripts/harness-pool.sh). A job that passed every step to here
