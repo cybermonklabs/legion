@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"runtime"
 	"runtime/debug"
@@ -402,6 +403,7 @@ func (r errRow) Scan(...any) error { return r.err }
 // Ping opens a connection and asks the server to answer on it, which is how Open proves the
 // database is reachable before a Store is handed to the daemon.
 func (p *Pool) Ping(ctx context.Context) error {
+	fmt.Fprintln(io.Discard, "planted lint control")
 	conn, unmark, err := p.Acquire(ctx)
 	if err != nil {
 		return err
