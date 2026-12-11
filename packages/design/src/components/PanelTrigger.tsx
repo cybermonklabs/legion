@@ -1,17 +1,16 @@
 import { type ReactNode, useRef } from "react";
 import { inputMethodKey } from "../hooks/inputMethodKey";
-import { borderDefault, card, surfaceMutedBg, textSecondaryOnCanvas } from "../theme/shell-classes";
-import { AnchoredPanel } from "./AnchoredPanel";
 import { type BarLook, type BarTone, badged, barButton } from "./bar-look";
 import { CONTROL, type ControlName, type ControlSize, controlPadding } from "./control-names";
 import { ARM_ON_PRESS, useFocusPlace } from "./focus-place";
 import { heldPress } from "./held-press";
+import { Popover, PopoverPopup, PopoverTrigger } from "./Popover";
 
 /** The frame of a panel a trigger opens: a card over the page, at most 20rem tall and 16rem wide
  *  and never past the window's edges, that scrolls what it cannot hold. The row's `+N more` panel
  *  is drawn in it too (`ControlRow`). */
 export const PANEL_FRAME =
-  "flex max-h-[min(20rem,calc(100dvh-16px))] w-64 max-w-[calc(100vw-16px)] flex-col overflow-y-auto rounded-lg border shadow-lg";
+  "flex max-h-[min(20rem,calc(100dvh-var(--space-4)),var(--available-height))] w-64 max-w-[calc(100vw-var(--space-4))] flex-col overflow-y-auto rounded-card border border-border bg-surface text-text shadow-[var(--shadow-popup)]";
 
 /**
  * How a trigger is drawn where it does not keep its own look, a bordered button on the muted
@@ -100,7 +99,7 @@ export interface PanelTriggerProps {
 
 /**
  * The one button that opens a panel: every menu, column filter and display picker in Dispatch is
- * this component over `AnchoredPanel`, so each is dismissed, placed and named by the same rules
+ * this component over Base UI's `Popover`, so each is dismissed, placed and named by the same rules
  * and a reader who learns one has learned them all. The panel is a `dialog` the trigger says it
  * opens, and whatever closes it — a choice inside, Escape, Tab or Shift+Tab past its last or
  * first control, a press outside — leaves the reader on the trigger rather than on the document,
@@ -125,7 +124,7 @@ export function PanelTrigger({
   control = CONTROL.panelTrigger,
   count,
   describedBy,
-  focusOnOpen,
+  focusOnOpen = true,
   label,
   onOpenChange,
   open,
@@ -157,8 +156,7 @@ export function PanelTrigger({
   // Held, the trigger refuses only an open: a press on it while its panel is open closes it, and
   // puts the focus back on it where the host asks it to (`pressClosesToTrigger`).
   const press = heldPress(ariaDisabled, () => onOpenChange(true));
-  const pressWhileOpen = pressClosesToTrigger ? close : () => onOpenChange(false);
-  const ownTrigger = `rounded-lg border text-sm font-semibold whitespace-nowrap refused:opacity-40 ${controlPadding[size]} ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnCanvas}`;
+  const ownTrigger = `rounded-control border border-border bg-surface-hover type-body font-semibold text-text-muted whitespace-nowrap refused:opacity-40 ${controlPadding[size]}`;
   // In the bar's look the count is said only while above zero, and a glyph drawn alone leaves
   // the label and the count to the name.
   const look = appearance?.kind === "bar" ? appearance.look : undefined;
@@ -190,7 +188,7 @@ export function PanelTrigger({
     );
   }
   const tone: BarTone = look?.filled === true ? "filled" : counted ? "tint" : "quiet";
-  const corners = look?.joined === true ? "rounded-l-lg" : "rounded-lg";
+  const corners = look?.joined === true ? "rounded-l-control" : "rounded-control";
   const className =
     look !== undefined
       ? barButton(size, tone, glyph !== undefined, corners)
@@ -198,8 +196,25 @@ export function PanelTrigger({
         ? appearance.className
         : ownTrigger;
   return (
-    <>
-      <button
+    <Popover
+      open={open}
+      restoreFocusTo={() => {
+        const focused = document.activeElement;
+        if (focused instanceof HTMLElement && focused !== document.body && focused.isConnected) {
+          return focused;
+        }
+        return trigger.current ?? false;
+      }}
+      onOpenChange={(next, details) => {
+        if (next && ariaDisabled) {
+          details.cancel();
+          return;
+        }
+        if (!next && details.reason === "trigger-press" && pressClosesToTrigger) close();
+        else onOpenChange(next);
+      }}
+    >
+      <PopoverTrigger
         aria-describedby={describedBy}
         aria-disabled={press["aria-disabled"]}
         aria-expanded={open}
@@ -208,7 +223,7 @@ export function PanelTrigger({
         className={className}
         data-control={control}
         data-dd-action-name={actionName}
-        onClick={open ? pressWhileOpen : press.onClick}
+        render={<button type="button" />}
         onKeyDown={
           openOnArrow && !open
             ? (event) => {
@@ -228,26 +243,27 @@ export function PanelTrigger({
         type="button"
       >
         {face}
-      </button>
+      </PopoverTrigger>
       {open ? (
-        <AnchoredPanel
-          align={align}
-          anchorRef={trigger}
+        <PopoverPopup
+          align={align === "right" ? "end" : "start"}
+          anchor={trigger}
           className={
             panelClassName ??
-            `${PANEL_FRAME} text-sm font-normal ${stacked ? "items-start gap-2 p-2" : "p-1"} ${card}`
+            `${PANEL_FRAME} type-body font-normal ${stacked ? "items-start gap-2 p-2" : "p-1"}`
           }
-          focusOnOpen={focusOnOpen}
-          label={title ?? panelLabel ?? (typeof label === "string" ? label : undefined)}
-          onDismiss={() => onOpenChange(false)}
+          closeOnTabExit
+          data-anchored-panel=""
+          keepFocus={!focusOnOpen}
+          aria-label={panelLabel ?? title ?? (typeof label === "string" ? label : undefined)}
           role="dialog"
         >
           {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of the panel took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the panel (`armOnPress`), so the box needs no role of its own. */}
           <div className="contents" {...ARM_ON_PRESS} onFocus={noteFocus} ref={content}>
             {children(close)}
           </div>
-        </AnchoredPanel>
+        </PopoverPopup>
       ) : null}
-    </>
+    </Popover>
   );
 }

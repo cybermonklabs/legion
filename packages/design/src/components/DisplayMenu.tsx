@@ -1,13 +1,8 @@
 import { type ReactNode, useEffect, useId, useRef } from "react";
 import { inputMethodKey } from "../hooks/inputMethodKey";
-import { selectedCardBg, textMutedOnCanvas } from "../theme/classes";
-import {
-  focusVisibleRing,
-  textSecondaryOnCanvas,
-  textSecondaryOnSurface,
-} from "../theme/shell-classes";
 import { CONTROL, type ControlSize } from "./control-names";
 import { PanelTrigger, type PanelTriggerAppearance } from "./PanelTrigger";
+import { FOCUS_RING_CLASS } from "./recipes";
 
 /** One of a section's mutually exclusive choices, as the menu names it. */
 export interface DisplayMenuOption {
@@ -119,13 +114,13 @@ function Choice({
   };
   return (
     <label
-      className={`flex ${height} w-full cursor-pointer items-center gap-2 rounded px-2 text-left text-sm ${
-        chosen ? `font-semibold ${selectedCardBg} ${textSecondaryOnSurface}` : textSecondaryOnCanvas
+      className={`flex ${height} w-full cursor-pointer items-center gap-2 rounded-control px-2 text-left type-body ${
+        chosen ? "bg-surface-hover font-semibold text-text" : "text-text-muted"
       }`}
     >
       <input
         checked={chosen}
-        className={`size-4 shrink-0 outline-none focus-visible:ring-2 ${focusVisibleRing}`}
+        className={`size-4 shrink-0 accent-primary ${FOCUS_RING_CLASS}`}
         name={group}
         onChange={choose}
         onClick={chosen ? pressChosen : undefined}
@@ -215,9 +210,7 @@ export function DisplayMenu({
         sections.map((section) => (
           <fieldset className="py-1" key={section.id}>
             {section.label === undefined ? null : (
-              <legend
-                className={`px-2 pb-1 text-xs font-semibold tracking-wide uppercase ${textMutedOnCanvas}`}
-              >
+              <legend className="px-2 pb-1 type-meta font-semibold tracking-wide uppercase text-text-muted">
                 {section.label}
               </legend>
             )}

@@ -17,3 +17,23 @@
   flex: none;
   height: var(--foot-clearance);
 }
+
+/* The update banner, the one float of the foot's banner layer (`src/hooks/useFootInset.ts`): 1rem
+   above the page layer's property, the gap the hook places it by, with no floor. */
+.design-foot-banner {
+  bottom: calc(var(--foot-page-inset, 0px) + 1rem);
+}
+
+/* The shell's status corner, the one float of the foot's status layer (`src/hooks/useFootInset.ts`
+   lists the foot's layers): 1rem above the banner layer's property, and never lower than its
+   floor, 5rem below `xl` and 0 from `xl` up. The hook reads the floor back in `px` or `rem`. */
+.design-foot-status {
+  --foot-floor: 5rem;
+  bottom: max(var(--foot-floor), calc(var(--foot-banner-inset, 0px) + 1rem));
+}
+
+@media (width >= 80rem) {
+  .design-foot-status {
+    --foot-floor: 0px;
+  }
+}

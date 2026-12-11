@@ -8,7 +8,7 @@ import { PanelTrigger } from "@legion/design/components/PanelTrigger";
 import { disarm } from "@legion/design/testing/armed-press";
 import { pressAsInputMethod } from "@legion/design/testing/input-method-keys";
 import { tableFilterActive } from "@legion/design/theme/classes";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
@@ -889,8 +889,10 @@ test("a panel with no room under its trigger opens over it, never on it", async 
   try {
     await user.click(trigger);
     const panel = screen.getByRole("dialog", { name: "Columns" });
-    expect(panel.style.top).toBe(`${triggerTop - 4 - 200}px`);
-    expect(panel.style.maxHeight).toBe("");
+    const positioner = panel.parentElement as HTMLElement;
+    await waitFor(() => {
+      expect(positioner.dataset.side).toBe("top");
+    });
   } finally {
     restore();
     view.unmount();
@@ -906,9 +908,11 @@ test("a panel with room on neither side of its trigger is cut to the roomier sid
   try {
     await user.click(trigger);
     const panel = screen.getByRole("dialog", { name: "Columns" });
-    // Over the trigger, from the window's 8 px margin to 4 px above the trigger.
-    expect(panel.style.top).toBe("8px");
-    expect(panel.style.maxHeight).toBe(`${triggerTop - 4 - 8}px`);
+    const positioner = panel.parentElement as HTMLElement;
+    await waitFor(() => {
+      expect(positioner.dataset.side).toBe("top");
+    });
+    expect(panel.className).toContain("var(--available-height)");
   } finally {
     restore();
     view.unmount();

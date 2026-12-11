@@ -1469,7 +1469,6 @@ test("Escape closes the palette even when pressed before focus has moved into it
 
 /** The four rows below drive one navigation each at an open palette and count the closes. */
 test("closes the palette when navigation changes", async () => {
-  const user = userOnFakeClock();
   let closed = 0;
   const view = renderPalette({
     control: <RouteChanger />,
@@ -1479,7 +1478,9 @@ test("closes the palette when navigation changes", async () => {
   });
 
   try {
-    await user.click(screen.getByRole("button", { name: "Navigate elsewhere" }));
+    act(() => {
+      screen.getByRole("button", { name: "Navigate elsewhere", hidden: true }).click();
+    });
     await waitFor(() => expect(closed).toBe(1));
   } finally {
     view.unmount();
@@ -1491,7 +1492,6 @@ test("closes the palette when navigation changes", async () => {
 // `replace` mints a fresh `location.key` like any other navigation. The reader opened the bar
 // over that page and is still on it, so the bar stays open (dispatch://INFRA-2452).
 test("leaves the palette open when the route settles itself with a replace", async () => {
-  const user = userOnFakeClock();
   let closed = 0;
   const view = renderPalette({
     control: <RouteSettler />,
@@ -1502,7 +1502,9 @@ test("leaves the palette open when the route settles itself with a replace", asy
   });
 
   try {
-    await user.click(screen.getByRole("button", { name: "Settle the route" }));
+    act(() => {
+      screen.getByRole("button", { name: "Settle the route", hidden: true }).click();
+    });
     await waitFor(() =>
       expect(screen.getByTestId("current-route").textContent).toBe("/projects/LEGION/issues")
     );
@@ -1518,7 +1520,6 @@ test("leaves the palette open when the route settles itself with a replace", asy
 // bar; only a `replace` that moves the address is the page correcting itself under a reader who
 // has not moved (dispatch://INFRA-2452).
 test("closes the palette when the reader goes back", async () => {
-  const user = userOnFakeClock();
   let closed = 0;
   const view = renderPalette({
     control: <RouteReturner />,
@@ -1530,7 +1531,9 @@ test("closes the palette when the reader goes back", async () => {
   });
 
   try {
-    await user.click(screen.getByRole("button", { name: "Go back" }));
+    act(() => {
+      screen.getByRole("button", { name: "Go back", hidden: true }).click();
+    });
     await waitFor(() =>
       expect(screen.getByTestId("current-route").textContent).toBe("/projects/LEGION")
     );
@@ -1545,7 +1548,6 @@ test("closes the palette when the reader goes back", async () => {
 // already shown, and that replace moves nothing. The reader followed a link, so the bar closes -
 // the Inbox drawer's owner link to the issue being read is this link (dispatch://INFRA-2452).
 test("closes the palette when a link points at the address already shown", async () => {
-  const user = userOnFakeClock();
   let closed = 0;
   const view = renderPalette({
     control: <SameAddressLink to="/issues/CORE-1" />,
@@ -1556,7 +1558,9 @@ test("closes the palette when a link points at the address already shown", async
   });
 
   try {
-    await user.click(screen.getByRole("link", { name: "Open the issue" }));
+    act(() => {
+      screen.getByRole("link", { name: "Open the issue", hidden: true }).click();
+    });
     await waitFor(() => expect(closed).toBe(1));
     expect(screen.getByTestId("current-route").textContent).toBe("/issues/CORE-1");
   } finally {

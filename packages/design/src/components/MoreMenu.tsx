@@ -1,22 +1,18 @@
 import { type KeyboardEvent, type ReactNode, useState } from "react";
 import { roveFocus } from "../shell/roving";
-import { surfaceMutedHoverBg } from "../theme/classes";
-import {
-  focusVisibleRing,
-  secondaryButtonDisabledText,
-  textSecondaryOnCanvas,
-} from "../theme/shell-classes";
 import { type BarActionProps, PanelAction } from "./BarAction";
+import { Button } from "./Button";
 import { DOTS_GLYPH } from "./bar-look";
 import { CONTROL, type ControlSize } from "./control-names";
 import { DisplayMenu, type DisplayMenuProps } from "./DisplayMenu";
 import { armHandOff } from "./focus-place";
 import { heldPress } from "./held-press";
 import { PanelTrigger, type PanelTriggerAppearance } from "./PanelTrigger";
+import { MENU_ITEM_CLASS } from "./recipes";
 
 /** An item of **More**: a row the menu's width, at the touch target the display menu's choices
  *  keep. A refused item says why under its label. */
-const ITEM = `flex min-h-11 w-full items-center gap-2 rounded px-2 text-left text-sm font-medium outline-none focus-visible:ring-2 ${focusVisibleRing} ${textSecondaryOnCanvas} ${surfaceMutedHoverBg} refused:cursor-not-allowed ${secondaryButtonDisabledText}`;
+const ITEM = `${MENU_ITEM_CLASS} min-h-11 text-left font-medium refused:cursor-not-allowed refused:text-text-muted`;
 
 /** An item that opens a panel of its own draws in every other item's look (`ITEM`): an action's
  *  panel (**Save view**) and the display menu. */
@@ -41,7 +37,9 @@ function words({ label, refusal }: BarActionProps): ReactNode {
   return (
     <span className="flex flex-col">
       {label}
-      {refusal === undefined ? null : <span className="text-xs font-normal">{refusal.words}</span>}
+      {refusal === undefined ? null : (
+        <span className="type-meta font-normal">{refusal.words}</span>
+      )}
     </span>
   );
 }
@@ -77,7 +75,7 @@ function Item({ action, close }: { action: BarActionProps; close: () => void }):
   };
   if (checked !== undefined) {
     return (
-      <button
+      <Button
         aria-checked={checked}
         className={ITEM}
         role="menuitemcheckbox"
@@ -90,11 +88,11 @@ function Item({ action, close }: { action: BarActionProps; close: () => void }):
         </span>
         {icon}
         {words(action)}
-      </button>
+      </Button>
     );
   }
   return (
-    <button
+    <Button
       className={ITEM}
       role="menuitem"
       type="button"
@@ -108,7 +106,7 @@ function Item({ action, close }: { action: BarActionProps; close: () => void }):
     >
       {icon}
       {words(action)}
-    </button>
+    </Button>
   );
 }
 

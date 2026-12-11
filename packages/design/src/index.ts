@@ -57,7 +57,7 @@ export type {
   TimeValue,
   UrgencyLevel,
 } from "./components/forms/types";
-export { List } from "./components/List";
+export { List, Listbox, ListOption } from "./components/List";
 export {
   Menu,
   MenuCheckboxItem,

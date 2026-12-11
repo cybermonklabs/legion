@@ -1,5 +1,38 @@
-import { type ComponentPropsWithoutRef, type ReactNode, useRef, useState } from "react";
+import {
+  type ComponentPropsWithoutRef,
+  type ComponentPropsWithRef,
+  type ReactNode,
+  useRef,
+  useState,
+} from "react";
 import { FOCUS_RING_INSET_CLASS, LIST_ROW_CLASS } from "./recipes";
+
+export type ListboxProps = ComponentPropsWithRef<"div">;
+
+/** A composed list whose host owns active-descendant navigation, grouping and selection. */
+export function Listbox({ className, ...props }: ListboxProps) {
+  return (
+    <div
+      {...props}
+      role="listbox"
+      className={["flex min-w-0 flex-col gap-1", className].filter(Boolean).join(" ")}
+    />
+  );
+}
+
+export type ListOptionProps = ComponentPropsWithRef<"div">;
+
+/** The option node keeps the host's stable id, selection state and activation handlers. */
+export function ListOption({ className, tabIndex = -1, ...props }: ListOptionProps) {
+  return (
+    <div
+      {...props}
+      role="option"
+      tabIndex={tabIndex}
+      className={className ?? `${LIST_ROW_CLASS} ${FOCUS_RING_INSET_CLASS}`}
+    />
+  );
+}
 
 export interface ListItem<Value extends string = string> {
   value: Value;
@@ -35,10 +68,9 @@ export function List<Value extends string = string>({
     onValueChange?.(next);
   };
   return (
-    <div
+    <Listbox
       {...props}
-      role="listbox"
-      className={["flex min-w-0 flex-col gap-1", className].filter(Boolean).join(" ")}
+      className={className}
       onKeyDown={(event) => {
         onKeyDown?.(event);
         if (event.defaultPrevented || items.length === 0) return;
@@ -75,13 +107,12 @@ export function List<Value extends string = string>({
     >
       {items.map((item) => (
         // biome-ignore lint/a11y/useKeyWithClickEvents: parent listbox owns keyboard activation per APG.
-        <div
+        <ListOption
           key={item.value}
           ref={(row) => {
             if (row) rows.current.set(item.value, row);
             else rows.current.delete(item.value);
           }}
-          role="option"
           aria-selected={selected === item.value}
           tabIndex={activeValue === item.value ? 0 : -1}
           data-highlighted={activeValue === item.value ? "" : undefined}
@@ -109,8 +140,8 @@ export function List<Value extends string = string>({
             )}
           </span>
           <span className="min-w-0 [overflow-wrap:anywhere]">{item.label}</span>
-        </div>
+        </ListOption>
       ))}
-    </div>
+    </Listbox>
   );
 }

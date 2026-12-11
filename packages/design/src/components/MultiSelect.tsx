@@ -8,23 +8,14 @@ import {
   useState,
 } from "react";
 import { inputMethodKey } from "../hooks/inputMethodKey";
-import { cardHoverBorder, selectedCardBg, selectedCardBorder } from "../theme/classes";
-import {
-  borderDefault,
-  borderStrong,
-  card,
-  dangerText,
-  inputClasses,
-  surfaceMutedBg,
-  textMutedOnSurface,
-  textSecondaryOnCanvas,
-  textSecondaryOnSurface,
-} from "../theme/shell-classes";
-import { AnchoredPanel, type PanelDismissal, scrollToShow, shownSpan } from "./AnchoredPanel";
+import { type PanelDismissal, scrollToShow, shownSpan } from "./AnchoredPanel";
+import { Button } from "./Button";
 import { type ControlName, type ControlSize, controlPadding } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";
+import { FieldControl } from "./Field";
 import { focusLost } from "./focus-place";
 import { heldPress } from "./held-press";
+import { Popover, PopoverPopup, PopoverTrigger } from "./Popover";
 import { useSurface } from "./surface";
 import { TruncatedText } from "./TruncatedText";
 
@@ -280,7 +271,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   const trigger =
     triggerClassName === undefined
       ? tooltips
-        ? `rounded-lg border text-sm font-semibold ${controlPadding[size ?? "comfortable"]} ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnCanvas}`
+        ? `rounded-control border border-border bg-surface-hover type-body font-semibold text-text-muted ${controlPadding[size ?? "comfortable"]}`
         : ON_PAGE.trigger
       : size === undefined
         ? triggerClassName
@@ -415,8 +406,11 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   // update, and a Tab out of the box would otherwise leave the focus there, to fall onto the page,
   // rather than on the trigger. A press outside moves the focus after this runs, so the focus ends
   // where that press put it.
+  const lastClosingRef = useRef<ListClosing | null>(null);
   useEffect(() => {
-    if (!open && wasOpen.current && focusLost()) triggerRef.current?.focus();
+    if (!open && wasOpen.current && lastClosingRef.current !== "press" && focusLost()) {
+      triggerRef.current?.focus();
+    }
     wasOpen.current = open;
   }, [open]);
 
@@ -427,6 +421,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   // disabled or busy trigger opens on none of these keys, and a key held with Ctrl or Meta is
   // the browser's.
   const handleTriggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (inputMethodKey(event)) return;
     if (open || disabled || ariaDisabled || event.ctrlKey || event.metaKey) return;
     const arrow = event.key === "ArrowDown" || event.key === "ArrowUp";
     const typed = !event.altKey && event.key.length === 1 && event.key !== " ";
@@ -600,11 +595,10 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   // taller while the box keeps its size. A change of the list box's own size shows it whole again
   // too (below). An arrow (`markActive`), a word typed in the text box and a scroll of the
   // reader's own (below) each end that, and so does the close.
-  useLayoutEffect(() => {
+  const headCleanupRef = useRef<(() => void) | null>(null);
+  const syncOpenedRow = () => {
     const opened = opening.current;
-    if (opened === null || opened.query !== query) return;
-    // Each row by its value and the text it draws, the Create row's label or an option's label and
-    // detail, written as JSON so that two different rows never read the same.
+    if (opened === null || opened.query !== query || headRef.current === null) return;
     const drawn = rows.map((row) =>
       JSON.stringify(
         row === createValue ? [row, createLabel(row)] : [row, labelOf(row), optionDetail?.(row)]
@@ -614,28 +608,17 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     if (among?.length === drawn.length && among.every((row, at) => row === drawn[at])) return;
     opened.among = drawn;
     if (rows.includes(opened.value)) showOption(opened.value);
-  });
-  // While the open keeps the option shown (`opening`), a change of the list box's own size shows
-  // it whole again: where the window has too little room for the panel, the panel cuts its box to
-  // that room (`AnchoredPanel`) in a commit after the one that showed the option, and a box cut
-  // shorter can leave the option cut at its bottom. What watches the box stops as the open lets
-  // go of the option (`letGo`) and as the list closes.
-  //
-  // The reader's own scroll of the list ends what the open keeps shown, so a later change of the
-  // rows or of the box leaves the list where they put it: a turn of the wheel or a touch dragged
-  // over it; a press on it outside its text box - on its scrollbar, a middle button's autoscroll,
-  // a drag that selects its words past its edge; a key that can scroll it - PageUp or PageDown,
-  // even from its text box, or any key while the focus is in the list but not in its text box;
-  // and the focus reaching a row, as a screen reader's cursor puts it there, which the panel
-  // scrolls into the box's view (`AnchoredPanel`). Heard on the list's box in the capture phase,
-  // before anything inside it can stop them, and passively, so no scroll waits on them.
-  // showOption reads only refs and the list's id, so the open's copy stays valid across renders.
-  // Depending on it would make the effect watch and listen anew at every render.
-  useEffect(() => {
-    const head = headRef.current;
-    const box = head?.parentElement ?? null;
+  };
+  useLayoutEffect(syncOpenedRow);
+  const attachHead = (head: HTMLDivElement | null) => {
+    headRef.current = head;
+    headCleanupRef.current?.();
+    headCleanupRef.current = null;
+    if (!open || head === null) return;
+    syncOpenedRow();
+    const box = head.parentElement;
     const kept = opening.current;
-    if (!open || kept === null || head === null || box === null) return;
+    if (kept === null || box === null) return;
     const resized = new ResizeObserver(() => showOption(kept.value));
     resized.observe(box);
     kept.resized = resized;
@@ -653,7 +636,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     box.addEventListener("pointerdown", outsideHead, heard);
     box.addEventListener("focusin", outsideHead, heard);
     box.addEventListener("keydown", keyed, heard);
-    return () => {
+    headCleanupRef.current = () => {
       resized.disconnect();
       box.removeEventListener("wheel", moved, true);
       box.removeEventListener("touchmove", moved, true);
@@ -661,7 +644,14 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       box.removeEventListener("focusin", outsideHead, true);
       box.removeEventListener("keydown", keyed, true);
     };
-  }, [open]);
+  };
+  useEffect(
+    () => () => {
+      headCleanupRef.current?.();
+      headCleanupRef.current = null;
+    },
+    []
+  );
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     // A key that ends or moves an IME composition is the input method's: Enter commits the
@@ -701,12 +691,12 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   // A row's shape, and its border colour at rest. An active row of the dashboard's list takes
   // the selected card's border in place of the resting one, never both on one element.
   const rowShapeClassName =
-    "flex min-h-11 w-full items-center gap-2 border-b px-3 py-2 text-left text-sm last:border-b-0";
-  const rowBaseClassName = `${rowShapeClassName} ${tooltips ? borderDefault : ON_PAGE.rowBorder}`;
+    "flex min-h-11 w-full items-center gap-2 border-b px-3 py-2 text-left type-body last:border-b-0";
+  const rowBaseClassName = `${rowShapeClassName} ${tooltips ? "border-border" : ON_PAGE.rowBorder}`;
   const rowClassName = (active: boolean) =>
     tooltips
-      ? `${rowShapeClassName} ${textSecondaryOnSurface} ${cardHoverBorder} ${
-          active ? `${selectedCardBg} ${selectedCardBorder}` : borderDefault
+      ? `${rowShapeClassName} text-text hover:bg-surface-hover ${
+          active ? "bg-surface-hover border-accent" : "border-border"
         }`
       : `${rowBaseClassName} ${ON_PAGE.rowText} ${ON_PAGE.rowHover} ${active ? ON_PAGE.rowActive : ""}`;
   // What a row draws: a single pick's mark of the picked value, or a multi-select's checkbox,
@@ -718,7 +708,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
         className={
           single
             ? "w-4 shrink-0 text-center"
-            : `grid size-4 shrink-0 place-items-center rounded border text-xs leading-none ${tooltips ? borderStrong : ON_PAGE.checkbox}`
+            : `grid size-4 shrink-0 place-items-center rounded-control border type-meta leading-none ${tooltips ? "border-border-strong" : ON_PAGE.checkbox}`
         }
       >
         {picked ? "✓" : ""}
@@ -755,13 +745,54 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       : `${nameId} ${shownId}`;
 
   return (
-    <>
+    <Popover
+      open={open}
+      restoreFocusTo={() => {
+        if (lastClosingRef.current === "press") return false;
+        const focused = document.activeElement;
+        if (focused instanceof HTMLElement && focused !== document.body && focused.isConnected) {
+          return focused;
+        }
+        return triggerRef.current ?? false;
+      }}
+      onOpenChange={(next, details) => {
+        if (next && (disabled || ariaDisabled)) {
+          details.cancel();
+          return;
+        }
+        if (next) {
+          lastClosingRef.current = null;
+          onOpenChange(true);
+          return;
+        }
+        let closing: ListClosing;
+        switch (details.reason) {
+          case "escape-key":
+            closing = "escape";
+            break;
+          case "trigger-press":
+            closing = "trigger";
+            break;
+          case "outside-press":
+            closing = "press";
+            break;
+          case "imperative-action":
+          case "focus-out":
+            closing = "tab";
+            break;
+          default:
+            closing = "gone";
+        }
+        lastClosingRef.current = closing;
+        onOpenChange(false, closing);
+      }}
+    >
       {single ? (
         <span hidden id={nameId}>
           {triggerName}
         </span>
       ) : null}
-      <button
+      <PopoverTrigger
         aria-controls={open ? panelId : undefined}
         aria-describedby={triggerDescribedBy}
         aria-disabled={ariaDisabled || undefined}
@@ -773,10 +804,6 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
         data-control={control}
         {...marks?.trigger}
         disabled={disabled}
-        onClick={() => {
-          if (open) onOpenChange(false, "trigger");
-          else onOpenChange(true);
-        }}
         onFocus={(event) => {
           // The focus comes back from the list while the list is open and until its close has
           // run the effect above, which is while `wasOpen` holds.
@@ -784,6 +811,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
         }}
         onKeyDown={handleTriggerKeyDown}
         ref={triggerRef}
+        render={<button type="button" />}
         type="button"
       >
         {chevron ? (
@@ -811,23 +839,27 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
         ) : (
           triggerText
         )}
-      </button>
+      </PopoverTrigger>
       {open ? (
-        <AnchoredPanel
-          anchorRef={triggerRef}
-          className={`max-h-72 w-64 max-w-[calc(100vw-1rem)] overflow-auto rounded-lg border shadow-lg ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.panel}`}
-          focusOnOpen={focusOnOpen}
+        <PopoverPopup
+          anchor={triggerRef}
+          align="start"
+          className={`max-h-[min(18rem,var(--available-height))] w-64 max-w-[calc(100vw-var(--space-4))] overflow-auto rounded-card p-0 ${tooltips ? "border-border bg-surface text-text" : ON_PAGE.panel}`}
+          closeOnTabExit
+          closeOnOutsidePointerDown
+          data-anchored-panel=""
+          keepFocus={!focusOnOpen}
+          initialFocus={inputRef}
           id={panelId}
-          onDismiss={(how) => onOpenChange(false, how)}
-          // A pointer tick in a multi-select scrolls nothing. Firefox otherwise follows the moved
-          // option through native scroll anchoring. Arrow and Enter reveal use scrollTop directly.
-          overflowAnchor={single ? undefined : "none"}
+          role="presentation"
+          // A pointer tick never scrolls the list through native scroll anchoring.
+          style={{ overflowAnchor: single ? undefined : "none" }}
         >
           <div
-            className={`sticky top-0 border-b p-2 ${tooltips ? card : ON_PAGE.panel}`}
-            ref={headRef}
+            className={`sticky top-0 border-b border-border p-2 ${tooltips ? "bg-surface" : ON_PAGE.panel}`}
+            ref={attachHead}
           >
-            <input
+            <FieldControl
               aria-activedescendant={activeRow === undefined ? undefined : optionId(activeRow)}
               aria-autocomplete="list"
               aria-controls={listboxId}
@@ -836,7 +868,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
               aria-invalid={searchInvalid || undefined}
               aria-label={searchLabel}
               {...marks?.search}
-              className={`block min-h-11 w-full rounded-lg px-3 py-2 text-sm outline-none ${tooltips ? inputClasses(true) : ON_PAGE.search}`}
+              className={`block min-h-11 ${tooltips ? "" : ON_PAGE.search}`}
               disabled={disabled}
               onChange={(event) => {
                 // A word typed moves the reader on from the option the list opened on, which is
@@ -866,16 +898,16 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
               // The row no pick takes (`disabledOption`) presses nothing, and it stands outside
               // the rows the arrows and Enter walk (`rows`), so it is never active. A pointer's
               // press of it keeps the focus where it is, as a row's does.
-              <button
+              <Button
                 aria-disabled="true"
                 aria-selected={isPicked(visibleDisabledOption.value)}
-                className={`${rowBaseClassName} ${tooltips ? textMutedOnSurface : ON_PAGE.empty}`}
+                className={`${rowBaseClassName} ${tooltips ? "text-text-muted" : ON_PAGE.empty}`}
                 onMouseDown={(event) => event.preventDefault()}
                 role="option"
                 type="button"
               >
                 {rowWords(isPicked(visibleDisabledOption.value), visibleDisabledOption.label)}
-              </button>
+              </Button>
             )}
             {visibleOptions.map((option) => {
               const isSelected = isPicked(option);
@@ -883,7 +915,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
               const detail = optionDetail?.(option);
               const spokenDetail = optionDetailLabel?.(option) ?? detail;
               return (
-                <button
+                <Button
                   aria-label={spokenDetail === undefined ? undefined : `${label}, ${spokenDetail}`}
                   aria-selected={isSelected}
                   className={rowClassName(activeRow === option)}
@@ -901,21 +933,21 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
                   {rowWords(isSelected, label)}
                   {detail === undefined ? null : (
                     <span
-                      className={`shrink-0 text-xs tabular-nums ${tooltips ? textMutedOnSurface : ON_PAGE.detail}`}
+                      className={`shrink-0 type-meta tabular-nums ${tooltips ? "text-text-muted" : ON_PAGE.detail}`}
                     >
                       {detail}
                     </span>
                   )}
-                </button>
+                </Button>
               );
             })}
             {showsEmpty ? (
-              <p className={`px-3 py-2 text-sm ${tooltips ? textMutedOnSurface : ON_PAGE.empty}`}>
+              <p className={`px-3 py-2 type-body ${tooltips ? "text-text-muted" : ON_PAGE.empty}`}>
                 {emptyMessage}
               </p>
             ) : null}
             {createValue === undefined ? null : (
-              <button
+              <Button
                 aria-selected="false"
                 className={rowClassName(activeRow === createValue)}
                 disabled={disabled}
@@ -930,12 +962,12 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
                   +
                 </span>
                 {createLabel(createValue)}
-              </button>
+              </Button>
             )}
           </div>
           {error === null ? null : (
             <p
-              className={`border-t px-3 py-2 text-sm ${tooltips ? `${borderDefault} ${dangerText}` : ON_PAGE.failure}`}
+              className={`border-t px-3 py-2 type-body ${tooltips ? "border-border text-danger" : ON_PAGE.failure}`}
               id={errorId}
               role="alert"
             >
@@ -944,11 +976,11 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
           )}
           {props.mode === "single" || !drawsFoot ? null : (
             <div
-              className={`sticky bottom-0 border-t p-2 ${tooltips ? card : ON_PAGE.panel}`}
+              className={`sticky bottom-0 border-t border-border p-2 ${tooltips ? "bg-surface" : ON_PAGE.panel}`}
               ref={footRef}
             >
-              <button
-                className={`min-h-11 w-full rounded-lg px-3 py-2 text-sm font-medium ${tooltips ? `${surfaceMutedBg} ${textSecondaryOnSurface}` : ON_PAGE.clear}`}
+              <Button
+                className={`min-h-11 w-full rounded-control px-3 py-2 type-body font-medium ${tooltips ? "bg-surface-hover text-text" : ON_PAGE.clear}`}
                 disabled={disabled}
                 {...heldPress(selected.length === 0, () => {
                   // Clear keeps active the option it finds active, which it shows whole once the
@@ -964,11 +996,11 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
                 {selected.length === 0
                   ? `No ${label.toLocaleLowerCase()} picked`
                   : `Clear ${label.toLocaleLowerCase()}`}
-              </button>
+              </Button>
             </div>
           )}
-        </AnchoredPanel>
+        </PopoverPopup>
       ) : null}
-    </>
+    </Popover>
   );
 }

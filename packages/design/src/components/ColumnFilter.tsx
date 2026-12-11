@@ -1,17 +1,16 @@
 import "./table-meta";
 import type { Column } from "@tanstack/react-table";
 import type { ReactNode } from "react";
-import { surfaceMutedHoverBg, tableFilterActive, textMutedOnCanvas } from "../theme/classes";
-import { borderDefault, surfaceBg } from "../theme/shell-classes";
 import { FUNNEL_PATH } from "./bar-look";
 import { CONTROL, type ControlSize, glyphTarget } from "./control-names";
 import type { RowNoun } from "./DataTable";
+import { FieldControl } from "./Field";
 import { MultiSelect } from "./MultiSelect";
 import { PanelTrigger } from "./PanelTrigger";
 
 function FunnelIcon(): ReactNode {
   return (
-    <svg aria-hidden="true" className="size-3.5" fill="currentColor" viewBox="0 0 16 16">
+    <svg aria-hidden="true" className="size-4" fill="currentColor" viewBox="0 0 16 16">
       <title>Filter</title>
       <path d={FUNNEL_PATH} />
     </svg>
@@ -19,7 +18,7 @@ function FunnelIcon(): ReactNode {
 }
 
 const filterTrigger = (active: boolean, size: ControlSize) =>
-  `${glyphTarget[size]} rounded p-1 ${active ? tableFilterActive : `${textMutedOnCanvas} ${surfaceMutedHoverBg}`}`;
+  `${glyphTarget[size]} rounded-control p-1 ${active ? "bg-surface-hover text-accent" : "text-text-muted hover:bg-surface-hover"}`;
 
 export interface ColumnFilterProps<TData> {
   readonly column: Column<TData, unknown>;
@@ -76,9 +75,9 @@ export function ColumnFilter<TData>({
         title={named}
       >
         {() => (
-          <input
+          <FieldControl
             aria-label={`Filter ${name}`}
-            className={`m-1 rounded-md border px-2 py-1 text-sm ${borderDefault} ${surfaceBg}`}
+            className="m-1"
             // biome-ignore lint/a11y/noAutofocus: the panel opens to type a filter
             autoFocus
             onChange={(event) => column.setFilterValue(event.target.value || undefined)}

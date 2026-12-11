@@ -21,7 +21,7 @@ export type OverlayFinalFocus = (closeType: string) => HTMLElement | boolean;
 /** Keeps the opener's marked successor even if opening the overlay removes that opener. */
 export function useOverlayFinalFocus(
   open: boolean,
-  restoreFocusTo?: () => HTMLElement | null | undefined
+  restoreFocusTo?: () => HTMLElement | false | null | undefined
 ): OverlayFinalFocus {
   const wasOpen = useRef(false);
   const invoker = useRef<HTMLElement | null>(null);
@@ -38,6 +38,7 @@ export function useOverlayFinalFocus(
   return useCallback(
     (_closeType: string) => {
       const target = restoreFocusTo?.();
+      if (target === false) return false;
       if (target instanceof HTMLElement && target.isConnected) return target;
       // Base UI interprets undefined as "do not restore", not its default behavior.
       if (invoker.current?.isConnected) return true;
