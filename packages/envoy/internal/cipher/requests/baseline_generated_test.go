@@ -1,6 +1,7 @@
 package requests
 
 import (
+	"context"
 	"encoding/json"
 	"go/ast"
 	"go/parser"
@@ -16,8 +17,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 type baselineSelection struct {
@@ -29,6 +32,7 @@ type baselineQueries struct {
 	statements map[string]string
 	pageAPI    bool
 	selections map[pendingSelectionShape]baselineSelection
+	loads      map[PendingStates]baselineSelection
 	// nil means the selected reader does not bind a generation. A nonnil value
 	// comes from that reader's store declaration, never this build's constant.
 	generation *int64
@@ -91,6 +95,61 @@ func (b baselineQueries) pendingPage(t testing.TB, login string, groups []string
 	return query, args
 }
 
+// pendingPlanStatements captures a generated baseline's complete SQL read, using
+// that selector's own candidates for its source-derived loader in one snapshot.
+// Historical pages already load in one statement. The explicit lookahead case
+// compares selectors only, never one side's selector with the other's full read.
+func (b baselineQueries) pendingPlanStatements(t *testing.T, m *Machine, login string, page pendingPlanCase) []explaintest.Statement {
+	t.Helper()
+	query, args := b.pendingPage(t, login, m.groupApprovers(login, true), page.states, page.key)
+	if b.selections != nil {
+		selection := b.selections[pendingSelectionShape{states: page.states, after: page.key.ID != "", expired: page.key.Expired}]
+		for i, role := range selection.bindings {
+			if role == "size" {
+				args[i] = page.limit + 1
+			}
+		}
+	} else if b.pageAPI {
+		args[len(args)-1] = page.limit + 1
+	}
+	statements := []explaintest.Statement{{SQL: query, Args: args}}
+	if page.selectionOnly || b.selections == nil {
+		return statements
+	}
+	load, ok := b.loads[page.states]
+	if !ok || strings.TrimSpace(load.query) == "" {
+		t.Fatalf("baseline generated page is missing its loader for states %+v; refusing a head-source substitute", page.states)
+	}
+	tx, err := m.Store.Pool.BeginTx(t.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.WithoutCancel(t.Context()))
+	ids := accountingReadCandidates(t, tx, statements[0])
+	if len(ids) == 0 {
+		return statements
+	}
+	loadArgs := make([]any, len(load.bindings))
+	for i, role := range load.bindings {
+		if role != "ids" {
+			t.Fatalf("unsupported baseline loading binding role %q", role)
+		}
+		loadArgs[i] = ids
+	}
+	loading := explaintest.Statement{SQL: load.query, Args: loadArgs}
+	rows, err := tx.Query(t.Context(), loading.SQL, loading.Args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	rows.Close()
+	return append(statements, loading)
+}
+
 func currentReadQuerySources(t testing.TB) map[string][]byte {
 	t.Helper()
 	sources := map[string][]byte{}
@@ -121,13 +180,25 @@ func requireRuntimeSelections(t testing.TB, current baselineQueries) {
 	if current.generation == nil || *current.generation != store.PendingMembershipGeneration {
 		t.Fatal("generated source binding differs from this build's pending membership generation")
 	}
+	if len(current.loads) != 4 {
+		t.Fatal("generated SQL source extraction differs from the four executed loading shapes")
+	}
+	for _, shape := range accountingLists {
+		query := pendingLoadQuery
+		if shape.states != (PendingStates{}) {
+			query = pendingStatesLoadQuery
+		}
+		if load := current.loads[shape.states]; load.query != query || !reflect.DeepEqual(load.bindings, []string{"ids"}) {
+			t.Fatalf("generated SQL source extraction differs from executed loading shape %+v", shape.states)
+		}
+	}
 }
 
-// extractGeneratedSelections executes the selected generator declarations and
-// pendingCandidates' actual prefix before tx.Query. Sentinel arguments identify
-// binding roles without prescribing allocation or statement layout. Dependencies
-// outside the extracted declarations and selected store constant fail compilation.
-func extractGeneratedSelections(t testing.TB, sources map[string][]byte) (map[pendingSelectionShape]baselineSelection, *int64) {
+// extractGeneratedSelections executes the selected generator and loader declarations,
+// pendingCandidates' actual query prefix, and the page's actual loading dispatch.
+// Sentinel arguments identify binding roles without prescribing allocation or
+// statement layout. Unknown dependencies and missing loaders fail extraction.
+func extractGeneratedSelections(t testing.TB, sources map[string][]byte, listFrom string) (map[pendingSelectionShape]baselineSelection, map[PendingStates]baselineSelection, *int64) {
 	t.Helper()
 	set := token.NewFileSet()
 	type declaration struct {
@@ -135,6 +206,7 @@ func extractGeneratedSelections(t testing.TB, sources map[string][]byte) (map[pe
 		text string
 	}
 	decls := map[string]declaration{}
+	var pages []*ast.FuncDecl
 	text := func(node ast.Node) string {
 		position := set.Position(node.Pos())
 		return string(sources[position.Filename][position.Offset:set.Position(node.End()).Offset])
@@ -156,6 +228,8 @@ func extractGeneratedSelections(t testing.TB, sources map[string][]byte) (map[pe
 			case *ast.FuncDecl:
 				if decl.Recv == nil {
 					add(decl.Name.Name, "", decl)
+				} else if decl.Name.Name == "pendingPage" || decl.Name.Name == "PendingPageForApprover" {
+					pages = append(pages, decl)
 				}
 			case *ast.GenDecl:
 				for _, spec := range decl.Specs {
@@ -208,12 +282,47 @@ func extractGeneratedSelections(t testing.TB, sources map[string][]byte) (map[pe
 	if query == nil || len(query.Args) != 3 || !query.Ellipsis.IsValid() || types.ExprString(query.Args[0]) != "ctx" {
 		t.Fatal("unsupported baseline pendingCandidates query arguments")
 	}
+	var loadPrefix string
+	var loadCall *ast.CallExpr
+	for _, page := range pages {
+		if page.Body == nil {
+			continue
+		}
+		var prefix strings.Builder
+		started := false
+		for _, statement := range page.Body.List {
+			if assignment, ok := statement.(*ast.AssignStmt); ok {
+				if assignment.Tok == token.DEFINE && len(assignment.Lhs) == 1 && types.ExprString(assignment.Lhs[0]) == "load" {
+					started = true
+				}
+				if len(assignment.Rhs) == 1 {
+					if call, ok := assignment.Rhs[0].(*ast.CallExpr); ok {
+						if method, ok := call.Fun.(*ast.SelectorExpr); ok && types.ExprString(method.X) == "m" && method.Sel.Name == "pendingRows" && started {
+							if loadCall != nil || len(call.Args) != 6 || types.ExprString(call.Args[2]) != "states" {
+								t.Fatal("unsupported or ambiguous baseline page loading dispatch")
+							}
+							loadPrefix, loadCall = prefix.String(), call
+							break
+						}
+					}
+				}
+			}
+			if started {
+				prefix.WriteString(text(statement))
+				prefix.WriteByte('\n')
+			}
+		}
+	}
+	if loadCall == nil {
+		t.Fatal("baseline generated page is missing its loading dispatch")
+	}
 	var probe strings.Builder
-	probe.WriteString("package main\nimport \"time\"\n")
+	probe.WriteString("package main\nimport (\"strings\"; \"time\")\n")
 	if usesGeneration {
 		probe.WriteString("import \"baselineprobe/store\"\n")
 	}
-	for _, name := range []string{"PendingStates", "pendingKey", "pendingAnchorArm", "pendingAnchorSplitExpiredArm", "pendingAnchorSelectionSQL", "pendingSelectionShape", "pendingSelections"} {
+	probe.WriteString("const pendingListFrom = " + strconv.Quote(listFrom) + "\n")
+	for _, name := range []string{"PendingStates", "pendingKey", "pendingAnchorArm", "pendingAnchorSplitExpiredArm", "pendingAnchorSelectionSQL", "pendingSelectionShape", "pendingSelections", "pendingLoadFrom", "pendingLoadQuery", "pendingStatesLoadQuery"} {
 		decl, ok := decls["requests."+name]
 		if !ok {
 			t.Fatalf("baseline generated selections are missing declaration %s", name)
@@ -224,6 +333,9 @@ func extractGeneratedSelections(t testing.TB, sources map[string][]byte) (map[pe
 	probe.WriteString("func probeBindings(identities []string, states PendingStates, key pendingKey, size int) (string, []any) {\n")
 	probe.WriteString(prefix.String())
 	probe.WriteString("return " + text(query.Args[1]) + ", " + text(query.Args[2]) + "\n}\n")
+	probe.WriteString("func probeLoading(states PendingStates, ids []string) (string, []any) {\n")
+	probe.WriteString(loadPrefix)
+	probe.WriteString("return " + text(loadCall.Args[3]) + ", " + text(loadCall.Args[4]) + "\n}\n")
 	probe.WriteString("var probeGeneration any\n")
 	if usesGeneration {
 		probe.WriteString("func init() { probeGeneration = store.PendingMembershipGeneration }\n")
@@ -246,8 +358,17 @@ func main() {
 		generation = &value
 	}
 	entries := make([]entry, 0, 16)
+	loading := make([]entry, 0, 4)
 	identities, size := []string{"probe-identity-a", "probe-identity-b"}, 7919
 	for _, states := range []PendingStates{{}, {Pending: true}, {Expired: true}, {Pending: true, Expired: true}} {
+		ids := []string{"probe-candidate-a", "probe-candidate-b"}
+		loadSQL, loadArgs := probeLoading(states, ids)
+		load := entry{Pending: states.Pending, Expired: states.Expired, SQL: loadSQL}
+		for _, arg := range loadArgs {
+			if !reflect.DeepEqual(arg, ids) { panic("unsupported source loading binding") }
+			load.Bindings = append(load.Bindings, "ids")
+		}
+		loading = append(loading, load)
 		for _, after := range []bool{false, true} {
 			for _, expired := range []bool{false, true} {
 				key := pendingKey{Expired: expired}
@@ -268,7 +389,7 @@ func main() {
 		}
 	}
 	if len(pendingSelections) != len(entries) { panic("incomplete generated selections") }
-	if err := json.NewEncoder(os.Stdout).Encode(struct { Entries []entry; Generation *int64 }{entries, generation}); err != nil { panic(err) }
+	if err := json.NewEncoder(os.Stdout).Encode(struct { Entries, Loading []entry; Generation *int64 }{entries, loading, generation}); err != nil { panic(err) }
 }
 `)
 	dir := t.TempDir()
@@ -309,6 +430,11 @@ func main() {
 			SQL                                    string
 			Bindings                               []string
 		}
+		Loading []struct {
+			Pending, Expired bool
+			SQL              string
+			Bindings         []string
+		}
 		Generation *int64
 	}
 	if err := json.Unmarshal(output, &result); err != nil {
@@ -347,7 +473,27 @@ func main() {
 	if len(out) != 16 {
 		t.Fatalf("baseline generated selections have %d shapes, want all sixteen", len(out))
 	}
-	return out, result.Generation
+	loads := map[PendingStates]baselineSelection{}
+	for _, entry := range result.Loading {
+		states := PendingStates{Pending: entry.Pending, Expired: entry.Expired}
+		if _, duplicate := loads[states]; duplicate || strings.TrimSpace(entry.SQL) == "" || !reflect.DeepEqual(entry.Bindings, []string{"ids"}) {
+			t.Fatalf("baseline generated loading shape %+v has duplicate/empty SQL or unsupported bindings %v", states, entry.Bindings)
+		}
+		matches := parameters.FindAllStringSubmatch(entry.SQL, -1)
+		if len(matches) == 0 {
+			t.Fatalf("baseline generated loading shape %+v has no candidate-id parameter", states)
+		}
+		for _, match := range matches {
+			if match[1] != "1" {
+				t.Fatalf("baseline generated loading shape %+v has unsupported parameter %s", states, match[0])
+			}
+		}
+		loads[states] = baselineSelection{query: entry.SQL, bindings: entry.Bindings}
+	}
+	if len(loads) != 4 {
+		t.Fatalf("baseline generated loading has %d shapes, want all four", len(loads))
+	}
+	return out, loads, result.Generation
 }
 
 func recordBaselineQueries(t testing.TB, read func(testing.TB) baselineQueries) (baselineQueries, string) {
@@ -388,6 +534,15 @@ func TestGeneratedBaselineSelectionsRefuseIncompleteSources(t *testing.T) {
 		{"unsupported query arguments", "tx.Query(ctx, query, args...)", "tx.Query(ctx, query, args)"},
 		{"missing generation binding", "args = append(args, store.PendingMembershipGeneration)", ""},
 		{"missing SQL parameter", "generation := \"$3\"", "generation := \"$2\""},
+		{"missing loader declaration", "pendingLoadFrom = func()", "unknownLoadFrom = func()"},
+		{"missing stored loader", "pendingLoadQuery       =", "unknownLoadQuery       ="},
+		{"missing states loader", "pendingStatesLoadQuery =", "unknownStatesLoadQuery ="},
+		{"missing loading dispatch", "load := pendingLoadQuery", "unknownLoad := pendingLoadQuery"},
+		{"unknown loading dependency", "load := pendingLoadQuery", "load := unknownLoader(pendingLoadQuery)"},
+		{"empty loading SQL", "load := pendingLoadQuery", "load := \"\""},
+		{"unknown loading binding", "load, []any{ids}, &pendingScan", "load, []any{len(ids)}, &pendingScan"},
+		{"missing loading binding", "load, []any{ids}, &pendingScan", "load, []any{}, &pendingScan"},
+		{"unsupported loading parameter", "where cr.id = any($1::text[]) order by cr.created_at desc, cr.id desc", "where cr.id = any($2::text[]) order by cr.created_at desc, cr.id desc"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -437,6 +592,42 @@ func TestGeneratedBaselineBindingsFollowSelectedSource(t *testing.T) {
 			selected := evaluateReadQueries(t, mutated)
 			if !reflect.DeepEqual(selected.selections, current.selections) || selected.generation == nil || *selected.generation != row.generation {
 				t.Fatalf("source change altered selections/binding roles or ignored source generation: generation=%v, want %d", selected.generation, row.generation)
+			}
+		})
+	}
+}
+
+func TestGeneratedBaselineLoadingFollowsSelectedSource(t *testing.T) {
+	t.Parallel()
+	sources := currentReadQuerySources(t)
+	current := evaluateReadQueries(t, sources)
+	for _, row := range []struct {
+		name, declaration string
+		states            bool
+	}{
+		{"stored", "pendingLoadQuery       =", false},
+		{"states", "pendingStatesLoadQuery =", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			page := string(sources["pending_page.go"])
+			if strings.Count(page, row.declaration) != 1 {
+				t.Fatalf("loader declaration %s has %d source matches, want one", row.name, strings.Count(page, row.declaration))
+			}
+			selectedSources := maps.Clone(sources)
+			selectedSources["pending_page.go"] = []byte(strings.Replace(page, row.declaration, row.declaration+` "/* selected baseline loader */ " +`, 1))
+			selected := evaluateReadQueries(t, selectedSources)
+			if !reflect.DeepEqual(selected.selections, current.selections) {
+				t.Fatal("changing only the selected loader changed its selectors")
+			}
+			for _, shape := range accountingLists {
+				want := current.loads[shape.states]
+				if (shape.states != (PendingStates{})) == row.states {
+					want.query = "/* selected baseline loader */ " + want.query
+				}
+				if got := selected.loads[shape.states]; !reflect.DeepEqual(got, want) {
+					t.Fatalf("loading shape %+v ignored selected source: got=%+v want=%+v", shape.states, got, want)
+				}
 			}
 		})
 	}

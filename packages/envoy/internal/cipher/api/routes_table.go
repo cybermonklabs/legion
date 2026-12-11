@@ -485,19 +485,20 @@ func routes() []apiRoute {
 		// one; the caller sends limit and then each next_after as after until next_after is
 		// empty. Presence of limit selects explicit keyset pages: zero means 100, positive values
 		// clamp to 100, and negative or nonnumeric values are 400 PAGE_INVALID. Each explicit page
-		// reads one batch of at most limit+1 candidates, so candidates hidden from the person can
-		// make a page short or empty while its next_after is still nonempty. Send a nonempty
-		// next_after as after with the same approver and states. Every explicit response includes
-		// string next_after: empty ends traversal, even on a full final page. Its absence on an
-		// explicit request's answer means an older broker's complete response, replacing any
-		// accumulated prefix. Without states the unique order is creation time then record id
-		// descending; selected states put pending before expired first.
+		// reads one batch of at most limit+1 candidates and leaves out those the list would not
+		// show, so a page can be short or empty while its next_after is still nonempty. Send a
+		// nonempty next_after as after with the same approver and states. Every explicit response
+		// includes string next_after: empty ends traversal, even on a full final page. Its
+		// absence on an explicit request's answer means an older broker's complete response,
+		// replacing any accumulated prefix. Without states the unique order is creation time then
+		// record id descending; selected states put pending before expired first.
 		// After without limit or a malformed or differently scoped cursor is 400 PAGE_INVALID.
 		// A failed visibility read fails an explicit page, never a successful truncation. The
 		// unmarked answer keeps the complete list's rule: a row whose visibility Dispatch cannot
 		// answer for is left out of it, and the rest are listed. Before the membership generation
-		// this build reads is ready, a request with or without limit is 503
-		// PENDING_GENERATION_NOT_READY with Retry-After, never a list and never the 409.
+		// this build reads is ready (envoy-broker migrate), a request with or without limit is
+		// 503 PENDING_GENERATION_NOT_READY with Retry-After, never a list and never the 409; each
+		// such refusal logs a WARN and counts broker_pending_generation_unready_total.
 		{http.MethodGet, "/v1/pending", bounded(wire.RelayedDeadline, accountAuth(relaysDecisions, (*server).listPending))},
 		// Approve a pending machine login as the named person, who must type its code: the broker
 		// takes the person's name on the caller's word, from a listed service's ServiceAccount

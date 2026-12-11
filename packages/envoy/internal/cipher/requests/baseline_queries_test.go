@@ -188,7 +188,11 @@ func evaluateReadQueries(t testing.TB, sources map[string][]byte) baselineQuerie
 		out.statements[name] = eval(value, nil)
 	}
 	if generated {
-		out.selections, out.generation = extractGeneratedSelections(t, sources)
+		listFrom, ok := values["pendingListFrom"]
+		if !ok {
+			t.Fatal("baseline generated page is missing pendingListFrom for its loaders")
+		}
+		out.selections, out.loads, out.generation = extractGeneratedSelections(t, sources, eval(listFrom, nil))
 	}
 	return out
 }

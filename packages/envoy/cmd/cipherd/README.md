@@ -156,6 +156,70 @@ Only the extra hidden-candidate and provider-refusal rows configure actual broke
 That provider supplies synthetic access facts, not pending responses.
 It changes no serving setting, query or paging contract.
 
+### Membership initialization process driver
+
+The `hotreadsprocess,multiprocess` build adds `TestCipherdMembershipMigrateProcess`.
+Run it by name on the external disposable PostgreSQL worker, never in an issue pod.
+It uses the existing compiled-broker lifecycle, synthetic issuer, signed-request helpers,
+source-copy builder and file-copy database clones.
+Its PostgreSQL observer gates actual Bind messages before the server fixes a snapshot.
+The observer records statement classes and fingerprints, backend PIDs, SQLSTATEs and
+reconciliation cursors, not request bodies or authentication traffic.
+
+Build and run from `packages/envoy`, with every path absolute and under `TMPDIR`:
+
+```sh
+go test -tags=hotreadsprocess,multiprocess -c -o "$TMPDIR/membership-bootstrap.test" ./cmd/cipherd
+MEMBERSHIP_ACTION=build MEMBERSHIP_SOURCE_ROOT="$SOURCE_ROOT" MEMBERSHIP_CAPTURE="$OUT/build" \
+  "$TMPDIR/membership-bootstrap.test" -test.run '^TestCipherdMembershipMigrateProcess$' -test.timeout=2h -test.v
+MEMBERSHIP_ACTION=run MEMBERSHIP_LABEL=head MEMBERSHIP_SOURCE_ROOT="$SOURCE_ROOT" \
+  MEMBERSHIP_INPUTS="$OUT/build/head" MEMBERSHIP_CAPTURE="$OUT/head" \
+  MEMBERSHIP_POSTGRES_URL="$DISPOSABLE_POSTGRES_URL" \
+  "$OUT/build/head/bin/driver" -test.run '^TestCipherdMembershipMigrateProcess$' -test.timeout=12h -test.v
+```
+
+`BASELINE_SHA` selects the locally available pre-membership compatible release through
+`internal/testbaseline.Commit`.
+Build mode retains each exact candidate/control source tree, build command, source digest
+and executable digest in its private `manifest.json`.
+Run mode verifies those inputs and never builds a missing program.
+Each scale is built once as a pre-change database and cloned for its disposable scenarios.
+The initial one-times run records seed, backfill and reconciliation throughput.
+A tenfold reconciliation projection outside the 1,800-second whole-command allowance stops
+the matrix and retains that measurement.
+Each timed invocation starts its one 1,800-second timer before the actual `broker migrate`
+process; no phase resets it.
+The four unfinished-phase cases each spend that full allowance.
+
+The row inventory is `membershipRows`, and its source-writer inventory is
+`membershipWriterRows`, in `membership_process_test.go`.
+Each run appends payload-free observations and a terminal summary to `evidence.jsonl`.
+Missing rows, setup failures, unrelated errors and failed teardown classify the run as
+`UNKNOWN`, not a passing assertion or a caught causal control.
+The current serving identity remains the schema owner before the identity split.
+The compatibility-role checks authenticate a separate login in a separate `psql` process;
+they never use `SET ROLE` through an owner pool.
+Maintenance operations retain the existing owner actor rather than granting DDL to that login.
+
+Build mode also retains separate `early-checkpoint`, `early-ready`, `stale-backfill`,
+`missing-old-trigger`, `second-pool-acquisition`, `boot-backfill`, `ignored-cancellation`,
+`early-seed-trigger`, `long-source-lock`, `waiting-backfill`, `explicit-unready-page`,
+`silent-fallback` and `false-success` control inputs.
+Run a control with its own retained `bin/driver`, `MEMBERSHIP_LABEL` and `MEMBERSHIP_INPUTS`,
+and a fresh capture directory, using the same named test.
+Its nonzero native test exit is not sufficient evidence.
+Only the terminal summary's `control=CAUGHT`, with exactly the declared failed assertion
+and no missing or unrelated failure, catches it.
+
+`MEMBERSHIP_DEPLOYMENT_INPUT` names private captured deployment-contract inputs, including
+the actual declaration/readback paths, merged source commit, producer-validator command,
+`activeDeadlineSeconds`, command timeout, await margin and serving startup-probe bound.
+No synthetic declaration is evidence of the actual deployed contract.
+Without the actual merged declaration and readback, the head result remains `UNKNOWN`;
+neither compilation nor an ordinary initialization run establishes the final process proof.
+The deployment producer's actual typed export and validator remain the authority for
+Job failure and successful-migrate-before-serving ordering.
+
 `envoy-broker profiles check <file> [--against <old file>] [--secrets-json <file>] [--private-upstream '<host>=<url> ...' [--cluster-ranges <CIDR prefixes>]]`
 reads a profiles file with the broker's own code and exits 1, naming the kind or the profile and
 the field, or the parse position, when the broker would not serve that file: its parser holds the

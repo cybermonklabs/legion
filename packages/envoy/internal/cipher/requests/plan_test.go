@@ -9,12 +9,16 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/cipher/groups/groupstest"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -131,82 +135,20 @@ func planBlocks(t testing.TB, label string, plan json.RawMessage) float64 {
 	return nodes[0].SharedHitBlocks + nodes[0].SharedReadBlocks
 }
 
-func requireFewerThanFiftyBlocks(t testing.TB, label string, plan json.RawMessage) {
-	t.Helper()
-	if blocks := planBlocks(t, label, plan); blocks >= 50 {
-		t.Errorf("%s read %.0f whole-statement shared hit+read blocks, want <50", label, blocks)
-	}
-}
-
-func sqlParameter(value any) (string, string) {
-	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
-	switch v := value.(type) {
-	case nil:
-		return "int", "null"
-	case string:
-		return "text", quote(v)
-	case []string:
-		var values []string
-		for _, s := range v {
-			values = append(values, quote(s))
-		}
-		return "text[]", "array[" + strings.Join(values, ",") + "]::text[]"
-	case bool:
-		return "boolean", fmt.Sprint(v)
-	case time.Time:
-		return "timestamptz", quote(v.Format(time.RFC3339Nano))
-	default:
-		return "int", fmt.Sprint(v)
-	}
-}
-
-// hotParameters is the parameter types and SQL literals a generic plan of the statement named name
-// is prepared and executed with: each argument's sqlParameter, the first a uuid in a reuse statement.
-func hotParameters(name string, args []any) (types, literals []string) {
-	types, literals = make([]string, len(args)), make([]string, len(args))
-	for i, arg := range args {
-		types[i], literals[i] = sqlParameter(arg)
-	}
-	if strings.Contains(name, "reuse") {
-		types[0] = "uuid"
-	}
-	return types, literals
-}
-
-// hotPlans measures generic/custom/default settings without forcing an index or
-// disabling sequential scans. All three retain every measured join/predicate.
-func hotPlans(t *testing.T, m *Machine, name, query string, args []any) []namedPlan {
-	t.Helper()
-	types, literals := hotParameters(name, args)
-	conn, err := m.Store.Pool.Acquire(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Release()
-	t.Logf("statement=%s sha256=%x SQL=%s bindings=%v", name, sha256.Sum256([]byte(query)), query, literals)
-	return []namedPlan{
-		{name + "/custom", explaintest.AnalyzedPlanUnder(t, t.Context(), m.Store.Pool, query, []string{"set local plan_cache_mode=force_custom_plan"}, args...)},
-		{name + "/generic", explaintest.AnalyzedGenericPlan(t, t.Context(), conn, "hot_read_probe", query, types, literals)},
-		{name + "/default", explaintest.AnalyzedPlanUnder(t, t.Context(), m.Store.Pool, query, nil, args...)},
-	}
-}
-
 func TestReuseReadsFewerThanFiftyBlocks(t *testing.T) {
 	t.Parallel()
-	m, holder, _ := hotReadFixture(t)
-	statement := captureReuseLookupQuery(t, m.Store, "00000000-0000-4000-8000-000000000000")
-	for _, plan := range hotPlans(t, m, "reuse", statement, []any{holder, 900}) {
-		requireFewerThanFiftyBlocks(t, plan.name, plan.plan)
-	}
-	control := explaintest.AnalyzedPlanUnder(t, t.Context(), m.Store.Pool, statement, []string{"drop index grants_enrollment_live_expiry"}, holder, 900)
-	explaintest.RequireControlFails(t, "reuse block bound", "dropped grant index", "an indexed read from a history scan", control, func(tb testing.TB) { requireFewerThanFiftyBlocks(tb, "dropped grant index", control) })
+	m, _, _ := hotReadFixture(t)
+	runReusePlanCases(t, m.Store, 10000)
+	reuseCallControl(t, m.Store)
 }
 
 type pendingPlanCase struct {
-	name, query string
-	args        []any
-	states      PendingStates
-	key         pendingKey
+	name          string
+	states        PendingStates
+	key           pendingKey
+	limit         int
+	selectionOnly bool
+	statements    []explaintest.Statement
 }
 
 func pendingPlanCases(t *testing.T, m *Machine, login string) []pendingPlanCase {
@@ -216,8 +158,12 @@ func pendingPlanCases(t *testing.T, m *Machine, login string) []pendingPlanCase 
 	for _, shape := range []struct {
 		name   string
 		states PendingStates
-	}{{"legacy_filter", PendingStates{}}, {"states", PendingStates{Pending: true, Expired: true}}, {"visible_101_lookahead", PendingStates{Pending: true}}} {
-		_, after, err := m.PendingPageForApprover(t.Context(), login, shape.states, MaxPendingPage, "")
+	}{{"legacy_filter", PendingStates{}}, {"pending", PendingStates{Pending: true}}, {"expired", PendingStates{Expired: true}}, {"states", PendingStates{Pending: true, Expired: true}}, {"visible_101_lookahead", PendingStates{Pending: true}}} {
+		limit := MaxPendingPage
+		if shape.states == (PendingStates{Expired: true}) {
+			limit = 20
+		}
+		_, after, err := m.PendingPageForApprover(t.Context(), login, shape.states, limit, "")
 		if err != nil || after == "" {
 			t.Fatalf("%s first batch continuation %q: %v", shape.name, after, err)
 		}
@@ -229,16 +175,31 @@ func pendingPlanCases(t *testing.T, m *Machine, login string) []pendingPlanCase 
 			name string
 			key  pendingKey
 		}{{"first", pendingKey{}}, {"after", key}} {
-			if shape.name == "visible_101_lookahead" && position.name == "after" {
+			if shape.name == "visible_101_lookahead" {
+				if position.name == "after" {
+					continue
+				}
+				// Keep the selection-only 101-candidate comparison separate from
+				// the actual page's selection and authoritative loading below.
+				query := pendingSelections[pendingSelectionShape{states: shape.states}]
+				args := []any{pendingIdentities(login, groups), MaxPendingPage + 1, store.PendingMembershipGeneration}
+				cases = append(cases, pendingPlanCase{name: shape.name + "_" + position.name, states: shape.states, key: position.key, limit: limit, selectionOnly: true, statements: []explaintest.Statement{{SQL: query, Args: args}}})
 				continue
 			}
-			args := []any{pendingIdentities(login, groups), MaxPendingPage + 1}
+			trace := &accountingTracer{active: map[uint32]bool{}}
+			restore := accountingTracePool(t, m, "default", trace)
+			cursor := ""
 			if position.key.ID != "" {
-				args = append(args, position.key.CreatedAt, position.key.ID)
+				cursor = encodePendingCursor(position.key, login, shape.states)
 			}
-			args = append(args, store.PendingMembershipGeneration)
-			query := pendingSelections[pendingSelectionShape{states: shape.states, after: position.key.ID != "", expired: position.key.Expired}]
-			cases = append(cases, pendingPlanCase{name: shape.name + "_" + position.name, query: query, args: args, states: shape.states, key: position.key})
+			_, continuation, err := m.PendingPageForApprover(t.Context(), login, shape.states, limit, cursor)
+			sent := trace.take()
+			restore()
+			if err != nil || continuation == "" || len(sent) != 4 {
+				t.Fatalf("%s/%s capture: statements=%+v continuation=%q err=%v", shape.name, position.name, sent, continuation, err)
+			}
+			actual := []explaintest.Statement{sent[1].Statement, sent[2].Statement}
+			cases = append(cases, pendingPlanCase{name: shape.name + "_" + position.name, states: shape.states, key: position.key, limit: limit, statements: actual})
 		}
 	}
 	return cases
@@ -247,24 +208,23 @@ func pendingPlanCases(t *testing.T, m *Machine, login string) []pendingPlanCase 
 // warmedModes are the plan modes measureWarmed measures a pair in: hotPlans' three, in its order.
 var warmedModes = []string{"custom", "generic", "default"}
 
-// warmedStatement is one statement of a pair measureWarmed measures: its role in the pair ("base"
-// or "head"), its SQL with the arguments a custom or a default plan binds, the parameter types and
-// literals its generic plan is prepared and executed with (hotParameters), and its SHA-256
-// fingerprint.
+// warmedStatement is one actual statement of a logical base/head read. Bindings
+// are encoded by explaintest using the parameter types PostgreSQL inferred.
 type warmedStatement struct {
-	role, sql       string
-	args            []any
-	types, literals []string
-	fingerprint     [sha256.Size]byte
+	role, sql   string
+	args        []any
+	fingerprint [sha256.Size]byte
 }
 
-// newWarmedStatement is sql as role of the pair label, logged once with its fingerprint and
-// bindings. label picks the parameter types, as hotPlans' name does.
+// newWarmedStatement records SQL, fingerprint and exact bindings once.
 func newWarmedStatement(t *testing.T, label, role, sql string, args []any) warmedStatement {
 	t.Helper()
-	types, literals := hotParameters(label, args)
-	s := warmedStatement{role: role, sql: sql, args: args, types: types, literals: literals, fingerprint: sha256.Sum256([]byte(sql))}
-	t.Logf("statement=%s/%s sha256=%x SQL=%s bindings=%v", label, role, s.fingerprint, sql, literals)
+	s := warmedStatement{role: role, sql: sql, args: args, fingerprint: sha256.Sum256([]byte(sql))}
+	bindings, err := json.Marshal(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("statement=%s/%s sha256=%x SQL=%s bindings=%s", label, role, s.fingerprint, sql, bindings)
 	return s
 }
 
@@ -286,7 +246,7 @@ type warmed struct {
 // with the relation it reads where it reads one (explaintest.Node.String) and its shared hit and
 // read blocks, so the log shows which node gained the blocks; then it fails t with the
 // measurement's own failure, never a statement's or a control's, and answers false.
-func measureWarmed(t *testing.T, m *Machine, label, mode string, base, head warmedStatement) (warmed, bool) {
+func measureWarmed(t *testing.T, m *Machine, label, mode string, base, head []warmedStatement) (warmed, bool) {
 	t.Helper()
 	ctx := t.Context()
 	conn, err := pgx.ConnectConfig(ctx, m.Store.Pool.Config().ConnConfig.Copy())
@@ -309,9 +269,10 @@ func measureWarmed(t *testing.T, m *Machine, label, mode string, base, head warm
 	runs := []struct {
 		slot      string
 		judged    bool
-		statement warmedStatement
+		statement []warmedStatement
 		blocks    float64
 		plan      json.RawMessage
+		envelopes []explaintest.Envelope
 	}{
 		{slot: "first_base", statement: base},
 		{slot: "first_head", statement: head},
@@ -321,32 +282,48 @@ func measureWarmed(t *testing.T, m *Machine, label, mode string, base, head warm
 		{slot: "b4", judged: true, statement: base},
 	}
 	for i := range runs {
-		run, s := &runs[i], runs[i].statement
-		switch mode {
-		case "custom":
-			run.plan = explaintest.AnalyzedPlanUnder(t, ctx, conn, s.sql, []string{"set local plan_cache_mode=force_custom_plan"}, s.args...)
-		case "generic":
-			run.plan = explaintest.AnalyzedGenericPlan(t, ctx, conn, "hot_read_probe", s.sql, s.types, s.literals)
-		case "default":
-			run.plan = explaintest.AnalyzedPlanUnder(t, ctx, conn, s.sql, nil, s.args...)
-		default:
-			t.Fatalf("unknown plan mode %q", mode)
+		run := &runs[i]
+		tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		if err != nil {
+			t.Fatal(err)
 		}
-		run.blocks = planBlocks(t, label+"/"+s.role+"/"+mode+"/"+run.slot, run.plan)
-		t.Logf("case=%s mode=%s slot=%s judged=%t blocks=%.0f pid=%d statement=%s sha256=%x bindings=%v",
-			label, mode, run.slot, run.judged, run.blocks, pid, s.role, s.fingerprint, s.literals)
+		for phase, s := range run.statement {
+			envelope := explaintest.ExplainEnvelopeIn(t, ctx, tx, explaintest.Statement{SQL: s.sql, Args: s.args}, accountingMode(mode), "text", 0)
+			run.envelopes = append(run.envelopes, envelope)
+			run.blocks += envelope.SharedBlocks()
+			if phase == 0 {
+				run.plan = envelope.Plan
+			}
+			accountingLog(t, label+"/"+s.role+"/"+mode+"/"+run.slot, fmt.Sprintf("statement_%d", phase), explaintest.Statement{SQL: s.sql, Args: s.args}, envelope)
+			bindings, err := json.Marshal(s.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("case=%s mode=%s slot=%s judged=%t statement_ordinal=%d blocks=%.0f root=%.0f outside=%.0f planning=%.0f pid=%d statement=%s sha256=%x bindings=%s",
+				label, mode, run.slot, run.judged, phase, envelope.SharedBlocks(), envelope.Root.SharedBlocks(), envelope.OutsideRoot.SharedBlocks(), envelope.Planning.SharedBlocks(), pid, s.role, s.fingerprint, bindings)
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("case=%s mode=%s slot=%s judged=%t logical_statements=%d logical_blocks=%.0f pid=%d default_scope=fresh_prepared_auto",
+			label, mode, run.slot, run.judged, len(run.statement), run.blocks, pid)
 	}
 	b1, h2, h3, b4 := runs[2], runs[3], runs[4], runs[5]
-	if b1.blocks != b4.blocks || h2.blocks != h3.blocks {
+	samePhases := func(a, b []explaintest.Envelope) bool {
+		return slices.EqualFunc(a, b, func(a, b explaintest.Envelope) bool { return a.SharedBlocks() == b.SharedBlocks() })
+	}
+	if b1.blocks != b4.blocks || h2.blocks != h3.blocks || !samePhases(b1.envelopes, b4.envelopes) || !samePhases(h2.envelopes, h3.envelopes) {
 		// A node's blocks include its subtree's (explaintest.Node), so the node that gained them
 		// is the deepest one whose counts differ between the two runs of one statement.
 		for _, run := range runs {
 			if !run.judged {
 				continue
 			}
-			for at, node := range explaintest.Nodes(t, run.plan) {
-				t.Logf("case=%s mode=%s slot=%s node=%d parent=%d plan_node=%q shared_hit=%.0f shared_read=%.0f",
-					label, mode, run.slot, at, node.Parent, node, node.SharedHitBlocks, node.SharedReadBlocks)
+			for phase, envelope := range run.envelopes {
+				for at, node := range explaintest.Nodes(t, envelope.Plan) {
+					t.Logf("case=%s mode=%s slot=%s phase=%d node=%d parent=%d plan_node=%q shared_hit=%.0f shared_read=%.0f",
+						label, mode, run.slot, phase, at, node.Parent, node, node.SharedHitBlocks, node.SharedReadBlocks)
+				}
 			}
 		}
 		t.Errorf("unstable measurement of %s in %s mode on backend %d: base read %.0f blocks as b1 and %.0f as b4, head %.0f as h2 and %.0f as h3",
@@ -403,12 +380,12 @@ func readServerVersion(t *testing.T, env, databaseURL string) serverVersion {
 	return v
 }
 
-// TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase holds each changed read, with
-// the new page index dropped, to reading no more shared blocks than its actual merge-base
-// counterpart in each plan mode, the two measured on one warmed connection of their own
-// (measureWarmed). Two copies of the head reuse statement that read more must fail the same
-// comparison under the same measurement: one without its lateral barrier, and one whose names
-// join no index serves.
+// TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase holds each logical read,
+// with every hot-read index absent, to no more shared blocks than its actual merge-base
+// counterpart. Selection and loading execute in order in one snapshot and their
+// complete envelopes, including serialization, are summed by measureWarmed.
+// Both reuse controls must fail the same comparison: one removes the lateral
+// barrier and the other changes its names join to an unindexed comparison.
 //
 // The fixture is built on a Postgres server that no other test or test binary uses, the one
 // HOT_READS_COMPARISON_DATABASE_URL names, through storetest.OpenOn: on a server the package's
@@ -422,6 +399,9 @@ func readServerVersion(t *testing.T, env, databaseURL string) serverVersion {
 func TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase(t *testing.T) {
 	t.Parallel()
 	baseline := baselineReadQueries(t)
+	if query := baseline.statements["reuseLookupQuery"]; !strings.Contains(query, "broker_schema_migrations") || !strings.Contains(query, "43200") {
+		t.Fatal("missing maintenance-inclusive merge-base prerequisite: reuse SQL lacks pre-0013 compatibility; no substitute baseline is permitted")
+	}
 	dedicated := os.Getenv(hotReadsComparisonDatabaseURLEnv)
 	if dedicated == "" {
 		testdb.SkipOutsideCI(t, "%s must name the Postgres server that only this comparison uses", hotReadsComparisonDatabaseURLEnv)
@@ -448,7 +428,8 @@ func TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase(t *testin
 	st := storetest.OpenOn(t, *server)
 	logServerSettings(t, st)
 	m, holder, login := hotReadFixtureOn(t, st)
-	for _, index := range []string{"pending_memberships_stored_pending", "pending_memberships_pending", "pending_memberships_expired_stored", "pending_memberships_expired_due"} {
+	seedNoIndexPendingVisibility(t, m)
+	for _, index := range []string{"grants_enrollment_live_expiry", "grants_request", "grants_live_expiry", "credential_requests_approver_page", "pending_memberships_stored_pending", "pending_memberships_pending", "pending_memberships_expired_stored", "pending_memberships_expired_due", "pending_memberships_uncomputed"} {
 		if _, err := m.Store.Pool.Exec(t.Context(), `drop index if exists `+index); err != nil {
 			t.Fatal(err)
 		}
@@ -461,28 +442,58 @@ func TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase(t *testin
 	if _, err := m.Store.Pool.Exec(t.Context(), `analyze grants,requests,request_secrets,enrollments,credential_requests`); err != nil {
 		t.Fatal(err)
 	}
-	requirePendingEquality(t, m, baseline, login)
+	requireNoIndexPendingEquality(t, m, baseline.statements, login)
 	cases := []struct {
-		name, base, head   string
-		baseArgs, headArgs []any
+		name       string
+		base, head []warmedStatement
 	}{
-		{"reuse", baseline.statements["reuseLookupQuery"], reuseLookupQuery, []any{holder, 900}, []any{holder, 900}},
-		{"complete_legacy", baseline.statements["pendingForApproverQuery"], pendingForApproverQuery, []any{login, "anyone", []string{}}, []any{login, "anyone", []string{}}},
-		{"complete_states", baseline.statements["pendingOrExpiredForApproverQuery"], pendingOrExpiredForApproverQuery, []any{login, "anyone", []string{}, true, true}, []any{login, "anyone", []string{}, true, true}},
+		{"reuse", []warmedStatement{newWarmedStatement(t, "reuse", "base", baseline.statements["reuseLookupQuery"], []any{holder, 900})}, []warmedStatement{newWarmedStatement(t, "reuse", "head", reuseLookupQuery, []any{holder, 900})}},
+		{
+			"complete_legacy",
+			[]warmedStatement{newWarmedStatement(t, "complete_legacy", "base", baseline.statements["pendingForApproverQuery"], []any{login, "anyone", []string{}})},
+			[]warmedStatement{newWarmedStatement(t, "complete_legacy", "head", pendingForApproverQuery, []any{login, "anyone", []string{}})},
+		},
+		{
+			"complete_states",
+			[]warmedStatement{newWarmedStatement(t, "complete_states", "base", baseline.statements["pendingOrExpiredForApproverQuery"], []any{login, "anyone", []string{}, true, true})},
+			[]warmedStatement{newWarmedStatement(t, "complete_states", "head", pendingOrExpiredForApproverQuery, []any{login, "anyone", []string{}, true, true})},
+		},
+	}
+	for _, shape := range accountingLists {
+		queryName := "pendingForApproverQuery"
+		args := []any{login, "anyone", m.groupApprovers(login, true)}
+		if shape.states != (PendingStates{}) {
+			queryName = "pendingOrExpiredForApproverQuery"
+			args = append(args, shape.states.Pending, shape.states.Expired)
+		}
+		headSQL := pendingForApproverQuery
+		if shape.states != (PendingStates{}) {
+			headSQL = pendingOrExpiredForApproverQuery
+		}
+		name := "complete_" + shape.name
+		cases = append(cases, struct {
+			name       string
+			base, head []warmedStatement
+		}{name, []warmedStatement{newWarmedStatement(t, name, "base", baseline.statements[queryName], args)}, []warmedStatement{newWarmedStatement(t, name, "head", headSQL, args)}})
 	}
 	for _, page := range pendingPlanCases(t, m, login) {
-		query, args := baseline.pendingPage(t, login, m.groupApprovers(login, true), page.states, page.key)
+		var base []warmedStatement
+		for ordinal, statement := range baseline.pendingPlanStatements(t, m, login, page) {
+			base = append(base, newWarmedStatement(t, page.name, fmt.Sprintf("base_%d", ordinal), statement.SQL, statement.Args))
+		}
+		var head []warmedStatement
+		for ordinal, statement := range page.statements {
+			head = append(head, newWarmedStatement(t, page.name, fmt.Sprintf("head_%d", ordinal), statement.SQL, statement.Args))
+		}
 		cases = append(cases, struct {
-			name, base, head   string
-			baseArgs, headArgs []any
-		}{page.name, query, page.query, args, page.args})
+			name       string
+			base, head []warmedStatement
+		}{page.name, base, head})
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			base := newWarmedStatement(t, c.name, "base", c.base, c.baseArgs)
-			head := newWarmedStatement(t, c.name, "head", c.head, c.headArgs)
 			for _, mode := range warmedModes {
-				if w, stable := measureWarmed(t, m, c.name, mode, base, head); stable {
+				if w, stable := measureWarmed(t, m, c.name, mode, c.base, c.head); stable {
 					requireNoMoreBlocksThanBase(t, c.name+"/head/"+mode, w.head, w.base)
 				}
 			}
@@ -516,7 +527,7 @@ func TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase(t *testin
 			base := newWarmedStatement(t, control.name, "base", baseline.statements["reuseLookupQuery"], []any{holder, 900})
 			head := newWarmedStatement(t, control.name, "head", control.sql, []any{holder, 900})
 			for _, mode := range warmedModes {
-				w, stable := measureWarmed(t, m, control.name, mode, base, head)
+				w, stable := measureWarmed(t, m, control.name, mode, []warmedStatement{base}, []warmedStatement{head})
 				if !stable {
 					continue
 				}
@@ -525,5 +536,163 @@ func TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase(t *testin
 				})
 			}
 		})
+	}
+}
+
+// This small-corpus regression tests the accounting mechanism, not Q3's
+// million-grant no-index comparison. A selection-only counterpart must cost less
+// than that same selection plus the actual authoritative loading statement.
+func TestLogicalReadEnvelopeIncludesEveryStatement(t *testing.T) {
+	t.Parallel()
+	m, holder, key, login := newFixture(t)
+	req, err := m.Create(t.Context(), holder, signRequest(t, m, key, "logical read accounting", "DEEL_API_KEY"), "")
+	if err != nil || req.RecordID == nil {
+		t.Fatalf("pending seed: %+v %v", req, err)
+	}
+	trace := &accountingTracer{active: map[uint32]bool{}}
+	restore := accountingTracePool(t, m, "default", trace)
+	_, next, err := m.PendingPageForApprover(t.Context(), login, PendingStates{}, 100, "")
+	sent := trace.take()
+	restore()
+	if err != nil || next != "" || len(sent) != 4 {
+		t.Fatalf("actual page capture: statements=%+v continuation=%q err=%v", sent, next, err)
+	}
+	selection := newWarmedStatement(t, "logical read", "selection", sent[1].SQL, sent[1].Args)
+	loading := newWarmedStatement(t, "logical read", "loading", sent[2].SQL, sent[2].Args)
+	baseline := evaluateReadQueries(t, currentReadQuerySources(t))
+	page := pendingPlanCase{limit: MaxPendingPage}
+	baselineStatements := baseline.pendingPlanStatements(t, m, login, page)
+	if !reflect.DeepEqual(baselineStatements, []explaintest.Statement{sent[1].Statement, sent[2].Statement}) {
+		t.Fatalf("source-derived baseline must retain its selector and loader with their own exact bindings: got=%+v want=%+v", baselineStatements, sent[1:3])
+	}
+	page.selectionOnly = true
+	if lookahead := baseline.pendingPlanStatements(t, m, login, page); !reflect.DeepEqual(lookahead, baselineStatements[:1]) {
+		t.Fatalf("selection-only baseline must contain exactly its selector: got=%+v want=%+v", lookahead, baselineStatements[:1])
+	}
+	var baselineRead []warmedStatement
+	for ordinal, statement := range baselineStatements {
+		baselineRead = append(baselineRead, newWarmedStatement(t, "generated baseline", fmt.Sprintf("base_%d", ordinal), statement.SQL, statement.Args))
+	}
+	for _, mode := range warmedModes {
+		if w, stable := measureWarmed(t, m, "generated baseline complete read", mode, baselineRead, []warmedStatement{selection, loading}); stable {
+			requireNoMoreBlocksThanBase(t, "generated baseline complete read/"+mode, w.head, w.base)
+		}
+		if w, stable := measureWarmed(t, m, "generated baseline loading control", mode, baselineRead[:1], baselineRead); stable {
+			explaintest.RequireControlFails(t, "generated baseline logical-read accounting/"+mode, "omitted baseline loader", "baseline selection alone from baseline selection plus its loader", w.headPlan, func(tb testing.TB) {
+				requireNoMoreBlocksThanBase(tb, "generated baseline loading control", w.head, w.base)
+			})
+		}
+		w, stable := measureWarmed(t, m, "selection plus loading", mode, []warmedStatement{selection}, []warmedStatement{selection, loading})
+		if !stable {
+			continue
+		}
+		explaintest.RequireControlFails(t, "whole logical-read accounting/"+mode, "selection-only baseline", "selection alone from selection plus loading", w.headPlan, func(tb testing.TB) {
+			requireNoMoreBlocksThanBase(tb, "selection plus loading", w.head, w.base)
+		})
+	}
+	seedNoIndexPendingVisibility(t, m)
+	requireNoIndexPendingEquality(t, m, map[string]string{
+		"pendingForApproverQuery":          pendingForApproverQuery,
+		"pendingOrExpiredForApproverQuery": pendingOrExpiredForApproverQuery,
+	}, login)
+}
+
+// Visibility changes the answer after loading, never the charged candidate set.
+// Q3 keeps these signed anyone/group/private candidates beside sparse live rows,
+// pre-0013 requests and the historical corpus.
+func seedNoIndexPendingVisibility(t *testing.T, m *Machine) {
+	t.Helper()
+	directory := groupstest.New()
+	directory.Set(approversGroup, fixtureOperator)
+	fixtureStore(m).Put(policytest.Secret("ACCOUNTING_TEAM", approversForm, policy.TierHuman, "team"))
+	loader := policytest.Loader(fixtureStore(m), fixtureService)
+	loader.Groups = directory
+	current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Policy, m.Groups = current, directory
+	for _, seed := range []struct{ name, person, secret, reason string }{
+		{"anyone", alice, "SHARED_KEY", "other responsible person"},
+		{"group", alice, "ACCOUNTING_TEAM", "group other responsible person"},
+		{"private", fixtureOperator, "DEEL_API_KEY", "PRIV-1 private reason"},
+	} {
+		enrollment, key := newEnrollment(t, m.Store, "session", "no-index-"+seed.name, new(seed.person), nil)
+		req, err := m.Create(t.Context(), enrollment, signRequest(t, m, key, seed.reason, seed.secret), "")
+		if err != nil || req.RecordID == nil || req.State != "pending" {
+			t.Fatalf("visibility seed %s: %+v %v", seed.name, req, err)
+		}
+		ids := storetest.ClonePendingRecords(t, m.Store, *req.RecordID, 12)
+		if _, err := m.Store.Pool.Exec(t.Context(), `update requests set pending_expires_at=now()-interval '1 hour' where record_id=any($1::text[])`, ids[6:]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.Projects = &accountingAccess{trace: &accountingTracer{active: map[uint32]bool{}}, t: t}
+}
+
+// Compare both candidate membership and complete visible payloads. The older
+// all-visible fixture's equality helper cannot compare hidden raw SQL candidates
+// directly with a visible response. Here each selected baseline statement runs
+// through the same unchanged decoding/visibility rules as the complete reader.
+func requireNoIndexPendingEquality(t *testing.T, m *Machine, statements map[string]string, login string) {
+	t.Helper()
+	for _, shape := range accountingLists {
+		name := "pendingForApproverQuery"
+		args := []any{login, "anyone", m.groupApprovers(login, true)}
+		if shape.states != (PendingStates{}) {
+			name = "pendingOrExpiredForApproverQuery"
+			args = append(args, shape.states.Pending, shape.states.Expired)
+		}
+		baseCandidates := frozenPendingRows(t, m, statements[name], login, shape.states)
+		byState := shape.states != (PendingStates{})
+		if !slices.IsSortedFunc(baseCandidates, func(a, b PendingSummary) int { return pendingPrimaryCompare(a, b, byState) }) {
+			t.Fatal("baseline lost its primary order")
+		}
+		slices.SortFunc(baseCandidates, func(a, b PendingSummary) int {
+			if primary := pendingPrimaryCompare(a, b, byState); primary != 0 {
+				return primary
+			}
+			return strings.Compare(b.RecordID, a.RecordID)
+		})
+		head := accountingOracle(t, m, login, shape.name, shape.states)
+		if !reflect.DeepEqual(baseCandidates, head.candidates) {
+			t.Fatalf("%s baseline/head candidate membership, states or order differ", shape.name)
+		}
+		base, err := m.pendingRows(t.Context(), login, shape.states, statements[name], args, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.IsSortedFunc(base, func(a, b PendingSummary) int { return pendingPrimaryCompare(a, b, byState) }) {
+			t.Fatal("baseline visible answer lost its primary order")
+		}
+		slices.SortFunc(base, func(a, b PendingSummary) int {
+			if primary := pendingPrimaryCompare(a, b, byState); primary != 0 {
+				return primary
+			}
+			return strings.Compare(b.RecordID, a.RecordID)
+		})
+		equal := func(a, b PendingSummary) bool { return reflect.DeepEqual(a, b) }
+		if !slices.EqualFunc(base, head.complete, equal) {
+			t.Fatalf("%s baseline/head complete visible payloads differ", shape.name)
+		}
+		var joined []PendingSummary
+		after := ""
+		for calls := 0; ; calls++ {
+			if calls > len(head.candidates)+1 {
+				t.Fatal("pending traversal did not advance")
+			}
+			page, next, err := m.PendingPageForApprover(t.Context(), login, shape.states, 100, after)
+			if err != nil {
+				t.Fatalf("pending page: continuation=%q err=%v", next, err)
+			}
+			joined = append(joined, page...)
+			if next == "" {
+				break
+			}
+			after = next
+		}
+		if !slices.EqualFunc(joined, base, equal) {
+			t.Fatalf("%s paged payloads differ from the actual baseline visible answer", shape.name)
+		}
 	}
 }
