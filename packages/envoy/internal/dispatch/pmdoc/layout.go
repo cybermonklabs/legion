@@ -56,6 +56,13 @@ type Layout struct {
 	// alone can resolve a call otherwise than the whole parse: a footnote-label case, which no
 	// splice takes (finish).
 	folded bool
+	// labelsFold says two of the labels the document defines as its nodes name them (labels,
+	// FootnoteLabels) are spellings the parser reads as one (foldedLabels): the verdict the
+	// stored guard reads (storedGuard), worked out once where the labels are recorded, by the
+	// render's measure and by a splice that writes label records of its own, and kept with the
+	// records by a splice that keeps them whole, so an edit pays nothing for it in proportion to
+	// the labels the document defines.
+	labelsFold bool
 	// marked is, for each top-level block the writer rule marks (VerbatimTextCause) but a
 	// front-matter node, the block as written, in document order: the node a splice decides
 	// the block's narrowed flag again from, where the block after it changed (blockMarked).
@@ -247,6 +254,23 @@ func (l *Layout) finish(written *Node, spanCells int, r *renderer, blankEmptyCod
 	wholeFront := len(written.Children) > 0 && opensFrontMatterItLeavesOpen(written.Children[0], r.b.Bytes())
 	l.measure(written, r.b.Bytes(), r.footnoteLabels, wholeFront)
 	l.incremental = l.incremental && !wholeFront && !l.folded
+	l.labels = exactLabelRecords(l.labels)
+}
+
+// exactLabelRecords gives rebuilt label records an exact backing slice. A splice can start with
+// the old record count and finish with fewer or more; unlike slices.Clip, copying the records
+// when needed releases the old backing array rather than hiding its capacity from size accounting.
+// An ordinary edit that keeps every definition borrows the already exact slice and copies nothing.
+func exactLabelRecords(labels []blockLabels) []blockLabels {
+	if len(labels) == 0 {
+		return nil
+	}
+	if len(labels) == cap(labels) {
+		return labels
+	}
+	exact := make([]blockLabels, len(labels))
+	copy(exact, labels)
+	return exact
 }
 
 // Since is the schema version the document l was recorded with needs, DocumentSince of its whole
@@ -742,26 +766,35 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	// none of them, since a Layout is never modified once made. Where it must build them, it
 	// builds them at the length it will need, so a document of thousands of definitions is not
 	// grown through (P4).
-	keptLabels := change.labelsKept && blocksKeepTheirIndexes(runs)
+	keepIndexes := blocksKeepTheirIndexes(runs)
+	keptLabels := change.labelsKept && keepIndexes
 	switch {
 	case keptLabels:
-		next.labels = l.labels
+		next.labels, next.labelsFold = l.labels, l.labelsFold
 	case len(l.labels) > 0:
 		next.labels = make([]blockLabels, 0, len(l.labels))
 	}
+	// Where the change moves no block's index, every block of the new document stands under the
+	// index it had, and each one the splice renders is held to defining, by its own parse, the
+	// labels it defined (render, G4), so the new layout takes the old one's source records as they
+	// stand, as it takes its label records, and the splice appends none of them.
+	if keepIndexes {
+		next.sources = l.sources
+	}
 	s := &splicer{
-		l:          l,
-		markdown:   markdown,
-		offsets:    offsets,
-		read:       read,
-		r:          &renderer{footnoteLabels: footnotes.set, spanBudget: maxSpanCells - l.spanCells},
-		next:       next,
-		touched:    change.touched,
-		moved:      change.moved,
-		agent:      agent,
-		footnotes:  footnotes,
-		keptLabels: keptLabels,
-		pending:    -1,
+		l:           l,
+		markdown:    markdown,
+		offsets:     offsets,
+		read:        read,
+		r:           &renderer{footnoteLabels: footnotes.set, spanBudget: maxSpanCells - l.spanCells},
+		next:        next,
+		touched:     change.touched,
+		moved:       change.moved,
+		agent:       agent,
+		footnotes:   footnotes,
+		keptLabels:  keptLabels,
+		keptSources: keepIndexes,
+		pending:     -1,
 	}
 	s.r.b.Grow(len(markdown) + len(markdown)/16)
 	if len(offsets) > 0 {
@@ -806,6 +839,10 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 			next.flags[marked.block] &^= blockVerbatimText
 		}
 	}
+	// Label records the splice wrote itself carry a verdict of their own (Layout.labelsFold).
+	if !keptLabels {
+		next.labelsFold = foldedLabels(next.FootnoteLabels())
+	}
 	// The new document's measure is its own (Layout.measure), and an agent edit's splice
 	// declines a document whose blocks read otherwise than their own bytes (AgentSplice).
 	next.measuredBlocks = !next.holdsFlaggedBlock()
@@ -821,6 +858,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		// A render that identifies no block answers none (RenderWithLayout).
 		answered = nil
 	}
+	next.labels = exactLabelRecords(next.labels)
 	if summed {
 		// The sum reads the buffer the splice wrote, so the new document is never copied into
 		// a string of its own.
@@ -1124,6 +1162,9 @@ type splicer struct {
 	// leaves every definition alone and moves no block's index (blocksKeepTheirIndexes): the
 	// splice writes none of them, and atLabels is unread.
 	keptLabels bool
+	// keptSources says the new layout took the old one's source records whole, since the change
+	// moves no block's index (blocksKeepTheirIndexes): the splice writes none of them.
+	keptSources bool
 	// atLabels is how far the splice has read the old layout's labels while it carries its kept
 	// blocks (splicer.carry), which it carries in document order.
 	atLabels         int
@@ -1445,7 +1486,7 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 	if !slices.Equal(sources, s.l.sourcesOf(old)) {
 		return s.decline(causeLabelChanged)
 	}
-	if len(sources) > 0 {
+	if len(sources) > 0 && !s.keptSources {
 		s.next.sources = append(s.next.sources, blockLabels{block: int32(index), labels: sources})
 	}
 	if marked && written.Type != "frontmatter" {

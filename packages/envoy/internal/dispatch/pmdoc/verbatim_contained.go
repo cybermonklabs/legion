@@ -259,7 +259,7 @@ func readBlockAtItsPlace(markdown string, first bool, standIns string) ([]*Node,
 // sourceFootnoteLabels is the label of each footnote definition root holds, at any depth, as the
 // source bytes of the parse spell it (goldmark's Ref, before decodeMarkdownText), each once and
 // in the order the parse found them: the labels the whole parse matches a call against
-// (footnoteDefinitionsOf), which the renderer's own spelling of a definition wrote.
+// (footnoteParse.definition), which the renderer's own spelling of a definition wrote.
 func sourceFootnoteLabels(root ast.Node) []string {
 	var labels []string
 	var walk func(ast.Node)

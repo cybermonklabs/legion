@@ -3185,7 +3185,9 @@ func TestTheBlocksPointersEqualTheWholePointers(t *testing.T) {
 		}
 		attrs := Attrs{BlockID: Some("b-" + blockType), Block: make(BlockValues)}
 		for _, name := range names {
-			attrs.Block[name] = []any{first, "no reference at all", second}
+			// A block[] value is held as every reader decodes it, a list of strings
+			// (decodeBlockValue), which is what the pointers are read from (appendBlockPointers).
+			attrs.Block[name] = []string{first, "no reference at all", second}
 			attributes++
 		}
 		blocks = append(blocks, &Node{Type: blockType, Attrs: attrs, Children: []*Node{paragraphOf(textOf("Body."))}})

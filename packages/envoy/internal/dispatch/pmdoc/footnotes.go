@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"bytes"
 	"math/bits"
 	"math/rand/v2"
 	"slices"
@@ -423,8 +424,8 @@ func writeStandInDefinition(out *strings.Builder, label string) {
 }
 
 // footnoteReferenceParser reads a footnote reference, `[^label]`, or `![^label]` after an image's
-// bang, and resolves its label from maps of the parse's definitions built once
-// (footnoteDefinitionsOf): a label equal byte for byte to a definition's resolves to the first such
+// bang, and resolves its label against the parse's definitions (footnoteParse.definition, through
+// footnoteDefinitions): a label equal byte for byte to a definition's resolves to the first such
 // definition, as goldmark's footnote parser resolves it, and one that matches a definition's only
 // up to case (FootnoteLabelKey) to the first definition with that key, as the browser editor's
 // parser resolves it, where goldmark read `[^A]` as text beside `[^a]: `. Such a reference carries
@@ -464,13 +465,9 @@ func (footnoteReferenceParser) Parse(parent ast.Node, block gmtext.Reader, pc pa
 		return nil
 	}
 	label := line[start+1 : start+1+closure]
-	definitions := footnoteDefinitionsOf(pc)
 	// Goldmark compares the label as its reader gives the segment's value back.
 	written := block.Value(gmtext.NewSegment(segment.Start+start+1, segment.Start+start+1+closure))
-	definition, exact := definitions.byLabel[string(written)], true
-	if definition == nil {
-		definition, exact = definitions.byKey[FootnoteLabelKey(string(label))], false
-	}
+	definition, exact := footnoteParseOf(pc).definition(written, label)
 	if definition == nil {
 		return nil
 	}
@@ -490,34 +487,98 @@ func (footnoteReferenceParser) Parse(parent ast.Node, block gmtext.Reader, pc pa
 	return link
 }
 
-// footnoteDefinitions is each footnote definition in goldmark's list by its label as written
-// (byLabel) and by its label's key (byKey, FootnoteLabelKey), the first in the list where two share
-// one: goldmark's list holds them in the order they close, which is the order of their slots.
+// footnoteParse is what one parse keeps of its footnote definitions, held under one key of its
+// context (footnoteParseKey), which the parse sets once rather than once for each definition: the
+// slot of each definition in the order they close (footnoteDefinitionParser.Close), which is the
+// order of goldmark's list, and what its references resolve against (footnoteDefinitions).
+type footnoteParse struct {
+	slots       []*footnoteSlot
+	definitions footnoteDefinitions
+}
+
+// footnoteParseKey holds a parse's footnoteParse.
+var footnoteParseKey = parser.NewContextKey()
+
+// footnoteParseOf is pc's footnoteParse, made where the parse holds none yet.
+func footnoteParseOf(pc parser.Context) *footnoteParse {
+	if parse, ok := pc.Get(footnoteParseKey).(*footnoteParse); ok {
+		return parse
+	}
+	parse := &footnoteParse{}
+	pc.Set(footnoteParseKey, parse)
+	return parse
+}
+
+// footnoteDefinitions is how a parse's references find their definitions: each footnote
+// definition in goldmark's list by its label as written (byLabel) and by its label's key (byKey,
+// FootnoteLabelKey), the first in the list where two share one. The maps are built once per
+// parse, and only once its references pass footnoteScannedReferences: inline text is parsed after
+// every block has closed, so each definition has its slot by then. The references before that
+// scan the slots for the same answer (footnoteParse.scan), which allocates nothing, so a document
+// of thousands of definitions that one paragraph refers to keys none of them, and a body of n
+// references and their n definitions still resolves in linear time.
 type footnoteDefinitions struct {
+	scanned        int
 	byLabel, byKey map[string]*extensionast.Footnote
 }
 
-// footnoteKeysKey holds a parse's footnoteDefinitionsOf.
-var footnoteKeysKey = parser.NewContextKey()
+// footnoteScannedReferences is how many references of one parse scan the definitions before the
+// parse keys them (footnoteDefinitions).
+const footnoteScannedReferences = 4
 
-// footnoteDefinitionsOf is the parse's footnoteDefinitions. It is built once per parse, on its
-// first reference: inline text is parsed after every block has closed, so each definition has its
-// slot by then.
-func footnoteDefinitionsOf(pc parser.Context) footnoteDefinitions {
-	if definitions, ok := pc.Get(footnoteKeysKey).(footnoteDefinitions); ok {
-		return definitions
+// definition is the definition a reference resolves to, written being its label as the reader
+// gives the segment's value back and label its bytes on the line, and whether it matched
+// byte for byte: the first definition in the list whose label is written, else the first whose
+// label's key is label's, else none.
+func (p *footnoteParse) definition(written, label []byte) (*extensionast.Footnote, bool) {
+	definitions := &p.definitions
+	if definitions.byLabel == nil && definitions.scanned < footnoteScannedReferences && allASCII(string(label)) {
+		definitions.scanned++
+		return p.scan(written, label)
 	}
-	slots, _ := pc.Get(footnoteSlotsKey).([]*footnoteSlot)
-	definitions := footnoteDefinitions{
-		byLabel: make(map[string]*extensionast.Footnote, len(slots)),
-		byKey:   make(map[string]*extensionast.Footnote, len(slots)),
+	if definitions.byLabel == nil {
+		p.keyDefinitions()
 	}
-	for _, slot := range slots {
-		definition, ok := slot.definition.(*extensionast.Footnote)
-		if !ok {
+	if definition := definitions.byLabel[string(written)]; definition != nil {
+		return definition, true
+	}
+	return definitions.byKey[FootnoteLabelKey(string(label))], false
+}
+
+// scan is definition read off the slots rather than the maps, for a reference whose label is
+// ASCII: a definition's key matches such a label's where the two are equal up to ASCII case, which
+// is FootnoteLabelKey's answer for two ASCII labels, and a definition whose label is not ASCII is
+// keyed to be compared.
+func (p *footnoteParse) scan(written, label []byte) (*extensionast.Footnote, bool) {
+	for _, slot := range p.slots {
+		if definition := listedDefinition(slot); definition != nil && string(definition.Ref) == string(written) {
+			return definition, true
+		}
+	}
+	for _, slot := range p.slots {
+		definition := listedDefinition(slot)
+		if definition == nil {
 			continue
 		}
-		if _, listed := definition.Parent().(*extensionast.FootnoteList); !listed {
+		if allASCII(string(definition.Ref)) {
+			if bytes.EqualFold(definition.Ref, label) {
+				return definition, false
+			}
+		} else if FootnoteLabelKey(string(definition.Ref)) == FootnoteLabelKey(string(label)) {
+			return definition, false
+		}
+	}
+	return nil, false
+}
+
+// keyDefinitions builds the parse's maps of its definitions (footnoteDefinitions).
+func (p *footnoteParse) keyDefinitions() {
+	definitions := &p.definitions
+	definitions.byLabel = make(map[string]*extensionast.Footnote, len(p.slots))
+	definitions.byKey = make(map[string]*extensionast.Footnote, len(p.slots))
+	for _, slot := range p.slots {
+		definition := listedDefinition(slot)
+		if definition == nil {
 			continue
 		}
 		if _, seen := definitions.byLabel[string(definition.Ref)]; !seen {
@@ -528,8 +589,18 @@ func footnoteDefinitionsOf(pc parser.Context) footnoteDefinitions {
 			definitions.byKey[key] = definition
 		}
 	}
-	pc.Set(footnoteKeysKey, definitions)
-	return definitions
+}
+
+// listedDefinition is the definition slot stands for where goldmark listed it, and nil otherwise.
+func listedDefinition(slot *footnoteSlot) *extensionast.Footnote {
+	definition, ok := slot.definition.(*extensionast.Footnote)
+	if !ok {
+		return nil
+	}
+	if _, listed := definition.Parent().(*extensionast.FootnoteList); !listed {
+		return nil
+	}
+	return definition
 }
 
 // footnotes is goldmark's footnote extension with its definition parser taking every space and
@@ -567,10 +638,7 @@ type footnoteSlot struct {
 	definition ast.Node
 }
 
-var (
-	kindFootnoteSlot = ast.NewNodeKind("FootnoteSlot")
-	footnoteSlotsKey = parser.NewContextKey()
-)
+var kindFootnoteSlot = ast.NewNodeKind("FootnoteSlot")
 
 func (s *footnoteSlot) Kind() ast.NodeKind { return kindFootnoteSlot }
 
@@ -586,8 +654,8 @@ func (s *footnoteSlot) Dump(source []byte, level int) { ast.DumpHelper(s, source
 func (p footnoteDefinitionParser) Close(node ast.Node, reader gmtext.Reader, pc parser.Context) {
 	slot := &footnoteSlot{definition: node}
 	node.Parent().InsertBefore(node.Parent(), node, slot)
-	slots, _ := pc.Get(footnoteSlotsKey).([]*footnoteSlot)
-	pc.Set(footnoteSlotsKey, append(slots, slot))
+	parse := footnoteParseOf(pc)
+	parse.slots = append(parse.slots, slot)
 	root := node.Parent()
 	for root.Parent() != nil {
 		root = root.Parent()
@@ -600,7 +668,10 @@ func (p footnoteDefinitionParser) Close(node ast.Node, reader gmtext.Reader, pc 
 }
 
 func definitionsInPlace(root ast.Node, context parser.Context) {
-	slots, _ := context.Get(footnoteSlotsKey).([]*footnoteSlot)
+	var slots []*footnoteSlot
+	if parse, ok := context.Get(footnoteParseKey).(*footnoteParse); ok {
+		slots = parse.slots
+	}
 	for _, slot := range slots {
 		if parent := slot.definition.Parent(); parent != nil {
 			parent.RemoveChild(parent, slot.definition)

@@ -17,8 +17,9 @@ type Mark struct {
 
 // Node is one node of a document tree. The two fields after its content are a stand-in's
 // (sparse.go): their zero value is an ordinary node, which every node a parse, a read or a copy
-// makes is, and they hold the eight bytes Go's 96-byte size class has over the 88 the content
-// takes, so no node costs an allocation for them (TestANodeStaysInItsSizeClass).
+// makes is, and they fit in the bytes Go's size class for the content holds past it (136 bytes of
+// content in the 144-byte class), so no node costs a larger class for them
+// (TestANodeStaysInItsSizeClass).
 type Node struct {
 	Type     string
 	Attrs    Attrs

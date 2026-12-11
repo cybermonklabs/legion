@@ -431,7 +431,10 @@ func differingSpan(wanted, read string) string {
 // in a list it made loose, since a list's looseness is its whole markdown's. The exception is one
 // before holds unchanged under its id whose spread already read back otherwise there (or when
 // before does not read back): that spread is not the write's, and it is kept. Blocks outside
-// first to last are doc's own.
+// first to last are doc's own. Without halves, a block of first to last is copied only where one
+// of its lists or list items takes another spread, so a block the write left as it was - one
+// between the two document-level blocks a move changed (agreeAtTops) - is doc's own node, as the
+// write's path copy shares it.
 //
 // A top-level block of a sparse document no edit read (an unfilled stand-in) is left as it stands,
 // copied into no new node and dropped by no half: the whole read-back below refuses such a
@@ -439,13 +442,13 @@ func differingSpan(wanted, read string) string {
 // read-back fails always gets.
 func AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
 	out := &Node{Type: doc.Type, Attrs: doc.Attrs, Children: slices.Clone(doc.Children)}
-	for index := first; index <= last; index++ {
-		if doc.Children[index].Unfilled() {
-			continue
-		}
-		out.Children[index] = cloneNode(doc.Children[index])
-	}
 	if halves {
+		for index := first; index <= last; index++ {
+			if doc.Children[index].Unfilled() {
+				continue
+			}
+			out.Children[index] = cloneNode(doc.Children[index])
+		}
 		kept := make([]*Node, 0, len(out.Children))
 		written := writtenChildren(out)
 		dropped := 0
@@ -475,14 +478,52 @@ func AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
 		return true
 	})
 	stale, known := staleSpreads(before)
+	var spreads map[*Node]Attr[bool]
 	spreadDifferences(out, back, first, last, func(node, read *Node) {
 		id := node.ID()
 		if previous, ok := held[id]; ok && previous.Equal(node) && (!known || stale[id]) {
 			return
 		}
-		setListSpread(node, listSpread(read))
+		if halves {
+			setListSpread(node, listSpread(read))
+			return
+		}
+		if spreads == nil {
+			spreads = map[*Node]Attr[bool]{}
+		}
+		spreads[node] = listSpread(read)
 	})
+	for index := first; index <= last && len(spreads) > 0; index++ {
+		block := out.Children[index]
+		if block.Unfilled() || !holdsAnyNode(block, spreads) {
+			continue
+		}
+		copied := cloneNode(block)
+		setSpreadsIn(block, copied, spreads)
+		out.Children[index] = copied
+	}
 	return out
+}
+
+// holdsAnyNode reports whether block, or a node under it, is a key of nodes.
+func holdsAnyNode(block *Node, nodes map[*Node]Attr[bool]) bool {
+	found := false
+	Walk(block, func(node *Node) bool {
+		_, found = nodes[node]
+		return !found
+	})
+	return found
+}
+
+// setSpreadsIn gives each list and list item of copied, a copy of original (cloneNode), the
+// spread spreads holds for the node of original it copies.
+func setSpreadsIn(original, copied *Node, spreads map[*Node]Attr[bool]) {
+	if spread, held := spreads[original]; held {
+		setListSpread(copied, spread)
+	}
+	for index, child := range original.Children {
+		setSpreadsIn(child, copied.Children[index], spreads)
+	}
 }
 
 func staleSpreads(before *Node) (map[string]bool, bool) {

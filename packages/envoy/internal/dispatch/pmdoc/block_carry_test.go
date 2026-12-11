@@ -477,3 +477,53 @@ func TestCarryStreamZeroRendersAndBoundedMemoryAcrossUnseenKeys(t *testing.T) {
 		}
 	})
 }
+
+// This is a renderer counterexample, not a valid Dispatch ask: definitions directly in an ask
+// break its content rule, and definitions inside its options are refused by typedDefinitionRefusal.
+// Dispatch therefore keeps its changing-answer-key test on valid asks and exercises this
+// dropped-definition case here, below the invalid-ask carry refusal.
+func TestCarryDroppingDefinitionPatchesUntouchedReferenceWithoutRendering(t *testing.T) {
+	t.Parallel()
+	const literal = "Literal [^fn1] in untouched paragraph."
+	const escaped = `Literal \[^fn1] in untouched paragraph.`
+	tree := parsedTree(t, ":::ask{#q4 urgency=\"low\"}\nDrop this ask?\n\n- Yes: Drop.\n- No: Keep.\n:::\n\n"+
+		escaped+"\n\n[^fn1]: Defined inside ask.\n")
+	ask := tree.Children[0]
+	ask.Children = append(ask.Children, tree.Children[len(tree.Children)-1])
+	tree.Children = tree.Children[:len(tree.Children)-1]
+	if AskContentError(ask) == nil {
+		t.Fatal("the primitive-only fixture unexpectedly satisfies the ask content rule")
+	}
+	text, offsets, layout, err := RenderWithLayout(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text, escaped) || len(FootnoteDefinitionLabels(ask)) != 1 {
+		t.Fatalf("the fixture does not define fn1 inside q4 and escape the untouched literal:\n%s", text)
+	}
+	for key, drop := range []bool{false, true, false, true} {
+		opts := CarryOptions{Mask: CarryAnswer, ApproverAnswered: map[string]bool{"q4": drop}}
+		neutral, wantTook := NeutralCarry(tree, opts)
+		want, err := Render(neutral)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(want, escaped) != !drop || drop && (!strings.Contains(want, literal) || len(FootnoteDefinitionLabels(neutral)) != 0) {
+			t.Fatalf("key %d: dropping q4=%t does not toggle the untouched escape and remove its definition:\n%s", key, drop, want)
+		}
+		var got CarryStream
+		var streamErr error
+		whole, blocks, parses := RenderActivityForTest(func() {
+			got, streamErr = layout.CarryStream(text, offsets, opts)
+		})
+		if whole != 0 || blocks != 0 || parses != 0 {
+			t.Fatalf("key %d: carry rendered/parsed whole=%d blocks=%d parses=%d, want zero, including the untouched reference", key, whole, blocks, parses)
+		}
+		if streamErr != nil || got.String() != want || got.Took != wantTook {
+			t.Fatalf("key %d: stream took=%t error=%v text=%q; whole-tree oracle took=%t text=%q",
+				key, got.Took, streamErr, got.String(), wantTook, want)
+		}
+		t.Logf("key %d: drop q4=%t; untouched escape=%t; whole renders=%d block renders=%d parses=%d",
+			key, drop, strings.Contains(want, escaped), whole, blocks, parses)
+	}
+}

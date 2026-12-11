@@ -16,14 +16,34 @@ import (
 // change from the live document to the one the operations left reads as (SparseRuns), and that a
 // step needing a block no edit read refuses rather than answering as if the block were empty.
 
-// TestANodeStaysInItsSizeClass holds the stand-in's two fields to the bytes Go's 96-byte size
-// class has over the 88 a node's content takes: a larger node costs another allocation for every
-// node of every document this package reads.
+// TestANodeStaysInItsSizeClass holds the stand-in's two fields (live and span) to costing no
+// allocation: a Node holding them falls in the size class Go's allocator gives the node's content
+// alone, the fields before them (Type, Attrs, Text, Marks and Children), so a stand-in makes no
+// node of any document this package reads cost a larger class. The classes are compared rather
+// than a size named, since the content is the schema's to grow.
 func TestANodeStaysInItsSizeClass(t *testing.T) {
 	t.Parallel()
-	if size := unsafe.Sizeof(Node{}); size > 96 {
-		t.Errorf("a Node is %d bytes; it must stay within the 96-byte size class", size)
+	content, size := unsafe.Offsetof(Node{}.live), unsafe.Sizeof(Node{})
+	if contentClass, class := goSizeClassOf(t, content), goSizeClassOf(t, size); class != contentClass {
+		t.Errorf("a Node is %d bytes, in Go's %d-byte size class, where its content, %d bytes, is in the %d-byte class: the stand-in's fields must cost no larger class",
+			size, class, content, contentClass)
 	}
+}
+
+// goSizeClasses is the start of the Go runtime's small-object size classes in bytes
+// (runtime/sizeclasses.go), enough to hold a Node.
+var goSizeClasses = [...]uintptr{8, 16, 24, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 256, 288, 320, 352, 384, 416, 448, 480, 512}
+
+// goSizeClassOf is the size class Go's allocator gives an object of size bytes.
+func goSizeClassOf(t *testing.T, size uintptr) uintptr {
+	t.Helper()
+	for _, class := range goSizeClasses {
+		if size <= class {
+			return class
+		}
+	}
+	t.Fatalf("%d bytes is past the size classes this test lists", size)
+	return 0
 }
 
 // TestAStandInIsALeafOfItsSize holds what a stand-in answers before it is filled: its live index,

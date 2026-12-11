@@ -110,6 +110,17 @@ type blockElements struct {
 // block-local read of it stands where the document's own read stands.
 func (l *Layout) measure(written *Node, markdown []byte, escaped footnoteLabelSet, wholeFront bool) {
 	l.emptyRootAttrs = len(writtenAttrs(written)) == 0
+	// A block holds a label record only where finish flagged it as holding a definition, so the
+	// records are sized once, to that count, rather than grown by doubling.
+	defining := 0
+	for _, flags := range l.flags {
+		if flags&blockHoldsFootnoteDefinition != 0 {
+			defining++
+		}
+	}
+	if defining > 0 {
+		l.labels = make([]blockLabels, 0, defining)
+	}
 	for index, block := range written.Children {
 		if l.flags[index]&blockHoldsFootnoteDefinition == 0 {
 			continue
@@ -118,6 +129,7 @@ func (l *Layout) measure(written *Node, markdown []byte, escaped footnoteLabelSe
 			l.labels = append(l.labels, blockLabels{block: int32(index), labels: labels})
 		}
 	}
+	l.labelsFold = foldedLabels(l.FootnoteLabels())
 	var sources []string
 	if wholeFront {
 		sources = l.flagFromTheWholeParse(written, string(markdown))
@@ -221,7 +233,7 @@ func (s *splicer) carry(old int, markdown string) {
 			s.next.labels = append(s.next.labels, blockLabels{block: index, labels: s.l.labels[at].labels})
 		}
 	}
-	if labels := s.sourcesFrom(old); len(labels) > 0 {
+	if labels := s.sourcesFrom(old); len(labels) > 0 && !s.keptSources {
 		s.next.sources = append(s.next.sources, blockLabels{block: index, labels: labels})
 	}
 	if taken := takeBlock(s.l.marked, &s.atMarked, func(record blockMarked) int32 { return record.block }, old); len(taken) > 0 {

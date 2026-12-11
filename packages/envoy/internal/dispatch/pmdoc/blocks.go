@@ -787,6 +787,12 @@ func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Nod
 	if err != nil {
 		return nil, err
 	}
+	// A block whose boundary stands right before or right after it in its own parent lands where
+	// it stands: the move changes nothing, so it answers the document's own blocks, as a path copy
+	// shares every block a write leaves as it was, rather than copies of the paths to it.
+	if at := path[len(path)-1]; slices.Equal(holderPath, path[:len(path)-1]) && (boundary.Index == at || boundary.Index == at+1) {
+		return shallowCopy(doc), nil
+	}
 	out := shallowCopy(doc)
 	copiedPath(doc, out, path[:len(path)-1])
 	source := out.Children[path[0]]
@@ -801,9 +807,6 @@ func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Nod
 	}
 	anchor := holder.Children[anchorIndex]
 	block := nodeAtPath(out, path)
-	if anchor == block {
-		return out, nil
-	}
 	var top *Node
 	if len(holderPath) > 0 {
 		top = out.Children[holderPath[0]]

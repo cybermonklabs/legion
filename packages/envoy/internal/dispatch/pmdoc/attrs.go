@@ -485,6 +485,10 @@ const (
 	rewriteAttrs
 	checkNul
 	matchAttrs
+	// displayAttrEntries appends what mapAttrs puts with its defaults left out, as entries
+	// (Attrs.appendDisplayEntries), so the display tree writes a node's attributes with no map
+	// built for them.
+	displayAttrEntries
 )
 
 // A codec walks its concrete fields directly. Only the result that belongs to
@@ -575,6 +579,15 @@ func visitAttr[T any](v *attrVisit, decl attrDecl, attr *Attr[T], decode func(an
 			}
 		} else if attr.state == attrNull && (!v.omitDefaults || !decl.omit || decl.editorDefault != nil) {
 			putAttr(&v.object, decl.name, nil)
+		}
+	case displayAttrEntries:
+		// mapAttrs' rule with omitDefaults, as the display tree takes it (asMap's display).
+		if attr.state == attrHeld {
+			if !decl.omit || any(attr.value) != decl.editorDefault {
+				v.entries = append(v.entries, displayEntry(decl.name, attr.value))
+			}
+		} else if attr.state == attrNull && (!decl.omit || decl.editorDefault != nil) {
+			v.entries = append(v.entries, attrEntry{name: decl.name})
 		}
 	case fillAttrs:
 		if _, carried := v.carried[decl.name]; !carried && decl.omit && attr.state == attrAbsent {
@@ -1047,6 +1060,39 @@ func (a Attrs) asMap(typ string, display bool) map[string]any {
 		putAttr(&out, name, value)
 	}
 	return out
+}
+
+// appendDisplayEntries appends to dst, as entries, what asMap(typ, true) puts in the map it
+// builds, in the order it puts them: the block id, the core attributes with their omittable
+// defaults left out, the block values and the carried ones. A later entry of a name stands for an
+// earlier one, as a later put of it overwrites the map's (displayAttrs.entries). The display tree
+// writes these (displayAttrs), so no map is built for a node's attributes to be encoded.
+func (a Attrs) appendDisplayEntries(dst []attrEntry, typ string) []attrEntry {
+	if id, ok := a.BlockID.Get(); ok {
+		dst = append(dst, attrEntry{name: BlockIDAttr, kind: tokenString, text: id})
+	} else if a.BlockID.Present() {
+		dst = append(dst, attrEntry{name: BlockIDAttr})
+	}
+	if c, ok := nodeAttrCodecs[typ]; ok && a.Core != nil {
+		_, v := c.visit(a.Core, attrVisit{action: displayAttrEntries, entries: dst})
+		dst = v.entries
+	}
+	return appendMapEntries(appendMapEntries(dst, a.Block), a.carried)
+}
+
+// displayEntry is a core attribute's entry as the display tree writes it: a string or a number
+// unboxed, as tokenAttrsOnly keeps them, and any other value as it stands.
+func displayEntry[T any](name string, value T) attrEntry {
+	entry := attrEntry{name: name, core: true}
+	switch typed := any(value).(type) {
+	case string:
+		entry.kind, entry.text = tokenString, typed
+	case float64:
+		entry.kind, entry.number = tokenNumber, typed
+	default:
+		entry.value = value
+	}
+	return entry
 }
 
 func (a MarkAttrs) asMap(typ string, display bool) map[string]any {

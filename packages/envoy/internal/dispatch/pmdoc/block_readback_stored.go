@@ -148,7 +148,7 @@ func (l *Layout) storedGuard() string {
 	if !l.emptyRootAttrs {
 		return "doc attributes"
 	}
-	if foldedLabels(l.FootnoteLabels()) {
+	if l.labelsFold {
 		return "folded labels"
 	}
 	var padding, reads, written int64

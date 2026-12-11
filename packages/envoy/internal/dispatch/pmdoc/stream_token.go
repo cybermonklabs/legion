@@ -150,6 +150,10 @@ func streamDocument(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched 
 		if marks, err = marksOfYAttributes(marks[:0], attrs); err != nil {
 			return err
 		}
+		if stream != nil {
+			// The node's close writes the marks decoded here, rather than decoding them again.
+			stream.readMarks(marks)
+		}
 		if visit != nil {
 			for _, mark := range marks {
 				visit(mark.Type, mark.Attrs)
@@ -283,8 +287,12 @@ type tokenStream struct {
 	// a node's content array is opened by its first child and closed with the node.
 	content []bool
 	// textOpen says the text node open has written its text field, and nodeAttrs is that node's
-	// live attribute set, which its marks are written from when it closes.
+	// live attribute set, which its marks are written from when it closes. read holds those marks
+	// where the pass decoded them already for its visitor or its anchors (streamDocument,
+	// readMarks), and marksRead says it does, so closing the node decodes them no second time.
 	textOpen  bool
+	marksRead bool
+	read      []Mark
 	nodeAttrs crdt.Attributes
 }
 
@@ -561,6 +569,13 @@ func (s *tokenStream) openText(attrs crdt.Attributes) {
 	s.nodeAttrs = attrs
 }
 
+// readMarks hands the stream the marks of the text node it has open, which the pass decoded from
+// that node's attributes (marksOfYAttributes) for a reader of its own, so the node's close writes
+// them with no second decode. marks must stay as they are until the node closes.
+func (s *tokenStream) readMarks(marks []Mark) {
+	s.read, s.marksRead = marks, true
+}
+
 func (s *tokenStream) textChunk(chunk string) {
 	if !s.textOpen {
 		s.textOpen = true
@@ -577,15 +592,19 @@ func (s *tokenStream) closeText() error {
 	}
 	if len(s.nodeAttrs) > 0 {
 		var err error
-		if s.marks, err = marksOfYAttributes(s.marks[:0], s.nodeAttrs); err != nil {
-			return err
+		marks := s.read
+		if !s.marksRead {
+			if s.marks, err = marksOfYAttributes(s.marks[:0], s.nodeAttrs); err != nil {
+				return err
+			}
+			marks = s.marks
 		}
-		if s.buf, err = s.enc.nodeMarks(s.buf, s.marks); err != nil {
+		if s.buf, err = s.enc.nodeMarks(s.buf, marks); err != nil {
 			return err
 		}
 		s.hashFull()
 	}
-	s.nodeAttrs = nil
+	s.nodeAttrs, s.read, s.marksRead = nil, nil, false
 	s.writeByte('}')
 	return nil
 }
