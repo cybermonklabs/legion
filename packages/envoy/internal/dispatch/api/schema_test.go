@@ -126,16 +126,20 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 		!slices.Equal(merges.Choices, []string{"true", "false"}) || merges.Since != 11 || merges.CreatableSince != 12 {
 		t.Fatalf("plan_task attribute merges = %+v (declared %v), want an enum of true and false, read from version 11 and created from 12", merges, declared)
 	}
-	// check's branches is read from version 16 and created only from the version after this
+	// check's branches is read from version 17 and created only from the version after this
 	// build's: this build reads a check that names its branches and refuses a write that adds them
 	// to a document that holds none.
 	if branches, declared := served.Types[4].Attributes.Lookup("branches"); !declared || branches.Kind != pmdoc.BlockAttributeString ||
-		branches.Since != 16 || branches.CreatableSince != served.Version+1 {
-		t.Fatalf("check attribute branches = %+v (declared %v), want a string read from version 16 and created from %d", branches, declared, served.Version+1)
+		branches.Since != 17 || branches.CreatableSince != served.Version+1 {
+		t.Fatalf("check attribute branches = %+v (declared %v), want a string read from version 17 and created from %d", branches, declared, served.Version+1)
 	}
-	if size, declared := served.Types[3].Attributes.Lookup("size"); !declared || size.Kind != pmdoc.BlockAttributeString ||
-		size.Since != 16 || size.CreatableSince != served.Version+1 || size.Default != nil {
-		t.Fatalf("plan_task attribute size = %+v (declared %v), want an optional string with no default, read from version 16 and created from %d", size, declared, served.Version+1)
+	for name, kind := range map[string]pmdoc.BlockAttributeKind{
+		"size": pmdoc.BlockAttributeMinutes, "skills": pmdoc.BlockAttributeStringList, "docs": pmdoc.BlockAttributeStringList,
+	} {
+		attribute, declared := served.Types[3].Attributes.Lookup(name)
+		if !declared || attribute.Kind != kind || attribute.Since != 16 || attribute.CreatableSince != 16 {
+			t.Errorf("plan_task attribute %s = %+v (declared %v), want %s read and created from 16", name, attribute, declared, kind)
+		}
 	}
 
 	types := map[string][]storeAttributeRead{}

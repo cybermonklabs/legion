@@ -93,7 +93,8 @@ export function coverageStatements(
  * Only `checkStanding` reads this fallback. Whether a pass stands is the server's answer
  * (`pass_stands`): a retracted pass,
  * a pass on older wording, and a pass at a commit no longer in scope do not stand.
- * The fallback states are:
+ * A check that reads the live deploy comes here only for an answer of `no` for no result, as
+ * `checkStanding` explains. The fallback states are:
  *
  * - **`no-result`,** no result recorded that counts for something (`countsForSomething`), which
  *   the results say by themselves: a check whose only results count for nothing has none.
@@ -141,12 +142,17 @@ function checkState(check: CheckStateReads, standing: readonly CheckResult[]): C
   return newest.commit_stands?.answer === "other_commit" ? "older" : "failed";
 }
 
-/** What a check's state is read from: the server's answer over its results and the results
- *  themselves. `pass_stands` is declared required by the API types and is missing from what
- *  the deployed server sends, so it is optional here and the page reads a payload without it
- *  rather than throwing over the whole issue page. */
-export type CheckStateReads = Pick<CheckBlock, "results"> & {
+/** What a check's state is read from: the server's answer over its results, the results
+ *  themselves, and what the check reads and when it runs (`subject`, `when`), which say whether
+ *  that answer is read against its program's current deploy (`readsTheLiveDeploy`). The page
+ *  passes the check's own `CheckBlock`, which carries all of them. `when` is required, as the API
+ *  types declare it, so no caller can leave it out and have a check of the live deploy read as a
+ *  check of the code; `subject` is optional there, as here. `pass_stands` is declared required by
+ *  the API types and is missing from what the deployed server sends, so it is optional here and
+ *  the page reads a payload without it rather than throwing over the whole issue page. */
+export type CheckStateReads = Pick<CheckBlock, "results" | "when"> & {
   readonly pass_stands?: CheckBlock["pass_stands"];
+  readonly subject?: CheckBlock["subject"];
 };
 
 /** How one check stands, as the server reads the commit each of its results ran at. */
@@ -155,8 +161,11 @@ export interface CheckStanding {
   readonly state: CheckState;
   /** The result that state stands on: the newest result over the check's words now at its
    *  basis, a pass or a fail, where one is there; else the newest result that stands at all,
-   *  and none for a check the server says passed with no pass at its basis in the read. Absent
-   *  where none stands. */
+   *  and none for a check the server says passed with no pass at its basis in the read. For a
+   *  check that reads the live deploy it is the result the server's answer names
+   *  (`pass_stands.results`), where the read holds it, but for an answer of `no` for no result,
+   *  which `checkStanding` reads as any check's: the newest result that stands. Absent where
+   *  none stands. */
   readonly stands?: CheckResult;
 }
 
@@ -185,22 +194,52 @@ export interface CheckStanding {
  *   on a branch another check names is open. A check that names a repository in `ci_repo` is a
  *   check of that repository alone: it waits only while such a pull request is open in that
  *   repository, and the server compares it only with that repository's heads. No result decides
- *   its state.
+ *   its state, so it reads neither Passed nor Failed.
  *
- * **For a check that is due, the latest evidence at the basis decides.** A check with no result
- * that counts for something reads No result, and one whose payload carries no `pass_stands` reads
- * Could not read, as `checkState` reads them. Else, where a result stands for something at the
- * basis, the newest of them is the check's state: a fail there is Failed, and a pass there is
- * Passed. A newer result at another commit, or at one Dispatch could not place, says nothing
- * about the basis, so it neither hides a fail there nor turns a pass there over; and a result
- * recorded against words the check no longer has stands for nothing, since it is evidence about
- * a check that no longer reads that way. The results read sends no verdict but `pass` and `fail`
+ * **A due check that reads the live deploy is the server's answer alone, but for an answer of
+ * `no` for no result.** A check of production or of the graph, run after the merge or on the
+ * default branch (`readsTheLiveDeploy`, the page's form of the server's function of that name in
+ * `results_deploys.go`), is decided by the current deploy of the program it reads and not by its
+ * basis: the server counts only the results recorded at the commit that deploy runs and after it
+ * went out, marks every other one `not_counted` (`markNotCounted`), and answers over the rest
+ * (`liveResultStands` in `results_pass_stands.go`). So such a check takes its state from
+ * `pass_stands`, with or without results: `yes` is Passed and `no` for a fail is Failed, each
+ * standing on the result the answer names (`pass_stands.results`) where the read holds it; and
+ * `unknown` is Cannot tell, whatever its reason - no deploy of the program, no result since its
+ * deploy, a program the check leaves unnamed, a deploy at a commit that does not hold the merge,
+ * or a read that failed. A pass at its basis says nothing of it, so with no deploy, or after a
+ * deploy at another commit, the page says what the route says: it cannot tell. `no` for no
+ * result is no answer about the deploy: `liveResultStands` gives it before it compares the
+ * deploy, where it compared the check with nothing - the issue's pull request has not merged, or
+ * it has no pull request or branch - as `newestResultStands` does for a code check. Its payload
+ * can still name the program's current deploy (`pass_stands.deploy`) and mark results
+ * `not_counted` (`markNotCounted` runs first), which the code path reads as it reads them for
+ * any check: a `not_counted` result counts for nothing (`countsForSomething`), and every other
+ * result stands at another commit (`commit_stands` answers `other_commit`). So that answer is
+ * read as any check's is, as the rest of this says: No result where no result counts for
+ * something, Retracted where every result that counts was withdrawn, and else Out of date,
+ * standing on the newest result that stands, and never No result over a result that counts,
+ * which the record route takes before the merge. One whose payload carries no `pass_stands`
+ * reads Could not read, whatever results it holds. Every other check is read as the rest of this
+ * says.
+ *
+ * **Otherwise, the latest evidence at the basis decides.** A check with no result that counts
+ * for something reads No result, and one whose payload carries no `pass_stands` reads Could not
+ * read, as `checkState` reads them. Else, where a result stands for something at the basis, the
+ * newest of them is the check's state: a fail there is Failed, and a pass there is Passed. A
+ * newer result at another commit, or at one Dispatch could not place, says nothing about the
+ * basis, so it neither hides a fail there nor turns a pass there over; and a result recorded
+ * against words the check no longer has stands for nothing, since it is evidence about a check
+ * that no longer reads that way. The results read sends no verdict but `pass` and `fail`
  * (`api/results.go` refuses any other). Where nothing stands at the basis, it is `checkState`'s
  * answer: Out of date for a newest result at another commit or over moved words, Retracted,
  * Cannot tell, or Failed for a newest fail at a commit Dispatch could not place.
  */
 export function checkStanding(check: CheckStateReads): CheckStanding {
   if (check.pass_stands?.reason === "not_yet_due") return { state: "not-yet-due" };
+  if (readsTheLiveDeploy(check) && check.pass_stands?.reason !== "no_result") {
+    return liveStanding(check);
+  }
   const standing = newestFirst(standingResults(check));
   // The newest result that stands for something at the commit the server names for the check:
   // over the check's words now and at its basis (`standingCommit`). A check with no result has
@@ -216,15 +255,53 @@ export function checkStanding(check: CheckStateReads): CheckStanding {
   return { state, ...(stands === undefined ? {} : { stands }) };
 }
 
-/** Whether `result` stands at its check's basis: recorded against the check's words now
- *  (`check_words_moved`) and at the commit the server names for the check (`commit_stands` is
+/** Whether `check` is read against the current deploy of the program it reads: a check of
+ *  production or of the graph, run after the merge or on the default branch, as the server's
+ *  `readsTheLiveDeploy` (`results_deploys.go`) decides which checks it compares so. */
+function readsTheLiveDeploy(check: CheckStateReads): boolean {
+  return (
+    (check.subject === "production" || check.subject === "graph") &&
+    (check.when === "after_merge" || check.when === "default_branch")
+  );
+}
+
+/** How a check that reads the live deploy stands: the server's answer over the results its
+ *  program's current deploy counts (`liveResultStands`). Where the answer names a pass or a fail,
+ *  which of the results that deploy counts is the server's to say (`markNotCounted`), so nothing
+ *  the page reads of the results itself decides it: the check stands on the result the answer
+ *  names, the newest one that deploy counts, and on none where the answer names none or the read
+ *  does not hold the one named. An answer of `no` for no result never comes here:
+ *  `checkStanding` reads it on the code path, as its comment explains. */
+function liveStanding(check: CheckStateReads): CheckStanding {
+  const answer = check.pass_stands;
+  if (answer === undefined) return { state: "unreadable" };
+  if (answer.answer === "unknown") return { state: "unmarked" };
+  const named = answer.results?.[0];
+  const stands = (check.results ?? []).find((result) => result.id === named);
+  const state = answer.answer === "yes" ? "passed" : "failed";
+  return { state, ...(stands === undefined ? {} : { stands }) };
+}
+
+/** Whether `result` still speaks for its check, wherever its commit stands: it was recorded
+ *  against the check's words now (`check_words_moved`), and the server counts it
+ *  (`countsForSomething`), since a result marked `not_counted`, one that names a commit its live
+ *  check's current deploy does not run or that was recorded before that deploy went out
+ *  (`markNotCounted`), speaks for no build that runs now. A result that does not is out of date
+ *  whatever commit it ran at: it stands at no basis (`standsAtBasis`), and its own fact reads so
+ *  (`check-node-facts.ts`'s `resultFacts`). */
+export function speaksForTheCheckNow(result: CheckResult): boolean {
+  return countsForSomething(result) && result.check_words_moved !== true;
+}
+
+/** Whether `result` stands at its check's basis: it speaks for the check now
+ *  (`speaksForTheCheckNow`), at the commit the server names for the check (`commit_stands` is
  *  `at_basis`), as the server's `standingCommit` reads it. It is the one reading of "this result
  *  stands at its check's basis" that a check's state (`checkStanding`) and its body's mark
- *  (`statement-state.ts`'s `atBasis`) share, so the two never disagree. Whether anybody withdrew
- *  the result, or it counts for nothing, is no part of it: both read it only of a result that
+ *  (`statement-state.ts`'s `atBasis`) share, so the two never disagree.
+ *  Whether anybody withdrew the result is no part of it: both read it only of a result that
  *  stands (`standingResults`). */
 export function standsAtBasis(result: CheckResult): boolean {
-  return result.check_words_moved !== true && result.commit_stands?.answer === "at_basis";
+  return speaksForTheCheckNow(result) && result.commit_stands?.answer === "at_basis";
 }
 
 /** Whether `result` counts for something: the server gives no reason why it counts for nothing

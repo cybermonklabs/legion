@@ -650,3 +650,23 @@ func requireCommittedFixture(t *testing.T, dir, name string, answer []byte, same
 		t.Fatalf("%s is not what this build answers. Write it again with -update.\nfixture: %s\nanswer:  %s", path, fixture, indented.Bytes())
 	}
 }
+
+// A version read lists each metadata attribute in the route's canonical text
+// form; the document engine stores duration as whole minutes.
+func TestAVersionReadListsTaskSizeSkillsAndDocs(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createArtifactIssue(t, handler)
+	const markdown = ":::plan_task{#task size=\"1h30m\" skills=\"[&#x22;developing-ci&#x22;]\" docs=\"[&#x22;README.md&#x22;]\"}\nBody.\n:::\n"
+	plan := createIssueDocument(t, handler, issue.Key, "plan.md", markdown)
+	version := readVersionBlocks(t, handler, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true")
+	block := onlyBlock(t, version, "plan_task")
+	attributes := blockAttributes(block)
+	for name, want := range map[string]any{
+		"size": "90m", "skills": `["developing-ci"]`, "docs": `["README.md"]`,
+	} {
+		if !reflect.DeepEqual(attributes[name], want) {
+			t.Errorf("version 1 task %s = %#v, want %#v", name, attributes[name], want)
+		}
+	}
+}
