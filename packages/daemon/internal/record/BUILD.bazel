@@ -118,6 +118,7 @@ go_test(
         "dispatch_issues_test.go",
         "export_test.go",
         "fact_writes_test.go",
+        "first_message_order_test.go",
         "gate_basis_test.go",
         "gate_publish_test.go",
         "hash_gate_test.go",
