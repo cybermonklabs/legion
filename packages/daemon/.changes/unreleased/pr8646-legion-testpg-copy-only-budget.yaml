@@ -6,4 +6,4 @@ body: |-
   for each. A Dispatch test suite runs up to eight servers against one Postgres.
 time: 2026-12-11T11:09:53Z
 custom:
-    Issue: INFRA-7401
+    Issue: pr8646
