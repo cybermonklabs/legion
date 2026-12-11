@@ -14,11 +14,13 @@ import (
 )
 
 type measurement struct {
-	cwd      string
-	env      []string
-	digests  map[string]string
-	buffer   []byte
-	zshShare string
+	cwd            string
+	env            []string
+	digests        map[string]string
+	buffer         []byte
+	zshShare       string
+	localeArchive  string
+	dockerInfoJSON []byte
 }
 
 func newMeasurement() (*measurement, error) {
@@ -28,7 +30,8 @@ func newMeasurement() (*measurement, error) {
 	}
 	return &measurement{
 		cwd: cwd, env: os.Environ(), digests: make(map[string]string),
-		zshShare: "/usr/share/zsh",
+		zshShare:      "/usr/share/zsh",
+		localeArchive: "/usr/lib/locale/locale-archive",
 	}, nil
 }
 

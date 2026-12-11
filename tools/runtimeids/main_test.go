@@ -111,3 +111,18 @@ func TestZshVersionSelectsActualVersionNotAnUnrelatedPin(t *testing.T) {
 		}
 	}
 }
+
+func TestZshVersionNativeArm64(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "zsh-version-arm64.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	header, payload, ok := bytes.Cut(data, []byte("\n"))
+	if !ok || string(header) != "# command: '/usr/bin/zsh' '--version'" {
+		t.Fatalf("capture has no original zsh command: %q", header)
+	}
+	version, err := zshVersion(string(payload))
+	if err != nil || version != "5.9" {
+		t.Fatalf("native arm64 zsh version = %q, %v; want 5.9", version, err)
+	}
+}

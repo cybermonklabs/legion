@@ -14,7 +14,7 @@ import (
 	"syscall"
 )
 
-const usage = "usage: runtimeids NAME... (DOCKER_SERVER CLAUDE_CODE CODEX ZSH TMUX COREUTILS USER)"
+const usage = "usage: runtimeids NAME... (DOCKER_SERVER BUILDX BUILDKIT COMPOSE SKOPEO LOCALE PULUMI PULUMI_DOCKER_PLUGIN CLAUDE_CODE CODEX ZSH TMUX COREUTILS USER)"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -35,7 +35,7 @@ func execute(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	// Validate the entire request before even resolving a tool.
 	for _, name := range args {
 		switch name {
-		case "DOCKER_SERVER", "CLAUDE_CODE", "CODEX", "ZSH", "TMUX", "COREUTILS", "USER":
+		case "DOCKER_SERVER", "BUILDX", "BUILDKIT", "COMPOSE", "SKOPEO", "LOCALE", "PULUMI", "PULUMI_DOCKER_PLUGIN", "CLAUDE_CODE", "CODEX", "ZSH", "TMUX", "COREUTILS", "USER":
 		default:
 			fmt.Fprintf(stderr, "runtimeids: unknown identity %q\n%s\n", name, usage)
 			return 2

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -105,5 +106,34 @@ func TestParseLoaderListRefusesIncompleteDynamicResponses(t *testing.T) {
 		if _, err := parseLoaderList(output); err == nil {
 			t.Fatalf("accepted incomplete dynamic-loader response %q", output)
 		}
+	}
+}
+
+func TestParseLoaderListNativeArchitectures(t *testing.T) {
+	for _, test := range []struct {
+		arch, loader, libraryDir string
+	}{
+		{"amd64", "/lib64/ld-linux-x86-64.so.2", "/lib/x86_64-linux-gnu"},
+		{"arm64", "/lib/ld-linux-aarch64.so.1", "/lib/aarch64-linux-gnu"},
+	} {
+		t.Run(test.arch, func(t *testing.T) {
+			data, err := os.ReadFile(filepath.Join("testdata", "loader-list-"+test.arch+".txt"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			header, payload, ok := bytes.Cut(data, []byte("\n"))
+			if want := "# command: '" + test.loader + "' '--list' '/usr/bin/bash'"; !ok || string(header) != want {
+				t.Fatalf("capture has no original loader command: %q", header)
+			}
+			paths, err := parseLoaderList(string(payload))
+			want := map[string]string{
+				"libc.so.6":                filepath.Join(test.libraryDir, "libc.so.6"),
+				"libtinfo.so.6":            filepath.Join(test.libraryDir, "libtinfo.so.6"),
+				filepath.Base(test.loader): test.loader,
+			}
+			if err != nil || !reflect.DeepEqual(paths, want) {
+				t.Fatalf("native loader dependencies = %#v, %v; want %#v", paths, err, want)
+			}
+		})
 	}
 }

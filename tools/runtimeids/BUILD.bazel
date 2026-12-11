@@ -27,6 +27,7 @@ go_test(
         "files_test.go",
         "host_test.go",
         "main_test.go",
+        "producer_test.go",
         "user_test.go",
     ],
     data = glob(["testdata/**"]),  # keep

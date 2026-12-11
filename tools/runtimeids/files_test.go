@@ -49,6 +49,7 @@ func fixtureMeasurement(t *testing.T, directory string) *measurement {
 	return &measurement{
 		cwd: directory, env: []string{"PATH=" + directory, "HOME=" + directory, "LC_ALL=C"},
 		digests: make(map[string]string), zshShare: filepath.Join(directory, "share", "zsh"),
+		localeArchive: filepath.Join(directory, "locale-archive"),
 	}
 }
 
@@ -71,7 +72,7 @@ func claudeFixture(t *testing.T, directory string) (entry, dependency string) {
 	entry = filepath.Join(root, "node_modules", ".bin", "claude")
 	cli := filepath.Join(root, "node_modules", "@anthropic-ai", "claude-code", "cli")
 	dependency = filepath.Join(root, "node_modules", "dependency", "payload")
-	fixtureFile(t, cli, "synthetic installed entry bytes", 0o755)
+	fixtureFile(t, cli, "#!/bin/sh\nexit 0\n", 0o755)
 	fixtureFile(t, dependency, "acquired dependency bytes", 0o644)
 	fixtureFile(t, filepath.Join(root, "manifest"), "installed package metadata", 0o644)
 	if err := os.MkdirAll(filepath.Dir(entry), 0o755); err != nil {
@@ -84,9 +85,10 @@ func claudeFixture(t *testing.T, directory string) (entry, dependency string) {
 }
 
 func TestMeasuredByteMutationChangesOnlyOwningIdentity(t *testing.T) {
-	for _, owner := range []string{"CLAUDE_CODE", "CODEX", "COREUTILS", "TMUX", "ZSH"} {
+	for _, owner := range []string{"CLAUDE_CODE", "CODEX", "COREUTILS", "TMUX", "ZSH", "BUILDX", "BUILDKIT", "COMPOSE", "SKOPEO", "LOCALE", "PULUMI", "PULUMI_DOCKER_PLUGIN"} {
 		t.Run(owner, func(t *testing.T) {
 			dir := t.TempDir()
+			producers := producerFixture(t, dir, "amd64")
 			native, err := os.Executable()
 			if err != nil {
 				t.Fatal(err)
@@ -101,10 +103,10 @@ func TestMeasuredByteMutationChangesOnlyOwningIdentity(t *testing.T) {
 			fixtureFile(t, share, "selected zsh functions", 0o644)
 			claude, dependency := claudeFixture(t, dir)
 			measure := func() map[string]string {
-				m := fixtureMeasurement(t, dir)
+				m := producerMeasurement(t, dir)
 				m.env = append(m.env, "LEGION_TEST_CODEX="+filepath.Join(dir, "codex"), "LEGION_TEST_CLAUDE="+claude)
 				result := make(map[string]string)
-				for _, name := range []string{"CLAUDE_CODE", "CODEX", "COREUTILS", "TMUX", "ZSH", "USER"} {
+				for _, name := range []string{"CLAUDE_CODE", "CODEX", "COREUTILS", "TMUX", "ZSH", "USER", "DOCKER_SERVER", "BUILDX", "BUILDKIT", "COMPOSE", "SKOPEO", "LOCALE", "PULUMI", "PULUMI_DOCKER_PLUGIN"} {
 					value, err := m.measure(context.Background(), name)
 					if err != nil {
 						t.Fatalf("%s: %v", name, err)
@@ -115,7 +117,15 @@ func TestMeasuredByteMutationChangesOnlyOwningIdentity(t *testing.T) {
 			}
 			before := measure()
 			path := map[string]string{"CLAUDE_CODE": dependency, "CODEX": filepath.Join(dir, "codex"), "COREUTILS": filepath.Join(dir, "head"), "TMUX": filepath.Join(dir, "tmux"), "ZSH": share}[owner]
-			appendFileByte(t, path)
+			if path == "" {
+				path = producers[owner]
+			}
+			if owner == "BUILDKIT" {
+				// Synthetic byte mutation of the native builder image digest.
+				replaceProducerFile(t, path, "sha256:c", "sha256:d")
+			} else {
+				appendFileByte(t, path)
+			}
 			after := measure()
 			for name, previous := range before {
 				if changed := previous != after[name]; changed != (name == owner) {
@@ -301,5 +311,45 @@ func TestDigestCacheIsPerInvocationAndUsesRealFiles(t *testing.T) {
 	after, err := fixtureMeasurement(t, dir).digest(path)
 	if err != nil || before == after {
 		t.Fatalf("digest cache escaped its invocation: %v", err)
+	}
+}
+
+func TestClaudeBindsLauncherOutsideItsInstallationTree(t *testing.T) {
+	dir := t.TempDir()
+	entry, _ := claudeFixture(t, dir)
+	cli, err := filepath.EvalSymlinks(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Synthetic env-shebang entry: its selected launcher is outside the tree.
+	fixtureFile(t, cli, "#!/usr/bin/env launcher\n", 0o755)
+	launcher := filepath.Join(dir, "launcher")
+	fixtureFile(t, launcher, "#!/bin/sh\nexit 0\n", 0o755)
+	fixtureFile(t, filepath.Join(dir, "tmux"), "#!/bin/sh\nexit 0\n", 0o755)
+	measure := func() map[string]any {
+		m := fixtureMeasurement(t, dir)
+		m.env = append(m.env, "LEGION_TEST_CLAUDE="+entry)
+		value, err := m.measure(context.Background(), "CLAUDE_CODE")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value.(map[string]any)
+	}
+	before := measure()
+	tmuxBefore, err := fixtureMeasurement(t, dir).measure(context.Background(), "TMUX")
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendFileByte(t, launcher)
+	after := measure()
+	if identityOf(t, before["tree"]) != identityOf(t, after["tree"]) {
+		t.Fatal("external launcher mutation changed the installation tree")
+	}
+	if identityOf(t, before) == identityOf(t, after) {
+		t.Fatal("external launcher bytes were not bound by CLAUDE_CODE")
+	}
+	tmuxAfter, err := fixtureMeasurement(t, dir).measure(context.Background(), "TMUX")
+	if err != nil || identityOf(t, tmuxBefore) != identityOf(t, tmuxAfter) {
+		t.Fatalf("launcher mutation changed unrelated TMUX: %v", err)
 	}
 }

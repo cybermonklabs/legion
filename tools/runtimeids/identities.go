@@ -9,7 +9,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -42,11 +44,44 @@ func (m *measurement) measure(ctx context.Context, name string) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		info, err := m.run(ctx, docker, "info", "--format", "{{json .}}")
+		info, err := m.dockerInfo(ctx, docker)
 		if err != nil {
 			return nil, err
 		}
 		return dockerRecord(version, info)
+	case "BUILDX":
+		return m.dockerPlugin(ctx, "buildx")
+	case "COMPOSE":
+		return m.dockerPlugin(ctx, "compose")
+	case "BUILDKIT":
+		docker, err := m.resolve(ctx, "docker")
+		if err != nil {
+			return nil, err
+		}
+		if docker == "" {
+			return nil, fmt.Errorf("Docker is required to measure BuildKit")
+		}
+		output, err := m.run(ctx, docker, "buildx", "inspect", "--bootstrap")
+		if err != nil {
+			return nil, err
+		}
+		return buildkitRecord(string(output))
+	case "SKOPEO":
+		return m.optionalProgram(ctx, "skopeo")
+	case "LOCALE":
+		return m.locale(ctx)
+	case "PULUMI":
+		return m.pulumi(ctx)
+	case "PULUMI_DOCKER_PLUGIN":
+		path := m.getenv("ENVOY_INFRA_DOCKER_PLUGIN")
+		if path == "" {
+			return "absent", nil
+		}
+		digest, err := m.digest(m.absolute(path))
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"sha256": digest, "name": filepath.Base(path)}, nil
 	case "COREUTILS":
 		programs := make(map[string]any, len(corePrograms))
 		for _, name := range corePrograms {
@@ -182,6 +217,10 @@ func (m *measurement) claude(ctx context.Context) (any, error) {
 	if !within(root, entry) {
 		return nil, fmt.Errorf("Claude entry leaves its installation tree")
 	}
+	program, err := m.program(ctx, entry)
+	if err != nil {
+		return nil, err
+	}
 	tree, err := m.tree(root)
 	if err != nil {
 		return nil, err
@@ -190,7 +229,7 @@ func (m *measurement) claude(ctx context.Context) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"entry": filepath.ToSlash(relative), "tree": tree}, nil
+	return map[string]any{"entry": filepath.ToSlash(relative), "program": program, "tree": tree}, nil
 }
 
 func decodeObject(data []byte) (map[string]any, error) {
@@ -253,4 +292,199 @@ func dockerRecord(versionJSON, infoJSON []byte) (any, error) {
 		"server": server, "storage_driver": driver, "cgroup_driver": cgroup,
 		"containerd_image_store": containerd,
 	}, nil
+}
+
+func (m *measurement) dockerInfo(ctx context.Context, docker string) ([]byte, error) {
+	if m.dockerInfoJSON == nil {
+		output, err := m.run(ctx, docker, "info", "--format", "{{json .}}")
+		if err != nil {
+			return nil, err
+		}
+		m.dockerInfoJSON = output
+	}
+	return m.dockerInfoJSON, nil
+}
+
+func dockerPluginPath(infoJSON []byte, name string) (string, error) {
+	info, err := decodeObject(infoJSON)
+	if err != nil {
+		return "", fmt.Errorf("Docker info: %w", err)
+	}
+	client, _ := info["ClientInfo"].(map[string]any)
+	plugins, _ := client["Plugins"].([]any)
+	for _, value := range plugins {
+		plugin, _ := value.(map[string]any)
+		if plugin["Name"] != name {
+			continue
+		}
+		path, ok := plugin["Path"].(string)
+		if !ok || !filepath.IsAbs(path) {
+			return "", fmt.Errorf("Docker %s plugin has no absolute path", name)
+		}
+		return path, nil
+	}
+	return "", fmt.Errorf("Docker %s plugin is required", name)
+}
+
+var toolVersion = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?$`)
+var buildxCommit = regexp.MustCompile(`^[0-9a-fA-F]{7,64}$`)
+var pinnedBuildkitImage = regexp.MustCompile(`^[^\s@]+@sha256:[0-9a-fA-F]{64}$`)
+
+func dockerPluginVersion(name, output string) (map[string]any, error) {
+	fields := strings.Fields(output)
+	switch name {
+	case "buildx":
+		if len(fields) == 3 && fields[0] == "github.com/docker/buildx" && toolVersion.MatchString(fields[1]) && buildxCommit.MatchString(fields[2]) {
+			return map[string]any{"name": fields[0], "version": fields[1], "commit": fields[2]}, nil
+		}
+	case "compose":
+		if len(fields) == 4 && fields[0] == "Docker" && fields[1] == "Compose" && fields[2] == "version" && toolVersion.MatchString(fields[3]) {
+			return map[string]any{"version": fields[3]}, nil
+		}
+	}
+	return nil, fmt.Errorf("unrecognized docker %s version output", name)
+}
+
+func (m *measurement) dockerPlugin(ctx context.Context, name string) (any, error) {
+	docker, err := m.resolve(ctx, "docker")
+	if err != nil {
+		return nil, err
+	}
+	if docker == "" {
+		return nil, fmt.Errorf("Docker is required to measure %s", name)
+	}
+	info, err := m.dockerInfo(ctx, docker)
+	if err != nil {
+		return nil, err
+	}
+	path, err := dockerPluginPath(info, name)
+	if err != nil {
+		return nil, err
+	}
+	output, err := m.run(ctx, docker, name, "version")
+	if err != nil {
+		return nil, err
+	}
+	version, err := dockerPluginVersion(name, string(output))
+	if err != nil {
+		return nil, err
+	}
+	program, err := m.program(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"program": program, "version": version}, nil
+}
+
+func buildkitRecord(output string) (any, error) {
+	var driver, version, image string
+	for _, line := range strings.Split(output, "\n") {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), ":")
+		if !ok {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		switch key {
+		case "Driver":
+			if driver != "" && driver != value {
+				return nil, fmt.Errorf("conflicting BuildKit drivers")
+			}
+			driver = value
+		case "BuildKit version":
+			if !toolVersion.MatchString(value) || version != "" && version != value {
+				return nil, fmt.Errorf("invalid or conflicting BuildKit versions")
+			}
+			version = value
+		case "Driver Options":
+			for _, option := range strings.Fields(value) {
+				candidate, ok := strings.CutPrefix(option, "image=")
+				if !ok {
+					continue
+				}
+				if strings.HasPrefix(candidate, `"`) {
+					var err error
+					candidate, err = strconv.Unquote(candidate)
+					if err != nil {
+						return nil, fmt.Errorf("invalid BuildKit image option")
+					}
+				}
+				if !pinnedBuildkitImage.MatchString(candidate) || image != "" && image != candidate {
+					return nil, fmt.Errorf("BuildKit image must be pinned by @sha256 with one digest")
+				}
+				image = candidate
+			}
+		}
+	}
+	if driver == "" || version == "" {
+		return nil, fmt.Errorf("BuildKit inspect has no driver or BuildKit version")
+	}
+	record := map[string]any{"driver": driver, "buildkit_version": version}
+	switch driver {
+	case "docker-container":
+		if image == "" {
+			return nil, fmt.Errorf("BuildKit docker-container image must be pinned by @sha256")
+		}
+		record["image"] = image
+	case "docker":
+	default:
+		return nil, fmt.Errorf("unsupported BuildKit driver")
+	}
+	return record, nil
+}
+
+func (m *measurement) locale(ctx context.Context) (any, error) {
+	path, err := m.resolve(ctx, "locale")
+	if err != nil {
+		return nil, err
+	}
+	if path == "" {
+		return "absent", nil
+	}
+	output, err := m.run(ctx, path, "-a")
+	if err != nil {
+		return nil, err
+	}
+	var lines []string
+	if len(output) != 0 {
+		lines = strings.Split(strings.TrimSuffix(string(output), "\n"), "\n")
+	}
+	locales := make([]any, len(lines))
+	for i, line := range lines {
+		locales[i] = line
+	}
+	var archive any = "absent"
+	file, err := m.fileRecord(m.localeArchive)
+	if err == nil {
+		archive = file
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	return map[string]any{"archive": archive, "locales": locales}, nil
+}
+
+func (m *measurement) pulumi(ctx context.Context) (any, error) {
+	path, err := m.resolve(ctx, "pulumi")
+	if err != nil {
+		return nil, err
+	}
+	if path == "" {
+		return "absent", nil
+	}
+	entry, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, err
+	}
+	root := filepath.Dir(entry)
+	if filepath.Base(root) != "pulumi" {
+		return nil, fmt.Errorf("Pulumi installation boundary requires a directory named pulumi")
+	}
+	tree, err := m.tree(root)
+	if err != nil {
+		return nil, err
+	}
+	relative, err := filepath.Rel(root, entry)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"entry": filepath.ToSlash(relative), "tree": tree}, nil
 }
