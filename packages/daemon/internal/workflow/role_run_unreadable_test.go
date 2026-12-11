@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -9,7 +10,7 @@ import (
 
 func TestAnUnreadableQueuedStartCountsAsAStartAndNoStop(t *testing.T) {
 	t.Parallel()
-	queued := record.QueuedSupervise{ID: 5, Unreadable: &record.Unreadable{Why: record.UnreadableCrit}}
+	queued := record.QueuedSupervise{ID: 5, Unreadable: &record.Unreadable{Why: record.UnreadableCrit}, Age: 100 * time.Hour}
 	run := record.RoleRun{Queued: []record.QueuedSupervise{queued}}
 	root := record.Issue{Key: "LEGION-208"}
 	if StopActs(queued.ID, queued.Request, 0, &root) {
@@ -35,5 +36,8 @@ func TestAnUnreadableQueuedStartCountsAsAStartAndNoStop(t *testing.T) {
 	}
 	if !retroWakeQueued(run) {
 		t.Error("retroWakeQueued ignored the unreadable row")
+	}
+	if got := ArchitectRelaunchOf(run, root, time.Time{}, time.Now()); got != RelaunchNext {
+		t.Errorf("an old unreadable start is %v, want it to remain queued", got)
 	}
 }
