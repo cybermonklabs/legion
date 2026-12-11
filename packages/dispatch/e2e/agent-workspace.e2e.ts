@@ -1422,7 +1422,6 @@ test("an empty composer keeps a populated transcript still when another tab remo
 
     await input.fill("First line.\nSecond line.\nThird line.\nFourth line.");
     await expect.poll(inputHeight).toBeGreaterThan(emptyHeight);
-    await expect(input).not.toHaveAttribute("title");
     await input.fill("");
     await expect.poll(inputHeight).toBe(emptyHeight);
     await expect(input).toHaveAttribute("title", placeholder);

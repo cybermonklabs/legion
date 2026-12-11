@@ -25,6 +25,7 @@ import {
   replyToMessageDelivery,
   setAgentStreamResponder,
 } from "./api";
+import { nextFrames } from "./frames";
 import { inboxPane, selectRow } from "./inbox-pane";
 import { agentRowId, newestDeliveryOf, seedAgentThread } from "./inbox-threads";
 import { expectConsecutiveLinksClear, expectUncovered } from "./layout";
@@ -32,7 +33,14 @@ import { connect, isLiveSocketUrl, watchLiveSockets } from "./live-socket-watch"
 import { FRONT_LIVE_VIEW, frontLiveView } from "./live-views";
 import { selectMention } from "./mention";
 import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
-import { dropPicture, MESSAGE_REFUSED, navigateInApp, pastePicture, refusePosts } from "./sends";
+import {
+  dropPicture,
+  holdPosts,
+  MESSAGE_REFUSED,
+  navigateInApp,
+  pastePicture,
+  refusePosts,
+} from "./sends";
 import { expect, type Locator, type Page, type TestInfo, test } from "./test";
 import { asUser } from "./users";
 
@@ -1662,6 +1670,7 @@ test("on a phone the live view never scrolls the page, keeps its header and comp
   }
 });
 
+// SLOW(>=2s): check four keyboard-up control states, grow and clear a draft, then check the 360px boundary.
 test("on a phone the live view keeps the empty composer from scrolling and shows its delivery mode above the keyboard @phone @phone-only", async ({
   browser,
 }) => {
@@ -1680,7 +1689,8 @@ test("on a phone the live view keeps the empty composer from scrolling and shows
     await keyboardFollowsFocus(page, 844 - PHONE_KEYBOARD);
     const view = frontLiveView(page);
     const conversation = view.getByTestId("agent-conversation");
-    const box = view.getByTestId("agent-composer").locator("textarea");
+    const composer = view.getByTestId("agent-composer");
+    const box = composer.locator("textarea");
     const footer = view.getByTestId("agent-composer-footer");
     const mode = view.getByRole("combobox", { includeHidden: true, name: "Delivery mode" });
     await expect(view.getByTestId("agent-thread-empty")).toBeVisible();
@@ -1689,40 +1699,187 @@ test("on a phone the live view keeps the empty composer from scrolling and shows
     await expect(mode).toHaveValue("aside");
     await expect(footer).toBeVisible();
 
-    await box.tap();
-    await expect(conversation).toHaveAttribute("data-keyboard", "up");
-    await expect(box).toBeFocused();
-    await expect(box).toHaveValue("");
-    await expect(footer).toBeHidden();
-    await expect(mode).toHaveCount(1);
-    await expect(mode).toBeHidden();
+    const hint = box.locator("..").locator('span[aria-hidden="true"]');
+    const expectEmptyHintWithKeyboardUp = async (turnControl?: Locator) => {
+      await expect(conversation).toHaveAttribute("data-keyboard", "up");
+      await expect(box).toHaveValue("");
+      await expect(footer).toBeHidden();
+      await expect(mode).toHaveCount(1);
+      await expect(mode).toBeHidden();
+      const controls = [
+        composer.getByRole("button", { exact: true, name: "Attach file" }),
+        composer.getByRole("button", { exact: true, name: "Hide keyboard" }),
+        composer.getByRole("button", { exact: true, name: /^(Send|Uploading file…)$/ }),
+        ...(turnControl === undefined ? [] : [turnControl]),
+      ];
+      for (const control of controls) await expect(control).toBeVisible();
+      await expect
+        .poll(() => box.evaluate((input) => input.scrollHeight - input.clientHeight))
+        .toBeLessThanOrEqual(0);
+      await expect(hint).toBeVisible();
+      await expect(hint).toHaveText(/^Delivered as Aside/);
+      await nextFrames(page);
+      await expect
+        .poll(() =>
+          composer.evaluate((element) => ({
+            composer: element.scrollWidth - element.clientWidth,
+            page: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          }))
+        )
+        .toEqual({ composer: 0, page: 0 });
+      for (const [index, control] of controls.entries()) {
+        await expectUncovered(control, box);
+        for (const other of controls.slice(0, index)) await expectUncovered(control, other);
+      }
+      for (const control of [box, ...controls]) {
+        await expect
+          .poll(() =>
+            control.evaluate((element) => {
+              const viewport = window.visualViewport;
+              if (viewport === null) throw new Error("no visualViewport");
+              const bounds = element.getBoundingClientRect();
+              const atCenter = document.elementFromPoint(
+                bounds.left + bounds.width / 2,
+                bounds.top + bounds.height / 2
+              );
+              return {
+                inside:
+                  bounds.left >= viewport.offsetLeft &&
+                  bounds.right <= viewport.offsetLeft + viewport.width &&
+                  bounds.top >= viewport.offsetTop &&
+                  bounds.bottom <= viewport.offsetTop + viewport.height,
+                reachable: element.contains(atCenter),
+                viewportHeight: viewport.height,
+              };
+            })
+          )
+          .toEqual({ inside: true, reachable: true, viewportHeight: 844 - PHONE_KEYBOARD });
+      }
+      await expect
+        .poll(() =>
+          hint.evaluate((overlay, prefix) => {
+            const text = overlay.firstChild;
+            if (text === null) throw new Error("the visible composer hint has no text");
+            const range = document.createRange();
+            range.setStart(text, 0);
+            range.setEnd(text, prefix.length);
+            const shown = range.getBoundingClientRect();
+            const bounds = overlay.getBoundingClientRect();
+            const style = getComputedStyle(overlay);
+            // A Range includes text hidden by the ellipsis; reserve its painted width.
+            let ellipsisWidth = 0;
+            if (overlay.scrollWidth > overlay.clientWidth) {
+              if (style.textOverflow !== "ellipsis") return false;
+              const canvas = document.createElement("canvas").getContext("2d");
+              if (canvas === null)
+                throw new Error("could not measure the composer hint's ellipsis");
+              canvas.font = style.font;
+              ellipsisWidth = canvas.measureText("…").width;
+            }
+            return (
+              shown.width > 0 &&
+              shown.left >= bounds.left + Number.parseFloat(style.paddingLeft) &&
+              shown.right <= bounds.right - Number.parseFloat(style.paddingRight) - ellipsisWidth &&
+              shown.top >= bounds.top + Number.parseFloat(style.paddingTop) &&
+              shown.bottom <= bounds.bottom - Number.parseFloat(style.paddingBottom)
+            );
+          }, "Delivered as Aside")
+        )
+        .toBe(true);
+    };
+
     await expect
       .poll(() => box.evaluate((input) => input.scrollHeight - input.clientHeight))
       .toBeLessThanOrEqual(0);
+    await box.tap();
+    await expect(box).toBeFocused();
+    await expectEmptyHintWithKeyboardUp();
 
-    const hint = box.locator("..").locator('span[aria-hidden="true"]');
-    await expect(hint).toBeVisible();
-    await expect(hint).toHaveText(/^Delivered as Aside/);
+    const emptyGeometry = await box.evaluate((input) => {
+      const { height, width } = input.getBoundingClientRect();
+      return { height, width };
+    });
+    const multilineDraft =
+      "First line\nSecond line\nThird line\nFourth line\nFifth line\nSixth line\nSeventh line\nEighth line";
+    await box.fill(multilineDraft);
+    await expect(box).toHaveValue(multilineDraft);
     await expect
       .poll(() =>
-        hint.evaluate((overlay, prefix) => {
-          const text = overlay.firstChild;
-          if (text === null) throw new Error("the visible composer hint has no text");
-          const range = document.createRange();
-          range.setStart(text, 0);
-          range.setEnd(text, prefix.length);
-          const shown = range.getBoundingClientRect();
-          const bounds = overlay.getBoundingClientRect();
-          const style = getComputedStyle(overlay);
-          return (
-            shown.left >= bounds.left + Number.parseFloat(style.paddingLeft) &&
-            shown.right <= bounds.right - Number.parseFloat(style.paddingRight) &&
-            shown.top >= bounds.top + Number.parseFloat(style.paddingTop) &&
-            shown.bottom <= bounds.bottom - Number.parseFloat(style.paddingBottom)
-          );
-        }, "Delivered as Aside")
+        box.evaluate((input, empty) => {
+          const { height, width } = input.getBoundingClientRect();
+          return { grew: height > empty.height, height, width };
+        }, emptyGeometry)
       )
-      .toBe(true);
+      .toEqual({ grew: true, height: 96, width: emptyGeometry.width });
+    await expect
+      .poll(() => box.evaluate((input) => input.scrollHeight - input.clientHeight))
+      .toBeGreaterThan(0);
+    await box.fill("");
+    await expect
+      .poll(() =>
+        box.evaluate((input) => {
+          const { height, width } = input.getBoundingClientRect();
+          return { height, width };
+        })
+      )
+      .toEqual(emptyGeometry);
+    await expectEmptyHintWithKeyboardUp();
+
+    await publishAgentStreamFrame(phone.session_id, {
+      kind: "turn",
+      running: true,
+      seq: 1,
+      stoppable: true,
+      turnId: "turn-1",
+      v: 1,
+    });
+    const stop = view.getByRole("button", { exact: true, name: "Stop" });
+    await expect(stop).toBeVisible();
+    await expectEmptyHintWithKeyboardUp(stop);
+
+    const held = await holdPosts(page, `**/api/v1/agents/${phone.session_id}/interrupts`);
+    try {
+      await stop.tap();
+      await expect.poll(held.posts).toBe(1);
+      const stopping = view.getByRole("button", { exact: true, name: "Stopping…" });
+      await expect(stopping).toBeVisible();
+      await expect(stopping).toHaveAttribute("aria-disabled", "true");
+      await expectEmptyHintWithKeyboardUp(stopping);
+
+      const heldUpload = await holdPosts(page, `**/api/v1/agents/${phone.session_id}/artifacts`);
+      try {
+        await view
+          .getByTestId("agent-composer")
+          .locator('input[type="file"]')
+          .setInputFiles({
+            buffer: Buffer.from("Notes for the designer.\n"),
+            mimeType: "text/plain",
+            name: "keyboard-notes.txt",
+          });
+        await expect.poll(heldUpload.posts).toBe(1);
+        const uploading = view.getByRole("button", { exact: true, name: "Uploading file…" });
+        await expect(uploading).toBeVisible();
+        await expect(uploading).toHaveAttribute("aria-disabled", "true");
+        await expect(stopping).toBeVisible();
+        await expect(stopping).toHaveAttribute("aria-disabled", "true");
+        await box.focus();
+        await expect(box).toBeFocused();
+        await expectEmptyHintWithKeyboardUp(stopping);
+
+        // Keep the keyboard open while checking the existing 360px layout boundary.
+        await page.setViewportSize({ height: 844, width: 360 });
+        await expect(box).toBeFocused();
+        await expect(uploading).toBeVisible();
+        await expect(uploading).toHaveAttribute("aria-disabled", "true");
+        await expect(stopping).toBeVisible();
+        await expect(stopping).toHaveAttribute("aria-disabled", "true");
+        await expectEmptyHintWithKeyboardUp(stopping);
+      } finally {
+        heldUpload.release();
+      }
+    } finally {
+      held.release();
+    }
   } finally {
     await context.close();
   }

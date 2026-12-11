@@ -771,6 +771,10 @@ export interface StopPresentation {
 /**
  * `resetKey` clears a caught error when the viewer moves to another session.
  *
+ * The composer's groups are the message field, then Attach, the phone keyboard control, Send
+ * and optional Stop, in that order. With the keyboard up the field owns a full-width row and
+ * the actions wrap below it, so their changing labels never take space from the mode prefix.
+ *
  * The boundary is around the transcript alone, and deliberately not around the composer. A frame
  * this build renders wrongly throws inside assistant-ui's own conversion, and a boundary that
  * enclosed both would take the composer with it — leaving a viewer looking at an error with no
@@ -1105,14 +1109,14 @@ export function AgentThread({
             ref={fileInputRef}
             type="file"
           />
-          <div className="flex items-end gap-2">
+          <div className="flex items-end gap-2 group-data-[keyboard=up]/live:flex-wrap">
             {/* Never taller than 40% of the screen, scrolling inside past that: after a resize
                 the textarea's autosize can leave it far taller than its text (a load at a
                 phone's width, then a desktop's, left it 636px tall), and the composer then lay
                 over the row under it, so a press at Send reached that row. With a phone's
                 keyboard up, the screen is the part above the keyboard, and the box stops at
                 96 px so the thread keeps its height. */}
-            <div className="relative min-w-0 flex-1">
+            <div className="relative min-w-0 flex-1 group-data-[keyboard=up]/live:basis-full">
               <ComposerPrimitive.Input
                 aria-label={placeholder}
                 className={`block max-h-[40dvh] min-h-11 w-full rounded-lg px-3 py-2 text-sm ${boxTextEmpty ? "overflow-hidden whitespace-nowrap placeholder:text-transparent" : "overflow-y-auto"} ${BOX_WITH_KEYBOARD} ${inputClasses(false)}`}
@@ -1143,7 +1147,7 @@ export function AgentThread({
               {boxTextEmpty ? (
                 <span
                   aria-hidden="true"
-                  className={`pointer-events-none absolute inset-0 m-px truncate px-3 py-2 text-sm ${textMutedOnCanvas}`}
+                  className={`pointer-events-none absolute inset-0 m-px truncate px-3 py-2 text-sm max-xl:[font-size:1rem] ${textMutedOnCanvas}`}
                 >
                   {placeholder}
                 </span>

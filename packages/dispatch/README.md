@@ -41,9 +41,12 @@ A live document's editor is a multiline textbox named `Document editor` from its
 Its accessible name does not wait for the remaining document blocks to finish building.
 
 An agent conversation's empty message box keeps a one-row height at every width.
-Its hint starts with the delivery mode, including while a phone's keyboard hides the footer.
+Its ordinary hint starts with the delivery mode, including while a phone's keyboard hides the footer.
+A pending session switch keeps its waiting hint instead.
 The session name and optional shell/command hints may be truncated with an ellipsis; the complete hint remains the input's accessible name and title.
 A nonempty draft still grows to fit multiple lines.
+With a phone keyboard open, the field takes a full-width row and its existing actions wrap below it.
+This uses an additional controls row instead of cutting off the delivery mode.
 
 An upload replaces whatever document the owner already holds under the name being uploaded, so it names the token of the version it replaces.
 It reads that document's token when the person chooses the file to upload (`GET /api/v1/issues/{key}/artifacts/{slug}/text`, which resolves a slug or a filename) and sends it as the upload's `precondition`, so a write landing between that choice and the upload is refused `409 PRECONDITION_FAILED` instead of writing over the text it left.
