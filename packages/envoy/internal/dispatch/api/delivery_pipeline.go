@@ -18,8 +18,8 @@ import (
 // workflow's staging end-to-end, staging deploy and production deploy jobs (the first two null
 // when the settings name none), the merge-to-production and open-to-merge lead times per merge
 // day, the targets the two lead-time cards are judged against, and the timeline's freshness.
-// Mirrors packages/contracts/src/dispatch-api.ts's DeliveryPipelineResponse exactly. It lives here
-// beside deliveryMeasuresResponse, since the measures package imports delivery.
+// The contracts package generates DeliveryPipelineResponse from this Go type
+// (packages/contracts/scripts/gen-api.ts). This type stays here because measures imports delivery.
 type deliveryPipelineResponse struct {
 	Days              []string                       `json:"days"`
 	ComputedAt        time.Time                      `json:"computed_at"`
