@@ -2628,18 +2628,14 @@ func TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting(t *testing.T) {
 		if _, _, err := records.UnclaimedKept(ctx, txAdopt2, "LEGION-1"); err != nil {
 			t.Fatal(err)
 		}
+		conn := floorOperationConnection(t, st2)
 		fin := make(chan error, 1)
 		go func() {
-			fin <- store.Transact(ctx, st2.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			fin <- store.Transact(ctx, conn, func(ctx context.Context, tx pgx.Tx) error {
 				return records.FinishOutbox(ctx, tx, leasedSrc.ID, leasedSrc.LeaseToken)
 			})
 		}()
-		testwait.Eventually(t, "floor-held finish to wait on locked decisions", func() bool {
-			var waiting int
-			err := st2.Pool().QueryRow(ctx, `select count(*) from pg_stat_activity
-				where datname = current_database() and `+lockwaittest.Waiting).Scan(&waiting)
-			return err == nil && waiting > 0
-		})
+		awaitFloorOperationLock(t, txAdopt2, conn.PgConn().PID(), "transactionid", "floor-held finish to wait on locked decisions", fin)
 		dropped, err := records.DropCatchUps(ctx, txAdopt2, "LEGION-1")
 		if err != nil {
 			t.Fatalf("DropCatchUps with floor-held source/copy: %v", err)

@@ -101,6 +101,7 @@ func TestOutboxSendFloorsSurviveLogicalSendTransitions(t *testing.T) {
 				return id
 			}
 			var copied int64
+			conn := floorOperationConnection(t, st)
 			if copyFirst {
 				open, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 				must(t, err)
@@ -108,7 +109,7 @@ func TestOutboxSendFloorsSurviveLogicalSendTransitions(t *testing.T) {
 				copied = copy(open)
 				finished := make(chan error, 1)
 				go func() {
-					tx, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
+					tx, err := conn.BeginTx(ctx, pgx.TxOptions{})
 					if err != nil {
 						finished <- err
 						return
@@ -120,12 +121,7 @@ func TestOutboxSendFloorsSurviveLogicalSendTransitions(t *testing.T) {
 					}
 					finished <- err
 				}()
-				testwait.Eventually(t, "retry to block on the open copy's logical-key lock", func() bool {
-					var waiting int
-					err := st.Pool().QueryRow(ctx, `select count(*) from pg_stat_activity
-						where datname = current_database() and `+lockwaittest.Waiting).Scan(&waiting)
-					return err == nil && waiting > 0
-				})
+				awaitFloorOperationLock(t, open, conn.PgConn().PID(), "advisory", "retry to block on the open copy's logical-key lock", finished)
 				must(t, open.Commit(ctx))
 				must(t, testwait.Receive(t, "retry after the open copy commits", finished))
 			} else {
@@ -136,7 +132,7 @@ func TestOutboxSendFloorsSurviveLogicalSendTransitions(t *testing.T) {
 				copyDone := make(chan int64, 1)
 				copyErr := make(chan error, 1)
 				go func() {
-					tx, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
+					tx, err := conn.BeginTx(ctx, pgx.TxOptions{})
 					if err != nil {
 						copyErr <- err
 						return
@@ -171,12 +167,7 @@ func TestOutboxSendFloorsSurviveLogicalSendTransitions(t *testing.T) {
 					copyDone <- id
 					copyErr <- nil
 				}()
-				testwait.Eventually(t, "rehold copy to block on retry's logical-key lock", func() bool {
-					var waiting int
-					err := st.Pool().QueryRow(ctx, `select count(*) from pg_stat_activity
-						where datname = current_database() and `+lockwaittest.Waiting).Scan(&waiting)
-					return err == nil && waiting > 0
-				})
+				awaitFloorOperationLock(t, open, conn.PgConn().PID(), "advisory", "rehold copy to block on retry's logical-key lock", copyErr)
 				must(t, open.Commit(ctx))
 				must(t, testwait.Receive(t, "rehold copy after retry commits", copyErr))
 				copied = testwait.Receive(t, "rehold copy id", copyDone)
@@ -283,6 +274,7 @@ func TestOutboxSendFloorsSurviveLogicalSendTransitions(t *testing.T) {
 				})
 				staleSnapshot := row
 				staleSnapshot.RetryAfterAt = nil
+				conn := floorOperationConnection(t, st)
 				if retryFirst {
 					open, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 					must(t, err)
@@ -292,7 +284,7 @@ func TestOutboxSendFloorsSurviveLogicalSendTransitions(t *testing.T) {
 					errCh := make(chan error, 1)
 					go func() {
 						var moved bool
-						err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+						err := store.Transact(ctx, conn, func(ctx context.Context, tx pgx.Tx) error {
 							var err error
 							moved, err = records.ExpediteOutbox(ctx, tx, staleSnapshot, at)
 							return err
@@ -300,12 +292,7 @@ func TestOutboxSendFloorsSurviveLogicalSendTransitions(t *testing.T) {
 						movedCh <- moved
 						errCh <- err
 					}()
-					testwait.Eventually(t, "expedite to wait on retry's row lock", func() bool {
-						var waiting int
-						err := st.Pool().QueryRow(ctx, `select count(*) from pg_stat_activity
-							where datname = current_database() and `+lockwaittest.Waiting).Scan(&waiting)
-						return err == nil && waiting > 0
-					})
+					awaitFloorOperationLock(t, open, conn.PgConn().PID(), "transactionid", "expedite to wait on retry's row lock", errCh)
 					must(t, open.Commit(ctx))
 					must(t, testwait.Receive(t, "expedite after retry commits", errCh))
 					moved := testwait.Receive(t, "expedite moved", movedCh)
@@ -326,16 +313,11 @@ func TestOutboxSendFloorsSurviveLogicalSendTransitions(t *testing.T) {
 					}
 					errCh := make(chan error, 1)
 					go func() {
-						errCh <- store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+						errCh <- store.Transact(ctx, conn, func(ctx context.Context, tx pgx.Tx) error {
 							return records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, OutboxRetry{NextAt: at, RetryAfterAt: &floor, LastError: "429"})
 						})
 					}()
-					testwait.Eventually(t, "retry to wait on expedite's row lock", func() bool {
-						var waiting int
-						err := st.Pool().QueryRow(ctx, `select count(*) from pg_stat_activity
-							where datname = current_database() and `+lockwaittest.Waiting).Scan(&waiting)
-						return err == nil && waiting > 0
-					})
+					awaitFloorOperationLock(t, open, conn.PgConn().PID(), "transactionid", "retry to wait on expedite's row lock", errCh)
 					must(t, open.Commit(ctx))
 					must(t, testwait.Receive(t, "retry after expedite commits", errCh))
 					var due time.Time
@@ -366,18 +348,14 @@ func TestOutboxSendFloorsSurviveLogicalSendTransitions(t *testing.T) {
 			must(t, err)
 			defer open.Rollback(ctx)
 			must(t, records.DropOutboxRows(ctx, open, []int64{source}))
+			conn := floorOperationConnection(t, st)
 			errCh := make(chan error, 1)
 			go func() {
-				errCh <- store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				errCh <- store.Transact(ctx, conn, func(ctx context.Context, tx pgx.Tx) error {
 					return records.DropOutboxRows(ctx, tx, []int64{copyID})
 				})
 			}()
-			testwait.Eventually(t, "second same-key drop to wait on first drop's logical-key lock", func() bool {
-				var waiting int
-				err := st.Pool().QueryRow(ctx, `select count(*) from pg_stat_activity
-					where datname = current_database() and `+lockwaittest.Waiting).Scan(&waiting)
-				return err == nil && waiting > 0
-			})
+			awaitFloorOperationLock(t, open, conn.PgConn().PID(), "advisory", "second same-key drop to wait on first drop's logical-key lock", errCh)
 			must(t, open.Commit(ctx))
 			must(t, testwait.Receive(t, "second same-key drop after first commits", errCh))
 			inTx(t, st, func(tx pgx.Tx) {
@@ -413,9 +391,10 @@ func TestOutboxSendFloorsSurviveLogicalSendTransitions(t *testing.T) {
 			if _, _, err := records.UnclaimedKept(ctx, handover, "LEGION-1"); err != nil {
 				t.Fatal(err)
 			}
+			conn := floorOperationConnection(t, st)
 			errCh := make(chan error, 1)
 			go func() {
-				errCh <- store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				errCh <- store.Transact(ctx, conn, func(ctx context.Context, tx pgx.Tx) error {
 					if err := LockKeptClaims(ctx, tx, source); err != nil {
 						return err
 					}
@@ -439,12 +418,7 @@ func TestOutboxSendFloorsSurviveLogicalSendTransitions(t *testing.T) {
 					return records.MoveKeptClaims(ctx, tx, source, copyID)
 				})
 			}()
-			testwait.Eventually(t, "rehold to wait on hand-over's kept-decision lock", func() bool {
-				var waiting int
-				err := st.Pool().QueryRow(ctx, `select count(*) from pg_stat_activity
-					where datname = current_database() and `+lockwaittest.Waiting).Scan(&waiting)
-				return err == nil && waiting > 0
-			})
+			awaitFloorOperationLock(t, handover, conn.PgConn().PID(), "transactionid", "rehold to wait on hand-over's kept-decision lock", errCh)
 			must(t, handover.Commit(ctx))
 			must(t, testwait.Receive(t, "rehold after hand-over commits", errCh))
 			var claimedBy int64
@@ -457,5 +431,32 @@ func TestOutboxSendFloorsSurviveLogicalSendTransitions(t *testing.T) {
 				t.Fatalf("after rehold claimed_by=%d (source %d) floor=%v, want copy with floor %s", claimedBy, source, copyFloor, floor)
 			}
 		})
+	})
+}
+
+// floorOperationConnection reserves one backend for the operation whose lock wait the test reads.
+func floorOperationConnection(t *testing.T, st *store.Store) *pgx.Conn {
+	t.Helper()
+	conn, err := pgx.ConnectConfig(t.Context(), st.Pool().Config().ConnConfig.Copy())
+	must(t, err)
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	return conn
+}
+
+// awaitFloorOperationLock watches the operation's own backend, not another database waiter.
+func awaitFloorOperationLock(t *testing.T, holder pgx.Tx, pid uint32, locktype, what string, answered <-chan error) {
+	t.Helper()
+	testwait.Eventually(t, what, func() bool {
+		select {
+		case err := <-answered:
+			t.Fatalf("%s: backend %d answered before queuing behind the held lock: %v", what, pid, err)
+		default:
+		}
+		var waiting bool
+		err := holder.QueryRow(t.Context(), `select exists (select 1 from pg_stat_activity
+			where pid = $1 and `+lockwaittest.WaitingOn(locktype)+`
+			and pg_backend_pid() = any(pg_blocking_pids(pid)))`, pid).Scan(&waiting)
+		must(t, err)
+		return waiting
 	})
 }

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/lockwaittest"
 
@@ -253,7 +254,7 @@ func runDroppedInFlightNoticeFloor(t *testing.T) {
 	fmt.Printf("dropped in-flight notice %s stayed ended; new key %s delivered\n", key, record.OutboxKey(fresh))
 }
 
-// F8: both a previously floored StoppedBy/route transition and a ClearGeneration deleting
+// Both a previously floored StoppedBy/route transition and a ClearGeneration deleting
 // superseding gates while an HTTP 429 is in flight record the logical terminal end so neither
 // delayed responses nor delayed exceptions revive the old key, while a new key still delivers.
 func runFlooredTerminalNoticeCases(t *testing.T) {
@@ -439,7 +440,7 @@ func runFlooredTerminalNoticeCases(t *testing.T) {
 	})
 }
 
-// F9: a surviving continuation holding kept decisions and a live floor is not deleted when its
+// A surviving continuation holding kept decisions and a live floor is not deleted when its
 // source ends; it reads the terminal marker, publishes nothing before or after F, hands its kept
 // decisions over to a fresh catch-up, and finishes under its own lease.
 func runSurvivingKeptClaimsSibling(t *testing.T) {
@@ -632,7 +633,7 @@ func runStaleLeaseEndedNoticeChangesNothing(t *testing.T) {
 				t.Fatal(err)
 			}
 			// The source's drop ends the logical telling; the sibling survives on its kept claim and
-			// is due for its own nonpublishing terminal evaluation (F9).
+			// is due for its own nonpublishing terminal evaluation.
 			if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
 				return records.DropOutboxRows(ctx, tx, []int64{sourceID})
 			}); err != nil {
@@ -647,14 +648,10 @@ func runStaleLeaseEndedNoticeChangesNothing(t *testing.T) {
 			if _, err := hold.Exec(t.Context(), `select 1 from parked_decisions where claimed_by = $1 for update`, sibID); err != nil {
 				t.Fatal(err)
 			}
+			pid := floorRunnerBackend(t, runner)
 			ran, runCtx := make(chan error, 1), testwait.Context(t)
 			go func() { ran <- runner.RunOnce(runCtx) }()
-			testwait.Eventually(t, "the ended notice's finish to wait for the decisions its row claims", func() bool {
-				var waiting int
-				err := pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity
-					where datname = current_database() and `+lockwaittest.Waiting).Scan(&waiting)
-				return err == nil && waiting > 0
-			})
+			awaitFloorRunnerLock(t, hold, pid, "the ended notice's finish to wait for the decisions its row claims", ran)
 			replaced, err := hold.Exec(t.Context(), `update outbox set lease_token = 'replaced', lease_until = now() + interval '1 hour'
 				where id = $1 and lease_token <> ''`, sibID)
 			if err != nil {
@@ -712,14 +709,10 @@ func runUnderReplacedLease(t *testing.T, pool *store.Pool, runner *outbox, rowID
 	if err := hold(t.Context(), barrier); err != nil {
 		t.Fatal(err)
 	}
+	pid := floorRunnerBackend(t, runner)
 	ran, runCtx := make(chan error, 1), testwait.Context(t)
 	go func() { ran <- runner.RunOnce(runCtx) }()
-	testwait.Eventually(t, "the run's settlement to wait on the barrier", func() bool {
-		var waiting int
-		err := pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity
-			where datname = current_database() and `+lockwaittest.Waiting).Scan(&waiting)
-		return err == nil && waiting > 0
-	})
+	awaitFloorRunnerLock(t, barrier, pid, "the run's settlement to wait on the barrier", ran)
 	atBarrier = keptSettlementState(t, pool)
 	replaced, err := pool.Exec(t.Context(), `update outbox set lease_token = 'replaced', lease_until = now() + interval '1 hour'
 		where id = $1 and lease_token <> ''`, rowID)
@@ -1015,5 +1008,48 @@ func runStaleLeaseReceiptTimeoutRehold(t *testing.T) {
 		})
 		checkUnchangedUnderReplacedLease(t, rowID, atBarrier, after, lease)
 		publisher.ranHook(t)
+	})
+}
+
+// floorRunnerBackend gives this run one backend, separate from the test's lock holder and reads.
+func floorRunnerBackend(t *testing.T, runner *outbox) uint32 {
+	t.Helper()
+	config, err := store.PoolConfig(runner.pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.MaxConns = 1
+	raw, err := pgxpool.NewWithConfig(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := store.NewPool(raw)
+	t.Cleanup(pool.Close)
+	conn, err := raw.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := conn.Conn().PgConn().PID()
+	conn.Release()
+	runner.pool = pool
+	return pid
+}
+
+// awaitFloorRunnerLock reads this run's wait behind the test's own barrier.
+func awaitFloorRunnerLock(t *testing.T, holder pgx.Tx, pid uint32, what string, answered <-chan error) {
+	t.Helper()
+	testwait.Eventually(t, what, func() bool {
+		select {
+		case err := <-answered:
+			t.Fatalf("%s: backend %d answered before queuing behind the barrier: %v", what, pid, err)
+		default:
+		}
+		var waiting bool
+		if err := holder.QueryRow(t.Context(), `select exists (select 1 from pg_stat_activity
+			where pid = $1 and `+lockwaittest.Waiting+`
+			and pg_backend_pid() = any(pg_blocking_pids(pid)))`, pid).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting
 	})
 }

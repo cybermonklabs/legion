@@ -192,6 +192,25 @@ func claimDueOutboxRow(t *testing.T, pool *store.Pool, records record.Store, now
 	return claimed
 }
 
+// claimStoredOutboxRow takes the existing row's lease before its executor runs, as runRow does.
+func claimStoredOutboxRow(t *testing.T, runner *outbox, row record.OutboxRow) record.OutboxRow {
+	t.Helper()
+	if err := store.Transact(t.Context(), runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+		leased, claimed, err := runner.records.ClaimRow(ctx, tx, row.ID, runner.clockNow(), outboxLease)
+		if err != nil {
+			return err
+		}
+		if !claimed {
+			return fmt.Errorf("outbox row %d was not claimed", row.ID)
+		}
+		row = leased
+		return nil
+	}); err != nil {
+		t.Fatalf("claim the stored outbox row: %v", err)
+	}
+	return row
+}
+
 func mustOutboxRow(t *testing.T, issue string, payload record.OutboxPayload, now time.Time) record.OutboxRow {
 	t.Helper()
 	row, err := record.NewOutboxRow(issue, payload, now)

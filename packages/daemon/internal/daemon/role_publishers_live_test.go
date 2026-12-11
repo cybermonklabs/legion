@@ -172,7 +172,7 @@ func TestRolePublishersLiveControl(t *testing.T) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	defer transport.CloseIdleConnections()
 	c := &rpControl{t: t, conn: conn, js: js, client: &http.Client{Transport: transport}, stop: make(chan struct{}), completed: map[string]rpObserved{}, bearer: bearer, broker: &rpBroker{}}
-	proxy, err := net.Listen("tcp", "127.0.0.1:0")
+	proxy, err := testnats.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -860,6 +860,9 @@ func (c *rpControl) pass(w http.ResponseWriter, r *http.Request, listener string
 	}
 	w.WriteHeader(response.StatusCode)
 	_, _ = io.Copy(w, response.Body)
+	if response.StatusCode >= 200 && response.StatusCode < 300 {
+		c.broker.affirmed(req.Header.Get("Authorization"))
+	}
 }
 
 func (c *rpControl) requestFault(run *rpRun, request *http.Request, fields map[string]any, body []byte) ([]byte, string, error) {

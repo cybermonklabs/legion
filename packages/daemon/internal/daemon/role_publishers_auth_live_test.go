@@ -29,6 +29,7 @@ import (
 	"time"
 
 	jose "github.com/go-jose/go-jose/v4"
+	"github.com/sjawhar/envoy/ciphertest"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -55,10 +56,6 @@ const (
 	// (ciphertoken.ExchangeClientID).
 	rpExchangeClientID = "dispatch-token-exchange"
 	rpTokenLife        = time.Hour
-	// rpIntrospectionCacheWait is longer than the five seconds the listener keeps a live token's
-	// introspection answer (ciphertoken.AffirmativeCacheTTL), so the daemon's token, which its boot
-	// presented once, is asked about again by its next call.
-	rpIntrospectionCacheWait = 6 * time.Second
 )
 
 // rpAuthOnly is whether the run is --auth-only: the control service lists and begins row f alone.
@@ -125,11 +122,13 @@ type rpBrokerToken struct {
 	expires time.Time
 	ended   bool
 	checked time.Time
+	checks  int
 }
 
-// rpTrade exposes only whether a traded token was ended. Token values and keys stay in the broker.
+// rpTrade exposes lifecycle facts only. Token values and keys stay in the broker.
 type rpTrade struct {
-	Ended bool `json:"ended"`
+	Ended          bool `json:"ended"`
+	Introspections int  `json:"introspections"`
 }
 
 // rpPresentation contains equality facts computed inside the fixture, not credential material.
@@ -225,9 +224,7 @@ func (b *rpBroker) introspect(w http.ResponseWriter, r *http.Request) {
 	b.mu.Lock()
 	for _, token := range b.tokens {
 		if token.value == r.PostForm.Get("token") {
-			if !token.ended && time.Now().Before(token.expires) {
-				token.checked = time.Now()
-			}
+			token.checks++
 			held, live = *token, !token.ended && time.Now().Before(token.expires)
 			break
 		}
@@ -270,7 +267,7 @@ func (b *rpBroker) trades(session string) []rpTrade {
 	trades := []rpTrade{}
 	for _, token := range b.tokens {
 		if token.session == session {
-			trades = append(trades, rpTrade{Ended: token.ended})
+			trades = append(trades, rpTrade{Ended: token.ended, Introspections: token.checks})
 		}
 	}
 	return trades
@@ -303,8 +300,24 @@ func (c *rpControl) exhaustTokenChecks(listener string, body []byte) error {
 	return errors.New("the listener never exhausted its broker-token introspection bucket")
 }
 
-// cacheHold waits out an actual affirmative introspection before exhausting the listener's
-// bucket. A new TypeScript token has no cached answer and needs no hold; a daemon preflight may
+// affirmed records a completed successful listener response, after the listener cached its answer.
+func (b *rpBroker) affirmed(authorization string) {
+	value, dpop := strings.CutPrefix(authorization, "DPoP ")
+	if !dpop {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, token := range b.tokens {
+		if token.value == value {
+			token.checked = time.Now()
+			return
+		}
+	}
+}
+
+// cacheHold waits out an affirmative answer after the listener response using it completed.
+// A new TypeScript token has no cached answer and needs no hold; a daemon preflight may
 // have just populated one. The check uses private token values, which never leave this fixture.
 func (b *rpBroker) cacheHold(authorization string) time.Duration {
 	value, dpop := strings.CutPrefix(authorization, "DPoP ")
@@ -315,7 +328,7 @@ func (b *rpBroker) cacheHold(authorization string) time.Duration {
 	defer b.mu.Unlock()
 	for _, token := range b.tokens {
 		if token.value == value {
-			return max(0, time.Until(token.checked.Add(rpIntrospectionCacheWait)))
+			return max(0, time.Until(ciphertest.IntrospectionCacheExpiresAfter(token.checked)))
 		}
 	}
 	return 0
@@ -390,7 +403,7 @@ func rpRandom(t *testing.T) string {
 // answer from the credential that reaches it.
 //
 // A broker token is ended before its first use: the listener, which asked the broker about it once
-// at the boot's role lookup and keeps that answer five seconds, is given the time to ask again, and
+// at the boot's role lookup, is given time for that answer to expire before it asks again and
 // is answered that the token is not active. Its coded 401 is the daemon's cue to trade again, and
 // the row, left queued by that answer, is sent again under its own key with the new token. The
 // controller notice reads its role's holder before it publishes, with the same credential, so the
@@ -403,8 +416,10 @@ func rpDaemonAuthCase(t *testing.T, control string, flow roleFlow, scenario rpCa
 	ctx, stop := context.WithCancel(context.Background())
 	t.Cleanup(stop)
 	publisher, session := rpDaemonPublisher(ctx, t, control, scenario.Variant)
+	affirmed := time.Now() // The boot's listener lookup and its affirmative response have completed.
 	broker := scenario.Variant == rpBrokerRecovers401 || scenario.Variant == rpBrokerRecovers429
-	bootTrades := len(rpTrades(t, control, session))
+	before := rpTrades(t, control, session)
+	bootTrades := len(before)
 	if broker && bootTrades == 0 {
 		t.Fatalf("the daemon's boot traded no token for %s", session)
 	}
@@ -422,11 +437,19 @@ func rpDaemonAuthCase(t *testing.T, control string, flow roleFlow, scenario rpCa
 		}
 	}
 	if broker {
-		time.Sleep(rpIntrospectionCacheWait)
+		timer := time.NewTimer(max(0, time.Until(ciphertest.IntrospectionCacheExpiresAfter(affirmed))))
+		defer timer.Stop()
+		testwait.Receive(t, "the listener's completed affirmative answer to expire", timer.C)
 	}
 	rig.runner.now = clock.now
 	if err := rig.runner.RunOnce(t.Context()); err != nil {
 		t.Fatalf("the first live publish: %v", err)
+	}
+	if scenario.Variant == rpBrokerRecovers401 {
+		after := rpTrades(t, control, session)
+		if after[bootTrades-1].Introspections <= before[bootTrades-1].Introspections {
+			t.Fatal("the first request after expiry did not cause the listener to introspect its revoked token again")
+		}
 	}
 	standing := outboxRowStands(t, rig.pool, id)
 	var first rpObserved
