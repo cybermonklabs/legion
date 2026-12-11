@@ -27,7 +27,10 @@ import (
 //   - outcome_changed, outcome_token: what ApplyOps answered;
 //   - outcome_token_json: the post-edit tree's TokenJSON bytes, for every successful outcome,
 //     whether or not a version was written;
-//   - read_back: the edit's read-back, whatever JSON it is.
+//   - read_back: the edit's read-back, whatever JSON it is;
+//   - tasks_done, tasks_total, tasks_version: the issue's task progress after the edit, which the
+//     version a primary document's edit writes stores (RecordTaskProgress), null for a document
+//     that is no issue's primary one.
 type replayRow struct {
 	Shape            string          `json:"shape"`
 	Edit             string          `json:"edit"`
@@ -41,6 +44,18 @@ type replayRow struct {
 	OutcomeToken     string          `json:"outcome_token"`
 	OutcomeTokenJSON string          `json:"outcome_token_json"`
 	ReadBack         json.RawMessage `json:"read_back"`
+	TasksDone        *int            `json:"tasks_done"`
+	TasksTotal       *int            `json:"tasks_total"`
+	TasksVersion     *int            `json:"tasks_version"`
+}
+
+// countColumn is a task count column as the compare reads it: the count, or "null" where the
+// row holds none.
+func countColumn(count *int) string {
+	if count == nil {
+		return "null"
+	}
+	return strconv.Itoa(*count)
 }
 
 // mintedID is an id the edits' generator minted, which a temporary parse consumes differently in
@@ -166,6 +181,9 @@ func columnsOf(row replayRow, names map[string]string) []column {
 		{"outcome_token", digest(row.OutcomeToken, row.OutcomeTokenJSON)},
 		{"outcome_token_json", renamed(row.OutcomeTokenJSON)},
 		{"read_back", readBack},
+		{"tasks_done", countColumn(row.TasksDone)},
+		{"tasks_total", countColumn(row.TasksTotal)},
+		{"tasks_version", countColumn(row.TasksVersion)},
 	}
 }
 

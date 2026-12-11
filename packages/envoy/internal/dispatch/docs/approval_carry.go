@@ -376,7 +376,7 @@ func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, br
 	}
 	input.version, input.approverAnswered = tree, approverAnswers(shown, newest)
 	input.decided, input.steps = decidedAskBlocks(shown), steps
-	input.markdown, input.offsets, input.layout = rendered.markdown, rendered.offsets, rendered.layout
+	input.markdown, input.offsets, input.layout, input.read = rendered.markdown, rendered.offsets, rendered.layout, read
 	origin := approvalOrigin(newest)
 	if origin != newest.Version {
 		input.carriedTo = newest.Version

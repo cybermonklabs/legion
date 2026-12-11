@@ -1,10 +1,15 @@
 package docs
 
 import (
+	"context"
 	"fmt"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // compareTheBlockCarryToWhole also runs each original attribute, answer and reading table row
@@ -84,4 +89,143 @@ func TestTheBlockCarryEqualsTheWholeCarry(t *testing.T) {
 		}
 	}
 	t.Logf("%d exact verdict and reason comparisons over changing answer sets and carried origins", trials)
+
+	t.Run("a guarded sparse version fills only its unread blocks", func(t *testing.T) {
+		paragraph := func(text string) *pmdoc.Node {
+			return &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: text}}}
+		}
+		emptyCode := &pmdoc.Node{Type: "code_block", Attrs: pmdoc.Attrs{Core: pmdoc.CodeBlockAttrs{Language: pmdoc.Null[string]()}}}
+		callout := &pmdoc.Node{Type: "callout", Attrs: pmdoc.Attrs{BlockID: pmdoc.Some("c1"), Block: pmdoc.BlockValues{"kind": "note", "title": ""}}, Children: []*pmdoc.Node{emptyCode}}
+		item := &pmdoc.Node{Type: "list_item", Attrs: pmdoc.Attrs{Core: pmdoc.ListItemAttrs{
+			Checked: pmdoc.Null[bool](), Label: pmdoc.Some("•"), ListType: pmdoc.Some("bullet"), Spread: pmdoc.Some(true),
+		}}, Children: []*pmdoc.Node{paragraph("item"), callout}}
+		list := &pmdoc.Node{Type: "bullet_list", Attrs: pmdoc.Attrs{Core: pmdoc.BulletListAttrs{Spread: pmdoc.Some(false)}}, Children: []*pmdoc.Node{item}}
+		approved := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{paragraph("Context."), list}}
+		pmdoc.EnsureBlockIDs(approved)
+		stored, err := pmdoc.Render(approved)
+		if err != nil {
+			t.Fatal(err)
+		}
+		version := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{paragraph("Changed context."), list}}
+		want, carried, wantErr := carryVerdictOver(carryInput{approved: approved, approvedText: stored, version: version}, carryCases[:])
+		entry, err := rereadFactsOf(1, stored, approved, wholeCauseApprovedVersion)
+		if err != nil {
+			t.Fatal(err)
+		}
+		markdown, offsets, layout, err := pmdoc.RenderWithLayout(version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := layout.CarryStream(markdown, offsets, pmdoc.CarryOptions{}); err == nil {
+			t.Fatal("the fixture triggered no whole-carry guard")
+		}
+		sparse := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{version.Children[0], pmdoc.StandIn(1, 1)}}
+		reads := 0
+		got, gotCarry, gotErr := carryVerdictFromBlocks(carryInput{
+			approvedText: stored, version: sparse, markdown: markdown, offsets: offsets, layout: layout,
+			facts: func() (*rereadEntry, error) { return entry, nil },
+			read: func(tops map[int]struct{}) (map[int]*pmdoc.Node, error) {
+				reads++
+				if len(tops) != 1 {
+					t.Fatalf("the guard requested blocks %v, want only unread block 1", tops)
+				}
+				if _, held := tops[1]; !held {
+					t.Fatalf("the guard requested blocks %v, want unread block 1", tops)
+				}
+				return map[int]*pmdoc.Node{1: version.Children[1]}, nil
+			},
+		}, carryCases[:])
+		if gotErr != nil || wantErr != nil || got != want || gotCarry != carried {
+			t.Fatalf("sparse guard (%q,%v,%v), whole carry (%q,%v,%v)", got, gotCarry, gotErr, want, carried, wantErr)
+		}
+		if reads != 1 || !sparse.Children[1].Unfilled() {
+			t.Fatalf("the guard read %d times and left the caller's stand-in unfilled=%t, want once and unchanged", reads, sparse.Children[1].Unfilled())
+		}
+	})
+}
+
+// Changing the answer masks selects the approved version's retained carry records, not the
+// untouched live decisions, asks or checks. An unrelated prose edit never carries approval.
+func TestACarryReadsNoUntouchedBlock(t *testing.T) {
+	// Not parallel: countRenders records every document render in this process.
+	const prose = "Context version 0."
+	const content = prose + "\n\n" +
+		"::::decision{#d1}\nShip on Friday.\n\n:::reading{#r1}\nFriday morning.\n:::\n::::\n\n" +
+		":::ask{#q1 urgency=\"low\"}\nShip now?\n\n- Yes: Now.\n- No: Later.\n:::\n\n" +
+		":::ask{#q2 urgency=\"low\"}\nShip here?\n\n- Yes: Here.\n- No: Elsewhere.\n:::\n\n" +
+		":::check{#k1 subject=\"code\" program=\"worker\"}\nThe check passes.\n:::\n"
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, content)
+	tree, err := pmdoc.Parse(content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	update, err := encodeDocumentTree(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewPgVersioned(database).AppendUpdate(context.Background(), artifactID, update); err != nil {
+		t.Fatalf("store version 1's document: %v", err)
+	}
+	service := newTestServiceOn(t, database)
+	service.settle = stagedAhead
+	readPointLoadRoom(t, service, artifactID)
+	settleCurrentGeneration(t, service, artifactID)
+	reconcileBlockIndex(t, service, "")
+	if number := latestVersionNumber(t, service, artifactID); number != 1 {
+		t.Fatalf("the seed left version %d, want version 1", number)
+	}
+	stampLatestVersionRenderer(t, service, artifactID, pmdoc.RendererVersion)
+	answer := func(blockID, person string) {
+		t.Helper()
+		ask := blockAskOn(t, service, artifactID, blockID)
+		now := time.Now().UTC()
+		change := asks.Answered(model.AskAnswer{User: person, Selected: []string{"Yes"}, At: now})
+		change.Who, change.At = model.Actor{Kind: "user", ID: person}, now
+		if err := joinedWrite(service, func(ctx context.Context) error {
+			tx, _ := txFromContext(ctx)
+			_, err := asks.Settle(ctx, tx, ask.ID, change)
+			return err
+		}); err != nil {
+			t.Fatalf("answer %s as %s: %v", blockID, person, err)
+		}
+	}
+	answer("q1", "bob")
+	answer("q2", "bob")
+	approveStoredVersion(t, database, artifactID, 1, "alice")
+	approvedText := versionMarkdown(t, database, artifactID, 1)
+	edited := editWorkBlockHolding(t, service, artifactID, prose)
+	renders := countRenders(t)
+	for index, row := range []struct{ block, person string }{{"q1", "alice"}, {"q2", "alice"}, {"q1", "bob"}} {
+		answer(row.block, row.person)
+		before, after := fmt.Sprintf("Context version %d.", index), fmt.Sprintf("Context version %d.", index+1)
+		outcome, err := editCostApply(service, artifactID, []model.EditOp{{Op: "replace", Find: before, With: after}}, nil)
+		if err != nil || !outcome.Changed {
+			t.Fatalf("answer mask %d: changed=%t, error %v", index+1, outcome.Changed, err)
+		}
+		work, held := readBlockWork(t, service)
+		if !held {
+			t.Fatal("the service has no block-work recorder")
+		}
+		editWorkOnlyBlocks(t, "the edit reads", work.Read, edited)
+		editWorkOnlyBlocks(t, "the edit copies", work.Copied, edited)
+		editWorkOnlyBlocks(t, "the edit renders", editWorkRenderedBlocks(work), edited)
+		for _, whole := range work.Whole {
+			if whole.Cause != wholeCauseApprovedVersion {
+				t.Errorf("answer mask %d: whole work %+v, want only the approved version's one render", index+1, whole)
+			}
+		}
+		if len(work.Loaded) != 0 {
+			t.Errorf("answer mask %d: loaded %+v, want no stored history", index+1, work.Loaded)
+		}
+		if count := rendersOf(renders(), approvedText); count > 1 {
+			t.Fatalf("approved version A rendered %d times across %d answer masks, want at most once", count, index+1)
+		}
+	}
+	if count := rendersOf(renders(), approvedText); count != 1 {
+		t.Errorf("approved version A rendered %d times, want exactly its initial cache fill", count)
+	}
+	if reviews, approvals := carriedReviews(t, database, artifactID); reviews != 1 || approvals != 0 {
+		t.Errorf("unrelated prose edits left %d reviews and %d carried approval events, want the original review alone", reviews, approvals)
+	}
 }

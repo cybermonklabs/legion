@@ -539,6 +539,55 @@ func TestAgentEditShareCountsAndSharesTheFlaggedEdits(t *testing.T) {
 
 	run("one id-route success and one slug-route success",
 		append(plainCopies(1), unresolved.text(t)), 3, "agent-edit-share: documents edited low=1 high=2")
+
+	// Each narrowed rule has a request of its own, so an aggregate count cannot hide a
+	// misclassified state. The compacted row has only markdown at its older cursor.
+	for _, row := range []struct {
+		name      string
+		block     *pmdoc.Node
+		compacted bool
+		want      string
+		extra     []string
+	}{
+		{
+			name:  "mid-line-span",
+			block: editCostParagraph(editCostText("Before "), editCostHTML("<span>"), editCostText(" after.")),
+			want:  "agent-edit-share: narrowed agent edits=1 flagged=0 not_flagged=1 uncertain=0",
+		},
+		{
+			name:  "inline-fence",
+			block: editCostParagraph(editCostHTML("~~~")),
+			want:  "agent-edit-share: narrowed agent edits=1 flagged=1 not_flagged=0 uncertain=0",
+		},
+		{
+			name: "markdown-longer-fence", block: editCostCodeBlock("~`", "code"), compacted: true,
+			want:  "agent-edit-share: narrowed agent edits=1 flagged=1 not_flagged=0 uncertain=0",
+			extra: []string{"agent-edit-share: narrowed states exact=1 exact_flagged=1 markdown=1 markdown_flagged=1 unread=0"},
+		},
+		{
+			name:  "disagreement",
+			block: editCostCodeBlock(" ~note", "code"),
+			want:  "agent-edit-share: narrowed agent edits=1 flagged=0 not_flagged=1 uncertain=0",
+			extra: []string{"agent-edit-share: narrowed exact_class flagged_markdown_flagged=0 flagged_markdown_not_flagged=0 not_flagged_markdown_flagged=1 not_flagged_markdown_not_flagged=0"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			document := editCostDocument{
+				slug: "narrowed-" + row.name, name: "narrowed-" + row.name + ".md",
+				marker: "EDITCOSTNARROWED", compacted: row.compacted, versionAgo: 30 * time.Minute,
+				tree: editCostDoc(row.block, editCostEdited("EDITCOSTNARROWED")),
+			}
+			artifactID, _ := seedEditCostDocument(t, ctx, database, document)
+			line := like(func(line *requestLine) {
+				line.path, line.at = "/api/v1/artifacts/"+artifactID+"/edits", at(time.Minute)
+			})
+			_, out := runAgentEditShare(t, env, line.text(t)+"\n", "--from", from.Format(time.RFC3339), "--hours", fmt.Sprint(hours))
+			requireOutputLine(t, out, row.want)
+			for _, want := range row.extra {
+				requireOutputLine(t, out, want)
+			}
+		})
+	}
 }
 
 // The filter `--print-filter` prints runs from 15 minutes before the window to 15 minutes after

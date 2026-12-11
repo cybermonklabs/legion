@@ -54,12 +54,17 @@ type QuestionBlock struct {
 //
 // HTML blocks, which the server refuses in a write, are not read.
 func QuestionBlocks(markdown string) []QuestionBlock {
+	return scanQuestionBlocks(markdown).blocks
+}
+
+// scanQuestionBlocks is QuestionBlocks' read of markdown, standing where its last line left it.
+func scanQuestionBlocks(markdown string) *blockScan {
 	lines := strings.Split(markdown, "\n")
 	for index, line := range lines {
 		lines[index] = strings.TrimSuffix(line, "\r")
 	}
 	start, unclosed := frontMatterEnd(lines)
-	scan := blockScan{
+	scan := &blockScan{
 		lines:               lines[start:],
 		unclosedFrontMatter: unclosed,
 		blocks:              []QuestionBlock{},
@@ -72,7 +77,21 @@ func QuestionBlocks(markdown string) []QuestionBlock {
 		line = scanLine{text: text}
 		scan.readLine(document, &line)
 	}
-	return scan.blocks
+	return scan
+}
+
+// questionFenceLeftOpen is the fenced code block QuestionBlocks' read of markdown leaves open at
+// the document's level after its last line, which holds every later line of the document as code
+// until a line closes it, or none: its character and how many of them it opened with, which is
+// what a closing line must hold at least as many of. A fence opened inside a container ends where
+// the next top-level block's line leaves that container, so it is none.
+func questionFenceLeftOpen(markdown string) blockFence {
+	for _, block := range scanQuestionBlocks(markdown).opened {
+		if block.kind == scanFence && block.parent != nil && block.parent.kind == scanDocument {
+			return blockFence{char: block.char, width: int32(block.run)}
+		}
+	}
+	return blockFence{}
 }
 
 // frontMatterEnd is the index of the first of lines past the front matter they open with, as

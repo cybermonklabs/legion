@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -113,8 +114,11 @@ func carryVerdictFromBlocks(input carryInput, cases []carryCase) (string, bool, 
 	if !a.Took && !n.Took || !a.Equal(n) {
 		return "", false, nil
 	}
-	for id := range a.Typed {
-		if _, stands := n.Typed[id]; !stands {
+	// The typed ids are read once, for the verdict's own comparison; the skip loop below compares
+	// bytes alone and reads none.
+	standing := n.TypedIDs()
+	for id := range a.TypedIDs() {
+		if _, stands := standing[id]; !stands {
 			return "", false, nil
 		}
 	}
@@ -144,13 +148,19 @@ func carryVerdictFromBlocks(input carryInput, cases []carryCase) (string, bool, 
 
 // Only existing renderer guards reach the whole-tree oracle from a block verdict. Lifecycle
 // restore/conversion writes choose that oracle directly; they are never an ordinary-edit guard.
+// The oracle walks the version's whole tree, so a sparse one, an agent edit's, has each block the
+// edit never read filled first, through the caller's reader (input.read), as the version's ask
+// nodes are (versionAskNodes): into a copy of the tree's top level, leaving the edit's own tree
+// as it stands.
 func wholeCarryForGuard(input carryInput, cases []carryCase, err error) (string, bool, error) {
 	var whole *pmdoc.CarryWholeError
 	if !errors.As(err, &whole) {
 		return "", false, err
 	}
 	if holdsUnreadBlock(input.version) {
-		return "", false, fmt.Errorf("%w: the carry needs a whole tree (%s)", pmdoc.ErrStandIn, whole.Cause)
+		if input.version, err = filledVersion(input.version, input.read); err != nil {
+			return "", false, fmt.Errorf("the carry needs a whole tree (%s): %w", whole.Cause, err)
+		}
 	}
 	if input.approved == nil {
 		if input.approved, err = pmdoc.ParseRendering(input.approvedText); err != nil {
@@ -159,4 +169,34 @@ func wholeCarryForGuard(input carryInput, cases []carryCase, err error) (string,
 	}
 	defer wholeRenderAt("carryVerdict", whole.Cause)()
 	return carryVerdictOver(input, cases)
+}
+
+// filledVersion is tree, a sparse version holding top-level blocks an agent edit never read, with
+// each of those read through read: a shallow copy of its top level whose stand-ins are the blocks
+// read, every other block the tree's own node. A caller that reads no block has the carry refused
+// as one needing blocks it cannot read (pmdoc.ErrStandIn).
+func filledVersion(tree *pmdoc.Node, read func(tops map[int]struct{}) (map[int]*pmdoc.Node, error)) (*pmdoc.Node, error) {
+	unread := map[int]struct{}{}
+	for index, child := range tree.Children {
+		if child.Unfilled() {
+			unread[index] = struct{}{}
+		}
+	}
+	if read == nil {
+		return nil, fmt.Errorf("%w: %d top-level blocks the edit never read, and the carry's caller reads none", pmdoc.ErrStandIn, len(unread))
+	}
+	blocks, err := read(unread)
+	if err != nil {
+		return nil, err
+	}
+	filled := *tree
+	filled.Children = slices.Clone(tree.Children)
+	for index := range unread {
+		block := blocks[index]
+		if block == nil {
+			return nil, fmt.Errorf("%w: the carry's read answered no block for top-level block %d", pmdoc.ErrStandIn, index)
+		}
+		filled.Children[index] = block
+	}
+	return &filled, nil
 }

@@ -49,9 +49,10 @@ func blockReadingBudget() *WriteBudget {
 // as the whole parse recognises and charges it; every other block is read with front-matter
 // recognition off, so `---\nx\n---` reads there as a rule and a heading, as it does after a
 // block of the document. standIns is a definition for each of the document's footnote labels
-// markdown calls, written after it (blockStandIns, callDefinitions), so each call reads as the
-// reference the document reads it as; the nodes they make are left out of the answer, and they
-// charge the counts nothing (elementCount.standIn).
+// markdown calls, written after it (blockStandIns), so each call reads as the reference the
+// document reads it as; the nodes they make are left out of the answer, and they charge the counts
+// nothing (elementCount.standIn). A first block whose bytes front matter reads whole is read with
+// none: its text holds no call, and a closing fence would take in the stand-ins' first line feed.
 //
 // The nodes answered are the caller's own, and carry only the block ids the markdown names: a
 // read-back compares no block id (readDifference), and minting one for every node of every block
@@ -66,12 +67,14 @@ func readRenderingBlock(markdown string, first bool, standIns string) ([]*Node, 
 	full := source
 	budget := blockReadingBudget()
 	if standIns != "" {
-		full = source + standIns
 		rest := 0
 		if first {
-			_, rest, _ = parseFrontmatterBlock([]byte(full))
+			_, rest, _ = parseFrontmatterBlock([]byte(source + standIns))
 		}
-		budget.elements.standIn = len(source) - rest
+		if len(source) > rest {
+			full = source + standIns
+			budget.elements.standIn = len(source) - rest
+		}
 	}
 	var starts []int
 	doc, err := parseMarkdown(blockReader, full, fromStart, first, "", budget, func(doc *Node, root ast.Node, _ []byte, rest int) {
@@ -92,11 +95,39 @@ func readRenderingBlock(markdown string, first bool, standIns string) ([]*Node, 
 }
 
 // blockStandIns is the stand-in definitions one block's bytes are read with: a definition for
-// each of the document's labels, which labels keys, that the bytes write as a call
-// (FootnoteLabelKeys.Written), spelled as the renderer spells a label
-// (WithStandInDefinitions).
-func blockStandIns(markdown string, labels FootnoteLabelKeys) string {
-	return WithStandInDefinitions("", labels.Written(markdown))
+// each of the labels the document's blocks' own parses define, which keys keys
+// (keyFootnoteSources), that the bytes write as a call (FootnoteLabelKeys.Written), each written
+// as its source bytes spell it (standInDefinitions), since the whole parse matches a call by
+// those bytes.
+func blockStandIns(markdown string, keys FootnoteLabelKeys) string {
+	return standInDefinitions(keys.Written(markdown))
+}
+
+// sourceLabelsAt is the labels the footnote definitions of markdown, the bytes a render wrote for
+// one top-level block, define read at the block's place (first saying it opens the document,
+// where front matter is recognised), at any depth, each as its source bytes spell it
+// (sourceFootnoteLabels). Whether a line is a definition does not depend on any other
+// definition, so the bytes are read alone, by goldmark's parse and on the read-back budget,
+// which stops at no element count: a definition after the growth guard's stop is found too, and
+// so is one in bytes conversion would refuse. Bytes holding no `[^` define none and are not read.
+func sourceLabelsAt(markdown string, first bool) (labels []string) {
+	if !strings.Contains(markdown, "[^") {
+		return nil
+	}
+	var err error
+	defer recoverPanic(&labels, &err, "reading a block's footnote labels")
+	source := []byte(nulAsReplacement(markdown))
+	unclosed := false
+	if first {
+		var rest int
+		_, rest, unclosed = parseFrontmatterBlock(source)
+		source = source[rest:]
+	}
+	root, err := blockReader.parse(source, unclosed, readBackBudget(), fromStart)
+	if err != nil {
+		return nil
+	}
+	return sourceFootnoteLabels(root)
 }
 
 // blockNodes is the top-level nodes of doc, one block's bytes parsed, that those bytes made:
@@ -148,19 +179,25 @@ func ParseRenderingFragment(markdown string, frontMatter bool) (*Node, error) {
 // ParseBlocks is the top-level nodes the blocks touched of markdown, the rendering l was
 // recorded with, read as the whole document's ParseRendering reads them: each block's bytes
 // parsed at that block's position with the document's footnote labels (readRenderingBlock), in
-// the order of touched, which is ascending. No untouched block is parsed. The error is the
-// refusal of the whole parse of those bytes.
+// the order of touched, which is ascending. No untouched block is parsed.
 //
-// A document holding text the renderer writes as it stands (blockVerbatimText) is parsed whole
-// instead: such text can change how the blocks after it read - an unterminated `<!--` takes them
-// into its HTML block, a front-matter node holding `- one` joins the list after it - so no block
-// of it reads as its own bytes alone. An agent edit of such a document renders and reads it
-// whole for that reason (the plan's P7), so no write takes that path.
+// The error is the refusal of the whole parse of markdown, which ParseBlocks returns by running
+// that parse wherever it would refuse (wholeParseRefuses): where a block's own record holds a
+// refused read, where the padding of its blocks' tables passes a read-back's budget together,
+// where two of its blocks' labels fold to one key, and where a touched block refuses at its
+// place. So the refusal is the whole parse's own, its stage, line and running totals with it, and
+// a detection that fires where the whole parse succeeds costs that parse and answers its nodes.
+//
+// A document no block of which reads as its own bytes alone is parsed whole too
+// (measuredBlocks): one holding a block of text the renderer writes as it stands that does not
+// read back at its place (blockVerbatimText) - an unterminated `<!--` takes the blocks after it
+// into its HTML block, a front-matter node holding `- one` joins the list after it - and one
+// whose first block opens front matter its own bytes leave open.
 func (l *Layout) ParseBlocks(markdown string, touched []int) ([]*Node, error) {
 	if l == nil || len(l.ends) == 0 {
 		return nil, fmt.Errorf("%w: the layout records no block", ErrSchema)
 	}
-	if !l.measuredBlocks {
+	if !l.measuredBlocks || l.wholeParseRefuses() {
 		return parseRenderingWhole(markdown, l, touched)
 	}
 	keys := l.footnoteKeys()
@@ -175,21 +212,42 @@ func (l *Layout) ParseBlocks(markdown string, touched []int) ([]*Node, error) {
 			nodes = append(nodes, &Node{Type: "paragraph"})
 			continue
 		}
-		start := l.start(index)
-		bytes := markdown[start:l.ends[index]]
+		bytes := markdown[l.start(index):l.ends[index]]
 		read, measure := readRenderingBlock(bytes, index == 0, blockStandIns(bytes, keys))
 		if measure.read != nil {
-			return nil, atBlockLine(measure.read, markdown, start)
+			return parseRenderingWhole(markdown, l, touched)
 		}
 		nodes = append(nodes, read...)
 	}
 	return nodes, nil
 }
 
+// wholeParseRefuses reports whether the blocks' records say the whole parse of l's rendering
+// may refuse, which is where ParseBlocks runs that parse for its refusal: a block whose own read
+// at its place refused (no blockReadsBack, a padding refusal among them), a sum of the cells the
+// blocks' tables pad past a read-back's budget, which the whole parse charges as one running
+// total, or two labels its blocks' parses define that fold to one key (folded), where each block
+// can read alone while the whole parse resolves a call otherwise or refuses it. Each record's
+// padding saturates (saturatedCount) and the sum is taken in int64, so no count wraps small.
+func (l *Layout) wholeParseRefuses() bool {
+	if l.folded {
+		return true
+	}
+	var padding int64
+	for _, record := range l.blocks {
+		if record.flags&blockReadsBack == 0 {
+			return true
+		}
+		padding += int64(record.padding)
+	}
+	return padding > maxSpanCells
+}
+
 // parseRenderingWhole is ParseBlocks of a document no block of which reads as its own bytes
-// alone: the whole markdown parsed, and the touched blocks' nodes of that parse.
+// alone, or whose whole parse may refuse: the whole markdown parsed, and the touched blocks'
+// nodes of that parse, or that parse's refusal.
 func parseRenderingWhole(markdown string, l *Layout, touched []int) ([]*Node, error) {
-	groups, err := renderingGroups(markdown, l)
+	groups, _, err := renderingGroups(markdown, l)
 	if err != nil {
 		return nil, err
 	}
@@ -205,18 +263,21 @@ func parseRenderingWhole(markdown string, l *Layout, touched []int) ([]*Node, er
 
 // renderingGroups is the whole parse of markdown, the rendering l was recorded with, as
 // ParseRendering reads it, its top-level nodes grouped by the block whose bytes each one starts
-// in. A node that starts at no byte is the first block's.
-func renderingGroups(markdown string, l *Layout) ([][]*Node, error) {
+// in, and the labels its footnote definitions define as their source bytes spell them. A node
+// that starts at no byte is the first block's. The error is ParseRendering's refusal of markdown.
+func renderingGroups(markdown string, l *Layout) ([][]*Node, []string, error) {
 	var starts []int
+	var labels []string
 	tree, err := parseMarkdown(blockReader, markdown, fromStart, true, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int) {
 		starts = startsInMarkdown(sourceStarts(doc, root, rest), markdown)
+		labels = sourceFootnoteLabels(root)
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	groups := make([][]*Node, len(l.ends))
 	if len(groups) == 0 {
-		return groups, nil
+		return groups, labels, nil
 	}
 	for index, child := range tree.Children {
 		block := 0
@@ -225,18 +286,5 @@ func renderingGroups(markdown string, l *Layout) ([][]*Node, error) {
 		}
 		groups[block] = append(groups[block], child)
 	}
-	return groups, nil
-}
-
-// atBlockLine is err, the refusal of a parse of one block's bytes, as the whole document's parse
-// names it: a refusal that names a line (nestingError) names the line of markdown the block
-// starts at, counted only where such a refusal was made, so a parse that refuses nothing counts
-// no line.
-func atBlockLine(err error, markdown string, start int) error {
-	nesting := nestingError{}
-	if !errors.As(err, &nesting) {
-		return err
-	}
-	nesting.line += strings.Count(markdown[:start], "\n")
-	return nesting
+	return groups, labels, nil
 }

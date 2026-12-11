@@ -83,6 +83,23 @@ func (row editWorkRow) run(t *testing.T) {
 	t.Helper()
 	service, artifactID := row.room(t)
 	if !row.rereads {
+		// These helpers seed the live history over createDocument's placeholder version 1.
+		// Make that initial version describe the seed, then index it before measuring an edit.
+		// Otherwise refs.textSince reconstructs the unindexed placeholder with a whole render.
+		if latestVersionNumber(t, service, artifactID) == 1 {
+			markdown := editCostText(t, service, artifactID)
+			if markdown != versionMarkdown(t, service.store, artifactID, 1) {
+				if _, err := service.store.Pool.Exec(context.Background(),
+					`update artifact_versions set markdown = $2 where artifact_id = $1 and number = 1`, artifactID, markdown); err != nil {
+					t.Fatalf("record the seed's version 1: %v", err)
+				}
+				for range 4 {
+					if tick := reconcileBlockIndex(t, service, ""); tick.Documents == 0 {
+						break
+					}
+				}
+			}
+		}
 		stampLatestVersionRenderer(t, service, artifactID, pmdoc.RendererVersion)
 	}
 	ops := row.ops(t, service, artifactID)
@@ -229,14 +246,25 @@ func editWorkGuardedRows() []editWorkRow {
 			eitherAnswer: true,
 			check: func(t *testing.T, _ *Service, _ string, work blockWork) {
 				t.Helper()
+				if guarded.splices {
+					// Text written as it stands that reads back at its place takes the splice
+					// (the narrowed seventh case): no whole read or render.
+					editWorkNoWhole(t, "the edit beside "+guarded.name, work)
+					return
+				}
 				if len(work.Whole) == 0 {
 					t.Errorf("the guarded edit of %s recorded no whole read or render, and a guarded document is read and rendered whole", guarded.name)
 					return
 				}
+				named := false
 				for _, whole := range work.Whole {
 					if whole.Cause == "" {
 						t.Errorf("the guarded edit of %s recorded a whole %s with no cause, and a guarded edit says why it took the whole path", guarded.name, whole.Site)
 					}
+					named = named || whole.Cause == guarded.cause
+				}
+				if guarded.cause != "" && !named {
+					t.Errorf("the guarded edit of %s recorded %+v, want a whole render with the cause %q", guarded.name, work.Whole, guarded.cause)
 				}
 			},
 		})

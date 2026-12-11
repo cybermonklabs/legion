@@ -158,6 +158,17 @@ func footnoteHash(key string) uint64 {
 }
 
 func KeyFootnoteLabels(labels []string) FootnoteLabelKeys {
+	return keyFootnoteLabels(labels, true)
+}
+
+// keyFootnoteSources is KeyFootnoteLabels of labels as a parse's source bytes spell them
+// (sourceFootnoteLabels): each is keyed as it stands, since those bytes are the call's own
+// spelling, where a decoded label is keyed as the renderer escapes it.
+func keyFootnoteSources(labels []string) FootnoteLabelKeys {
+	return keyFootnoteLabels(labels, false)
+}
+
+func keyFootnoteLabels(labels []string, escape bool) FootnoteLabelKeys {
 	keys := FootnoteLabelKeys{
 		labels: labels,
 		keys:   make([]footnoteKey, 0, len(labels)),
@@ -165,7 +176,10 @@ func KeyFootnoteLabels(labels []string) FootnoteLabelKeys {
 	}
 	var keyer footnoteKeyer
 	for index, label := range labels {
-		key := keyer.key(escapeFootnoteLabel(label))
+		if escape {
+			label = escapeFootnoteLabel(label)
+		}
+		key := keyer.key(label)
 		keys.longest = max(keys.longest, len(key))
 		at := footnoteKeyHash{length: len(key), hash: footnoteHash(key)}
 		last, ok := keys.byHash[at]

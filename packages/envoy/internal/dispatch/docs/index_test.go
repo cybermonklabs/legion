@@ -437,6 +437,16 @@ func editIndexRows() []editIndexRow {
 			after:  editIndexRequireUntouchedPointers,
 		},
 		{
+			name: "untouched nested decisions asks and trailing readings keep typed facts",
+			markdown: "Alpha paragraph holds the words the edit rewrites.\n\n" +
+				":::::callout{#holder kind=\"note\" title=\"\"}\n" +
+				"::::decision{#d1 uncertainty=\"low\" uncertainty_reason=\"The check passed.\" replaced=\"true\"}\nShip on Friday.\n\n" +
+				":::reading{#r1}\nFriday morning.\n:::\n::::\n\n" +
+				"::::ask{#q1 urgency=\"low\" state=\"answered\"}\nWhich day?\n\n- Friday\n- Monday\n\n" +
+				":::reading{#r2}\nUse Friday.\n:::\n::::\n:::::\n",
+			ops: editIndexReplace("Alpha paragraph holds", "Alpha paragraph now holds"),
+		},
+		{
 			// A changed list item inside a top-level block, beside an untouched paragraph.
 			name:     "a list item changed inside its block",
 			markdown: "- one item\n- two items\n\nA paragraph citing dispatch://CORE-2 stands beside the list.\n",
@@ -453,6 +463,23 @@ func editIndexRows() []editIndexRow {
 			name:     "a task item checked",
 			markdown: "- [ ] write the plan\n- [ ] review it\n\nA paragraph stands beside the tasks.\n",
 			ops:      editIndexReplace("- [ ] write the plan", "- [x] write the plan"),
+		},
+		{
+			// An existing container becomes an ask whose id an untouched paragraph's `#q7`
+			// names. Retyping keeps its child's seeded id identical in both index copies.
+			name:     "an ask block added that an untouched paragraph names",
+			markdown: "Alpha paragraph the ask follows.\n\n:::callout{#q7 kind=\"note\" title=\"\"}\nWhich day?\n:::\n\nA paragraph asking about #q7 stands untouched.\n",
+			ops: func(*testing.T, *editIndexFixture, string) []model.EditOp {
+				return []model.EditOp{{Op: "retype", Block: "q7", Type: "ask"}}
+			},
+		},
+		{
+			// The same ask block removed: the untouched paragraph's link is retracted.
+			name:     "an ask block removed that an untouched paragraph names",
+			markdown: "Alpha paragraph the ask follows.\n\n:::ask{#q7}\nWhich day?\n\n- Friday\n- Monday\n:::\n\nA paragraph asking about #q7 stands untouched.\n",
+			ops: func(*testing.T, *editIndexFixture, string) []model.EditOp {
+				return []model.EditOp{{Op: "delete", Block: "q7"}}
+			},
 		},
 		{
 			// A deleted nested block.
@@ -546,7 +573,7 @@ func editIndexRows() []editIndexRow {
 		{
 			// A top-level block moved into a container, its text unchanged.
 			name:     "a top-level block moved into a container",
-			markdown: ":::callout{#note kind=\"note\" title=\"\"}\nThe paragraph that stays.\n:::\n\nThe moving paragraph.\n",
+			markdown: ":::callout{#note kind=\"note\" title=\"\"}\nThe paragraph that stays.\n:::\n\nThe moving paragraph.\n\nA paragraph stays at the top level.\n",
 			ops: func(t *testing.T, f *editIndexFixture, artifactID string) []model.EditOp {
 				return []model.EditOp{{
 					Op:    "move",

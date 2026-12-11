@@ -224,6 +224,10 @@ type carryInput struct {
 	markdown string
 	offsets  []pmdoc.BlockOffset
 	layout   *pmdoc.Layout
+	// read answers the top-level blocks of version an agent edit never read (pmdoc.StandIn), from
+	// the state the transaction's write left, for the whole-tree verdict an existing renderer
+	// guard of the piece stream asks for (wholeCarryForGuard); nil where the caller reads none.
+	read func(tops map[int]struct{}) (map[int]*pmdoc.Node, error)
 	// kept for one release: decisions-step
 	decided map[string]bool
 	// kept for one release: decisions-step
@@ -492,7 +496,7 @@ func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string
 	if err != nil || !readable {
 		return false, err
 	}
-	input.version = rendered.tree
+	input.version, input.read = rendered.tree, read
 	input.markdown, input.offsets, input.layout = rendered.markdown, rendered.offsets, rendered.layout
 	var alone bool
 	if input.layout != nil {

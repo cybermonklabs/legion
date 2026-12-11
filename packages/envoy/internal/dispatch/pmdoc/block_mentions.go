@@ -52,18 +52,24 @@ func (f blockFence) line() string {
 }
 
 // blockCarry is what the readers of a document's text carry into one top-level block from the
-// blocks before it: the fenced code block open at its start, and whether the front matter the
-// document's first block opened is still open there, which no later `---` has closed
-// (frontMatterEnd). The zero blockCarry is a block that reads its own bytes as the document reads
-// them, which is every block of almost every document.
+// blocks before it: the fenced code block open at its start, as each reader reads one, and
+// whether the front matter the document's first block opened is still open there, which no later
+// `---` has closed (frontMatterEnd). The two readers keep a fence each, since they read a closed
+// first front matter apart: the mention scan (text.Mentions) reads `~~~` inside
+// `---\n~~~\n---` as a fence it carries on to the document's end, while QuestionBlocks reads no
+// line of front matter as markdown and finds the ask right after it. So fence is the mention
+// scan's and questionFence the question reader's, each read by that reader's own rules. The zero
+// blockCarry is a block that reads its own bytes as the document reads them, which is every block
+// of almost every document.
 type blockCarry struct {
-	fence       blockFence
-	frontMatter bool
+	fence         blockFence
+	questionFence blockFence
+	frontMatter   bool
 }
 
 // carries reports whether the scan carries anything into the block.
 func (c blockCarry) carries() bool {
-	return c.fence.open() || c.frontMatter
+	return c.fence.open() || c.questionFence.open() || c.frontMatter
 }
 
 // mentionText is the bytes text.Mentions reads of the top-level block whose own bytes are own,
@@ -84,9 +90,9 @@ func (c blockCarry) mentionText(own string) (string, int) {
 // first where the block opens the document: the block's bytes behind the `---` of front matter the
 // document opened and nothing has closed, which keeps a container from opening at the document's
 // level and which a `---` of this block's own closes here as it closes it there; behind the
-// opening line of a fence open at the block's start, which hides what the block would otherwise
-// declare; and behind a blank line where the block's own first line would open front matter, which
-// only the document's first block does.
+// opening line of a fence the question reader holds open at the block's start (questionFence),
+// which hides what the block would otherwise declare; and behind a blank line where the block's
+// own first line would open front matter, which only the document's first block does.
 func (c blockCarry) questionText(own string, first bool) string {
 	prefix := ""
 	switch {
@@ -95,8 +101,8 @@ func (c blockCarry) questionText(own string, first bool) string {
 	case !first && frontMatterFence(firstLine(own)):
 		prefix = "\n"
 	}
-	if c.fence.open() {
-		prefix += c.fence.line() + "\n"
+	if c.questionFence.open() {
+		prefix += c.questionFence.line() + "\n"
 	}
 	if prefix == "" {
 		return own
@@ -105,13 +111,15 @@ func (c blockCarry) questionText(own string, first bool) string {
 }
 
 // after is what the readers carry out of the top-level block whose own bytes are own, first where
-// it opens the document, which they entered in c. A block holding no fence run leaves the code
-// state as it found it, so only a block that may open or close a fence is read for one.
+// it opens the document, which they entered in c. A block holding no fence run leaves each code
+// state as it found it, so only a block that may open or close a fence is read for one, by each
+// reader from the text it reads of the block.
 func (c blockCarry) after(own string, first bool) blockCarry {
-	out := blockCarry{fence: c.fence, frontMatter: frontMatterAfter(own, first, c.frontMatter)}
+	out := blockCarry{fence: c.fence, questionFence: c.questionFence, frontMatter: frontMatterAfter(own, first, c.frontMatter)}
 	if holdsFenceRun(own) {
 		scan, _ := c.mentionText(own)
 		out.fence = fenceLeftOpen(scan)
+		out.questionFence = questionFenceLeftOpen(c.questionText(own, first))
 	}
 	return out
 }

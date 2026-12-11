@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"math/rand/v2"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -48,6 +49,10 @@ func TestCarryStreamEqualsTheWholeRender(t *testing.T) {
 	second.Attrs.BlockID = Some("q2")
 	duplicate.Children[0].Children = append(duplicate.Children[0].Children, first, second)
 	duplicate.Children = append(duplicate.Children, paragraphOf(textOf("A literal [^n] reference.")))
+	rawIDs := parsedTree(t, decision)
+	rawIDs.Children[0].Attrs.BlockID = Some("decision\x00id")
+	_, rawReadings := TypedContent(rawIDs.Children[0])
+	rawReadings[0].Attrs.BlockID = Some("reading\x00id")
 	rows = append(rows, editCostShape{name: "two removable definitions of one label in one block", tree: duplicate})
 	var generated strings.Builder
 	for index := range 12 {
@@ -57,10 +62,45 @@ func TestCarryStreamEqualsTheWholeRender(t *testing.T) {
 	rows = append(rows, editCostShape{name: "generated changing answer sets", tree: parsedTree(t, generated.String())})
 	checked, guarded := 0, 0
 	random := rand.New(rand.NewPCG(1729, 41))
+	type typedInput struct {
+		Type     string
+		Attrs    Attrs
+		Readings []string
+		Ask      *Node
+	}
+	typedInputs := func(tree *Node) []typedInput {
+		var inputs []typedInput
+		Walk(tree, func(node *Node) bool {
+			if node.Type != "decision" && !TypeWaitsOnPerson(node.Type) {
+				return true
+			}
+			input := typedInput{Type: node.Type, Attrs: node.Attrs}
+			// The typed-node index keys ids with NUL replaced by U+FFFD (refs.TypedBlockID).
+			if id, held := input.Attrs.BlockID.Get(); held {
+				input.Attrs.BlockID = Some(nulAsReplacement(id))
+			}
+			_, admitted := TypedContent(node)
+			for _, reading := range admitted {
+				if reading.Type == "reading" {
+					input.Readings = append(input.Readings, nulAsReplacement(reading.ID()))
+				}
+			}
+			if TypeWaitsOnPerson(node.Type) {
+				input.Ask = carryAskFacts(node)
+				input.Ask.Attrs = input.Attrs
+			}
+			inputs = append(inputs, input)
+			return true
+		})
+		return inputs
+	}
 	for _, row := range rows {
 		text, offsets, layout, err := RenderWithLayout(row.tree)
 		if err != nil {
 			t.Fatalf("%s render: %v", row.name, err)
+		}
+		if got, want := typedInputs(layout.TypedFactsTree()), typedInputs(row.tree); !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: recorded typed inputs %#v, whole-tree inputs %#v", row.name, got, want)
 		}
 		var asks []string
 		unmarked := map[string]struct{}{}
@@ -107,13 +147,22 @@ func TestCarryStreamEqualsTheWholeRender(t *testing.T) {
 					for _, id := range carryTypedIDs(neutral) {
 						ids[id] = struct{}{}
 					}
-					if !maps.Equal(ids, got.Typed) {
-						t.Fatalf("%s mask=%d: typed ids %v, want %v", row.name, mask, got.Typed, ids)
+					if typed := got.TypedIDs(); !maps.Equal(ids, typed) {
+						t.Fatalf("%s mask=%d: typed ids %v, want %v", row.name, mask, typed, ids)
 					}
 					checked++
 				}
 			}
 		}
+	}
+	// A render normalises raw ids too; the typed facts must retain the same keys the index
+	// derives directly from a live tree, including its admitted reading ids.
+	_, _, rawLayout, err := RenderWithLayout(rawIDs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := typedInputs(rawLayout.TypedFactsTree()), typedInputs(rawIDs); !reflect.DeepEqual(got, want) {
+		t.Fatalf("normalised typed inputs %#v, whole-tree inputs %#v", got, want)
 	}
 	t.Logf("%d corpus and counterexample shapes, %d exact streams, %d existing whole-path guards", len(rows), checked, guarded)
 	// Deliberately unrelated piece boundaries exercise the two-cursor comparison itself.

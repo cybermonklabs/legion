@@ -374,9 +374,11 @@ func askBlockNodeOf(node *pmdoc.Node, id string) *pmdoc.Node {
 }
 
 // spliceStrippedBlocks is rendered with each block of stripped written again in its place, by
-// pmdoc.Layout.Splice, which writes exactly the bytes a whole render of the new document writes
-// and reads no block the change leaves alone. A splice the layout declines leaves the version to
-// a whole render of the stripped tree, as the base renders it.
+// pmdoc.Layout.AgentSplice, which writes exactly the bytes a whole render of the new document
+// writes, reads no block the change leaves alone, and declines as an agent edit's splice
+// declines, a document holding a block the narrowed verbatim-text rule flags among them. A
+// splice the layout declines leaves the version to a whole render of the stripped tree, as the
+// base renders it.
 func spliceStrippedBlocks(rendered renderedTree, stripped map[int]*pmdoc.Node) (renderedTree, error) {
 	tree := strippedTree(rendered.tree, stripped)
 	if rendered.layout == nil {
@@ -390,7 +392,7 @@ func spliceStrippedBlocks(rendered renderedTree, stripped map[int]*pmdoc.Node) (
 		}
 		runs = pmdoc.AppendBlockRun(runs, edit, 1)
 	}
-	markdown, offsets, layout, ok := rendered.layout.Splice(rendered.markdown, rendered.offsets, runs, func(index int) (*pmdoc.Node, error) {
+	markdown, offsets, layout, ok, _, _ := rendered.layout.AgentSplice(rendered.markdown, rendered.offsets, runs, func(index int) (*pmdoc.Node, error) {
 		block := tree.Children[index]
 		if block.Unfilled() {
 			// The splice reads a block beyond the ones the strip changed only where a guard asks

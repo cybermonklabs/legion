@@ -18,8 +18,13 @@ package docs
 //	  "document_token": "<the version row's own document_token>",
 //	  "outcome_changed": true, "outcome_token": "<EditOutcome.Token>",
 //	  "outcome_token_json": "<the post-edit tree's TokenJSON bytes>",
-//	  "read_back": {"applied": 1, "unchanged": [], "written": "...", "added_ask_blocks": []}
+//	  "read_back": {"applied": 1, "unchanged": [], "written": "...", "added_ask_blocks": []},
+//	  "tasks_done": 1, "tasks_total": 2, "tasks_version": 2
 //	}
+//
+// The task columns are the issue's stored task progress after the edit, read for a shape that is
+// its issue's primary document, the one document whose version writes that progress
+// (RecordTaskProgress), and null for every other shape.
 //
 // The ids: each shape is seeded through pmdoc.ParseWithBlockIDs with a generator of its own that
 // mints `seed-%08d` from 1, so both trees seed the same ids; the edits mint from
@@ -79,6 +84,9 @@ type replayRow struct {
 	OutcomeToken     string          `json:"outcome_token"`
 	OutcomeTokenJSON string          `json:"outcome_token_json"`
 	ReadBack         json.RawMessage `json:"read_back"`
+	TasksDone        *int            `json:"tasks_done"`
+	TasksTotal       *int            `json:"tasks_total"`
+	TasksVersion     *int            `json:"tasks_version"`
 }
 
 // replayReadBack is the read-back column: what ApplyOps answered beside its token.
@@ -103,6 +111,9 @@ type replayShape struct {
 	// inject writes an element this build reads and cannot create into the stored document
 	// (InjectUnknownElementForTest), as a newer build's write leaves one.
 	inject bool
+	// primary makes each row's document its issue's primary document, whose versions write the
+	// issue's task progress, which the row reads after its edit (replayRow's task columns).
+	primary bool
 	// prepare is what the shape's row does to the stored document before its edit: an anchored
 	// comment to orphan, a version stored under another renderer.
 	prepare func(t *testing.T, service *Service, artifactID string)
@@ -317,7 +328,26 @@ func (r *replayRun) row(t *testing.T, shape replayShape, edit replayEdit, room s
 		row.VersionTokenJSON = row.OutcomeTokenJSON
 		r.holdDigest(t, row.DocumentToken, row.VersionTokenJSON, fmt.Sprintf("version %d's document_token", number), shape, edit, room)
 	}
+	if shape.primary {
+		row.TasksDone, row.TasksTotal, row.TasksVersion = r.taskProgress(t)
+		if number := r.versionNumber(t, artifactID); row.VersionMade && (row.TasksVersion == nil || *row.TasksVersion != number) {
+			t.Fatalf("the issue's task progress of %s %s %s names version %v, and the edit wrote version %d", shape.name, edit.name, room, row.TasksVersion, number)
+		}
+	}
 	r.write(t, row)
+}
+
+// taskProgress is the task progress the run's issue stores (RecordTaskProgress): its task items,
+// the checked ones and the version of its primary document they were counted from, each nil
+// where the issue stores none.
+func (r *replayRun) taskProgress(t *testing.T) (done, total, version *int) {
+	t.Helper()
+	if err := r.database.Pool.QueryRow(context.Background(), `
+		select tasks_done, tasks_total, tasks_version from issues where key = 'REPLAY-1'
+	`).Scan(&done, &total, &version); err != nil {
+		t.Fatalf("read the replay issue's task progress: %v", err)
+	}
+	return done, total, version
 }
 
 // holdDigest fails the row unless digest is the digest of its own bytes, so no line the verdict
@@ -372,11 +402,20 @@ func (r *replayRun) document(t *testing.T, shapeOf replayShape, seed *pmdoc.Node
 		update = replayCrafted(t, shape, update, shapeOf.craft)
 	}
 	var artifactID string
+	if shapeOf.primary {
+		// One document of an issue is its primary one: the row's own document takes the place
+		// of the one an earlier row of the shape made primary.
+		if _, err := r.database.Pool.Exec(ctx, `
+			update artifacts set is_primary = false where issue_key = 'REPLAY-1' and is_primary
+		`); err != nil {
+			t.Fatalf("free the replay issue's primary document for %s: %v", shape, err)
+		}
+	}
 	if err := r.database.Pool.QueryRow(ctx, `
 		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-		values ('REPLAY-1', 'REPLAY', $1, 'replay.md', 'doc', false, '{"kind":"user","id":"alice"}')
+		values ('REPLAY-1', 'REPLAY', $1, 'replay.md', 'doc', $2, '{"kind":"user","id":"alice"}')
 		returning id::text
-	`, fmt.Sprintf("replay-%d", r.documents)).Scan(&artifactID); err != nil {
+	`, fmt.Sprintf("replay-%d", r.documents), shapeOf.primary).Scan(&artifactID); err != nil {
 		t.Fatalf("create the document of %s: %v", shape, err)
 	}
 	if _, err := NewPgVersioned(r.database).AppendUpdate(ctx, artifactID, update); err != nil {
@@ -927,6 +966,22 @@ func replayNamedShapes() []replayShape {
 				return []replayEdit{{
 					name:      "edit-under-the-empty-paragraph",
 					ops:       []model.EditOp{{Op: "replace", Find: "holds the words", With: "now holds the words", Occurrence: &first}},
+					mustApply: true,
+				}}
+			},
+		},
+		{
+			// A primary document holding task items beside a paragraph whose inline html the
+			// writer rule marks and which reads back at its place, so the narrowed rule splices
+			// the edit that checks a task item: the issue's task progress reaches the edit's
+			// version, as the base's whole render records it.
+			name:     "named/primary-tasks-beside-inline-html",
+			markdown: "- [ ] first task\n- [ ] second task\n\nA paragraph beside <span>x</span> here.\n",
+			primary:  true,
+			edits: func(*pmdoc.Node) []replayEdit {
+				return []replayEdit{{
+					name:      "check-a-task",
+					ops:       []model.EditOp{{Op: "replace", Find: "- [ ] first task", With: "- [x] first task"}},
 					mustApply: true,
 				}}
 			},

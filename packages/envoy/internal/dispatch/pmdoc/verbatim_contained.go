@@ -9,87 +9,60 @@ import (
 	extensionast "github.com/yuin/goldmark/extension/ast"
 )
 
-// The narrowed reading of verbatim text keeps the writer rule (VerbatimTextCause): a block holding a front-matter node's
-// text, an inline HTML node's value, an attribute the renderer writes as it stands or a code
-// span across lines. The narrowing asks one thing more of such a block before it declines an
-// edit's splice: whether its own rendering, read at its place in the document with the footnote
-// labels the blocks' own parses define and together with the block that follows it, is refused,
-// does not read back as the block as written, or changes how the following block reads. A block
-// whose text written as it stands reads back so changes how no other block reads, and takes the
-// splice.
+// The narrowed rule of R1's seventh case. The trigger stays the writer rule (VerbatimTextCause): a
+// block holding a front-matter node's text, an inline HTML node's value, an attribute the renderer
+// writes as it stands or a code span across lines. The narrowing asks one thing more of such a
+// block before it declines an agent edit's splice: whether its own rendering, read at its place in
+// the document with the footnote labels the blocks' own parses define and together with the block
+// that follows it, is refused, does not read back as the block as written, or changes how the
+// following block reads (pairDeclines). A block whose text written as it stands reads back so
+// changes how no other block reads, and takes the splice; one that does not is flagged
+// (blockVerbatimText), and an agent edit of a document holding a flagged block renders whole.
 //
 // The block that follows is read with it because a start of a block of HTML of kinds 1, 2, 3, 4
 // and 5 outlives a blank line (HTMLBlockStartOutlivingABlankLine): an open `<pre>`, `<script>`,
 // `<style>` or `<textarea>` tag, an unclosed `<!--`, `<?`, `<!` and a letter, or `<![CDATA[`
 // takes every line up to its own end marker, so a block holding one can read back by itself and
 // still swallow the block after it. The document's last block has no follower and is read by
-// itself.
+// itself. An empty paragraph renders as nothing, so the follower is the next block that renders a
+// byte.
 //
-// Nothing here decides a splice: the flag the layout keeps for a block is the writer rule of P7
-// alone, and these two functions serve the measurement, which posts the share of a window's
-// agent edits the narrowed flag would hold (`envoy-dispatch agent-edit-share`, the plan's
-// section 19). The layout's own narrowed bit is built from this same per-block compare, so the
-// diagnostic and the splice read one rule.
+// The layout decides the flag where it renders a block: a whole render for every block it marks
+// (Layout.measure), a splice for each marked block it renders, for each kept marked block whose
+// follower the splice changed, which it reads again from its retained rendering and its retained
+// node as written, and for a kept block whose place as the document's first the splice changed
+// (splicer.decide). Two places keep the rule of P7, since the parse of a block alone cannot see
+// them: a front-matter node after any other block is flagged always, its `---` reading there as a
+// rule and its lines as markdown, and a first one that the parser does not read whole as closed
+// front matter opens front matter its own bytes leave open, under which no block reads as its own
+// bytes alone: such a document is read whole (Layout.flagFromTheWholeParse) and takes no splice.
 //
-// A state of that measurement comes in one of two readings, and each has its function here:
+// Two footnote labels that the parser reads as one are R1's first case, not the seventh, so no
+// block is flagged for them: the layout records them (Layout.folded) and takes no splice of such
+// a document either.
 //
-//   - NarrowedVerbatimBlocks, for a state read as the tree it stands as: the tree is rendered,
-//     and each block the writer rule marks is read at its place in that rendering;
-//   - NarrowedMarkdownBlocks, for a state read only as the stored markdown of the version
-//     standing at its cursor: that markdown's parse is rendered again, and a block the writer
-//     rule marks whose bytes the new rendering changes is marked.
-//
-// Two footnote labels that the parser reads as one are R1's first case, not the seventh, so
-// neither function marks a block for them: each answers them apart, and the measurement counts
-// the documents and requests that hold them outside the seventh case's share.
+// The measurement reads the same rule: NarrowedVerbatimBlocks for a state read as the tree it
+// stands as, which is the layout's own flag, and NarrowedMarkdownBlocks for a state read only as
+// the stored markdown of the version standing at its cursor.
 
 // NarrowedVerbatimBlocks is the top-level blocks of tree that the narrowed flag marks, ascending,
 // whether the blocks' parses define two footnote labels that the parser reads as one, and the
 // refusal of the render that reads them, which leaves a state of the measurement uncertain.
 //
-// It renders tree (RenderWithLayout) and reads each top-level block's bytes at that block's place
-// in the rendering, on the read-back budget: the document's first block as the document's start,
-// every other with front-matter recognition off, with a stand-in definition of each label the
-// blocks' own parses define, written from the label's own source bytes, which the renderer wrote
-// and no reader re-escapes. Each marked block is read together with the block that follows it,
-// from the marked block's start through the follower's end, and is marked where that parse is
-// refused, where the marked block's own nodes do not read back as the block as written
-// (readDifference, nothing skipped but what the renderer never writes), or where the follower's
-// nodes differ from the nodes it makes read by itself at its place. The document's last block,
-// and one the render wrote nothing for a follower of, is read by itself.
-//
-// A front-matter node keeps the rule P7 gives it, since the parse of a block alone cannot see
-// what the document's own parse makes of it: a first one is marked unless closed front matter
-// covers its whole rendering, where the writer rule marks it not at all (closedFrontMatter),
-// and one after any other block is marked always. The compare says as much of a later one, whose
-// `---` reads there as a rule and whose later lines read as markdown, but of the first it says
-// nothing: a read-back compares a front-matter node's kind and not its text (selfDifference
-// reads a textblock's text alone), where the whole parse reads that text on to whatever line
-// closes it.
-//
-// Where tree's first block opens front matter that its own bytes leave open - a first
-// front-matter node the parser does not read whole, or a leading rule the renderer wrote `---` -
-// which blocks lie inside that front matter, and so which definitions stand, can change through
-// any later block's line, and no block reads as its own bytes alone. Such a document is read
-// whole instead: its labels, its folded answer and its marks come from the whole ParseRendering
-// of the rendering, which consumes the front matter to whatever line closes it. Where that whole
-// parse is refused, every block the writer rule marks is marked, since none of them reads back.
+// It is the layout's own answer (RenderWithLayout): each block the layout flags
+// (blockVerbatimText) and the labels it records folded (Layout.folded), so the diagnostic and an
+// agent edit's splice read one rule.
 func NarrowedVerbatimBlocks(tree *Node) (blocks []int, folded bool, err error) {
-	markdown, _, layout, err := RenderWithLayout(tree)
+	_, _, layout, err := RenderWithLayout(tree)
 	if err != nil {
 		return nil, false, err
 	}
-	written := asWritten(tree)
-	if len(layout.ends) != len(written.Children) {
-		return nil, false, fmt.Errorf("the render recorded %d blocks of a document of %d", len(layout.ends), len(written.Children))
+	for index, flags := range layout.flags {
+		if flags&blockVerbatimText != 0 {
+			blocks = append(blocks, index)
+		}
 	}
-	if len(written.Children) == 0 {
-		return nil, false, nil
-	}
-	if opensFrontMatterItLeavesOpen(written.Children[0], markdown) {
-		return narrowedByTheWholeParse(markdown, written, layout)
-	}
-	return narrowedByTheBlocks(markdown, written, layout)
+	return blocks, layout.folded, nil
 }
 
 // NarrowedMarkdownBlocks is the round-trip reading of markdown, the stored rendering M of one
@@ -143,107 +116,55 @@ func NarrowedMarkdownBlocks(markdown string) (blocks []int, folded bool, err err
 	return blocks, folded, nil
 }
 
-// narrowedByTheBlocks is NarrowedVerbatimBlocks for a document whose blocks each read as their
-// own bytes at their own place: every block's parse reports the labels its footnote definitions
-// define, which fixes the document's label set, and then each block the writer rule marks is
-// read with the stand-ins of that set, together with the block that follows it, and compared
-// with the block as written (narrowedReading.declines).
-func narrowedByTheBlocks(markdown string, written *Node, layout *Layout) ([]int, bool, error) {
-	reading, labels := readNarrowed(markdown, layout, len(written.Children))
-	var blocks []int
-	for index, block := range written.Children {
-		if VerbatimTextCause(block, index == 0) == "" {
-			continue
-		}
-		// A front-matter node the writer rule marks keeps P7's own rule, which the compare
-		// cannot stand in for: see NarrowedVerbatimBlocks.
-		if block.Type == "frontmatter" {
-			blocks = append(blocks, index)
-			continue
-		}
-		if reading.declines(block, index) {
-			blocks = append(blocks, index)
+// followerOf is the top-level block the narrowed rule reads block index of l's rendering together
+// with: the next block whose rendering holds a byte, or -1 where none follows. An empty paragraph
+// renders as nothing, so the line after the blank lines around it is the next such block's.
+func (l *Layout) followerOf(index int) int {
+	for next := index + 1; next < len(l.ends); next++ {
+		if int(l.ends[next]) > l.start(next) {
+			return next
 		}
 	}
-	return blocks, foldedLabels(labels), nil
+	return -1
 }
 
-// narrowedReading is one document's rendering read for the narrowed flag: the bytes the render
-// wrote, the layout that recorded them, and each top-level block read by itself at its place,
-// which the compare of a marked block holds the block after it to.
-type narrowedReading struct {
-	markdown string
-	layout   *Layout
-	// blocks is how many top-level blocks the document holds, which is how many the layout
-	// recorded.
-	blocks int
-	// alone holds each block's nodes read by itself at its place with no stand-in definition, and
-	// refused whether that parse was refused.
-	alone   [][]*Node
-	refused []bool
-	// standIns is a definition of each label the blocks' own parses define, written after a
-	// block's bytes so that a call in them reads as the document reads it.
-	standIns string
+// declinesAt reports whether block, the top-level block index of l's document as written, which
+// the writer rule marks, declines an agent edit's splice under the narrowed rule: a later
+// front-matter node always (P7's own rule, whose `---` reads as a rule there), and any other block
+// where pairDeclines says so of its rendering, read from markdown, l's rendering, with its
+// follower (followerOf) and keys, the keys of the labels the document's blocks' parses define.
+func (l *Layout) declinesAt(block *Node, markdown []byte, index int, keys FootnoteLabelKeys) bool {
+	if block.Type == "frontmatter" {
+		return true
+	}
+	start := l.start(index)
+	follower := l.followerOf(index)
+	if follower < 0 {
+		return pairDeclines(block, string(markdown[start:l.ends[index]]), 0, index == 0, keys)
+	}
+	return pairDeclines(block, string(markdown[start:l.ends[follower]]), l.start(follower)-start, index == 0, keys)
 }
 
-// readNarrowed reads each of the count top-level blocks of markdown, the rendering layout was
-// recorded with, by itself at its place, and answers that reading and the labels the blocks' own
-// footnote definitions define, as their source bytes spell them.
-func readNarrowed(markdown string, layout *Layout, count int) (*narrowedReading, []string) {
-	reading := &narrowedReading{
-		markdown: markdown, layout: layout, blocks: count,
-		alone: make([][]*Node, count), refused: make([]bool, count),
-	}
-	var labels []string
-	for index := range count {
-		nodes, _, defined, err := readBlockAtItsPlace(blockBytes(markdown, layout, index), index == 0, "")
-		reading.alone[index], reading.refused[index] = nodes, err != nil
-		labels = appendUnheldLabels(labels, defined)
-	}
-	reading.standIns = standInDefinitions(labels)
-	return reading, labels
-}
-
-// aloneAt is the nodes block index makes read by itself at its place, and whether that parse was
-// refused. A block whose bytes hold no `[^` is answered from the first pass, since a stand-in
-// definition changes only a call; a first block that is closed front matter is read with no
-// stand-in at all, since the writer rule marks no such block and the label pass writes none.
-func (r *narrowedReading) aloneAt(index int) ([]*Node, bool) {
-	own := blockBytes(r.markdown, r.layout, index)
-	if r.standIns == "" || !strings.Contains(own, "[^") {
-		return r.alone[index], r.refused[index]
-	}
-	nodes, _, _, err := readBlockAtItsPlace(own, index == 0, r.standIns)
-	return nodes, err != nil
-}
-
-// declines reports whether block, the top-level block index of the document as it was written and
-// one the writer rule marks, declines an edit's splice under the narrowed rule: its rendering,
-// read at its place from its own start through the end of the block that follows it, is refused,
-// the marked block's own nodes do not read back as the block as written, or the following block's
-// nodes differ from the ones it makes read by itself at its place. The document's last block, and
-// one whose follower the render wrote nothing for, has no follower to read and is read by itself.
-func (r *narrowedReading) declines(block *Node, index int) bool {
-	own := blockBytes(r.markdown, r.layout, index)
-	bytes, next := own, index+1
-	follows := next < r.blocks && blockBytes(r.markdown, r.layout, next) != ""
-	if follows {
-		bytes = r.markdown[r.layout.start(index):r.layout.ends[next]]
-	}
-	standIns := ""
-	if r.standIns != "" && strings.Contains(bytes, "[^") {
-		standIns = r.standIns
-	}
-	nodes, starts, _, err := readBlockAtItsPlace(bytes, index == 0, standIns)
+// pairDeclines is the narrowed rule's compare of one marked block: pair is the bytes the render
+// wrote for it, and where followerStart is not 0, the separator and the bytes of the block after it,
+// which start there. It reads pair at the block's place (first saying it opens the document) on
+// the read-back budget, which holds no element limit, so the growth guard stops no read of it,
+// with a stand-in definition of each label of keys the bytes call (blockStandIns), and declines
+// where that parse is refused, where the block's own nodes do not read back as block as written
+// (readDifference, nothing skipped but what the renderer never writes), or where the follower's
+// nodes differ from the nodes it makes read by itself at its place.
+func pairDeclines(block *Node, pair string, followerStart int, first bool, keys FootnoteLabelKeys) bool {
+	nodes, starts, _, err := readBlockAtItsPlace(pair, first, blockStandIns(pair, keys))
 	if err != nil {
 		return true
 	}
-	if follows {
-		// The follower's bytes begin after the marked block's and the blank line between them,
-		// counted in the source the parse read, which writes U+0000 as U+FFFD.
-		mine := nodesBefore(nodes, starts, len(nulAsReplacement(own))+len("\n\n"))
-		alone, refused := r.aloneAt(next)
-		if refused || readDifference(blocksAlone(alone), blocksAlone(nodes[len(mine):]), skip{}) != "" {
+	if followerStart > 0 {
+		follower := pair[followerStart:]
+		// The follower's nodes begin at its own bytes, counted in the source the parse read, which
+		// writes U+0000 as U+FFFD.
+		mine := nodesBefore(nodes, starts, len(nulAsReplacement(pair[:followerStart])))
+		alone, _, _, err := readBlockAtItsPlace(follower, false, blockStandIns(follower, keys))
+		if err != nil || readDifference(blocksAlone(alone), blocksAlone(nodes[len(mine):]), skip{}) != "" {
 			return true
 		}
 		nodes = mine
@@ -251,28 +172,28 @@ func (r *narrowedReading) declines(block *Node, index int) bool {
 	return readDifference(blockAlone(block), blocksAlone(nodes), skip{}) != ""
 }
 
-// narrowedByTheWholeParse is NarrowedVerbatimBlocks for a document whose first block opens front
-// matter that its own bytes leave open: the whole rendering is parsed once, its top-level nodes
-// are grouped by the block whose bytes each starts in, and each block the writer rule marks is
-// compared with its own group. A refused parse marks every block the rule marks.
-func narrowedByTheWholeParse(markdown string, written *Node, layout *Layout) ([]int, bool, error) {
-	groups, labels, err := wholeRenderingBlocks(markdown, layout)
-	var blocks []int
+// flagFromTheWholeParse flags the blocks of written, a document whose first block opens front
+// matter its own bytes leave open, from the whole parse of markdown, its rendering: which blocks
+// lie inside that front matter, and so which definitions stand, can change through any later
+// block's line, so no block reads as its own bytes alone. Each block the writer rule marks is
+// flagged where it is a front-matter node, where the whole parse is refused, or where the nodes
+// that parse groups under it (renderingGroups) do not read back as it was written. It answers the
+// labels the whole parse defines, as their source bytes spell them, or, where it is refused, the
+// labels goldmark's reading of the source finds.
+func (l *Layout) flagFromTheWholeParse(written *Node, markdown string) []string {
+	groups, labels, err := renderingGroups(markdown, l)
+	if err != nil {
+		labels = renderingSourceLabels(markdown)
+	}
 	for index, block := range written.Children {
 		if VerbatimTextCause(block, index == 0) == "" {
 			continue
 		}
-		// A front-matter node the writer rule marks keeps P7's own rule, which the compare
-		// cannot stand in for: see NarrowedVerbatimBlocks.
-		if block.Type == "frontmatter" {
-			blocks = append(blocks, index)
-			continue
-		}
-		if err != nil || readDifference(blockAlone(block), blocksAlone(groups[index]), skip{}) != "" {
-			blocks = append(blocks, index)
+		if block.Type == "frontmatter" || err != nil || readDifference(blockAlone(block), blocksAlone(groups[index]), skip{}) != "" {
+			l.flags[index] |= blockVerbatimText
 		}
 	}
-	return blocks, foldedLabels(labels), nil
+	return labels
 }
 
 // opensFrontMatterItLeavesOpen reports whether first, the first block of the document markdown is
@@ -280,19 +201,14 @@ func narrowedByTheWholeParse(markdown string, written *Node, layout *Layout) ([]
 // parser does not read whole as closed front matter, or a rule the renderer wrote `---`, which it
 // writes `***` wherever that opener would be misread (renderBlocks). Front matter opens on a
 // document's first line alone, so no later block opens any.
-func opensFrontMatterItLeavesOpen(first *Node, markdown string) bool {
+func opensFrontMatterItLeavesOpen(first *Node, markdown []byte) bool {
 	switch first.Type {
 	case "frontmatter":
 		return !closedFrontMatter(first)
 	case "hr":
-		return strings.HasPrefix(markdown, "---")
+		return len(markdown) >= 3 && string(markdown[:3]) == "---"
 	}
 	return false
-}
-
-// blockBytes is the bytes the render wrote for the top-level block index of markdown.
-func blockBytes(markdown string, layout *Layout, index int) string {
-	return markdown[layout.start(index):layout.ends[index]]
 }
 
 // blockAlone is the document one top-level block as written makes, which the block's own parse
@@ -337,32 +253,6 @@ func readBlockAtItsPlace(markdown string, first bool, standIns string) ([]*Node,
 	}
 	nodes := blockNodes(doc, starts, len(source))
 	return nodes, starts[:len(nodes)], labels, nil
-}
-
-// wholeRenderingBlocks is the whole parse of markdown, the rendering layout was recorded with, as
-// ParseRendering reads it: its top-level nodes grouped by the block whose bytes each one starts
-// in, as renderingGroups groups them, and the labels its footnote definitions define as their
-// source bytes spell them. A refused parse answers no group and the labels its blocks alone
-// define, which a reading of the source finds whatever conversion makes of them.
-func wholeRenderingBlocks(markdown string, layout *Layout) ([][]*Node, []string, error) {
-	var starts []int
-	var labels []string
-	tree, err := parseMarkdown(blockReader, markdown, fromStart, true, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int) {
-		starts = startsInMarkdown(sourceStarts(doc, root, rest), markdown)
-		labels = sourceFootnoteLabels(root)
-	})
-	if err != nil {
-		return nil, renderingSourceLabels(markdown), err
-	}
-	groups := make([][]*Node, len(layout.ends))
-	for index, child := range tree.Children {
-		block := 0
-		for block < len(groups)-1 && starts[index] > int(layout.ends[block]) {
-			block++
-		}
-		groups[block] = append(groups[block], child)
-	}
-	return groups, labels, nil
 }
 
 // renderingSourceLabels is the labels the footnote definitions of markdown's blocks define, as

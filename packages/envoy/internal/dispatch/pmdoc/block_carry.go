@@ -41,6 +41,9 @@ type CarryNode struct {
 	Ask                                     *Node
 	ClosesWithReadings, ServerAttrs, Marked bool
 	DropIDs, ReadingIDs, Defs               []string
+	// AdmittedReadings keeps only the direct trailing reading ids, as written. The typed-node
+	// index normalises those ids itself; ReadingIDs also includes typed descendants for carry.
+	AdmittedReadings []string
 }
 
 type carryVariant struct {
@@ -157,6 +160,9 @@ func carryNodes(node *Node, parent int, into []CarryNode) []CarryNode {
 		}
 		for _, reading := range readings {
 			fact.ReadingIDs = append(fact.ReadingIDs, carryTypedIDs(reading)...)
+			if reading.Type == "reading" {
+				fact.AdmittedReadings = append(fact.AdmittedReadings, reading.ID())
+			}
 		}
 		parent = len(into)
 		into = append(into, fact)
@@ -168,6 +174,51 @@ func carryNodes(node *Node, parent int, into []CarryNode) []CarryNode {
 		into = carryNodes(child, parent, into)
 	}
 	return into
+}
+
+// TypedFactsTree supplies the typed-node index's inputs in document preorder without reading
+// live blocks: decision attributes, ask wording for copied-answer matching, and each holder's
+// direct trailing readings. Attributes and wording are borrowed immutable render records.
+// This synthetic tree is for fact extraction only, not rendering or schema validation.
+func (l *Layout) TypedFactsTree() *Node {
+	holders, readings := 0, 0
+	for _, block := range l.carryUnits {
+		for _, fact := range block.unit.Nodes {
+			if fact.Type == "decision" || TypeWaitsOnPerson(fact.Type) {
+				holders++
+				readings += len(fact.AdmittedReadings)
+			}
+		}
+	}
+	tree := &Node{Type: "doc", Children: make([]*Node, 0, holders)}
+	nodes := make([]Node, holders+readings)
+	at := 0
+	for _, block := range l.carryUnits {
+		for _, fact := range block.unit.Nodes {
+			if fact.Type != "decision" && !TypeWaitsOnPerson(fact.Type) {
+				continue
+			}
+			node := &nodes[at]
+			at++
+			node.Type, node.Attrs = fact.Type, fact.Attrs
+			var content []*Node
+			if fact.Ask != nil {
+				content, _ = TypedContent(fact.Ask)
+			}
+			if len(content)+len(fact.AdmittedReadings) > 0 {
+				node.Children = make([]*Node, len(content)+len(fact.AdmittedReadings))
+				copy(node.Children, content)
+			}
+			for index, id := range fact.AdmittedReadings {
+				reading := &nodes[at]
+				at++
+				reading.Type, reading.Attrs.BlockID = "reading", Some(id)
+				node.Children[len(content)+index] = reading
+			}
+			tree.Children = append(tree.Children, node)
+		}
+	}
+	return tree
 }
 
 func carryDefinitions(node *Node) []string {
@@ -325,11 +376,44 @@ type carryPiece struct {
 
 func (p carryPiece) len() int { return len(p.text) + len(p.data) }
 
-// CarryStream is a rendering as borrowed pieces. Typed is the exact set of surviving typed ids.
+// CarryStream is a rendering as borrowed pieces. Its surviving typed ids are read only where a
+// caller asks for them (TypedIDs), once its pieces compare equal: a comparison that tells two
+// renderings apart builds no set of ids at all.
 type CarryStream struct {
 	pieces []carryPiece
 	Took   bool
-	Typed  map[string]struct{}
+	// typed borrows the caller's ids (CarryOptions.Typed), and offsets the rendering's offsets,
+	// which name them where the caller supplies none; removed is each id a case took out.
+	typed   map[string]struct{}
+	offsets []BlockOffset
+	removed map[string]struct{}
+}
+
+// TypedIDs is the exact set of the stream's surviving typed ids: the caller's ids, or the
+// typed blocks the offsets name, less each id a case took out. It answers the caller's own map
+// where no case took an id out of it, which the caller must then not modify, and a set of its own
+// otherwise.
+func (s CarryStream) TypedIDs() map[string]struct{} {
+	if s.typed != nil {
+		if len(s.removed) == 0 {
+			return s.typed
+		}
+		ids := maps.Clone(s.typed)
+		for id := range s.removed {
+			delete(ids, id)
+		}
+		return ids
+	}
+	ids := make(map[string]struct{})
+	for _, offset := range s.offsets {
+		if !IsTypedBlock(offset.Type) {
+			continue
+		}
+		if _, gone := s.removed[offset.ID]; !gone {
+			ids[offset.ID] = struct{}{}
+		}
+	}
+	return ids
 }
 
 // Equal compares windows across both piece lists. It assumes nothing about block or piece
@@ -557,7 +641,7 @@ func (unit *CarryUnit) rendered(key string, opts CarryOptions, labels footnoteLa
 // Yjs block and never renders a whole tree. The only document-wide work is scanning records and
 // comparing the output bytes. The offsets supply typed ids even when the live tree is sparse.
 func (l *Layout) CarryStream(text string, offsets []BlockOffset, opts CarryOptions) (CarryStream, error) {
-	stream := CarryStream{Typed: opts.Typed}
+	stream := CarryStream{typed: opts.Typed, offsets: offsets}
 	if l == nil || len(l.ends) == 0 {
 		return stream, fmt.Errorf("carry has no layout")
 	}
@@ -566,14 +650,6 @@ func (l *Layout) CarryStream(text string, offsets []BlockOffset, opts CarryOptio
 	}
 	if l.carryWholeCause != "" {
 		return stream, &CarryWholeError{Cause: l.carryWholeCause}
-	}
-	if stream.Typed == nil {
-		stream.Typed = make(map[string]struct{})
-		for _, offset := range offsets {
-			if IsTypedBlock(offset.Type) {
-				stream.Typed[offset.ID] = struct{}{}
-			}
-		}
 	}
 	removed := make(map[string]struct{})
 	var labels []string
@@ -679,12 +755,7 @@ func (l *Layout) CarryStream(text string, offsets []BlockOffset, opts CarryOptio
 		}
 		stream.variant(variant.text)
 	}
-	if len(removed) > 0 && opts.Typed != nil {
-		stream.Typed = maps.Clone(stream.Typed)
-	}
-	for id := range removed {
-		delete(stream.Typed, id)
-	}
+	stream.removed = removed
 	if survivors == 0 || survivors == 1 && l.flags[firstIndex]&blockEmptyParagraph != 0 {
 		stream.pieces = nil
 		return stream, nil

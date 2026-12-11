@@ -247,12 +247,16 @@ func editCostRefusalClass(err error) string {
 
 // editCostGuardedRow is one case of R1's list: the document the row edits, as markdown or as the
 // tree a row seeds whose table's spans the document must hold unpadded, and the operations sent
-// to it.
+// to it. splices says the row's document holds text the renderer writes as it stands that reads
+// back at its place, which the narrowed seventh case splices beside (the plan's section 19), and
+// cause names the one cause the head's whole render must record, "" where any cause will do.
 type editCostGuardedRow struct {
 	name     string
 	markdown string
 	tree     *pmdoc.Node
 	ops      []model.EditOp
+	splices  bool
+	cause    string
 }
 
 // room is the row's service, its document, and the tree the row's edit meets.
@@ -391,9 +395,6 @@ func editCostGuardedRows() []editCostGuardedRow {
 			{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Opening "}, {Type: "html", Attrs: pmdoc.Attrs{Core: pmdoc.HTMLAttrs{Value: pmdoc.Some("<!--")}}}, {Type: "text", Text: " paragraph."}}},
 			alpha(), bravo(),
 		}},
-		{"a link definition in a front-matter node, with a call after it", []*pmdoc.Node{
-			opening("Opening paragraph."), front("---\n[x]: https://example.com\n---"), calling("[x]"), bravo(),
-		}},
 		{"a front-matter node holding a list item, before a list", []*pmdoc.Node{
 			opening("Opening paragraph."), front("---\n- one\n---"), list(), alpha(), bravo(),
 		}},
@@ -402,10 +403,8 @@ func editCostGuardedRows() []editCostGuardedRow {
 		{"a footnote definition in a front-matter node, with a call after it", []*pmdoc.Node{
 			opening("Opening paragraph."), front("---\n[^n]: note\n---"), calling("[^n]"), bravo(),
 		}},
-		{"a code block whose language closes its own fence", []*pmdoc.Node{code("`\n~~~", "code"), alpha(), bravo()}},
 		{"a code block whose language opens a longer fence", []*pmdoc.Node{code("~`", "code"), alpha(), bravo()}},
 		{"a link whose title holds a fence opener", []*pmdoc.Node{linked("a\n~~~\nb"), alpha(), bravo()}},
-		{"a link whose title opens with a fence character", []*pmdoc.Node{linked("~note"), alpha(), bravo()}},
 		{"a code span whose text holds a fence opener", []*pmdoc.Node{
 			{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "a\n~~~\nb", Marks: []pmdoc.Mark{{Type: "inlineCode"}}}}},
 			alpha(), bravo(),
@@ -415,6 +414,71 @@ func editCostGuardedRows() []editCostGuardedRow {
 			name: verbatim.name,
 			tree: &pmdoc.Node{Type: "doc", Children: verbatim.blocks},
 			ops:  replaceAlpha,
+		})
+	}
+	// These shapes do not read back even before the edit. Remove the offending block by id:
+	// a clean repair exercises the original layout's guard, whereas an unrelated text edit
+	// must refuse the unchanged link-reference definition or broken code language.
+	for _, guarded := range []struct {
+		name   string
+		blocks []*pmdoc.Node
+		repair int
+	}{
+		{"a link definition in a front-matter node, with a call after it", []*pmdoc.Node{
+			opening("Opening paragraph."), front("---\n[x]: https://example.com\n---"), opening("A paragraph calls [x]."), alpha(), bravo(),
+		}, 1},
+		{"a code block whose language closes its own fence", []*pmdoc.Node{code("`\n~~~", "code"), alpha(), bravo()}, 0},
+	} {
+		guarded.blocks[guarded.repair].Attrs.BlockID = pmdoc.Some("verbatim-block")
+		rows = append(rows, editCostGuardedRow{
+			name: guarded.name,
+			tree: &pmdoc.Node{Type: "doc", Children: guarded.blocks},
+			ops:  []model.EditOp{{Op: "delete", Block: "verbatim-block"}},
+		})
+	}
+	// The narrowed seventh case (the plan's section 19): text written as it stands that reads
+	// back at its place, together with the block after it, changes how no other block reads, so
+	// the edit of the paragraph beside it splices; and each start of a block of HTML that
+	// outlives a blank line, at the start of a paragraph's line, which the reader refuses, keeps
+	// the whole render with the cause `verbatim text`, a row of its own for each start.
+	html := func(value string) *pmdoc.Node {
+		return &pmdoc.Node{Type: "html", Attrs: pmdoc.Attrs{Core: pmdoc.HTMLAttrs{Value: pmdoc.Some(value)}}}
+	}
+	midLine := func(inline *pmdoc.Node) *pmdoc.Node {
+		return &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Opening "}, inline, {Type: "text", Text: " paragraph."}}}
+	}
+	image := &pmdoc.Node{Type: "image", Attrs: pmdoc.Attrs{Core: pmdoc.ImageAttrs{Src: pmdoc.Some("https://example.com/i.png"), Alt: pmdoc.Some("alt"), Title: pmdoc.Some("~note")}}}
+	for _, readsBack := range []struct {
+		name  string
+		block *pmdoc.Node
+	}{
+		{"a paragraph holding a mid-line open tag", midLine(html("<span>"))},
+		{"a paragraph holding a mid-line close tag", midLine(html("</span>"))},
+		{"a paragraph holding a mid-line self-closing tag", midLine(html("<br/>"))},
+		{"a paragraph holding a mid-line closed comment", midLine(html("<!-- c -->"))},
+		{"a paragraph holding a code span across lines", midLine(&pmdoc.Node{Type: "text", Text: "a\nb", Marks: []pmdoc.Mark{{Type: "inlineCode"}}})},
+		{"a link whose title holds a line break", linked("a\nb")},
+		{"a link whose title opens with a fence character", linked("~note")},
+		{"an image whose title opens with a fence character", midLine(image)},
+		{"a code block whose language opens with a tilde", code("~x", "code")},
+	} {
+		rows = append(rows, editCostGuardedRow{
+			name:    "narrowed: " + readsBack.name,
+			tree:    &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{readsBack.block, alpha(), bravo()}},
+			ops:     replaceAlpha,
+			splices: true,
+		})
+	}
+	for _, start := range []struct{ kind, open string }{
+		{"kind 1", "<pre>"}, {"kind 1", "<script>"}, {"kind 1", "<style>"}, {"kind 1", "<textarea>"},
+		{"kind 2", "<!--"}, {"kind 3", "<?php"}, {"kind 4", "<!DOCTYPE html"}, {"kind 5", "<![CDATA[x"},
+	} {
+		opener := &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{html(start.open), {Type: "text", Text: " opening paragraph."}}}
+		rows = append(rows, editCostGuardedRow{
+			name:  fmt.Sprintf("narrowed: an html block start %s (%s) at a line's start", start.open, start.kind),
+			tree:  &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{opener, alpha(), bravo()}},
+			ops:   replaceAlpha,
+			cause: "verbatim text",
 		})
 	}
 	// The table cases: a render that spends exactly the span budget writes every cell, one that

@@ -1928,13 +1928,16 @@ func spannedTable(colspan, rowspan, rows int, text string) *Node {
 	return &Node{Type: "table", Children: children}
 }
 
-// verbatimShape is a document holding text the renderer writes as it stands, next to the block an
-// edit changes: the seventh case of the spec's R1 (the plan's P7), one row for each shape rounds 71
-// to 79 named.
+// verbatimShape is a document holding text the renderer writes as it stands that does not read
+// back at its place, next to the block an edit changes: the seventh case of the spec's R1 (the
+// plan's P7), one row for each shape rounds 71 to 79 named. roomDeclines says the document's
+// first block opens front matter its own bytes leave open, which no splice continues, the room's
+// included (the plan's section 19, the no-splice rule).
 type verbatimShape struct {
-	name   string
-	doc    *Node
-	edited int
+	name         string
+	doc          *Node
+	edited       int
+	roomDeclines bool
 }
 
 func verbatimShapes(t testing.TB) []verbatimShape {
@@ -1947,23 +1950,146 @@ func verbatimShapes(t testing.TB) []verbatimShape {
 	}
 	after := func() *Node { return paragraphOf(textOf("The paragraph after.")) }
 	return []verbatimShape{
-		{"a first front-matter node with no closing fence that a later rule closes", document(frontmatterOf("---\nx"), after(), &Node{Type: "hr"}, paragraphOf(textOf("Last."))), 1},
-		{"a first front-matter node with no opener", document(frontmatterOf("- one"), after()), 1},
-		{"a first front-matter node with text after its closing fence", document(frontmatterOf("---\nx\n---\nmore"), after()), 1},
-		{"a later front-matter node ---\\n~~~\\n---", document(paragraphOf(textOf("Intro.")), frontmatterOf("---\n~~~\n---"), after()), 2},
-		{"a front-matter node opening an unterminated <!--", document(paragraphOf(textOf("Intro.")), frontmatterOf("<!--"), after()), 2},
-		{"an inline html node ~~~", document(paragraphOf(html("~~~")), after()), 1},
-		{"an inline html node opening an unterminated <!--", document(paragraphOf(html("<!--")), after()), 1},
-		{"a front-matter node defining [x] before a paragraph holding [x]", document(paragraphOf(textOf("Intro.")), frontmatterOf("[x]: https://example.com"), paragraphOf(textOf("See [x] here."))), 2},
-		{"a front-matter node holding - one before a bullet list", document(paragraphOf(textOf("Intro.")), frontmatterOf("- one"), bulletList(false, listItem(false, paragraph("two")))), 2},
-		{"a front-matter node holding [^n]: note before a paragraph holding [^n]", document(paragraphOf(textOf("Intro.")), frontmatterOf("[^n]: note"), paragraphOf(textOf("See [^n] here."))), 2},
-		{"a code block whose language is `\\n~~~", document(codeBlockOf("`\n~~~", "x := 1"), after()), 1},
-		{"a code block whose language is ~`", document(codeBlockOf("~`", "x := 1"), after()), 1},
-		{"a link whose title is a\\n~~~\\nb", document(link("a\n~~~\nb"), after()), 1},
-		{"a link whose title is ~note", document(link("~note"), after()), 1},
-		{"a paragraph holding a code span a\\n~~~\\nb", document(paragraphOf(textOf("a\n~~~\nb", Mark{Type: "inlineCode"})), after()), 1},
+		{"a first front-matter node with no closing fence that a later rule closes", document(frontmatterOf("---\nx"), after(), &Node{Type: "hr"}, paragraphOf(textOf("Last."))), 1, true},
+		{"a first front-matter node with no opener", document(frontmatterOf("- one"), after()), 1, true},
+		{"a first front-matter node with text after its closing fence", document(frontmatterOf("---\nx\n---\nmore"), after()), 1, true},
+		{"a later front-matter node ---\\n~~~\\n---", document(paragraphOf(textOf("Intro.")), frontmatterOf("---\n~~~\n---"), after()), 2, false},
+		{"a front-matter node opening an unterminated <!--", document(paragraphOf(textOf("Intro.")), frontmatterOf("<!--"), after()), 2, false},
+		{"an inline html node ~~~", document(paragraphOf(html("~~~")), after()), 1, false},
+		{"an inline html node opening an unterminated <!--", document(paragraphOf(html("<!--")), after()), 1, false},
+		{"a front-matter node defining [x] before a paragraph holding [x]", document(paragraphOf(textOf("Intro.")), frontmatterOf("[x]: https://example.com"), paragraphOf(textOf("See [x] here."))), 2, false},
+		{"a front-matter node holding - one before a bullet list", document(paragraphOf(textOf("Intro.")), frontmatterOf("- one"), bulletList(false, listItem(false, paragraph("two")))), 2, false},
+		{"a front-matter node holding [^n]: note before a paragraph holding [^n]", document(paragraphOf(textOf("Intro.")), frontmatterOf("[^n]: note"), paragraphOf(textOf("See [^n] here."))), 2, false},
+		{"a code block whose language is `\\n~~~", document(codeBlockOf("`\n~~~", "x := 1"), after()), 1, false},
+		{"a code block whose language is ~`", document(codeBlockOf("~`", "x := 1"), after()), 1, false},
+		{"a link whose title is a\\n~~~\\nb", document(link("a\n~~~\nb"), after()), 1, false},
+		{"a paragraph holding a code span a\\n~~~\\nb", document(paragraphOf(textOf("a\n~~~\nb", Mark{Type: "inlineCode"})), after()), 1, false},
 	}
 }
+
+// readBackShapes is a document holding each probe value of the plan's section 19 that reads back
+// at its place, between two plain paragraphs, the last of which an edit changes: the writer rule
+// marks the probe's block and the narrowed rule clears it, so the agent edit splices. Among them
+// the row `a link whose title is ~note`, a one-line title, which the writer rule alone declined.
+func readBackShapes() []verbatimShape {
+	var shapes []verbatimShape
+	for _, probe := range narrowedReadBackProbes() {
+		shapes = append(shapes, verbatimShape{name: probe.what, doc: narrowedMiddle(probe.block), edited: 2})
+	}
+	return shapes
+}
+
+// htmlStartRow is a start of a block of HTML that outlives a blank line (kinds 1 to 5,
+// HTMLBlockStartOutlivingABlankLine): its kind, the value that opens it, and the inlines that
+// write it closed in the middle of a line of text, where no line opens a block of HTML.
+type htmlStartRow struct {
+	kind   int
+	open   string
+	closed []*Node
+}
+
+// htmlBlockStarts is each start of a block of HTML that outlives a blank line, a row of its own:
+// an open `<pre>`, `<script>`, `<style>` and `<textarea>` tag (kind 1), an unclosed `<!--` (2),
+// `<?` (3), `<!` and an ASCII letter, a DOCTYPE with no closing `>` (4), and `<![CDATA[` (5).
+func htmlBlockStarts() []htmlStartRow {
+	closedTag := func(tag string) []*Node {
+		return []*Node{narrowedHTML("<" + tag + ">"), textOf("x"), narrowedHTML("</" + tag + ">")}
+	}
+	return []htmlStartRow{
+		{1, "<pre>", closedTag("pre")},
+		{1, "<script>", closedTag("script")},
+		{1, "<style>", closedTag("style")},
+		{1, "<textarea>", closedTag("textarea")},
+		{2, "<!--", []*Node{narrowedHTML("<!-- c -->")}},
+		{3, "<?php", []*Node{narrowedHTML("<?x?>")}},
+		{4, "<!DOCTYPE html", []*Node{narrowedHTML("<!DOCTYPE html>")}},
+		{5, "<![CDATA[x", []*Node{narrowedHTML("<![CDATA[x]]>")}},
+	}
+}
+
+// htmlBlockStartRows is the splice decisions of each start of htmlBlockStarts: at the start of a
+// paragraph before another paragraph, alone and inside a list item, an edit of the paragraph
+// after it declines with the cause `verbatim text`; closed in the middle of a line of text, where
+// it reads back alone and with the paragraph after it, the same edit splices.
+func htmlBlockStartRows(t testing.TB, add func(name string, doc *Node, change blockChange, spliced bool) *spliceDecisionRow) {
+	t.Helper()
+	for _, start := range htmlBlockStarts() {
+		name := fmt.Sprintf("%s (kind %d)", start.open, start.kind)
+		opener := func() *Node { return paragraphOf(narrowedHTML(start.open), textOf(" after.")) }
+		alone := narrowedMiddle(opener())
+		add("html start "+name+" at the start of a paragraph", alone, editedAt(t, alone, 2), false).cause = wantVerbatimCause
+		item := narrowedMiddle(bulletList(false, listItem(false, opener())))
+		add("html start "+name+" at the start of a paragraph in a list item", item, editedAt(t, item, 2), false).cause = wantVerbatimCause
+		closed := narrowedMiddle(paragraphOf(append(append([]*Node{textOf("Before ")}, start.closed...), textOf(" after."))...))
+		add("html start "+name+" closed in the middle of a line", closed, editedAt(t, closed, 2), true)
+	}
+}
+
+// narrowedLabelRows is the splice decisions of the labels a block's parse defines: a paragraph A
+// that renders `[^n]: note` from a footnote reference and text, which defines n though no
+// footnote definition node does, and a paragraph B calling n beside a mid-line `<i>x</i>`, which
+// the writer rule marks. Read with the labels the blocks' parses define, B's call resolves at
+// its place as the whole parse resolves it, so B reads back and an edit of it splices; an edit of
+// A that keeps n splices, and one that stops A defining n declines as a footnote label removed;
+// the reverse, A spelling no colon and so defining nothing, declines as a label added once A's
+// edit writes the colon.
+func narrowedLabelRows(t testing.TB, add func(name string, doc *Node, change blockChange, spliced bool) *spliceDecisionRow) {
+	t.Helper()
+	caller := func() *Node {
+		return paragraphOf(textOf("See "), narrowedReference("n"), textOf(" beside "),
+			narrowedHTML("<i>"), textOf("x"), narrowedHTML("</i>"), textOf(" here."))
+	}
+	defining := func(note string) *Node { return paragraphOf(narrowedReference("n"), textOf(note)) }
+	doc := document(defining(": note"), caller(), paragraphOf(textOf("A last paragraph.")))
+	add("label case: an edit of the caller", doc, newBlockChanger(doc, "changed", "the caller edited").keep(1).
+		replace(paragraphOf(textOf("See "), narrowedReference("n"), textOf(" beside "), narrowedHTML("<i>"), textOf("x"), narrowedHTML("</i>"), textOf(" here, edited."))).done(), true)
+	add("label case: an edit of the definition that keeps n", doc, newBlockChanger(doc, "changed", "the definition edited").
+		replace(defining(": note, edited")).done(), true)
+	add("label case: an edit that stops the paragraph defining n", doc, newBlockChanger(doc, "changed", "the definition dropped").
+		replace(paragraphOf(textOf("No definition any more."))).done(), false).cause = wantLabelCause
+	reverse := document(defining(" note"), paragraphOf(textOf("See "), narrowedReference("n"), textOf(" here.")),
+		narrowedParagraph(narrowedHTML("<i>")))
+	add("label case: an edit that makes the paragraph define n", reverse, newBlockChanger(reverse, "changed", "the colon written").
+		replace(defining(": note")).done(), false).cause = wantLabelCause
+}
+
+// narrowedPredecessorRows is the splice decisions of the block before an edited, inserted or
+// deleted block, whose narrowed flag reads its new follower: a trailing paragraph opening a
+// `<pre>`, which the reader refuses, declines an appended paragraph; the same paragraph holding
+// the closed `Before <pre>x</pre> after.` reads back alone and with the appended paragraph, and
+// splices; a delete between an opening `<pre>` and a paragraph declines; and an in-place
+// replacement of a marked block's follower, an insert of a marked block before an unmarked one
+// and a delete between a marked block and its new follower splice, each equal to the whole render.
+func narrowedPredecessorRows(t testing.TB, add func(name string, doc *Node, change blockChange, spliced bool) *spliceDecisionRow) {
+	t.Helper()
+	intro := func() *Node { return paragraphOf(textOf("An intro paragraph.")) }
+	appended := paragraphOf(textOf("An appended paragraph."))
+	open := document(intro(), paragraphOf(narrowedHTML("<pre>"), textOf(" after.")))
+	add("predecessor: a paragraph appended after an open <pre>", open, newBlockChanger(open, "inserted", "a paragraph appended").keep(2).insert(appended).done(), false).cause = wantVerbatimCause
+	closed := document(intro(), paragraphOf(textOf("Before "), narrowedHTML("<pre>"), textOf("x"), narrowedHTML("</pre>"), textOf(" after.")))
+	add("predecessor: a paragraph appended after a closed <pre>", closed, newBlockChanger(closed, "inserted", "a paragraph appended").keep(2).insert(appended).done(), true)
+	between := document(paragraphOf(narrowedHTML("<pre>"), textOf(" after.")), paragraphOf(textOf("Between.")), paragraphOf(textOf("A last paragraph.")))
+	add("predecessor: a delete between an open <pre> and a paragraph", between, newBlockChanger(between, "deleted", "the middle deleted").keep(1).remove().done(), false).cause = wantVerbatimCause
+	marked := document(intro(), narrowedParagraph(narrowedHTML("<i>")), paragraphOf(textOf("The follower.")), paragraphOf(textOf("A last paragraph.")))
+	add("predecessor: the follower of a marked block replaced in place", marked, newBlockChanger(marked, "changed", "the follower replaced").keep(2).
+		replace(paragraphOf(textOf("The follower, replaced."))).done(), true)
+	add("predecessor: the follower of a marked block deleted", marked, newBlockChanger(marked, "deleted", "the follower deleted").keep(2).remove().done(), true)
+	add("predecessor: a block inserted after a marked block", marked, newBlockChanger(marked, "inserted", "a paragraph inserted").keep(2).
+		insert(paragraphOf(textOf("Inserted."))).done(), true)
+	plain := document(intro(), paragraphOf(textOf("Kept and unmarked.")), paragraphOf(textOf("A last paragraph.")))
+	add("predecessor: a marked block inserted before an unmarked one", plain, newBlockChanger(plain, "inserted", "a marked paragraph inserted").keep(1).
+		insert(paragraphOf(textOf("Before "), narrowedHTML("<i>"), textOf("x"), narrowedHTML("</i>"), textOf(" after."))).done(), true)
+	trailing := document(intro(), narrowedParagraph(narrowedHTML("<i>")))
+	add("predecessor: a paragraph appended after a trailing marked block", trailing, newBlockChanger(trailing, "inserted", "a paragraph appended").keep(2).insert(appended).done(), true)
+}
+
+// wantVerbatimCause and wantLabelCause are the causes AgentSplice names for R1's seventh case and
+// for its first, a footnote label added or removed or two labels the parser reads as one, as this
+// file spells them, so it compiles in a tree that names neither.
+const (
+	wantVerbatimCause = "verbatim text"
+	wantLabelCause    = "a footnote label added or removed"
+)
 
 // spliceDecisionRow is one decision the agent edit's splice (P7) makes: the change to doc, whether
 // it splices, the cause a decline names where the row names one, and on a splice the blocks of the
@@ -2036,8 +2162,18 @@ func spliceDecisionRows(t testing.TB) []spliceDecisionRow {
 	second := document(paragraph("Intro."), frontmatterOf("---\nx\n---"), paragraph("After."))
 	add("a-delete-leaving-front-matter-first", second, newBlockChanger(second, "deleted", "the first paragraph deleted").remove().keep(2).done(), false)
 	for _, shape := range verbatimShapes(t) {
-		add("verbatim: "+shape.name, shape.doc, editedAt(t, shape.doc, shape.edited), false).cause = "verbatim text"
+		add("verbatim: "+shape.name, shape.doc, editedAt(t, shape.doc, shape.edited), false).cause = wantVerbatimCause
 	}
+	// The narrowed rule (the plan's section 19): each probe value that reads back at its place
+	// splices, with no decline cause; each start of a block of HTML that outlives a blank line
+	// declines where a line opens it and splices where it is closed mid-line; the labels a block's
+	// parse defines; and the block before an edited, inserted or deleted block.
+	for _, shape := range readBackShapes() {
+		add("narrowed: "+shape.name, shape.doc, editedAt(t, shape.doc, shape.edited), true)
+	}
+	htmlBlockStartRows(t, add)
+	narrowedLabelRows(t, add)
+	narrowedPredecessorRows(t, add)
 	return rows
 }
 
@@ -2165,34 +2301,112 @@ func TestTheSpliceDecidesAsPlanned(t *testing.T) {
 
 // TestTheRoomSpliceBesideVerbatimTextEqualsTheWholeRender holds Layout.Splice as the room's commit
 // calls it, which keeps the base's guards and takes no verbatim-text decline (P7), on an edit of the
-// block next to each verbatim shape: the base's guards G0 to G8 read no front matter, inline HTML,
-// title or code span, so each row names no guard and splices, and its markdown, layout and offsets
-// equal an independent whole render of the edited document, in both trees.
+// block next to each verbatim shape: the base's guards G0 to G8 read no inline HTML, title or code
+// span, so each row splices, and its markdown, layout and offsets equal an independent whole render
+// of the edited document, in both trees. The three shapes whose first block opens front matter its
+// own bytes leave open are the plan's section 19 no-splice rule: no splice continues such a
+// document, the room's included, so the room renders it whole; the base splices them, and each
+// fails there through the EDITCOST-EXPECTED marker naming its row.
+//
+// Beside them, the room's commits that enter, keep or leave a layout no splice continues
+// (roomCommitRows): each declines where the rule says so, and splices, equal to the whole render,
+// where it does not.
 func TestTheRoomSpliceBesideVerbatimTextEqualsTheWholeRender(t *testing.T) {
 	t.Parallel()
 	for _, shape := range verbatimShapes(t) {
 		t.Run(shape.name, func(t *testing.T) {
 			t.Parallel()
-			r := renderingOf(t, shape.doc)
-			change := editedAt(t, shape.doc, shape.edited)
-			markdown, offsets, layout, ok := r.layout.Splice(r.markdown, r.offsets, change.runs, func(index int) (*Node, error) { return change.next.Children[index], nil })
-			want, wantOffsets, wantLayout, err := RenderWithLayout(change.next)
-			if err != nil {
-				t.Fatalf("the whole render of the edited document: %v", err)
-			}
-			if !ok {
-				t.Fatalf("Layout.Splice declined, where no guard of G0 to G8 names this fixture (a row for this issue's architect): %q", r.markdown)
-			}
-			if markdown != want {
-				t.Errorf("the room's splice answers %q; the whole render %q", markdown, want)
-			}
-			if !reflect.DeepEqual(layout, wantLayout) {
-				t.Errorf("the room's splice records %+v; the whole render %+v", layout, wantLayout)
-			}
-			if !reflect.DeepEqual(offsets, wantOffsets) {
-				t.Errorf("the room's splice answers offsets %+v; the whole render %+v", offsets, wantOffsets)
-			}
+			checkRoomCommit(t, "TestTheRoomSpliceBesideVerbatimTextEqualsTheWholeRender/"+shape.name,
+				shape.doc, editedAt(t, shape.doc, shape.edited), shape.roomDeclines)
 		})
+	}
+	for _, row := range roomCommitRows(t) {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			checkRoomCommit(t, "TestTheRoomSpliceBesideVerbatimTextEqualsTheWholeRender/"+row.name, row.doc, row.change, row.declines)
+		})
+	}
+}
+
+// checkRoomCommit holds the room's Layout.Splice of change to doc: where declines says so it
+// declines, which the base, splicing, fails through the EDITCOST-EXPECTED marker naming row;
+// otherwise it splices, and its markdown, layout and offsets equal the whole render's.
+func checkRoomCommit(t *testing.T, row string, doc *Node, change blockChange, declines bool) {
+	t.Helper()
+	r := renderingOf(t, doc)
+	markdown, offsets, layout, ok := r.layout.Splice(r.markdown, r.offsets, change.runs, func(index int) (*Node, error) { return change.next.Children[index], nil })
+	want, wantOffsets, wantLayout, err := RenderWithLayout(change.next)
+	if err != nil {
+		t.Fatalf("the whole render of the edited document: %v", err)
+	}
+	if declines {
+		if ok {
+			failAsExpectedAtBase(t, "c-same-answers", row,
+				"Layout.Splice spliced %q, where the document before or after the commit is one no splice continues", r.markdown)
+		}
+		return
+	}
+	if !ok {
+		t.Fatalf("Layout.Splice declined, where no guard of G0 to G8 names this fixture (a row for this issue's architect): %q", r.markdown)
+	}
+	if markdown != want {
+		t.Errorf("the room's splice answers %q; the whole render %q", markdown, want)
+	}
+	if !reflect.DeepEqual(layout, wantLayout) {
+		t.Errorf("the room's splice records %+v; the whole render %+v", layout, wantLayout)
+	}
+	if !reflect.DeepEqual(offsets, wantOffsets) {
+		t.Errorf("the room's splice answers offsets %+v; the whole render %+v", offsets, wantOffsets)
+	}
+}
+
+// roomCommitRow is one room commit of the plan's section 19 no-splice rule: the change to doc
+// and whether the room's splice declines it.
+type roomCommitRow struct {
+	name     string
+	doc      *Node
+	change   blockChange
+	declines bool
+}
+
+// roomCommitRows is the room's commits that enter, keep or leave a layout no splice continues:
+// one whose first block opens front matter its own bytes leave open, or whose blocks' parses
+// define two labels that fold to one key. A commit to such a layout declines, as does one that
+// makes its first block such front matter, by an insert or by deleting its closer in place; the
+// commit that closes it in its own block declines, the old layout being such a one; and the
+// commit after it splices. The folded rows reverse the two definitions, which keeps the label
+// set, and delete one, which ends the folded state; the commit after that splices again.
+func roomCommitRows(t testing.TB) []roomCommitRow {
+	t.Helper()
+	body := func() *Node { return paragraphOf(textOf("A body paragraph.")) }
+	definition := func(label, note string) *Node {
+		return paragraphOf(narrowedReference(label), textOf(": "+note))
+	}
+	unclosed := document(frontmatterOf("---\nx"), definition("n", "one"), &Node{Type: "hr"}, definition("N", "two"))
+	plain := document(paragraphOf(textOf("An intro paragraph.")), body())
+	closed := document(frontmatterOf("---\nx\n---"), body())
+	opened := document(frontmatterOf("---\nx"), body())
+	folded := document(narrowedFoldedDefinitions(false), narrowedFoldedCaller())
+	single := document(&Node{Type: "blockquote", Children: []*Node{
+		paragraphOf(textOf("[^"), textOf("&sect;", Mark{Type: "inlineCode"}), textOf("]: outside")),
+	}}, narrowedFoldedCaller())
+	return []roomCommitRow{
+		{"no splice: a paragraph and a rule inserted beside an unclosed first front matter", unclosed,
+			newBlockChanger(unclosed, "inserted", "a paragraph and a rule inserted").keep(1).
+				insert(paragraphOf(textOf("An inserted paragraph."))).insert(&Node{Type: "hr"}).done(), true},
+		{"no splice: an unclosed front matter inserted first", plain,
+			newBlockChanger(plain, "inserted", "front matter inserted first").insert(frontmatterOf("---\nx")).done(), true},
+		{"no splice: the closer of the first front matter deleted in place", closed,
+			newBlockChanger(closed, "changed", "the closer deleted").replace(frontmatterOf("---\nx")).done(), true},
+		{"no splice: the first front matter closed in its own block", opened,
+			newBlockChanger(opened, "changed", "the closer written").replace(frontmatterOf("---\nx\n---")).done(), true},
+		{"no splice: the commit after the closing one splices", closed, editedAt(t, closed, 1), false},
+		{"folded labels: the two definitions reversed", folded,
+			newBlockChanger(folded, "changed", "the definitions reversed").replace(narrowedFoldedDefinitions(true)).done(), true},
+		{"folded labels: one definition deleted", folded,
+			newBlockChanger(folded, "changed", "a definition deleted").replace(single.Children[0]).done(), true},
+		{"folded labels: the commit after the folded state ended splices", single,
+			newBlockChanger(single, "changed", "the caller edited").keep(1).replace(edited(single.Children[1])).done(), false},
 	}
 }
 
@@ -2605,36 +2819,59 @@ func questionResolver(markdown string) editCostResolver {
 // mentionCarryRow is one document whose rendering carries a code context from a top-level block
 // into the one after it, and a write to it: a fence a front-matter node opens runs on until a
 // later line closes it, so the scan reads the blocks under it as code wherever the parser reads
-// that node. inCode is whether the reference of the document's last block is in code before the
-// write, and inCodeNext whether it is after it.
+// that node. inCode is whether the document's reference is in code before the write, and
+// inCodeNext whether it is after it; declares is the id of the ask block QuestionBlocks declares
+// before and after the write, "" where the row holds none.
 type mentionCarryRow struct {
 	name               string
 	doc                *Node
 	change             func(doc *Node) blockChange
 	inCode, inCodeNext bool
+	declares           string
 }
 
 // mentionCarryRows is those documents: a write beside a node the parser reads as closed front
 // matter whose tilde fence the scan carries on, a write that closes a fence the scan held open,
-// and a write that opens one the scan then carries on.
+// a write that opens one the scan then carries on, and the writes beside, into and out of a
+// closed first front matter holding a tilde fence before an ask block, which the two readers
+// read apart.
 func mentionCarryRows(t testing.TB) []mentionCarryRow {
 	t.Helper()
+	ask := func() *Node { return parsedTree(t, ":::ask{#q4}\nWhich day?\n:::\n").Children[0] }
+	reference := func() *Node { return paragraphOf(textOf("See dispatch://ACME-4 here.")) }
 	return []mentionCarryRow{
 		// The parser reads the first row's node as closed front matter; the mention scan, which
 		// parses no block, carries its tilde fence through into the blocks after it.
 		{"a write beside a closed front-matter node holding a tilde fence",
 			document(frontmatterOf("---\n~~~\n---"), paragraphOf(textOf("See dispatch://ACME-1 here."))),
-			func(doc *Node) blockChange { return editedAt(t, doc, 1) }, true, true},
+			func(doc *Node) blockChange { return editedAt(t, doc, 1) }, true, true, ""},
 		{"a write that closes a fence the scan held open",
 			document(frontmatterOf("~~~"), paragraphOf(textOf("See dispatch://ACME-2 here."))),
 			func(doc *Node) blockChange {
 				return newBlockChanger(doc, "changed", "the fence closed").replace(frontmatterOf("~~~\n~~~")).done()
-			}, true, false},
+			}, true, false, ""},
 		{"a write that opens a fence the scan carries on",
 			document(frontmatterOf("~~~\n~~~"), paragraphOf(textOf("See dispatch://ACME-3 here."))),
 			func(doc *Node) blockChange {
 				return newBlockChanger(doc, "changed", "the fence opened").replace(frontmatterOf("~~~")).done()
-			}, false, true},
+			}, false, true, ""},
+		// The two readers read a closed first front matter apart: the mention scan carries the
+		// tilde fence of `---\n~~~\n---` on, so the reference after it is in code, while the
+		// question reader reads no line of front matter as markdown and declares the ask block
+		// after it. Each block's own reader starts it from that reader's own state.
+		{"a write beside a closed first front matter holding a tilde fence, before an ask block",
+			document(frontmatterOf("---\n~~~\n---"), reference(), ask()),
+			func(doc *Node) blockChange { return editedAt(t, doc, 1) }, true, true, "q4"},
+		{"a write that adds the tilde line to the closed first front matter, before an ask block",
+			document(frontmatterOf("---\nx\n---"), reference(), ask()),
+			func(doc *Node) blockChange {
+				return newBlockChanger(doc, "changed", "the tilde line added").replace(frontmatterOf("---\n~~~\n---")).done()
+			}, false, true, "q4"},
+		{"a write that removes the tilde line from the closed first front matter, before an ask block",
+			document(frontmatterOf("---\n~~~\n---"), reference(), ask()),
+			func(doc *Node) blockChange {
+				return newBlockChanger(doc, "changed", "the tilde line removed").replace(frontmatterOf("---\nx\n---")).done()
+			}, true, false, "q4"},
 	}
 }
 
@@ -2709,6 +2946,13 @@ func TestTheBlocksMentionsEqualTheWholeScan(t *testing.T) {
 			}
 			if before[0].InCode != row.inCode || after[0].InCode != row.inCodeNext {
 				t.Errorf("the whole scan reads the reference in code %v before the write and %v after; want %v and %v", before[0].InCode, after[0].InCode, row.inCode, row.inCodeNext)
+			}
+			if row.declares != "" {
+				for when, markdown := range map[string]string{"before": r.markdown, "after": next.markdown} {
+					if declared := QuestionBlocks(markdown); len(declared) != 1 || declared[0].ID != row.declares {
+						t.Errorf("the whole question read declares %+v %s the write; want the ask block %s alone", declared, when, row.declares)
+					}
+				}
 			}
 		})
 	}
@@ -3550,7 +3794,7 @@ func buildVerbatimInventory() map[verbatimField]verbatimRow {
 		fields("ask", BlockIDAttr, "answer", "answered_at", "answered_by", "copied_from", "copied_from_document", "invalid", "multiple", "selected", "shaped", "state", "urgency"),
 		fields("requirement", BlockIDAttr),
 		fields("plan_task", BlockIDAttr, "merges", "needs", "owner", "parent", "serves", "steps"),
-		fields("check", BlockIDAttr, "ci_check", "negative_control", "program", "run", "serves", "subject", "surface", "when"),
+		fields("check", BlockIDAttr, "ci_check", "ci_repo", "negative_control", "program", "run", "serves", "subject", "surface", "when"),
 		fields("decision", BlockIDAttr, "decided_by", "from_ask", "kept_by", "kept_text_sum", "replaced", "shaped", "uncertainty", "uncertainty_reason"),
 		fields("reading", BlockIDAttr),
 		fields("plan_role", BlockIDAttr, "model", "type"))
@@ -3852,11 +4096,24 @@ func verbatimLeak(field verbatimField, value string) string {
 // mark type, attribute and text field of the schema has one row, flagged with the rule the layout
 // flags its block by or held with the reason the renderer's own syntax holds a probe in; it fails
 // on a field with no row, on a field that leaks with no flagged row, and on a held row whose
-// probe leaks, and each flagged row's rule is held to the flag the layout writes. It runs at the
-// head alone: the flag is the head's.
+// probe leaks, and each flagged row's rule is held to the flag the layout writes. Under the
+// narrowed rule (the plan's section 19) each flagged row's leaking probe makes an agent edit of
+// the paragraph after its block decline with the cause `verbatim text`, and where the writer has a
+// probe that reads back (verbatimReadBackProbes) that probe's edit splices. It runs at the head
+// alone: the flag is the head's.
 func TestEveryVerbatimWriterIsFlagged(t *testing.T) {
 	t.Parallel()
-	cause := headPrimitive[func(block *Node, first bool) string](t, editCostProbe(t), "VerbatimTextCause")
+	probe := editCostProbe(t)
+	cause := headPrimitive[func(block *Node, first bool) string](t, probe, "VerbatimTextCause")
+	agentSplice := headPrimitive[func(markdown string, offsets []BlockOffset, layout *Layout, runs []BlockRun, read func(index int) (*Node, error)) (string, []BlockOffset, *Layout, bool, string, []int)](t, probe, "AgentSplice")
+	// decision is the agent edit's splice of the sentinel paragraph after block.
+	decision := func(block *Node) (bool, string) {
+		doc := document(cloneNode(block), paragraphOf(textOf(verbatimSentinel)))
+		r := renderingOf(t, doc)
+		change := editedAt(t, doc, 1)
+		_, _, _, ok, why, _ := agentSplice(r.markdown, r.offsets, r.layout, change.runs, func(index int) (*Node, error) { return change.next.Children[index], nil })
+		return ok, why
+	}
 	fields := verbatimFields(t)
 	leaking := 0
 	for _, field := range fields {
@@ -3864,6 +4121,13 @@ func TestEveryVerbatimWriterIsFlagged(t *testing.T) {
 		if !named {
 			t.Errorf("%s has no row in the inventory: flag it with the layout's rule, or hold it with the reason the renderer's own syntax holds a probe in", field)
 			continue
+		}
+		if row.flagged {
+			for _, block := range verbatimReadBackBlocks(field) {
+				if spliced, why := decision(block); !spliced {
+					t.Errorf("%s holding a probe that reads back at its place: the agent edit beside it declined (%q); want it spliced, of the block\n%s", field, why, narrowedRendering(document(block)))
+				}
+			}
 		}
 		leaked := false
 		for _, value := range verbatimProbes(field) {
@@ -3886,6 +4150,12 @@ func TestEveryVerbatimWriterIsFlagged(t *testing.T) {
 			if cause(block, false) == "" {
 				t.Errorf("%s holding %q is not flagged; its row's rule is %s", field, value, row.reason)
 			}
+			if verbatimLeak(field, value) == "" {
+				continue
+			}
+			if spliced, why := decision(block); spliced || why != wantVerbatimCause {
+				t.Errorf("%s holding %q leaks past its own construct, and the agent edit beside it answered spliced %v (%q); want a decline with the cause %q", field, value, spliced, why, wantVerbatimCause)
+			}
 		}
 		if leaked {
 			leaking++
@@ -3904,6 +4174,36 @@ func TestEveryVerbatimWriterIsFlagged(t *testing.T) {
 	if cause(closed, false) == "" {
 		t.Error("a front-matter node the parser reads as closed front matter is not flagged after the first block; want it flagged there")
 	}
+}
+
+// verbatimReadBackBlocks is, for each flagged writer that has one, a block holding each probe
+// value that reads back at its place, which the narrowed rule clears (the plan's section 19): a
+// mid-line inline html tag, a code span across lines, a link's and an image's one-line title
+// starting with a fence character and a link title across lines, and a code block language
+// starting with a tilde; and the first front-matter node's closed front matter, which the writer
+// rule exempts. The later front-matter node has none. Each block holds the value as an editor
+// writes it, in a paragraph's line of text: the inventory's holder (verbatimHolder) carries
+// attributes on its marks no rendering writes, which reads back otherwise whatever the value.
+func verbatimReadBackBlocks(field verbatimField) []*Node {
+	image := func(title string) *Node {
+		return &Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("https://example.com/i.png"), Alt: Some("alt"), Title: Some(title)}}}
+	}
+	switch field {
+	case verbatimField{owner: "html", attribute: "value"}:
+		return []*Node{narrowedParagraph(narrowedHTML("<span>")), narrowedParagraph(narrowedHTML("</span>")),
+			narrowedParagraph(narrowedHTML("<br/>")), narrowedParagraph(narrowedHTML("<!-- c -->"))}
+	case verbatimField{owner: "inlineCode"}:
+		return []*Node{narrowedParagraph(textOf("a\nb", Mark{Type: "inlineCode"}))}
+	case verbatimField{owner: "link", attribute: "title"}:
+		return []*Node{narrowedParagraph(narrowedLink("~note")), narrowedParagraph(narrowedLink("a\nb"))}
+	case verbatimField{owner: "image", attribute: "title"}:
+		return []*Node{narrowedParagraph(image("~note"))}
+	case verbatimField{owner: "code_block", attribute: "language"}:
+		return []*Node{codeBlockOf("~x", "x := 1")}
+	case verbatimField{owner: "frontmatter"}:
+		return []*Node{frontmatterOf("---\nx\n---")}
+	}
+	return nil
 }
 
 // TestTheSparseDocumentPrimitivesAnswerForTheWholeDocument holds the primitives of the sparse

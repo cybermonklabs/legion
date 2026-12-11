@@ -15,6 +15,7 @@ import (
 	"unsafe"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // Parallel splice trials add counts under the lock. The parent reads them after the subtests finish.
@@ -996,6 +997,60 @@ func TestIncrementalRenderLayoutRecordsBlocksAndSize(t *testing.T) {
 	if size := layoutSize(layout); size < want || size > want+256 {
 		t.Errorf("layoutSize = %d, want %d and at most 256 bytes more: %d bytes for each of five blocks, the two ask blocks' attributes, the layout's own fields, and what it keeps for the blocks that hold a label or a staged element", size, want, layoutBlockBytes)
 	}
+
+	// The question reader and the mention scan read a closed first front matter apart: the scan
+	// carries the tilde fence of `---\n~~~\n---` on into the blocks after it, where the question
+	// reader reads no line of front matter as markdown. The layout keeps each reader's state apart,
+	// so its question blocks and its mentions are the whole reads', before and after a commit that
+	// adds the tilde line and one that removes it, each spliced.
+	const tail = "\n\nSee dispatch://ACME-1 here.\n\n:::ask{#q1}\nWhich day?\n:::\n"
+	fenced, plain := "---\n~~~\n---"+tail, "---\nx\n---"+tail
+	for _, step := range []struct{ name, from, to string }{
+		{"the tilde line added", plain, fenced},
+		{"the tilde line removed", fenced, plain},
+	} {
+		before, err := Parse(step.from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		after, err := Parse(step.to)
+		if err != nil {
+			t.Fatal(err)
+		}
+		after.Children[1], after.Children[2] = before.Children[1], before.Children[2]
+		markdown, offsets, layout, err := RenderWithLayout(before)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkReaderStates(t, step.name+", before", markdown, layout)
+		spliced, _, splicedLayout, ok := layout.Splice(markdown, offsets, changedRuns(3, []int{0}), func(index int) (*Node, error) { return after.Children[index], nil })
+		if !ok {
+			t.Fatalf("%s: the commit declined", step.name)
+		}
+		checkReaderStates(t, step.name+", after", spliced, splicedLayout)
+		if want, _, wantLayout, err := RenderWithLayout(after); err != nil || spliced != want || !reflect.DeepEqual(splicedLayout, wantLayout) {
+			t.Errorf("%s: the splice answers %q; the whole render %q (%v)", step.name, spliced, want, err)
+		}
+	}
+}
+
+// checkReaderStates holds layout's per-block question blocks and mentions to the whole reads of
+// markdown: the ask block q1 declared, and the one reference in code exactly where the fenced
+// front matter stands before it.
+func checkReaderStates(t *testing.T, name, markdown string, layout *Layout) {
+	t.Helper()
+	if got, want := layout.QuestionBlocks(), QuestionBlocks(markdown); !slices.Equal(got, want) || len(want) != 1 || want[0].ID != "q1" {
+		t.Errorf("%s: the blocks declare %+v; the whole read %+v, want the ask block q1 alone", name, got, want)
+	}
+	origins := text.NewOrigins("https://dispatch.example.com")
+	want, wantErr := text.Mentions(markdown, origins, editCostResolver{})
+	got, err := layout.Mentions(markdown, origins, editCostResolver{})
+	if !sameError(err, wantErr) || !reflect.DeepEqual(got, want) {
+		t.Errorf("%s: the blocks' mentions %+v (%v); the whole scan %+v (%v)", name, got, err, want, wantErr)
+	}
+	if len(want) != 1 || want[0].InCode != strings.Contains(markdown, "~~~") {
+		t.Errorf("%s: the whole scan finds %+v; want the one reference, in code exactly where the front matter holds a tilde fence", name, want)
+	}
 }
 
 // layoutBlockBytes is what a layout holds for one top-level block: its end, its flags, the
@@ -1004,9 +1059,10 @@ func TestIncrementalRenderLayoutRecordsBlocksAndSize(t *testing.T) {
 const layoutBlockBytes = int(unsafe.Sizeof(uint32(0))) + 1 + int(unsafe.Sizeof(blockRecord{})) + int(unsafe.Sizeof(int32(0)))
 
 // layoutSize is how many bytes l holds: its own fields, the arrays of its per-block slices -
-// the ends, the flags, the records and the sinces - and the labels, the span charges, the
-// uncreatable elements, the carried scan states, the question blocks, the ask attributes and the
-// marked check ids it keeps for the blocks that hold them.
+// the ends, the flags, the records and the sinces - and the labels, as the nodes name them and as
+// the blocks' parses spell them, the marked blocks' records, the span charges, the uncreatable
+// elements, the carried scan states, the question blocks, the ask attributes and the marked
+// check ids it keeps for the blocks that hold them.
 func layoutSize(l *Layout) int {
 	size := int(unsafe.Sizeof(*l)) +
 		cap(l.ends)*int(unsafe.Sizeof(uint32(0))) +
@@ -1014,13 +1070,15 @@ func layoutSize(l *Layout) int {
 		cap(l.blocks)*int(unsafe.Sizeof(blockRecord{})) +
 		cap(l.since)*int(unsafe.Sizeof(int32(0))) +
 		cap(l.labels)*int(unsafe.Sizeof(blockLabels{})) +
+		cap(l.sources)*int(unsafe.Sizeof(blockLabels{})) +
+		cap(l.marked)*int(unsafe.Sizeof(blockMarked{})) +
 		cap(l.charges)*int(unsafe.Sizeof(blockCharge{})) +
 		cap(l.uncreatable)*int(unsafe.Sizeof(blockElements{})) +
 		cap(l.carried)*int(unsafe.Sizeof(blockCarried{})) +
 		cap(l.questions)*int(unsafe.Sizeof(blockQuestion{})) +
 		cap(l.askAttributes)*int(unsafe.Sizeof(askBlockAttributes{})) +
 		cap(l.checkMarks)*int(unsafe.Sizeof(checkBlockMarks{}))
-	for _, block := range l.labels {
+	for _, block := range slices.Concat(l.labels, l.sources) {
 		for _, label := range block.labels {
 			size += int(unsafe.Sizeof("")) + len(label)
 		}

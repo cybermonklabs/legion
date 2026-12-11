@@ -1,13 +1,19 @@
 package pmdoc
 
+import (
+	"bytes"
+	"math"
+	"slices"
+)
+
 // What a render records of each top-level block beside its end and its flags:
 // the weight, the node count and the table padding its bytes make, which
 // the document's own measure is the sum of (Layout.Measure), the cells the parser pads reading
 // the block's own rendering, which a read-back's budget is seeded with (blockPaddingCounts),
-// the task items it holds, the footnote labels it defines and the elements it holds that this
-// build reads but cannot create. An edit then weighs, reads back and parses the blocks it
-// touched and takes every other block's share from here, so its work is in proportion to its
-// change.
+// the task items it holds, the footnote labels it defines, as its nodes name them and as its
+// parse spells them, and the elements it holds that this build reads but cannot create. An edit
+// then weighs, reads back and parses the blocks it touched and takes every other block's share
+// from here, so its work is in proportion to its change.
 
 // blockRecord is what a render measured of one top-level block. Its counts are int32: a block's
 // weight and node count are bounded by what one document may hold (MaxDocumentElements and the
@@ -56,11 +62,21 @@ func emptyBlockRecord() blockRecord {
 		c: 1, typ: "paragraph", hw: fingerprint(&Node{Type: "paragraph"}, true)}
 }
 
-// blockLabels is the footnote labels one top-level block defines (FootnoteDefinitionLabels), kept
-// under the block's index.
+// blockLabels is the footnote labels one top-level block defines, kept under the block's index:
+// as its nodes name them (FootnoteDefinitionLabels, Layout.labels), or as its own parse at its
+// place spells them (sourceLabelsAt, Layout.sources).
 type blockLabels struct {
 	block  int32
 	labels []string
+}
+
+// blockMarked is one top-level block the writer rule marks (VerbatimTextCause), as written,
+// kept under the block's index: a splice that changes the block after it decides its narrowed
+// flag again from this node and the block's retained rendering, reading no tree
+// (splicer.decide). A front-matter node is flagged by its place alone and keeps none.
+type blockMarked struct {
+	block int32
+	node  *Node
 }
 
 // blockElements is the elements one top-level block holds that this build reads but cannot create
@@ -73,22 +89,27 @@ type blockElements struct {
 // measure records what each top-level block of written, the document as the render wrote it,
 // measures in markdown, the bytes it wrote: the labels each definition block defines, which it
 // keeps beside the set the render escaped against (escaped, the renderer's own
-// definedFootnoteLabels) and the keys they key to, so no reader of the document keys them again
-// (layoutFootnotes); the counts of each block's bytes, the cells the parser pads reading each
-// block's own rendering, the question blocks it declares and the state the readers of the
-// document's text carry into it (recordCarry). A document holding text the renderer writes as it
-// stands (blockVerbatimText) is measured whole by every caller instead (measuredBlocks): such
-// text can change how the blocks after it read, so no block of it is measured by its own bytes.
-// What a block declares and what it carries is recorded for such a document too: the carried
-// state is how a block-local read of it stands where the document's own read stands.
-func (l *Layout) measure(written *Node, markdown []byte, escaped footnoteLabelSet) {
-	l.measuredBlocks = true
+// definedFootnoteLabels); the labels each block's own parse at its place defines, as their source
+// bytes spell them (sourceLabelsAt), which the keys every block's parse reads its calls against
+// are made from (layoutFootnotes), so no reader of the document keys them again, and whether two
+// of them fold to one key (folded); the counts of each block's bytes, the cells the parser pads
+// reading each block's own rendering, the question blocks it declares and the state the readers
+// of the document's text carry into it (recordCarry); and the narrowed flag of each block the
+// writer rule marks (declinesAt), with its node as written (blockMarked).
+//
+// The labels are collected before any block is measured, since a block's calls read every
+// block's definitions; whether a line is a definition depends on no other definition, so each
+// block holding `[^` is read for them alone, and every block is then measured once, with the
+// stand-ins of the labels it calls.
+//
+// wholeFront says written's first block opens front matter its own bytes leave open
+// (opensFrontMatterItLeavesOpen): no block of it reads as its own bytes alone, so its labels and
+// its flags are the whole parse's (flagFromTheWholeParse) and its blocks are measured whole by
+// every caller (measuredBlocks), as a document holding a flagged block is. What a block declares
+// and what it carries is recorded for such a document too: the carried state is how a
+// block-local read of it stands where the document's own read stands.
+func (l *Layout) measure(written *Node, markdown []byte, escaped footnoteLabelSet, wholeFront bool) {
 	l.emptyRootAttrs = len(writtenAttrs(written)) == 0
-	for _, flags := range l.flags {
-		if flags&blockVerbatimText != 0 {
-			l.measuredBlocks = false
-		}
-	}
 	for index, block := range written.Children {
 		if l.flags[index]&blockHoldsFootnoteDefinition == 0 {
 			continue
@@ -97,7 +118,23 @@ func (l *Layout) measure(written *Node, markdown []byte, escaped footnoteLabelSe
 			l.labels = append(l.labels, blockLabels{block: int32(index), labels: labels})
 		}
 	}
-	l.footnotes = layoutFootnotes{set: escaped, keys: KeyFootnoteLabels(l.FootnoteLabels()), made: true}
+	var sources []string
+	if wholeFront {
+		sources = l.flagFromTheWholeParse(written, string(markdown))
+	} else {
+		for index := range written.Children {
+			own := markdown[l.start(index):l.ends[index]]
+			if !bytes.Contains(own, []byte("[^")) {
+				continue
+			}
+			if labels := sourceLabelsAt(string(own), index == 0); len(labels) > 0 {
+				l.sources = append(l.sources, blockLabels{block: int32(index), labels: labels})
+				sources = appendUnheldLabels(sources, labels)
+			}
+		}
+	}
+	l.folded = foldedLabels(sources)
+	l.footnotes = layoutFootnotes{set: escaped, keys: keyFootnoteSources(sources), made: true}
 	keys := l.footnotes.keys
 	carry := blockCarry{}
 	for index, block := range written.Children {
@@ -108,14 +145,35 @@ func (l *Layout) measure(written *Node, markdown []byte, escaped footnoteLabelSe
 		l.recordUncreatable(index, block)
 		l.recordApproval(index, block)
 		carry = l.recordCarry(index, carry, own)
+		if wholeFront || VerbatimTextCause(block, index == 0) == "" {
+			continue
+		}
+		if block.Type != "frontmatter" {
+			l.marked = append(l.marked, blockMarked{block: int32(index), node: block})
+		}
+		if l.declinesAt(block, markdown, index, keys) {
+			l.flags[index] |= blockVerbatimText
+		}
 	}
+	l.measuredBlocks = !wholeFront && !l.holdsFlaggedBlock()
+}
+
+// holdsFlaggedBlock reports whether a block of l holds text the renderer writes as it stands that
+// does not read back at its place (blockVerbatimText), which no block reads as its own bytes beside.
+func (l *Layout) holdsFlaggedBlock() bool {
+	for _, flags := range l.flags {
+		if flags&blockVerbatimText != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // measure records what the splice measured of the block it has just written, whose bytes start at
 // start: the record, the uncreatable elements, the question blocks and the carried state a whole
-// render records for it. The labels a rendered block defines are recorded where it is rendered
-// (splicer.render).
-func (s *splicer) measure(written *Node, start int) {
+// render records for it. It answers those bytes. The labels a rendered block defines are recorded
+// where it is rendered (splicer.render).
+func (s *splicer) measure(written *Node, start int) string {
 	index := len(s.next.ends) - 1
 	own := string(s.r.b.Bytes()[start:])
 	record, stored := measureBlock(written, own, index == 0, s.footnotes.keys)
@@ -124,18 +182,23 @@ func (s *splicer) measure(written *Node, start int) {
 	s.next.recordUncreatable(index, written)
 	s.next.recordApproval(index, written)
 	s.scan = s.next.recordCarry(index, s.scan, own)
+	return own
 }
 
 // carry takes old block old's record, labels, uncreatable elements, question blocks and carried
 // state into the new layout, under the index the new document gives the block, markdown being the
 // block's own bytes. A block the change made the document's first, or left no longer first, is
 // measured again: front matter is recognised there and nowhere else, so its bytes read otherwise.
+// A kept block the writer rule marks keeps its node as written (blockMarked), and its narrowed
+// flag is decided again where the block after it changed (splicer.follow) or its place as the
+// document's first did.
 //
 // The labels are read through a cursor (atLabels) rather than a scan of every definition block:
 // a splice carries its kept blocks in document order, and the layout keeps the labels in that
 // order too, so a splice carries a document defining thousands of them in one pass.
 func (s *splicer) carry(old int, markdown string) {
 	index := int32(len(s.next.ends) - 1)
+	s.follow(old, markdown == "")
 	for s.atStored < len(s.l.stored) && s.l.stored[s.atStored].block < int32(old) {
 		s.atStored++
 	}
@@ -162,6 +225,22 @@ func (s *splicer) carry(old int, markdown string) {
 			s.next.labels = append(s.next.labels, blockLabels{block: index, labels: s.l.labels[at].labels})
 		}
 	}
+	if labels := s.sourcesFrom(old); len(labels) > 0 {
+		s.next.sources = append(s.next.sources, blockLabels{block: index, labels: labels})
+	}
+	for s.atMarked < len(s.l.marked) && s.l.marked[s.atMarked].block < int32(old) {
+		s.atMarked++
+	}
+	if s.atMarked < len(s.l.marked) && s.l.marked[s.atMarked].block == int32(old) {
+		marked := blockMarked{block: index, node: s.l.marked[s.atMarked].node}
+		s.next.marked = append(s.next.marked, marked)
+		if (old == 0) != (index == 0) {
+			s.decide = append(s.decide, marked)
+		} else {
+			s.pending, s.pendingOld, s.pendingNode = int(index), old, marked.node
+		}
+		s.atMarked++
+	}
 	for s.atElements < len(s.l.uncreatable) && s.l.uncreatable[s.atElements].block < int32(old) {
 		s.atElements++
 	}
@@ -184,14 +263,24 @@ func (s *splicer) carry(old int, markdown string) {
 // measureBlock is the record of one top-level block: its task items, the cells the parser pads
 // reading its own rendering, and what one parse of markdown, the bytes the render wrote for it,
 // counts of them. first says the block opens the document, where front matter is recognised,
-// and labels are the document's footnote labels.
+// and labels are the keys of the document's footnote labels.
 func measureBlock(block *Node, markdown string, first bool, labels FootnoteLabelKeys) (blockRecord, blockStored) {
 	progress := CountTasks(block)
 	spanless, written := blockPaddingCounts(block)
 	return measured(blockRecord{
-		spanless: int32(spanless), written: int32(written),
+		spanless: saturatedCount(spanless), written: saturatedCount(written),
 		tasks: int32(progress.Total), checked: int32(progress.Done),
 	}, block, markdown, first, labels)
+}
+
+// saturatedCount is count as a record keeps it: an int32, which a count past math.MaxInt32 - the
+// cells the parser pads a table it charges whole before it checks the budget - holds as
+// math.MaxInt32, so no count wraps to a small one. A sum of records is taken in int64.
+func saturatedCount(count int) int32 {
+	if count > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	return int32(count)
 }
 
 // measured is record with what one parse of markdown, one block's bytes standing where first
@@ -199,7 +288,7 @@ func measureBlock(block *Node, markdown string, first bool, labels FootnoteLabel
 // the record does not depend on.
 func measured(record blockRecord, block *Node, markdown string, first bool, labels FootnoteLabelKeys) (blockRecord, blockStored) {
 	nodes, measure := readRenderingBlock(markdown, first, blockStandIns(markdown, labels))
-	record.weight, record.nodes, record.padding = int32(measure.weight), int32(measure.nodes), int32(measure.padding)
+	record.weight, record.nodes, record.padding = saturatedCount(measure.weight), saturatedCount(measure.nodes), saturatedCount(measure.padding)
 	record.flags &^= blockReadsBack | blockPaddingRefused | blockCounted | blockReadsOneNode | blockReadsAsWritten
 	if measure.read == nil {
 		record.flags |= blockReadsBack
@@ -214,6 +303,41 @@ func measured(record blockRecord, block *Node, markdown string, first bool, labe
 		return record, stored
 	}
 	return record, blockStored{}
+}
+
+// sourcesOf is the labels top-level block index of l's document defines as its parse spells them
+// (Layout.sources), none for an index of no block, such as -1 for a block a splice inserts.
+func (l *Layout) sourcesOf(index int) []string {
+	at, found := slices.BinarySearchFunc(l.sources, int32(index), func(held blockLabels, block int32) int {
+		return int(held.block - block)
+	})
+	if !found {
+		return nil
+	}
+	return l.sources[at].labels
+}
+
+// definesSources reports whether any of old blocks [from, to) defines a label by its parse
+// (Layout.sources): the blocks a change deletes, whose labels the new document no longer defines.
+func (l *Layout) definesSources(from, to int) bool {
+	at, _ := slices.BinarySearchFunc(l.sources, int32(from), func(held blockLabels, block int32) int {
+		return int(held.block - block)
+	})
+	return at < len(l.sources) && int(l.sources[at].block) < to
+}
+
+// SourceLabels is every footnote label the blocks of l's document define as their own parses at
+// their places spell them (sourceLabelsAt), each once and in document order: the labels every
+// block's parse reads its calls against (Layout.footnoteKeys).
+func (l *Layout) SourceLabels() []string {
+	if l == nil {
+		return nil
+	}
+	var labels []string
+	for _, block := range l.sources {
+		labels = appendUnheldLabels(labels, block.labels)
+	}
+	return labels
 }
 
 // recordUncreatable records the elements block holds that this build reads but cannot create, if

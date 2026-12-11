@@ -2,8 +2,9 @@ package pmdoc
 
 import "strings"
 
-// verbatimTextCause is the cause a block holding text the renderer writes as it stands gives, and
-// the cause an agent edit's splice declines with while one block gives it.
+// verbatimTextCause is the cause a block holding text the renderer writes as it stands, which does
+// not read back at its place (the narrowed rule, verbatim_contained.go), gives, and the cause an
+// agent edit's splice declines with while one block gives it.
 const verbatimTextCause = "verbatim text"
 
 // VerbatimTextCause is "verbatim text" where block, one top-level block of a document and its
@@ -11,9 +12,12 @@ const verbatimTextCause = "verbatim text"
 // none. Text written as it stands is markdown the renderer did not write: it can open a construct
 // across the blocks after it (`~~~` opens a code fence), join the neighbour after it (a bullet
 // before a bullet list reads as one list with it), or define what a far block reads (`[x]: url`).
-// So an edit of a document whose layout flags any block this way renders whole instead of
-// splicing (INFRA-7453's plan, P7's seventh case), and this one function answers both the
-// layout's record and section 18's measurement.
+// It is the trigger of R1's seventh case: the layout reads each block it marks once more, at its
+// place and together with the block after it, and flags the block only where that reading is
+// refused, does not read back as the block as written, or changes how the block after it reads
+// (the narrowed rule, verbatim_contained.go). An edit of a document whose layout flags any block
+// renders whole instead of splicing. This one function answers the trigger to both the layout's
+// record and the measurement's diagnostic.
 //
 // The answer is the writer's rule alone, never a reading of the value's own markdown:
 //
@@ -64,8 +68,7 @@ func VerbatimTextCause(block *Node, first bool) string {
 // It is empty for a block holding none, which is exactly where VerbatimTextCause is "": the two
 // read one rule (writersOfTextAsItStands). This one walks the whole subtree, where the cause
 // stops at the first writer, and allocates the names alone, so the layout's record calls the
-// cause and the measurement's diagnostic calls this (`envoy-dispatch agent-edit-share`,
-// dispatch://INFRA-7453).
+// cause and the measurement's diagnostic calls this (`envoy-dispatch agent-edit-share`).
 func VerbatimTextWriters(block *Node, first bool) []string {
 	var held verbatimWriters
 	Walk(block, func(node *Node) bool {
