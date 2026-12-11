@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -385,6 +386,7 @@ func checkDroppedRaiseIsSentAgain(t *testing.T, cluster *testnats.Cluster) {
 	}); err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
+	cluster.AwaitStreamApplied(t, natsserver.DEFAULT_GLOBAL_ACCOUNT, "KV_"+bucket)
 
 	relay := testnats.StartUnansweredRelayOn(t, cluster.Servers[0].URL(), updateSubject(bucket))
 	fake := clocktest.New(time.Unix(0, 0))
@@ -497,6 +499,7 @@ func checkRaiseAnswersOnceCopiesAreCurrent(t *testing.T, cluster *testnats.Clust
 	if _, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
+	cluster.AwaitStreamApplied(t, natsserver.DEFAULT_GLOBAL_ACCOUNT, "KV_"+bucket)
 	watcher := newRaiseWatcher(js, 3, 2, nil)
 	kv, err := EnsureKeyValue(t.Context(), conn, watcher, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
 	if err != nil {
@@ -520,6 +523,7 @@ func checkRaisedBucketServesKeysAtOnce(t *testing.T, cluster *testnats.Cluster) 
 	if err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
+	cluster.AwaitStreamApplied(t, natsserver.DEFAULT_GLOBAL_ACCOUNT, "KV_"+bucket)
 	if _, err := created.Put("key", []byte("value")); err != nil {
 		t.Fatalf("put: %v", err)
 	}
@@ -548,6 +552,7 @@ func checkStartThatRaisesNothingWaitsForNothing(t *testing.T, cluster *testnats.
 	if _, err := EnsureKeyValue(t.Context(), conn, js, config); err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
+	cluster.AwaitStreamApplied(t, natsserver.DEFAULT_GLOBAL_ACCOUNT, "KV_"+bucket)
 	const unlimited = 1 << 30
 	watcher := newRaiseWatcher(js, 3, unlimited, nil)
 	// A hang guard: a start that waited for the copies would wait until this context ended. It has
@@ -574,6 +579,7 @@ func checkRaiseWhoseCopiesNeverCatchUpFailsTheStart(t *testing.T, cluster *testn
 	if _, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
+	cluster.AwaitStreamApplied(t, natsserver.DEFAULT_GLOBAL_ACCOUNT, "KV_"+bucket)
 	ctx, end := context.WithCancelCause(t.Context())
 	defer end(nil)
 	watcher := newRaiseWatcher(js, 3, 1<<30, func() { end(context.DeadlineExceeded) })
@@ -609,6 +615,7 @@ func checkRaiseThatNeverSettlesEndsAtHangGuard(t *testing.T, cluster *testnats.C
 	if _, err := EnsureKeyValue(t.Context(), setUp, setUpJS, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
+	cluster.AwaitStreamApplied(t, natsserver.DEFAULT_GLOBAL_ACCOUNT, "KV_"+bucket)
 	fake := movedAtTheGiveUp(t, clocktest.New(time.Unix(0, 0)))
 	conn, js := clockedJetStream(t, cluster.Servers[0].URL(), fake)
 	lagged := make(chan struct{})

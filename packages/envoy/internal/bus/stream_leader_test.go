@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -214,6 +215,7 @@ func TestAStartThatFindsAJustRaisedBucketAnswersOnceItHasALeader(t *testing.T) {
 	if _, err := EnsureKeyValue(wait, conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
+	cluster.AwaitStreamApplied(t, natsserver.DEFAULT_GLOBAL_ACCOUNT, "KV_"+bucket)
 	if _, err := raiseReplicas(wait, slog.Default(), js, bucket, 3); err != nil {
 		t.Fatalf("another program's raise: %v", err)
 	}
@@ -243,6 +245,7 @@ func TestAStartAtOneCopyThatFindsAJustRaisedBucketAnswersOnceItHasALeader(t *tes
 	if _, err := EnsureKeyValue(wait, conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
+	cluster.AwaitStreamApplied(t, natsserver.DEFAULT_GLOBAL_ACCOUNT, "KV_"+bucket)
 	if _, err := raiseReplicas(wait, slog.Default(), js, bucket, 3); err != nil {
 		t.Fatalf("another program's raise: %v", err)
 	}
@@ -385,6 +388,7 @@ func TestAStartThatFindsAJustRaisedStreamAnswersOnceItHasALeader(t *testing.T) {
 	cluster, js := startClusterJetStream(t)
 	wait := forgedWait(t)
 	startOnCluster(t, cluster, WithReplicas(1)).Close()
+	cluster.AwaitStreamApplied(t, natsserver.DEFAULT_GLOBAL_ACCOUNT, Stream)
 	// Another program's raise, made as a start makes one (raiseStream), so an update the server
 	// leaves unanswered is read again rather than taken for a refusal.
 	if _, err := raiseStream(wait, slog.Default(), js, rowRead(t, wait, js, Stream), 3); err != nil {

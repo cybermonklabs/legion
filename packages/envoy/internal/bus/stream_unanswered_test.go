@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -213,6 +214,7 @@ func TestAStartThatFindsItsBucketSendsTheStreamReadAgain(t *testing.T) {
 	if _, err := EnsureKeyValue(t.Context(), conn, js, config); err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
+	cluster.AwaitStreamApplied(t, natsserver.DEFAULT_GLOBAL_ACCOUNT, "KV_"+config.Bucket)
 	lost := &unansweredJetStream{JetStreamContext: js, unansweredReads: 1}
 	if _, err := EnsureKeyValue(t.Context(), conn, lost, config); err != nil {
 		t.Fatalf("a start whose first read of its bucket's stream drew no answer = %v, want it to go on", err)

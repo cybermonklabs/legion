@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -40,6 +41,7 @@ func leaderBucket(t *testing.T, cluster *testnats.Cluster, bucket string) (nats.
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
 	stream := "KV_" + bucket
+	cluster.AwaitStreamApplied(t, natsserver.DEFAULT_GLOBAL_ACCOUNT, stream)
 	info, err := js.StreamInfo(stream)
 	if err != nil {
 		t.Fatalf("read the bucket's stream: %v", err)

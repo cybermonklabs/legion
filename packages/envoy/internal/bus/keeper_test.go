@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -167,6 +168,7 @@ func TestTheKeeperEndsTheMixedSettingsRaceAtThreeCopiesTheByteLimitAndTheID(t *t
 	if _, err := js.AddStream(&deployed); err != nil {
 		t.Fatalf("deploy the R1 stream with the old subjects: %v", err)
 	}
+	cluster.AwaitStreamApplied(t, natsserver.DEFAULT_GLOBAL_ACCOUNT, Stream)
 
 	stale := readStream(t, js, Stream)
 	if stale.Config.Replicas != 1 || stale.Config.MaxBytes != -1 || stale.Config.Metadata[StreamIDMetadataKey] != id || !slices.Equal(stale.Config.Subjects, deployed.Subjects) {

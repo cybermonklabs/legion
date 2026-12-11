@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -144,6 +145,7 @@ func TestAStartWhoseReadOfTheLeaderIsLostAnswersWithinTheReadLimit(t *testing.T)
 	if _, err := EnsureKeyValue(t.Context(), setUp, setUpJS, config); err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
+	cluster.AwaitStreamApplied(t, natsserver.DEFAULT_GLOBAL_ACCOUNT, "KV_"+config.Bucket)
 	conn, js := clockedJetStream(t, cluster.Servers[0].URL(), fake)
 	held := &heldReplyJetStream{JetStreamContext: js, held: make(chan struct{}, 1), released: t.Context().Done()}
 	opened := runCall(func() (KeyValue, error) { return EnsureKeyValue(t.Context(), conn, held, config) })
@@ -278,6 +280,9 @@ func (js *lostUpdateJetStream) StreamInfo(stream string, opts ...nats.JSOpt) (*n
 // raise that landed as one that failed, "raise KV_<bucket>: ENVOY_NATS_REPLICAS=3: nats: timeout".
 // The lost read is given up at its read limit, firstReadLimit, on the client's clock, which the row
 // moves there once the read is held.
+// It then waits for the raised stream to serve and advances the clock once before the start's
+// guard to retry any pending reads the group left unanswered during its first election
+// (retryReadsOnceServing). A later lost read gets no further move and fails at the test's give-up.
 func TestARaiseWhoseAnswerAndNextReadAreLostStillLands(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
@@ -291,6 +296,7 @@ func TestARaiseWhoseAnswerAndNextReadAreLostStillLands(t *testing.T) {
 	if _, err := EnsureKeyValue(t.Context(), setUp, setUpJS, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
+	cluster.AwaitStreamApplied(t, natsserver.DEFAULT_GLOBAL_ACCOUNT, "KV_"+bucket)
 	conn, js := clockedJetStream(t, cluster.Servers[0].URL(), fake)
 	lost := &lostUpdateJetStream{JetStreamContext: js, held: make(chan struct{}, 1), released: t.Context().Done()}
 	raised := runCall(func() (KeyValue, error) {
@@ -298,6 +304,7 @@ func TestARaiseWhoseAnswerAndNextReadAreLostStillLands(t *testing.T) {
 	})
 	testwait.Receive(t, "the first read after the raise, which the server never answers", lost.held)
 	moveTo(t, fake, start.Add(firstReadLimit), "the lost read's limit")
+	retryReadsOnceServing(t, fake, start.Add(startHangGuard), raised.ended, cluster, "KV_"+bucket, 3)
 	if _, err := raised.await(t, "the raise to land once the lost read's limit passed"); err != nil {
 		t.Fatalf("a raise whose answer and next read were lost = %v, want it to land", err)
 	}
