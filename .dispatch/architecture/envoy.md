@@ -9,8 +9,6 @@ paths: [packages/envoy]
 
 `internal/testnats` starts embedded NATS servers, with stores under `TEST_TMPDIR` when set, and retains its image routes.
 `testnatsinprocess` exposes these starts to the daemon, including `StartUnbound` for servers whose caller owns shutdown.
-The daemon's `InProcessURL` and `InProcessJetStream` use a separate pool, with the existing reset and connection leak check.
-Its existing job-URL and container entries remain unchanged.
 
 Cipher's `storetest` resolves pinned PostgreSQL binaries from runfiles only when `BROKER_TEST_POSTGRES` is configured.
 Without it, its own-server helper keeps the host lookup.

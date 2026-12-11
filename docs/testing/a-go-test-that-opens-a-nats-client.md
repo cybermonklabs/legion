@@ -9,17 +9,10 @@ The fixture reads the server's client connections when a test takes it and again
 A client the fixture opened it also closes, so the next test still gets the server empty;
 one it never opened — a child process's, or a raw `nats.Connect` — it records, and the next test to take the server fails at once naming the test that left it, because nothing in this process can close another client's connection.
 
-`InProcessURL` and `InProcessJetStream` opt into a separate pool of embedded NATS servers.
-Both pools use the same reset and connection leak check.
-`testnats.Main` removes pooled containers and stops pooled embedded servers when the binary ends.
-It leaves a job-provided server running.
-`StartNkeyAuthorizedInProcess` and `StartNkeyAuthorizedUsersInProcess` start test-owned embedded servers, preserving each NKey user's permissions.
-
-These opt-in entries never read job URLs or start containers.
-Their servers use random ports on their own loopback addresses and keep stores under `TEST_TMPDIR` when set.
-The existing `URL`, `JetStream`, image starts and NKey starts keep their job-URL or container routes.
-Envoy's `internal/testnats` retains its embedded starts and image routes.
-Its `StartUnbound` returns a shutdown function for a server that must outlive one test, as the daemon's in-process pool does.
+`InProcessURL` and `InProcessJetStream` take a server of a second pool, of servers embedded in the test process, with the same reset and leak check.
+A test holds one pooled server of either pool: a second take, by the test or one of its subtests, fails at once.
+`StartNkeyAuthorizedInProcess` and `StartNkeyAuthorizedUsersInProcess` start a test-owned embedded server, with each NKey user's permissions.
+`testnats.Main` stops the embedded servers when the binary ends.
 
 The daemon's own production clients are named too: `natsauth.Connect` takes the name as a parameter rather than an option, so no call site can leave one empty, and an operator reading `/connz` on the Envoy NATS sees which process holds each connection.
 

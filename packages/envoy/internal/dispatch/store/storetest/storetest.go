@@ -1001,7 +1001,7 @@ func makeTemplate(key string, end time.Time, bounded bool, from string, again fu
 			entry.err = fmt.Errorf("close template database to connections: %w", err)
 			return
 		}
-		// The pilot's timing line of the template, once per template of the binary (timing.go),
+		// The template's timing line, once per template of the binary (timing.go),
 		// under Main as under RunEager; one that cannot be written fails each test that asks.
 		entry.err = writeTemplateTiming(time.Since(began), testdb.Endpoint(shared.server.String()))
 	})

@@ -15,4 +15,4 @@ The Go and shell test macros accept an optional `services` list.
 An opted-in target runs through `rules_itest` after its servers pass their health checks.
 The selectors exclude its generated manual targets.
 An empty `services` list keeps the existing rule and route.
-This support changes no existing target's attributes or workflow service.
+This support changes no existing test target's rule, tags, environment, data or route, and no workflow's jobs or services.
