@@ -18,6 +18,11 @@ func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 	restart, setup, test := false, false, false
 	var setupWorks []string
 	for _, job := range jobs {
+		if job.Conclusion == "timed_out" {
+			// A known job timeout is failed test work even when fail-fast
+			// cancelled its siblings. It cannot be erased by a restart.
+			return Recovery{}
+		}
 		if job.Conclusion == "failure" && job.FailedInGroupsStep {
 			return Recovery{}
 		}

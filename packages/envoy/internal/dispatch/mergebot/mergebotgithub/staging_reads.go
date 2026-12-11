@@ -59,7 +59,7 @@ func (r Reads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.
 		return nil, err
 	}
 	ctx = githubrate.WithCaller(ctx, mergebot.GitHubCaller)
-	jobs, err := delivery.ListWorkflowRunAttemptJobs(ctx, r.clock, r.client, owner, name, run, 1)
+	jobs, err := r.listAttemptJobs(ctx, owner, name, run, 1)
 	if err != nil {
 		return nil, err
 	}
@@ -89,7 +89,7 @@ func (r Reads) ExecutedTargets(ctx context.Context, repo string, run int64) ([]m
 		return nil, err
 	}
 	ctx = githubrate.WithCaller(ctx, mergebot.GitHubCaller)
-	jobs, err := delivery.ListWorkflowRunAttemptJobs(ctx, r.clock, r.client, owner, name, run, 1)
+	jobs, err := r.listAttemptJobs(ctx, owner, name, run, 1)
 	if err != nil {
 		return nil, err
 	}

@@ -727,6 +727,8 @@ func (h *mergeBotRuntime) githubAnswer(r *http.Request, body []byte) (int, []byt
 		h.checks = append(h.checks, check)
 		b, _ := json.Marshal(check)
 		return 201, b
+	case method == "GET" && strings.HasPrefix(path, runtimeRepoPath+"/check-runs/") && strings.HasSuffix(path, "/annotations"):
+		return encode([]any{})
 	case method == "PATCH" && strings.HasPrefix(path, runtimeRepoPath+"/check-runs/"):
 		id, _ := strconv.ParseInt(path[strings.LastIndex(path, "/")+1:], 10, 64)
 		var patch runtimeCheck
