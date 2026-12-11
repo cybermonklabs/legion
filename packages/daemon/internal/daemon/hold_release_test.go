@@ -388,7 +388,7 @@ func (d *pilotDispatch) SetAcceptanceStatus(ctx context.Context, write dispatch.
 func (d *pilotDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, issue, status)
 }
-func (d *pilotDispatch) PostMessage(context.Context, string, string) error { return nil }
+func (d *pilotDispatch) PostMessage(context.Context, string, string, string) error { return nil }
 func (d *pilotDispatch) HandOver(context.Context, dispatch.Issue, string) error {
 	return nil
 }
@@ -479,7 +479,7 @@ func (d *filteringDispatch) SetAcceptanceStatus(ctx context.Context, write dispa
 func (d *filteringDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, issue, status)
 }
-func (d *filteringDispatch) PostMessage(context.Context, string, string) error { return nil }
+func (d *filteringDispatch) PostMessage(context.Context, string, string, string) error { return nil }
 func (d *filteringDispatch) HandOver(context.Context, dispatch.Issue, string) error {
 	return nil
 }

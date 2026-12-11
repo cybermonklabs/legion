@@ -92,7 +92,7 @@ type Client interface {
 	// the holder changed twice while the request ran, so nothing was applied.
 	ReleaseClaim(ctx context.Context, key string) error
 	HandOver(ctx context.Context, issue Issue, status string) error
-	PostMessage(ctx context.Context, key, body string) error
+	PostMessage(ctx context.Context, key, body, idempotencyKey string) error
 	MessageBodiesSince(ctx context.Context, key string, since time.Time) ([]string, error)
 	Artifacts(ctx context.Context, key string) ([]Artifact, error)
 	// UploadArtifact writes a markdown document on the issue under name, and answers the slug
@@ -1322,7 +1322,8 @@ const noRouteAtV2Code = "NO_ROUTE"
 //
 // Everything else is an outage a caller rides out: every 5xx, every transport failure, "come back
 // later" (408, 429), a codeless 4xx from whatever sits in front of Dispatch, a credential answer
-// (401, 403), and 409 PARENT_CONTENDED. A revoked or expired token says nothing about the write —
+// (401, 403), 409 PARENT_CONTENDED and KEY_IN_FLIGHT. KEY_COMMITTED is an outcome to interpret by
+// the write's own contract, not a refusal. A revoked or expired token says nothing about the write —
 // an operator restores it and the same body is taken — so reading one as permanent would drop the
 // write for good. PARENT_CONTENDED is an issue PATCH that found its parent moved by a concurrent
 // reparent at every attempt to lock it, so nothing was applied and the same body is taken once the
@@ -1340,6 +1341,7 @@ func PermanentRefusal(err error) (*Error, bool) {
 		refusal.Status == http.StatusUnauthorized,
 		refusal.Status == http.StatusForbidden,
 		refusal.Status == http.StatusConflict && refusal.Code == ParentContended,
+		refusal.Status == http.StatusConflict && (refusal.Code == IdempotencyKeyInFlight || refusal.Code == IdempotencyKeyCommitted),
 		refusal.Status == http.StatusBadRequest && refusal.Code == "INVALID_JSON" && unknownNewerField(refusal.Message):
 		return nil, false
 	}

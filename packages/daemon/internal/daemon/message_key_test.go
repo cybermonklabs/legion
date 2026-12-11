@@ -53,3 +53,40 @@ func TestPostMessageSendsTheRowsKeyOnEveryTry(t *testing.T) {
 		t.Fatalf("post keys = %q, want %q", keys, want)
 	}
 }
+
+func TestMessageKeyAnswersSettleOnlyWhenTheySaySo(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		status             int
+		code, message      string
+		echo               bool
+		wantNil, permanent bool
+	}{
+		{name: "committed", status: 409, code: "KEY_COMMITTED", echo: true, wantNil: true},
+		{name: "committed without echo", status: 409, code: "KEY_COMMITTED"},
+		{name: "in flight", status: 409, code: "KEY_IN_FLIGHT", echo: true},
+		{name: "reused", status: 422, code: "KEY_REUSED", echo: true},
+		{name: "route absent", status: 404, code: "NOT_FOUND", message: "no route for POST", permanent: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					_, _ = fmt.Fprint(w, "[]")
+					return
+				}
+				if tc.echo {
+					w.Header().Set("Idempotency-Key", r.Header.Get("Idempotency-Key"))
+				}
+				w.WriteHeader(tc.status)
+				_, _ = fmt.Fprintf(w, `{"code":%q,"error":%q}`, tc.code, tc.message)
+			}))
+			defer server.Close()
+			row := record.OutboxRow{ID: 42, Issue: "LEGION-1", Kind: record.OutboxKindDispatchMessage, CreatedAt: time.Now()}
+			runner := &outbox{dispatchProject: "LEGION", dispatch: dispatch.New(server.URL, nil)}
+			err := runner.message(context.Background(), row, record.MessagePost{Body: "message"})
+			if (err == nil) != tc.wantNil || permanentRefusal(row, err) != tc.permanent {
+				t.Fatalf("message error = %v, permanent = %v; want nil=%v permanent=%v", err, permanentRefusal(row, err), tc.wantNil, tc.permanent)
+			}
+		})
+	}
+}

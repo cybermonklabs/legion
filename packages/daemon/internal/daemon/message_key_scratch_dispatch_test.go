@@ -39,7 +39,7 @@ type messageKeyTransport struct {
 }
 
 func (p *messageKeyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/events") {
+	if req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/events") && req.URL.Query().Get("order") == "desc" {
 		p.mu.Lock()
 		hide := len(p.keys) < 2
 		p.mu.Unlock()
@@ -68,7 +68,7 @@ func (p *messageKeyTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	p.replayed = append(p.replayed, response.Header.Get("Idempotency-Replayed"))
 	p.mu.Unlock()
 	if first && p.drop {
-		io.Copy(io.Discard, response.Body)
+		_, _ = io.Copy(io.Discard, response.Body)
 		response.Body.Close()
 		return nil, errors.New("test dropped the committed reply")
 	}
@@ -304,5 +304,35 @@ func TestAMessagePostStoppedBeforeItsRowSettlesPostsOnceAfterARestart(t *testing
 	bodies, err = direct.MessageBodiesSince(context.Background(), issue, now.Add(-time.Second))
 	if err != nil || len(bodies) != 1 || !strings.Contains(bodies[0], record.MessageMarker(id)) {
 		t.Fatalf("after restart: messages=%q, err=%v; want exactly one", bodies, err)
+	}
+}
+
+func TestAKeyReusedAnswerIsSettledByTheNextTrysMarkerRead(t *testing.T) {
+	base, token := startScratchDispatch(t)
+	issue := createScratchDispatchIssue(t, base)
+	now := time.Now().UTC()
+	row := record.OutboxRow{ID: 42, Issue: issue, Kind: record.OutboxKindDispatchMessage, CreatedAt: now}
+	transport := &messageKeyTransport{base: dispatch.BearerTransport(token, nil), drop: true}
+	runner := &outbox{dispatchProject: "LEGION", dispatch: dispatch.New(base, transport)}
+	payload := record.MessagePost{Body: "Original message."}
+	if err := runner.message(context.Background(), row, payload); err == nil {
+		t.Fatal("the first reply was not dropped")
+	}
+	payload.Body += "\n\nDispatch refused the linked document."
+	err := runner.message(context.Background(), row, payload)
+	if err == nil || !strings.Contains(err.Error(), "KEY_REUSED") || permanentRefusal(row, err) {
+		t.Fatalf("KEY_REUSED must leave the row retryable, got %v", err)
+	}
+	if err := runner.message(context.Background(), row, payload); err != nil {
+		t.Fatalf("the next marker read should settle the row: %v", err)
+	}
+	transport.mu.Lock()
+	defer transport.mu.Unlock()
+	if len(transport.keys) != 2 || transport.keys[0] != transport.keys[1] || transport.keys[0] != "legion-LEGION-outbox-42" || transport.bodies[0] == transport.bodies[1] {
+		t.Fatalf("posts: keys=%q bodies=%q; want two different bodies under the same key", transport.keys, transport.bodies)
+	}
+	bodies, err := dispatch.New(base, dispatch.BearerTransport(token, nil)).MessageBodiesSince(context.Background(), issue, now.Add(-time.Second))
+	if err != nil || len(bodies) != 1 || !strings.Contains(bodies[0], record.MessageMarker(row.ID)) {
+		t.Fatalf("messages = %q, %v; want exactly one marked message", bodies, err)
 	}
 }

@@ -663,10 +663,10 @@ func (c *HTTPClient) HandOver(ctx context.Context, issue Issue, status string) e
 	return c.request(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(issue.Key), write, nil)
 }
 
-// PostMessage writes a durable notice through POST /api/v1/issues/{key}/messages. Dispatch's
-// issue-message route has no idempotency-key field, so this method deliberately sends none.
-func (c *HTTPClient) PostMessage(ctx context.Context, key, body string) error {
-	return c.request(ctx, http.MethodPost, "/api/v1/issues/"+url.PathEscape(key)+"/messages", daemonWrite{
+// PostMessage writes a durable notice. Dispatch replays the answer for the same key and request;
+// an empty idempotencyKey sends an unkeyed request.
+func (c *HTTPClient) PostMessage(ctx context.Context, key, body, idempotencyKey string) error {
+	return c.requestKeyed(ctx, http.MethodPost, "/api/v1/issues/"+url.PathEscape(key)+"/messages", idempotencyKey, daemonWrite{
 		Body:  body,
 		Actor: c.actor(key),
 	}, nil)
