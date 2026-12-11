@@ -83,22 +83,26 @@ func TestDeepResultsTokenRefusesUntrustedCommitsAndWorkflows(t *testing.T) {
 		name   string
 		change func(map[string]any)
 		github func(*specGitHub)
+		status int
 		code   string
 	}{
-		{name: "an ahead commit", github: func(g *specGitHub) { g.compares[actionsScheduleCommit+"..."+actionsOtherCommit] = "ahead" }, code: "COMMIT_NOT_THE_CHECK_RUNS"},
-		{name: "a diverged commit", github: func(g *specGitHub) { g.compares[actionsScheduleCommit+"..."+actionsOtherCommit] = "diverged" }, code: "COMMIT_NOT_THE_CHECK_RUNS"},
-		{name: "ordinary CI cannot report an ancestor", change: scheduledRun, code: "COMMIT_NOT_THE_CHECK_RUNS"},
-		{name: "ordinary workflow dispatch stays refused", change: eventRun("workflow_dispatch", "refs/heads/main", actionsScheduleCommit, actionsScheduleCheckRun), code: "RUN_EVENT_REFUSED"},
-		{name: "the deep workflow off the default branch", change: deepResultsRun("schedule", "refs/heads/feature"), code: "WORKFLOW_NOT_CI"},
+		{name: "an ahead commit", github: func(g *specGitHub) { g.compares[actionsScheduleCommit+"..."+actionsOtherCommit] = "ahead" }, status: http.StatusForbidden, code: "COMMIT_NOT_THE_CHECK_RUNS"},
+		{name: "a diverged commit", github: func(g *specGitHub) { g.compares[actionsScheduleCommit+"..."+actionsOtherCommit] = "diverged" }, status: http.StatusForbidden, code: "COMMIT_NOT_THE_CHECK_RUNS"},
+		{name: "ordinary CI cannot report an ancestor", change: scheduledRun, status: http.StatusForbidden, code: "COMMIT_NOT_THE_CHECK_RUNS"},
+		{name: "ordinary workflow dispatch stays refused", change: eventRun("workflow_dispatch", "refs/heads/main", actionsScheduleCommit, actionsScheduleCheckRun), status: http.StatusForbidden, code: "RUN_EVENT_REFUSED"},
+		{name: "the deep workflow off the default branch", change: deepResultsRun("schedule", "refs/heads/feature"), status: http.StatusForbidden, code: "WORKFLOW_NOT_CI"},
 		{name: "a different workflow", change: func(c map[string]any) {
 			c["workflow_ref"] = actionsRepository + "/.github/workflows/another.yaml@refs/heads/main"
-		}, code: "WORKFLOW_NOT_CI"},
+		}, status: http.StatusForbidden, code: "WORKFLOW_NOT_CI"},
 		{name: "a reusable workflow job", change: func(c map[string]any) {
 			c["job_workflow_ref"] = actionsRepository + "/.github/workflows/ci-job-models.yaml@refs/heads/main"
-		}, code: "WORKFLOW_NOT_CI"},
+		}, status: http.StatusForbidden, code: "WORKFLOW_NOT_CI"},
 		{name: "a check run not of the authenticated reporting commit", github: func(g *specGitHub) {
 			g.checkRuns[actionsScheduleCheckRun] = specCheckRunAnswer{name: "reconcile", headSHA: actionsOtherCommit}
-		}, code: "CHECK_RUN_NOT_THE_RUNS"},
+		}, status: http.StatusForbidden, code: "CHECK_RUN_NOT_THE_RUNS"},
+		{name: "checked-commit-check-names-another-job", github: func(g *specGitHub) {
+			g.files[actionsOtherCommit]["deep.yaml"] = deepResultsTestSpec + resultsActionCheck(deepResultsTestCheck, "nightly-proof", "example.com/m/p TestP")
+		}, status: http.StatusConflict, code: "CHECK_NOT_THIS_JOBS"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			rig := newDeepResultsRig(t)
@@ -112,7 +116,7 @@ func TestDeepResultsTokenRefusesUntrustedCommitsAndWorkflows(t *testing.T) {
 				changes = append(changes, row.change)
 			}
 			token := rig.actionsToken(t, actionsProbeOwnClaims, changes...)
-			rig.refusedWith(t, rig.postBearer(t, actionsProject, token, actionsPassOf(deepResultsTestCheck, actionsOtherCommit)), http.StatusForbidden, row.code)
+			rig.refusedWith(t, rig.postBearer(t, actionsProject, token, actionsPassOf(deepResultsTestCheck, actionsOtherCommit)), row.status, row.code)
 			if got := rig.stored(t); got != 0 {
 				t.Fatalf("refusal stored %d results, want none", got)
 			}
