@@ -42,30 +42,41 @@ func hotReadFixtureOn(t *testing.T, st *store.Store) (*Machine, string, string) 
 		t.Fatalf("pending seed: %+v %v", request, err)
 	}
 	pendingIDs := storetest.ClonePendingRecords(t, m.Store, *request.RecordID, 251)
-	for _, sql := range []string{
-		`create table hot_enrollments as select 1 i,id from enrollments
+	// Sparse clock-expired rows coexist with pending rows at equal timestamps.
+	// Every sixth signed pending record, by page order, passes its deadline:
+	// 41 expired and 210 pending. The million historical records stay granted.
+	var expired []string
+	for i := 5; i < len(pendingIDs); i += 6 {
+		expired = append(expired, pendingIDs[i])
+	}
+	storetest.BulkFixture(t, m.Store, func(tx pgx.Tx) error {
+		for _, sql := range []string{
+			`create table hot_enrollments as select 1 i,id from enrollments
 		 union all select i,gen_random_uuid() id from generate_series(2,10000) i`,
-		`insert into enrollments (id,kind,runtime_id,operator,thumbprint,launcher_credential_id,lease_expires_at)
+			`insert into enrollments (id,kind,runtime_id,operator,thumbprint,launcher_credential_id,lease_expires_at)
 		 select h.id,'session','hot-history-'||h.i,e.operator,h.id::text,e.launcher_credential_id,now()+interval '1 day'
 		 from hot_enrollments h cross join (select * from enrollments limit 1) e where h.i>1`,
-		`create table hot_history as select g.i,gen_random_uuid() request_id,gen_random_uuid() grant_id,h.id enrollment_id
+			`create table hot_history as select g.i,gen_random_uuid() request_id,gen_random_uuid() grant_id,h.id enrollment_id
 		 from generate_series(1,1000000) g(i) join hot_enrollments h on h.i=1+((g.i-1)%10000)`,
-		`insert into credential_requests (id,body,kind,approver,enrollment_id,expires_at,created_at)
+			`insert into credential_requests (id,body,kind,approver,enrollment_id,expires_at,created_at)
 		 select replace(request_id::text,'-','')||replace(grant_id::text,'-',''),'historical','agent_secret',
 		 case when i%10=0 then (select approver from credential_requests limit 1) else 'history@example.com' end,
 		 enrollment_id,now()-interval '1 day',now()-interval '2 days' from hot_history`,
-		`insert into requests (id,enrollment_id,record_id,reason,state,rules_version,lifetime_seconds,created_at)
+			`insert into requests (id,enrollment_id,record_id,reason,state,rules_version,lifetime_seconds,created_at)
 		 select request_id,enrollment_id,replace(request_id::text,'-','')||replace(grant_id::text,'-',''),'hot-history','granted','v1',case when i%4=0 then 43200 else 900 end,
 		 case when i%4=0 then (select applied_at from broker_schema_migrations where version=13)-interval '1 hour' else now()-interval '1 day' end from hot_history`,
-		`insert into request_secrets (request_id,name,decision,source) select request_id,'HISTORY_KEY','automatic','memory' from hot_history`,
-		`insert into grants (id,request_id,enrollment_id,created_at,expires_at,revoked_at,revoked_by)
+			`insert into request_secrets (request_id,name,decision,source) select request_id,'HISTORY_KEY','automatic','memory' from hot_history`,
+			`insert into grants (id,request_id,enrollment_id,created_at,expires_at,revoked_at,revoked_by)
 		 select grant_id,request_id,enrollment_id,now()-i*interval '1 millisecond',now()-interval '1 hour',
 		 case when i%2=0 then now() end,case when i%2=0 then 'broker' end from hot_history`,
-	} {
-		if _, err := m.Store.Pool.Exec(ctx, sql); err != nil {
-			t.Fatal(err)
+		} {
+			if _, err := tx.Exec(ctx, sql); err != nil {
+				return err
+			}
 		}
-	}
+		_, err := tx.Exec(ctx, `update requests set pending_expires_at=now()-interval '1 hour' where record_id=any($1::text[])`, expired)
+		return err
+	})
 	initReuseSeedSequence(t, ctx, m.Store.Pool)
 	seedReuseGroup(t, ctx, m.Store.Pool, holder, time.Now(), reuseSeedGroup{copies: 1, states: []string{"granted"}, lifetimes: []string{"900"}, nameSets: []string{"LIVE_A,LIVE_B"}, grantKinds: []string{"live,live_session"}})
 	seedReuseGroup(t, ctx, m.Store.Pool, holder, time.Now(), reuseSeedGroup{copies: 10000, states: []string{"granted"}, lifetimes: []string{"900"}, nameSets: []string{"HISTORY_KEY"}, grantKinds: []string{"expired"}})
@@ -75,16 +86,6 @@ func hotReadFixtureOn(t *testing.T, st *store.Store) (*Machine, string, string) 
 	}
 	if grants < 1000000 || enrollments != 10000 {
 		t.Fatalf("corpus grants=%d enrollments=%d", grants, enrollments)
-	}
-	// Sparse clock-expired rows coexist with pending rows at equal timestamps.
-	// Every sixth signed pending record, by page order, passes its deadline:
-	// 41 expired and 210 pending. The million historical records stay granted.
-	var expired []string
-	for i := 5; i < len(pendingIDs); i += 6 {
-		expired = append(expired, pendingIDs[i])
-	}
-	if _, err := m.Store.Pool.Exec(ctx, `update requests set pending_expires_at=now()-interval '1 hour' where record_id=any($1::text[])`, expired); err != nil {
-		t.Fatal(err)
 	}
 	population := map[string]int{}
 	rows, err := m.Store.Pool.Query(ctx, `select coalesce(s.state,'none'), count(*) from credential_requests cr

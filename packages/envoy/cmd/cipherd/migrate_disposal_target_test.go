@@ -27,16 +27,22 @@ func migrationDisposalRole() (int, bool) {
 			return 0, true
 		}
 	}
-	writer := migrationResultWriter{}
+	writer := &migrationResultWriter{}
 	return migrate(context.Background(), writer, writer), true
 }
 
-type migrationResultWriter struct{}
+type migrationResultWriter struct {
+	held bool
+}
 
-func (migrationResultWriter) Write(p []byte) (int, error) {
+func (w *migrationResultWriter) Write(p []byte) (int, error) {
 	if _, err := os.Stdout.Write(p); err != nil {
 		return 0, err
 	}
+	if w.held {
+		return len(p), nil
+	}
+	w.held = true
 	if _, err := fmt.Fprintln(os.Stdout, migrationDisposalWriterReached); err != nil {
 		return 0, err
 	}
