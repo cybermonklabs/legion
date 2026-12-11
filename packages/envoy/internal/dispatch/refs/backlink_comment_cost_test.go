@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -63,15 +65,23 @@ func TestIssueCountReadsCommentBlockVisibilityAsASet(t *testing.T) {
 		t.Fatal("the statement does not contain exactly one set visibility test")
 	}
 	control := strings.Replace(statement, newVisibility, oldVisibility, 1)
+	// The deliberately slow pre-fix controls compare shared buffers and scanned rows, not time,
+	// and can exceed the role's 30 s default on a busy machine.
 	var controlID string
 	var controlCount int
-	if err := database.Pool.QueryRow(ctx, control, args...).Scan(&controlID, &controlCount); err != nil {
+	var controlBlocks float64
+	if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, control, args...).Scan(&controlID, &controlCount); err != nil {
+			return err
+		}
+		controlBlocks, _ = planBuffers(t, ctx, tx, tx, "custom", "comment_cost_control", control, nil, nil, args...)
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if controlID != "ICOST-1" || controlCount != 3000 {
 		t.Fatalf("control counted %s: %d, want ICOST-1: 3000", controlID, controlCount)
 	}
-	controlBlocks, _ := planBuffers(t, ctx, conn, database.Pool, "custom", "comment_cost_control", control, nil, nil, args...)
 	t.Logf("old per-source visibility control: %.0f shared buffers", controlBlocks)
 	if controlBlocks <= 2000 {
 		t.Errorf("the old visibility control touched %.0f shared buffers, within the 2000 bound", controlBlocks)
@@ -82,7 +92,13 @@ func TestIssueCountReadsCommentBlockVisibilityAsASet(t *testing.T) {
 		t.Fatal("the hidden-node source restriction is missing")
 	}
 	unkeyed := strings.Replace(statement, sourceRestriction, "", 1)
-	_, unkeyedPlan := planBuffers(t, ctx, conn, database.Pool, "custom", "comment_cost_unkeyed", unkeyed, nil, nil, args...)
+	var unkeyedPlan []byte
+	if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+		_, unkeyedPlan = planBuffers(t, ctx, tx, tx, "custom", "comment_cost_unkeyed", unkeyed, nil, nil, args...)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	hiddenRows := func(p []byte) float64 {
 		var rows float64
 		for _, node := range explaintest.Nodes(t, p) {
