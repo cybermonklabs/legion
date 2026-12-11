@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/auditpartitiontest"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
 // TestBackfillBreaksAGenerationTieAtAPageBoundary: on the month-partitioned form
@@ -27,11 +28,12 @@ func TestBackfillBreaksAGenerationTieAtAPageBoundary(t *testing.T) {
 	ctx := t.Context()
 	databaseURL := auditpartitiontest.ConvertedURL(t)
 	trace := &store.BackfillTrace{}
-	st, err := store.Open(ctx, databaseURL, func(config *pgxpool.Config) { config.ConnConfig.Tracer = trace })
+	st, err := store.Open(ctx, databaseURL)
 	if err != nil {
 		t.Fatalf("open a store: %v", err)
 	}
 	t.Cleanup(st.Close)
+	admin := storetest.AdminPool(t, st.Pool)
 	exec := func(sql string, args ...any) {
 		t.Helper()
 		if _, err := st.Pool.Exec(ctx, sql, args...); err != nil {
@@ -53,7 +55,7 @@ func TestBackfillBreaksAGenerationTieAtAPageBoundary(t *testing.T) {
 		values ($1, $2, $3, 'cancelled', 'ada@example.com', 'v1', 1800)`, request, enrollment, reason)
 
 	var initial uuid.UUID
-	if err := st.Pool.QueryRow(ctx, `select active from audit_generation_registry`).Scan(&initial); err != nil {
+	if err := admin.QueryRow(ctx, `select active from audit_generation_registry`).Scan(&initial); err != nil {
 		t.Fatal(err)
 	}
 	var tieID int64
@@ -67,7 +69,13 @@ func TestBackfillBreaksAGenerationTieAtAPageBoundary(t *testing.T) {
 	for bytes.Compare(fresh[:], initial[:]) <= 0 {
 		fresh = uuid.New()
 	}
-	if rotation, err := store.RotateAuditGeneration(ctx, st, fresh); err != nil || rotation.Result != store.Rotated {
+	migration, err := store.OpenPreparedMigrations(ctx, storetest.MigrationURL(t, databaseURL),
+		func(config *pgxpool.Config) { config.ConnConfig.Tracer = trace })
+	if err != nil {
+		t.Fatalf("open prepared migrations on the converted fixture: %v", err)
+	}
+	t.Cleanup(migration.Close)
+	if rotation, err := migration.RotateAuditGeneration(ctx, fresh); err != nil || rotation.Result != store.Rotated {
 		t.Fatalf("rotate to a generation after %s: %+v, %v", initial, rotation, err)
 	}
 	exec(`insert into audit (id, at, kind, actor, detail) values ($1, $2, 'grant.revoked', 'broker', '{}')`, tieID, tieAt.Add(time.Millisecond))
@@ -77,7 +85,7 @@ func TestBackfillBreaksAGenerationTieAtAPageBoundary(t *testing.T) {
 	}
 	trace.Counts()
 
-	pass, err := store.BackfillAuditFacts(ctx, st)
+	pass, err := migration.BackfillAuditFacts(ctx)
 	if err != nil || !pass.Complete() || pass.Inserted != 2 {
 		t.Fatalf("the pass answered %+v, %v; want both rows of the tie inserted and none missing", pass, err)
 	}
