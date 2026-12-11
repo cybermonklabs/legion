@@ -328,9 +328,9 @@ const bootLinksBound = 2 * time.Minute
 // read again by the outbox (workflow's takeBootLinks queues it), and neither stops the boot. The
 // whole read is bounded (bootLinksBound): an issue whose read had not begun at the bound keeps the
 // links the record holds.
-func (w *workflowRuntime) readLinksAtBoot(ctx context.Context) *intake.BootLinks {
+func (w *workflowRuntime) readLinksAtBoot(ctx context.Context) (*intake.BootLinks, map[string]intake.DispatchIssue) {
 	if w.dispatch == nil {
-		return nil
+		return nil, nil
 	}
 	var issues []record.Issue
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -339,7 +339,7 @@ func (w *workflowRuntime) readLinksAtBoot(ctx context.Context) *intake.BootLinks
 		return err
 	}); err != nil {
 		w.log.Warn("workflow: the boot could not list the issues whose links to pull requests it reads; the links stand as the record holds them", "error", err)
-		return nil
+		return nil, nil
 	}
 	issues = slices.DeleteFunc(issues, func(issue record.Issue) bool { return !record.InWorkflow(issue) })
 	bounded, cancel := context.WithTimeout(ctx, bootLinksBound)
@@ -356,8 +356,12 @@ func (w *workflowRuntime) readLinksAtBoot(ctx context.Context) *intake.BootLinks
 	}
 	_ = group.Wait() // each issue's read keeps its own answer, so none fails the group
 	boot := intake.BootLinks{Issues: map[string]intake.IssueLinks{}}
+	readings := make(map[string]intake.DispatchIssue, len(read))
 	var unreached []string
 	for at, links := range read {
+		if links.reading != nil {
+			readings[issues[at].Key] = *links.reading
+		}
 		switch {
 		case links.unreached:
 			unreached = append(unreached, issues[at].Key)
@@ -371,9 +375,9 @@ func (w *workflowRuntime) readLinksAtBoot(ctx context.Context) *intake.BootLinks
 			"bound", bootLinksBound, "next", unreached[0], "unreached", len(unreached))
 	}
 	if len(boot.Issues) == 0 {
-		return nil
+		return nil, readings
 	}
-	return &boot
+	return &boot, readings
 }
 
 // issueLinksAtBoot is what the boot's read of one issue's links came to (readIssueLinksAtBoot):
@@ -384,6 +388,7 @@ type issueLinksAtBoot struct {
 	unreached, known bool
 	links            intake.IssueLinks
 	reads            []intake.PullRequestLinkReadDone
+	reading          *intake.DispatchIssue
 }
 
 // readIssueLinksAtBoot is the boot's read of issue's links and of each pull request they name
@@ -401,11 +406,12 @@ func (w *workflowRuntime) readIssueLinksAtBoot(ctx, bounded context.Context, iss
 		}
 		return issueLinksAtBoot{}
 	}
+	reading := intake.ObservedIssue(detail)
 	given, known := intake.DetailLinks(detail)
 	if !known {
-		return issueLinksAtBoot{}
+		return issueLinksAtBoot{reading: &reading}
 	}
-	links := issueLinksAtBoot{known: true, links: intake.IssueLinks{Seq: detail.LastSeq, Links: given}}
+	links := issueLinksAtBoot{known: true, links: intake.IssueLinks{Seq: detail.LastSeq, Links: given}, reading: &reading}
 	for _, link := range given {
 		read, err := w.readLink(bounded, issue, link.Repo, link.Number, unserved)
 		if err != nil {

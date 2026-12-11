@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // listedWriteLeftOut says whether err, the failure of the read listedWrite makes for a recorded
@@ -83,6 +84,17 @@ func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue
 	if !recorded.Behind(listed.Seq) {
 		return nil, nil
 	}
+	if source, err, selected := workflow.PreparedCloseSource(ctx, recorded.Key); selected {
+		if err != nil {
+			return nil, err
+		}
+		// A from-zero proof can find an already applied status source. It supplies coverage for
+		// the close, not new movement or another match of a marked write.
+		if source != nil && source.Change != nil && source.Change.Seq > recorded.LastDispatchSeq {
+			return source.Change, nil
+		}
+		return nil, nil
+	}
 	inWorkflow := record.InWorkflow(recorded)
 	if !inWorkflow && listed.Status == recorded.Status {
 		return nil, nil
@@ -106,6 +118,34 @@ func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue
 			recorded.Key, recorded.LastDispatchSeq, err)
 	}
 	return intake.NewestStatusChange(events, listed.Seq)
+}
+
+// listedWriteFact adds only the authority the newest unapplied status change supplies.
+func (w *workflowRuntime) listedWriteFact(ctx context.Context, recorded record.Issue, fact intake.DispatchIssue) (intake.DispatchIssue, error) {
+	change, err := w.listedWrite(ctx, recorded, fact)
+	if err != nil {
+		return fact, err
+	}
+	if change != nil {
+		fact.DaemonActor = change.DaemonActor
+		if change.Actor.Person() {
+			fact.StatusMoveSeq = change.Seq
+		}
+		if change.WriteID != "" {
+			fact.WriteID, fact.WriteSeq = change.WriteID, change.Seq
+		}
+	}
+	return fact, nil
+}
+
+// listedDeparture must have ordinary provenance before prospective ancestor closes are selected.
+// Its own terminal or parked reading cannot be a pending non-done close-source candidate.
+func listedDeparture(status string) bool {
+	switch status {
+	case record.DoneStatus, "backlog", "triage", "icebox":
+		return true
+	}
+	return false
 }
 
 // listedWriteOwed is what the retry after the boot owes a recorded issue a listing left out

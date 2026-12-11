@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // applyControllerTick is one turn: it re-reads from Dispatch the issues anything is currently
@@ -27,8 +28,10 @@ import (
 // issue of another project (queueBasisSeedsOfOtherProjects), whose events the daemon never hears.
 func (w *workflowRuntime) applyControllerTick(ctx context.Context, at time.Time) {
 	eventID := fmt.Sprintf("controller-tick:%s:%s:%d", w.dispatchProject, w.bootID, at.UnixNano())
-	fact := intake.ControllerTick{Observed: w.observeWaitedOn(ctx)}
-	if _, err := intake.ApplyFact(ctx, w.pool, "controller", eventID, fact, w.handlers...); err != nil {
+	readings := make(map[string]intake.DispatchIssue)
+	tickCtx, observed := w.observeWaitedOn(ctx, readings)
+	fact := intake.ControllerTick{Observed: observed}
+	if _, err := intake.ApplyFact(workflow.WithCloseReadings(tickCtx, readings), w.pool, "controller", eventID, fact, w.handlers...); err != nil {
 		w.log.Warn("apply the controller wake tick failed", "error", err)
 	}
 	w.queueBasisSeedsOfOtherProjects(ctx)
@@ -44,17 +47,20 @@ func (w *workflowRuntime) applyControllerTick(ctx context.Context, at time.Time)
 // A failed read never costs the turn: it is logged and the tick is applied with whatever was
 // read, since the tick is also the controller's daily-report wake and the only wake a tree
 // waiting on a refused root claim gets.
-func (w *workflowRuntime) observeWaitedOn(ctx context.Context) []intake.IssueStatus {
+func (w *workflowRuntime) observeWaitedOn(ctx context.Context, readings map[string]intake.DispatchIssue) (context.Context, []intake.IssueStatus) {
 	keys, parents, err := w.waitedOn(ctx)
 	if err != nil {
 		w.log.Warn("the controller tick's read of what this project waits on failed", "error", err)
-		return nil
+		return ctx, nil
 	}
 	if len(keys) == 0 && len(parents) == 0 {
-		return nil
+		return ctx, nil
 	}
-	readings := make(map[string]intake.DispatchIssue)
-	return w.sourceClosedReadings(ctx, w.readObserved(ctx, keys, parents, readings), readings)
+	observed := w.readObserved(ctx, keys, parents, readings)
+	if len(observed) > 0 {
+		ctx = context.WithValue(ctx, closeSourceReadsKey{}, make(map[string]closeSourceRead))
+	}
+	return ctx, w.sourceClosedReadings(ctx, observed, readings)
 }
 
 // waitedOn is the distinct keys of everything this daemon holds something back for, in one short
@@ -345,11 +351,7 @@ func (w *workflowRuntime) sourceClosedReadings(ctx context.Context, observed []i
 		}
 		// One read for the issue on this turn, whatever else of the turn names it.
 		delete(readings, status.Key)
-		events, err := w.dispatch.EventsAfter(ctx, issue.Key, 0)
-		var source *intake.ReadingSource
-		if err == nil {
-			source, err = w.readingSource(reading, issue.LastDispatchSeq, events)
-		}
+		source, err := w.readCloseSource(ctx, issue, &reading)
 		if err != nil {
 			w.log.Warn("the controller tick could not read the event log behind a closed member's newer reading. The reading holds its parent",
 				"issue", issue.Key, "seq", status.Seq, "error", err)
@@ -358,6 +360,44 @@ func (w *workflowRuntime) sourceClosedReadings(ctx context.Context, observed []i
 		status.Source = source
 	}
 	return observed
+}
+
+type closeSourceReadsKey struct{}
+
+// A tick can reach a source through both closed-reading recovery and a prospective induced
+// close. Share its result, including a failed read, only at the same L and complete reading V.
+type closeSourceRead struct {
+	after, seq int64
+	source     *intake.ReadingSource
+	err        error
+}
+
+// readCloseSource reuses a complete reading, or fetches one when this closing fact carried none.
+// The one from-zero walk establishes both the status source and link coverage after the record.
+// Errors retain their Dispatch type for the listing's omission and retry rules.
+func (w *workflowRuntime) readCloseSource(ctx context.Context, recorded record.Issue, reading *intake.DispatchIssue) (source *intake.ReadingSource, err error) {
+	reads, _ := ctx.Value(closeSourceReadsKey{}).(map[string]closeSourceRead)
+	if previous, ok := reads[recorded.Key]; ok && previous.after == recorded.LastDispatchSeq && (reading == nil || previous.seq == reading.Seq) {
+		return previous.source, previous.err
+	}
+	if reading == nil {
+		detail, err := w.dispatch.IssueRow(ctx, recorded.Key)
+		if err != nil {
+			return nil, err
+		}
+		observed := intake.ObservedIssue(detail)
+		reading = &observed
+	}
+	if reads != nil {
+		defer func() {
+			reads[recorded.Key] = closeSourceRead{after: recorded.LastDispatchSeq, seq: reading.Seq, source: source, err: err}
+		}()
+	}
+	events, err := w.dispatch.EventsAfter(ctx, recorded.Key, 0)
+	if err != nil {
+		return nil, err
+	}
+	return w.readingSource(*reading, recorded.LastDispatchSeq, events)
 }
 
 // readingSource answers the source of reading: the newest status change of the issue's event

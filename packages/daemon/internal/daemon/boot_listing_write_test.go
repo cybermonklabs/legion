@@ -157,13 +157,16 @@ func writeBoard(t *testing.T, identity writeIdentity, writeID, status string, se
 	repos.fill(ghrepo.MustParse("acme/widgets"))
 	branches := newDefaultBranches(roleTokens{}, repos, "", defaultBranchTTL, time.Now)
 	branches.read["acme/widgets"] = defaultBranchRead{repository: ghbranch.Repository{Name: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, at: time.Now()}
-	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, logger)
-	admission := admit.New(records, engine, 2, "CAPTURE", logger)
-	return &workflowRuntime{
-		pool: pool, records: records, admission: admission, engine: engine, handlers: []intake.Handler{engine, admission},
+	w := &workflowRuntime{
+		pool: pool, records: records,
 		repositories: repos, defaultBranches: branches, dispatch: client, dispatchProject: "CAPTURE", bootID: "write-boot",
 		log: logger, consumers: consumers,
-	}, client, logs
+	}
+	w.engine = workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps(), ReadCloseSource: w.readCloseSource}, logger)
+	w.admission = admit.New(records, w.engine, 2, "CAPTURE", logger)
+	w.handlers = []intake.Handler{w.engine, w.admission}
+	return w, client, logs
 }
 
 // closedWriteChild is writeChild as the record holds it once its checks close committed and before

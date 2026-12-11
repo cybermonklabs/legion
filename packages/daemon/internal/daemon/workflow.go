@@ -936,6 +936,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	engineCfg.ReadBaseMergeStates = w.queueBaseMergeStates
 	engineCfg.StepAgent = w.stepAgent
 	engineCfg.ReadTotals = w.readTotals
+	engineCfg.ReadCloseSource = w.readCloseSource
 	// The one wake the engine causes is the catch-up a start writes in place of a launch
 	// (workflow's claimReady), and it is paced with the launches it stands among, in the one
 	// pacer run built for both lanes. A deployment that paces nothing gives the engine no hold at
@@ -2472,6 +2473,13 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	}
 	scope := make([]dispatch.IssueSummary, 0, len(issues))
 	listed := make([]intake.DispatchIssue, 0, len(issues))
+	var readings map[string]intake.DispatchIssue
+	if !boot {
+		readings = make(map[string]intake.DispatchIssue, len(issues))
+		for _, summary := range issues {
+			readings[summary.Key] = intake.ListedIssue(summary)
+		}
+	}
 	// leftOut is each recorded issue this listing leaves out of admission on a failed read of the
 	// write of its listed status (listedWriteLeftOut), with what the retry after the boot owes it
 	// once the listing commits.
@@ -2525,23 +2533,14 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 			// A read that failed on Dispatch's side leaves the issue out of admission's decision,
 			// its record and identity as they stand, and owes it to the retry after the boot;
 			// every other failed read fails the listing (listedWriteLeftOut says which is which).
-			if recorded := records[summary.Key]; recorded != nil {
-				change, err := w.listedWrite(ctx, *recorded, fact)
+			if recorded := records[summary.Key]; recorded != nil && (boot || listedDeparture(fact.Status)) {
+				fact, err = w.listedWriteFact(ctx, *recorded, fact)
 				if w.listedWriteLeftOut(summary.Key, err) {
 					leftOut[summary.Key] = listedWriteOwed{seq: summary.LastSeq, inWorkflow: record.InWorkflow(*recorded)}
 					continue
 				}
 				if err != nil {
 					return nil, nil, fmt.Errorf("prepare the write of the status the listing shows of %s for admission: %w", summary.Key, err)
-				}
-				if change != nil {
-					fact.DaemonActor = change.DaemonActor
-					if change.Actor.Person() {
-						fact.StatusMoveSeq = change.Seq
-					}
-					if change.WriteID != "" {
-						fact.WriteID, fact.WriteSeq = change.WriteID, change.Seq
-					}
 				}
 			}
 		case labelledTriageRoot:
@@ -2577,6 +2576,27 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 			}
 		}
 		listed = append(listed, fact)
+	}
+	if !boot {
+		// Departures above now have their ordinary source authority. Preparation follows the
+		// same cumulative order admission applies, with complete readings even for omitted
+		// ancestors. Selected kept rows reuse that from-zero walk for their movement below.
+		ctx = w.engine.PrepareCloseSummaries(ctx, w.pool, admit.ParentsFirst(listed), readings)
+		prepared := listed[:0]
+		for _, fact := range listed {
+			if recorded := records[fact.Key]; recorded != nil && !listedDeparture(fact.Status) {
+				fact, err = w.listedWriteFact(ctx, *recorded, fact)
+				if w.listedWriteLeftOut(fact.Key, err) {
+					leftOut[fact.Key] = listedWriteOwed{seq: fact.Seq, inWorkflow: record.InWorkflow(*recorded)}
+					continue
+				}
+				if err != nil {
+					return nil, nil, fmt.Errorf("prepare the write of the status the listing shows of %s for admission: %w", fact.Key, err)
+				}
+			}
+			prepared = append(prepared, fact)
+		}
+		listed = prepared
 	}
 	target, err := w.consumers.DispatchTarget(ctx)
 	if err != nil {
@@ -3176,9 +3196,10 @@ func retryUntilApplied(ctx context.Context, log *slog.Logger, first, most time.D
 // the boot's other stages are done and before the fact is applied, and a boot that retries reads
 // again.
 func (w *workflowRuntime) booted(ctx context.Context, bootID int64) error {
-	fact := intake.DaemonBooted{Boot: bootID, Links: w.readLinksAtBoot(ctx)}
+	links, readings := w.readLinksAtBoot(ctx)
+	fact := intake.DaemonBooted{Boot: bootID, Links: links}
 	source, eventID := w.bootFact(bootID)
-	if _, err := intake.ApplyFact(ctx, w.pool, source, eventID, fact, w.handlers...); err != nil {
+	if _, err := intake.ApplyFact(workflow.WithCloseReadings(ctx, readings), w.pool, source, eventID, fact, w.handlers...); err != nil {
 		return fmt.Errorf("apply the boot of %s: %w", w.dispatchProject, err)
 	}
 	if fact.Links != nil {
@@ -3417,6 +3438,16 @@ func (w *workflowRuntime) consumerHandlers() []intake.Handler {
 type droppingHandlers struct {
 	handlers []intake.Handler
 	drop     func(intake.Fact) bool
+}
+
+// ReadFact forwards preparation without asking drop: its decision belongs to Apply's transaction.
+func (h droppingHandlers) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fact) context.Context {
+	for _, handler := range h.handlers {
+		if reader, ok := handler.(intake.Reader); ok {
+			ctx = reader.ReadFact(ctx, pool, fact)
+		}
+	}
+	return ctx
 }
 
 func (h droppingHandlers) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {

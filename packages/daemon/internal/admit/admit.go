@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -32,7 +33,7 @@ import (
 )
 
 // Admission assigns root issues and orphans to the configured number of architect slots.
-// All work occurs in the transaction supplied by intake or daemon boot reconciliation.
+// Decisions occur in the supplied transaction; ReadFact prepares held releases before it opens.
 type Admission struct {
 	store   record.Store
 	engine  *workflow.Engine
@@ -1460,7 +1461,7 @@ func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 	caughtUp := position.Reached(target)
 	deferred := make(map[string]intake.DispatchIssue)
 	var refused []string
-	for _, summary := range parentsFirst(summaries) {
+	for _, summary := range ParentsFirst(summaries) {
 		outcome, err := a.applySummary(ctx, tx, summary, live, !caughtUp)
 		if err != nil {
 			return nil, err
@@ -1488,14 +1489,14 @@ func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 	return refused, a.endPass(ctx, tx, released, false, true)
 }
 
-// parentsFirst orders a Dispatch listing by how many of each issue's ancestors the listing itself
+// ParentsFirst orders a Dispatch listing by how many of each issue's ancestors the listing itself
 // holds, so every issue comes after its parent, and keeps the listing's own order among the issues
 // of one such depth. The workflow records a child only under a recorded parent, so an unrecorded
 // todo child under an unrecorded todo parent of a live tree is recorded in the same pass as that
 // parent, at any depth. A recorded issue is ordered by the same rule, so a root's own listed move —
 // a close, a re-admission — is applied before its children's, which is the order the tree's own
 // events carry: a child's re-entry then reads the tree as that move left it.
-func parentsFirst(summaries []intake.DispatchIssue) []intake.DispatchIssue {
+func ParentsFirst(summaries []intake.DispatchIssue) []intake.DispatchIssue {
 	parents := make(map[string]string, len(summaries))
 	for _, summary := range summaries {
 		parents[summary.Key] = summary.Parent
@@ -4007,7 +4008,51 @@ func (a *Admission) Holds() uint64 {
 // release applied (clearReleased).
 type heldSummary struct {
 	summary intake.DispatchIssue
-	stamp   uint64
+	// complete says the summary is still the original listing. A partial event refresh drops
+	// this, so source preparation then obtains a new complete IssueRow.
+	complete bool
+	stamp    uint64
+}
+
+type heldClosePreparationKey struct{}
+
+type heldClosePreparation struct {
+	admission *Admission
+	target    int64
+	held      map[string]heldSummary
+}
+
+var _ intake.Reader = (*Admission)(nil)
+
+// ReadFact prepares only summaries a position can release, without replacing the outer position
+// fact or its launch reads. Each hold's stamp distinguishes even an identical later rehold.
+func (a *Admission) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fact) context.Context {
+	position, ok := fact.(intake.DispatchConsumerPosition)
+	if !ok {
+		return ctx
+	}
+	releasing, target := a.releasable(position)
+	if releasing == nil {
+		return ctx
+	}
+	ordered := orderedHeldSummaries(releasing)
+	readings := make(map[string]intake.DispatchIssue, len(ordered))
+	for key, hold := range releasing {
+		if hold.complete {
+			readings[key] = hold.summary
+		}
+	}
+	ctx = a.engine.PrepareCloseSummaries(ctx, pool, ordered, readings)
+	return context.WithValue(ctx, heldClosePreparationKey{}, heldClosePreparation{admission: a, target: target, held: releasing})
+}
+
+func orderedHeldSummaries(held map[string]heldSummary) []intake.DispatchIssue {
+	summaries := make([]intake.DispatchIssue, 0, len(held))
+	for _, hold := range held {
+		summaries = append(summaries, hold.summary)
+	}
+	slices.SortFunc(summaries, func(x, y intake.DispatchIssue) int { return cmp.Compare(x.Key, y.Key) })
+	return ParentsFirst(summaries)
 }
 
 // holdDeferred holds each key of deferred on its summary until the Dispatch consumer reaches
@@ -4017,7 +4062,7 @@ func (a *Admission) holdDeferred(deferred map[string]intake.DispatchIssue, targe
 	defer a.mu.Unlock()
 	for key, summary := range deferred {
 		a.stamps++
-		a.pending[key] = heldSummary{summary: summary, stamp: a.stamps}
+		a.pending[key] = heldSummary{summary: summary, complete: true, stamp: a.stamps}
 	}
 	a.holds++
 	if target > a.target {
@@ -4056,7 +4101,16 @@ func (a *Admission) refreshHeldSummary(observation intake.DispatchIssue) {
 // resolved while a failed commit leaves nothing of this release durable, so the next
 // promote-triggering call would trust an unreleased hold's authority.
 func (a *Admission) release(ctx context.Context, tx pgx.Tx, position intake.DispatchConsumerPosition) ([]string, error) {
-	releasing := a.releasable(position)
+	releasing, target := a.releasable(position)
+	prepared, ok := ctx.Value(heldClosePreparationKey{}).(heldClosePreparation)
+	if !ok || prepared.admission != a || prepared.target != target ||
+		!maps.EqualFunc(prepared.held, releasing, func(x, y heldSummary) bool {
+			return x.stamp == y.stamp && x.complete == y.complete && reflect.DeepEqual(x.summary, y.summary)
+		}) {
+		// A refreshed set still releases normally, but none of the old batch's source proofs
+		// can authorize its closes. Ordinary fact preparation and launch reads remain intact.
+		ctx = workflow.WithoutSummaryClosePreparation(ctx)
+	}
 	caughtUp := releasing != nil
 	if caughtUp {
 		issues, err := a.store.LiveIssues(ctx, tx, a.project)
@@ -4068,12 +4122,7 @@ func (a *Admission) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 			return nil, err
 		}
 		live := record.LiveRoots(issues, facts)
-		held := make([]intake.DispatchIssue, 0, len(releasing))
-		for _, hold := range releasing {
-			held = append(held, hold.summary)
-		}
-		slices.SortFunc(held, func(x, y intake.DispatchIssue) int { return cmp.Compare(x.Key, y.Key) })
-		for _, summary := range parentsFirst(held) {
+		for _, summary := range orderedHeldSummaries(releasing) {
 			// A held summary older than a fact the daemon applied records nothing, and that fact,
 			// applied after Reconcile deferred the summary, refreshed it or left a trace of its own
 			// (Reconcile says which), so nothing more is owed for it here. It is said at Info all the
@@ -4114,13 +4163,13 @@ func (a *Admission) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 
 // releasable is every key pending holds, with the write that holds it, once position has reached
 // the target Reconcile captured; nil while nothing is held or the consumer is behind it.
-func (a *Admission) releasable(position intake.DispatchConsumerPosition) map[string]heldSummary {
+func (a *Admission) releasable(position intake.DispatchConsumerPosition) (map[string]heldSummary, int64) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if len(a.pending) == 0 || !position.Reached(a.target) {
-		return nil
+		return nil, a.target
 	}
-	return maps.Clone(a.pending)
+	return maps.Clone(a.pending), a.target
 }
 
 // clearReleased clears each key of releasing that pending still holds on the write the release
