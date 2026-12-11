@@ -770,11 +770,12 @@ class Cases:
             before_build = self.bracket("before_build", result, loaded)
         if not listings_only:
             previous = before_build
-            for kind, name in (("build", "between_build_and_vet"), ("vet", "after_vet")):
+            # go build writes a lone main package's executable into its module, which the brackets refuse; -o /dev/null discards it.
+            for kind, argv, name in (("build", ["go", "build", "-o", "/dev/null", "./..."], "between_build_and_vet"),
+                                     ("vet", ["go", "vet", "./..."], "after_vet")):
                 try:
                     for module in modules:
-                        result["modules"][module][kind] = self.command(
-                            ["go", kind, "./..."], work / module, selections[module])
+                        result["modules"][module][kind] = self.command(argv, work / module, selections[module])
                 finally:
                     previous = self.bracket(name, result, previous)
         result["state"] = "measured"

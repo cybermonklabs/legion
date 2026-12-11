@@ -329,9 +329,13 @@ class Fixture {
       "go.mod": `module ${this.pins.root_module}\n\ngo 1.24.0\n`,
     };
     this.pins.folded_modules.forEach((module, index) => {
+      // As in the repository, scripts/nats-census is one main package: a plain `go build ./...`
+      // writes its executable into the module directory.
+      const source =
+        index === 4 ? "package main\n\nfunc main() {}\n" : "package fixture\nconst Value = 1\n";
       originalFiles[`${module}/go.mod`] = `module ${oldPaths[index]}\n\ngo 1.24.0\n`;
-      originalFiles[`${module}/unit.go`] = "package fixture\nconst Value = 1\n";
-      rootFiles[`${module}/unit.go`] = "package fixture\nconst Value = 1\n";
+      originalFiles[`${module}/unit.go`] = source;
+      rootFiles[`${module}/unit.go`] = source;
     });
     originalFiles["go.work"] = `go 1.24.0\nuse (\n${this.pins.folded_modules
       .slice(0, 4)
@@ -739,7 +743,7 @@ host.describe("carry-root-replay.py uses fresh fixture commits", () => {
       const toolModule = object(modules.tools);
       const build = object(toolModule.build);
       expect(Object.keys(modules)).toHaveLength(5);
-      expect(build.argv).toEqual(["go", "build", "./..."]);
+      expect(build.argv).toEqual(["go", "build", "-o", "/dev/null", "./..."]);
       expect(object(toolModule.vet).argv).toEqual(["go", "vet", "./..."]);
       expect(object(toolModule.dependencies).argv).toContain("-deps");
       expect(object(toolModule.go_environment).before).toEqual(brackets.loaded);

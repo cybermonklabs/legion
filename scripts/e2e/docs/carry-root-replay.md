@@ -116,7 +116,8 @@ Not applicable is no waiver.
 
 Every case runs under one policy: `GOFLAGS=-p=4`, `GOTOOLCHAIN=local`, `GOENV=off`, `GOPROXY=https://proxy.golang.org|direct`, `GOSUMDB=sum.golang.org`, the job's one `GOCACHE` and `GOMODCACHE`, and Go's default `CGO_ENABLED` with the runner's `gcc`.
 An original-layout case runs in `packages/envoy`, `packages/daemon`, `packages/envoy/infra`, `tools` and `scripts/nats-census`, each with the nearest `go.work` and `GOWORK=off` in the last; a root case runs in the root.
-In each module directory it runs `go env -json`, `go list -deps -test` with module versions and sums, `go mod verify` and `go list -e -find`, and then `go build ./...` and `go vet ./...` for all modules.
+In each module directory it runs `go env -json`, `go list -deps -test` with module versions and sums, `go mod verify` and `go list -e -find`, and then `go build -o /dev/null ./...` and `go vet ./...` for all modules.
+Without `-o /dev/null`, `go build` would write the executable of a module whose `./...` is one main package into the module directory, which the brackets below watch.
 Source-state brackets surround them: after the load, before the builds, between the builds and the vets, and after the vets, each holding `HEAD` (which must be `P′`), the case tree, `git status --porcelain=v1 --untracked-files=all` and the blob IDs of the selected `go.mod`, `go.sum`, `go.work` and `go.work.sum`.
 A difference between two brackets fails the case with its diff.
 
