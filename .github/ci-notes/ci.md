@@ -106,15 +106,7 @@ unit whole could leave out a target its file named, and the run would read green
 leg's time bound, which running the whole unit on one leg would not.
 Each bazel-test step passes the action `toJSON(needs.changes)` (`changes: ${{ inputs.ci-ok-changes }}`).
 
-The action's default mode, `run`, selects the leg's targets, runs Bazel and keeps and uploads its evidence in that step.
-Its helper, `.github/scripts/bazel-test.sh`, takes `execute` and `evidence` as separate calls; the action runs `evidence` under `always()` after a synchronous execution.
-Evidence collection writes schema-1 `bazel-leg` provenance before processing BEP, identifying the job, unit, leg, actual pull-request head (otherwise `github.sha`), run and attempt even if execution failed or was cancelled before writing BEP.
-All collection passes run despite an earlier failure and retain the first error.
-The mode `start` selects the same targets and queues the same command in the job's harness pool, then returns without collecting or uploading evidence.
-After the pool's wait, `collect` keeps and uploads the evidence that execution left, including a partial BEP, and fails unless its pool entry exited 0.
-It downloads no artifact, selects no targets and runs no Bazel command.
-A list-only or collect step runs no unit; `bazel/bazel-select.sh units` counts a start as the run with its command and flags.
-The envoy-go-build job uses start/wait/collect for its darwin vet beside its foreground Bazel chain.
+The action's `run`, `start` and `collect` modes are described in [.github/actions/bazel-test/action.yml](../actions/bazel-test/action.yml).
 
 `bazel_units` is `{"<job>": {"<unit>": [<leg>, ...]}}`: every unit that runs, with the legs that
 have targets. A unit with no reached target is absent, so a sub-job whose `if:` tests its unit's
@@ -2571,9 +2563,7 @@ A command belongs in the pool when nothing else in the job writes what it reads 
 nothing of its parents. One that needs an earlier step is queued after it, and a step that
 writes GITHUB_OUTPUT for a later step stays plain.
 Commands sharing one Bazel output base stay in the foreground: that server runs one command at a time.
-The envoy-go-build darwin vet instead uses bazel-test's start mode with `--batch`, an output base of its own and a 1 GiB JVM heap, so it can run in the pool beside that foreground chain without sharing its lock or leaving a server behind.
-Its collect step follows the pool's wait and cancelled-job report, and runs under `always()` only when its start succeeded.
-Cancellation makes the wait name a still-running vet unfinished, and collection fails that unfinished entry while keeping its partial evidence.
+The envoy-go-build darwin vet uses the pool as described in [the job's step ordering](ci-job-envoy-go-build.md#which-steps-run-in-the-pool-and-in-what-order).
 
 Each job that queues commands through the pool (lint and envoy-go-build) also keeps a record of
 when each line of each command's log was written.
@@ -2879,11 +2869,7 @@ of this repository compares the spec files with the approved spec.
 Packing and Go formatting run once, only in the harness pool.
 Only the OpenAPI check and spec-file guard still run as both native steps and Bazel targets (.github/ci-notes/ci-job-envoy-go-build.md#the-bazel-targets-of-two-native-steps).
 
-The darwin vet starts in the harness pool right after setup-bazel, before the foreground test/build chain.
-It uses batch mode and its own output base, with a 1 GiB JVM heap cap on the 16 GiB runner.
-The pool keeps its processor-count slot limit and adds no vet bound; the Bazel test timeout and the job's 15-minute ceiling still bound it.
-The pool's wait judges the four native commands and the started vet, then the collect step retains its evidence and requires its exit status to be 0.
-That collection runs after a later failure or cancellation too; an unfinished vet fails collection and keeps partial evidence.
+The darwin vet's start, wait and collection steps are described in [the job's step ordering](ci-job-envoy-go-build.md#which-steps-run-in-the-pool-and-in-what-order).
 
 The build step, "Build envoy services" (unit `envoy-go-build/services`), builds the services,
 cmd/dispatch and cmd/listener, and the four envoy packages whose listener calls listenerwire's

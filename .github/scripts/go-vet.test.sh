@@ -41,7 +41,6 @@ handshake() {
     "${GO_VET_NATIVE_TOOL_FOR_TEST:-$native_vet}" "$@"
   else
     GO_VET_NATIVE_TOOL="${GO_VET_NATIVE_TOOL_FOR_TEST:-$native_vet}" \
-      GO_VET_ENTRY_POINT="${entry_copy:-$script_dir/go-vet.sh}" \
       "${adapter_copy:-$script_dir/go-vettool.sh}" "$@"
   fi
 }

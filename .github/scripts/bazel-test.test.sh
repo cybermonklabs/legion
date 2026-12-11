@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Tests for bazel-test.sh, the shell of .github/actions/bazel-test, in each of its modes: a run
-# with no mode named executes Bazel, then keeps its evidence in a separate call; a started unit
-# returns at once while its Bazel runs in the harness pool beside a run of another unit in an
-# output base of its own; and a collection after the pool's wait keeps that one execution's
-# evidence, runs no Bazel, and passes only an entry that exited 0, never one that failed, still
-# runs, was cancelled or is
-# missing. It also holds the refusals of a mode that would run nothing, a started leg with no
-# target, and the provenance kept after a run or collection, even when its execution failed or
-# was cancelled before producing a complete BEP file.
+# with no mode named runs Bazel through execute and keeps its evidence through evidence in a
+# second process, as the action does; a started unit's execute returns at once while its Bazel
+# runs in the harness pool beside a run of another unit in an output base of its own; and a
+# collection after the pool's wait keeps that one execution's evidence, runs no Bazel, and passes
+# only an entry that exited 0, never one that failed, still runs, was cancelled or is missing.
+# It also holds the refusals of a mode that would run nothing, a started leg with no target, and
+# the provenance kept after a run or collection, even when its execution failed or was cancelled
+# before producing a complete BEP file.
 # The stable-proof consumer, ci_unit_results.py, reads the artifacts this harness produces and
 # must accept their provenance only for that exact head, run and attempt.
 #
@@ -318,7 +318,7 @@ echo "case: default-run"
 # No MODE at all, as bazel/bazel-select.test.sh runs the action's step: the mode is run.
 fresh default-run pass
 invoke execute
-expect 0 "execute with no mode passes for a passing target"
+expect 0 "the run step with no mode passes for a passing target"
 check "it printed the leg's line and its targets before Bazel ran them" \
   "$(contains "$output" '^bazel-test: fixture/default-run leg 1 of 1 runs 1 target(s):$')"
 check "  and the target itself" "$(contains "$output" '^//:pass$')"
@@ -327,7 +327,7 @@ check "the BEP file is there, and says the build finished" "$(finished)"
 check "execute leaves evidence collection to its own call" \
   "$(absent "$out/provenance.json" "$out/test-results.jsonl" "$out/testlogs")"
 invoke evidence
-expect 0 "the evidence part of the default run passes"
+expect 0 "the always step keeps the completed run's evidence in a second process"
 check "test-results.jsonl holds the target's one result, executed and passed, and testlogs its test.log" "$(results PASSED)"
 check "the default run kept provenance for this leg's actual head, run and attempt" "$(provenance)"
 check "the stable-proof consumer proves the default run with its recorded provenance" \
@@ -381,6 +381,8 @@ expect 0 "a run of another unit in its own output base passes while the started 
 foreground_finished=$(finished)
 started_ended=$(yes_if test -e "$started_control/block.ended")
 foreground_end=$(cat "$control/pass.ended")
+invoke evidence
+expect 0 "the foreground unit's always step keeps its evidence in a second process"
 check "its BEP file says its build finished while the started test had not ended" \
   "$(is "$foreground_finished/$started_ended" true/false)"
 invoke evidence
@@ -527,10 +529,11 @@ check "it kept no provenance or test evidence and queued nothing" \
 echo "case: refusals and a leg with no target"
 fresh refusals pass
 invoke
-expect 2 "a missing part is refused"
-check "  naming the two parts" "$(contains "$output" '^usage: bazel-test.sh execute | evidence$')"
+expect 2 "a missing part argument is refused"
+check "  with usage" "$(is "$output" 'usage: bazel-test.sh execute | evidence')"
 invoke wrong
-expect 2 "an unknown part is refused"
+expect 2 "an unknown part argument is refused"
+check "  with usage" "$(is "$output" 'usage: bazel-test.sh execute | evidence')"
 MODE=wrong invoke execute
 expect 1 "an unknown mode is refused"
 check "  by name" "$(contains "$output" "^::error::bazel-test: mode is 'wrong', and a leg is run, started or collected")"

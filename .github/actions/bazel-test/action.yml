@@ -47,7 +47,9 @@ description: >-
   Bazel. It fails unless the entry exited 0: an entry that exited otherwise, one with no exit status
   (still running, or its recorder gone) and a leg with targets that has no entry all fail it, and
   a leg whose start queued nothing passes. An unknown mode, and list-only with a mode other than
-  run, are refused rather than run nothing. .github/scripts/bazel-test.sh is the code of all three.
+  run, are refused rather than run nothing. .github/scripts/bazel-test.sh implements all three:
+  run calls execute and then evidence in a separate always() step, start calls only execute, and
+  collect calls only evidence.
 
   With `list-only`, the action reads the leg's targets as above, writes them to the output
   `labels` and keeps them in the leg's directory, and stops: it runs and uploads nothing, so a

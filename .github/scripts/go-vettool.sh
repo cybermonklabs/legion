@@ -31,9 +31,10 @@ fi
 
 if [ "$#" -eq 1 ] && [ "$1" = -V=full ]; then
   version=$("$native" -V=full)
-  python3 - "$version" "$native" "${BASH_SOURCE[0]}" "${GO_VET_ENTRY_POINT:?go-vet.sh must set GO_VET_ENTRY_POINT}" <<'PY'
+  python3 - "$version" "$native" "${BASH_SOURCE[0]}" "$(dirname "${BASH_SOURCE[0]}")/go-vet.sh" <<'PY'
 import hashlib
 import sys
+from pathlib import Path
 
 version, *paths = sys.argv[1:]
 fields = version.split()
@@ -44,13 +45,7 @@ if (len(version.splitlines()) != 1 or len(fields) < 3 or fields[:2] != ["vet", "
     sys.exit(1)
 
 # Hash file contents, not paths or timestamps: moving identical tools preserves their identity.
-hashes = []
-for path in paths:
-    digest = hashlib.sha256()
-    with open(path, "rb") as source:
-        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(chunk)
-    hashes.append(digest.digest())
+hashes = [hashlib.sha256(Path(path).read_bytes()).digest() for path in paths]
 combined = hashlib.sha256(b"".join(hashes)).hexdigest()
 if devel:
     # Builder.toolID uses only the content ID after the last slash for development tools.

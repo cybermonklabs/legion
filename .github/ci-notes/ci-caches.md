@@ -536,9 +536,10 @@ runs on ubuntu-24.04 alone, the runner envoy-go-build runs on, and its key carri
 architecture as every family's does. A job of its own, so neither this fill nor the
 envoy jobs' can stop the other.
 
-The fill and the consuming darwin target use `.github/scripts/go-vet.sh` for every tag configuration that `.github/scripts/go_build_tags.py` enumerates.
-The adapter removes only vet's forwarded no-effect tags flag from its handshake, so Go's own cache can reuse identical-input vet actions across tag sets.
-The selected files, native diagnostics and failures stay Go's.
+The `go-envoy-darwin-vet` fill uses `.github/scripts/go-vet.sh` and its sibling `go-vettool.sh`, as its envoy-go-build consumer does.
+Go alone stores and checks package analysis and imported-fact results in its action cache.
+The adapter omits only the advertised, deprecated `tags` flag whose usage is `no effect (deprecated)` from the tool's flag handshake; it passes analysis to the native vet tool unchanged.
+The tool identity includes the contents of the native tool, adapter and entry point, so changing any of them invalidates vet reuse, and an entry the adapter filled serves no native `go vet`: a fill and its consumer move to the adapter together.
 
 ## Why the fills delete the module zips
 

@@ -12,6 +12,5 @@ if [ ! -f "$native" ] || [ ! -x "$native" ]; then
   exit 1
 fi
 GO_VET_NATIVE_TOOL=$(cd "$(dirname "$native")" && printf '%s/%s\n' "$(pwd -P)" "$(basename "$native")")
-GO_VET_ENTRY_POINT="$script_dir/$(basename "${BASH_SOURCE[0]}")"
-export GO_VET_NATIVE_TOOL GO_VET_ENTRY_POINT
+export GO_VET_NATIVE_TOOL
 exec go vet "-vettool=$script_dir/go-vettool.sh" "$@"

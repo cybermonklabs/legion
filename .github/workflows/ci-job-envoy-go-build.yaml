@@ -24,14 +24,8 @@ name: CI job envoy-go-build
 # uploads and ci-ok report, printing each command's log, exit status and wall and CPU seconds
 # in its log and the job summary (.github/ci-notes/ci.md#the-harness-pool; this job's steps,
 # .github/ci-notes/ci-job-envoy-go-build.md#which-steps-run-in-the-pool-and-in-what-order).
-# The tests, builds and darwin vet keep their three units. Right after setup-bazel, the darwin
-# vet's bazel-test mode: start step queues its run, before the foreground test/build chain. The
-# vet uses --batch and its own output base to avoid the foreground server's lock and leave no
-# server behind, with a 1 GiB JVM heap on the 16 GiB runner.
-# Its Bazel test timeout and the job's 15-minute ceiling bound it; the pool adds no bound.
-# After the wait, a mode: collect step keeps the started vet's evidence and judges its exit
-# status. On cancellation the wait names a still-running vet unfinished; its collect step
-# fails it unfinished and keeps the partial evidence.
+# The darwin vet's start, wait and collection steps are described in
+# .github/ci-notes/ci-job-envoy-go-build.md#which-steps-run-in-the-pool-and-in-what-order.
 # What stays synchronous: the checkout, early Go setup and go-envoy restore, the paired
 # architecture-check and spec-check build, their composite actions and count steps (before the
 # later Go setup, failing early on a refused tree), setup-bun, bun install, the later setup-go
