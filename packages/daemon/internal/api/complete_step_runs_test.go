@@ -47,8 +47,8 @@ func testOwnerRunIdentities(t *testing.T) {
 		})
 	}
 	for _, verdict := range []string{"pass", "fail"} {
-		t.Run("replaced task "+verdict, func(t *testing.T) {
-			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+		parallelOwnerReportRow(t, "replaced task "+verdict, func(t *testing.T, github *handoffGitHub) {
+			h, facts := newHandoffHarness(t, github, nil, nil)
 			seedIssueAt(t, h, key, phase.Admitted)
 			seedOwnerPlan(t, h, key, "implementer acceptance:owner", record.ReportedPlace(2))
 			old := ownerRunAt(t, h, key, "a", 2)
@@ -102,8 +102,8 @@ func testOwnerRunIdentities(t *testing.T) {
 			}
 		})
 	}
-	t.Run("missing task and run", func(t *testing.T) {
-		h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	parallelOwnerReportRow(t, "missing task and run", func(t *testing.T, github *handoffGitHub) {
+		h, facts := newHandoffHarness(t, github, nil, nil)
 		seedIssueAt(t, h, key, phase.Admitted)
 		seedOwnerPlan(t, h, key, "acceptance:owner", record.ReportedPlace(1))
 		owner := newLiveClaim(t, h, key, claim.RoleArchitect)
@@ -113,8 +113,8 @@ func testOwnerRunIdentities(t *testing.T) {
 		refused(t, completeStep(h, body), 400, "MISSING_FIELD")
 		noOwnerFact(t, facts)
 	})
-	t.Run("the first owner acceptance has no earlier return target", func(t *testing.T) {
-		h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	parallelOwnerReportRow(t, "the first owner acceptance has no earlier return target", func(t *testing.T, github *handoffGitHub) {
+		h, facts := newHandoffHarness(t, github, nil, nil)
 		seedIssueAt(t, h, key, phase.Admitted)
 		seedOwnerPlan(t, h, key, "acceptance:owner implementer", record.ReportedPlace(1))
 		owner := newLiveClaim(t, h, key, claim.RoleArchitect)
