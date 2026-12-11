@@ -205,6 +205,31 @@ func TestTheBucketReadTakesTheBarrierUnderTheHeldGrant(t *testing.T) {
 	require.True(t, slices.Contains(streamNames(t, adminJS), "KV_envoy_session_consumers"))
 }
 
+// The bucket barrier's read completes under exactly the held operator's grant on every copied
+// bucket too: the held phase puts each copied bucket's hold.barrier, so it reads each one back with
+// STREAM.MSG.GET, and the caller's read of an earlier record follows. It fails when the held grant
+// names a copied bucket's barrier put but not its read-back, which leaves every ReadBucket of that
+// bucket UNKNOWN at the barrier.
+func TestTheBucketReadTakesTheBarrierUnderTheHeldGrantOnEveryCopiedBucket(t *testing.T) {
+	cluster, _ := heldGrantCluster(t)
+	ctx := rowContext(t)
+	_, adminJS := admin(t, cluster)
+	operator := heldOperator(t, cluster)
+	for _, bucket := range bus.CopiedBuckets() {
+		kv, err := adminJS.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: bucket, Replicas: 3, History: 1})
+		require.NoError(t, err)
+		_, err = kv.Put(ctx, "K", []byte("recorded"))
+		require.NoError(t, err)
+		var got string
+		require.NoError(t, ReadBucket(ctx, operator, bucket, "hold1", func(ctx context.Context) error {
+			var err error
+			got, err = lastBySubject(ctx, operator, bucket, "K")
+			return err
+		}), "ReadBucket of the copied bucket %s under the held grant", bucket)
+		require.Equal(t, "recorded", got, bucket)
+	}
+}
+
 // Two holds in a row on one three-copy bucket (envoy_session_consumers, history 1) leave exactly
 // one barrier record holding the second hold's id, advancing last_seq from 1 to 2 while keeping
 // the message count at 1. Control: per-hold barrier keys on a history-1 bucket leave 2 records.
