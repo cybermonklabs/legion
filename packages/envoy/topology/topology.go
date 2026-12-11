@@ -246,6 +246,11 @@ type Store struct {
 	// KeyValueConfig allows the one only beside the other (the jetstream package's LimitMarkerTTL),
 	// and no row sets a marker TTL, so the row states it here and Config renders it.
 	AllowMsgTTL bool
+	// AllowAtomic is whether the row's stream, a bucket's or an object store's among them, takes
+	// atomic batch publishes (allow_atomic). nats.go v1.55.0's StreamConfig has no such field, so
+	// the row states it here and Config does not render it: each create of the store sends it
+	// beside Config (CreateConfig), and each update keeps the value the server holds (WireConfig).
+	AllowAtomic bool
 
 	// stamps are the metadata the row's rendered configuration carries (Config): VersionMetadataKey
 	// and InputsMetadataKey, and on Stream StreamGenerationMetadataKey too. DeclaredFor sets them.
@@ -521,6 +526,29 @@ func (s Store) Config() nats.StreamConfig {
 		maps.Copy(config.Metadata, s.stamps)
 	}
 	return config
+}
+
+// CreateConfig is the configuration a create of the row's stream sends: Config, with the row's
+// AllowAtomic.
+func (s Store) CreateConfig() WireConfig {
+	return WireConfig{StreamConfig: s.Config(), AllowAtomicPublish: s.AllowAtomic}
+}
+
+// WireConfig is a stream configuration as each create and update of a store sends it: nats.go's
+// StreamConfig and the settings nats-server keeps that nats.go v1.55.0's lacks, allow_msg_schedules
+// and allow_atomic. nats.go's own create and update (AddStream, UpdateStream, CreateKeyValue) send
+// its configuration alone, which makes a store without these settings, turns allow_atomic off on a
+// store that holds it, and is refused on a store that holds message schedules, which nats-server
+// turns off on no update. So a create sends the row's settings (CreateConfig, internal/streamset's
+// Stream.CreateConfig), and an update the ones the server holds (internal/streamset's
+// Info.UpdateConfig).
+type WireConfig struct {
+	nats.StreamConfig
+	// AllowMsgSchedules is allow_msg_schedules: messages the server publishes later, on a subject
+	// the message names. No row can set it.
+	AllowMsgSchedules bool `json:"allow_msg_schedules,omitempty"`
+	// AllowAtomicPublish is allow_atomic: atomic batch publishes (Store.AllowAtomic).
+	AllowAtomicPublish bool `json:"allow_atomic,omitempty"`
 }
 
 // bucketStream is the stream nats.go v1.55.0's CreateKeyValue makes for kv, a bucket with no

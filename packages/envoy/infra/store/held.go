@@ -183,11 +183,7 @@ func runHeldNewEpoch(ctx context.Context, h held, deps Deps, stdout io.Writer) e
 		Command: CommandNewEpoch,
 		Inputs:  map[string]string{"store": topology.Stream},
 		Change: func(ctx context.Context, nc *nats.Conn, _ string) (map[string]writerhold.Change, map[string]string, error) {
-			js, err := nc.JetStream()
-			if err != nil {
-				return nil, nil, err
-			}
-			epoch, err := NewEpoch(ctx, js, topology.Stream)
+			epoch, err := NewEpoch(ctx, nc, topology.Stream)
 			if err != nil {
 				return nil, nil, err
 			}

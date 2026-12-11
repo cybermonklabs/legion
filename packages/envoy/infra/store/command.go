@@ -341,11 +341,7 @@ func runNewEpoch(ctx context.Context, servers, tokenFile, seedFile string, handl
 		return fmt.Errorf("connect: %w", err)
 	}
 	defer conn.Close()
-	js, err := conn.JetStream()
-	if err != nil {
-		return err
-	}
-	epoch, err := NewEpoch(ctx, js, topology.Stream)
+	epoch, err := NewEpoch(ctx, conn, topology.Stream)
 	if err != nil {
 		return err
 	}

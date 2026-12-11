@@ -30,6 +30,7 @@ go_library(
 go_test(
     name = "streams_test",
     srcs = [
+        "allowatomic_test.go",
         "census_msgttl_test.go",
         "census_pages_test.go",
         "census_test.go",
@@ -48,6 +49,7 @@ go_test(
     visibility = ["//packages/envoy:__pkg__"],  # keep
     deps = [
         "//packages/envoy/infra/internal/operatorname",
+        "//packages/envoy/infra/store",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/holdrecord",
         "//packages/envoy/internal/streamset",

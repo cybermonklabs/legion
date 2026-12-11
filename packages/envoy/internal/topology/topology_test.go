@@ -1160,6 +1160,80 @@ func TestApplyResetsUndeclaredSettingsWhileUpdatingDeclaredFields(t *testing.T) 
 	})
 }
 
+// A row that declares atomic batch publishes (topology.Store.AllowAtomic), a test's copy of
+// ENVOY_MEASURE's row and no row of the table, is made with allow_atomic, which its create carries
+// beside the configuration nats.go's StreamConfig cannot hold, and Check then names nothing; Apply
+// raises its byte limit, after the admin halved it, and keeps the flag. On its stream made without
+// the flag, Check names allow_atomic and Apply sets it, never back to absent. The control is the
+// row without the flag, whose apply sets allow_atomic back to absent
+// (TestApplyResetsUndeclaredSettingsWhileUpdatingDeclaredFields).
+func TestApplyMakesAndKeepsADeclaredAllowAtomic(t *testing.T) {
+	t.Parallel()
+	const measure = topology.MeasureStream
+	row := rowNamed(t, measure)
+	row.AllowAtomic = true
+	stores := []topology.Store{row}
+	read := func(t *testing.T, admin jetstream.JetStream, when string) jetstream.StreamConfig {
+		t.Helper()
+		stream, err := admin.Stream(testwait.Context(t), measure)
+		if err != nil {
+			t.Fatalf("read stream %s %s: %v", measure, when, err)
+		}
+		c := stream.CachedInfo().Config
+		if !c.AllowAtomicPublish {
+			t.Fatalf("%s %s allows no atomic publish, which its row declares", when, measure)
+		}
+		return c
+	}
+	t.Run("made by the apply", func(t *testing.T) {
+		t.Parallel()
+		h := startHub(t)
+		admin := h.modernAdmin(t)
+		h.applied(t, stores)
+		halved := read(t, admin, "after the make")
+		if differences := h.check(t, stores); len(differences) > 0 {
+			t.Fatalf("after the make Check returned %v, want nothing", differences)
+		}
+		halved.MaxBytes /= 2
+		if _, err := admin.UpdateStream(testwait.Context(t), halved); err != nil {
+			t.Fatalf("halve %s's byte limit: %v", measure, err)
+		}
+		read(t, admin, "after the admin's halving")
+		changes, err := h.apply(t, stores)
+		if err != nil {
+			t.Fatalf("apply: %v", err)
+		}
+		want := []reconcile.Change{{Stream: measure, Field: "max_bytes", From: "524288", To: "1048576"}}
+		if !slices.Equal(changes, want) {
+			t.Fatalf("apply returned %v, want exactly %v", changes, want)
+		}
+		if after := read(t, admin, "after the raise"); after.MaxBytes != 1<<20 {
+			t.Fatalf("after the raise %s's byte limit is %d, want the row's 1048576", measure, after.MaxBytes)
+		}
+	})
+	t.Run("made without it by the admin", func(t *testing.T) {
+		t.Parallel()
+		h := startHub(t)
+		h.cluster.CreateStream(t, row.Config())
+		h.settle(t, stores)
+		want := []changeKey{{measure, "", "allow_atomic"}}
+		if differences := h.check(t, stores); !slices.Equal(differenceKeys(differences), want) {
+			t.Fatalf("Check returned %v, want differences of exactly %v", differences, want)
+		}
+		changes, err := h.apply(t, stores)
+		if err != nil {
+			t.Fatalf("apply: %v", err)
+		}
+		if set := []reconcile.Change{{Stream: measure, Field: "allow_atomic", From: "absent", To: "true"}}; !slices.Equal(changes, set) {
+			t.Fatalf("apply returned %v, want exactly %v", changes, set)
+		}
+		read(t, h.modernAdmin(t), "after the apply")
+		if differences := h.check(t, stores); len(differences) > 0 {
+			t.Fatalf("after the apply Check returned %v, want nothing", differences)
+		}
+	})
+}
+
 // A durable the hub holds as a push consumer, which the jetstream client reads apart from a pull
 // consumer, differs from its row in its deliver subject, a difference Apply refuses, and Apply
 // still sets each field it may set: it updates the ack wait in place and keeps the deliver subject.

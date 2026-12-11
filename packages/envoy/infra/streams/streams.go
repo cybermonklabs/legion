@@ -236,7 +236,9 @@ func Check(ctx context.Context, conn *nats.Conn, settings streamset.Settings) Re
 // any subject. The barrier is not its. A row that sets subject_delete_marker_ttl it refuses before
 // it sends any store create or update (markerFailures). Rows that include the mailbox also require
 // a complete, runtime-disjoint inventory (mailboxProof) before any row is made, raised or stamped.
-// Its exact republish, declared message TTL and allow_atomic are preserved.
+// Its exact republish and declared message TTL are preserved. Each create carries its row's
+// allow_atomic, and each raise or stamp keeps the allow_atomic the store holds
+// (streamset.Stream.CreateConfig, streamset.Info.UpdateConfig).
 func Update(ctx context.Context, conn *nats.Conn, settings streamset.Settings, phase Phase) (Report, error) {
 	return update(ctx, conn, streamset.Declared(settings), phase)
 }
@@ -333,7 +335,7 @@ func makeAndRaiseRefusing(ctx context.Context, conn *nats.Conn, declared []strea
 			}
 			report.Changes = append(report.Changes, Finding{Stream: stream.Name, What: what})
 		}
-		stamped, err := stamp(ctx, conn, js, stream, info, found && len(raise) == 0)
+		stamped, err := stamp(ctx, conn, stream, info, found && len(raise) == 0)
 		if err != nil {
 			report.Failures = append(report.Failures, Finding{Stream: stream.Name, What: err.Error(), Err: err})
 			return report, nil
@@ -347,13 +349,11 @@ func makeAndRaiseRefusing(ctx context.Context, conn *nats.Conn, declared []strea
 
 // makeOrRaise makes stream when it is missing (found false) or raises it (streamset.Ensure). A
 // missing bucket that is not copied is made with one create of its row's stream configuration,
-// metadata and all, rather than by its open, which drops the metadata.
+// metadata and allow_atomic and all (streamset.Stream.CreateConfig), rather than by its open,
+// which drops both.
 func makeOrRaise(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, stream streamset.Stream, found bool) error {
 	if !found && stream.Bucket != nil && !stream.Copied {
-		config := stream.Config
-		config.Metadata = maps.Clone(stream.Config.Metadata)
-		_, err := js.AddStream(&config, nats.Context(ctx))
-		return err
+		return streamset.StreamAPI(ctx, conn, "CREATE", stream.Name, stream.CreateConfig(), nil)
 	}
 	return streamset.Ensure(ctx, conn, js, stream)
 }
@@ -362,9 +362,10 @@ func makeOrRaise(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext,
 // (topologyStampKeys): with read true, deployed is its configuration as read before this run, which
 // changed nothing of it; otherwise the store is read again, since this run made or raised it. When
 // a stamp differs it sends one update of that configuration with the row's stamps set, every other
-// setting and metadata key kept, and names what it set; it sends nothing, and answers "", for a
-// store that carries them already or a row that carries none.
-func stamp(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, stream streamset.Stream, deployed streamset.Info, read bool) (string, error) {
+// setting and metadata key kept, its allow_atomic among them (streamset.Info.UpdateConfig), and
+// names what it set; it sends nothing, and answers "", for a store that carries them already or a
+// row that carries none.
+func stamp(ctx context.Context, conn *nats.Conn, stream streamset.Stream, deployed streamset.Info, read bool) (string, error) {
 	want := map[string]string{}
 	for _, key := range topologyStampKeys {
 		if value := stream.Config.Metadata[key]; value != "" {
@@ -400,11 +401,7 @@ func stamp(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, strea
 		config.Metadata = map[string]string{}
 	}
 	maps.Copy(config.Metadata, want)
-	if stream.Name == streamset.MailboxStream {
-		if err := Request(ctx, conn, "$JS.API.STREAM.UPDATE."+stream.Name, streamset.MailboxConfig{StreamConfig: config, AllowAtomicPublish: info.AllowAtomicPublish}, nil); err != nil {
-			return "", fmt.Errorf("stamp %s's topology: %w", stream.Name, err)
-		}
-	} else if _, err := js.UpdateStream(&config, nats.Context(ctx)); err != nil {
+	if err := streamset.StreamAPI(ctx, conn, "UPDATE", stream.Name, info.UpdateConfig(config), nil); err != nil {
 		return "", fmt.Errorf("stamp %s's topology: %w", stream.Name, err)
 	}
 	return "stamped: " + strings.Join(set, "; "), nil

@@ -171,7 +171,8 @@ var ErrNotConverted = errors.New("the census runs only after convert")
 // (streamset.ServerWrites: a source, a mirror, a republish, a subject transform or delete markers) it fails naming
 // the setting, and one that the hold's preflight does not read (outside streamset.HoldStreams:
 // ENVOY_MEASURE and the Legion task bucket) it updates back to the build's configuration with
-// STREAM.UPDATE, never deleted. One the preflight reads it updates nowhere: the preflight refuses
+// STREAM.UPDATE, its allow_atomic kept (streamset.Info.UpdateConfig), never deleted. One the
+// preflight reads it updates nowhere: the preflight refuses
 // such a stream before any held command runs (the writer hold's ReadProtectedStreams), naming how
 // to remove the setting before the hold, so under a hold the census never meets one. The declared
 // mailbox's exact republish is kept only after MailboxDisjoint proves its whole destination
@@ -296,7 +297,7 @@ func censusWithDeclared(ctx context.Context, conn *nats.Conn, in CensusInput, de
 		restored := info.Config
 		restored.Sources, restored.Mirror, restored.RePublish, restored.SubjectTransform, restored.SubjectDeleteMarkerTTL = nil, nil, nil, nil, 0
 		report.Failures = append(report.Failures, Finding{Stream: name, What: named})
-		if err := Request(ctx, conn, "$JS.API.STREAM.UPDATE."+name, restored, nil); err != nil {
+		if err := Request(ctx, conn, "$JS.API.STREAM.UPDATE."+name, info.UpdateConfig(restored), nil); err != nil {
 			report.Failures = append(report.Failures, Finding{Stream: name, What: "its update back to the build's configuration failed: " + err.Error()})
 			return report, nil
 		}

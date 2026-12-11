@@ -1,15 +1,10 @@
 package streamset
 
 import (
-	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 )
 
 // MailboxStream is the session mailbox stream. The writer hold protects it in every build, and a
@@ -123,81 +118,6 @@ func MailboxDisjoint(declared []Stream, inventory []Info, protected []string) er
 	for _, info := range inventory {
 		if err := check(info.Config.Name, "'s listed", info.Config.Subjects); err != nil {
 			return err
-		}
-	}
-	return nil
-}
-
-// MailboxConfig is the mailbox's wire configuration. Legacy nats.StreamConfig
-// lacks allow_atomic; sending that type alone would silently turn the flag off.
-type MailboxConfig struct {
-	nats.StreamConfig
-	AllowAtomicPublish bool `json:"allow_atomic,omitempty"`
-}
-
-func ensureMailbox(ctx context.Context, conn *nats.Conn, stream Stream) error {
-	if err := MailboxSettings(stream, Info{StreamInfo: nats.StreamInfo{Config: stream.Config}}); err != nil {
-		return err
-	}
-	var info Info
-	err := mailboxAPI(ctx, conn, "INFO", stream.Name, nil, &info)
-	var apiError *jetstream.APIError
-	if errors.As(err, &apiError) && apiError.ErrorCode == jetstream.JSErrCodeStreamNotFound {
-		return mailboxAPI(ctx, conn, "CREATE", stream.Name, MailboxConfig{StreamConfig: stream.Config, AllowAtomicPublish: stream.AllowAtomicPublish}, nil)
-	}
-	if err != nil {
-		return err
-	}
-	changed := false
-	for _, difference := range Drift(stream, info) {
-		if !difference.Raise {
-			return fmt.Errorf("%s: %s", stream.Name, difference.String())
-		}
-		changed = true
-	}
-	if !changed {
-		return nil
-	}
-	_, raised := limitDrift(stream, info.Config)
-	raised.Replicas = max(info.Config.Replicas, stream.Config.Replicas)
-	raised.AllowMsgTTL = info.Config.AllowMsgTTL || stream.Config.AllowMsgTTL
-	return mailboxAPI(ctx, conn, "UPDATE", stream.Name, MailboxConfig{
-		StreamConfig: raised, AllowAtomicPublish: info.AllowAtomicPublish || stream.AllowAtomicPublish,
-	}, nil)
-}
-
-// The legacy JetStream API cannot carry MailboxConfig. Use its standard wire
-// subjects, retaining the server's APIError, rather than dropping newer flags.
-// Complete inventories remain the infra streams package's ListStreams.
-func mailboxAPI(ctx context.Context, conn *nats.Conn, action, name string, body any, into *Info) error {
-	var data []byte
-	var err error
-	if body != nil {
-		if data, err = json.Marshal(body); err != nil {
-			return err
-		}
-	}
-	within, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	reply, err := conn.RequestWithContext(within, "$JS.API.STREAM."+action+"."+name, data)
-	if err != nil {
-		return err
-	}
-	var answer struct {
-		Error *jetstream.APIError `json:"error"`
-	}
-	if err := json.Unmarshal(reply.Data, &answer); err != nil {
-		return err
-	}
-	if answer.Error != nil {
-		return answer.Error
-	}
-	if into != nil {
-		if err := json.Unmarshal(reply.Data, into); err != nil {
-			return err
-		}
-		if into.Config.Name != name {
-			return fmt.Errorf("STREAM.%s of %s answered stream %q", action, name, into.Config.Name)
 		}
 	}
 	return nil

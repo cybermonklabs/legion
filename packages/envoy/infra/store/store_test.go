@@ -811,7 +811,7 @@ func TestARestoredStreamCarriesANewStreamID(t *testing.T) {
 			require.NoError(t, err)
 			require.Zero(t, pending, "the restore sent a stream update")
 
-			epoch, err := NewEpoch(testwait.Context(t), js, row.Name())
+			epoch, err := NewEpoch(testwait.Context(t), conn, row.Name())
 			require.NoError(t, err)
 			require.NotEqual(t, restored.StreamID, epoch.StreamID)
 			_, err = updates.NextMsg(10 * time.Second)
@@ -868,12 +868,12 @@ func TestNewEpochStampsANewStreamID(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = updates.Unsubscribe() })
 
-	first, err := NewEpoch(testwait.Context(t), js, topology.Stream)
+	first, err := NewEpoch(testwait.Context(t), conn, topology.Stream)
 	require.NoError(t, err)
 	require.Equal(t, before.Config.Metadata[bus.StreamIDMetadataKey], first.PreviousStreamID)
 	require.NotEmpty(t, first.StreamID)
 	require.NotEqual(t, first.PreviousStreamID, first.StreamID)
-	second, err := NewEpoch(testwait.Context(t), js, topology.Stream)
+	second, err := NewEpoch(testwait.Context(t), conn, topology.Stream)
 	require.NoError(t, err)
 	require.Equal(t, first.StreamID, second.PreviousStreamID)
 	require.NotEqual(t, first.StreamID, second.StreamID)
@@ -1180,9 +1180,7 @@ func TestTheHeldOperatorRestoresTheCIStreamWithNoUpdate(t *testing.T) {
 
 	t.Run("control: a new epoch on the restored stream", func(t *testing.T) {
 		sent(t)
-		operatorJS, err := operator.JetStream(testnats.MaxWait(t))
-		require.NoError(t, err)
-		epoch, err := NewEpoch(testwait.Context(t), operatorJS, stream)
+		epoch, err := NewEpoch(testwait.Context(t), operator, stream)
 		require.NoError(t, err, "the held operator's new epoch on %s", stream)
 		require.Equal(t, id, epoch.PreviousStreamID)
 		require.Contains(t, subjectsOf(sent(t)), "$JS.API.STREAM.UPDATE."+stream, "the subscriber read no update of the new epoch")

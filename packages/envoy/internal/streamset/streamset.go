@@ -84,9 +84,16 @@ type Stream struct {
 	// (topology.Store.Config), a bucket's the stream nats.go makes for Bucket, with the metadata the
 	// row declares (its topology stamps), at the deployment's copies.
 	Config nats.StreamConfig
-	// AllowAtomicPublish is allow_atomic, which legacy nats.StreamConfig does not
-	// represent. This flag alone declares no production row.
+	// AllowAtomicPublish is allow_atomic, its row's AllowAtomic (topology.Store.AllowAtomic), which
+	// nats.go's StreamConfig cannot hold: each create sends it (CreateConfig), and Drift raises a
+	// deployed stream that lacks it.
 	AllowAtomicPublish bool
+}
+
+// CreateConfig is the configuration a create of s sends: s.Config, with s's allow_atomic beside it
+// (topology.WireConfig). It shares s.Config's slices and maps.
+func (s Stream) CreateConfig() topology.WireConfig {
+	return topology.WireConfig{StreamConfig: s.Config, AllowAtomicPublish: s.AllowAtomicPublish}
 }
 
 // Declared is the declared set under s: every row of topology.DeclaredFor at s's session age and
@@ -96,10 +103,7 @@ type Stream struct {
 // buckets in the table's order before its streams and object stores in the table's order; and the
 // hold's barrier last.
 func Declared(s Settings) []Stream {
-	first := []string{bus.Stream}
-	for _, bucket := range append(bus.ListenerBuckets(), bus.WebhookRedeliveryBucket) {
-		first = append(first, "KV_"+bucket)
-	}
+	first := firstStores()
 	rank := func(store topology.Store) int {
 		if index := slices.Index(first, store.Name()); index >= 0 {
 			return index
@@ -118,11 +122,29 @@ func Declared(s Settings) []Stream {
 	return append(streams, Stream{Name: natsgrant.HoldBarrierStream, Protected: true, Transient: true})
 }
 
+// firstStores are the names of the stores the build declares itself, in Declared's order: the
+// notification stream, each bucket of bus.ListenerBuckets in its order and the webhook redelivery
+// bucket.
+func firstStores() []string {
+	first := []string{bus.Stream}
+	for _, bucket := range append(bus.ListenerBuckets(), bus.WebhookRedeliveryBucket) {
+		first = append(first, "KV_"+bucket)
+	}
+	return first
+}
+
+// Row is store as a declared stream under s, as Declared takes each row of topology.DeclaredFor
+// (row): it is how a row of the table's kind that the table does not hold, a test's, reaches the
+// commands that take rows in place of the declared set.
+func Row(store topology.Store, s Settings) Stream {
+	return row(store, s, slices.Contains(firstStores(), store.Name()))
+}
+
 // row is store, a row of topology.DeclaredFor, as a declared stream under s: the row's rendered
 // configuration (topology.Store.Config: a bucket's or an object store's as nats.go makes its
 // stream), with the metadata the row declares (its topology stamps), at s's copies, and on the
-// notification stream with s.StreamMaxBytes in place of the row's byte limit when it is above 0.
-// It is Protected for a store the build declares itself (first:
+// notification stream with s.StreamMaxBytes in place of the row's byte limit when it is above 0;
+// and the row's allow_atomic. It is Protected for a store the build declares itself (first:
 // the notification stream, each listener bucket and the webhook redelivery bucket) and for the
 // Legion task bucket, and Copied for each bucket a listener copies (bus.CopiedBuckets).
 func row(store topology.Store, s Settings, first bool) Stream {
@@ -131,7 +153,10 @@ func row(store topology.Store, s Settings, first bool) Stream {
 	if store.Name() == bus.Stream && s.StreamMaxBytes > 0 {
 		config.MaxBytes = s.StreamMaxBytes
 	}
-	declared := Stream{Name: store.Name(), Protected: first || store.Name() == "KV_"+legiontasks.Bucket, Config: config}
+	declared := Stream{
+		Name: store.Name(), Protected: first || store.Name() == "KV_"+legiontasks.Bucket, Config: config,
+		AllowAtomicPublish: store.AllowAtomic,
+	}
 	if store.Bucket != nil {
 		bucket := *store.Bucket
 		bucket.Replicas = s.replicas()
@@ -189,7 +214,8 @@ type Info struct {
 	// AllowMsgSchedules is config.allow_msg_schedules: messages the server publishes later, on a
 	// subject the message names.
 	AllowMsgSchedules bool
-	// AllowAtomicPublish is config.allow_atomic, kept across held mailbox updates.
+	// AllowAtomicPublish is config.allow_atomic: atomic batch publishes, which each update keeps
+	// (UpdateConfig).
 	AllowAtomicPublish bool
 	// TimeStamp is the answer's top-level ts: the answering server's clock when it gathered the
 	// info (nats-server's StreamInfo.TimeStamp). It is zero when the answer carries none. A restore's
@@ -198,7 +224,7 @@ type Info struct {
 }
 
 // UnmarshalJSON reads raw, one stream's info as nats-server sends it: nats.go's StreamInfo, and
-// config.allow_msg_schedules and the top-level ts beside it.
+// config.allow_msg_schedules, config.allow_atomic and the top-level ts beside it.
 func (i *Info) UnmarshalJSON(raw []byte) error {
 	var newer struct {
 		Config struct {
@@ -217,6 +243,13 @@ func (i *Info) UnmarshalJSON(raw []byte) error {
 	i.AllowAtomicPublish = newer.Config.AllowAtomicPublish
 	i.TimeStamp = newer.TimeStamp
 	return nil
+}
+
+// UpdateConfig is the configuration an update of i's stream sends: config, i's configuration as
+// the caller changed it, with the allow_msg_schedules and allow_atomic i holds beside it
+// (topology.WireConfig), so that the update turns neither off.
+func (i Info) UpdateConfig(config nats.StreamConfig) topology.WireConfig {
+	return topology.WireConfig{StreamConfig: config, AllowMsgSchedules: i.AllowMsgSchedules, AllowAtomicPublish: i.AllowAtomicPublish}
 }
 
 // The settings of a stream's configuration through which the server writes with no client
@@ -579,61 +612,79 @@ func sourceNames(sources []*nats.StreamSource) []string {
 
 // Ensure makes stream on conn, through js, with the build's configuration, the metadata its row
 // declares among it, when the server has none, or raises the one it has: make and raise, nothing
-// else. The notification stream is made under a fresh stream id (bus.StreamIDMetadataKey); a
-// bucket no listener copies is made by CreateBucket; and any other stream by a create. For a store
-// it found, or a bucket it has just made, it sends one update of the deployed configuration,
-// every other setting and its metadata kept, with each raise Drift finds in its copies and its
-// age, byte, message and per-subject message limits set to the build's value, on every kind of
-// store, and on the notification stream each raise notificationDrift finds as well: each subject
-// the row declares that the stream lacks added, its duplicate window and discard, its consumer cap
-// and a stream id where it has none (raise). It lowers no limit, and removes and replaces no
-// subject: a caller that must not lower a store refuses Lowerings first, as the operator's update
-// does. A copied bucket (Stream.Copied) it never makes: a missing one is bus.ErrBucketMissing, so
-// the caller makes it first, as `envoy-infra buckets` does in a deployment (BucketConfig). conn
-// must be a connection whose grant holds the creates and updates: the operator's inside a hold
-// (envoy-infra streams update), or a test's or a dev stack's own admin user; no serving program's
-// grant does. A transient stream is the hold's own to make, and is refused.
+// else. Each create carries the row's allow_atomic (CreateConfig). The notification stream is made
+// under a fresh stream id (bus.StreamIDMetadataKey); a bucket no listener copies is made by
+// CreateBucket, or, when its row takes atomic batch publishes, which nats.go's bucket create cannot
+// send, by one create of its stream configuration, waited on as CreateBucket waits (makeBucket);
+// and any other stream by a create. For a store it found, or a bucket it has just made, it sends
+// one update of the deployed configuration, every other setting and its metadata kept, its
+// allow_msg_schedules and allow_atomic among them (Info.UpdateConfig), with each raise Drift finds
+// in its copies, its allow_atomic and its age, byte, message and per-subject message limits set to
+// the build's value, on every kind of store, and on the notification stream each raise
+// notificationDrift finds as well: each subject the row declares that the stream lacks added, its
+// duplicate window and discard, its consumer cap and a stream id where it has none (raise). It
+// lowers no limit, and removes and replaces no subject: a caller that must not lower a store
+// refuses Lowerings first, as the operator's update does. The mailbox (MailboxStream) it refuses,
+// before it reads it, for an unsafe declaration (MailboxSettings), and, before it updates it, for
+// any difference but a raise (Drift). A copied bucket (Stream.Copied) it never makes: a missing one
+// is bus.ErrBucketMissing, so the caller makes it first, as `envoy-infra buckets` does in a
+// deployment (BucketConfig). conn must be a connection whose grant holds the creates and updates:
+// the operator's inside a hold (envoy-infra streams update), or a test's or a dev stack's own admin
+// user; no serving program's grant does. A transient stream is the hold's own to make, and is
+// refused.
 func Ensure(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, stream Stream) error {
 	if stream.Transient {
 		return fmt.Errorf("%s is the writer hold's to make", stream.Name)
 	}
-	if stream.Name == MailboxStream {
-		return ensureMailbox(ctx, conn, stream)
+	mailbox := stream.Name == MailboxStream
+	if mailbox {
+		if err := MailboxSettings(stream, Info{StreamInfo: nats.StreamInfo{Config: stream.Config}}); err != nil {
+			return err
+		}
 	}
-	info, err := js.StreamInfo(stream.Name, nats.Context(ctx))
-	if errors.Is(err, nats.ErrStreamNotFound) {
+	var info Info
+	err := StreamAPI(ctx, conn, "INFO", stream.Name, nil, &info)
+	if apiError(err, nats.JSErrCodeStreamNotFound) {
 		switch {
 		case stream.Copied:
 			return fmt.Errorf("%s: %w", stream.Name, bus.ErrBucketMissing)
 		case stream.Bucket != nil:
-			if err := CreateBucket(ctx, conn, js, *stream.Bucket); err != nil {
+			if err := makeBucket(ctx, conn, js, stream); err != nil {
 				return err
 			}
-			info, err = js.StreamInfo(stream.Name, nats.Context(ctx))
+			err = StreamAPI(ctx, conn, "INFO", stream.Name, nil, &info)
 		default:
-			config := stream.Config
+			create := stream.CreateConfig()
 			if stream.Name == bus.Stream {
-				config.Metadata = withStreamID(config.Metadata)
+				create.Metadata = withStreamID(create.Metadata)
 			}
-			_, err = js.AddStream(&config, nats.Context(ctx))
-			return err
+			return StreamAPI(ctx, conn, "CREATE", stream.Name, create, nil)
 		}
 	}
 	if err != nil {
 		return err
 	}
-	return raise(ctx, js, stream, info.Config)
+	if mailbox {
+		for _, difference := range Drift(stream, info) {
+			if !difference.Raise {
+				return fmt.Errorf("%s: %s", stream.Name, difference.String())
+			}
+		}
+	}
+	return raise(ctx, conn, stream, info)
 }
 
-// raise sends one update of got, stream's deployed configuration, with its copies raised to the
-// deployment's count, each raise of its limits set (limitDrift), the per-message TTL its row
-// declares turned on and, on the notification stream, each raise of notificationRaise, and nothing
-// when it raises nothing. It lowers nothing, and keeps every other setting and the metadata got
-// holds.
-func raise(ctx context.Context, js nats.JetStreamContext, stream Stream, got nats.StreamConfig) error {
+// raise sends one update of info, stream's deployed stream: its configuration with its copies
+// raised to the deployment's count, each raise of its limits set (limitDrift), the per-message TTL
+// and the atomic batch publishes its row declares turned on and, on the notification stream, each
+// raise of notificationRaise; and nothing when it raises nothing. It lowers nothing, and keeps
+// every other setting, allow_msg_schedules and allow_atomic among them (Info.UpdateConfig), and the
+// metadata info holds.
+func raise(ctx context.Context, conn *nats.Conn, stream Stream, info Info) error {
+	got := info.Config
 	limits, raised := limitDrift(stream, got)
 	changed := slices.ContainsFunc(limits, func(d Difference) bool { return d.Raise }) ||
-		(stream.Config.AllowMsgTTL && !got.AllowMsgTTL)
+		(stream.Config.AllowMsgTTL && !got.AllowMsgTTL) || (stream.AllowAtomicPublish && !info.AllowAtomicPublish)
 	if stream.Name == bus.Stream && notificationRaise(stream.Config, &raised) {
 		changed = true
 	}
@@ -642,8 +693,9 @@ func raise(ctx context.Context, js nats.JetStreamContext, stream Stream, got nat
 	}
 	raised.Replicas = max(got.Replicas, stream.Config.Replicas)
 	raised.AllowMsgTTL = got.AllowMsgTTL || stream.Config.AllowMsgTTL
-	_, err := js.UpdateStream(&raised, nats.Context(ctx))
-	return err
+	update := info.UpdateConfig(raised)
+	update.AllowAtomicPublish = info.AllowAtomicPublish || stream.AllowAtomicPublish
+	return StreamAPI(ctx, conn, "UPDATE", stream.Name, update, nil)
 }
 
 // notificationRaise sets on raised, the notification stream's deployed configuration, each raise
@@ -715,13 +767,35 @@ func withStreamID(metadata map[string]string) map[string]string {
 // whose grant holds the bucket's create: the operator's, or a test's or a dev stack's own admin
 // user; no serving program's grant does.
 func CreateBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config nats.KeyValueConfig) error {
-	stream := "KV_" + config.Bucket
-	_, err := bus.OpenKeyValueAtStart(ctx, conn, js, config.Bucket)
+	return createBucket(ctx, conn, js, config.Bucket, func() error {
+		_, err := js.CreateKeyValue(&config)
+		return err
+	})
+}
+
+// makeBucket makes stream, a declared bucket no listener copies, as Ensure does: by CreateBucket,
+// or, for a row that takes atomic batch publishes, by one create of its stream configuration
+// (CreateConfig) in place of nats.go's bucket create, which cannot send allow_atomic, sent and
+// waited on as CreateBucket sends and waits on its create.
+func makeBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, stream Stream) error {
+	if !stream.AllowAtomicPublish {
+		return CreateBucket(ctx, conn, js, *stream.Bucket)
+	}
+	return createBucket(ctx, conn, js, stream.Bucket.Bucket, func() error {
+		return StreamAPI(ctx, conn, "CREATE", stream.Name, stream.CreateConfig(), nil)
+	})
+}
+
+// createBucket is CreateBucket of bucket with create, one send of the bucket's create, in place of
+// nats.go's.
+func createBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, create func() error) error {
+	stream := "KV_" + bucket
+	_, err := bus.OpenKeyValueAtStart(ctx, conn, js, bucket)
 	if !errors.Is(err, bus.ErrBucketMissing) {
 		return err
 	}
 	for {
-		_, err = js.CreateKeyValue(&config)
+		err = create()
 		if !unanswered(err) {
 			break
 		}
@@ -729,11 +803,11 @@ func CreateBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext
 			return fmt.Errorf("make %s: no answer when the wait ended: %w (the last send: %w)", stream, ended, err)
 		}
 	}
-	if err != nil && !errors.Is(err, nats.ErrStreamNameAlreadyInUse) {
+	if err != nil && !errors.Is(err, nats.ErrStreamNameAlreadyInUse) && !apiError(err, nats.JSErrCodeStreamNameInUse) {
 		return fmt.Errorf("make %s: %w", stream, err)
 	}
 	for {
-		_, err = bus.OpenKeyValueAtStart(ctx, conn, js, config.Bucket)
+		_, err = bus.OpenKeyValueAtStart(ctx, conn, js, bucket)
 		if !errors.Is(err, bus.ErrBucketMissing) {
 			return err
 		}
@@ -765,6 +839,53 @@ func pause(ctx context.Context, d time.Duration) error {
 	case <-ctx.Done():
 		return context.Cause(ctx)
 	}
+}
+
+// StreamAPI sends body, JSON-encoded (an empty body when nil), on stream name's
+// $JS.API.STREAM.<action> subject on conn, within 10 seconds, and reads the answer, an info of
+// name, into into when into is not nil. The error the answer carries is its error, a *nats.APIError
+// as nats.go's legacy JetStream calls answer it, so a caller reads its err_code with errors.As.
+// Ensure, and the operator's update (packages/envoy/infra/streams), send each read, create and
+// update of a declared store here rather than through those calls, whose StreamConfig and
+// StreamInfo lack allow_atomic and allow_msg_schedules (topology.WireConfig, Info).
+func StreamAPI(ctx context.Context, conn *nats.Conn, action, name string, body any, into *Info) error {
+	var data []byte
+	if body != nil {
+		var err error
+		if data, err = json.Marshal(body); err != nil {
+			return err
+		}
+	}
+	within, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	reply, err := conn.RequestWithContext(within, "$JS.API.STREAM."+action+"."+name, data)
+	if err != nil {
+		return err
+	}
+	var answer struct {
+		Error *nats.APIError `json:"error"`
+	}
+	if err := json.Unmarshal(reply.Data, &answer); err != nil {
+		return err
+	}
+	if answer.Error != nil {
+		return answer.Error
+	}
+	if into != nil {
+		if err := json.Unmarshal(reply.Data, into); err != nil {
+			return err
+		}
+		if into.Config.Name != name {
+			return fmt.Errorf("STREAM.%s of %s answered stream %q", action, name, into.Config.Name)
+		}
+	}
+	return nil
+}
+
+// apiError reports whether err is a JetStream API answer of code.
+func apiError(err error, code nats.ErrorCode) bool {
+	var answer *nats.APIError
+	return errors.As(err, &answer) && answer.ErrorCode == code
 }
 
 // EnsureStreams makes or raises every protected stream of the declared set under settings on conn

@@ -572,12 +572,14 @@ func TestTheCIEventsRowHoldsItsSettings(t *testing.T) {
 }
 
 // pinnedStore is one store of a pinned rendering: its stream's configuration as the table renders
-// it, its consumers' and whether the backup takes it.
+// it, whether it takes atomic batch publishes, which that configuration cannot hold, its
+// consumers' and whether the backup takes it.
 type pinnedStore struct {
-	Name      string                `json:"name"`
-	BackedUp  bool                  `json:"backed_up,omitempty"`
-	Config    nats.StreamConfig     `json:"config"`
-	Consumers []nats.ConsumerConfig `json:"consumers,omitempty"`
+	Name        string                `json:"name"`
+	BackedUp    bool                  `json:"backed_up,omitempty"`
+	Config      nats.StreamConfig     `json:"config"`
+	AllowAtomic bool                  `json:"allow_atomic,omitempty"`
+	Consumers   []nats.ConsumerConfig `json:"consumers,omitempty"`
 }
 
 // pinnedRendering is the rendering of the table at one version and inputs digest.
@@ -592,7 +594,7 @@ func render(t *testing.T, stores []topology.Store, inputs topology.Inputs) pinne
 	t.Helper()
 	rendering := pinnedRendering{Version: topology.Version, Inputs: topology.InputsDigest(inputs)}
 	for _, store := range stores {
-		pinned := pinnedStore{Name: store.Name(), BackedUp: store.BackedUp, Config: store.Config()}
+		pinned := pinnedStore{Name: store.Name(), BackedUp: store.BackedUp, Config: store.Config(), AllowAtomic: store.AllowAtomic}
 		for _, consumer := range store.Consumers {
 			pinned.Consumers = append(pinned.Consumers, consumer.Config)
 		}
@@ -610,8 +612,9 @@ func render(t *testing.T, stores []topology.Store, inputs topology.Inputs) pinne
 }
 
 // The table renders exactly its version's pinned rendering, testdata/version-<Version>.json, so a
-// change of a row without a new version fails. The controls: a byte limit changed on one row, and
-// another session age at the same version, each render other than the pin.
+// change of a row without a new version fails. The controls: a byte limit changed on one row, one
+// row taking atomic batch publishes, and another session age at the same version, each render other
+// than the pin.
 func TestTheTopologyEqualsItsVersionsPinnedRendering(t *testing.T) {
 	t.Parallel()
 	file, err := os.Open("testdata/version-" + topology.Version + ".json")
@@ -636,6 +639,11 @@ func TestTheTopologyEqualsItsVersionsPinnedRendering(t *testing.T) {
 	changed[0].Stream = &stream
 	if reflect.DeepEqual(render(t, changed, topology.DefaultInputs()), pinned) {
 		t.Fatal("control: a changed byte limit renders as the pin")
+	}
+	atomic := topology.Declared()
+	atomic[0].AllowAtomic = true
+	if reflect.DeepEqual(render(t, atomic, topology.DefaultInputs()), pinned) {
+		t.Fatal("control: a row taking atomic batch publishes renders as the pin")
 	}
 	longer := topology.Inputs{SessionMaxAge: 3 * time.Hour}
 	if reflect.DeepEqual(render(t, topology.DeclaredFor(longer), longer), pinned) {

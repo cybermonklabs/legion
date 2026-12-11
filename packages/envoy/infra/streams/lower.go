@@ -113,8 +113,9 @@ type LowerResult struct {
 // store, the requested limit, the measured value, the reserve and the excess, or both ages, joined
 // and wrapping ErrLowerRefused, and sends no store update. A missing store it leaves to `streams
 // update`. Each update it sends is the store's own configuration as read with only the lowered byte
-// and message limits set: discard, retention, subjects, storage, copies, duplicate window, the
-// envoy_stream_id and every other metadata key are kept, and it writes no topology stamp, which only
+// and message limits set: discard, retention, subjects, storage, copies, duplicate window,
+// allow_msg_schedules and allow_atomic (streamset.Info.UpdateConfig), the envoy_stream_id and every
+// other metadata key are kept, and it writes no topology stamp, which only
 // the final `streams update` writes. It runs as the operator inside a hold and refuses to run
 // unless phase reads the hold row held (ErrWrongPhase).
 func Lower(ctx context.Context, conn *nats.Conn, settings streamset.Settings, phase Phase) (LowerResult, error) {
@@ -200,7 +201,7 @@ func lower(ctx context.Context, conn *nats.Conn, rows []streamset.Stream, phase 
 			continue
 		}
 		reading := &result.Readings[index]
-		lowered := lowerUpdate{StreamConfig: plan.info.Config, AllowMsgSchedules: plan.info.AllowMsgSchedules, AllowAtomicPublish: plan.info.AllowAtomicPublish}
+		lowered := plan.info.UpdateConfig(plan.info.Config)
 		if plan.bytes {
 			lowered.MaxBytes = reading.TargetMaxBytes
 		}
@@ -268,15 +269,6 @@ func lowerLimitText(limit int64, age bool) string {
 		text += " (no limit)"
 	}
 	return text
-}
-
-// lowerUpdate is the body of lower's STREAM.UPDATE: the store's configuration as read, and its
-// allow_msg_schedules and allow_atomic, which nats.go v1.55.0's configuration lacks
-// (streamset.Info), so the update keeps those settings too.
-type lowerUpdate struct {
-	nats.StreamConfig
-	AllowMsgSchedules  bool `json:"allow_msg_schedules,omitempty"`
-	AllowAtomicPublish bool `json:"allow_atomic,omitempty"`
 }
 
 // lowerInfo is store name's info on conn, read as StreamInfo reads it, found false for a store the

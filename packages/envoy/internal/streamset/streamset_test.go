@@ -401,3 +401,50 @@ func TestAnInfoKeepsTheAnswersServerTime(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(answer), &plain))
 	require.Equal(t, info.StreamInfo, plain, "the embedded StreamInfo is nats.go's own decode")
 }
+
+// A row's allow_atomic (topology.Store.AllowAtomic) reaches its declared stream through the row
+// conversion (streamset.Row), on a stream row and a bucket row alike, and a create of it carries
+// the flag beside the row's configuration (CreateConfig); a row that declares none carries none.
+// An update keeps the allow_atomic and allow_msg_schedules the deployed stream holds
+// (Info.UpdateConfig), whatever the row declares. No row of the table declares the flag.
+func TestARowCarriesItsAllowAtomic(t *testing.T) {
+	t.Parallel()
+	wire := func(config topology.WireConfig) map[string]json.RawMessage {
+		t.Helper()
+		raw, err := json.Marshal(config)
+		require.NoError(t, err)
+		var keys map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(raw, &keys))
+		return keys
+	}
+	for _, store := range []topology.Store{
+		{Stream: &nats.StreamConfig{Name: "ATOMIC_PROFILE", Subjects: []string{"atomic.profile.>"}, MaxBytes: 1 << 20}},
+		{Bucket: &nats.KeyValueConfig{Bucket: "atomic_profile", MaxBytes: 1 << 20}},
+	} {
+		plain := streamset.Row(store, streamset.Settings{})
+		require.False(t, plain.AllowAtomicPublish, "%s declares no allow_atomic", store.Name())
+		require.NotContains(t, wire(plain.CreateConfig()), "allow_atomic", "the create of %s", store.Name())
+
+		store.AllowAtomic = true
+		atomic := streamset.Row(store, streamset.Settings{})
+		require.True(t, atomic.AllowAtomicPublish, "%s's row declares allow_atomic", store.Name())
+		require.Equal(t, store.Name(), atomic.Name)
+		require.Equal(t, store.Config().MaxBytes, atomic.Config.MaxBytes, "%s", store.Name())
+		create := wire(atomic.CreateConfig())
+		require.JSONEq(t, "true", string(create["allow_atomic"]), "the create of %s", store.Name())
+		require.JSONEq(t, `"`+store.Name()+`"`, string(create["name"]), "the create of %s", store.Name())
+	}
+
+	config := nats.StreamConfig{Name: "ATOMIC_PROFILE"}
+	held := streamset.Info{StreamInfo: nats.StreamInfo{Config: config}, AllowAtomicPublish: true, AllowMsgSchedules: true}
+	kept := wire(held.UpdateConfig(config))
+	require.JSONEq(t, "true", string(kept["allow_atomic"]), "the update dropped the deployed allow_atomic")
+	require.JSONEq(t, "true", string(kept["allow_msg_schedules"]), "the update dropped the deployed allow_msg_schedules")
+	none := wire(streamset.Info{StreamInfo: nats.StreamInfo{Config: config}}.UpdateConfig(config))
+	require.NotContains(t, none, "allow_atomic")
+	require.NotContains(t, none, "allow_msg_schedules")
+
+	for _, stream := range streamset.Declared(streamset.Settings{}) {
+		require.False(t, stream.AllowAtomicPublish, "the table's row %s declares allow_atomic", stream.Name)
+	}
+}

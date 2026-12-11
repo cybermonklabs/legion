@@ -210,7 +210,8 @@ A proof that fails before a held command's change stops the command before its c
 A proof that fails at the postcheck fails the command, which writes its stop, and the hold stays held.
 The streams census reuses the same complete inventory inside its existing meta barrier and decides nothing until that barrier succeeds.
 The make, raise and lower paths also require the complete inventory before changing any row when their rows include the mailbox.
-They keep the exact republish, declared message TTL and `allow_atomic`, which the legacy client configuration does not represent.
+They keep the exact republish and declared message TTL.
+Every create of a declared store carries its row's `allow_atomic` and every update keeps the deployed one (`topology.WireConfig`), which the legacy client configuration does not represent.
 Every other stream keeps its existing repair and refusal rules.
 
 An operator's mailbox write can emit a live frame during a hold.
@@ -221,7 +222,7 @@ Restored streams keep the existing archive verifier and its terminal failure rul
 `TestMailboxRepublishHoldContract` runs in `writerhold_test` linked to nats-server 2.15.3 and in `run_2151_race.sh` linked to 2.15.1.
 It uses a test-only row and per-fixture permissions; it declares no production byte limit or account layout, and a different linked version fails rather than skips.
 The production prepare grant still lacks the mailbox's info and the complete listings that its preflight needs; it cannot prove this exception.
-The production topology row, its representation of `allow_atomic` and the corresponding grants are prerequisites for the full command route.
+The production topology row, which states `allow_atomic` (`topology.Store.AllowAtomic`), and the corresponding grants are prerequisites for the full command route.
 Account blocks remain refused.
 
 ### Every exit after an intent writes its stop

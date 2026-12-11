@@ -60,8 +60,7 @@ func TestStreamsMailboxMakeRaiseLowerPreserveDeclaredSettings(t *testing.T) {
 	made := requireMailboxConfig(t, ctx, nc, row.Config.MaxBytes)
 	made.Config.MaxBytes /= 2
 	made.Config.Metadata = map[string]string{"fixture": "kept"}
-	require.NoError(t, streams.Request(ctx, h.admin, "$JS.API.STREAM.UPDATE."+row.Name,
-		streamset.MailboxConfig{StreamConfig: made.Config, AllowAtomicPublish: made.AllowAtomicPublish}, nil))
+	require.NoError(t, streams.Request(ctx, h.admin, "$JS.API.STREAM.UPDATE."+row.Name, made.UpdateConfig(made.Config), nil))
 	report, err = streams.UpdateRows(ctx, nc, []streamset.Stream{row}, held)
 	require.NoError(t, err)
 	require.Zero(t, report.ExitCode(), "%v", report.Lines())
@@ -85,8 +84,7 @@ func TestStreamsMailboxCensusPreservesDeclaredRepublishAndTTL(t *testing.T) {
 	t.Parallel()
 	c := startCensus(t, mailboxGrant())
 	row := mailboxRow()
-	require.NoError(t, streams.Request(t.Context(), c.admin, "$JS.API.STREAM.CREATE."+row.Name,
-		streamset.MailboxConfig{StreamConfig: row.Config, AllowAtomicPublish: true}, nil))
+	require.NoError(t, streams.Request(t.Context(), c.admin, "$JS.API.STREAM.CREATE."+row.Name, row.CreateConfig(), nil))
 	declared := append(streamset.Declared(streamset.Settings{}), row)
 	nc := c.connect(t, operatorInbox, nil)
 	report, err := streams.CensusDeclared(t.Context(), nc, c.input(), declared)
@@ -110,8 +108,7 @@ func TestStreamsMailboxCollisionsRefuseBeforeAnyReconcile(t *testing.T) {
 			c := startCensus(t, mailboxGrant())
 			ctx := t.Context()
 			row := mailboxRow()
-			require.NoError(t, streams.Request(ctx, c.admin, "$JS.API.STREAM.CREATE."+row.Name,
-				streamset.MailboxConfig{StreamConfig: row.Config, AllowAtomicPublish: true}, nil))
+			require.NoError(t, streams.Request(ctx, c.admin, "$JS.API.STREAM.CREATE."+row.Name, row.CreateConfig(), nil))
 			subject := "envoy.live.session.*.deep.>"
 			if collision == "other" {
 				_, err := c.js.AddStream(&nats.StreamConfig{Name: "COLLISION", Subjects: []string{subject}, Storage: nats.MemoryStorage})

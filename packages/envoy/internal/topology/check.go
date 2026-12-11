@@ -170,14 +170,22 @@ func (c comparison[C]) differences(stream, consumer string) []Difference {
 }
 
 // compareStream compares held, the raw configuration of store's stream on the hub, with store's
-// row.
+// row. A row that declares atomic batch publishes (topology.Store.AllowAtomic), which its create
+// sends (makeStream) and nats.go's StreamConfig cannot hold, holds allow_atomic at true in place of
+// the server's default, absent: Check names its stream where it lacks the key, Apply sets it there,
+// and Apply never sets it back to absent on such a row's stream.
 func compareStream(store topology.Store, held rawConfig, stored uint64) (comparison[nats.StreamConfig], error) {
 	declared := store.Config()
 	deployed, err := legacyConfig[nats.StreamConfig](held)
 	if err != nil {
 		return comparison[nats.StreamConfig]{}, err
 	}
-	keys, err := keyDifferences(streamRules, held, declared.Metadata, topology.StreamIDMetadataKey)
+	rules := streamRules
+	if store.AllowAtomic {
+		rules = maps.Clone(rules)
+		rules["allow_atomic"] = serverDefault(`true`)
+	}
+	keys, err := keyDifferences(rules, held, declared.Metadata, topology.StreamIDMetadataKey)
 	if err != nil {
 		return comparison[nats.StreamConfig]{}, err
 	}
@@ -645,7 +653,8 @@ const (
 // streamRules is the rule of each JSON key of a stream's configuration as nats-server v2.15.1
 // returns it (server.StreamConfig, server/stream.go:52-130). Declared keys, including the consumer
 // limit, are compared with the row (streamFields). Every other key defaults to the zero value,
-// which the server reports where the key's field is not omitempty. A refusal quotes
+// which the server reports where the key's field is not omitempty, but allow_atomic, which is true
+// on the stream of a row that declares it (compareStream). A refusal quotes
 // configUpdateCheckLocked (server/stream.go:2554), which
 // refuses to unseal a stream (:2579-2581), to turn per-message TTLs (:2607-2609) or message
 // schedules (:2617-2619) off, and to change the message counter (:2612-2614) or the persist mode

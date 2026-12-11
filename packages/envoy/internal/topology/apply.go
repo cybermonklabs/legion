@@ -8,7 +8,6 @@ import (
 	"maps"
 	"strings"
 
-	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nuid"
 
 	"github.com/sjawhar/envoy/topology"
@@ -116,7 +115,7 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store, names
 		return nil, nil, fmt.Errorf("read %s: %w", named(name, ""), err)
 	}
 	if !found {
-		config := store.Config()
+		config := store.CreateConfig()
 		if name == topology.Stream {
 			if config.Metadata == nil {
 				config.Metadata = map[string]string{}
@@ -207,8 +206,9 @@ func applyConsumer(ctx context.Context, conn Requester, stream string, streamRep
 	return changes, refusals, nil
 }
 
-// makeStream creates the stream config declares.
-func makeStream(ctx context.Context, conn Requester, config nats.StreamConfig) error {
+// makeStream creates the stream config declares, with the allow_atomic its row declares
+// (topology.Store.CreateConfig), which nats.go's StreamConfig cannot carry.
+func makeStream(ctx context.Context, conn Requester, config topology.WireConfig) error {
 	body, err := json.Marshal(config)
 	if err == nil {
 		err = request(ctx, conn, streamCreateSubject(config.Name), body, nil)

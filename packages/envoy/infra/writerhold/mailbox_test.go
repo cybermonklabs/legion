@@ -55,8 +55,7 @@ func mailboxTestGrant() natsgrant.Permissions {
 // seedMailbox makes row's stream on nc, its allow_atomic included.
 func seedMailbox(t *testing.T, nc *nats.Conn, row streamset.Stream) {
 	t.Helper()
-	require.NoError(t, streams.Request(t.Context(), nc, "$JS.API.STREAM.CREATE."+row.Name,
-		streamset.MailboxConfig{StreamConfig: row.Config, AllowAtomicPublish: row.AllowAtomicPublish}, nil))
+	require.NoError(t, streams.Request(t.Context(), nc, "$JS.API.STREAM.CREATE."+row.Name, row.CreateConfig(), nil))
 }
 
 // mailboxCrafted is a server with no JetStream whose responders answer every protected stream's
