@@ -220,6 +220,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT":  {"5678ms", nil},
 	"DISPATCH_TEST_RATE_READING_BEFORE_RESET":    {"61s", nil},
 	"DISPATCH_TEST_OIDC_DISCOVERY_RETRY":         {"2s", nil},
+	"DISPATCH_TEST_POOL_IDLE":                    {"invalid-secret", nil},
 	"DISPATCH_TEST_RUM_INTAKE_ORIGIN":            {"http://invalid-secret.example", nil},
 	"DISPATCH_CLOSE_PULL_REQUESTS":               {"invalid-secret", nil},
 
