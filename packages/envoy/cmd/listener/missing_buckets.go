@@ -177,11 +177,15 @@ func missingBucketHealth(names []string) healthAnswer {
 // missing (awaitCopiedBuckets), optionalCopiedBucket never among them: 503 "waiting", naming them
 // in "error" and listing them in "missing_buckets".
 // The wait comes before both starting gates open (openWebhooks, openV1Routes), so every webhook and /v1
-// route answers 503 "service starting" until they exist: the listener serves nothing, and each
-// reader of /healthz's status is told so:
+// route answers 503 "service starting" until they exist: the listener serves nothing. Each reader
+// of /healthz's status is told so from the start's first read of the buckets, which comes after
+// the connect, the spent-proof bucket's open and the durable check. Before that read /healthz
+// answers as for a start missing no bucket (healthzHandler; 200 "starting" in the fixed naming
+// mode), so a probe that passes in that window can take the pod as ready, and a rollout can then
+// replace a pod that serves:
 //   - GKE's readiness probe (curl -fsS, infra/gcp) takes the pod out of service, and a rollout
-//     waits instead of replacing a pod that serves with one that serves nothing; its startup and
-//     liveness probes read /livez, so the waiting pod is not restarted;
+//     whose probe reads the wait does not replace a pod that serves with one that serves nothing;
+//     its startup and liveness probes read /livez, so the waiting pod is not restarted;
 //   - the ECS container health check (curl -sf, infra/aws/rendering/listener.go) replaces the
 //     task, whose replacement waits the same way, and a deployment keeps the task it replaces;
 //   - the docker provider's wait for a healthy container (infra/host) fails `pulumi up`;

@@ -818,13 +818,14 @@ set_max_age() {
   maxage_pid=
 }
 
-# The run's store is new, so listener A created the session bucket, at the 2h a listener of this
-# build gives a new bucket. Both listeners must read that age before any check runs.
+# The run's store is new, so fixturebuckets created the session bucket above, at the 2h
+# (session.BucketMaxAge) the operator's create gives it. Both listeners must read that age before
+# any check runs.
 until_true 120 "listener A to read the new bucket's $max_age maximum age" \
   healthz_max_age_is "$port_a" "$max_age_shown"
 until_true 120 "listener B to read the new bucket's $max_age maximum age" \
   healthz_max_age_is "$port_b" "$max_age_shown"
-note "the session bucket's maximum age is $max_age, the age listener A created it with"
+note "the session bucket's maximum age is $max_age, the age fixturebuckets created it with"
 watch_exceptions
 
 if [ -n "$needs_dispatch" ]; then
