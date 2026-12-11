@@ -73,16 +73,16 @@ func main() {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, usage)
+		_, _ = fmt.Fprintln(stderr, usage)
 		return 2
 	}
 	if args[0] == "--help" || args[0] == "-h" {
-		fmt.Fprintln(stderr, usage+"\n\nSubcommands:")
+		_, _ = fmt.Fprintln(stderr, usage+"\n\nSubcommands:")
 		for _, command := range subcommands {
 			description, _, _ := strings.Cut(command.description, "\n")
-			fmt.Fprintf(stderr, "  %-14s %s\n", command.name, description)
+			_, _ = fmt.Fprintf(stderr, "  %-14s %s\n", command.name, description)
 		}
-		fmt.Fprintln(stderr, "\n"+exitHelp)
+		_, _ = fmt.Fprintln(stderr, "\n"+exitHelp)
 		return 0
 	}
 	var command *subcommand
@@ -93,13 +93,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if command == nil {
-		fmt.Fprintf(stderr, "unknown subcommand %q\n", args[0])
+		_, _ = fmt.Fprintf(stderr, "unknown subcommand %q\n", args[0])
 		return 2
 	}
 	fs := flag.NewFlagSet(command.name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
-		fmt.Fprintf(stderr, "usage: merge-bot-check %s [flags]\n\n%s\n\n%s\n\nFlags:\n", command.name, command.description, exitHelp)
+		_, _ = fmt.Fprintf(stderr, "usage: merge-bot-check %s [flags]\n\n%s\n\n%s\n\nFlags:\n", command.name, command.description, exitHelp)
 		fs.PrintDefaults()
 	}
 	var o options
@@ -127,36 +127,36 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if fs.NArg() != 0 {
-		fmt.Fprintf(stderr, "unexpected argument %q\n", fs.Arg(0))
+		_, _ = fmt.Fprintf(stderr, "unexpected argument %q\n", fs.Arg(0))
 		return 2
 	}
 	if !regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`).MatchString(o.repo) {
-		fmt.Fprintln(stderr, "--repo must name owner/repository")
+		_, _ = fmt.Fprintln(stderr, "--repo must name owner/repository")
 		return 2
 	}
 	if o.entries < 0 || o.entries > 50 || (command.name == "github-groups" && o.entries == 0) {
-		fmt.Fprintln(stderr, "--entries must be from 1 through 50")
+		_, _ = fmt.Fprintln(stderr, "--entries must be from 1 through 50")
 		return 2
 	}
 	if command.name == "goal" && o.days < 1 {
-		fmt.Fprintln(stderr, "--days must be positive")
+		_, _ = fmt.Fprintln(stderr, "--days must be positive")
 		return 2
 	}
 	if o.fromFile == "" {
 		if command.name == "staging" && o.run <= 0 {
-			fmt.Fprintln(stderr, "--run is required")
+			_, _ = fmt.Fprintln(stderr, "--run is required")
 			return 2
 		}
 		for flagName, value := range map[string]string{"day": o.day, "from": o.from} {
 			if (command.name == "writer" && flagName == "day") || (command.name == "goal" && flagName == "from") {
 				if _, err := time.Parse(time.DateOnly, value); err != nil {
-					fmt.Fprintf(stderr, "--%s must be YYYY-MM-DD\n", flagName)
+					_, _ = fmt.Fprintf(stderr, "--%s must be YYYY-MM-DD\n", flagName)
 					return 2
 				}
 			}
 		}
 		if command.name == "github-groups" && (strings.EqualFold(o.repo, "cybermonklabs/legion") || !explicitFlag(args[1:], "repo")) {
-			fmt.Fprintln(stderr, "github-groups requires --repo naming a scratch repository, not cybermonklabs/legion")
+			_, _ = fmt.Fprintln(stderr, "github-groups requires --repo naming a scratch repository, not cybermonklabs/legion")
 			return 2
 		}
 	}
@@ -173,7 +173,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			}
 		}
 		if err != nil {
-			fmt.Fprintf(stderr, "UNKNOWN: cannot read recorded input: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "UNKNOWN: cannot read recorded input: %v\n", err)
 			return 3
 		}
 	} else {
@@ -198,20 +198,20 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			err = os.WriteFile(o.record, append(b, '\n'), 0600)
 		}
 		if err != nil {
-			fmt.Fprintf(stderr, "UNKNOWN: cannot write recording: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "UNKNOWN: cannot write recording: %v\n", err)
 			return 3
 		}
 	}
 	if collection.ReadError != "" {
-		fmt.Fprintln(stderr, "UNKNOWN: "+collection.ReadError)
+		_, _ = fmt.Fprintln(stderr, "UNKNOWN: "+collection.ReadError)
 		return 3
 	}
 	r := command.check(data, o)
 	for _, failure := range r.failures {
-		fmt.Fprintln(stderr, "FAIL: "+failure)
+		_, _ = fmt.Fprintln(stderr, "FAIL: "+failure)
 	}
 	for _, unknown := range r.unknown {
-		fmt.Fprintln(stderr, "UNKNOWN: "+unknown)
+		_, _ = fmt.Fprintln(stderr, "UNKNOWN: "+unknown)
 	}
 	if len(r.unknown) > 0 {
 		return 3
@@ -219,7 +219,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(r.failures) > 0 {
 		return 1
 	}
-	fmt.Fprintln(stdout, "PASS: "+command.name)
+	_, _ = fmt.Fprintln(stdout, "PASS: "+command.name)
 	return 0
 }
 
