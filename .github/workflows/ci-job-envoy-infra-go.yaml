@@ -207,8 +207,11 @@ jobs:
           cp "$out/targets.txt" "$evidence/targets.txt"
           : > "$evidence/executed.jsonl"
           jq -nc '{name: "envoy-infra-go-runtime-exclusion-1"}' >> "$RUNNER_TEMP/go-test-events/bazel/invocations.jsonl"
+          # Keep local paths in the BEP so the following steps can read the runner's test logs,
+          # including when compiled objects come from a remote cache.
           bazel test --config=ci --config=race --nocache_test_results --test_timeout=2400 \
             --nozip_undeclared_test_outputs --build_event_json_file="$out/bep.json" \
+            --nobuild_event_json_file_path_conversion \
             //packages/envoy/infra/writerhold/holdnative/holddriver:holddriver_test
       # Keep the same BEP provenance, testlogs tree and per-result event ids as bazel-test.
       - name: Keep runtime exclusion logs and Go test events
