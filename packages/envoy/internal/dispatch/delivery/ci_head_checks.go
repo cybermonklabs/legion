@@ -180,18 +180,17 @@ func (r *CIRevisions) RebindAfter(d time.Duration) *CIRevisions {
 // (ciRevisionsRebindAfter, or RebindAfter's). A pull that fails once bound, a durable deleted among
 // the causes, ends that binding, and Run binds again at once under the name the function then
 // gives. It returns once ctx has ended and the message in hand is done with. The hour's loop runs
-// on ctx's values without its end, and Run ends it only once its reads have returned, so the line
-// the loop logs at the stop counts the message that was still in hand when ctx ended.
+// on ctx, and Run logs the part of the hour since its last line (CIHourCounts.LogTheRest) only once
+// its reads have returned, so that line counts the message that was still in hand when ctx ended.
 func (r *CIRevisions) Run(ctx context.Context) {
-	hourCtx, endHour := context.WithCancel(context.WithoutCancel(ctx))
 	hourDone := make(chan struct{})
 	go func() {
 		defer close(hourDone)
-		r.hour.Run(hourCtx, r.clock, func() *slog.Logger { return r.logger })
+		r.hour.Run(ctx, r.clock, func() *slog.Logger { return r.logger })
 	}()
 	defer func() {
-		endHour()
 		<-hourDone
+		r.hour.LogTheRest()
 	}()
 	js, err := r.conn.JetStream(natsgo.MaxWait(ciRevisionsRequestWait))
 	if err != nil {
