@@ -102,6 +102,12 @@ var graphLaterMigrationRows = []graphMigrationExpectation{
 		Required: []string{"refs_forms_owed"},
 		First:    []string{"refs_forms_owed"},
 	},
+	// create extension if not exists pg_textsearch, in the runner's transaction, as
+	// 20261125125703_btree_gin.up.sql creates btree_gin: it locks and touches no table.
+	{
+		Name: "20261208053027_pg_textsearch.up.sql",
+		Mode: "transactional",
+	},
 }
 
 func graphMigrationExpectations() (map[string]graphMigrationExpectation, error) {
