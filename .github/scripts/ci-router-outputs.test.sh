@@ -1771,8 +1771,8 @@ check "both normal Bazel shard steps are skipped" \
   "$(is "$(grep -c '^Browser-test dispatch dashboard .*of.*)=false$' <<<"$refs" || true)" 2)"
 check "all three normal shard blob, record and trace uploads are skipped" \
   "$(is "$(grep -c '^actions/upload-artifact@.*=false$' <<<"$refs" || true)" 3)"
-check "the normal shard record is not collected" \
-  "$(contains "$refs" '^What the run left behind=false$')"
+check "the normal shard record is not restored" \
+  "$(contains "$refs" "^Restore the shard's test outputs=false$")"
 shards=$(steps_of "$ci" dispatch-browser-pr --event pull_request --verdicts false \
   --verdict 'bazel_units={"dispatch-browser-pr":{"shard":[1]}}')
 check "selected normal shard work runs its browser step" \
