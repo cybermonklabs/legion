@@ -24,6 +24,9 @@ go_test(
     name = "texttreefill_test",
     srcs = ["texttreefill_test.go"],
     embed = [":texttreefill"],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
+    tags = ["external"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/pmdoc",
