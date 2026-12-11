@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -247,9 +248,9 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 		}
 		legacy := readStoredRoleHolders(t, database, issue)
 		requireStoredRoleHolders(t, legacy, []issueRoleHolder{{Role: "tester", Session: "ses-next"}}, false)
-		if len(legacy) != 1 || !legacy[0].RecordedAt.Equal(after.Holders[0].RecordedAt) {
-			t.Errorf("the stored legacy fold is %+v, want the changed answer's pair and time %+v", legacy, after.Holders)
-		}
+		requireStoredRoleHolderTimes(t, legacy, map[string]time.Time{
+			after.Holders[0].Role: after.Holders[0].RecordedAt,
+		}, "after the changed publication")
 		wantSession := issueRoleHolderSet{Issue: issue, Holders: []issueRoleHolderSetRecord{
 			{Role: "tester", Session: "ses-next", RecordedAt: after.Holders[0].RecordedAt},
 		}}
@@ -299,9 +300,9 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 				}
 				legacy := readStoredRoleHolders(t, database, issue)
 				requireStoredRoleHolders(t, legacy, []issueRoleHolder{{Role: "architect", Session: "ses-o"}}, false)
-				if len(legacy) != 1 || !legacy[0].RecordedAt.Equal(set.Holders[0].RecordedAt) {
-					t.Errorf("the repaired copy is %+v, want the set's pair and time %+v", legacy, set.Holders)
-				}
+				requireStoredRoleHolderTimes(t, legacy, map[string]time.Time{
+					set.Holders[0].Role: set.Holders[0].RecordedAt,
+				}, "after repairing the drifted copy")
 				if read := readRoleHolderSessionSet(t, handler, issue); !sameRoleHolderSetAnswer(read, set) {
 					t.Errorf("the repair changed the by-session set: %+v, want %+v", read, set)
 				}
@@ -437,11 +438,11 @@ func TestTheRoleHolderPublicationsStillWriteTheLegacyFold(t *testing.T) {
 			{Role: "architect", Session: "ses-arch"},
 			{Role: "tester", Session: "ses-tester"},
 		}, false)
-		for index, holder := range published.Holders {
-			if index >= len(legacy) || !legacy[index].RecordedAt.Equal(holder.RecordedAt) {
-				t.Errorf("issue_role_holders holds %+v after v1 PUT, want the published times %+v", legacy, published.Holders)
-			}
+		recordedAt := make(map[string]time.Time, len(published.Holders))
+		for _, holder := range published.Holders {
+			recordedAt[holder.Role] = holder.RecordedAt
 		}
+		requireStoredRoleHolderTimes(t, legacy, recordedAt, "after v1 PUT")
 	})
 
 	t.Run("v2 role-holder-session-set PUT", func(t *testing.T) {
@@ -457,20 +458,16 @@ func TestTheRoleHolderPublicationsStillWriteTheLegacyFold(t *testing.T) {
 		for _, holder := range published.Holders {
 			recordedAt[holder.Session] = holder
 		}
-		want := issueRoleHolders{Issue: issue, Holders: []issueRoleHolderRecord{
-			{Role: "architect", Session: "ses-arch", RecordedAt: recordedAt["ses-arch"].RecordedAt},
-			{Role: "tester", Session: "ses-keyed", RecordedAt: recordedAt["ses-keyed"].RecordedAt},
-		}}
+		want := map[string]time.Time{
+			"architect": recordedAt["ses-arch"].RecordedAt,
+			"tester":    recordedAt["ses-keyed"].RecordedAt,
+		}
 		legacy := readStoredRoleHolders(t, database, issue)
 		requireStoredRoleHolders(t, legacy, []issueRoleHolder{
 			{Role: "architect", Session: "ses-arch"},
 			{Role: "tester", Session: "ses-keyed"},
 		}, false)
-		for index, holder := range want.Holders {
-			if index >= len(legacy) || !legacy[index].RecordedAt.Equal(holder.RecordedAt) {
-				t.Errorf("issue_role_holders holds %+v after v2 session-set PUT, want the fold's times %+v", legacy, want.Holders)
-			}
-		}
+		requireStoredRoleHolderTimes(t, legacy, want, "after v2 session-set PUT")
 	})
 }
 

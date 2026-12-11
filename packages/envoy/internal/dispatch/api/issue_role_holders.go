@@ -338,11 +338,7 @@ func readLegacyRoleHolders(ctx context.Context, q queryer, issueKey string) ([]i
 	if err != nil {
 		return nil, err
 	}
-	holders, err := pgx.CollectRows(rows, pgx.RowToStructByPos[issueRoleHolderRecord])
-	if holders == nil {
-		holders = []issueRoleHolderRecord{}
-	}
-	return holders, err
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[issueRoleHolderRecord])
 }
 
 // issueRoleHolderSetStatement reads an issue and its stored by-session set for /api/v2, $1 the
