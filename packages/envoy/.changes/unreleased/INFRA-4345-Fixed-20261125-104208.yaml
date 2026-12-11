@@ -7,15 +7,16 @@ body: |-
   back with the characters it holds where the attribute syntax allows them: a check's `run="a < b &&
   c > d"` reads back as sent, not as `&lt;`, `&amp;` or `&gt;`, and only an `&` that would start a
   character reference keeps its escape, since every reader decodes one in an attribute. The renderer
-  version rises to 5, so every stored rendering is rendered again on its next read. A `move`'s
+  version rises to 8, so every rendering stored by an earlier version is rendered again on its next
+  read. A `move`'s
   answer names the block it moved: one moved into a typed block, a list item or a quote as `moved
   into <type> <id>`, and one moved out of such a block as moved, not as new. A `replace` whose
   `find` and `with` begin or end with the same space changes nothing beside its match, where a space
   beside a code span or a bold run was dropped before. A `find` reaches a space at a block's end
   that `doc-read` prints as `&#32;`, quoted with that entity or as a space. A row a `doc-edit`
   insert adds to a table takes each column's alignment, and the insert is read back as every other
-  write is: a row that the stored markdown would read as another, such as one whose cell holds a
-  fused emphasis run, is refused `400 INVALID_OP`. A whole-document upload of a document that holds
+  write is: a row whose stored markdown would read back differently is refused `400 INVALID_OP`,
+  while a correctly rendered row is stored. A whole-document upload of a document that holds
   empty paragraphs keeps the block id, and so the kept decision, of every block it leaves unchanged
   after them. A `[^label]` that a `doc-edit` insert, one with `into` included, or a replace writes
   is a footnote reference where the document, or any operation of the same batch, defines that

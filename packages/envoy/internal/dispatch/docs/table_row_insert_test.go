@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -137,27 +138,89 @@ func TestARowInsertTakesItsColumnsAlignment(t *testing.T) {
 	}
 }
 
+// A row whose cell holds a fused emphasis run, `**Done!**_soon_` (strong `Done!` and then emphasis
+// `soon`), is stored, and the stored markdown reads back as the live tree: the writer spells the run
+// so that it reads back, and the read-back every insert goes through (pmdoc.RefuseMisreadWrite)
+// refuses only a row that would read back otherwise. The test reads the stored reading, not the
+// spelling: the new row's first cell holds `Done!` strong and `soon` emphasized, its second holds
+// `z`, and neither holds an alignment, as no column of the table has one (INFRA-4345 R20).
+func TestARowInsertHoldingAFusedEmphasisRunReadsBackAsWritten(t *testing.T) {
+	t.Parallel()
+	tree, err := parseInput("| a | b |\n| --- | --- |\n| x | y |\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := applyAlone(tree, model.EditOp{Op: "insert", After: "x", Markdown: "| **Done!**_soon_ | z |"})
+	if err != nil {
+		t.Fatalf("the insert answered %v, want the row stored", err)
+	}
+	table := onlyTable(t, out)
+	if got := len(table.Children); got != 3 {
+		t.Fatalf("the table holds %d rows, want the header, x's and the new one", got)
+	}
+	row := table.Children[2]
+	if len(row.Children) != 2 {
+		t.Fatalf("the new row holds %d cells, want 2", len(row.Children))
+	}
+	want := []struct {
+		text  string
+		marks []string
+	}{{"Done!", []string{"strong"}}, {"soon", []string{"emphasis"}}}
+	cell := row.Children[0]
+	if len(cell.Children) != 1 || len(cell.Children[0].Children) != len(want) {
+		t.Fatalf("the new row's first cell holds %d blocks, want one paragraph of %d texts", len(cell.Children), len(want))
+	}
+	for index, text := range cell.Children[0].Children {
+		marks := make([]string, len(text.Marks))
+		for at, mark := range text.Marks {
+			marks[at] = mark.Type
+		}
+		if text.Text != want[index].text || !slices.Equal(marks, want[index].marks) {
+			t.Fatalf("the first cell's text %d is %q marked %v, want %q marked %v", index, text.Text, marks, want[index].text, want[index].marks)
+		}
+	}
+	if got := pmdoc.TextContent(row.Children[1]); got != "z" {
+		t.Fatalf("the new row's second cell holds %q, want z", got)
+	}
+	for index, cell := range row.Children {
+		if got := cellAlignment(cell); got != nil {
+			t.Fatalf("the new row's cell %d holds alignment %v, want none", index, got)
+		}
+	}
+	if found, err := readsBackAsWritten(out); err != nil || found != "" {
+		t.Fatalf("the stored row does not read back as the live tree: %s (%v)", found, err)
+	}
+}
+
 // A row whose stored markdown would read back otherwise is refused on markdown, as every other
-// insert is (pmdoc.RefuseMisreadWrite), and the document is left as it was. The cell holds a fused
-// emphasis run, `**Done!**_soon_`: strong `Done!` and then emphasis `soon`, which the renderer
-// writes `**Done!***soon*`, where the `***` after `!` can only open, so it reads back as the text
-// `**Done!**` beside emphasis `soon`. The table aligns no column, so the read-back alone decides.
-// Main stored the row, as `| **Done!***soon* | z |` (INFRA-4345 R20).
+// insert is (pmdoc.RefuseMisreadWrite), and the document is left as it was. The row is draw 3185
+// of TestGeneratedRowInsertsReadBackAsTheLiveDocument at its seed, 4345: code `c`, then an
+// emphasis holding strong `>` and code `a|b`, inserted after the header of a table in a list item.
+// The writer stores the cell as
+//
+//	`c`***>****`a\|b`*
+//
+// which reads back holding the text `**` beside `a|b`. A build that skips the row's read-back
+// stores that row (INFRA-4345 R20).
 func TestARowInsertThatReadsBackOtherwiseIsRefused(t *testing.T) {
 	t.Parallel()
-	const document = "| a | b |\n| --- | --- |\n| x | y |\n"
+	const document = "- item\n\n  | h1 | h2 | h3 |\n  | --: | --: | --- |\n  | r1c1 | r1c2 | r1c3 |\n  | r2c1 | r2c2 | r2c3 |\n"
 	tree, err := parseInput(document)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = applyBatch(newBatchTree(tree), []model.EditOp{{Op: "insert", After: "x", Markdown: "| **Done!**_soon_ | z |"}}, nil, "")
+	before, err := renderTree(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = applyAlone(tree, model.EditOp{Op: "insert", After: "h3", Markdown: "| `c`*__>__`a\\|b`* |"})
 	var invalid *ErrInvalidOp
 	if !errors.As(err, &invalid) || invalid.Field != "markdown" || !strings.Contains(invalid.Reason, pmdoc.ErrMisreadRendering.Error()) {
 		t.Fatalf("the insert answered %v, want markdown refused as reading back otherwise", err)
 	}
 	t.Logf("the insert was refused: %v", err)
-	if stored, err := renderTree(tree); err != nil || stored != document {
-		t.Fatalf("the document reads %q (%v) after the refusal, want %q", stored, err, document)
+	if stored, err := renderTree(tree); err != nil || stored != before {
+		t.Fatalf("the document reads %q (%v) after the refusal, want %q", stored, err, before)
 	}
 }
 
