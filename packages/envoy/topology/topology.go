@@ -308,26 +308,32 @@ type Sizing struct {
 	Source string
 }
 
-// Population is the messages a stream holds over one window and their stored bytes, at today's
-// load and at ten times it, each number with its source. The row's byte limit is at least
-// ⌈TenTimes.Bytes ÷ 0.7⌉, rounded up to a whole MiB. Window is the stream's age, which its
-// duplicate window equals, so TenTimes.Messages is also the message ids that duplicate window holds
-// at ten times: the count the hub's memory formula takes for the stream's duplicate map.
+// Population is the messages a stream holds over one window, the subjects they are on and their
+// stored bytes, at today's load and at ten times it, each number with its source. The row's byte
+// limit is at least ⌈TenTimes.Bytes ÷ 0.7⌉, rounded up to a whole MiB. Window is the stream's age,
+// which its duplicate window equals, so TenTimes.Messages is also the message ids that duplicate
+// window holds at ten times: the count the hub's memory formula takes for the stream's duplicate
+// map. Today.Subjects and TenTimes.Subjects are the subjects the stream's window holds at each
+// load: the counts the hub's memory formula takes for the stream's subject index.
 type Population struct {
 	// Window is the seconds one window lasts: the stream's age.
 	Window Number
-	// Today is one window's messages and bytes at today's load.
+	// Today is one window's messages, subjects and bytes at today's load.
 	Today Load
-	// TenTimes is one window's messages and bytes at ten times today's load.
+	// TenTimes is one window's messages, subjects and bytes at ten times today's load.
 	TenTimes Load
 }
 
-// Load is a population's messages over one window and their bytes as the stream stores them.
+// Load is a population's messages over one window, their bytes as the stream stores them, and the
+// subjects they are on.
 type Load struct {
 	// Messages is how many messages the window holds.
 	Messages Number
 	// Bytes is their bytes.
 	Bytes Number
+	// Subjects is how many distinct subjects those messages are on: the subjects the window holds,
+	// each an entry of the stream's subject index.
+	Subjects Number
 }
 
 // Term is one part of a Sizing: messages of Size bytes, as many as Rate writes in Hold or, for a

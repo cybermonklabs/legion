@@ -105,25 +105,32 @@ const ciEventsMaxBytes = 203_409 << 20
 // ciEventsModelRef is the CI lane's 72-hour census model, by its exact version and digest.
 const ciEventsModelRef = "dispatch://INFRA-8514/artifact/ci-census-model-b2eaf9dd549baaad79d1f768db5230aef31c1b9787ab469fde13b06243c18a6d@v1 (sha256:b2eaf9dd549baaad79d1f768db5230aef31c1b9787ab469fde13b06243c18a6d)"
 
-// ciEventsModel is the source of every count and byte number of ciEventsSizing: the census model,
-// accepted as the stream's input, and the limits stated beside it.
+// ciEventsModel is the source of every message count and byte number of ciEventsSizing: the census
+// model, accepted as the stream's input, and the limits stated beside it.
 const ciEventsModel = ciEventsModelRef + ", accepted as ENVOY_CI_EVENTS' input in dispatch://INFRA-7052/comment/c96cfd65-009e-4f28-b463-7c19a38f0bf9. It is a MODEL, not a measurement: its installation list is provisional, the check runs of other Apps are unknown (23,189 heads, none sampled), and it has no confidence interval"
+
+// ciEventsSubjects is the source of ciEventsSizing's subject counts: the census model's count of
+// subjects in R11's family, its repositories times its event kinds. That count is the model's
+// cardinality: no setting of the stream bounds its subjects.
+const ciEventsSubjects = ciEventsModelRef + "'s count of subjects in R11's family notifications.ci.<owner>.<repo>.<kind> (dispatch://INFRA-7052/spec#b-storage-ci-stream): its installations' 404 repositories (240 + 160 + 4) × its 3 event kinds (workflow_job, check_run, workflow_run) = 1,212 today, and ten times that, 12,120, at ten times (dispatch://INFRA-7052/artifact/plan-md@v130, Decision 77). It is the census model's cardinality, not a bound any setting enforces"
 
 // ciEventsSizing is CIEventsStream's input: the CI lane's population over the stream's 72-hour
 // age, every workflow_job action of every repository of the configured App with the check_run and
 // workflow_run publications and the redelivery sweep's writes, at today's demand and at ten times
-// it, as the census model gives it (ciEventsModel). Its ten-times message count is the
-// duplicate-map input of the hub's memory formula.
+// it, as the census model gives it (ciEventsModel, ciEventsSubjects). Its ten-times message count
+// is the duplicate-map input of the hub's memory formula, and its subject counts the
+// subject-index input.
 func ciEventsSizing() *Sizing {
 	number := func(value string) Number { return Number{Value: value, Source: ciEventsModel} }
+	subjects := func(value string) Number { return Number{Value: value, Source: ciEventsSubjects} }
 	return &Sizing{
 		Population: &Population{
 			Window: Number{
 				Value:  strconv.FormatInt(int64(ciEventsRetention/time.Second), 10),
 				Source: "the stream's 72-hour age (ciEventsRetention), the window the census model " + ciEventsModelRef + " counts",
 			},
-			Today:    Load{Messages: number("13056535"), Bytes: number("14930214271")},
-			TenTimes: Load{Messages: number("130565347"), Bytes: number("149302142710")},
+			Today:    Load{Messages: number("13056535"), Bytes: number("14930214271"), Subjects: subjects("1212")},
+			TenTimes: Load{Messages: number("130565347"), Bytes: number("149302142710"), Subjects: subjects("12120")},
 		},
 		Source: "dispatch://INFRA-7052/spec#b-storage-ci-stream (R11) over dispatch://INFRA-7052/spec#b-storage-bytes (R1): ⌈the population's bytes at ten times ÷ 0.7⌉, rounded up to a MiB",
 	}

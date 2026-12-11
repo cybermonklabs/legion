@@ -263,10 +263,11 @@ func sizingFaults(store topology.Store, version string) []string {
 }
 
 // populationFaults names, through named and add, each fault of population, store's stated
-// population: its window, and its messages and bytes today and at ten times, each not known or
-// naming no source (named); a population of a store that is no stream; a window other than the
-// stream's age, or a stream whose duplicate window is not that age, so that the ten-times messages
-// are not the ids its duplicate window holds; and messages or bytes fewer at ten times than today.
+// population: its window, and its messages, bytes and subjects today and at ten times, each not
+// known or naming no source (named); a population of a store that is no stream; a window other than
+// the stream's age, or a stream whose duplicate window is not that age, so that the ten-times
+// messages are not the ids its duplicate window holds; and messages, bytes or subjects fewer at ten
+// times than today.
 func populationFaults(store topology.Store, population topology.Population, named func(string, topology.Number), add func(string, ...any)) {
 	named("the window of the population", population.Window)
 	loads := []struct {
@@ -276,6 +277,7 @@ func populationFaults(store topology.Store, population topology.Population, name
 	}{
 		{"messages", population.Today.Messages, population.TenTimes.Messages},
 		{"bytes", population.Today.Bytes, population.TenTimes.Bytes},
+		{"subjects", population.Today.Subjects, population.TenTimes.Subjects},
 	}
 	for _, load := range loads {
 		named("today's "+load.label+" of the population", load.today)
@@ -330,16 +332,17 @@ func newStoreFaults(stores []topology.Store, held map[string]bool, version strin
 // testdata/measured-2026-12-10.json), every row that states an input, and the CI revisions
 // stream's and the spent proofs' rows in either class. A part its owner bounds by a count names
 // the count in place of the rate and the hold time. A stream that states its population whole,
-// the CI events stream, names its window, and its messages and bytes today and at ten times, each
-// with its source, over a window that is the stream's age and its duplicate window
+// the CI events stream, names its window, and its messages, bytes and subjects today and at ten
+// times, each with its source, over a window that is the stream's age and its duplicate window
 // (populationFaults). Each stream with a count limit, intake's two queues, states it with
 // INFRA-8421's spec as its source. Each keyed bucket of decision 48 (keyedBuckets) names, for each
 // part, its keys' largest record, the bucket's history depth, and its keys' rate and retention or
 // the code's cap on them, each with its source. A number not known yet fails, naming who owes it,
 // and so does a row that states no input. The controls drop the source of the revisions row's
 // rate, as storage-v-bytes' negative control does, the basis of that rate, the source of the cap
-// on the listener state bucket's hold barrier, and the source of the CI events stream's bytes at
-// ten times, and the check names each.
+// on the listener state bucket's hold barrier, the source of the CI events stream's bytes at ten
+// times, and the source of its subjects at ten times, as storage-v-memory's negative control does,
+// and the check names each.
 func TestEveryNewStoreRowNamesTheSourceOfEachNumber(t *testing.T) {
 	t.Parallel()
 	readings, _ := measured(t)
@@ -359,6 +362,7 @@ func TestEveryNewStoreRowNamesTheSourceOfEachNumber(t *testing.T) {
 		{"its rate's basis dropped", topology.CIRevisionsStream, func(sizing *topology.Sizing) { sizing.Terms[0].Rate.Basis = "" }, topology.CIRevisionsStream + ": the rate of revisions names no basis, today or ten times"},
 		{"its hold barrier's cap's source dropped", listener, func(sizing *topology.Sizing) { sizing.Terms[len(sizing.Terms)-1].Count.Source = "" }, listener + ": the count of the hold barrier names no source"},
 		{"ten-times bytes' source dropped", topology.CIEventsStream, func(sizing *topology.Sizing) { sizing.Population.TenTimes.Bytes.Source = "" }, topology.CIEventsStream + ": the ten-times bytes of the population names no source"},
+		{"ten-times subjects' source dropped", topology.CIEventsStream, func(sizing *topology.Sizing) { sizing.Population.TenTimes.Subjects.Source = "" }, topology.CIEventsStream + ": the ten-times subjects of the population names no source"},
 	} {
 		changed := topology.Declared()
 		control.change(changed[rowIndex(t, changed, control.row)].Sizing)
