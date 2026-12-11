@@ -840,8 +840,7 @@ const relayEdgeInFlight = 16
 
 // startSessionRelays starts the relay of delivery's session consumers and makes it delivery's
 // relay (sessionDelivery.relay). It relays nothing until setOwned(true).
-// bindings is the final holder of the listener's bind evidence, nil for a test that keeps none.
-// It is set before session-cache callbacks are registered and never replaced after that.
+// bindings is the listener's holder of its binds' evidence, nil for a test that keeps none.
 //
 // An edge listener's relay (cfg.edge set) takes its receipts under its own machine's receipt
 // family (natsgrant.EdgeRelayReplyPrefix) and a nuid of its own rather than under a reply inbox:
