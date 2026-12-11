@@ -36,8 +36,9 @@ import { readFileSync } from "node:fs";
 
 import { changesOnlyDerived, Y } from "@legion/proof-editor/sync-wire";
 import type { Page } from "@playwright/test";
-import { createDecoder, readVarString, readVarUint, readVarUint8Array } from "lib0/decoding";
+import { createDecoder, readVarUint } from "lib0/decoding";
 
+import { SYNC_STEP_2, SYNC_UPDATE, syncMessage } from "./document-frames";
 import type { SeededReadMarks } from "./review-routes";
 
 /** The methods that write (`WRITE_METHODS` in `web/src/api/client.ts`). */
@@ -48,11 +49,6 @@ const WRITE_METHODS: Record<string, true> = { DELETE: true, PATCH: true, POST: t
  *  (`useSpecMarks`), by document. */
 const AGENT_READ_MARK = /^\/api\/v1\/me\/agents\/([^/]+)\/state$/u;
 const DOCUMENT_READ_MARK = /^\/api\/v1\/me\/documents\/([^/]+)\/read$/u;
-
-/** Hocuspocus's message type for a Yjs sync message, and y-protocols' sync subtypes. */
-const SYNC_MESSAGE = 0;
-const SYNC_STEP_2 = 1;
-const SYNC_UPDATE = 2;
 
 /** The guard records the writes it stopped on one row's page. Its derived count includes dropped
  *  repeats and changes to attributes the editor derives on load. It records each distinct API or
@@ -117,20 +113,6 @@ export function isSeededReadMark(
   return false;
 }
 
-/** The sync message a document frame carries - its document, its y-protocols subtype and its
- *  update or state vector - or `undefined` for a frame of another message type (awareness,
- *  authentication). A frame is `<document name><message type><payload>` (Hocuspocus's framing, as
- *  `e2e/acceptance/socket-scope.ts` writes it). */
-function syncMessage(
-  frame: Uint8Array
-): { document: string; subtype: number; payload: Uint8Array } | undefined {
-  const decoder = createDecoder(frame);
-  const document = readVarString(decoder);
-  if (readVarUint(decoder) !== SYNC_MESSAGE) return undefined;
-  const subtype = readVarUint(decoder);
-  return { document, payload: readVarUint8Array(decoder), subtype };
-}
-
 /** Applies to `shadow` the document state a frame the server sent carries: its sync reply and
  *  each update after it. The guard reads a page's frame against this copy, which holds what the
  *  server holds as far as the page has been told. */
@@ -149,7 +131,10 @@ export function followServer(frame: Uint8Array, shadow: Y.Doc): void {
 /** What a frame a page sent on a document socket would change, or `undefined` for one that
  *  changes nothing, read against `shadow`: the server's document as `followServer` keeps it, and
  *  the stamps this guard dropped as derived. Each Yjs update (sync subtype 2) and sync reply
- *  (subtype 1) is applied to a copy of the shadow and judged by what that changed:
+ *  (subtype 1) is applied to a copy of the shadow and judged by what all the transactions of that
+ *  apply changed: after a remote change to text that holds a mark, Yjs runs a formatting cleanup
+ *  in a transaction of its own, whose change set is empty when it cleans nothing. A transaction
+ *  that changed nothing counts toward none of the cases below:
  *
  *  - nothing, a reply with no struct: the reply a page with no change of its own sends, whose
  *    delete set (every Yjs v1 update carries its document's whole one) deletes nothing the server
@@ -175,15 +160,16 @@ export function documentWrite(
     const clients = readVarUint(createDecoder(payload));
     const scratch = new Y.Doc();
     Y.applyUpdate(scratch, Y.encodeStateAsUpdate(shadow));
-    let changed = 0;
-    let derived = false;
+    let changed = false;
+    let derived = true;
     scratch.on("afterTransaction", (transaction: Y.Transaction) => {
-      changed = transaction.changed.size;
-      derived = changesOnlyDerived(transaction);
+      if (transaction.changed.size === 0) return;
+      changed = true;
+      derived &&= changesOnlyDerived(transaction);
     });
     Y.applyUpdate(scratch, payload);
     const judged = scratch.store.pendingStructs === null && scratch.store.pendingDs === null;
-    if (judged && changed === 0) {
+    if (judged && !changed) {
       return subtype === SYNC_STEP_2 && clients === 0 ? undefined : "derived";
     }
     if (judged && derived) {

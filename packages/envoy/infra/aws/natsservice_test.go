@@ -47,27 +47,98 @@ const (
 )
 
 // newMocks returns the mock engine the AWS components' tests run on. It answers as the AWS provider
-// would for what a component reads back: an arn for a task definition and a Cloud Map service, and
-// for an ECS service, which the component does not name, an autoname and its ARN as its id.
+// would for what a component reads back: an arn for a task definition, a Cloud Map service, a file
+// system and each resource a component makes, a name for a role, an allocation for an address and
+// a version for a secret's; for an ECS service, which the component does not name, an autoname and
+// its ARN as its id; and the reads a component makes through its aws provider (mockAnswer).
 func newMocks() *pulumitest.Mocks {
 	return &pulumitest.Mocks{Computed: func(args pulumi.MockResourceArgs) (string, resource.PropertyMap) {
 		switch args.TypeToken {
-		case taskDefinitionType, cloudMapServiceType:
+		case taskDefinitionType, cloudMapServiceType, fileSystemType, clusterType, topicType, secretType:
 			return "", resource.PropertyMap{"arn": resource.NewProperty("arn:example:" + args.Name)}
+		case roleType:
+			return "", resource.PropertyMap{
+				"arn":  resource.NewProperty("arn:example:role/" + args.Name),
+				"name": resource.NewProperty(args.Name + "-autonamed"),
+			}
+		case secretVersionType:
+			return "", resource.PropertyMap{"versionId": resource.NewProperty(args.Name + "-version-id")}
+		case eipType:
+			return "", resource.PropertyMap{"allocationId": resource.NewProperty(args.Name + "-allocation")}
+		case randomPasswordType:
+			return "", resource.PropertyMap{"result": resource.NewProperty(strings.Repeat("x", 64))}
 		case ecsServiceType:
 			return "arn:example:" + args.Name, resource.PropertyMap{"name": resource.NewProperty(args.Name + "-autonamed")}
 		}
 		return "", nil
-	}}
+	}, CallResult: mockAnswer}
+}
+
+// The reads a component makes through its aws provider, as the mocks answer them: the provider's
+// region, its zones, a VPC's CIDR and a subnet's VPC.
+const (
+	providerRegion = "example-region-9"
+	namedVpcCidr   = "10.9.0.0/16"
+	subnetsVpc     = "example-subnet-vpc"
+)
+
+// localZone is an opted-in Local Zone of the mocks' region.
+const localZone = providerRegion + "-lax-1a"
+
+// availabilityZonesOnly reports whether a zones read filters opt-in-status to
+// opt-in-not-required, which lists Availability Zones alone.
+func availabilityZonesOnly(args resource.PropertyMap) bool {
+	filters, ok := args["filters"]
+	if !ok || !filters.IsArray() {
+		return false
+	}
+	for _, f := range filters.ArrayValue() {
+		filter := f.ObjectValue()
+		if filter["name"].StringValue() != "opt-in-status" {
+			continue
+		}
+		for _, v := range filter["values"].ArrayValue() {
+			if v.StringValue() == "opt-in-not-required" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// mockAnswer answers an invoke as the AWS provider would.
+func mockAnswer(args pulumi.MockCallArgs) (resource.PropertyMap, error) {
+	switch args.Token {
+	case "aws:index/getRegion:getRegion":
+		return resource.PropertyMap{"region": resource.NewProperty(providerRegion), "name": resource.NewProperty(providerRegion)}, nil
+	case "aws:index/getAvailabilityZones:getAvailabilityZones":
+		// The region's opted-in Local Zone sorts first, as us-west-2-lax-1a does before us-west-2a,
+		// and only a filter on opt-in-status leaves it out, as DescribeAvailabilityZones does.
+		names := []string{localZone, providerRegion + "a", providerRegion + "b", providerRegion + "c"}
+		if availabilityZonesOnly(args.Args) {
+			names = names[1:]
+		}
+		values := make([]resource.PropertyValue, len(names))
+		for i, n := range names {
+			values[i] = resource.NewProperty(n)
+		}
+		return resource.PropertyMap{"names": resource.NewProperty(values)}, nil
+	case "aws:ec2/getVpc:getVpc":
+		return resource.PropertyMap{"id": args.Args["id"], "cidrBlock": resource.NewProperty(namedVpcCidr)}, nil
+	case "aws:ec2/getSubnet:getSubnet":
+		return resource.PropertyMap{"id": args.Args["id"], "vpcId": resource.NewProperty(subnetsVpc)}, nil
+	}
+	// The engine's own reads, such as the one Construct makes of each provider it is given.
+	return args.Args, nil
 }
 
 // childrenOf returns the component's children m registered, by name, failing on a name registered
-// twice.
+// twice. Providers, the ones the test passes, are no children.
 func childrenOf(t *testing.T, m *pulumitest.Mocks) map[string]pulumitest.Registration {
 	t.Helper()
 	children := map[string]pulumitest.Registration{}
 	for _, r := range m.Registrations() {
-		if r.Type == awsProviderType || strings.HasPrefix(r.Type, "envoy-infra:") {
+		if strings.HasPrefix(r.Type, "pulumi:providers:") || strings.HasPrefix(r.Type, "envoy-infra:") {
 			continue
 		}
 		_, dup := children[r.Name]
@@ -220,7 +291,7 @@ func exampleArgs() *envoyaws.NatsServiceArgs {
 
 		Family:           "example-nats-family",
 		LogGroupName:     "/ecs/envoy-nats",
-		LogRetentionDays: 7,
+		LogRetentionDays: pulumi.IntRef(7),
 		Cpu:              "256",
 		Memory:           "1024",
 		PlatformVersion:  "LATEST",
@@ -453,18 +524,26 @@ func TestNatsServiceTagsEachChildWithItsService(t *testing.T) {
 	}
 }
 
+// The service mounts both file systems, so it waits for each mount target and for the NFS rules
+// between each file system's group and the task's, without which the mount times out.
 func TestNatsServiceECSServiceDependsOnEveryMountTarget(t *testing.T) {
 	m, _, err := run(t, exampleArgs(), true)
 	require.NoError(t, err)
 
-	var mountTargets []string
+	var mountTargets, nfsRules []string
 	for name := range childrenOf(t, m) {
-		if strings.Contains(name, "-mt-") {
+		switch {
+		case strings.Contains(name, "-mt-"):
 			mountTargets = append(mountTargets, "urn:pulumi:s::p::"+natsServiceType+"$"+mountTargetType+"::"+name)
+		case strings.HasSuffix(name, "-efs-ingress") || strings.HasSuffix(name, "-nfs-egress"):
+			nfsRules = append(nfsRules, "urn:pulumi:s::p::"+natsServiceType+"$"+ruleType+"::"+name)
 		}
 	}
 	require.Len(t, mountTargets, 4)
-	require.Subset(t, m.One(t, ecsServiceType).RPC.GetDependencies(), mountTargets)
+	require.Len(t, nfsRules, 4)
+	deps := m.One(t, ecsServiceType).RPC.GetDependencies()
+	require.Subset(t, deps, mountTargets)
+	require.Subset(t, deps, nfsRules)
 }
 
 func TestNatsServiceWaitForSteadyState(t *testing.T) {
@@ -790,12 +869,29 @@ func TestConstructOutputsAreKnownInAPreviewWithKnownInputs(t *testing.T) {
 	_, resp, err := construct(t, natsServiceType, "example-nats", inputs(t, exampleArgs(), fromUpstream), true)
 	require.NoError(t, err)
 
-	got := map[string]string{}
+	got := map[string]any{}
 	for k, v := range resp.State.All {
 		require.False(t, v.HasComputed(), "output %s is unknown in a preview with known inputs", k)
-		got[k] = v.AsString()
+		got[k] = outputValue(v)
 	}
-	require.Equal(t, exampleOutputs, got)
+	want := map[string]any{}
+	maps.Copy(want, namedNatsOutputs)
+	for k, v := range exampleOutputs {
+		want[k] = v
+	}
+	require.Equal(t, want, got)
+}
+
+// outputValue is a component output a Construct answers: a string, or a list of strings.
+func outputValue(v property.Value) any {
+	if v.IsArray() {
+		var items []string
+		for _, item := range v.AsArray().All {
+			items = append(items, item.AsString())
+		}
+		return items
+	}
+	return v.AsString()
 }
 
 // A plain field is for a literal: Construct refuses one whose input carries a dependency, before

@@ -133,12 +133,18 @@ func holdKeptDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delive
 
 // tellKeptDecisions is the confirmation's own write: the turn carrying this delivery has started,
 // so every row it holds whose issue still stands in the claim's tree has been told and is deleted,
-// and every row whose issue has left is KEPT again for the tree it stands in now to name.
+// and every row whose issue has left is KEPT again for the tree it stands in now to name. Each
+// table's statement is written out whole, so each text the loop sends is one fixed text.
 func tellKeptDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string) error {
-	for _, table := range []string{"parked_decisions", "readmitted_approvals"} {
-		if _, err := tx.Exec(ctx, `delete from `+table+` using claims holder, issues owner
-			where holder.token = $1 and owner.key = `+table+`.issue and `+table+`.held_by_claim = $1
-			and `+table+`.held_by_delivery = $2 and owner.tree = holder.tree`, string(token), delivery); err != nil {
+	for _, statement := range []string{
+		`delete from parked_decisions using claims holder, issues owner
+			where holder.token = $1 and owner.key = parked_decisions.issue and parked_decisions.held_by_claim = $1
+			and parked_decisions.held_by_delivery = $2 and owner.tree = holder.tree`,
+		`delete from readmitted_approvals using claims holder, issues owner
+			where holder.token = $1 and owner.key = readmitted_approvals.issue and readmitted_approvals.held_by_claim = $1
+			and readmitted_approvals.held_by_delivery = $2 and owner.tree = holder.tree`,
+	} {
+		if _, err := tx.Exec(ctx, statement, string(token), delivery); err != nil {
 			return fmt.Errorf("tell what the delivery %s on %s held: %w", delivery, token, err)
 		}
 	}

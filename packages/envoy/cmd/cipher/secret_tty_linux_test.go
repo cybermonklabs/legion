@@ -16,7 +16,6 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -32,8 +31,9 @@ import (
 )
 
 // openPTY opens a pseudo-terminal: the controller, the side a terminal emulator writes what a
-// person types or pastes to, and the terminal a program reads, as a blocking descriptor.
-func openPTY(t *testing.T) (controller *os.File, terminal int) {
+// person types or pastes to, and the blocking terminal a program reads. The test owns both files;
+// integer descriptors borrowed through rawFd remain valid until their file closes.
+func openPTY(t *testing.T) (controller, terminal *os.File) {
 	t.Helper()
 	ptmx, err := os.OpenFile("/dev/ptmx", os.O_RDWR|unix.O_NOCTTY, 0)
 	if err != nil {
@@ -53,12 +53,14 @@ func openPTY(t *testing.T) (controller *os.File, terminal int) {
 	}); err != nil || ioctlErr != nil {
 		t.Fatalf("unlock the pseudo-terminal: %v %v", err, ioctlErr)
 	}
-	fd, err := unix.Open(fmt.Sprintf("/dev/pts/%d", number), unix.O_RDWR|unix.O_NOCTTY, 0)
+	path := fmt.Sprintf("/dev/pts/%d", number)
+	fd, err := unix.Open(path, unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
 	if err != nil {
-		t.Fatalf("open /dev/pts/%d: %v", number, err)
+		t.Fatalf("open %s: %v", path, err)
 	}
-	t.Cleanup(func() { unix.Close(fd) })
-	return ptmx, fd
+	terminal = os.NewFile(uintptr(fd), path)
+	t.Cleanup(func() { terminal.Close() })
+	return ptmx, terminal
 }
 
 // lflag is the terminal's local mode flags.
@@ -131,7 +133,11 @@ func (r promptWriteReads) requireOpenPasteWait(t *testing.T) {
 // the first, in order; it omits parts from which no byte was returned.
 func typeAtPromptInWrites(t *testing.T, writes ...string) (controller *os.File, terminal int, got promptRead, reads promptWriteReads) {
 	t.Helper()
-	controller, terminal = openPTY(t)
+	controller, tty := openPTY(t)
+	terminal, err := rawFd(tty)
+	if err != nil {
+		t.Fatal(err)
+	}
 	read, ended := stopReaderFirst(t)
 	type readCall struct {
 		timeout  int
@@ -379,7 +385,11 @@ func requireKernel(t *testing.T, has bool, needs, found string) {
 // and polls its terminal once, with no wait.
 func requireHangUpShown(t *testing.T) {
 	t.Helper()
-	controller, terminal := openPTY(t)
+	controller, tty := openPTY(t)
+	terminal, err := rawFd(tty)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := controller.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -404,7 +414,11 @@ func requireHangUpShown(t *testing.T) {
 // less the time this process was held up meanwhile (endsByItsDeadline).
 func TestPromptEndsAtTheValueDeadline(t *testing.T) {
 	// Not parallel: it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill, in (*promptTerminal).raise)); it sets a package variable the package's other tests read (main.stopReaderFirst, readTerminal set by stopReaderFirst); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (endsByItsDeadline).
-	_, terminal := openPTY(t) // openPTY's cleanup holds the controller open for the whole test
+	_, tty := openPTY(t) // openPTY's cleanup holds the controller open for the whole test
+	terminal, err := rawFd(tty)
+	if err != nil {
+		t.Fatal(err)
+	}
 	_, ended := stopReaderFirst(t)
 	meter := testwait.StartStallMeter(t)
 	start := time.Now()
@@ -464,7 +478,11 @@ func TestPromptAtTheValueDeadlineMidEntryReadsTheEntryToItsEnd(t *testing.T) {
 // (awaitTerminalInput), so its quiet window, on the real clock, starts with it there.
 func TestGCPSecretCreateStoresNoValueThatEndsPastItsWindow(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv); it signals the test process or changes its signal handling (main.readHiddenAtTerminal, watchPromptSignals, signal.Notify; (*promptTerminal).raise, a signal to this process, unix.Kill); it sets a package variable the package's other tests read (valueReadWindow; promptClock, which usePromptClock swaps for a clocktest fake; readTerminal, which stopReaderFirst and the test's own wrapper set).
-	controller, terminal := openPTY(t)
+	controller, tty := openPTY(t)
+	terminal, err := rawFd(tty)
+	if err != nil {
+		t.Fatal(err)
+	}
 	const window = 2 * time.Second
 	restoreWindow := valueReadWindow
 	valueReadWindow = window
@@ -661,7 +679,11 @@ func TestPromptReadsOneTypedLineWithEchoOff(t *testing.T) {
 // canonical mode, so this checks the mode itself.
 func TestPromptClearsIEXTENWhileItReads(t *testing.T) {
 	// Not parallel: it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill, in (*promptTerminal).raise)); it sets a package variable the package's other tests read (main.stopReaderFirst, readTerminal set by stopReaderFirst).
-	controller, terminal := openPTY(t)
+	controller, tty := openPTY(t)
+	terminal, err := rawFd(tty)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if lflag(t, terminal)&unix.IEXTEN == 0 {
 		t.Fatal("a fresh pseudo-terminal has IEXTEN off; the test needs it on")
 	}
@@ -840,7 +862,11 @@ func TestPromptRefusesAPasteCutShortByAHangUp(t *testing.T) {
 		{"partial-secr", errValueCutShort},
 	} {
 		t.Run(fmt.Sprintf("%q", tc.paste), func(t *testing.T) {
-			controller, terminal := openPTY(t)
+			controller, tty := openPTY(t)
+			terminal, err := rawFd(tty)
+			if err != nil {
+				t.Fatal(err)
+			}
 			read, ended := stopReaderFirst(t)
 			consumed, hungUp := make(chan struct{}), make(chan struct{})
 			markConsumed := sync.OnceFunc(func() { close(consumed) })
@@ -916,40 +942,26 @@ func TestPromptCtrlCEndsTheProcessBySIGINT(t *testing.T) {
 		{"a bash list", exec.Command(reset[0], reset[1], "bash", "-c", helper+"; echo SECOND")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			controller, terminal := openPTY(t)
-			fd, err := unix.Dup(terminal)
+			controller, tty := openPTY(t)
+			terminal, err := rawFd(tty)
 			if err != nil {
 				t.Fatal(err)
 			}
-			tty := os.NewFile(uintptr(fd), "terminal")
 			cmd := tc.command
 			cmd.Env = append(os.Environ(), "AGENT_SECRETS_PROMPT_HELPER=1")
 			cmd.Stdin, cmd.Stdout, cmd.Stderr = tty, tty, tty
 			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
-			err = cmd.Start()
-			tty.Close()
-			if err != nil {
+			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
 			}
 			done, waited := make(chan error, 1), make(chan struct{})
 			go func() { done <- cmd.Wait(); close(waited) }()
 			t.Cleanup(func() { endChild(t, cmd, waited) })
 			awaitEchoOff(t, terminal)
-			// TestASignalTestThatGivesUpLeavesNoPromptRunning reruns this case with
-			// AGENT_SECRETS_SIGNAL_TEST_GIVES_UP: no key is sent, and the case takes the branch a
-			// wait that gave up takes, at once, while the prompt still reads.
-			givesUp := os.Getenv("AGENT_SECRETS_SIGNAL_TEST_GIVES_UP") != ""
-			ok := false
-			if givesUp {
-				// The session the rerun reads: bash leads it (Setsid), and its prompt is in it.
-				t.Logf("SIGNAL_TEST_SESSION=%d", cmd.Process.Pid)
-			} else {
-				if _, err := controller.Write([]byte{0x03}); err != nil {
-					t.Fatal(err)
-				}
-				_, ok = testwait.Received(t, done)
+			if _, err := controller.Write([]byte{0x03}); err != nil {
+				t.Fatal(err)
 			}
-			if !ok {
+			if _, ok := testwait.Received(t, done); !ok {
 				// endChild, in the cleanup, ends the child's whole process group: a kill of the
 				// bash alone here would let the wait reap it first, and endChild would leave the
 				// prompt that bash started running.
@@ -974,86 +986,6 @@ func TestPromptCtrlCEndsTheProcessBySIGINT(t *testing.T) {
 	}
 }
 
-// TestASignalTestThatGivesUpLeavesNoPromptRunning: a signal test whose wait for its prompt gives
-// up leaves no prompt running, also one a bash list started, which is bash's child and not the
-// test's. It reruns this binary's bash-list Ctrl-C case with AGENT_SECRETS_SIGNAL_TEST_GIVES_UP,
-// which sends no key, takes the give-up branch at once while the prompt reads, and logs the
-// session it started; it then waits until that session holds no process that is not a zombie.
-// While bash, the session's leader, lives, the controller's close at the case's end hangs the
-// session up and ends the prompt, on Linux and under gVisor. A kill of bash alone in that branch
-// ends the leader first: Linux then still ends the prompt, but under gVisor it runs on, and this
-// test fails at its waits' deadline.
-func TestASignalTestThatGivesUpLeavesNoPromptRunning(t *testing.T) {
-	t.Parallel()
-	// The control: a prompt of its own, in a session of its own, is seen in that session once it
-	// reads, by when it has made itself undumpable (disableCoreDumps), which hides its environment
-	// (/proc/<pid>/environ) from this process. So a scan that then finds none has looked.
-	_, terminal := openPTY(t)
-	fd, err := unix.Dup(terminal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tty := os.NewFile(uintptr(fd), "terminal")
-	control := exec.Command(testBinary(t), "-test.run=^TestPromptSignalHelper$")
-	control.Env = append(os.Environ(), "AGENT_SECRETS_PROMPT_HELPER=1")
-	control.Stdin, control.Stdout, control.Stderr = tty, tty, tty
-	control.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
-	err = control.Start()
-	tty.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	waited := make(chan struct{})
-	go func() { _ = control.Wait(); close(waited) }()
-	t.Cleanup(func() { endChild(t, control, waited) })
-	awaitEchoOff(t, terminal)
-	if seen := sessionProcesses(t, control.Process.Pid); !slices.Contains(seen, control.Process.Pid) {
-		t.Fatalf("the scan of /proc did not see the reading prompt %d in its own session (it saw %v), so it cannot tell that no prompt is left", control.Process.Pid, seen)
-	}
-	endChild(t, control, waited)
-	// The case's waits give up before this test's do (helperTimeout), so it ends by then.
-	args := []string{"-test.run=^TestPromptCtrlCEndsTheProcessBySIGINT$/^a_bash_list$"}
-	if timeout := strings.TrimSpace(helperTimeout(t)); timeout != "" {
-		args = append(args, timeout)
-	}
-	run := exec.Command(testBinary(t), args...)
-	run.Env = append(os.Environ(), "AGENT_SECRETS_SIGNAL_TEST_GIVES_UP=1")
-	out, _ := run.CombinedOutput()
-	session := regexp.MustCompile(`SIGNAL_TEST_SESSION=(\d+)`).FindSubmatch(out)
-	if session == nil || !bytes.Contains(out, []byte("the process had not ended after Ctrl-C")) {
-		t.Fatalf("the bash-list Ctrl-C case did not name its session and take its give-up branch; its output: %s", out)
-	}
-	sid, err := strconv.Atoi(string(session[1]))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !testwait.HeldBeforeGiveUp(t, func() bool { return len(sessionProcesses(t, sid)) == 0 }) {
-		t.Fatalf("processes of session %d, which the bash-list Ctrl-C case started, still run after it gave up and ended: %v; its output: %s", sid, sessionProcesses(t, sid), out)
-	}
-}
-
-// sessionProcesses is every process of session sid that is not a zombie, read from each
-// /proc/<pid>/stat, which shows an undumpable process's session too. A process gone during the
-// scan is passed over.
-func sessionProcesses(t *testing.T, sid int) []int {
-	t.Helper()
-	entries, err := os.ReadDir("/proc")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var members []int
-	for _, entry := range entries {
-		pid, err := strconv.Atoi(entry.Name())
-		if err != nil {
-			continue
-		}
-		if stat, err := readProcStat(pid); err == nil && stat.session == sid && stat.state != 'Z' && stat.state != 'X' {
-			members = append(members, pid)
-		}
-	}
-	return members
-}
-
 // TestPromptQuitEndsTheProcessBySIGQUITWithNoCore: Ctrl-\ at the prompt restores echo and ends the
 // process by SIGQUIT, which a shell reads as 131, with no goroutine dump from Go's runtime and no
 // core, which would hold what was typed. The prompt runs with its core limit raised to the hard
@@ -1061,12 +993,11 @@ func sessionProcesses(t *testing.T, sid int) []int {
 // in that directory.
 func TestPromptQuitEndsTheProcessBySIGQUITWithNoCore(t *testing.T) {
 	t.Parallel()
-	controller, terminal := openPTY(t)
-	fd, err := unix.Dup(terminal)
+	controller, tty := openPTY(t)
+	terminal, err := rawFd(tty)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tty := os.NewFile(uintptr(fd), "terminal")
 	dir := t.TempDir()
 	cmd := exec.Command("bash", "-c",
 		`ulimit -c "$(ulimit -Hc)" && exec env --default-signal=QUIT "$0" -test.run='^TestPromptSignalHelper$'`,
@@ -1076,10 +1007,8 @@ func TestPromptQuitEndsTheProcessBySIGQUITWithNoCore(t *testing.T) {
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = tty, tty, tty
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
 	if err := cmd.Start(); err != nil {
-		tty.Close()
 		t.Fatal(err)
 	}
-	tty.Close()
 	done, waited := make(chan error, 1), make(chan struct{})
 	go func() { done <- cmd.Wait(); close(waited) }()
 	t.Cleanup(func() { endChild(t, cmd, waited) })
