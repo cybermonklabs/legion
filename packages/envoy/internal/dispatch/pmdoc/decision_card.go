@@ -49,9 +49,15 @@ func FindDecisionCard(markdown string) (DecisionCard, bool) {
 	return card, card.Position > 0
 }
 
+// findDecisionCard reads markdown as the document's parse first reads it: each U+0000 as U+FFFD
+// and each lone carriage return as a line feed (loneCRsAsLineFeeds), which ends a line there as
+// the browser's parser does. It makes no second reading with the lone carriage returns as text, as
+// that parse does where the line-feed reading refuses a body (parseMarkdown): the browser draws
+// its card from the reading that ends a line at each of them, whatever the server refuses.
 func findDecisionCard(markdown string) (card DecisionCard, err error) {
 	defer recoverPanic(&card, &err, "finding a decision card")
 	source := []byte(nulAsReplacement(markdown))
+	loneCRsAsLineFeeds(source)
 	if card := cardInSource(source); card.Position > 0 {
 		return card, nil
 	}
