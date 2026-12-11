@@ -139,8 +139,8 @@ harness_test(
     src = "dev-stack.test.sh",
     data = [
         ":files",
-        "//scripts/e2e/lib:reads_envoy_scripts",
         "//scripts/e2e/lib:process-tree.sh",
+        "//scripts/e2e/lib:reads_envoy_scripts",
     ],
 )
 
@@ -249,14 +249,14 @@ harness_test(
     name = "database_skips_test",
     timeout = "long",
     src = "database-skips.test.sh",
-    checkout = True,
     args = ["--with-declared-tools"],
+    checkout = True,
     data = [
-        "//bazel/tools:with-tools.sh",
         ":database_skips_go_srcs",
         ":files",
         "//:go_work",
         "//bazel:bazel_patterns.py",
+        "//bazel/tools:with-tools.sh",
         "//packages/envoy/cmd/cipherd:all_files",
         "//packages/envoy/internal/cipher/api:all_files",
         "//packages/envoy/internal/dispatch/api:all_files",
@@ -712,19 +712,19 @@ harness_test(
     name = "callout_check_stack_test",
     timeout = "long",
     src = "callout-check.sh",
-    checkout = True,
-    data = [
-        ":callout_binaries",
-        ":files",
-        "//bazel/tools:with-tools.sh",
-        "//scripts/e2e/lib:all_files",
-    ],
     args = [
         "--with-declared-tools",
         "--binaries",
         "$${TEST_SRCDIR}/_main/packages/envoy/scripts/callout-binaries",
         "--nats-claim-dir",
         "$${TEST_TMPDIR}/callout-claims",
+    ],
+    checkout = True,
+    data = [
+        ":callout_binaries",
+        ":files",
+        "//bazel/tools:with-tools.sh",
+        "//scripts/e2e/lib:all_files",
     ],
     services = ["postgres"],
     tags = [

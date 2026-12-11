@@ -12,8 +12,8 @@ harness_test(
     name = "stage1_skeleton_test",
     timeout = "long",
     src = "e2e/stage1-skeleton.sh",
-    checkout = True,
     args = ["--with-declared-tools"],
+    checkout = True,
     data = [
         "daemon-contract.sh",
         ":stage1_go_srcs",

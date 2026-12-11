@@ -2643,12 +2643,10 @@ service on a job whose other steps would start it for nothing.
 ## The pi-legion plugin's suite and its build
 
 Two jobs over packages/pi-legion, both calling ci-job-pi-legion.yaml
-(.github/ci-notes/ci.md#two-jobs-that-call-one-file). pi-legion runs
-the plugin's test suite with what only it needs - jj, the pinned Oh My Pi, Go and the go-daemon
-restore for daemon-pane's `go run`, and the NATS service controller-start-omp.test.ts's role
-claim needs - on ubuntu-24.04, since the Oh My Pi release ships linux-x64 alone. It is a slow
-suite (14.8 minutes at the 90th percentile as the one job it was), held back behind its
-`pi_legion` output (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
+(.github/ci-notes/ci.md#two-jobs-that-call-one-file).
+Pi Legion runs the plugin's test suite with jj, the pinned Oh My Pi and the derived go-daemon cache on ubuntu-24.04, since the Oh My Pi release ships linux-x64 alone.
+The main Bazel target owns core NATS for OMP and a separate PostgreSQL/JetStream pair for its process fixtures, with declared Go SDK/offline modules, PostgreSQL clients and original OMP release archive.
+It is a slow suite (14.8 minutes at the 90th percentile as the one job it was), held back behind its `pi_legion` output (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 pi-legion-build builds contracts, typechecks the plugin, runs the skills' guard
 (src/skills-guard.test.ts: every skill within its budget, every link resolving, and the Legion
 guides' sentences on what counts a review round) and packs the plugin as the release does,
@@ -2656,6 +2654,20 @@ uploading the tarball as
 `pi-legion-pr`: a build, a typecheck and a text check, which a pull request runs (0.8 minutes),
 on ubuntu-24.04-arm, since it installs no Oh My Pi. The guard also runs in pi-legion's suite in
 the merge queue, where it costs under a second.
+
+The job preloads its real Docker judge image through `.github/scripts/pi-legion-runtime-inputs.sh`.
+The script gets the image and argument templates from `rig.sh judge-inputs`, which uses the same argument builder as the real `judge-omp` command.
+The templates enumerate both kinds and optional key-file/host-alias shapes; explicit runtime-input roles stand for generated paths, prompt and key contents, connection coordinates, environment words and the row's timeout.
+The target declares the native sources that supply those values, including `rig.test.ts` and `test-limit.ts`.
+No second copy of Docker flags, resource limits, mounts, environment, model, skills or the container command lives in the workflow.
+The shared runtime writer inspects the preloaded image's platform bytes and defaults, and its required runner inputs identify the actual Docker engine.
+
+Main and score register with the existing scheduled-main daily comparator; score starts no server.
+The ordinary job keeps its 40-minute ceiling.
+Scheduled main budgets two such invocation ceilings plus five minutes for output retention and comparison: an 85-minute Bazel step.
+Outside it, the native image preload permits four 240-second Docker calls and two 2-second pauses, 964 seconds rounded to 17 minutes.
+Three minutes cover the existing checkout/tool setup, including the OMP installer's 80-second bound.
+The scheduled-only job ceiling is therefore 85 + 17 + 3 = 105 minutes.
 
 ## The dashboard's and the proof editor's lint, typecheck, unit tests, build and
 

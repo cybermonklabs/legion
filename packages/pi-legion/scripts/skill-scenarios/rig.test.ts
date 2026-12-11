@@ -31,6 +31,7 @@ import {
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { readPluginBinDirs } from "./controller-p0-world-check";
+import { fixtureServices } from "./fixture-services";
 import { OWNER_WALK_STAGES } from "./owner-walk";
 import { REQUEST_TIMEOUT_MS } from "./production-dispatch";
 import { RIG_WORLD, WORLD_PROJECT, worldIssueKey } from "./rig-world";
@@ -66,6 +67,7 @@ const withoutDocker = skipWithout("docker");
 // rig.sh's install_model_route, run with the checkout's real installers: the route a label's
 // profile reaches Anthropic by, picked by LEGION_E2E_MODEL_ROUTE.
 const root = path.resolve(import.meta.dir, "../../../..");
+const fixturePair = fixtureServices(process.env);
 const fn = scriptFunctions(path.join(import.meta.dir, "rig.sh"));
 /**
  * The directory this file's work directory goes in: memoryRoot, so /dev/shm where the machine has
@@ -2596,12 +2598,11 @@ describe("a kept notice", () => {
   // The whole run of a child owner, whose turn only a notice starts, on the model stand-in: the
   // label's profile, a batch with its services, the run's own Dispatch, the label's launch and the
   // label's Oh My Pi in RPC mode. It needs the pinned Oh My Pi (LEGION_TEST_OMP) and a Postgres and
-  // NATS: the pod's own (LEGION_TEST_PG_DSN and LEGION_TEST_NATS_URL), or the containers rig.sh
-  // starts itself with Docker, as on GitHub's runners. Where it has neither, it says so and runs
+  // NATS: the dedicated SKILL_SCENARIOS_* pair, the native developer's LEGION_TEST_* pair, or
+  // the containers rig.sh starts itself with Docker. Where it has neither, it says so and runs
   // nothing.
   const omp = process.env.LEGION_TEST_OMP;
-  const podServices =
-    process.env.LEGION_TEST_PG_DSN !== undefined && process.env.LEGION_TEST_NATS_URL !== undefined;
+  const podServices = fixturePair !== undefined;
   const docker =
     !podServices &&
     Bun.which("docker") !== null &&
@@ -2723,7 +2724,7 @@ describe("a kept notice", () => {
    * (run_<id>), never after the run's name. The password goes to psql in its environment, never in
    * its arguments. */
   function dropRunDatabases(rigWork: string) {
-    const dsn = process.env.LEGION_TEST_PG_DSN;
+    const dsn = fixturePair?.postgres;
     const runsDir = path.join(rigWork, "runs");
     if (!podServices || dsn === undefined || !existsSync(runsDir)) return;
     const login = new URL(dsn);
@@ -2791,12 +2792,8 @@ describe("a kept notice", () => {
       SKILL_SCENARIOS_TURN_TIMEOUT: "10",
       SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS: "1000",
       SKILL_SCENARIOS_LAUNCHES: "1",
-      ...(podServices
-        ? {
-            SKILL_SCENARIOS_POSTGRES_URL: process.env.LEGION_TEST_PG_DSN,
-            SKILL_SCENARIOS_NATS_URL: process.env.LEGION_TEST_NATS_URL,
-          }
-        : { SKILL_SCENARIOS_POSTGRES_URL: undefined, SKILL_SCENARIOS_NATS_URL: undefined }),
+      SKILL_SCENARIOS_POSTGRES_URL: fixturePair?.postgres,
+      SKILL_SCENARIOS_NATS_URL: fixturePair?.nats,
     };
     const rigSh = path.join(scenarios, "rig.sh");
     const spawnBound = 900_000;

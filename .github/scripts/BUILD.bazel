@@ -1333,6 +1333,7 @@ exports_files(
         "mirror-ci-images.sh",
         "mirror-ci-tools.sh",
         "pg-connection-ceiling.sh",
+        "pi-legion-runtime-inputs.sh",
         "post-check-run.sh",
         "postgres-roundtrips.sh",
         "postgres-service-address.sh",

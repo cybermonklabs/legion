@@ -47,7 +47,7 @@ _COMPILED = [
     "//scripts/sessions:archive_reader",
 ]
 
-# The Go the suite runs with the host go, declared by the
+# The Go the suite runs with the declared SDK, declared by the
 # go_srcs of the packages that own it: scripts/skill-scenarios/daemon-pane.ts's `go run -overlay`
 # of daemon-pane.go in packages/daemon (//packages/daemon:daemon_pane_go_srcs); label-texts.sh's
 # `go test -c` of internal/workflow, internal/daemon and internal/api (their test_go_srcs);
@@ -72,12 +72,10 @@ _LANES_BEFORE = same_test_script(
 ) + "git -c user.name=copy -c user.email=copy@localhost commit -q --no-verify -m 'the copy'"
 
 # What both lanes read and how they run, the same for both (the test files a lane does not run
-# stay in its copy). The suite runs the pinned Oh My Pi (LEGION_TEST_OMP), jj, the job's NATS
-# service (LEGION_TEST_NATS_URL), the runner's Docker (rig.sh judge-omp's container) and the host
-# go on the daemon's and Envoy's sources (_SUITE_GO), reading the job's Go caches and fetching
-# what they lack
-# (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY), so it runs outside the sandbox. rig.sh
-# judge-omp records the commit of the checkout it runs from (checkout_commit: jj's, else git's
+# stay in its copy). Main owns core NATS and a separate PostgreSQL/JetStream pair, declares the
+# Go SDK/offline workspace proxy and PostgreSQL clients, and uses the pinned Oh My Pi and the
+# runner's Docker for judge isolation. The score lane starts no server.
+# rig.sh judge-omp records the commit of the checkout it runs from (checkout_commit: jj's, else git's
 # HEAD) before it asks Docker anything, and CI's checkout is a git repository: the copy is one too,
 # whose index holds what the checkout's does (git_index), committed once before the tests. Its git
 # ignores what the checkout's does: label-texts.sh keys a label's built test binaries by the tree's
@@ -116,12 +114,27 @@ bun_test(
     ),
     before = _LANES_BEFORE + "\n" + GEN_API + "\n",
     data = _LANE_DATA,
+    env = {"LEGION_TEST_SKILL_SCENARIOS_SERVICES": "declared"},
     git_index = True,
     script = "test:main",
+    service_aliases = {
+        "SKILL_SCENARIOS_NATS_URL": "nats",
+        "SKILL_SCENARIOS_POSTGRES_URL": "postgres",
+    },
+    services = [
+        "nats_core",
+        "nats",
+        "postgres",
+    ],
     tags = [
         "cpu:4",
         "no-sandbox",
         "requires-network",
+    ],
+    tools = [
+        "go_workspace",
+        "omp_release",
+        "postgresql",
     ],
 )
 
@@ -268,11 +281,12 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# A file .github/scripts/check-ci-images.sh reads an image reference out of, for the step targets
-# of //.github/ci/jobs.
+# Native judge input preparation reads the rig and its world; the image check also reads the
+# rig's pinned image reference, for the step targets of //.github/ci/jobs.
 # keep
 exports_files(
     [
+        "scripts/skill-scenarios/rig-world.json",
         "scripts/skill-scenarios/rig.sh",
     ],
     visibility = [

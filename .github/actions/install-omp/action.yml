@@ -15,13 +15,26 @@ description: >-
   A refusal names its cause and installs nothing: a pin of another shape, a Dockerfile with no
   digest, a fetch that fails, or an archive whose sha256 is not the pinned one. There is no other
   source. The download stops within 80 seconds.
+inputs:
+  retain-archive:
+    description: >-
+      'true' to keep the verified original archive and export LEGION_OMP_RELEASE_ARCHIVE for
+      targets that declare the omp_release tool. The default still removes the archive.
+    required: false
+    default: "false"
 runs:
   using: composite
   steps:
     - name: Install the pinned Oh My Pi
       shell: bash
+      env:
+        RETAIN_ARCHIVE: ${{ inputs.retain-archive }}
       run: |
         set -euo pipefail
+        case "$RETAIN_ARCHIVE" in
+          true | false) ;;
+          *) echo "::error::install-omp: retain-archive must be true or false" >&2; exit 1 ;;
+        esac
         dockerfile=packages/daemon/docker/worker.Dockerfile
         pin=$(<.omp-pin)
         # Each part of the pin — owner, repository, version — is one or more of [A-Za-z0-9._-] and
@@ -60,7 +73,11 @@ runs:
           exit 1
         fi
         tar -xzf "$archive" -C "$dir" --strip-components=1 --no-same-owner
-        rm -f "$archive"
+        if [ "$RETAIN_ARCHIVE" = true ]; then
+          echo "LEGION_OMP_RELEASE_ARCHIVE=$archive" >> "$GITHUB_ENV"
+        else
+          rm -f "$archive"
+        fi
         omp="$dir/bin/omp"
         "$omp" --version
         echo "installed $pin (sha256 $got) in $(( $(date +%s) - started ))s"

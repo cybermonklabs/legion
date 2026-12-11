@@ -88,6 +88,17 @@ The callout proof supplies its eight static stack executables as Bazel inputs th
 Database-skips and Stage 1 still execute native Go commands against their actual checkout, with the declared SDK and offline workspace module proxy.
 Their checkout runner's explicit `--with-declared-tools` argument activates the shared tool wrapper without replacing the outer CPU recorder.
 
+Pi Legion main owns core-only NATS for OMP and a separate PostgreSQL/JetStream pair for its process fixtures.
+The dedicated pair reaches both fixtures before module evaluation and remains separate from the core coordinates; score starts no server.
+Its existing job activates the declared Go SDK/offline workspace proxy and PostgreSQL clients, retaining actual candidate, label and overlay builds.
+The OMP installer can retain its verified original archive for the declared `omp_release` tool.
+That repository copies only local bytes, checks the existing worker Dockerfile digest and exposes the existing file-release layout to the rig's unchanged archive/binary verifier.
+The wrapper encodes the declared release path as a proper file URI before the rig's existing release lookup.
+The job preloads the pinned real Docker judge image and passes its platform bytes/defaults and effective run settings through the shared action's optional `docker-images` and existing `service-settings` inputs.
+Those settings come from the native judge's own argument builder, with runtime-input roles for generated paths and contents, connection coordinates, environment words and row guards.
+The runner identity includes the actual Docker engine.
+The existing scheduled-main daily comparator registers both Pi Legion labels; their scripts, intentional core-versus-JetStream skips and `external` tags stay unchanged.
+
 The PostgreSQL readiness check reads back encoding, non-C collation, connection ceiling, preloads, ICU availability and archive extensions before tests start.
 PostgreSQL and NATS keep their startup timing rows and write separate lifecycle receipts with the label, executable/digest, exact PID/start incarnation, endpoint, state root, readiness and final stop.
 In a Linux Bazel test context, callout NATS restarts each get their own incarnation receipt.

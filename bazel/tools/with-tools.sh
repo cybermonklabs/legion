@@ -40,6 +40,11 @@ for variable in ${LEGION_TOOL_DIRS:-}; do
     go_workspace_proxy=${file%/*}
   fi
 done
+if [ -n "${LEGION_OMP_RELEASES:-}" ]; then
+  SKILL_SCENARIOS_OMP_RELEASES=$(python3 -c \
+    'from pathlib import Path; import sys; print(Path(sys.argv[1]).absolute().as_uri())' "$LEGION_OMP_RELEASES")
+  export SKILL_SCENARIOS_OMP_RELEASES
+fi
 if [ -n "${LEGION_CHECKOUT_STATE_TOOL:-}" ]; then
   root=$(dirname "$(readlink -f "$runfiles/_main/.bazelrc")")
   python3 "$LEGION_CHECKOUT_STATE_TOOL" checkout --root "$root" --verify
@@ -53,7 +58,7 @@ if [ -n "$go_workspace_proxy" ]; then
   go_state=$(mktemp -d "$TEST_TMPDIR/go-workspace.XXXXXX")
   export GOMODCACHE="$go_state/modcache" GOPATH="$go_state/gopath"
   export GO111MODULE=on GOENV=off GOTOOLCHAIN=local GOSUMDB=off
-  export GOPRIVATE= GONOPROXY= GONOSUMDB=
+  export GOPRIVATE='' GONOPROXY='' GONOSUMDB=''
   export GOPROXY="file://$go_workspace_proxy"
   # Search from the command's own directory. A worktree/overlay command must
   # load its own workspace, not the checkout used to materialize this proxy.

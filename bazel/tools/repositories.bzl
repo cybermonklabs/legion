@@ -93,3 +93,49 @@ go_workspace_proxy = repository_rule(
     },
     doc = "The go.work graph as a committed-sum-verified native Go file proxy.",
 )
+
+def _omp_release_impl(rctx):
+    archive = rctx.getenv("LEGION_OMP_RELEASE_ARCHIVE")
+    if not archive:
+        fail("omp_release requires LEGION_OMP_RELEASE_ARCHIVE from install-omp with retain-archive: 'true'")
+    rctx.watch(rctx.path(archive))
+    for label in [rctx.attr.pin, rctx.attr.dockerfile, rctx.attr._materializer]:
+        rctx.watch(rctx.path(label))
+    python = rctx.which("python3")
+    if python == None:
+        fail("omp_release requires python3")
+    result = rctx.execute(
+        [
+            python,
+            rctx.path(rctx.attr._materializer),
+            "--archive",
+            archive,
+            "--pin",
+            rctx.path(rctx.attr.pin),
+            "--dockerfile",
+            rctx.path(rctx.attr.dockerfile),
+            "--output",
+            rctx.path("releases"),
+        ],
+        timeout = 120,
+    )
+    if result.return_code != 0:
+        fail("omp_release: cannot declare the retained archive: " + result.stderr)
+    rctx.file("BUILD.bazel", """package(default_visibility = ["//visibility:public"])
+exports_files(["releases/ROOT"])
+filegroup(
+    name = "releases",
+    srcs = ["releases/ROOT"],
+    data = glob(["releases/**"], exclude = ["releases/ROOT"]),
+)
+""")
+
+omp_release = repository_rule(
+    implementation = _omp_release_impl,
+    attrs = {
+        "pin": attr.label(default = "//:.omp-pin", allow_single_file = True),
+        "dockerfile": attr.label(default = "//packages/daemon:docker/worker.Dockerfile", allow_single_file = True),
+        "_materializer": attr.label(default = "//bazel/tools:omp_release.py", allow_single_file = True),
+    },
+    doc = "Original install-omp archive bytes in the rig's file-release layout, verified against the existing pin.",
+)

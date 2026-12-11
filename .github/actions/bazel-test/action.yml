@@ -105,6 +105,12 @@ inputs:
       job.services. Job service image digests are read from the actual containers.
     required: false
     default: "{}"
+  docker-images:
+    description: >-
+      Named pinned images of target-owned containers as a JSON object. Inspect the preloaded
+      platform image bytes and defaults; merge effective run settings from service-settings.
+    required: false
+    default: "{}"
   service-settings:
     description: >-
       Additional named service settings as a JSON object, never connection addresses.
@@ -162,6 +168,7 @@ runs:
         DOWNLOAD: ${{ steps.download.outcome }}
         SERVICES_JSON: ${{ toJSON(job.services) }}
         SERVICE_IMAGES_JSON: ${{ inputs.service-images }}
+        DOCKER_IMAGES_JSON: ${{ inputs.docker-images }}
         SERVICE_SETTINGS_JSON: ${{ inputs.service-settings }}
       run: |
         set -euo pipefail
@@ -178,6 +185,7 @@ runs:
         LEGION_TEST_RUNTIME_ID=${LEGION_TEST_RUNTIME_ID%% *}
         runtime_inputs=$(python3 "$GITHUB_ACTION_PATH/../setup-bazel/runtime_inputs.py" services \
           --services-json "${SERVICES_JSON:-}" --images-json "${SERVICE_IMAGES_JSON:-}" \
+          --docker-images-json "${DOCKER_IMAGES_JSON:-}" \
           --settings-json "${SERVICE_SETTINGS_JSON:-}")
         while IFS='=' read -r name value; do export "$name=$value"; done <<<"$runtime_inputs"
         case "$COMMAND" in
@@ -396,6 +404,7 @@ runs:
         DAILY_TARGETS: ${{ inputs.daily-targets }}
         SERVICES_JSON: ${{ toJSON(job.services) }}
         SERVICE_IMAGES_JSON: ${{ inputs.service-images }}
+        DOCKER_IMAGES_JSON: ${{ inputs.docker-images }}
         SERVICE_SETTINGS_JSON: ${{ inputs.service-settings }}
         WORKFLOW_FILE: ${{ inputs.workflow }}
       run: |
@@ -428,6 +437,7 @@ runs:
         else
           runtime_inputs=$(python3 "$GITHUB_ACTION_PATH/../setup-bazel/runtime_inputs.py" services \
             --services-json "${SERVICES_JSON:-}" --images-json "${SERVICE_IMAGES_JSON:-}" \
+            --docker-images-json "${DOCKER_IMAGES_JSON:-}" \
             --settings-json "${SERVICE_SETTINGS_JSON:-}")
           while IFS='=' read -r name value; do export "$name=$value"; done <<<"$runtime_inputs"
           LEGION_TEST_RUNTIME_ID=$(sha256sum -- "$WORKFLOW_FILE" .github/ci-images.yaml .github/ci-tools.yaml | sha256sum)

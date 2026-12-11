@@ -58,7 +58,7 @@ The Go `go_test` and `go_test_part`, shell `harness_test` and `step_test`, and B
 A Go part never inherits its base target's tool activation; it names its own `tools`.
 Declaring `tools` supplies runfiles and environment metadata; the suite must still pass `--run_under=//bazel/tools:with_tools` to activate them, or a checkout harness passes `--with-declared-tools` immediately after its script.
 That `bazel/sh/checkout.sh` option runs the declared `//bazel/tools:with-tools.sh` runfile around the unchanged native command; the database-skips, callout-check and Stage 1 targets use it so the job's outer Go CPU recorder remains in place.
-The tool names are `bun`, `bun_checkout`, `checkout_state`, `go`, `go_workspace` and `postgresql`:
+The tool names are `bun`, `bun_checkout`, `checkout_state`, `go`, `go_workspace`, `omp_release` and `postgresql`:
 
 - `bun` declares the binary pinned by `.bun-version` and `.github/ci-tools.yaml`.
 
@@ -106,6 +106,14 @@ The tool names are `bun`, `bun_checkout`, `checkout_state`, `go`, `go_workspace`
   `with-tools.sh` recomputes these facts before the native command and refuses a missing or stale identity rather than substituting a new one after Bazel has keyed the test.
   The database-skips and Stage 1 targets declare this tool and inherit the carrier.
 
+- `omp_release` declares the original release archive retained by `.github/actions/install-omp` with `retain-archive: 'true'`.
+  That opt-in exports `LEGION_OMP_RELEASE_ARCHIVE`; default installer users still discard the archive.
+  `@omp_release` copies those local bytes without downloading, extracting or repacking them, checks their SHA-256 against the worker Dockerfile and reads the release layout from `.omp-pin`.
+  A missing archive or a digest mismatch fails repository materialization before native tests.
+  `with_tools` supplies its declared release directory as a percent-encoded `SKILL_SCENARIOS_OMP_RELEASES=file://…` URI, including spaces, reserved characters and non-ASCII path bytes.
+  The rig still verifies the selected OMP binary against the original archive through that existing seam.
+  Native developer runs without this tool keep their existing release source and installer behavior.
+
 - `postgresql` declares the locked PostgreSQL 18 clients and matching libpq, including all unpacked package files and executable wrappers.
   `PGBIN` and `PATH` select those clients ahead of a runner's older installation.
   Their system-library prerequisite is Ubuntu 24.04 on Linux x86_64 or arm64; the repository resolves those clients' actual library closure, watches the resolved files, and declares their byte digests in `host-runtime.json`.
@@ -124,6 +132,8 @@ Missing optional tools or an unreachable Docker daemon are recorded as absent; a
 The optional `setup-bazel` input `require-tools` takes space-separated tool names, including `omp`, `python`, `libpq` and `docker_daemon`, and fails before tests if any is unavailable (`runtime_inputs.py runner --require <name>` is repeatable).
 For a target-owned container, `runtime_inputs.py services --docker-images-json '{"judge":"example/judge@sha256:<64 lowercase hex digits>"}'` inspects the pinned platform image and hashes its configuration defaults.
 Combine it with `--settings-json '{"judge":{"cpus":"2","memory":"4g","read_only":true}}'` to include run settings under the same logical name; supply no credentials or connection addresses.
+The shared `bazel-test` action's optional `docker-images` input forwards that pinned-image map in both ordinary and daily setup.
+It retains the same effective image/default/settings identities for the paired invocations.
 
 The Go, shell and Bun test macros accept the per-target `cacheable` opt-out of automatic `external` tagging.
 No target currently uses that opt-out.
@@ -208,6 +218,16 @@ service_aliases = {
 Here `nats_core` has no aliases, so it keeps `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`.
 The JetStream server exports only `SKILL_SCENARIOS_NATS_URL`, and PostgreSQL exports only `SKILL_SCENARIOS_POSTGRES_URL`.
 No canonical NATS variable is shared by the two servers.
+`//packages/pi-legion:bun_test` uses this three-server topology.
+Its `LEGION_TEST_SKILL_SCENARIOS_SERVICES=declared` fixture mode selects the nonempty dedicated pair together before evaluation of native cases and uses its PostgreSQL URL for database cleanup.
+A partially configured dedicated pair fails instead of mixing in the core server or falling back to Docker.
+Outside that dedicated mode, native developer runs retain their complete `LEGION_TEST_*` pair or the rig's own service containers.
+The OMP suites keep core-only NATS, including their real JetStream probe and its two intentional skips.
+Main activates `go_workspace`, `postgresql` and `omp_release` before Bun imports; selected-checkout, label and overlay builds remain real Go commands.
+The existing `pi-legion/pi-legion` job preloads the real Docker judge image and records its platform bytes, defaults, effective run settings and engine identity.
+Its preparation script reads `rig.sh judge-inputs`, whose argument templates use the same builder as real judge execution and identify generated paths, prompt/key contents, connection coordinates and row parameters as runtime-input roles.
+It registers main and score for scheduled-main daily comparison without changing their native scripts or worker counts.
+Score starts no server and keeps its 1,000,000-ms guard.
 
 Before an owning non-Go target's runner starts, the wrapper sets known unowned job-service variables to empty strings unless the caller explicitly sets those unowned variables in `env`.
 Caller `env` cannot replace a service-owned variable, including an alias or a default variable that aliases replaced.

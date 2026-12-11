@@ -27,6 +27,7 @@ TOOLS = {
         dirs = {"LEGION_GO_WORKSPACE_PROXY": "@go_workspace_proxy//:proxy"},
         data = ["//:go_work"],
     ),
+    "omp_release": struct(dirs = {"LEGION_OMP_RELEASES": "@omp_release//:releases"}),
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
 }
 

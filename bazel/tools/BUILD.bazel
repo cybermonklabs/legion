@@ -38,7 +38,10 @@ go_sdk_tool(
 )
 
 exports_files(
-    ["go_workspace_proxy.py"],
+    [
+        "go_workspace_proxy.py",
+        "omp_release.py",
+    ],
     visibility = ["//visibility:public"],
 )
 
@@ -58,6 +61,20 @@ harness_test(
         ":go",
     ],
     env = {"GO_WORKSPACE_TEST_GO": "$(rlocationpath :go)"},
+)
+
+harness_test(
+    name = "omp_release_test",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel/tools",
+        "omp_release_test",
+    ],
+    data = [
+        "omp_release.py",
+        "omp_release_test.py",
+        "with-tools.sh",
+    ],
 )
 
 filegroup(

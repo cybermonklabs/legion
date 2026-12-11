@@ -105,25 +105,16 @@ jobs:
     # Every figure here is a cold-Bun one: off main the setup-bun wrapper passes no-cache, so a
     # pull request's run and a merge group's both download the 34 MB release asset rather than
     # restore it, and that download is the 2 s above.
-    timeout-minutes: 40
+    # why: .github/ci-notes/ci.md#the-pi-legion-plugins-suite-and-its-build
+    timeout-minutes: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && 105 || 40 }}
     env:
-      JOB_TIMEOUT_MINUTES: 40 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      # The nats service below; .bazelrc's ci configuration passes it to the tests.
-      LEGION_TEST_NATS_URL: nats://127.0.0.1:4222
+      JOB_TIMEOUT_MINUTES: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && 105 || 40 }}
       BAZEL_UNIT: pi-legion/pi-legion
       BAZEL_TARGETS: >-
         //packages/contracts:build
         //packages/pi-legion:bun_test
         //packages/pi-legion:bun_test_score
         //.github/ci/jobs:pi-legion_steps
-    # The NATS server the Envoy role claim of extensions/controller-start-omp.test.ts's controller
-    # needs (LEGION_TEST_NATS_URL above), on the copy of nats:2.15.1 the pi-envoy job's service
-    # runs.
-    services:
-      nats:
-        # ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.15.1 (.github/ci-images.yaml)
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:023a08c46caa5aff878fb86841187bebfdad9a6e3c552ba5c1a1e18938bbf88a
-        ports: ["4222:4222"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -134,11 +125,9 @@ jobs:
       # Actions without one. The pin is read from .omp-pin, the repository's one copy of it
       # (.github/actions/install-omp).
       - uses: ./.github/actions/install-omp
-      # scripts/skill-scenarios/rig.test.ts runs rig.sh judge-omp's container with the runner's own
-      # Docker. Every image a CI job fetches is a copy in ghcr.io/cybermonklabs/legion/ci, named by
-      # digest, which ci.yaml's ci-images job publishes from .github/ci-images.yaml.
-      # scripts/skill-scenarios/daemon-pane.test.ts runs daemon-pane.go with `go run`, and
-      # daemon-pane_test.go with `go test -c`, inside packages/daemon.
+        with:
+          retain-archive: 'true'
+      # The Go cache is derived state for the declared SDK's actual candidate/label/overlay builds.
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -162,19 +151,44 @@ jobs:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
-          # The suite's `go run` is the host go outside the sandbox: it reads the caches restored above.
+          # Retain the derived Go build cache; with_tools replaces the SDK and module authority.
           export-go-env: 'true'
+          require-tools: >-
+            omp python3 python libpq docker docker_daemon jj git jq flock tmux node
+            ar as awk base64 basename bash cat cc chmod cmp cp curl cut date dirname env
+            find gcc getent grep gzip head id ld ln ls mkdir mkfifo mktemp mv openssl paste
+            pgrep pkg-config ps readlink realpath rm rmdir sed seq setsid sh sha256sum sleep
+            sort stat tail tar tee timeout touch tr uname unzip wc xargs
+      # why: .github/ci-notes/ci.md#the-pi-legion-plugins-suite-and-its-build
+      - name: Preload the pinned judge image and declare its run settings
+        id: judge-inputs
+        timeout-minutes: 17
+        shell: bash
+        env:
+          SKILL_SCENARIOS_DOCKER_TIMEOUT: "240"
+        run: bash .github/scripts/pi-legion-runtime-inputs.sh
       # The contracts build and the plugin's test suite, on Bazel's own Bun and install: the two
       # commands of the package's `test` script are a lane each, and each holds the script to the
       # two first: `test:main` (its four workers, the target's cpu:4) and `test:score`
       # (score.test.ts alone).
+      # why: .github/ci-notes/ci.md#the-pi-legion-plugins-suite-and-its-build
       - name: Run the reached pi-legion targets with Bazel
         uses: ./.github/actions/bazel-test
+        timeout-minutes: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && 85 || 40 }}
         with:
           workflow: ${{ job.workflow_file_path }}
           job: pi-legion
           changes: ${{ inputs.ci-ok-changes }}
           unit: pi-legion
+          flags: --run_under=//bazel/tools:with_tools
+          docker-images: ${{ steps.judge-inputs.outputs.images }}
+          service-settings: ${{ steps.judge-inputs.outputs.settings }}
+          daily-compare: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}
+          daily-suite: pi-legion
+          # Score reads no server, but it remains a registered comparison alongside main.
+          daily-targets: >-
+            //packages/pi-legion:bun_test
+            //packages/pi-legion:bun_test_score
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

@@ -118,6 +118,11 @@ bun_install(
 bun_checkout = use_repo_rule("//bazel/tools:repositories.bzl", "bun_checkout")
 bun_checkout(name = "bun_checkout")
 
+# The main Pi Legion suite retains install-omp's original verified archive as a declared input.
+# This repository copies only local bytes; it never downloads or repacks a release.
+omp_release = use_repo_rule("//bazel/tools:repositories.bzl", "omp_release")
+omp_release(name = "omp_release")
+
 # Pinned PostgreSQL 18 clients and matching libpq, without a host apt install.
 deb_package = use_repo_rule("//bazel/deb:repositories.bzl", "deb_package")
 deb_package(

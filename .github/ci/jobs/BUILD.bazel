@@ -1118,7 +1118,10 @@ job_steps_test(
         ":action_install_omp",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-pi-legion.yaml",
+        "//.github/scripts:pi-legion-runtime-inputs.sh",
         "//packages/daemon:go.mod",
+        "//packages/pi-legion:scripts/skill-scenarios/rig-world.json",
+        "//packages/pi-legion:scripts/skill-scenarios/rig.sh",
     ],
 )
 

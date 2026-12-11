@@ -100,6 +100,9 @@
 #                                                  model and thinking level to <dir>/judge-model.txt
 #   rig.sh judge-image                             pulls the judges' container image unless Docker
 #                                                  holds it: the pull judge-omp makes when it must
+#   rig.sh judge-inputs                            prints the judge image and source-built argument
+#                                                  templates with explicit runtime-input roles;
+#                                                  starts no service or container
 #
 # A batch runs each run as `rig.sh run <scenario> <label> <n> <index> <start>`, which needs that
 # batch's services: <index> is the run's place in the batch and <start> the batch's start in epoch
@@ -2474,11 +2477,87 @@ judge_docker() {
   return "$code"
 }
 
+# Both the real judge and its runtime-input declaration build this exact argv. The caller supplies
+# kind, omp, agent, keys, key_file, host, ip, dir, output and omp_timeout; PROMPT is file content for
+# execution and an explicit input role for metadata. Only the caller executes judge_args.
+judge_omp_args() {
+  local prompt=$1 h=/home/judge route=(-v "$keys:/opt/key:ro") skills extra=() word
+  case $kind in ste) skills=(--skills asd-ste100) ;; bare) skills=(--no-skills) ;; esac
+  [ -z "$key_file" ] || route+=(-v "$key_file:$key_file:ro")
+  [ -z "$ip" ] || [ "$ip" = "$host" ] || route+=(--add-host "$host:$ip")
+  for word in ${SKILL_SCENARIOS_JUDGE_ENV:-}; do extra+=(-e "$word"); done
+  # shellcheck disable=SC2016 # the container's own bash expands the script's words
+  judge_args=(
+    run --rm --init --cpus 2 --memory 4g --user "$(id -u):$(id -g)" --read-only
+    --tmpfs '/tmp:exec,mode=1777' --tmpfs "$h:exec,uid=$(id -u),gid=$(id -g)"
+    -v "$(dirname "$omp"):/opt/omp:ro" -v "$agent:/opt/profile:ro"
+    "${route[@]}"
+    -v "$dir:$dir:ro" -v "$dir/sessions:$dir/sessions" -v "$dir/$output:$dir/$output"
+    -w "$dir" -e HOME="$h" -e USER=judge -e TERM=xterm-256color -e TMPDIR=/tmp -e OMP_PROFILE="judge-$kind"
+    -e PI_NOTIFICATIONS=off -e PI_NO_TITLE=1 -e ENVOY_URL=http://127.0.0.1:1 "${extra[@]}"
+    "$judge_image" bash -c '
+      a=$HOME/.omp/profiles/$OMP_PROFILE/agent
+      mkdir -p "$a" && cp /opt/profile/config.yml "$a"/ || exit 125
+      cp /opt/key/models.yml "$a"/ || exit 125
+      if [ -d /opt/profile/skills ]; then cp -r /opt/profile/skills "$a"/ || exit 125; fi
+      exec timeout "$1" "$2" "${@:3}"' - "$omp_timeout" "/opt/omp/$(basename "$omp")"
+    -p "$prompt" --no-extensions "${skills[@]}"
+    --model "$judge_model" --thinking "$judge_thinking" --session-dir "$dir/sessions"
+  )
+}
+
+# Generated paths, prompt/secret contents and connection coordinates are input roles, not stable
+# identities. Enumerate both native kinds and each optional mount/host shape with the real builder;
+# the target also declares the test sources that supply these roles' per-row values and guards.
+cmd_judge_inputs() {
+  [ $# = 0 ] || fail "usage: rig.sh judge-inputs"
+  local kind dir='/<judge-directory>' output='<answer-file>' omp='/<omp-bin>/omp'
+  local agent='/<profile-agent>' keys='/<keys>' key_file host='<model-host>' ip
+  local omp_timeout='<omp-timeout-seconds>' with_key with_host variants
+  local SKILL_SCENARIOS_JUDGE_ENV='<environment-name>=<environment-value>'
+  local -a judge_args
+  variants=$(
+    for kind in ste bare; do
+      for with_key in false true; do
+        for with_host in false true; do
+          key_file='' ip=''
+          if [ "$with_key" = true ]; then key_file='/<key-file>'; fi
+          if [ "$with_host" = true ]; then ip='<model-address>'; fi
+          judge_omp_args '<prompt.txt contents>'
+          jq -cn --arg kind "$kind" --argjson key_file "$with_key" --argjson host_alias "$with_host" \
+            --args '{kind:$kind,key_file:$key_file,host_alias:$host_alias,docker_args:$ARGS.positional}' \
+            -- "${judge_args[@]}"
+        done
+      done
+    done
+  )
+  jq -cn --arg image "$judge_image" --argjson invocations "$(jq -sc . <<<"$variants")" '{
+    images:{judge:$image},
+    settings:{judge:{
+      invocations:$invocations,
+      runtime_inputs:{
+        "/<judge-directory>":"generated world; working directory and read-only input tree",
+        "<answer-file>":"caller-selected answer file name; writable inside the world",
+        "/<omp-bin>":"selected OMP bin directory, including the isolation rows native stand-in",
+        "/<profile-agent>":"generated profile configuration and selected skills",
+        "/<keys>":"per-judge key directory; secret contents are not metadata",
+        "/<key-file>":"optional route-selected key file or directory",
+        "<model-host>":"model endpoint hostname; a connection coordinate",
+        "<model-address>":"resolved model address; a connection coordinate",
+        "<prompt.txt contents>":"generated judge prompt",
+        "<environment-name>=<environment-value>":"zero or more SKILL_SCENARIOS_JUDGE_ENV words, each passed through the builders -e option",
+        "<omp-timeout-seconds>":"SKILL_SCENARIOS_TIMEOUT; the native rows declare their value in test-limit.ts",
+        docker_call_timeout:"SKILL_SCENARIOS_DOCKER_TIMEOUT; judge_docker and cmd_judge_omp retain their native bounds"
+      }
+    }}
+  }'
+}
+
 cmd_judge_omp() {
   [ $# = 3 ] || fail "usage: rig.sh judge-omp <ste|bare> <dir> <output file name>"
-  local kind=$1 dir output=$3 skills status=0 omp P agent keys key_file h=/home/judge docker_late=''
+  local kind=$1 dir output=$3 status=0 omp P agent keys key_file docker_late=''
   local docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300} omp_timeout=${SKILL_SCENARIOS_TIMEOUT:-1500}
-  case $kind in ste) skills=(--skills asd-ste100) ;; bare) skills=(--no-skills) ;; *) fail "judge-omp: '$kind' is ste or bare" ;; esac
+  case $kind in ste | bare) ;; *) fail "judge-omp: '$kind' is ste or bare" ;; esac
   dir=$(cd "$2" && pwd -P) || fail "judge-omp: $2 is not a directory"
   [ -f "$dir/prompt.txt" ] || fail "judge-omp: $dir has no prompt.txt"
   case $output in
@@ -2493,13 +2572,11 @@ cmd_judge_omp() {
   judge_profiles
   P=$work/judge-profiles/$kind
   agent=$P/home/.omp/profiles/judge-$kind/agent
-  local route=() host ip
+  local host ip
   keys=$dir.key
   rm -rf -- "$keys"
   on_exit "$(printf 'rm -rf -- %q' "$keys")"
   key_file=$(judge_keys "$P" "$agent" "$keys") || exit 1
-  route=(-v "$keys:/opt/key:ro")
-  [ -z "$key_file" ] || route+=(-v "$key_file:$key_file:ro")
   # The judge's container resolves the model endpoint's hostname itself, and a tailnet name the
   # host resolves is often not resolvable inside Docker, so the host's answer is passed in. This
   # once skipped the key-file route, which reached Anthropic's own public name and needed none;
@@ -2507,31 +2584,15 @@ cmd_judge_omp() {
   # route left out here would let the scenario agents reach it while its judges could not.
   host=$(sed -n 's#^ *"\{0,1\}baseUrl"\{0,1\}: *"\{0,1\}https\{0,1\}://\([^/:"]*\).*#\1#p' "$agent/models.yml" | head -1)
   ip=$(getent hosts "$host" 2>/dev/null | awk '{print $1; exit}') || ip=
-  [ -z "$ip" ] || [ "$ip" = "$host" ] || route+=(--add-host "$host:$ip")
   printf 'model %s\nthinking %s\n' "$judge_model" "$judge_thinking" >"$dir/judge-model.txt"
   mkdir -p "$dir/sessions"
   : >>"$dir/$output"
   omp=${SKILL_SCENARIOS_JUDGE_OMP:-$(mise where "$(<"$work/judge-profiles/pin")")/bin/omp}
   [ -x "$omp" ] || fail "judge-omp: $omp is not an executable omp"
-  local extra=() word
-  for word in ${SKILL_SCENARIOS_JUDGE_ENV:-}; do extra+=(-e "$word"); done
   judge_image_present judge-omp
-  # shellcheck disable=SC2016 # the container's own bash expands the script's words
-  judge_docker "$((docker_timeout + omp_timeout))" run --rm --init --cpus 2 --memory 4g --user "$(id -u):$(id -g)" --read-only \
-    --tmpfs /tmp:exec,mode=1777 --tmpfs "$h:exec,uid=$(id -u),gid=$(id -g)" \
-    -v "$(dirname "$omp"):/opt/omp:ro" -v "$agent:/opt/profile:ro" \
-    "${route[@]}" \
-    -v "$dir:$dir:ro" -v "$dir/sessions:$dir/sessions" -v "$dir/$output:$dir/$output" \
-    -w "$dir" -e HOME="$h" -e USER=judge -e TERM=xterm-256color -e TMPDIR=/tmp -e OMP_PROFILE="judge-$kind" \
-    -e PI_NOTIFICATIONS=off -e PI_NO_TITLE=1 -e ENVOY_URL=http://127.0.0.1:1 "${extra[@]}" \
-    "$judge_image" bash -c '
-      a=$HOME/.omp/profiles/$OMP_PROFILE/agent
-      mkdir -p "$a" && cp /opt/profile/config.yml "$a"/ || exit 125
-      cp /opt/key/models.yml "$a"/ || exit 125
-      if [ -d /opt/profile/skills ]; then cp -r /opt/profile/skills "$a"/ || exit 125; fi
-      exec timeout "$1" "$2" "${@:3}"' - "$omp_timeout" "/opt/omp/$(basename "$omp")" \
-    -p "$(<"$dir/prompt.txt")" --no-extensions "${skills[@]}" \
-    --model "$judge_model" --thinking "$judge_thinking" --session-dir "$dir/sessions" </dev/null >"$dir/out.txt" 2>&1 || status=$?
+  local -a judge_args
+  judge_omp_args "$(<"$dir/prompt.txt")"
+  judge_docker "$((docker_timeout + omp_timeout))" "${judge_args[@]}" </dev/null >"$dir/out.txt" 2>&1 || status=$?
   echo "exit=$status" >>"$dir/out.txt"
   rm -rf -- "$keys"
   [ -z "$docker_late" ] ||
@@ -5025,5 +5086,6 @@ plans-capture) shift && cmd_plans_capture "$@" ;;
 judge) shift && cmd_judge "$@" ;;
 judge-omp) shift && cmd_judge_omp "$@" ;;
 judge-image) shift && cmd_judge_image "$@" ;;
+judge-inputs) shift && cmd_judge_inputs "$@" ;;
 *) sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//' && exit 2 ;;
 esac; exit

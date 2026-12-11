@@ -15,12 +15,12 @@ import subprocess
 
 
 RUNNER_TOOLS = (
-    "ar", "as", "awk", "basename", "bash", "cat", "cc", "chmod", "cp", "curl", "cut",
-    "date", "dirname", "docker", "env", "find", "flock", "gcc", "git", "grep", "id",
-    "jj", "jq", "ld", "ln", "ls", "mkdir", "mkfifo", "mktemp", "mv", "node", "openssl",
-    "pgrep", "pkg-config", "ps", "python3", "readlink", "realpath", "rm", "sed", "seq",
-    "setsid", "sh", "sha256sum", "sleep", "sort", "strace", "tail", "tar", "tee",
-    "timeout", "tmux", "tr", "uname", "unzip", "wget", "xargs",
+    "ar", "as", "awk", "base64", "basename", "bash", "cat", "cc", "chmod", "cmp", "cp", "curl", "cut",
+    "date", "dirname", "docker", "env", "find", "flock", "gcc", "getent", "git", "grep", "gzip", "head", "id",
+    "jj", "jq", "ld", "ln", "ls", "mkdir", "mkfifo", "mktemp", "mv", "node", "openssl", "paste",
+    "pgrep", "pkg-config", "ps", "python3", "readlink", "realpath", "rm", "rmdir", "sed", "seq",
+    "setsid", "sh", "sha256sum", "sleep", "sort", "stat", "strace", "tail", "tar", "tee",
+    "timeout", "tmux", "touch", "tr", "uname", "unzip", "wc", "wget", "xargs",
 )
 COMMAND_TIMEOUT_SECONDS = 10
 
