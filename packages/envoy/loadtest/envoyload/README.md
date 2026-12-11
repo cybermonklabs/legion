@@ -1069,14 +1069,33 @@ Two files describe it:
 
 | File | What it holds |
 | --- | --- |
-| `manifest.json` | The generator's `generator`, `octokit_commit`, `mix`, `seed` and `test_secret`; `deliveries`, the count of deliveries at the mix, and `large_bodies`, the large bodies beside them; `payloads`, the payload of each route, event and action, with a derived payload's `file`; and `files`, the `path`, `bytes` and `sha256` of every file of the corpus but `manifest.json`. |
-| `deliveries.jsonl` | One delivery a line: its `delivery` number, `route` (`github` or `slack`), `event`, `action` (empty for `push`), `large` for a large body, `body` (its file, `bodies/<n>.json`), `bytes`, and the `headers` it was signed with under `test_secret`. |
+| `manifest.json` | The generator's `generator`, `octokit_commit`, `mix`, `seed` and `test_secret`; `deliveries`, the count of deliveries at the mix; `large_bodies`, one entry for each supplemental body, with its `delivery`, `event`, `bytes`, `phase` and, for a minute template, `template`; `ci_lane_phase`, the failing-CI-lane phase's `minutes`, `body_bytes`, `chunk_bytes`, `source`, `source_sha256` and `padding_field`; `payloads`, the payload of each route, event and action of the mix, with a derived payload's `file` and `derived`; and `files`, the `path`, `bytes` and `sha256` of every file of the corpus but `manifest.json`. |
+| `deliveries.jsonl` | One delivery a line: its `delivery` number, `route` (`github` or `slack`), `event` and `action`, `large`, `phase` and `template` for a supplemental body, `body` (its file, `bodies/<n>.json`), `bytes`, and the `headers` it was signed with under `test_secret`. |
 
-Before it hands anything to a send or an upload, the reader checks every entry of `files` against its file, read through the directory's root as for version 1: the path is one plain relative path, and the bytes and the SHA-256 are the entry's.
-It then requires `deliveries.jsonl` among `files`, and refuses a line that does not decode, a route other than `github` or `slack`, a GitHub line with no event, a line whose `body` is no entry of `files` or whose `bytes` differ from that entry's, and a count of lines other than `deliveries` plus the large bodies.
+The `event` and `action` of a line, and of a payload, are labels: the ones the listener counts the delivery under, not fields of its body.
+A GitHub event is the delivery's `X-GitHub-Event`, and its action is the payload's `action`, or `none` for a payload with no `action`, such as `push`.
+A Slack event is the listener's kind of the body, `mention` for an inner `event.type` of `app_mention` and `message` for any other, and every Slack action is `none`.
+The outer `type` of a Slack body, `event_callback`, is the wire's and never a label.
+The labels change no byte of a body: each body is sent byte for byte as the generator wrote it, a Slack body with its outer `type` `event_callback` and a `push` body with no `action` field.
+The reader checks a line's route and that a GitHub line has an event, and no other label, so a corpus that an older generator labelled otherwise still reads.
+
+A line is at the mix when it has neither `large` nor a `phase`, whatever its `template`, and every other line is supplemental.
+The generator's supplemental lines are the CI-lane phase's `github` `check_run` `completed` bodies: each has `large` and the `phase` `ci-lane`, and the two minute templates also have `template`.
+
+Before it hands anything to a send, an upload or a reduction, the reader checks every entry of `files` against its file, read through the directory's root as for version 1: the path is one plain relative path, and the bytes and the SHA-256 are the entry's.
+Supplemental bodies are among those files, and are checked as every other is.
+It then requires `deliveries.jsonl` among `files`, and checks the metadata of each derived payload by its route.
+A derived payload's `file` is an entry of `files` with the payload's `sha256`, and its `derived` names its source, `from`, with the source's `from_sha256`.
+A GitHub derivation names as its `schema` the octokit schema of its event and action, `<event>/<action>.schema.json` (`<event>/event.schema.json` for the action `none`), which the generator checked it against.
+A Slack derivation, such as the generated `mention`, has the empty `schema`, since no octokit schema describes a Slack body and the generator checks Slack's documented `AppMentionEvent` fields instead; its entry still carries its source and its `fields_added`, `fields_changed` and `fields_removed`, which reduce writes again as they are.
+The reader runs no JSON schema, and changes no byte of a derived payload.
+It then reads every line of `deliveries.jsonl`, supplemental lines included, and refuses a line that does not decode, a route other than `github` or `slack`, a GitHub line with no event, and a line whose `body` is no entry of `files` or whose `bytes` differ from that entry's.
+Each line counts once, as the index holds it: the reader refuses a count of lines other than `deliveries` plus the entries of `large_bodies`, a count of lines at the mix other than `deliveries`, a count of supplemental lines other than the entries of `large_bodies`, and a corpus with no line at the mix.
 It ignores a field it does not know.
+Only once all of that has passed does it leave the supplemental lines out.
 
-The replay sends the lines in a seeded order, not in file order: `ReplayCorpus` draws a permutation of the deliveries from the run's `seed` (`rng.Perm`) and takes them in that order, from its start again once each was sent, as it does for a version 1 corpus.
+The replay sends the lines at the mix alone, in a seeded order, not in file order: `ReplayCorpus` draws a permutation of the deliveries at the mix from the run's `seed` (`rng.Perm`) and takes them in that order, from its start again once each was sent, as it does for a version 1 corpus.
+It never sends a supplemental line: the harness schedules no CI-lane phase, sends no template once a minute for the phase's 61 minutes and no phase volume, so a supplemental body changes neither the deliveries a run sends nor their order.
 Each goes on the route `/webhook/github` for `github` and `/webhook/slack` for `slack`, with its headers, its body, the SHA-256 of that body's `files` entry, its event and its action.
 The corpus's name is `webhook-corpus-<sha256>`, where `<sha256>` is the hex SHA-256 of its `manifest.json`, and its source is `webhook-corpus`; a run's `corpus` names it by that name and that SHA-256.
 The `test_secret` signatures of the lines are never sent: the replay signs each delivery again ("Signing").
@@ -1085,10 +1104,10 @@ The judge's `replay.public-input` passes only the fixture corpus, whose bodies a
 `envoy-stage corpus` stages it as it stages the fixture corpus: it verifies the directory with the same reader, then copies `manifest.json` and every file of `files` byte for byte, the manifest last, under `-name`, the corpus's name.
 The driver lists the staged files to read back with the same code for either form, so it reads the whole corpus, and verifies it again before it replays.
 
-`loadgen envoy-corpus reduce -in <generator corpus> -out <new dir> -max-body-bytes <n>` cuts a smaller corpus of the same form from one the generator wrote, once the reader has checked it.
-Of each route, event and action it keeps the one delivery with the smallest body of at most n bytes (the lowest delivery number among equals), never a large body.
+`loadgen envoy-corpus reduce -in <generator corpus> -out <new dir> -max-body-bytes <n>` cuts a smaller corpus of the same form from one the generator wrote, once the reader has checked all of it, supplemental lines included.
+Of each route, event and action it keeps the one delivery at the mix with the smallest body of at most n bytes (the lowest delivery number among equals), never a supplemental line, however small its body.
 It copies each kept body, each kept line of `deliveries.jsonl` (in its order) and each kept pair's derived payload byte for byte.
-It writes `manifest.json` last, in the generator's field order and indentation: `deliveries` the kept count, `large_bodies` empty, `payloads` only the kept pairs, each with 1 delivery, `files` only the files it wrote, and one added field, `reduced`, last, with the input's `manifest.json` SHA-256 (`from_manifest_sha256`) and n (`max_body_bytes`).
+It writes `manifest.json` last, in the generator's field order and indentation: `deliveries` the kept count, `large_bodies` empty, `ci_lane_phase` as the input gives it (and none where the input has none), `payloads` only the kept pairs, each with 1 delivery and its `derived` as written, `files` only the files it wrote, and one added field, `reduced`, last, with the input's `manifest.json` SHA-256 (`from_manifest_sha256`) and n (`max_body_bytes`).
 It refuses an output directory that holds anything but one `README.md`, which it keeps, and prints the new `manifest.json`'s SHA-256 on its last line.
 `testdata/generator-corpus/` is such a reduction; its `README.md` gives the commands that made it.
 

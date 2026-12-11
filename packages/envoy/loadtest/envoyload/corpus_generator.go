@@ -31,7 +31,9 @@ const (
 var generatorRoutes = map[string]string{"github": "/webhook/github", "slack": "/webhook/slack"}
 
 // generatorManifest is the generator's manifest.json, its fields in the order the generator writes
-// them, so that envoy-corpus reduce writes the same form. Reduced is written only by reduce, last.
+// them, so that envoy-corpus reduce writes the same form. CILanePhase is a pointer so that a
+// manifest an older generator wrote without it is written again without it, never with zeros.
+// Reduced is written only by reduce, last.
 type generatorManifest struct {
 	Generator     string               `json:"generator"`
 	OctokitCommit string               `json:"octokit_commit"`
@@ -40,6 +42,7 @@ type generatorManifest struct {
 	TestSecret    string               `json:"test_secret"`
 	Deliveries    int                  `json:"deliveries"`
 	LargeBodies   []generatorLargeBody `json:"large_bodies"`
+	CILanePhase   *generatorPhase      `json:"ci_lane_phase,omitempty"`
 	Payloads      []generatorPayload   `json:"payloads"`
 	Files         []generatorFile      `json:"files"`
 	Reduced       *generatorReduction  `json:"reduced,omitempty"`
@@ -52,11 +55,26 @@ type generatorMix struct {
 	Reading     string `json:"reading"`
 }
 
-// generatorLargeBody is one of the large bodies the generator writes beside the deliveries at the mix.
+// generatorLargeBody is one of the supplemental bodies the generator writes beside the deliveries
+// at the mix: its phase, and whether it is one of the phase's minute templates.
 type generatorLargeBody struct {
 	Delivery int    `json:"delivery"`
 	Event    string `json:"event"`
 	Bytes    int64  `json:"bytes"`
+	Phase    string `json:"phase"`
+	Template bool   `json:"template,omitempty"`
+}
+
+// generatorPhase is the generator's ci_lane_phase: the minutes, body bytes and chunk size of the
+// failing-CI-lane phase that its supplemental bodies feed, and the source payload and text field
+// those bodies are padded from. The replay schedules no phase; reduce keeps the field as written.
+type generatorPhase struct {
+	Minutes      int    `json:"minutes"`
+	BodyBytes    int64  `json:"body_bytes"`
+	ChunkBytes   int64  `json:"chunk_bytes"`
+	Source       string `json:"source"`
+	SourceSHA256 string `json:"source_sha256"`
+	PaddingField string `json:"padding_field"`
 }
 
 // generatorPayload is the payload of one route, event and action of the mix. File is a file of the
@@ -94,17 +112,25 @@ type generatorReduction struct {
 }
 
 // generatorDelivery is one line of deliveries.jsonl; raw is the line as read, with its newline.
+// A supplemental line carries large, phase and, for a minute template, template.
 type generatorDelivery struct {
 	Delivery int               `json:"delivery"`
 	Route    string            `json:"route"`
 	Event    string            `json:"event"`
 	Action   string            `json:"action"`
-	Large    bool              `json:"large"`
+	Large    bool              `json:"large,omitempty"`
+	Phase    string            `json:"phase,omitempty"`
+	Template bool              `json:"template,omitempty"`
 	Body     string            `json:"body"`
 	Bytes    int64             `json:"bytes"`
 	Headers  map[string]string `json:"headers"`
 	raw      []byte
 }
+
+// atMix reports whether d is a delivery at the mix: neither large nor of a phase. Every other line
+// is supplemental, which the reader verifies and counts with the rest, and which neither the replay
+// nor reduce takes, however small its body.
+func (d generatorDelivery) atMix() bool { return !d.Large && d.Phase == "" }
 
 // generatorPair is one route, event and action of the mix.
 type generatorPair struct{ route, event, action string }
@@ -142,9 +168,12 @@ func parseGeneratorManifest(raw []byte) (generatorManifest, error) {
 	return m, nil
 }
 
-// verifyGeneratorCorpus checks every files entry against its file, through root, and then each line
-// of deliveries.jsonl against the files entries, so that nothing is sent or staged from a corpus
-// that differs from its manifest.
+// verifyGeneratorCorpus checks every files entry against its file, through root, each derived
+// payload's metadata (checkGeneratorDerived), and then every line of deliveries.jsonl against the
+// files entries, supplemental lines included, so that nothing is sent, staged or reduced from a
+// corpus that differs from its manifest. Only then does a caller leave the supplemental lines out.
+// The lines are deliveries plus the large bodies, and of them deliveries are at the mix (atMix) and
+// the rest supplemental, one for each large body; each line counts once, as the index holds it.
 func verifyGeneratorCorpus(root *os.Root, raw []byte) (generatorCorpus, error) {
 	m, err := parseGeneratorManifest(raw)
 	if err != nil {
@@ -161,6 +190,9 @@ func verifyGeneratorCorpus(root *os.Root, raw []byte) (generatorCorpus, error) {
 	if _, listed := entries[generatorDeliveriesFile]; !listed {
 		return generatorCorpus{}, fmt.Errorf("corpus manifest.json: its files name no %s", generatorDeliveriesFile)
 	}
+	if err := checkGeneratorDerived(m.Payloads, entries); err != nil {
+		return generatorCorpus{}, err
+	}
 	deliveries, err := parseGeneratorDeliveries(snapshot.files[generatorDeliveriesFile], entries)
 	if err != nil {
 		return generatorCorpus{}, err
@@ -168,10 +200,61 @@ func verifyGeneratorCorpus(root *os.Root, raw []byte) (generatorCorpus, error) {
 	if want := m.Deliveries + len(m.LargeBodies); len(deliveries) != want {
 		return generatorCorpus{}, fmt.Errorf("corpus %s: %d lines, and manifest.json gives %d deliveries and %d large bodies", generatorDeliveriesFile, len(deliveries), m.Deliveries, len(m.LargeBodies))
 	}
-	if len(deliveries) == 0 {
-		return generatorCorpus{}, fmt.Errorf("corpus %s: no deliveries", generatorDeliveriesFile)
+	mixed := 0
+	for _, d := range deliveries {
+		if d.atMix() {
+			mixed++
+		}
+	}
+	if supplemental := len(deliveries) - mixed; mixed != m.Deliveries || supplemental != len(m.LargeBodies) {
+		return generatorCorpus{}, fmt.Errorf("corpus %s: %d lines at the mix (neither large nor of a phase) and %d supplemental, and manifest.json gives %d deliveries and %d large bodies", generatorDeliveriesFile, mixed, supplemental, m.Deliveries, len(m.LargeBodies))
+	}
+	if mixed == 0 {
+		return generatorCorpus{}, fmt.Errorf("corpus %s: no delivery at the mix", generatorDeliveriesFile)
 	}
 	return generatorCorpus{raw: raw, manifest: m, deliveries: deliveries, entries: entries, files: snapshot.files}, nil
+}
+
+// checkGeneratorDerived refuses a derived payload whose metadata is not the generator's. Its file
+// is a files entry of its sha256, whose bytes the caller verified and nothing changes, and it names
+// its source and the source's sha256. Its schema follows its route: a GitHub derivation names the
+// octokit schema of its event and action (the generator's schemaPath), which the generator checked
+// it against; a Slack derivation names the empty schema, since no octokit schema describes a Slack
+// body and the generator checks Slack's documented fields instead.
+func checkGeneratorDerived(payloads []generatorPayload, entries map[string]generatorFile) error {
+	for _, p := range payloads {
+		if p.Derived == nil {
+			continue
+		}
+		pair := p.Route + "/" + p.Event + "/" + p.Action
+		entry, listed := entries[p.File]
+		if !listed {
+			return fmt.Errorf("corpus manifest.json: the derived payload of %s, %s, is not among its files", pair, p.File)
+		}
+		if entry.SHA256 != p.SHA256 {
+			return fmt.Errorf("corpus manifest.json: the derived payload of %s gives the SHA-256 %s, and its file %s has %s", pair, p.SHA256, p.File, entry.SHA256)
+		}
+		if p.Derived.From == "" || p.Derived.FromSHA256 == "" {
+			return fmt.Errorf("corpus manifest.json: the derived payload of %s names no source or no source SHA-256", pair)
+		}
+		switch p.Route {
+		case "github":
+			action := p.Action
+			if action == "none" {
+				action = "event"
+			}
+			if want := p.Event + "/" + action + ".schema.json"; p.Derived.Schema != want {
+				return fmt.Errorf("corpus manifest.json: the derived GitHub payload of %s names the schema %q, not its octokit schema %s", pair, p.Derived.Schema, want)
+			}
+		case "slack":
+			if p.Derived.Schema != "" {
+				return fmt.Errorf("corpus manifest.json: the derived Slack payload of %s names the schema %q, and no octokit schema describes a Slack body", pair, p.Derived.Schema)
+			}
+		default:
+			return fmt.Errorf("corpus manifest.json: the derived payload of %s: route %q is neither github nor slack", pair, p.Route)
+		}
+	}
+	return nil
 }
 
 // parseGeneratorDeliveries reads each line of deliveries.jsonl and refuses one that does not
@@ -206,18 +289,23 @@ func parseGeneratorDeliveries(index []byte, entries map[string]generatorFile) ([
 	return deliveries, nil
 }
 
-// corpusManifest is the corpus as the replay reads a version 1 manifest: each line in file order,
-// on the listener's route, with the SHA-256 of its body's files entry.
+// corpusManifest is the corpus as the replay reads a version 1 manifest: every files entry, and each
+// line at the mix in file order, on the listener's route, with the SHA-256 of its body's files
+// entry. A supplemental line was verified with the rest but is no delivery the replay sends: the
+// harness schedules no CI-lane phase and repeats no minute template.
 func (c generatorCorpus) corpusManifest() CorpusManifest {
 	m := CorpusManifest{
 		Schema: 1, Name: generatorCorpusSource + "-" + sha256Hex(c.raw), Source: generatorCorpusSource,
 		Files:      make([]CorpusFileEntry, 0, len(c.manifest.Files)),
-		Deliveries: make([]CorpusDelivery, 0, len(c.deliveries)),
+		Deliveries: make([]CorpusDelivery, 0, c.manifest.Deliveries),
 	}
 	for _, file := range c.manifest.Files {
 		m.Files = append(m.Files, CorpusFileEntry{Path: file.Path, SHA256: file.SHA256, Bytes: file.Bytes})
 	}
 	for _, d := range c.deliveries {
+		if !d.atMix() {
+			continue
+		}
 		m.Deliveries = append(m.Deliveries, CorpusDelivery{
 			Route: generatorRoutes[d.Route], Headers: d.Headers, BodyFile: d.Body,
 			BodySHA256: c.entries[d.Body].SHA256, BodyBytes: d.Bytes, Event: d.Event, Action: d.Action,
@@ -248,10 +336,11 @@ func runCorpusReduce(args []string) error {
 }
 
 // reduceGeneratorCorpus writes into out a smaller corpus of the generator's form, cut from the
-// corpus in in once verifyGeneratorCorpus checked it: of each route, event and action, the one
-// delivery whose body is the smallest of at most maxBodyBytes (the lowest delivery number among
-// equals), never a large body. Each kept body, line of deliveries.jsonl and derived payload is
-// copied byte for byte, and manifest.json is written last. It returns the new manifest.json's
+// corpus in in once verifyGeneratorCorpus checked it, supplemental lines included: of each route,
+// event and action, the one delivery at the mix whose body is the smallest of at most maxBodyBytes
+// (the lowest delivery number among equals), never a supplemental line, however small. Each kept
+// body, line of deliveries.jsonl and derived payload is copied byte for byte, and manifest.json is
+// written last, with ci_lane_phase as the input gives it. It returns the new manifest.json's
 // SHA-256 and the deliveries kept.
 func reduceGeneratorCorpus(in, out string, maxBodyBytes int64) (string, int, error) {
 	if maxBodyBytes <= 0 {
@@ -276,7 +365,7 @@ func reduceGeneratorCorpus(in, out string, maxBodyBytes int64) (string, int, err
 
 	best := map[generatorPair]int{}
 	for i, d := range corpus.deliveries {
-		if d.Large || d.Bytes > maxBodyBytes {
+		if !d.atMix() || d.Bytes > maxBodyBytes {
 			continue
 		}
 		key := generatorPair{d.Route, d.Event, d.Action}
@@ -288,7 +377,7 @@ func reduceGeneratorCorpus(in, out string, maxBodyBytes int64) (string, int, err
 		best[key] = i
 	}
 	if len(best) == 0 {
-		return "", 0, fmt.Errorf("corpus reduce: no delivery of %s other than a large body has a body of at most %d bytes", in, maxBodyBytes)
+		return "", 0, fmt.Errorf("corpus reduce: no delivery of %s at the mix has a body of at most %d bytes", in, maxBodyBytes)
 	}
 	kept := make([]int, 0, len(best))
 	for _, i := range best {
