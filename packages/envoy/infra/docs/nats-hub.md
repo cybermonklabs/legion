@@ -183,6 +183,15 @@ It refuses:
 rules type every NATS component takes, whatever its cloud, and `nkey` is named as
 `aws:NatsService`'s users name it, so the two components spell a user's key and rules alike.
 
+The topology identity, which runs `envoy-infra topology apply` and `check` to make and check the
+stores of the public `topology` table, is no kind of `users`. On a hub with `authCallout` it is a
+service of the auth service ([The auth service](#the-auth-service)), so the hub renders no user
+for it. On a hub with no auth callout it is a `permissions` user whose rules are a copy of
+`natsgrant.Topology()`, from a seed only the provisioning Job holds: the grant makes and updates
+the declared streams and their declared consumers by name, and a create or update carries a
+configuration of its holder's choosing ([Permission sets](../README.md#permission-sets) says what
+that reaches).
+
 `ListenerPermissions`, and through it `ListenerHostPermissions`, `HostPermissions` and
 `DispatchPermissions`, holds the notification stream's stored-message get,
 `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS`: a read-only read of one stored message at a time.
@@ -346,6 +355,12 @@ broker's `BROKER_NATS_SERVICES` entry
 `TestAClusteredHubsTokenListenerIsAdmittedThroughTheCallout`, against a stand-in auth service).
 [The session listener](../README.md#the-session-listener) says what that mode needs: the entry,
 the audience, the broker's issuer, the image and the order of the switch.
+
+The provisioning Job that runs `envoy-infra topology apply` is admitted the same way, by its
+service identity: the broker's entry `topology/-/*=system:serviceaccount:<namespace>:<name>`
+answers its projected token as `topology/<account>` with `natsgrant.Topology()`, and the commands
+connect with the inbox prefix `_INBOX_envoy._topology` (`natsgrant.TopologyInbox`), the grant's one
+subscribe.
 
 **What the callout alone does not change.** While the hub has a `sessionUser`, a client presenting
 no credential still becomes it without reaching the auth service, with the session user's grant:

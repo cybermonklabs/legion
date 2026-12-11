@@ -1899,7 +1899,7 @@ func TestTheAnswerersSearchNamesNoSearchOnItsRequestLine(t *testing.T) {
 	logged := captureLog(t)
 	found := 0
 	accesslog.HandlerFunc(goingRoute, func(w http.ResponseWriter, r *http.Request) {
-		hits, err := served.goingSearch(searchorigin.ForAnswerRun(r), "GOING", model.Actor{})(r.Context(), "lighthouse")
+		hits, err := served.goingSearch(searchorigin.ForAnswerRun(r), "GOING", model.Actor{}, model.BrowserActor("alice"))(r.Context(), "lighthouse")
 		if err != nil {
 			t.Errorf("the answerer's search: %v", err)
 		}

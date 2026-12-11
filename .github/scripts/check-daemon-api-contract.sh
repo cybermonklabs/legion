@@ -59,6 +59,12 @@
 # base instead and no event is read: a merge group's run sets it, and a test, or an author, checks
 # a commit of a scratch repository with it. The head is HEAD, read as committed, not off the disk.
 #
+# With the no-base fact CI_COMPARISON_KIND=none
+# (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against), rules 1, 2, 5 and 6, which
+# compare the change with its base, print that they have none and refuse nothing; rules 3 and 4,
+# which read HEAD alone, and the read of L run as ever. The check then exits 0 where HEAD passes
+# them and 1 where it does not.
+#
 # Every read is of git objects. CI's checkout is one commit deep, so where a pull request's base
 # commit is absent the check fetches it from origin, one commit deep and without blobs
 # (`git fetch --depth=1 --filter=blob:none`), which carries its trees: the diff of the two trees
@@ -74,7 +80,8 @@
 # commit that added it gave its entries.
 #
 # Run from anywhere: .github/scripts/check-daemon-api-contract.sh, with GITHUB_EVENT_NAME of a
-# pull request, or with DAEMON_API_CONTRACT_BASE=<rev>, which a merge group's run must set.
+# pull request, with DAEMON_API_CONTRACT_BASE=<rev>, which a merge group's run must set, or with
+# CI_COMPARISON_KIND=none, with no base.
 # CI runs it in ci.yaml's lint job, and its tests (check-daemon-api-contract.test.sh) in ci.yaml's
 # test job.
 set -euo pipefail
@@ -235,8 +242,28 @@ def fetched(sha: str, base_is: str) -> str:
     return sha
 
 
+comparison = os.environ.get("CI_COMPARISON_KIND")
+if comparison is not None and comparison != "none":
+    fatal(
+        SCRIPT,
+        f"CI_COMPARISON_KIND is {one_line(comparison)!r}: a run with no base passes none, and a run "
+        f"with a base passes no CI_COMPARISON_KIND",
+    )
 override = os.environ.get("DAEMON_API_CONTRACT_BASE", "")
-if override:
+if comparison == "none":
+    if override:
+        fatal(
+            SCRIPT,
+            f"this run names the base DAEMON_API_CONTRACT_BASE ({one_line(override)}) and the no-base "
+            f"fact CI_COMPARISON_KIND=none: a run has its base or none",
+        )
+    base = None
+    base_is = "no base (CI_COMPARISON_KIND=none)"
+    print(
+        f"the daemon API contract check has {base_is}: rules 1, 2, 5 and 6 "
+        "compare a change with its base, so they compare nothing; rules 3 and 4 read HEAD"
+    )
+elif override:
     base_is = f"DAEMON_API_CONTRACT_BASE ({one_line(override)})"
     base = git(
         ["rev-parse", "--verify", "--end-of-options", f"{override}^{{commit}}"],
@@ -266,14 +293,17 @@ else:
 head = git(["rev-parse", "--verify", "HEAD^{commit}"], "HEAD", SCRIPT).decode().strip()
 
 # What the change does, path by path: the two trees' diff, with no rename read (a rename is a
-# deletion and an addition, which needs no blob), and every path the head holds.
-raw = git(
-    ["diff-tree", "-r", "-z", "--no-renames", "--name-status", base, head],
-    f"the diff of HEAD with the base, {base_is}",
-    SCRIPT,
-)
-fields = raw.decode("utf-8", "surrogateescape").split("\0")
-changed: dict[str, str] = {fields[i + 1]: fields[i][:1] for i in range(0, len(fields) - 1, 2)}
+# deletion and an addition, which needs no blob), and every path the head holds. With no base the
+# change is unknown: no path is changed, so every rule that reads the diff refuses nothing.
+changed: dict[str, str] = {}
+if base is not None:
+    raw = git(
+        ["diff-tree", "-r", "-z", "--no-renames", "--name-status", base, head],
+        f"the diff of HEAD with the base, {base_is}",
+        SCRIPT,
+    )
+    fields = raw.decode("utf-8", "surrogateescape").split("\0")
+    changed = {fields[i + 1]: fields[i][:1] for i in range(0, len(fields) - 1, 2)}
 held = set(
     git(["ls-tree", "-r", "-z", "--name-only", head], "the paths HEAD holds", SCRIPT)
     .decode("utf-8", "surrogateescape")
@@ -667,12 +697,19 @@ for name in FROZEN:
 if refusals:
     for path, message in refusals:
         print(f"::error file={path}::{one_line(message)}", file=sys.stderr)
+    compared = f"with {base_is}" if base is None else f"compared with the base, {base_is}"
     print(
-        f"the daemon API contract check refuses this change ({len(refusals)} refusal(s)), "
-        f"compared with the base, {base_is}",
+        f"the daemon API contract check refuses this change ({len(refusals)} refusal(s)), {compared}",
         file=sys.stderr,
     )
     raise SystemExit(1)
+if base is None:
+    print(
+        f"the daemon API contract check passes at HEAD with {base_is}: "
+        f"L = {last}, {len(entries)} entries with their fixtures and no committed number; it "
+        f"compared no change with a base"
+    )
+    raise SystemExit(0)
 print(
     f"the daemon API contract check passes, compared with the base, {base_is}: L = {last}, "
     f"{len(entries)} entries with their fixtures, no numbered entry added or renumbered, and no "

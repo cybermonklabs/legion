@@ -55,6 +55,7 @@ import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-
 import { htmlBlockNames, htmlRawNames } from "micromark-util-html-tag-name";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
+import { TYPED_OPENING } from "./paragraph-lines.js";
 import { applyParseRemarkPlugins } from "./remark-plugins.js";
 
 // mdast's node types as the handlers take them; this package does not depend on @types/mdast.
@@ -289,10 +290,6 @@ function lineBefore(
   }
   return undefined;
 }
-
-/** A typed block's opening line, which Go's reader refuses on a paragraph's later line however far
- *  in it stands (`paragraphTypedOpening` in packages/envoy/internal/dispatch/pmdoc/directive.go). */
-const TYPED_OPENING = /^:::[A-Za-z0-9_-]+\{[^\u2028\u2029]*\}$/;
 
 /** Whether Go's reader refuses `line`, a later line of a paragraph without its leading spaces and
  *  tabs, as a directive, reading it from the line's start as the browser's reader does

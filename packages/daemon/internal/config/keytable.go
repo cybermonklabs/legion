@@ -118,11 +118,11 @@ func roundCap(value *yaml.Node, key string) (*int, error) { return readPositiveI
 // order `legion config reference --json` prints them in: the project and where the daemon keeps
 // its state and listens, how many issues run at once, the controller, the deployment's
 // instructions and its owners' plan guidance, the agents' Oh My Pi and its credentials, the
-// endpoints and token files, the projects, the repository renames, the hooks, the design gate and
-// the GitHub Apps, the runtime block, the per-role overrides and the capability decisions, the
-// wake pacing and the quiet-worker timers, the workflow limits, and the supervision budgets and
-// timers. It is not the order of `deploy/kubernetes/daemon/legion.yaml.example`, which names fewer
-// keys in an order of its own.
+// endpoints and token files, the projects, the repository renames, the repositories the push step
+// runs for, the hooks, the design gate and the GitHub Apps, the runtime block, the per-role
+// overrides and the capability decisions, the wake pacing and the quiet-worker timers, the
+// workflow limits, and the supervision budgets and timers. It is not the order of
+// `deploy/kubernetes/daemon/legion.yaml.example`, which names fewer keys in an order of its own.
 //
 // A row that names a Positive is finished here rather than written out: its Default is that row's
 // number as an operator reads it, and its Read is that row's own reader, so a positive-integer
@@ -293,6 +293,11 @@ var topLevelKeys = func() []keyDescriptor {
 			Name: repositoryRenamesKey, Default: "no two names are one repository", RequiredBy: "no",
 			Description: "The repositories that moved, each pair naming the repository as the records hold it and the repository GitHub holds it under now, which the daemon then treats as one repository wherever it compares a name; the equivalence is read-side only, and this release also writes each pair's new name over its old one on the stored records once, at boot and at the end of an issue's pod, logging the rows each table still holds on the old name, so a pair stays here until that count is zero (dispatch://INFRA-3532's own change removes the pass).",
 			Read:        reads(readRepositoryRenames, func(f *fileConfig, v []ghrepo.Rename) { f.RepositoryRenames = v }),
+		},
+		{
+			Name: prepushRepositoriesKey, Default: "none: no push runs the push step", RequiredBy: "no",
+			Description: "The repositories a push from a Legion pod runs the push step for, each a repository URL: a github.com one matches a push to that owner and name, compared without case, in any spelling git writes it in, and any other matches a push to that exact URL; the daemon writes the list into every role's gh bundle as the read-only `prepush-repositories.txt`, a pod made before the key reads none and so trusts none until its next pod, and with no key, or `prepush_repositories: []`, no repository is trusted.",
+			Read:        reads(readPrepushRepositories, func(f *fileConfig, v []string) { f.PrepushRepositories = v }),
 		},
 		{
 			Name: leakCheckKey, Default: "`LEGION_LEAK_CHECK_REPOSITORY` and `LEGION_LEAK_CHECK_MANIFEST_SHA256` in the daemon's environment; with neither, the deployment runs no shared leak check", RequiredBy: "no",

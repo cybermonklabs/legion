@@ -195,8 +195,8 @@ func TestSearchCoverageWithNoEmbedderNamesNoIdentity(t *testing.T) {
 	}
 }
 
-// The coverage report admits whoever search admits: an agent's bearer token and a browser
-// session cookie, and refuses a request with no credential exactly as GET /api/v1/search does.
+// Coverage admits an agent bearer token and a browser session cookie when each can read every
+// project, and refuses a request with no credential.
 func TestSearchCoverageAuthentication(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})

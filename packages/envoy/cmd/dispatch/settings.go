@@ -216,6 +216,7 @@ type settingEntry struct {
 
 // writeSettings writes the table as `envoy-dispatch settings` prints it: {"settings": [...]}, in
 // table order.
+// The settings subcommand connects to no database and opens no listener.
 func writeSettings(w io.Writer) error {
 	rows := settings()
 	entries := make([]settingEntry, len(rows))

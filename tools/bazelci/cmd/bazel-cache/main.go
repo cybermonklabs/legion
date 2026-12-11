@@ -8,13 +8,17 @@
 //     ran or a cache served it, and compares the targets that were not served with a list
 //     (ran.go); with --diff it instead compares the spawn input keys of a baseline run's
 //     invocations with the current run's (ran_diff.go);
+//   - verdict reads one native BEP file and an explicit requested-label file, retaining confirmed
+//     check failures even when later evidence is incomplete (verdict.go);
 //   - bundle collects one invocation's build events, compact log, reports and disk cache into
 //     its results and cache directories with bep.Bundle (bundle.go);
 //   - daily reads the invocation directories of a daily audit-mode run and compares each test
 //     spawn with the entry the cache holds for its inputs (daily.go).
 //
 // Exit codes: 0 done, 1 a failure (for ran --compare or ran --diff, a difference; for daily, a
-// difference or a missing comparison), 2 a usage error.
+// difference or a missing comparison), 2 a usage error. verdict reports PASS, FAIL and INCOMPLETE
+// in JSON and exits 0 for each. Only verdict --follow exits 3 for a confirmed native failure
+// whose marker write failed; other CLI errors are never themselves check verdicts.
 package main
 
 import (
@@ -45,11 +49,18 @@ func (u usageError) Error() string { return u.err.Error() }
 func execute(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	root := newRoot(stdout, stderr)
 	root.SetArgs(args)
-	err := root.ExecuteContext(ctx)
+	return commandStatus(root.ExecuteContext(ctx), stderr)
+}
+
+func commandStatus(err error, stderr io.Writer) int {
 	if err == nil {
 		return 0
 	}
 	fmt.Fprintf(stderr, "bazel-cache: %s\n", plain(err.Error()))
+	var unrecorded *unrecordedFailureError
+	if errors.As(err, &unrecorded) {
+		return 3
+	}
 	var usage usageError
 	if errors.As(err, &usage) {
 		return 2
@@ -70,7 +81,7 @@ func usageArgs(check cobra.PositionalArgs) cobra.PositionalArgs {
 func newRoot(stdout, stderr io.Writer) *cobra.Command {
 	root := &cobra.Command{
 		Use:           "bazel-cache",
-		Short:         "Write a CI run's cache entries into the bucket, read which targets ran, collect an invocation's artifacts, and compare a daily run with the cache",
+		Short:         "Write CI cache entries, read native verdicts and target execution, collect artifacts, and compare a daily run with the cache",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Args:          usageArgs(cobra.NoArgs),
@@ -82,6 +93,6 @@ func newRoot(stdout, stderr io.Writer) *cobra.Command {
 	root.SetErr(stderr)
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 	root.CompletionOptions.DisableDefaultCmd = true
-	root.AddCommand(newUpload(stdout), newRan(stdout), newBundle(stdout), newDaily(stdout))
+	root.AddCommand(newUpload(stdout), newRan(stdout), newVerdict(stdout), newBundle(stdout), newDaily(stdout))
 	return root
 }

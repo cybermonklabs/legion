@@ -18,4 +18,7 @@
 -- the deploy keeps its row and nothing of its work stops.
 --
 -- There is no down file: migrations here are forward-only.
+--
+-- It carries no way back: it adds a nullable column, and a rollback past its release takes no step
+-- for it.
 alter table issues add column released_for_wait_at timestamptz;

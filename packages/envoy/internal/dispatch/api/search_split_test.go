@@ -351,7 +351,7 @@ func searchSplitPrepared(side, shape string, rankFree bool) string {
 func searchSplitBound(t *testing.T, subjects searchSplitSubjects, word searchSplitWord, form searchSplitForm,
 	statement string) (literals, values []string) {
 	t.Helper()
-	arguments := searchQueryArguments(searchParameters{text: word.lexeme, project: form.project, limit: searchDefaultLimit})
+	arguments := searchQueryArguments(searchParameters{text: word.lexeme, project: form.project, limit: searchDefaultLimit, viewer: everyProjectViewer})
 	if statement == searchSplitMeaning {
 		arguments = slices.Concat(arguments[:8], []any{subjects.QueryVector, searchMeaningFloor, subjects.Model}, arguments[8:])
 	}
@@ -621,6 +621,10 @@ func searchSplitLiteral(t *testing.T, value any, vector string) string {
 			return searchSplitVectorVariable
 		}
 		return store.QuoteLiteral(v)
+	case []byte:
+		// Project visibility is JSON bytes. EXECUTE infers jsonb from the statement's
+		// parameter, so quote the JSON as text rather than as PostgreSQL bytea.
+		return store.QuoteLiteral(string(v))
 	case int:
 		return strconv.Itoa(v)
 	case float64:

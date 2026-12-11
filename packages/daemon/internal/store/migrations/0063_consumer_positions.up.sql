@@ -8,6 +8,8 @@
 -- processed_events. The start is the time, not the sequence: a stream that is recreated restarts
 -- its sequences at 1, and a stored sequence would then skip every message until the new stream
 -- reached it. stream_seq is kept for the operator reading this table.
+--
+-- It carries no way back.
 create table consumer_positions (
   consumer text primary key,
   stream_seq bigint not null,

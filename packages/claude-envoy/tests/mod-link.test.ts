@@ -810,7 +810,7 @@ for (const row of commandReplies) {
       if (waited) {
         // Advance after the socket handed out the request, or while the request remains queued.
         jest.advanceTimersByTime(10_000)
-        await turnsUntil(() => routed.replies.length === 1, "the command's waiting reply")
+        await turnsUntil("the command's waiting reply", () => routed.replies.length === 1)
         expect(routed.replies[0]?.result).toMatchObject({
           body: expect.stringContaining(`${row.line.split(" ")[0]} is still running`),
           followUp: false,
@@ -852,7 +852,7 @@ for (const row of commandReplies) {
           break
       }
       const count = waited ? 2 : 1
-      await turnsUntil(() => routed.replies.length === count, "the command's final reply")
+      await turnsUntil("the command's final reply", () => routed.replies.length === count)
       expect(routed.replies[count - 1]).toEqual({
         result: {
           body: row.reply,

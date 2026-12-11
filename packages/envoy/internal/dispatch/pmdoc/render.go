@@ -15,15 +15,23 @@ import (
 // RenderWithBlockOffsets) and the token a read answers beside it (EncodeTokenJSON). A stored
 // rendering is served in place of rendering the document again only while the version that stored
 // it was written by a build standing at this number (docs' TextWithToken), so a change to either
-// raises it and every stored rendering made before it is rendered again. The golden
-// testdata/renderer-version.json holds it beside a hash of the corpus's renderings and one of the
-// corpus's document tokens, and TestRendererVersionGoldenHoldsTheCorpus holds this build to both.
+// raises it and every stored rendering made before it is rendered again. The stamp does not
+// rewrite numbered historical versions. The golden testdata/renderer-version.json holds it beside
+// a hash of the corpus's renderings and one of the corpus's document tokens, and
+// TestRendererVersionGoldenHoldsTheCorpus holds this build to both.
 // A hash also moves when the corpus itself gains or loses a document, which changes nothing a
 // stored rendering holds: that writes the new hash and leaves this number where it is. Only a
 // change to what the renderer writes of a document raises it, whether or not the corpus holds such
 // a document, and a change to the parser can be one: the writer keeps a run's spelling only where
 // the run reads back as written (inlineWithEscapes), so a parser change that moves what a run
 // reads back as moves what the renderer writes of it, and raises this number too.
+//
+// Version 8 writes a carriage return as `&#13;` in a text node outside code, in a link or image
+// title and in an image alt, where earlier versions wrote the character, which a reader that
+// normalizes line endings (LineFeeds) reads as a line feed. It writes a literal backslash as `\\`
+// right before a carriage return in text, right before any control character in a destination and
+// right before white space in a footnote label, each written as a reference, so that the backslash
+// does not escape the reference's `&`.
 //
 // Version 7 writes a hard break before inline HTML in a setext heading as in a paragraph.
 //
@@ -39,7 +47,7 @@ import (
 // Version 4 writes each blank line between two items of a list once; versions 1 and 3 wrote two
 // lines for each blank line they counted there, the first carrying its containers' prefix with the
 // space after it. Version 2 was that change alone, on a build without version 3's.
-const RendererVersion = 7
+const RendererVersion = 8
 
 type renderer struct {
 	b                bytes.Buffer
@@ -71,6 +79,10 @@ type renderer struct {
 	// openers is each text `<` the inline run being written wrote as it is (angleOpener), and
 	// escapedOpeners those of them its writing again escapes (writeInlineRun).
 	openers, escapedOpeners []angleOpener
+	// segments records cuts and spellings while a run is searched or written by segments.
+	segments *runSegments
+	// markRuns records delimiter runs beside text for the first writing's flanking check.
+	markRuns []markRun
 	// footnoteLineAt is where the last footnote definition's first line begins in the markdown,
 	// and footnoteLabel is its label as written, so that the line is read after a reference to it.
 	footnoteLineAt int
@@ -455,9 +467,9 @@ func (r *renderer) block(n *Node, prefix string) {
 		label := attrsOf[FootnoteAttrs](n.Attrs.Core).Label.Value()
 		r.footnoteLineAt, r.footnoteLabel = r.b.Len(), escapeFootnoteLabel(label)
 		if r.definitionOpensOnALaterLine() {
-			r.writeSyntax("[^" + escapeFootnoteLabel(label) + "]:\n" + prefix + definitionIndent)
+			r.writeSyntax("[^" + r.footnoteLabel + "]:\n" + prefix + definitionIndent)
 		} else {
-			r.writeSyntax("[^" + escapeFootnoteLabel(label) + "]: ")
+			r.writeSyntax("[^" + r.footnoteLabel + "]: ")
 		}
 		// The browser editor's parser reads the lines of a definition a list item holds as the
 		// item's, so in a tight item a blank line between two of its blocks would spread the item.
@@ -694,8 +706,9 @@ func opensWithEmptyParagraph(item *Node) bool {
 // ends in a paragraph a lazy line continues (blockEndsInParagraph), would be read as that
 // paragraph's own text - a paragraph taken into the quote before it, a list that interrupts no
 // paragraph read as text, an empty item's marker read as a setext underline. The item then reads
-// back spread, which a write refuses (RefuseMisreadDocument) and a rendering with no read-back -
-// a delete op, settlement - would otherwise store as a document holding less than it was given.
+// back spread. Whole-document writes refuse a tree that still holds the item tight
+// (RefuseMisreadDocument); an edit takes that spread before its stored text is judged
+// (SettleDerived, RefuseMisreadStored), while settlement stores its rendering unjudged.
 func (r *renderer) itemBlocks(blocks []*Node, spread bool, prefix, indent string, firstRule bool) {
 	otherMarkers := otherListMarkers(blocks)
 	for index, child := range blocks {
@@ -944,13 +957,13 @@ func escapeImageSource(src string, escapePipes bool) string {
 }
 
 // escapeDestination writes href as a destination that both readers, which decode a destination's
-// escapes and character references, read back as href: a backslash before ASCII punctuation or
-// ending href, which would escape what follows it, is escaped, an ampersand where it would open a
-// character reference (characterReferenceAt) is written as ampersand, an ASCII control character
-// (asciiControl), which ends a destination or is none to the engine's parser, is written as its
-// numeric reference, and a pipe in a table cell is escaped. An href holding a space or a
-// parenthesis is written between angle brackets, a `<` or `>` in it escaped; any other is written
-// bare, a `<` opening it escaped.
+// escapes and character references, read back as href: a backslash before ASCII punctuation,
+// before a character written as a reference or ending href, which would escape what follows it
+// (a reference by its `&`), is escaped, an ampersand where it would open a character reference
+// (characterReferenceAt) is written as ampersand, an ASCII control character (asciiControl), which
+// ends a destination or is none to the engine's parser, is written as its numeric reference, and
+// a pipe in a table cell is escaped. An href holding a space or a parenthesis is written between
+// angle brackets, a `<` or `>` in it escaped; any other is written bare, a `<` opening it escaped.
 func escapeDestination(href string, escapePipes bool, ampersand string) string {
 	angle := strings.ContainsAny(href, " ()")
 	var written strings.Builder
@@ -961,7 +974,7 @@ func escapeDestination(href string, escapePipes bool, ampersand string) string {
 	for index := range len(href) {
 		char := href[index]
 		switch {
-		case char == '\\' && (index+1 == len(href) || isASCIIPunctuation(href[index+1])),
+		case char == '\\' && (index+1 == len(href) || isASCIIPunctuation(href[index+1]) || asciiControl(rune(href[index+1]))),
 			char == '|' && escapePipes,
 			char == '<' && (angle || index == 0),
 			char == '>' && angle:
@@ -990,7 +1003,8 @@ func asciiControl(char rune) bool {
 // titleSuffix writes a link or image title, quoted, so that the browser editor's parser, which
 // decodes a title's escapes and character references, reads it back: a backslash and a quote are
 // escaped, an ampersand only where it would open a character reference (characterReferenceAt),
-// and in a table a pipe as well.
+// and in a table a pipe as well. A carriage return, which a reader that normalizes line endings
+// (LineFeeds) reads as a line feed, is written as its reference `&#13;`.
 func titleSuffix(title string, escapePipes bool) string {
 	if title == "" {
 		return ""
@@ -1007,6 +1021,9 @@ func titleSuffix(title string, escapePipes bool) string {
 			if _, _, ok := characterReferenceAt(title, index); ok {
 				written.WriteByte('\\')
 			}
+		case char == '\r':
+			written.WriteString("&#13;")
+			continue
 		}
 		written.WriteByte(char)
 	}
@@ -1030,9 +1047,10 @@ func escapeTableHTMLPipes(value string, escapePipes bool) string {
 
 // escapeFootnoteLabel writes label so that the browser editor's parser, which decodes a label's
 // escapes and character references, reads it back: a bracket, a pipe, and a backslash before ASCII
-// punctuation or at the label's end are escaped, an ampersand only where it opens a run shaped as a
-// character reference (characterReferenceLength), and white space, which no label holds as written,
-// is a numeric character reference.
+// punctuation, before white space or at the label's end are escaped, an ampersand only where it
+// opens a run shaped as a character reference (characterReferenceLength), and white space, which
+// no label holds as written, is a numeric character reference, whose `&` a backslash right before
+// it would escape.
 // A label that reads back as written stays as it is.
 func escapeFootnoteLabel(label string) string {
 	var written strings.Builder
@@ -1041,7 +1059,7 @@ func escapeFootnoteLabel(label string) string {
 		switch {
 		case char == '[' || char == ']' || char == '|':
 			written.WriteByte('\\')
-		case char == '\\' && (index+1 == len(label) || isASCIIPunctuation(label[index+1])):
+		case char == '\\' && (index+1 == len(label) || isASCIIPunctuation(label[index+1]) || unicode.IsSpace(firstRune(label[index+1:]))):
 			written.WriteByte('\\')
 		case char == '&' && characterReferenceLength(label, index) > 0:
 			written.WriteByte('\\')
@@ -1076,8 +1094,9 @@ func hardBreaksAsSpaces(nodes []*Node) []*Node {
 
 // asWritten is doc as its markdown writes it: without the marks the rendering does not write
 // (renderedMarkTypes) and with adjacent text runs under equal marks merged (writtenTree, which is
-// what StripAnchorMarks copies), with each line break its textblocks hold in the one form markdown
-// carries, and with each U+0000 as U+FFFD (nulsWrittenTree). The U+0000s are written last, once
+// what StripAnchorMarks copies), merging marks that differ only in an unwritten marker,
+// with each line break its textblocks hold in the one form markdown carries,
+// and with each U+0000 as U+FFFD (nulsWrittenTree). The U+0000s are written last, once
 // every merge is decided, so each decision is taken on the values as they are: two runs whose
 // links differ only in a U+0000 and a U+FFFD stay two runs. The browser editor holds two more line
 // breaks. A soft line break it keeps from a paste (a hard break with isInline) it draws as a
@@ -1092,7 +1111,7 @@ func hardBreaksAsSpaces(nodes []*Node) []*Node {
 // document with no anchor mark, no line break to rewrite and no U+0000 is doc itself. What it
 // returns is only read.
 func asWritten(doc *Node) *Node {
-	return nulsWrittenTree(writtenTree(doc, true))
+	return nulsWrittenTree(writtenTree(doc, true, true))
 }
 
 // writtenTree is node as asWritten writes it but for the U+0000s under it, which nulsWrittenTree
@@ -1100,9 +1119,11 @@ func asWritten(doc *Node) *Node {
 // written otherwise. lineBreaks is whether a paragraph or heading at or under node has its line
 // breaks written (writtenLineBreaks): not under a textblock or a code block, and under none of
 // them for StripAnchorMarks, which copies what it gives with lineBreaks false.
-func writtenTree(node *Node, lineBreaks bool) *Node {
+// alike also merges runs whose marks differ only in unwritten attributes.
+// StripAnchorMarks leaves those distinct because its result is a tree a write keeps.
+func writtenTree(node *Node, lineBreaks, alike bool) *Node {
 	marks, marksKept := renderedMarks(node.Marks)
-	children, childrenKept := childrenAsWritten(node, lineBreaks)
+	children, childrenKept := childrenAsWritten(node, lineBreaks, alike)
 	if marksKept && childrenKept {
 		return node
 	}
@@ -1138,7 +1159,7 @@ func renderedMarks(marks []Mark) ([]Mark, bool) {
 // Nothing here writes a U+0000, which nulsWrittenTree writes after every one of these decisions is
 // taken, so each is taken on the values as they are: two runs whose links differ only in a U+0000
 // and a U+FFFD stay two runs.
-func childrenAsWritten(node *Node, lineBreaks bool) ([]*Node, bool) {
+func childrenAsWritten(node *Node, lineBreaks, alike bool) ([]*Node, bool) {
 	textblock := lineBreaks && (node.Type == "paragraph" || node.Type == "heading")
 	childLineBreaks := lineBreaks && !textblock && node.Type != "code_block"
 	children := node.Children
@@ -1147,14 +1168,15 @@ func childrenAsWritten(node *Node, lineBreaks bool) ([]*Node, bool) {
 	var out []*Node
 	merged := false
 	for index, child := range children {
-		clean := writtenTree(child, childLineBreaks)
+		clean := writtenTree(child, childLineBreaks, alike)
 		var previous *Node
 		if out != nil {
 			previous = out[len(out)-1]
 		} else if index > 0 {
 			previous = children[index-1]
 		}
-		mergeable := previous != nil && previous.Type == "text" && clean.Type == "text" && marksEqual(previous.Marks, clean.Marks)
+		mergeable := previous != nil && previous.Type == "text" && clean.Type == "text" &&
+			(marksEqual(previous.Marks, clean.Marks) || alike && sameWrittenMarks(previous.Marks, clean.Marks))
 		if mergeable && merged {
 			previous.Text += clean.Text
 			continue

@@ -3,7 +3,6 @@
 //.github/ci/jobs:dispatch_two_builds_go_steps
 //.github/scripts:check_biome_tree_test
 //.github/scripts:check_playwright_version_test
-//.github/scripts:ci_citations_test
 //.github/scripts:ci_router_carry_test
 //.github/scripts:ci_router_outputs_test
 //.github/scripts:go_test_step_expansion_test

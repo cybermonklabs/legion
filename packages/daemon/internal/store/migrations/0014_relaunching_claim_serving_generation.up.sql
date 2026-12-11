@@ -19,6 +19,8 @@
 -- relaunch whose task was refused unread) cannot be told apart from one 0012 missed. No Go daemon
 -- database has lived past 0012 before this migration, so both run together everywhere it applies;
 -- a database that did would need its serving runs set by hand.
+--
+-- It carries no way back.
 update claims c
 set serving_generation = i.generation
 from issues i

@@ -24,9 +24,12 @@ Change the source and regenerate; never edit these by hand.
   envelope), `internal/contracts/generated.go` (its aliases and every shared constant),
   `internal/contracts/dispatch_tool_*_generated.go` (one per `src/dispatch-tools.ts` tool)
   and `dispatch_tools_head_generated.go` (the first tool; each entry links to its successor),
-  `internal/dispatch/pmdoc/schema_generated.go` (from `schemas/block-schema.schema.json`) and
+  `internal/dispatch/pmdoc/schema_generated.go` (from `schemas/block-schema.schema.json`),
   `internal/dispatch/text/dashboard-pages.json` (a copy of `src/dashboard-pages.json`, which the
-  server embeds), and here `src/block-schema.generated.ts`.
+  server embeds) and `internal/dispatch/api/issue_tree_history_fields_generated_test.go` (the
+  inventory of the issue tree's members at a stored version, from
+  `src/dispatch-api-history-absent.ts`, which only the api package's tests compile), and here
+  `src/block-schema.generated.ts`.
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
 - `schemas/dispatch-openapi/` (`/api/v1`) and `schemas/dispatch-openapi-v2/` (`/api/v2`)

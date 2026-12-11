@@ -24,6 +24,7 @@ func issueCountStatement(statement string) bool {
 // counts among them. The read with no form is the control: it sends the count statement and
 // answers the count, which the fixture's citing issue makes more than zero, so the check of the
 // statements would see one sent.
+// Executed SET command tags also catch a trailing setting that no later plan can expose.
 func TestTheIssueReadForNoCountSendsNoCountStatement(t *testing.T) {
 	t.Parallel()
 	counter := &roundTrips{}
@@ -34,11 +35,18 @@ func TestTheIssueReadForNoCountSendsNoCountStatement(t *testing.T) {
 
 	counted := countedGet(t, handler, path)
 	_, countedStatements := counter.takeBatched()
+	countedSettings := counter.takeSetCommands()
 	uncounted := countedGet(t, handler, path+"?referenced_by_count=none")
 	_, uncountedStatements := counter.takeBatched()
+	uncountedSettings := counter.takeSetCommands()
 	if counted.Code != http.StatusOK || uncounted.Code != http.StatusOK {
 		t.Fatalf("read the issue: status %d with no form and %d with none: %s %s",
 			counted.Code, uncounted.Code, counted.Body.String(), uncounted.Body.String())
+	}
+	t.Logf("executed SET command tags: counted=%d no-count=%d", countedSettings, uncountedSettings)
+	if countedSettings != 2 || uncountedSettings != 0 {
+		t.Errorf("the counted read ran %d SET commands and the no-count read ran %d; want 2 and 0",
+			countedSettings, uncountedSettings)
 	}
 	if !slices.ContainsFunc(countedStatements, issueCountStatement) {
 		t.Fatalf("the read with no form sent no count of the issue's backlinks, so this check cannot see one: %v",

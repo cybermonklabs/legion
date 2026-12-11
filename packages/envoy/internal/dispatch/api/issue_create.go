@@ -715,8 +715,9 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if advice != nil && input.Spec != nil && strings.TrimSpace(*input.Spec) != "" {
 		advice.documentBlocks = documentBlocksFor(documentReadBack, markdown)
 	}
-	// The check runs after the write commits. Its result rides the advice even if the advice read fails.
-	suggestions := s.relatedCheck(r.Context(), relatedInput{
+	// The check runs after the write commits, for the caller's own access (relatedCheckOf). Its
+	// result rides the advice even if the advice read fails.
+	suggestions := s.relatedCheckOf(r, relatedInput{
 		project: input.Project,
 		text:    input.Title + "\n" + markdown,
 		title:   input.Title,

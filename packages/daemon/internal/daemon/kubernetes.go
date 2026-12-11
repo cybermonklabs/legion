@@ -451,6 +451,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		IssuePodsActPercentSet:  k.MemoryGuard.IssuePodsActPercentSet,
 		ControllerMemoryGuard:   launcherMemoryGuard(k.MemoryGuard.ControllerPod),
 		LeakCheckSetting:        cfg.LeakCheck,
+		PrepushRepositories:     cfg.PrepushRepositories,
 		GitHubSessionRESTBudget: cfg.GitHubSessionRESTBudget,
 		Contracts:               sandboxContracts(),
 		BootTimeout:             cfg.WorkerBootTimeout,

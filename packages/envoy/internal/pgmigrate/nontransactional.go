@@ -141,14 +141,14 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // leaves both as the session has them. Each takes its value whatever the session, a connection
 // option or a database default set.
 // Each setting it sets, nine for a build and seven for a drop, is read first and given its value
-// back on return, under diagnosisCleanupTimeout on l's Clock, so a caller that pinned the session
-// before it (PinSession) has the pinned values on return too, lock_timeout at l's Timeout among
-// them, whatever code the statement ran set. The same lock watch diagnoses failures, the
-// leftover's drop's as well as the statement's, reading every watchInterval of l's
-// IndexBuildTimeout, and a timed-out wait of either comes back as a *LockTimeoutError naming that
-// bound, which RetryLockTimeouts finds and tries again within the run's budget: a wait that timed
-// out after IndexBuildLockTimeout has spent more than LockTimeoutRetryBudget, so the next start
-// runs the migration again. signIn has Exec's meaning.
+// back on return, under diagnosisCleanupTimeout on l's Clock, or by l's Deadline where it is set,
+// so a caller that pinned the session before it (PinSession) has the pinned values on return too,
+// lock_timeout at l's Timeout among them, whatever code the statement ran set. The same lock watch
+// diagnoses failures, the leftover's drop's as well as the statement's, reading every
+// watchInterval of l's IndexBuildTimeout, and a timed-out wait of either comes back as a
+// *LockTimeoutError naming that bound, which RetryLockTimeouts finds and tries again within the
+// run's budget: a wait that timed out after IndexBuildLockTimeout has spent more than
+// LockTimeoutRetryBudget, so the next start runs the migration again. signIn has Exec's meaning.
 // A Timeout or IndexBuildTimeout that Postgres cannot take (timeoutRefusal) is refused first,
 // before the settings are read, the session is pinned, a leftover is dropped or a watch starts, so
 // the session is left as it was found and nothing is built or dropped.
@@ -186,7 +186,7 @@ func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 		return fmt.Errorf("migration %s: read session settings: %w", migration.Name, err)
 	}
 	defer func() {
-		cleanup, cancel := l.clock().WithTimeout(context.WithoutCancel(ctx), diagnosisCleanupTimeout)
+		cleanup, cancel := l.Deadline.WithTimeout(l.clock(), context.WithoutCancel(ctx), diagnosisCleanupTimeout)
 		defer cancel()
 		// session_authorization and role go back first, each as its own statement and in the order
 		// resetSettings lists them: setting session_authorization ends a SET ROLE, and a single

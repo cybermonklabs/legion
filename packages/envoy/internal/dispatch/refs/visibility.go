@@ -673,6 +673,12 @@ func VisibleKindRow(kind, alias, param string) string {
 		` and ` + notStaleOfLiteralKind(kind, alias+`.id`) + `)`
 }
 
+// rowAloneRefuses reports whether a kind's visibility can be decided from its node row alone.
+func rowAloneRefuses(kind string) bool {
+	_, held := nodeRegistry[kind]
+	return held && !slices.Contains(standingKinds, kind)
+}
+
 // MayBeRefusedRow is the test that a `graph_nodes` row a read holds is of a node VisibleKindRow
 // can refuse at all. For a kind that is not standing it is that the node's visibility is not
 // project: VisibleKindRow refuses such a node only where it is reserved for its author
@@ -684,10 +690,30 @@ func VisibleKindRow(kind, alias, param string) string {
 // whatever its visibility (notStaleOfLiteralKind), and a kind the registry does not hold is
 // refused whole, so for either it answers true: every node of it may be refused.
 func MayBeRefusedRow(kind, alias string) string {
-	if _, held := nodeRegistry[kind]; !held || slices.Contains(standingKinds, kind) {
+	if !rowAloneRefuses(kind) {
 		return "true"
 	}
 	return VisibilityMarker + kind + ` */` + alias + `.visibility <> '` + graphstore.VisibilityProject + `'`
+}
+
+// unhiddenKind is VisibleKind's predicate of kind at address, read off graph_nodes_hidden, the
+// store's rows that MayBeRefusedRow keeps, rather than off the node's own row: true unless the
+// store holds a row of the node that MayBeRefusedRow keeps and VisibleKindRow refuses. VisibleKind
+// refuses a node of a kind that is not standing only where its row reserves it for an author the
+// reader is not, and every such row is one MayBeRefusedRow keeps, so the two answer alike for every
+// node, one the store holds no row for among them. Each test reads that small index, where
+// VisibleKind's reads the store's primary key and a page of its heap. Closure binds this for every
+// single-kind visibility test in both reference statements, including tests of the issue's own
+// content, link target blocks and their asks, and source blocks from other issues. A standing kind,
+// whose stale nodes are refused whatever their visibility, and a kind the registry does not hold,
+// which is refused whole, are each VisibleKind's, since MayBeRefusedRow keeps every row of them.
+func unhiddenKind(kind, address, param string) string {
+	if !rowAloneRefuses(kind) {
+		return VisibleKind(kind, address, param)
+	}
+	const alias = "hidden_node"
+	return `not exists (select 1 from graph_nodes ` + alias + ` where ` + alias + `.kind = '` + StoredKindOf(kind) + `' and ` +
+		alias + `.id = ` + address + ` and ` + MayBeRefusedRow(kind, alias) + ` and not ` + VisibleKindRow(kind, alias, param) + `)`
 }
 
 // visibleHeldRow is the body both of those render: the row itself says whether the acting
@@ -771,7 +797,7 @@ func authorOnlyGate(kindExpr, idExpr, visible string) string {
 // which holds its node to not stale (notStaleOfLiteralKind): every standing kind is one the store
 // admits `author` for, and this keeps that test bound should one ever not be.
 func gateKeeps(kind string) bool {
-	if _, held := nodeRegistry[kind]; !held || slices.Contains(standingKinds, kind) {
+	if !rowAloneRefuses(kind) {
 		return true
 	}
 	stored := StoredKindOf(kind)

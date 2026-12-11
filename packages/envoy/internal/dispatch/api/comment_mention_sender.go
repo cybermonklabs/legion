@@ -7,7 +7,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -35,28 +37,22 @@ const mentionReleaseTimeout = 5 * time.Second
 // mentionOrderRetryFirst and mentionOrderRetryMax pace a lane whose head send waits for an earlier
 // event of its comment's owner (mentionHeldForOrder): the lane is parked, with no goroutine on
 // it, and ready again after mentionOrderRetryFirst, a wait that doubles at each park of the same
-// send up to mentionOrderRetryMax. The first is short because the outbox publishes an event some
-// milliseconds after it commits, so a comment written directly after another event of its issue
-// usually waits one retry. The longest is the outbox's own wait before it reads a copy it holds
-// for a mention again (mentionPendingDelay in internal/dispatch/outbox): a lane parked through an
-// outage reads once each two seconds. Nothing bounds the parks themselves: a bound would let the
-// send pass the earlier event, and the wait ends when the outbox sends that event, as the
-// outbox's own later sends of the owner wait for it.
+// send up to mentionOrderRetryMax (mentionOrderRetry). The first is short because the outbox
+// publishes an event some milliseconds after it commits, so a comment written directly after
+// another event of its issue usually waits one retry. The longest is the outbox's own wait before
+// it reads a copy it holds for a mention again (mentionPendingDelay in internal/dispatch/outbox):
+// a lane parked through an outage reads once each two seconds. Nothing bounds the parks
+// themselves: a bound would let the send pass the earlier event, and the wait ends when the outbox
+// sends that event, as the outbox's own later sends of the owner wait for it.
 const (
 	mentionOrderRetryFirst = 50 * time.Millisecond
 	mentionOrderRetryMax   = 2 * time.Second
 )
 
 // mentionOrderRetry is how long a lane parks after its head send waited for an earlier event the
-// parks'th time: mentionOrderRetryFirst doubled for each park before it, at most
-// mentionOrderRetryMax.
-func mentionOrderRetry(parks int) time.Duration {
-	delay := mentionOrderRetryFirst
-	for park := 1; park < parks && delay < mentionOrderRetryMax; park++ {
-		delay *= 2
-	}
-	return min(delay, mentionOrderRetryMax)
-}
+// parks'th time, read by attempt (Ceiling(parks)): mentionOrderRetryFirst doubled for each park
+// before it, at most mentionOrderRetryMax.
+var mentionOrderRetry = retry.Backoff{Base: mentionOrderRetryFirst, Cap: mentionOrderRetryMax}
 
 // mentionSend is one comment mention for the mention sender to deliver.
 type mentionSend struct {
@@ -291,10 +287,13 @@ type mentionSender struct {
 	// what capacity bounds, so a send in flight keeps its place, a send that must wait always has
 	// room to park (park), and the owner's later sends never pass it.
 	held map[mentionKey]mentionClaimState
-	// closed is set by wait; nothing starts after it, and stopped is closed with it.
-	closed  bool
+	// stopped is closed once, by the first wait, as it stops work; keepClaims ends on it.
 	stopped chan struct{}
-	done    sync.WaitGroup
+	// work counts the claim keeper (keepClaims) and each lane worker (serve) from before its
+	// goroutine starts until it returns. wait stops it under mu, which every lane worker's start
+	// holds, so no worker starts after. A queued send is not counted: once the sender stopped a
+	// worker leaves the sends still in its lane (next), and wait gives back their claims.
+	work duty.Work
 }
 
 // startMentionSender builds the server's mention sender (register), which sends on the server's
@@ -347,8 +346,7 @@ func newMentionSenderOn(
 		held: map[mentionKey]mentionClaimState{}, stopped: make(chan struct{}),
 	}
 	m.after = func(delay time.Duration, f func()) { m.sendClock().AfterFunc(delay, f) }
-	m.done.Add(1)
-	go m.keepClaims(refreshes)
+	m.work.Go(func() { m.keepClaims(refreshes) })
 	return m
 }
 
@@ -373,7 +371,7 @@ func (m *mentionSender) log() *slog.Logger {
 
 // stoppedLocked reports whether the sender starts nothing more: the lifetime ended, or wait ran.
 func (m *mentionSender) stoppedLocked() bool {
-	return m.closed || m.lifetime.Err() != nil
+	return m.work.Stopped() || m.lifetime.Err() != nil
 }
 
 // enqueue queues one send behind the earlier sends of its lane. A send refused - the sender has
@@ -439,9 +437,10 @@ func (m *mentionSender) queueLocked(item mentionSend) (queued, full bool) {
 	switch {
 	case scheduled:
 	case m.serving < mentionSendLanes:
+		// stoppedLocked above read the stop under mu, which wait's Stop also holds, so this Go is
+		// not refused.
 		m.serving++
-		m.done.Add(1)
-		go m.serve(lane)
+		m.work.Go(func() { m.serve(lane) })
 	default:
 		m.ready = append(m.ready, lane)
 	}
@@ -460,7 +459,6 @@ func (m *mentionSender) queueLocked(item mentionSend) (queued, full bool) {
 // and a parked lane's timer is pending exactly while no goroutine is on it. A send that leaves a
 // held lane past heldWarnAfter with no WARN logged for it logs its WARN as it goes (reportLate).
 func (m *mentionSender) serve(lane laneKey) {
-	defer m.done.Done()
 	// givenUp starts the timer of the lane this goroutine parked and gives up, once it has.
 	var givenUp func()
 	for {
@@ -607,7 +605,7 @@ func (m *mentionSender) park(lane laneKey, item mentionSend, claimed, waited boo
 	if waited && item.heldSince.IsZero() {
 		item.heldSince = now
 	}
-	delay = mentionOrderRetry(item.parks)
+	delay = mentionOrderRetry.Ceiling(item.parks)
 	owner := item.owner()
 	held = heldLane(lane, owner)
 	m.mu.Lock()
@@ -671,9 +669,10 @@ func (m *mentionSender) unpark(lane laneKey) {
 		return
 	}
 	if m.serving < mentionSendLanes {
+		// stoppedLocked above read the stop under mu, which wait's Stop also holds, so this Go is
+		// not refused.
 		m.serving++
-		m.done.Add(1)
-		go m.serve(lane)
+		m.work.Go(func() { m.serve(lane) })
 		return
 	}
 	m.ready = append(m.ready, lane)
@@ -689,12 +688,12 @@ func (m *mentionSender) unpark(lane laneKey) {
 // before the pool closes.
 func (m *mentionSender) wait() {
 	m.mu.Lock()
-	if !m.closed {
-		m.closed = true
+	if !m.work.Stopped() {
+		m.work.Stop()
 		close(m.stopped)
 	}
 	m.mu.Unlock()
-	m.done.Wait()
+	m.work.Wait()
 	// No goroutine serves a lane now and nothing more is queued, so what is left is final.
 	m.mu.Lock()
 	unstarted := make([]mentionClaim, 0, len(m.held))

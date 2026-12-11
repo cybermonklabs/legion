@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"reflect"
-	"strings"
 	"testing"
 )
 
@@ -50,10 +49,6 @@ func TestTheClaimsStartingTimeComesNullAndItsWayBackTakesItOff(t *testing.T) {
 	execAll(t, store, `update claims set starting_since = now()`)
 
 	block := wayBackOf(t, claimStartingSinceVersion, claimStartingSinceRelease)
-	if lines := strings.Split(block, "\n"); len(lines) < 2 || lines[0] != "begin;" || lines[len(lines)-1] != "commit;" {
-		t.Fatalf("the way back of %s opens with %q and closes with %q, want begin; and commit;: its statements must run as one transaction",
-			claimStartingSinceRelease, lines[0], lines[len(lines)-1])
-	}
 	const gone = column + `
 		union all select count(*)::text from schema_version where version = $1
 		union all select token || ' ' || state from claims`
