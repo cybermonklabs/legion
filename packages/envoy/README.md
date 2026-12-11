@@ -177,20 +177,27 @@ entry. With the variable unset, each call generates its own.
 questions for Dispatch: `POST /v1/conflicts` asks whether landing a pull request's head, on top of
 the layer below it in a stack, adds a conflict to another pull request's head, by the method of
 `.github/scripts/priority-conflicts.sh` at `MethodVersion`; `POST /v1/forward-merges` asks
-whether a head's new commits only merge the base in, each one a merge whose other parents the base
-holds; `GET /livez` answers while it serves. A request carries at most 64 questions or pairs, and
+whether a head's new commits only merge the base in; `GET /livez` answers while it serves.
+A request carries at most 64 questions or pairs, and
 the Go client sends any number of forward-merge pairs 64 at a time; a repository that is not
 `<owner>/<name>` in GitHub's characters, or a commit that is not a full 40-digit SHA, is refused
 `400` before any git runs.
 Dispatch's `GET /api/v2/repositories/{owner}/{repo}/forward-merge` route shares the same production `conflicts.Client` instance as the merge window evaluator to answer one pair against a freshly resolved base branch commit.
 
+For each forward-merge pair, both rules require `from` to be an ancestor of `to`.
+They examine the commits reachable from `to` that neither `from` nor `base` reaches (`git rev-list from..to ^base`).
+Each commit must have exactly two parents, at least one of which `base` reaches, in either parent position.
+`forward_merge_only` is true only when every re-merge of those parents is clean and writes the commit's recorded tree.
+`base_merges_only` also accepts two-parent base merges whose parents conflict when re-merged.
+Both rules reject ordinary commits, clean merges with an edited tree, and merges of three or more parents.
+
 A forward-merge request may carry `deadline`, an RFC 3339 time when its caller stops waiting.
 For a future deadline, the worker returns all completed pairs five seconds before it, or sooner if every pair has finished.
 It responds immediately if fewer than five seconds remain.
-Each unfinished pair gets an error naming the deadline, with `forward_merge_only` false and `conflict_merges` null.
+Each unfinished pair gets an error naming the deadline, with both `forward_merge_only` and `base_merges_only` false and `conflict_merges` null.
 The worker cancels the remaining pair work, which stops at its next cancellation point; a stopped re-merge keeps no verdict.
 A request with no deadline, or one already past, waits for every pair as before.
-An older worker ignores the new field.
+A worker built before `deadline` was added ignores it.
 The Go client sends its context's deadline and retains completed requests' answers.
 Each pair in a failed, malformed-length or unsent request gets an error answer, and the client returns the combined error beside the answers.
 The worker kills a git command when its context ends.
