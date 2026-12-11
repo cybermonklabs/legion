@@ -1,12 +1,3 @@
-// A run that started before the release of the retro beside the merge keeps the retro before the
-// merge, and every run that starts after it walks the retro beside the merge. The store is the one
-// the release before leaves: every embedded migration but the ones that release lacks
-// (retroLineLacks: the one that keeps the line on the run's record, the cap prompt's of the same
-// release and the two of the release that runs the tester and the reviewer together, which ships
-// after it), applied by hand, and the record of three issues on the default steps written in that
-// schema's columns with plain SQL. The branch's own migrations then run on it, as a deploy runs
-// them, and the whole daemon of the branch boots on it (stepRecordsRig's boot) over the real
-// Dispatch of this package's tests.
 package daemon
 
 import (
@@ -31,14 +22,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// retroLineLacks ends the name of each migration the release before the retro beside the merge
-// does not hold: the one that keeps on each run's record the line the run walks, the first one of
-// that release, and the cap prompt's, which ships with it, and the two of the release that runs the
-// tester and the reviewer together, which ships after it. Each is found by its name rather than
-// its number, and left out by name, not below a number: all but the cap prompt's stand below
-// migrations the release before holds, as 20261201090000 stands below
-// 20261204000500_stacked_merge_snapshots.
-var retroLineLacks = []string{"_run_retro_beside_merge.up.sql", "_cap_prompt.up.sql", "_plan_step_together.up.sql", "_join_reports.up.sql"}
+// Leave drop_outbox_kinds pending because the withheld cap_prompt migration
+// inserts into outbox_kinds during the upgrade. Leave migrations out by name, not by a version
+// cutoff: run_retro_beside_merge stands below 20261204000500_stacked_merge_snapshots, which the
+// seeded store holds.
+var retroLineLacks = []string{"_run_retro_beside_merge.up.sql", "_cap_prompt.up.sql", "_drop_outbox_kinds.up.sql", "_plan_step_together.up.sql", "_join_reports.up.sql"}
 
 // retroLineTitles is the title of each issue of the run: the three the release before left, then
 // the one admitted after the boot. Dispatch refuses a title that is a near copy of an open one's
@@ -158,11 +146,6 @@ func (r *retroLineRig) walkBesideTheMerge(issue string, rating record.PlanRating
 	r.merge()
 }
 
-// newRetroLineRig is the store the release before the retro beside the merge leaves (storeBefore,
-// every embedded migration but retroLineLacks), seeded with a, b and c (seedInFlight,
-// seedDefaultRun) and the start of b's retro (queueRetroStart), migrated to the branch's schema,
-// with the daemon booted on it at the real Dispatch of this package's tests, and each issue's
-// recorded claims resumed in their sessions.
 func newRetroLineRig(t *testing.T) *retroLineRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
