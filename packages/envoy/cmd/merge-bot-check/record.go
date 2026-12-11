@@ -140,6 +140,7 @@ type pullRequest struct {
 	CreatedAt      time.Time  `json:"created_at"`
 	MergedAt       *time.Time `json:"merged_at"`
 	MergeCommitSHA string     `json:"merge_commit_sha"`
+	EnqueueCheck   *checkRun  `json:"enqueue_check,omitempty"`
 }
 
 type checkRun struct {
@@ -147,6 +148,10 @@ type checkRun struct {
 	Name        string    `json:"name"`
 	Conclusion  string    `json:"conclusion"`
 	CompletedAt time.Time `json:"completed_at"`
+	HeadSHA     string    `json:"head_sha"`
+	App         struct {
+		ID int64 `json:"id"`
+	} `json:"app"`
 }
 
 type measuredGroup struct {

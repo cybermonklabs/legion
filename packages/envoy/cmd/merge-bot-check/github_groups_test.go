@@ -22,6 +22,9 @@ func TestGithubGroupsFromFile(t *testing.T) {
 		{"groups-with-no-merge-queue-settings", 3, "merge queue"},
 		{"missing-earlier-groups", 3, "earlier"},
 		{"wrong-grouping-strategy", 1, "HEADGREEN"},
+		{"missing-enqueue-identity", 3, "enqueue App"},
+		{"wrong-enqueue-app", 3, "#10"},
+		{"wrong-enqueue-check-head", 3, "#10"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
