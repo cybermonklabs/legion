@@ -53,11 +53,13 @@ A client whose requests, start, bucket reads, core subscriptions and stored writ
 With a test give-up, `answered` samples the time left once for its request wait, start guard, bucket-read bound and core subscription-confirmation wait.
 Each later call reuses that duration, so it can run past the original give-up.
 It also supplies an acknowledgement fake whose moment stands still, wrapped by `movedAtTheGiveUp` (`bus.MovedAtTheGiveUp`).
+It also supplies a pull fake of its own whose moment stands still, wrapped by `movedAtTheGiveUp`, on which a session consumer pull times its stall.
 At the give-up, `movedAtTheGiveUp` marks the test failed.
-It then moves that fake through the deadlines armed on it at that moment, up to the last one.
-This ends stored acknowledgement waits that are pending on that fake.
+It then moves each fake through the deadlines armed on it at that moment, up to the last one.
+This ends stored acknowledgement waits that are pending on the acknowledgement fake.
+It also ends a pull's stall wait that is pending on the pull fake.
 With no deadline armed, it moves nothing.
-Under `-timeout 0`, `answered` sets none of these options, so the client keeps the bus's waits, guard and acknowledgement clock.
+Under `-timeout 0`, `answered` sets none of these options, so the client keeps the bus's waits, guard and acknowledgement clock, and the real pull clock.
 
 `WithCoreSendAnswerWait` sets only one client's subscription-confirmation flush wait in `sendCore`, in place of `coreSendAnswerWait`'s two seconds.
 Zero or less keeps two seconds.

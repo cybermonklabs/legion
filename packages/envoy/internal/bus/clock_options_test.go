@@ -1051,13 +1051,20 @@ const shortReconnectWait = 20 * time.Millisecond
 // real clock. A row that needs a stored write answered calls PublishWithin or
 // PublishReportingDuplicateWithin on testwait.Context instead, and a core row that needs its
 // publish confirmed gives the client a fake that movedAtTheGiveUp wraps (WithClock).
+// The pull clock (WithPullClock) is a second such fake, apart from the acknowledgement clock. Each
+// session consumer pull of the client times its stall, twice sessionPullHeartbeat, on it
+// (SessionPull.take), so a pull whose heartbeats a loaded machine delays is not called stalled
+// before the give-up, where movedAtTheGiveUp fails the row and then fires the stall.
 // Under -timeout 0, whose waits have no end, it puts none of these options first and the client
-// keeps the bus's waits, guard and acknowledgement clock, the wall clock. An option the row names in
-// options wins over it, a WithRequestWait of its own among them, such as the short wait of a
-// client whose requests the row expects to go unanswered, the WithStartHangGuard(startHangGuard)
-// of a row that asserts the bus's own guard, or the WithPublishAcknowledgementClock of a row that
-// expects a stored write or a window's acknowledgement to end at its bound:
-// parseConnectOptions applies the options in order, each over what the ones before it set.
+// keeps the bus's waits, guard, acknowledgement clock and pull clock, the wall clock. An option
+// the row names in options wins over it, a WithRequestWait of its own among them, such as the
+// short wait of a client whose requests the row expects to go unanswered, the
+// WithStartHangGuard(startHangGuard) of a row that asserts the bus's own guard, the
+// WithPublishAcknowledgementClock of a row that expects a stored write or a window's
+// acknowledgement to end at its bound, or the WithPullClock of a row that times a pull's stall or
+// reads HeardServer itself: parseConnectOptions applies the options in order, each over what the
+// ones before it set. A row that sets SessionConsumers.pullClock once it has built its consumers
+// wins too, since each pull reads that field when it starts (Pull).
 func answered(t *testing.T, options ...ConnectOption) []ConnectOption {
 	end, bounded := testwait.GiveUpAt(t)
 	if !bounded {
@@ -1070,19 +1077,21 @@ func answered(t *testing.T, options ...ConnectOption) []ConnectOption {
 		WithBucketReadTimeout(left),
 		WithCoreSendAnswerWait(left),
 		WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))),
+		WithPullClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))),
 	}, options...)
 }
 
 // movedAtTheGiveUp is fake, for a client whose own clock (WithClock) a row holds or moves itself,
-// or whose acknowledgement clock (WithPublishAcknowledgementClock) answered gives it, moved once
-// the test's give-up (testwait.GiveUpAt) has come. A function on the real clock runs
-// then: it reads what is armed on fake, a reading that moves nothing, first fails the test, naming
-// the move and those deadlines, and only then moves fake, on a goroutine of its own (StartMove),
-// to the last of those deadlines, so every bound armed on it fires; with nothing armed it fails
-// the test all the same, saying so, and moves nothing. A fake fires no timer by itself, so without
-// the move a start's hang guard armed on it, the time left to the give-up that answered gives it,
-// would never fire, nor would a stored write's bound (publishBound) armed on an acknowledgement
-// clock. The clock stays exactly as the row holds it until the give-up, so the verdict
+// or whose acknowledgement clock (WithPublishAcknowledgementClock) or pull clock (WithPullClock)
+// answered gives it, moved once the test's give-up (testwait.GiveUpAt) has come. A function on
+// the real clock runs then: it reads what is armed on fake, a reading that moves nothing, first
+// fails the test, naming the move and those deadlines, and only then moves fake, on a goroutine
+// of its own (StartMove), to the last of those deadlines, so every bound armed on it fires; with
+// nothing armed it fails the test all the same, saying so, and moves nothing. A fake fires no
+// timer by itself, so without the move a start's hang guard armed on it, the time left to the
+// give-up that answered gives it, would never fire, nor would a stored write's bound
+// (publishBound) armed on an acknowledgement clock, nor a pull's stall armed on a pull clock.
+// The clock stays exactly as the row holds it until the give-up, so the verdict
 // of a row that ends before then does not change, and a row still running then fails. The failure
 // comes before the move so that nothing the move makes happen can turn into a pass: a row's own
 // waits (testwait) give up at the same moment and read their condition once more, and a bound that
