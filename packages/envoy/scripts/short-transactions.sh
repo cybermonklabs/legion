@@ -596,13 +596,15 @@ BOOT
 
 # st_start_listener NATSD LISTENER ISSUER: starts, for the lock-wait phase alone, a NATS server with
 # JetStream on a store of this run's own and an Envoy listener on it, as scripts/e2e's own runs
-# start them (envoy-session-delivery.sh): natsd binds the ports the kernel chooses and reports
-# them in its log; the listener adopts a loopback socket held-port.py passes to it, with no
-# gap in which another process can take its port. Each inherits no caller's credentials.
+# start them (envoy-session-delivery.sh): natsd binds a port the kernel chooses on a loopback
+# address it claims for itself, never 127.0.0.1 on Linux (internal/testnats/cmd/natsd), and names
+# both in its log, so the listener and the load dial the address that line names; the listener
+# adopts a loopback socket held-port.py passes to it, with no gap in which another process can take
+# its port. Each inherits no caller's credentials.
 # It sets st_listener_url once the listener reports itself healthy. Only the auxiliary server
 # boots against it; the measured server keeps the refused port 1 throughout the load.
 st_start_listener() {
-  local natsd=$1 listener=$2 oidc_issuer=$3 waited=0 line nats_port port issuer_url=""
+  local natsd=$1 listener=$2 oidc_issuer=$3 waited=0 line nats_address port issuer_url=""
   # The same local issuer, audience and principal as scripts/e2e/lib/dispatch-identity.sh.
   # It rotates the token file for the whole phase, including an hourly sweep's wait.
   local audience=envoy-listener-e2e principal=system:serviceaccount:e2e:dispatch
@@ -624,18 +626,18 @@ st_start_listener() {
   env -i PATH="$PATH" HOME="$st_work/nats-home" "$natsd" -p -1 -m -1 -js -store_dir "$st_work/nats-store" \
     >"$st_out/logs/natsd.log" 2>&1 &
   st_natsd_pid=$!
-  nats_port=""
-  until [[ -n "$nats_port" ]]; do
+  nats_address=""
+  until [[ -n "$nats_address" ]]; do
     line="$(grep -m 1 'Listening for client connections on' "$st_out/logs/natsd.log" 2>/dev/null)" || line=""
-    [[ "$line" =~ :([0-9]+)[[:space:]]*$ ]] && nats_port=${BASH_REMATCH[1]} && break
+    [[ "$line" =~ connections\ on\ ([^[:space:]]+:[0-9]+)[[:space:]]*$ ]] && nats_address=${BASH_REMATCH[1]} && break
     kill -0 "$st_natsd_pid" 2>/dev/null || st_die "natsd exited: $(tail -n 5 "$st_out/logs/natsd.log")"
-    [[ "$waited" -lt 150 ]] || st_die "natsd reported no client port within 30 s"
+    [[ "$waited" -lt 150 ]] || st_die "natsd reported no client address within 30 s"
     sleep 0.2
     waited=$((waited + 1))
   done
   env -i PATH="$PATH" HOME="$st_work/listener-home" ENVOY_LISTEN_HOST=127.0.0.1 \
     ENVOY_OIDC_ISSUER="$issuer_url" ENVOY_OIDC_AUDIENCE="$audience" ENVOY_DISPATCH_PRINCIPAL="$principal" \
-    ENVOY_MACHINE_ID=short-transactions NATS_URLS="nats://127.0.0.1:$nats_port" \
+    ENVOY_MACHINE_ID=short-transactions NATS_URLS="nats://$nats_address" \
     python3 "$st_root/scripts/e2e/lib/held-port.py" exec --fd-env ENVOY_LISTEN_FD \
     --port-file "$st_work/listener.port" --env 'PORT={port}' -- "$listener" \
     >"$st_out/logs/listener.log" 2>&1 &
@@ -656,7 +658,7 @@ st_start_listener() {
     waited=$((waited + 1))
   done
   st_listener_url="http://127.0.0.1:$port"
-  st_nats_url="nats://127.0.0.1:$nats_port"
+  st_nats_url="nats://$nats_address"
 }
 
 # st_stop_samplers stops the activity sampler and the clock sampler, each writing its record as it
