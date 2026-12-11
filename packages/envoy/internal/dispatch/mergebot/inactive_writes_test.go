@@ -139,7 +139,7 @@ func controlModeRecorder(t *testing.T, g *recordingGitHub) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	response.Body.Close()
+	_ = response.Body.Close()
 	_, writes := g.requests()
 	if !slices.Equal(writes, []string{"POST /control-tagged-write"}) {
 		t.Fatalf("recorder did not retain the control-tagged write: %v", writes)

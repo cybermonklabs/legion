@@ -20,11 +20,11 @@ func landClient(t *testing.T, handle http.HandlerFunc) *githubapp.Client {
 	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/app":
-			fmt.Fprint(w, `{"id":42,"slug":"merge-bot-tests"}`)
+			_, _ = fmt.Fprint(w, `{"id":42,"slug":"merge-bot-tests"}`)
 		case "/repos/acme/widgets/installation":
-			fmt.Fprint(w, `{"id":7,"permissions":{"actions":"write","checks":"write","contents":"read","metadata":"read"}}`)
+			_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"actions":"write","checks":"write","contents":"read","metadata":"read"}}`)
 		case "/repos/acme/widgets":
-			fmt.Fprint(w, `{"id":11,"full_name":"acme/widgets"}`)
+			_, _ = fmt.Fprint(w, `{"id":11,"full_name":"acme/widgets"}`)
 		case "/app/installations/7/access_tokens":
 			var body struct {
 				RepositoryIDs []int64           `json:"repository_ids"`
@@ -76,7 +76,7 @@ func TestIntentRunsBindsTheRunNameAndExactCommit(t *testing.T) {
 		if r.URL.Path != "/repos/acme/widgets/actions/workflows/ci.yaml/runs" || r.URL.Query().Get("event") != "workflow_dispatch" || r.URL.Query().Get("head_sha") != head {
 			t.Errorf("read %s", r.URL)
 		}
-		fmt.Fprintf(w, `{"total_count":3,"workflow_runs":[{"id":701,"head_sha":%q,"display_title":"merge-bot check intent","event":"workflow_dispatch","status":"completed","run_attempt":1},{"id":702,"head_sha":%q,"display_title":"merge-bot check another","event":"workflow_dispatch","status":"completed","run_attempt":1},{"id":703,"head_sha":%q,"display_title":"merge-bot check intent","event":"workflow_dispatch","status":"completed","run_attempt":1}]}`, head, head, other)
+		_, _ = fmt.Fprintf(w, `{"total_count":3,"workflow_runs":[{"id":701,"head_sha":%q,"display_title":"merge-bot check intent","event":"workflow_dispatch","status":"completed","run_attempt":1},{"id":702,"head_sha":%q,"display_title":"merge-bot check another","event":"workflow_dispatch","status":"completed","run_attempt":1},{"id":703,"head_sha":%q,"display_title":"merge-bot check intent","event":"workflow_dispatch","status":"completed","run_attempt":1}]}`, head, head, other)
 	})
 	runs, err := mergebotgithub.New(client).IntentRuns(t.Context(), repo, head, "intent")
 	if err != nil || len(runs) != 1 || runs[0].ID != 701 || !runs[0].Completed {
@@ -88,9 +88,9 @@ func TestIntentRunsKeepsTheOriginalAttemptAfterARerun(t *testing.T) {
 	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/acme/widgets/actions/workflows/ci.yaml/runs":
-			fmt.Fprintf(w, `{"total_count":1,"workflow_runs":[{"id":701,"head_sha":%q,"display_title":"merge-bot check intent","event":"workflow_dispatch","status":"in_progress","run_attempt":2}]}`, head)
+			_, _ = fmt.Fprintf(w, `{"total_count":1,"workflow_runs":[{"id":701,"head_sha":%q,"display_title":"merge-bot check intent","event":"workflow_dispatch","status":"in_progress","run_attempt":2}]}`, head)
 		case "/repos/acme/widgets/actions/runs/701/attempts/1":
-			fmt.Fprintf(w, `{"id":701,"head_sha":%q,"status":"completed","conclusion":"failure","run_attempt":1}`, head)
+			_, _ = fmt.Fprintf(w, `{"id":701,"head_sha":%q,"status":"completed","conclusion":"failure","run_attempt":1}`, head)
 		default:
 			t.Errorf("unexpected %s", r.URL)
 			w.WriteHeader(404)
@@ -106,9 +106,9 @@ func TestLandReadsTheTreeAndFiltersTheCheckExternalID(t *testing.T) {
 	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/acme/widgets/git/commits/" + head:
-			fmt.Fprintf(w, `{"sha":%q,"tree":{"sha":%q}}`, head, other)
+			_, _ = fmt.Fprintf(w, `{"sha":%q,"tree":{"sha":%q}}`, head, other)
 		case "/repos/acme/widgets/commits/" + head + "/check-runs":
-			fmt.Fprintf(w, `{"total_count":2,"check_runs":[{"id":501,"head_sha":%q,"name":"merge-bot","external_id":"intent","status":"in_progress","app":{"id":42}},{"id":502,"head_sha":%q,"name":"merge-bot","external_id":"another","status":"completed","conclusion":"failure","app":{"id":42}}]}`, head, head)
+			_, _ = fmt.Fprintf(w, `{"total_count":2,"check_runs":[{"id":501,"head_sha":%q,"name":"merge-bot","external_id":"intent","status":"in_progress","app":{"id":42}},{"id":502,"head_sha":%q,"name":"merge-bot","external_id":"another","status":"completed","conclusion":"failure","app":{"id":42}}]}`, head, head)
 		default:
 			t.Errorf("unexpected %s", r.URL)
 			w.WriteHeader(404)

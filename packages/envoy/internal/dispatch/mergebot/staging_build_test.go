@@ -270,7 +270,7 @@ func TestMergeBotStagingRefusesARefOutsideItsPrefix(t *testing.T) {
 			t.Fatal(err)
 		}
 		data, _ := io.ReadAll(res.Body)
-		res.Body.Close()
+		_ = res.Body.Close()
 		if res.StatusCode != http.StatusBadRequest {
 			t.Fatalf("ref %q: status %d, want 400: %s", ref, res.StatusCode, data)
 		}
