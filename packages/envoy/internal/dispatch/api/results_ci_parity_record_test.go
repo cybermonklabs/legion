@@ -347,3 +347,75 @@ func TestEachHourLogsItsCountsByOutcome(t *testing.T) {
 	waitBackgroundOf(t, rig.served)
 	wantLine(3, start.Add(2*time.Hour), stopped, map[string]int64{"match": 1})
 }
+
+// TestAStopLogsOneHourLineAfterTheReadInFlightAnswers: a background wait that runs while a results
+// read is held at GitHub logs no ci_parity_hour line. The rest of the hour, logged once that read
+// has answered, is one line counting both reads' matches and zero of every other outcome, and
+// logging the rest again adds no line.
+func TestAStopLogsOneHourLineAfterTheReadInFlightAnswers(t *testing.T) {
+	t.Parallel()
+	hours := clocktest.New(time.Date(2026, time.December, 9, 10, 0, 0, 0, time.UTC))
+	lifetime, stop := context.WithCancel(t.Context())
+	rig := newCIParityRigWith(t, func(options *testServerOptions) {
+		options.ciParityHourClock = hours
+		options.lifetime = lifetime
+	})
+	issue := rig.issue(t, "The read in flight past the HTTP drain")
+	sha := fmt.Sprintf("%040x", 0x40e7010)
+	rig.open(t, issue, 710, sha)
+	rig.lists(sha, completedRun(120, ciParityRunName, "success"))
+	rig.revise(t, ciParityRevision(sha, 1, ciCopiedRun(120, "success")))
+	target := "/api/v1/issues/" + issue + "/results"
+	first, counted := rig.readAt(t, target)
+	if first.Code != http.StatusOK || len(counted) != 1 || counted["match"] != 1 {
+		t.Fatalf("the first read answered status=%d and counted %v, want 200 and one match: body=%s", first.Code, counted, first.Body.String())
+	}
+
+	held := rig.github.holdRuns(t)
+	request := newDispatchRequest(t, http.MethodGet, target, nil, "alice")
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		response := httptest.NewRecorder()
+		rig.handler.ServeHTTP(response, request)
+		answered <- response
+	}()
+	ciAwait(t, "the late read's ask of GitHub for its check runs", held.entered)
+	stop()
+	waitBackgroundOf(t, rig.served)
+	select {
+	case response := <-answered:
+		t.Fatalf("the late read answered status=%d before it was let go: body=%s", response.Code, response.Body.String())
+	case <-held.cancelled:
+		t.Fatal("the late read's ask of GitHub for its check runs ended before it was let go")
+	default:
+	}
+	if lines := rig.lines("ci_parity_hour"); len(lines) != 0 {
+		t.Errorf("the background wait logged %d lines ci_parity_hour with the late read still in flight, want none: the stop's one line waits for every read to answer: %v", len(lines), lines)
+	}
+	held.letGo()
+	late := ciAwait(t, "the late read to answer once let go", answered)
+	if late.Code != http.StatusOK || late.Body.String() != first.Body.String() {
+		t.Errorf("the late read answered status=%d body=%s, want the first read's 200 unchanged: %s", late.Code, late.Body.String(), first.Body.String())
+	}
+	rig.served.ciParity.hour.LogTheRest()
+	lines := rig.lines("ci_parity_hour")
+	if len(lines) != 1 {
+		t.Fatalf("the stop logged %d lines ci_parity_hour once every read had answered, want one counting both reads: %v", len(lines), lines)
+	}
+	if level := lines[0]["level"].String(); level != "INFO" {
+		t.Errorf("the line ci_parity_hour is at %s, want INFO: %v", level, lines[0])
+	}
+	for _, outcome := range ciParityEveryOutcome {
+		want := int64(0)
+		if outcome == "match" {
+			want = 2
+		}
+		if count, named := lines[0][outcome]; !named || count.Int64() != want {
+			t.Errorf("the line ci_parity_hour counts %s %v (named %t), want %d: %v", outcome, count, named, want, lines[0])
+		}
+	}
+	rig.served.ciParity.hour.LogTheRest()
+	if lines := rig.lines("ci_parity_hour"); len(lines) != 1 {
+		t.Errorf("logging the rest of the hour again, with nothing counted since, left %d lines ci_parity_hour, want the one: %v", len(lines), lines)
+	}
+}
