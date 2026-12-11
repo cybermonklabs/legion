@@ -33,7 +33,7 @@ func pendingCloseBoard(t *testing.T) (*workflowRuntime, *eventLogDispatch, *sync
 	child.Phase, child.Status = phase.Merging, "retro"
 	putOutboxIssue(t, w.pool, w.records, child)
 	seedLinks(t, w.pool, writeChild, nil, record.PullRequest{Issue: writeChild, Repo: "acme/widgets", Number: 87,
-		Branch: "legion/" + writeChild, HeadSHA: "child-head", State: record.PullRequestOpen, Generation: child.Generation})
+		Branch: "legion/" + writeChild, HeadSHA: "child-head", State: record.PullRequestOpen, Generation: int64(child.Generation)})
 	w.handlers = []intake.Handler{blockers.NewMirror(w.records, "CAPTURE"), w.engine, w.admission}
 	if result, err := intake.ApplyFact(t.Context(), w.pool, "github", "child-merged",
 		intake.PullRequestMerged{Repo: "acme/widgets", Number: 87, HeadSHA: "child-head", MergeSHA: "child-merge", Base: "main"}, w.handlers...); err != nil || result.Refusal != nil {
@@ -86,7 +86,7 @@ func assertCloseAndParent(t *testing.T, w *workflowRuntime, before record.Issue)
 		t.Fatalf("the proven phase reading still holds the parent: child %+v, mirror %+v", child, row)
 	}
 	parent := recordOf(t, w.pool, w.records, writeRoot)
-	if parent.Phase != before.Phase || parent.Status != before.Status || parent.Generation != before.Generation || !parent.Entered.Equal(before.Entered) ||
+	if parent.Phase != before.Phase || parent.Status != before.Status || parent.Generation != before.Generation || parent.ChildrenWait != nil ||
 		!slices.Contains(tickSlotted(t, w.pool), writeRoot) {
 		t.Fatalf("the child's proven echo interrupted its parent: before %+v, after %+v, slots %v", before, parent, tickSlotted(t, w.pool))
 	}
@@ -253,11 +253,15 @@ func TestARetryDepartureClosesAnAncestorOutsideItsKeptSet(t *testing.T) {
 	}
 }
 
-func TestARetryListingSharesASelectedSourceAndKeepsItsTypedFailure(t *testing.T) {
+// The kept child's own testing row applies before the grandchild's departure closes it (admission's
+// parents-first order), so its close needs no prospective source: its one movement read is the
+// ordinary walk after its record's sequence, and a failure of that read keeps its listing type.
+func TestARetryListingReadsAKeptClosingChildOnceAndKeepsItsTypedFailure(t *testing.T) {
 	t.Parallel()
 	for _, failed := range []bool{false, true} {
 		t.Run(fmt.Sprintf("failed=%t", failed), func(t *testing.T) {
 			w, rows, logs := closeDepartureBoard(t)
+			before := recordOf(t, w.pool, w.records, writeRoot)
 			if failed {
 				rows.logErrs[writeChild] = &dispatch.Error{Status: http.StatusInternalServerError, Code: "INTERNAL", Message: "the source read failed"}
 			}
@@ -267,24 +271,27 @@ func TestARetryListingSharesASelectedSourceAndKeepsItsTypedFailure(t *testing.T)
 				return summary.Key == writeChild || summary.Key == closeGrandchild
 			}, false)
 			if err != nil {
-				t.Fatalf("a selected source failed the whole listing: %v", err)
+				t.Fatalf("a kept child's failed read failed the whole listing: %v", err)
 			}
-			if rows.logReads[writeChild] != 1 || rows.reads[writeChild] != 0 || !slices.Equal(history.afters, []int64{1, 0}) {
-				t.Fatalf("selected source made a second movement read: details %v, history %v after %v", rows.reads, history.keys, history.afters)
+			if rows.logReads[writeChild] != 1 || rows.reads[writeChild] != 0 || !slices.Equal(history.keys, []string{closeGrandchild, writeChild}) ||
+				!slices.Equal(history.afters, []int64{1, 1}) {
+				t.Fatalf("the kept child was not read once after its record: details %v, history %v after %v", rows.reads, history.keys, history.afters)
 			}
 			_, omitted := leftOut[writeChild]
 			if omitted != failed {
-				t.Fatalf("selected source failure lost typed listing omission: left out %v, failed %t; logs %s", leftOut, failed, logs.String())
+				t.Fatalf("the kept child's failure lost its typed listing omission: left out %v, failed %t; logs %s", leftOut, failed, logs.String())
 			}
 			child := recordOf(t, w.pool, w.records, writeChild)
 			if child.Phase != phase.Done || child.Status != record.DoneStatus {
-				t.Fatalf("the independent ancestor close was lost: %+v", child)
+				t.Fatalf("the independent close was lost: %+v", child)
 			}
-			if failed {
-				if !record.ChildOpen(tickMirrored(t, w.pool)[writeChild], &child) ||
-					len(loggedLines(t, logs.String(), "a closed member's newer reading has no valid prepared source")) == 0 {
-					t.Fatalf("an unread source did not leave an explicit parent hold and Warn: child %+v, logs %s", child, logs.String())
-				}
+			if !failed {
+				assertCloseAndParent(t, w, before)
+				return
+			}
+			if !record.ChildOpen(tickMirrored(t, w.pool)[writeChild], &child) ||
+				len(loggedLines(t, logs.String(), "a closed member's newer reading has no valid prepared source")) == 0 {
+				t.Fatalf("an unread kept child did not leave an explicit parent hold and Warn: child %+v, logs %s", child, logs.String())
 			}
 		})
 	}
@@ -308,7 +315,7 @@ func TestARetryListingStillAppliesAFreshPersonsDeparture(t *testing.T) {
 	}
 }
 
-func TestARetryListingDoesNotRetryARefusedSelectedSourceInsideItsPreparation(t *testing.T) {
+func TestARetryListingFailsOnARefusedReadOfAKeptClosingChildWithoutReadingAgain(t *testing.T) {
 	t.Parallel()
 	for _, failure := range []error{
 		&dispatch.Error{Status: http.StatusForbidden, Code: "FORBIDDEN", Message: "the event log is refused"},
@@ -322,8 +329,8 @@ func TestARetryListingDoesNotRetryARefusedSelectedSourceInsideItsPreparation(t *
 			_, _, err := w.reconcileListing(t.Context(), rows.listed, func(_ map[string]*record.Issue, summary dispatch.IssueSummary) bool {
 				return summary.Key == writeChild || summary.Key == closeGrandchild
 			}, false)
-			if !errors.Is(err, failure) || rows.logReads[writeChild] != 1 || !slices.Equal(history.afters, []int64{1, 0}) {
-				t.Fatalf("the selected source lost its original failure or read again: error %v, reads %v after %v", err, history.keys, history.afters)
+			if !errors.Is(err, failure) || rows.logReads[writeChild] != 1 || !slices.Equal(history.afters, []int64{1, 1}) {
+				t.Fatalf("the kept child's read lost its original failure or read again: error %v, reads %v after %v", err, history.keys, history.afters)
 			}
 			if child := recordOf(t, w.pool, w.records, writeChild); child.Phase != phase.Verifying {
 				t.Fatalf("a refused preparation committed the listing: %+v", child)

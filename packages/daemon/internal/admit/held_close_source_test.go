@@ -142,7 +142,7 @@ func TestAHeldReleaseCannotConsumePreparationFromARefreshedHold(t *testing.T) {
 			if race == "unchanged" {
 				parent := issue(t, rig.pool, ownerRoot)
 				if open || child.LastDispatchSeq != reading.Seq || child.Title != reading.Title || parent.Phase != before.Phase ||
-					!parent.Entered.Equal(before.Entered) || !slices.ContainsFunc(slots(t, rig.pool), func(slot record.Slot) bool { return slot.Issue == ownerRoot }) {
+					parent.ChildrenWait != nil || !slices.ContainsFunc(slots(t, rig.pool), func(slot record.Slot) bool { return slot.Issue == ownerRoot }) {
 					t.Fatalf("the bounded release failed to consume its ancestor source before judging the parent: child %+v, parent %+v, open %t", child, parent, open)
 				}
 				return
