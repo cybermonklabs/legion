@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -69,10 +70,20 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 			body := keyedRoleMessage(t, role, crashSender, message)
 			var faults takeoverFaultSet
 			withdrawals := 0
+			// The hook runs on the send's goroutine, so it takes no T: in the "taken first" row it
+			// waits at the seam while the row waits for no handover to run (crashRig.idle), and
+			// then sweeps once.
+			atWithdraw, proceed := make(chan struct{}), make(chan struct{})
+			var withdrawOnce, proceedOnce sync.Once
+			allowSweep := func() { proceedOnce.Do(func() { close(proceed) }) }
 			faults.beforeWithdraw = func(string, uint64) {
 				withdrawals++
 				if tc.takenFirst {
-					rig.sweep(t, rig.cfg(), role)
+					withdrawOnce.Do(func() {
+						close(atWithdraw)
+						<-proceed
+						sweepOnce(rig.ctx, rig.cfg())
+					})
 				}
 			}
 			if tc.markError != nil {
@@ -82,7 +93,16 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 
 			held, release := rig.holdForward(message)
 			answered := make(chan *httptest.ResponseRecorder, 1)
-			go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
+			done := make(chan struct{})
+			t.Cleanup(func() {
+				allowSweep()
+				release()
+				testwait.Receive(t, "the held publish to finish", done)
+			})
+			go func() {
+				defer close(done)
+				answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body)
+			}()
 			testwait.Receive(t, "the publish's forward to "+a+" passing its fence and waiting", held)
 			rig.claim(t, rig.mux, b, role)
 			// B's claim starts a handover in a goroutine of its own (runTakenRoleDrain), whose pass
@@ -92,6 +112,11 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 			rig.idle(t, rig.cfg(), role)
 			rig.clock.advance(tc.stall)
 			release()
+			if tc.takenFirst {
+				testwait.Receive(t, "the held publish to reach its withdrawal seam", atWithdraw)
+				rig.idle(t, rig.cfg(), role)
+				allowSweep()
+			}
 			first := testwait.Receive(t, "the held publish's answer once its forward was released", answered)
 			if withdrawals != 1 {
 				t.Fatalf("the route withdrew the late forward %d times, want once: the row tests nothing", withdrawals)
