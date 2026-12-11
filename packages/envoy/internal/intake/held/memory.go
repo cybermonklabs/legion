@@ -273,8 +273,12 @@ func (l IndexMemoryLayout) RefreshBound(listed int, encoded, materialized uint64
 }
 
 func refreshRouteBytes(listed int, encoded, materialized uint64) uint64 {
+	return refreshRouteBytesAt(uint64(RefreshReadsPerRoute), listed, encoded, materialized)
+}
+
+func refreshRouteBytesAt(reads uint64, listed int, encoded, materialized uint64) uint64 {
 	var total uint64
-	for _, term := range refreshRouteTerms(listed, encoded, materialized) {
+	for _, term := range refreshRouteTermsAt(reads, listed, encoded, materialized) {
 		total += term.Bytes
 	}
 	return total
@@ -283,7 +287,10 @@ func refreshRouteBytes(listed int, encoded, materialized uint64) uint64 {
 // refreshRouteTerms accounts for every allocation held by one route's bounded
 // refresh scan at concurrency RefreshReadsPerRoute.
 func refreshRouteTerms(listed int, encoded, materialized uint64) []MemoryTerm {
-	reads := uint64(RefreshReadsPerRoute)
+	return refreshRouteTermsAt(uint64(RefreshReadsPerRoute), listed, encoded, materialized)
+}
+
+func refreshRouteTermsAt(reads uint64, listed int, encoded, materialized uint64) []MemoryTerm {
 	header := allocationRound(uint64(unsafe.Sizeof(channelLayout{})), true)
 	rawReply := allocationRound((encoded*4+2)/3+4096, false)
 	childGroup := uint64(unsafe.Sizeof(struct {
@@ -390,37 +397,81 @@ func materializedBytes(r Record) uint64 {
 	return n + allocationRound(uint64(unsafe.Sizeof(Record{})), true)
 }
 
-// MinimumEncodedRecordBytes counts only mandatory value bytes accepted by
-// checkRecord, not an encoder example or the writer's full struct descriptors.
-// Gob matches fields by name: wire structs may omit unused fields, have other
-// names, or share a recursive descriptor. No descriptor bytes are charged.
+// MinimumEncodedRecordBytes returns the exact encoded gob size floors for the
+// smallest records that held.decodeRecord / checkRecord accepts under Go 1.27.3
+// encoding/gob:
 //
-// Both forms require the shortest route ("slack", 5 bytes), a one-byte attempt,
-// a received time (time.Time.UnmarshalBinary accepts at least 15 bytes), and a
-// 64-byte lowercase-hex digest. Empty inline bodies and empty Slack senders are
-// valid, so neither contributes bytes. This gives 5 + 1 + 15 + 64 = 85.
+//   - Empty-sender Slack inline (166 bytes): 69-byte minimal wire descriptors
+//     (3-byte GobEncoderT descriptor for time.Time + 66-byte recursive shared
+//     struct descriptor defining Delivery, Route, Attempt, Received, Digest
+//     with no CommonType and no redundant trailing terminators) plus 97-byte
+//     value message (1-byte length, 2-byte type ID, Delivery delta, Route
+//     "slack" [7 B], 1-byte Attempt [3 B], 15-byte binary Time [17 B], 64-byte
+//     lowercase-hex Digest [66 B]; empty Body and Size 0 omitted).
+//   - Empty-sender Slack object-backed (299 bytes): 89-byte descriptors (+9 B
+//     Size field, +11 B Object field) plus 210-byte value message (+5 B signed
+//     Size > delivery.InlineLimit [524289], +107 B 105-byte ObjectName
+//     "slack.<32-char>.<64-hex>.<1-char>", and +1 B because the value message
+//     payload crosses 127 bytes into a 2-byte length prefix).
 //
-// A bodyless object additionally requires its complete ObjectName (at least
-// 5 + 1 + 32 + 1 + 64 + 1 + 1 = 105 bytes) and Size > InlineLimit. Gob's signed
-// integer maps that smallest size to 2*(InlineLimit+1): three magnitude bytes
-// and one length byte. The object floor is therefore 85 + 105 + 4 = 194.
-//
-// All descriptor, field-delta, string/byte-length, value-type, terminator and
-// message framing bytes are omitted conservatively, as are KV keys, headers
-// and stream-message overhead. These deliberately loose floors cover trimmed
-// and renamed wire types independently of process-global type IDs; they prove
-// no resident-memory fit and impose no new input or storage limit.
+// Other accepted classes are strictly larger: supplied-ID Slack inline/object
+// are 182/315 bytes; GitHub inline/object are 183/317 bytes.
 func MinimumEncodedRecordBytes() (inline, object uint64) {
-	const receivedBytes = 15
-	inline = uint64(len(delivery.Slack) + 1 + receivedBytes + 64)
-	const objectNameBytes = uint64(len(delivery.Slack) + 1 + 32 + 1 + 64 + 1 + 1)
-	const sizeBytes = 4
-	return inline, inline + objectNameBytes + sizeBytes
+	const (
+		// 3-byte GobEncoderT (time.Time) + 66-byte recursive shared StructT.
+		inlineDescriptorBytes = 69
+		// 1-byte len + 2-byte type ID + 1-byte Delivery delta +
+		// Route (7) + Attempt (3) + Received (17) + Digest (66).
+		inlineValueBytes = 97
+		// +9-byte Size field + 11-byte Object field.
+		objectDescriptorBytes = inlineDescriptorBytes + 20
+		// +5-byte Size (> InlineLimit) + 107-byte ObjectName (105 chars) +
+		// 1-byte length-prefix growth (> 127 bytes).
+		objectValueBytes = inlineValueBytes + 5 + 107 + 1
+	)
+	return inlineDescriptorBytes + inlineValueBytes, objectDescriptorBytes + objectValueBytes
 }
 
-// MaximumHeldPopulation uses only required gob fields and the existing byte
-// limit. It is neither a memory-fit claim nor a new store/record cap.
+// MinimumStoredRecordBytes returns the exact nats-server v2.15.1 FileStorage
+// per-message byte charges (server/filestore.go:10188-10198,
+// fileStoreMsgSizeRaw) for the smallest accepted inline and object-backed held
+// records:
+//
+//	fileStoreMsgSizeRaw(slen, hlen, mlen) =
+//	    22 + slen + mlen + 8             when hlen == 0 (headerless Put)
+//	    22 + slen + 4 + hlen + mlen + 8  when hlen > 0  (Create / CAS headers)
+//
+// On bucket envoy_intake_held, the shortest accepted KV subject is a Slack key
+// "$KV.envoy_intake_held.slack.<32-char>" (60 bytes; GitHub is 61 bytes).
+//
+// Because held.decodeRecord validates decoded record metadata and not publish
+// headers, a reader must admit records written via headerless KV Put (hlen=0):
+//
+//   - Reader-wide headerless Put inline:        166 + 60 + 30 = 256 bytes
+//   - Reader-wide headerless Put object-backed: 299 + 60 + 30 = 389 bytes
+//
+// By contrast, the processor's Hold writer uses KV Create, which sends
+// "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: <rev>\r\n\r\n"
+// (hlen = 51 + digits(rev) >= 52 bytes, adding 4 + 52 = 56 bytes over Put, or
+// 146 bytes total above the encoded value: 166 + 146 = 312 bytes inline).
+// Reader-wide population bounds use the smaller headerless-Put floor (256 B).
+func MinimumStoredRecordBytes() (inline, object uint64) {
+	encInline, encObject := MinimumEncodedRecordBytes()
+	const (
+		// "$KV." + "envoy_intake_held" + "." + "slack" + "." + 32-char token = 60.
+		minSubjectBytes = uint64(len("$KV.") + len(bus.IntakeHeldBucket) + 1 + len(delivery.Slack) + 1 + 2*len(identity{}.token))
+		// fileStoreMsgSizeRaw headerless overhead: 22 (len+seq+ts+slen) + 8 (hash) = 30.
+		fileStoreHeaderlessOverhead = 30
+	)
+	return encInline + minSubjectBytes + fileStoreHeaderlessOverhead, encObject + minSubjectBytes + fileStoreHeaderlessOverhead
+}
+
+// MaximumHeldPopulation derives the largest number of accepted held records
+// that can fit inside a FileStorage KV bucket of bucketBytes under nats-server
+// v2.15.1 per-message byte accounting. For stores.HeldBytes (2500 MiB =
+// 2,621,440,000 B), floor(2,621,440,000 / 256) = 10,240,000.
+// It is neither a memory-fit claim nor a new store/record cap.
 func MaximumHeldPopulation(bucketBytes uint64) uint64 {
-	inline, object := MinimumEncodedRecordBytes()
+	inline, object := MinimumStoredRecordBytes()
 	return bucketBytes / min(inline, object)
 }

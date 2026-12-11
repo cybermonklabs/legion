@@ -12,7 +12,9 @@ import (
 	"unsafe"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 func TestCompactMemoryDerivationIncludesEachAllocationOnce(t *testing.T) {
@@ -188,6 +190,13 @@ func smallestHeldRecord(t *testing.T, route delivery.Route, sender string, objec
 func TestMinimumEncodedRecordBytesCoversTrimmedRecords(t *testing.T) {
 	t.Parallel()
 	inline, object := MinimumEncodedRecordBytes()
+	storedInline, storedObject := MinimumStoredRecordBytes()
+	if inline != 166 || object != 299 {
+		t.Fatalf("MinimumEncodedRecordBytes() = (%d, %d), want (166, 299)", inline, object)
+	}
+	if storedInline != 256 || storedObject != 389 {
+		t.Fatalf("MinimumStoredRecordBytes() = (%d, %d), want (256, 389)", storedInline, storedObject)
+	}
 	for _, row := range []struct {
 		route  delivery.Route
 		sender string
@@ -219,10 +228,8 @@ func TestMinimumEncodedRecordBytesCoversTrimmedRecords(t *testing.T) {
 					if !reflect.DeepEqual(decoded, r) {
 						t.Fatalf("%s lost required fields: %+v", name, decoded)
 					}
-					// Descriptors can be most of a short stream. Only the value
-					// message shows a floor that counts more than the record holds.
-					if floor == 0 || floor > uint64(value) || floor > uint64(len(stream)) {
-						t.Errorf("%s floor %d exceeds its %d-byte value message or %d-byte stream", name, floor, value, len(stream))
+					if floor == 0 || floor > uint64(len(stream)) {
+						t.Errorf("%s encoded floor %d exceeds its %d-byte complete stream", name, floor, len(stream))
 					}
 					t.Logf("%s: stream=%d value=%d floor=%d", name, len(stream), value, floor)
 				}
@@ -230,8 +237,326 @@ func TestMinimumEncodedRecordBytesCoversTrimmedRecords(t *testing.T) {
 		}
 	}
 	const bucketBytes = 2500 << 20
-	if want := uint64(bucketBytes) / min(inline, object); MaximumHeldPopulation(bucketBytes) != want {
-		t.Fatal("the population bound does not use the smaller required-field floor")
+	wantPop := uint64(bucketBytes) / min(storedInline, storedObject)
+	if got := MaximumHeldPopulation(bucketBytes); got != wantPop || got != 10_240_000 {
+		t.Fatalf("MaximumHeldPopulation(%d) = %d, want %d (10240000)", bucketBytes, got, wantPop)
 	}
-	t.Logf("inline floor=%d object floor=%d maximum population=%d", inline, object, MaximumHeldPopulation(bucketBytes))
+	t.Logf("encoded floor=(%d, %d) stored floor=(%d, %d) maximum population=%d",
+		inline, object, storedInline, storedObject, MaximumHeldPopulation(bucketBytes))
+}
+
+const minimalTimeDescriptorLen = 3
+
+func appendGobUint(dst []byte, x uint64) []byte {
+	if x <= 0x7f {
+		return append(dst, byte(x))
+	}
+	var buf [8]byte
+	n := 0
+	for v := x; v > 0; v >>= 8 {
+		n++
+		buf[8-n] = byte(v)
+	}
+	dst = append(dst, byte(256-n))
+	return append(dst, buf[8-n:]...)
+}
+
+func appendGobInt(dst []byte, i int64) []byte {
+	var u uint64
+	if i < 0 {
+		u = uint64(^i<<1) | 1
+	} else {
+		u = uint64(i << 1)
+	}
+	return appendGobUint(dst, u)
+}
+
+func appendGobBytes(dst, b []byte) []byte {
+	dst = appendGobUint(dst, uint64(len(b)))
+	return append(dst, b...)
+}
+
+func appendGobMessage(dst, msg []byte) []byte {
+	dst = appendGobUint(dst, uint64(len(msg)))
+	return append(dst, msg...)
+}
+
+// minimalHeldGobWitness encodes r using the smallest Go 1.27.3 encoding/gob
+// wire stream accepted by held.decodeRecord:
+//   - A 3-byte GobEncoderT descriptor for time.Time at type ID 64 (omitting
+//     CommonType and trailing zero terminators since decodeStruct stops at
+//     end-of-message).
+//   - A single recursive shared StructT descriptor at type ID 65 serving both
+//     outer Record and inner delivery.Delivery, listing only fields set in r.
+//   - One value message with no redundant trailing zero terminators.
+func minimalHeldGobWitness(t testing.TB, r Record) []byte {
+	t.Helper()
+	const (
+		gobTypeInt    = 2  // encoding/gob tInt
+		gobTypeString = 6  // encoding/gob tString
+		gobTypeTime   = 64 // first user type ID (-64 encodes to 1 byte 0x7f)
+		gobTypeStruct = 65 // recursive shared Record/Delivery struct
+	)
+	receivedBin, err := r.Delivery.Received.GobEncode()
+	if err != nil {
+		t.Fatalf("GobEncode received time: %v", err)
+	}
+
+	type wireField struct {
+		name string
+		id   int64
+	}
+	fields := []wireField{
+		{"Delivery", gobTypeStruct},
+		{"Route", gobTypeString},
+		{"Attempt", gobTypeString},
+	}
+	if r.Delivery.SenderID != "" {
+		fields = append(fields, wireField{"SenderID", gobTypeString})
+	}
+	fields = append(fields, wireField{"Received", gobTypeTime})
+	if r.Delivery.Size != 0 {
+		fields = append(fields, wireField{"Size", gobTypeInt})
+	}
+	if r.Delivery.Object != "" {
+		fields = append(fields, wireField{"Object", gobTypeString})
+	}
+	// Place Digest last so empty-sender Slack inline templates have the 64-byte
+	// hex digest as their final 64 bytes.
+	fields = append(fields, wireField{"Digest", gobTypeString})
+
+	var out []byte
+	// Message 1 (3 bytes): wireType{GobEncoderT: &gobEncoderType{}} at ID 64.
+	timeDesc := appendGobInt(nil, -gobTypeTime)
+	timeDesc = append(timeDesc, 5) // wireType field 5 = GobEncoderT
+	out = appendGobMessage(out, timeDesc)
+	if len(out) != minimalTimeDescriptorLen {
+		t.Fatalf("time descriptor length = %d, want %d", len(out), minimalTimeDescriptorLen)
+	}
+
+	// Message 2: wireType{StructT: &structType{Field: fields}} at ID 65.
+	structDesc := appendGobInt(nil, -gobTypeStruct)
+	structDesc = append(structDesc, 3) // wireType field 3 = StructT
+	structDesc = append(structDesc, 2) // structType field 2 = Field (skipping CommonType)
+	structDesc = appendGobUint(structDesc, uint64(len(fields)))
+	for i, f := range fields {
+		structDesc = append(structDesc, 1) // fieldType field 1 = Name
+		structDesc = appendGobBytes(structDesc, []byte(f.name))
+		structDesc = append(structDesc, 1) // fieldType field 2 = Id
+		structDesc = appendGobInt(structDesc, f.id)
+		if i < len(fields)-1 {
+			structDesc = append(structDesc, 0) // end fieldType
+		}
+	}
+	out = appendGobMessage(out, structDesc)
+
+	// Message 3: value message for Record{Delivery: r.Delivery}.
+	val := appendGobInt(nil, gobTypeStruct)
+	val = append(val, 1) // outer Record field 0 (Delivery), delta 1 from -1
+	// Inner Delivery starts at field 1 (Route), delta 2 from -1; each
+	// subsequent field in fields has delta 1.
+	val = append(val, 2)
+	val = appendGobBytes(val, []byte(r.Delivery.Route))
+	val = append(val, 1)
+	val = appendGobBytes(val, []byte(r.Delivery.Attempt))
+	if r.Delivery.SenderID != "" {
+		val = append(val, 1)
+		val = appendGobBytes(val, []byte(r.Delivery.SenderID))
+	}
+	val = append(val, 1)
+	val = appendGobBytes(val, receivedBin)
+	if r.Delivery.Size != 0 {
+		val = append(val, 1)
+		val = appendGobInt(val, r.Delivery.Size)
+	}
+	if r.Delivery.Object != "" {
+		val = append(val, 1)
+		val = appendGobBytes(val, []byte(r.Delivery.Object))
+	}
+	val = append(val, 1)
+	val = appendGobBytes(val, []byte(r.Delivery.Digest))
+	out = appendGobMessage(out, val)
+	return out
+}
+
+func TestEncodedFloorMinimalWitnessesAndNegativeControls(t *testing.T) {
+	t.Parallel()
+	inlineFloor, objectFloor := MinimumEncodedRecordBytes()
+	cases := []struct {
+		name         string
+		route        delivery.Route
+		sender       string
+		object       bool
+		wantLen      uint64
+		exactMinimum bool
+	}{
+		{"slack-empty-inline", delivery.Slack, "", false, 166, true},
+		{"slack-empty-object", delivery.Slack, "", true, 299, true},
+		{"slack-supplied-inline", delivery.Slack, "a", false, 182, false},
+		{"slack-supplied-object", delivery.Slack, "a", true, 315, false},
+		{"github-inline", delivery.GitHub, "a", false, 183, false},
+		{"github-object", delivery.GitHub, "a", true, 317, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r, identity := smallestHeldRecord(t, tc.route, tc.sender, tc.object)
+			key := Key(identity)
+			wire := minimalHeldGobWitness(t, r)
+			decoded, err := decodeRecord(key, wire)
+			if err != nil {
+				t.Fatalf("decodeRecord rejected %d-byte minimal witness: %v", len(wire), err)
+			}
+			if !reflect.DeepEqual(decoded, r) {
+				t.Fatalf("decoded witness mismatch:\ngot:  %+v\nwant: %+v", decoded, r)
+			}
+			gotLen := uint64(len(wire))
+			if gotLen != tc.wantLen {
+				t.Fatalf("witness length = %d, want %d", gotLen, tc.wantLen)
+			}
+			floor := inlineFloor
+			if tc.object {
+				floor = objectFloor
+			}
+			if gotLen < floor {
+				t.Fatalf("accepted witness %d bytes is below floor %d", gotLen, floor)
+			}
+			if tc.exactMinimum && gotLen != floor {
+				t.Fatalf("exact minimum witness = %d bytes, want floor %d", gotLen, floor)
+			}
+			if tc.exactMinimum {
+				t.Run("negative/last-byte-removed", func(t *testing.T) {
+					if _, err := decodeRecord(key, wire[:len(wire)-1]); err == nil {
+						t.Fatalf("decodeRecord accepted %d-byte truncated witness", len(wire)-1)
+					}
+				})
+				t.Run("negative/time-descriptor-removed", func(t *testing.T) {
+					if _, err := decodeRecord(key, wire[minimalTimeDescriptorLen:]); err == nil {
+						t.Fatalf("decodeRecord accepted witness without its time descriptor")
+					}
+				})
+			}
+		})
+	}
+}
+
+// fileStoreMsgSizeRaw mirrors nats-server/v2@v2.15.1 server/filestore.go:10188-10198.
+func fileStoreMsgSizeRaw(slen, hlen, mlen int) uint64 {
+	if hlen == 0 {
+		return uint64(22 + slen + mlen + 8)
+	}
+	return uint64(22 + slen + 4 + hlen + mlen + 8)
+}
+
+func TestEncodedFloorNATSFileStoreAccounting(t *testing.T) {
+	uri := testnats.URL(t)
+	conn := testnats.Connect(t, uri)
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kv := testnats.CreateKeyValueOn(t, conn, &nats.KeyValueConfig{
+		Bucket:  bus.IntakeHeldBucket,
+		Storage: nats.FileStorage,
+		History: 1,
+	})
+	storedInline, storedObject := MinimumStoredRecordBytes()
+	streamName := "KV_" + bus.IntakeHeldBucket
+	streamBytes := func() (uint64, uint64) {
+		t.Helper()
+		info, err := js.StreamInfo(streamName)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.State.Msgs, info.State.Bytes
+	}
+
+	// 1. 166 B empty-sender Slack inline via headerless Put -> 256 B.
+	r1, id1 := smallestHeldRecord(t, delivery.Slack, "", false)
+	key1 := Key(id1)
+	wire1 := minimalHeldGobWitness(t, r1)
+	if len(wire1) != 166 {
+		t.Fatalf("wire1 len = %d, want 166", len(wire1))
+	}
+	subj1 := "$KV." + bus.IntakeHeldBucket + "." + key1
+	if len(subj1) != 60 {
+		t.Fatalf("subj1 len = %d, want 60", len(subj1))
+	}
+	if _, err := kv.Put(key1, wire1); err != nil {
+		t.Fatal(err)
+	}
+	msgs, total := streamBytes()
+	want1 := fileStoreMsgSizeRaw(len(subj1), 0, len(wire1))
+	if msgs != 1 || total != want1 || want1 != storedInline || want1 != 256 {
+		t.Fatalf("after 166 B Put: msgs=%d bytes=%d, want msgs=1 bytes=%d (storedInline=%d)", msgs, total, want1, storedInline)
+	}
+
+	// 2. 299 B empty-sender Slack object-backed via headerless Put -> +389 B (total 645 B).
+	r2, id2 := smallestHeldRecord(t, delivery.Slack, "", true)
+	key2 := Key(id2)
+	if key2 == key1 {
+		t.Fatalf("object key collided with inline key %q", key1)
+	}
+	wire2 := minimalHeldGobWitness(t, r2)
+	if len(wire2) != 299 {
+		t.Fatalf("wire2 len = %d, want 299", len(wire2))
+	}
+	subj2 := "$KV." + bus.IntakeHeldBucket + "." + key2
+	if len(subj2) != 60 {
+		t.Fatalf("subj2 len = %d, want 60", len(subj2))
+	}
+	if _, err := kv.Put(key2, wire2); err != nil {
+		t.Fatal(err)
+	}
+	msgs, after2 := streamBytes()
+	delta2 := after2 - total
+	want2 := fileStoreMsgSizeRaw(len(subj2), 0, len(wire2))
+	if msgs != 2 || delta2 != want2 || want2 != storedObject || want2 != 389 {
+		t.Fatalf("after 299 B Put: msgs=%d delta=%d total=%d, want msgs=2 delta=%d (storedObject=%d)", msgs, delta2, after2, want2, storedObject)
+	}
+
+	// 3. 182 B supplied-ID Slack inline via Create -> +328 B (total 973 B).
+	// Create sends "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 0\r\n\r\n" (52 B).
+	r3, id3 := smallestHeldRecord(t, delivery.Slack, "a", false)
+	key3 := Key(id3)
+	wire3 := minimalHeldGobWitness(t, r3)
+	if len(wire3) != 182 {
+		t.Fatalf("wire3 len = %d, want 182", len(wire3))
+	}
+	subj3 := "$KV." + bus.IntakeHeldBucket + "." + key3
+	if len(subj3) != 60 {
+		t.Fatalf("subj3 len = %d, want 60", len(subj3))
+	}
+	if _, err := kv.Create(key3, wire3); err != nil {
+		t.Fatal(err)
+	}
+	msgs, after3 := streamBytes()
+	delta3 := after3 - after2
+	const createRev0HeaderLen = len("NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 0\r\n\r\n")
+	want3 := fileStoreMsgSizeRaw(len(subj3), createRev0HeaderLen, len(wire3))
+	if msgs != 3 || delta3 != want3 || want3 != 328 || after3 != 973 {
+		t.Fatalf("after 182 B Create: msgs=%d delta=%d total=%d, want msgs=3 delta=%d total=973", msgs, delta3, after3, want3)
+	}
+
+	// Confirm every stored witness reads back through held.decodeRecord.
+	for _, tc := range []struct {
+		key  string
+		want Record
+	}{
+		{key1, r1},
+		{key2, r2},
+		{key3, r3},
+	} {
+		entry, err := kv.Get(tc.key)
+		if err != nil {
+			t.Fatalf("kv.Get(%q): %v", tc.key, err)
+		}
+		got, err := decodeRecord(tc.key, entry.Value())
+		if err != nil {
+			t.Fatalf("decodeRecord(%q): %v", tc.key, err)
+		}
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("stored witness %q mismatch: got %+v want %+v", tc.key, got, tc.want)
+		}
+	}
 }

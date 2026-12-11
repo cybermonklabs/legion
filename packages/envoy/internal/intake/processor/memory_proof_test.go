@@ -1496,9 +1496,10 @@ func (c *memoryProofComponent) churn(ctx context.Context, rounds int, base strin
 func memoryProofAccount(t *testing.T, fills []memoryProofReading, decode map[string]uint64, observed memoryProofReading) {
 	t.Helper()
 	inline, object := held.MinimumEncodedRecordBytes()
+	storedInline, storedObject := held.MinimumStoredRecordBytes()
 	population := held.MaximumHeldPopulation(memoryProofBucketBytes)
-	if want := uint64(memoryProofBucketBytes) / min(inline, object); population != want {
-		t.Errorf("maximum population=%d want floor(bucket/minimum)=%d", population, want)
+	if want := uint64(memoryProofBucketBytes) / min(storedInline, storedObject); population != want {
+		t.Errorf("maximum population=%d want floor(bucket/stored-minimum)=%d", population, want)
 	}
 	var encoded, materialized uint64
 	for _, read := range fills {
@@ -1549,13 +1550,15 @@ func memoryProofAccount(t *testing.T, fills []memoryProofReading, decode map[str
 		total += term.Bytes
 	}
 	report := struct {
-		MinimumInline, MinimumObject, MaximumPopulation uint64
-		Terms                                           []accountingTerm
-		DecodePeaks                                     map[string]uint64
-		MeasuredProcess                                 memoryProofReading
-		KnownConservativeTotal, Limit, Shortfall        uint64
-		Complete                                        bool
-	}{inline, object, population, terms, decode, observed, total, memoryProofLimit, 0, false}
+		MinimumInline, MinimumObject             uint64
+		MinimumStoredInline, MinimumStoredObject uint64
+		MaximumPopulation                        uint64
+		Terms                                    []accountingTerm
+		DecodePeaks                              map[string]uint64
+		MeasuredProcess                          memoryProofReading
+		KnownConservativeTotal, Limit, Shortfall uint64
+		Complete                                 bool
+	}{inline, object, storedInline, storedObject, population, terms, decode, observed, total, memoryProofLimit, 0, false}
 	if total > memoryProofLimit {
 		report.Shortfall = total - memoryProofLimit
 	}
