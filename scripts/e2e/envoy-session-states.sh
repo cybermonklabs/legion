@@ -102,7 +102,11 @@
 # stopped on any exit, by the pid it was started as; the run's database is dropped and its work
 # directory removed. The run is re-runnable: it takes a work directory of its own each time and
 # inherits no DISPATCH_*, ENVOY_*, NATS_*, OMP*, PI_*, ANTHROPIC_*, CLAUDE_*, PGHOSTADDR,
-# PGSERVICE or PGSERVICEFILE variable of the caller's.
+# PGSERVICE or PGSERVICEFILE variable of the caller's. natsd listens on a loopback address it
+# claims for this script's process (-claim-for $$; 127.0.0.1 off Linux), read from its log, and
+# check 2's restart (restart_natsd) is given that address and port back with -a and -p. Nothing
+# removes that claim's file: once this script has exited the address is free, and the next claim
+# on this machine sweeps the file (internal/testport's Claim).
 set -Eeuo pipefail
 # The run's shell is a child subreaper, so every process the run starts stays below it
 # (lib/subreaper.sh).
@@ -289,6 +293,7 @@ omp_fd=
 claude_pid=
 claude_fd=
 database=
+nats_host=
 nats_port=
 nats_url=
 port_a=
@@ -743,13 +748,34 @@ fi
 echo "ok build"
 
 # ---- services ---------------------------------------------------------------------------------------
+# start_natsd starts natsd on a loopback address it claims for this script (-claim-for $$), waits
+# for it to report ready, and reads its address into nats_address, nats_host, nats_port and
+# nats_url for restart_natsd and the run's clients.
+start_natsd() {
+  start_process natsd "$work/bin/natsd" -claim-for "$$" -p -1 -store_dir "$work/nats-store"
+  await_start natsd "$natsd_pid" 60 "natsd to be ready" grep -q 'Server is ready' "$evidence/logs/natsd.log"
+  nats_address=$(report_address "$evidence/logs/natsd.log" 'Listening for client connections on ') ||
+    fail "natsd logged no client address; see $evidence/logs/natsd.log"
+  nats_host=${nats_address%:*}
+  nats_port=${nats_address##*:}
+  nats_url=nats://$nats_address
+}
+
 begin services
-start_process natsd "$work/bin/natsd" -p -1 -store_dir "$work/nats-store"
-await_start natsd "$natsd_pid" 60 "natsd to be ready" grep -q 'Server is ready' "$evidence/logs/natsd.log"
-nats_port=$(report_port "$evidence/logs/natsd.log" 'Listening for client connections on [^ ]*:') ||
-  fail "natsd logged no client port; see $evidence/logs/natsd.log"
-nats_url=nats://127.0.0.1:$nats_port
+start_natsd
 note "NATS on $nats_url, its JetStream store in $work/nats-store"
+
+# restart_natsd starts natsd again once it has been stopped: on the address and the port its first
+# start reported (-a "$nats_host" -p "$nats_port"), over the same JetStream store. It then waits,
+# as a check waits (wait_until), for natsd's log to hold a second `Server is ready`: the first is
+# the first start's. The address is the one natsd claimed for this script (-claim-for $$ above), so
+# no other stack's server takes it while natsd is down, and the run's clients dial it again
+# (nats_url). It is check 2's restart.
+restart_natsd() {
+  start_process natsd "$work/bin/natsd" -a "$nats_host" -p "$nats_port" -store_dir "$work/nats-store"
+  wait_until 120 "natsd to be ready again" \
+    log_count_at_least "$evidence/logs/natsd.log" 'Server is ready' 2
+}
 
 # start_listener NAME KEEPER starts one of the two running listeners on the port its keeper holds,
 # so a listener stopped and started again comes back on the same port and nothing can take it in
@@ -1218,9 +1244,7 @@ check_bus_outage_keeps_claims() {
   natsd_pid=
   note "stopped NATS for ${outage}s with both sessions stalled and both claims held"
   sleep "$outage"
-  start_process natsd "$work/bin/natsd" -p "$nats_port" -store_dir "$work/nats-store"
-  wait_until 120 "natsd to be ready again" \
-    log_count_at_least "$evidence/logs/natsd.log" 'Server is ready' 2 || return 1
+  restart_natsd || return 1
   wait_until 180 "listener A to serve again after the outage" serving "$port_a" || return 1
   # Still unresponsive, not gone: the records stood through the outage, and so did both claims.
   wait_until 180 "the first session to read unresponsive after the outage" \

@@ -4,7 +4,8 @@
  *  names its serving build and answers the full member's browser session, a read sweep and a public
  *  leg. `prepareStandIn` makes one run ready; it starts no leg. The test file runs each leg itself,
  *  through `runBounded`. Each helper that makes a directory takes the test file's own `scratch`,
- *  whose directories that file's hooks remove. */
+ *  whose directories that file's hooks remove, and `prepareStandIn` its `blankFree` too, for the
+ *  scripts the leg names in a command line it splits on blanks. */
 
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
@@ -14,6 +15,7 @@ import { gitBinary } from "@legion/test-fixtures/version-control-tools";
 
 import { shellQuote } from "../../scripts/shell-quote";
 import {
+  type BlankFreeScratch,
   copyLeg,
   type LegRun,
   legDirectories,
@@ -477,10 +479,13 @@ export const linkToken = "owner-made-token";
  *  then waits up to 30 s for the owner's removal (state/removed), writes outside-edge-t5.tsv with
  *  T5-cookie's and T5-passkey's `at=` one and two seconds after it, and ends the step. It exits
  *  with the worst exit it recorded. Returns the run's script and the leg's environment beside it.
- *  Each script sets `state` once, quoted for its shell. */
+ *  Each script sets `state` once, quoted for its shell, and sits in `words`, a directory whose path
+ *  holds no whitespace: the leg splits each `OUTSIDE_*_COMMAND` that names one on blanks, by
+ *  design (OUTSIDE_GRANTS_SELF_COMMAND, the four OUTSIDE_OWNER_*_COMMAND and
+ *  OUTSIDE_PUBLIC_COMMAND). */
 function browserStandIn(
   state: string,
-  inputs: string,
+  words: string,
   browser: BrowserStandIns
 ): { readonly run: string; readonly env: Record<string, string> } {
   writeFileSync(join(state, "browser"), "");
@@ -491,7 +496,7 @@ function browserStandIn(
     writeFileSync(join(state, `self-${phase}.exit`), String(read?.exit ?? 0));
   }
   const self = script(
-    join(inputs, "holder-self.sh"),
+    join(words, "holder-self.sh"),
     `#!/usr/bin/env bash
 source=$(agent-secrets identity --source) || exit 2
 case $source in key-dir:*) ;; *) exit 2 ;; esac
@@ -503,7 +508,7 @@ exec agent-secrets self --json
     browser.unlistedListed === true ? `${unlistedPerson}\n` : ""
   );
   const add = script(
-    join(inputs, "owner-add.sh"),
+    join(words, "owner-add.sh"),
     `#!/usr/bin/env bash
 state=${shellQuote(state)}
 while IFS= read -r each; do [ "$each" != "$1" ] || exit 0; done <"$state/listed"
@@ -511,11 +516,11 @@ printf '%s\\n' "$1" >>"$state/listed"
 `
   );
   const list = script(
-    join(inputs, "owner-list.sh"),
+    join(words, "owner-list.sh"),
     `#!/usr/bin/env bash\nstate=${shellQuote(state)}\ncat "$state/listed"\n`
   );
   const remove = script(
-    join(inputs, "owner-remove.sh"),
+    join(words, "owner-remove.sh"),
     `#!/usr/bin/env bash
 state=${shellQuote(state)}
 ${
@@ -529,7 +534,7 @@ printf '%s' "$kept" >"$state/listed"`
 `
   );
   const invite = script(
-    join(inputs, "owner-invite.sh"),
+    join(words, "owner-invite.sh"),
     `#!/usr/bin/env bash
 state=${shellQuote(state)}
 ${browser.invite === "browser-session" ? "echo '403 BROWSER_SESSION_REQUIRED'\nexit 1" : ""}
@@ -546,7 +551,7 @@ exit 1
 `
   );
   const run = script(
-    join(inputs, "browser-run.sh"),
+    join(words, "browser-run.sh"),
     `#!/usr/bin/env bash
 state=${shellQuote(state)}
 out=$OUTSIDE_PUBLIC_RESULTS
@@ -609,8 +614,14 @@ exit "$worst"
   };
 }
 
+/** One run's stand-ins, ready. `blankFree` makes the directory of every script the leg names in a
+ *  command line it splits on blanks, by design: OUTSIDE_PUBLIC_COMMAND's,
+ *  OUTSIDE_IMAGE_REVISION_COMMAND's and the browser gate's (`browserStandIn`). The files the leg
+ *  reads by path alone (the pins, the cookie and the token) stay in `scratch`, whose path may hold
+ *  a blank; each pins line names a file of the deployment repository, never a path. */
 export async function prepareStandIn(
   scratch: Scratch,
+  blankFree: BlankFreeScratch,
   standIns: StandIns
 ): Promise<PreparedStandIn> {
   // The port the broker is named at: refused, held bound and never listening by this process
@@ -661,6 +672,7 @@ export async function prepareStandIn(
   const git = await gitBinary(scratch("git"));
   const repo = checkout(scratch, git);
   const inputs = scratch("inputs");
+  const words = blankFree("words");
   const leg = copyLeg(scratch, tailnetLeg, standIns.legChange);
   const legDir = leg.slice(0, leg.lastIndexOf("/"));
   // The writer is stopped by the leg when the public leg ends: on a TERM it
@@ -704,7 +716,7 @@ esac
   if (visibility !== "") writeFileSync(join(state, "visibility"), `${visibility}\n`);
   writeFileSync(join(state, "view-exit"), `${standIns.workflow?.viewExit ?? 0}\n`);
   const publicLegCommand = script(
-    join(inputs, "public.sh"),
+    join(words, "public.sh"),
     `#!/usr/bin/env bash
 state=${shellQuote(state)}
 : >"$state/approved-$OUTSIDE_TAILNET_USER_CODE"
@@ -718,8 +730,8 @@ exit 0
 `
   );
   const browserRun =
-    standIns.browser === undefined ? undefined : browserStandIn(state, inputs, standIns.browser);
-  const revision = script(join(inputs, "revision.sh"), `#!/bin/sh\necho ${repo.built}\n`);
+    standIns.browser === undefined ? undefined : browserStandIn(state, words, standIns.browser);
+  const revision = script(join(words, "revision.sh"), `#!/bin/sh\necho ${repo.built}\n`);
   writeFileSync(join(inputs, "cookie"), "session=full\n");
   writeFileSync(join(inputs, "token"), `${fullToken}\n`);
   const dispatch = standInDispatch(state, repo);
