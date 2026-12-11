@@ -10,8 +10,14 @@ import {
   MessageDeliverySchema,
   MessageWithdrawnEventPayloadSchema,
   ProjectSchema,
+  WrittenArtifactCreatedEventPayloadSchema,
+  WrittenArtifactReviewEventPayloadSchema,
+  WrittenArtifactVersionEventPayloadSchema,
   WrittenAskEditEventPayloadSchema,
+  WrittenAskEventPayloadSchema,
   WrittenAskFollowerEventPayloadSchema,
+  WrittenCommentEventPayloadSchema,
+  WrittenIssueEventPayloadSchema,
   WrittenMessageEventPayloadSchema,
 } from "./dispatch-api";
 
@@ -462,6 +468,165 @@ describe("an ask event reads the same with and without the document of its quest
     expect(read.data).not.toHaveProperty("scope_artifact_id");
     expect(read.data).toEqual(DeployedAskEventPayloadSchema.parse(answered));
   });
+});
+
+describe("every text event reads the same with and without a person's typed mark", () => {
+  // `person_typed` is on the event of a write a person typed themselves in a session, and on no
+  // other: each written schema of a text event reads a payload with it and keeps it, and reads one
+  // without it as it read it before. A Dispatch older than the mark writes none.
+  const at = "2026-12-01T00:00:00Z";
+  const ask = {
+    id: "ask-1",
+    issue_key: "DSP-1",
+    artifact_id: null,
+    block_id: null,
+    author: { kind: "session", id: "session-asker" },
+    kind: "question",
+    question: "Should we ship?",
+    options: [{ label: "Ship" }, { label: "Hold" }],
+    multiple: false,
+    urgency: "med",
+    anchor: null,
+    state: "open",
+    answer: null,
+    opened_event_id: 12,
+    created_at: at,
+    asked_of: null,
+    asked_of_by: null,
+    asked_of_at: null,
+    edited_at: null,
+  };
+  const answered = {
+    ...ask,
+    state: "answered",
+    answer: { user: "alice", selected: ["Ship"], text: "Ship it.", at },
+    previous_answer: { user: "alice", selected: ["Hold"], text: "Hold it.", at },
+    named_targets: ["session:session-planner"],
+  };
+  const edited = {
+    ...ask,
+    edited_at: at,
+    previous: { question: "Ship?", options: [{ label: "Ship" }], multiple: false, urgency: "med" },
+    edited_by: { kind: "session", id: "session-asker" },
+  };
+  const comment = {
+    id: "comment-1",
+    issue_key: "DSP-1",
+    artifact_id: null,
+    author: { kind: "session", id: "session-writer" },
+    body: "The build passed.",
+    anchor: null,
+    reply_to: null,
+    ask_id: null,
+    turn: null,
+    resolved: false,
+    resolved_by: null,
+    resolved_at: null,
+    edited_at: null,
+    deleted_at: null,
+    deleted_by: null,
+    suggestion: null,
+    created_at: at,
+    mentions: [],
+    deliveries: [],
+    artifact_name: "",
+  };
+  const message = {
+    id: "message-1",
+    issue_key: null,
+    author: { kind: "session", id: "session-writer" },
+    target: "session:session-reader",
+    in_reply_to: null,
+    deliveries: [],
+    created_at: at,
+  };
+  const issue = {
+    key: "DSP-1",
+    project: "DSP",
+    number: 1,
+    title: "Wire the importer",
+    status: "todo",
+    priority: 1,
+    rank: "0|hzzzzz:",
+    labels: [],
+    parent: null,
+    blocked_by: [],
+    assignee: null,
+    claim: null,
+    components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
+    external_links: [],
+    route: null,
+    repo: null,
+    resolved_repo: null,
+    created_by: null,
+    created_at: at,
+    updated_at: at,
+    closed_at: null,
+    primary_artifact_id: "artifact-1",
+    last_seq: 3,
+  };
+  const review = {
+    artifact_id: "doc-1",
+    name: "spec.md",
+    version: 3,
+    actor: { kind: "user", id: "alice" },
+    reason: "Approved as written.",
+    ask_id: null,
+    kind: "person",
+  };
+  const version = {
+    number: 1,
+    named: true,
+    summary: "The first plan.",
+    authors: [{ kind: "session", id: "session-writer" }],
+    created_at: at,
+  };
+  const readers = [
+    { name: "ask.opened", schema: WrittenAskEventPayloadSchema, payload: ask },
+    { name: "ask.answered", schema: AskAnsweredEventPayloadSchema, payload: answered },
+    { name: "ask.edited", schema: WrittenAskEditEventPayloadSchema, payload: edited },
+    { name: "comment.created", schema: WrittenCommentEventPayloadSchema, payload: comment },
+    { name: "message.created", schema: WrittenMessageEventPayloadSchema, payload: message },
+    { name: "issue.created", schema: WrittenIssueEventPayloadSchema, payload: issue },
+    { name: "artifact.approved", schema: WrittenArtifactReviewEventPayloadSchema, payload: review },
+    {
+      name: "artifact.version",
+      schema: WrittenArtifactVersionEventPayloadSchema,
+      payload: { artifact_id: "doc-1", name: "plan.md", version },
+    },
+    {
+      name: "artifact.created",
+      schema: WrittenArtifactCreatedEventPayloadSchema,
+      payload: {
+        artifact: {
+          id: "doc-1",
+          issue_key: "DSP-1",
+          project: "DSP",
+          session_id: null,
+          slug: "plan-md",
+          name: "plan.md",
+          kind: "doc",
+          primary: false,
+          created_by: { kind: "session", id: "session-writer" },
+          created_at: at,
+          versions: [version],
+        },
+      },
+    },
+  ] as const;
+
+  for (const reader of readers) {
+    test(`${reader.name} keeps person_typed and reads a payload without it as before`, () => {
+      const typed = reader.schema.safeParse({ ...reader.payload, person_typed: true });
+      expect(typed.error).toBeUndefined();
+      expect(typed.data).toMatchObject({ person_typed: true });
+      const untyped = reader.schema.safeParse(reader.payload);
+      expect(untyped.error).toBeUndefined();
+      expect(untyped.data).not.toHaveProperty("person_typed");
+      const { person_typed: _, ...rest } = typed.data as Record<string, unknown>;
+      expect(rest).toEqual(untyped.data as Record<string, unknown>);
+    });
+  }
 });
 
 test("message rows and written events accept deliveries with or without withdrawn_at", () => {

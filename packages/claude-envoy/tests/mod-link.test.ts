@@ -853,10 +853,12 @@ for (const row of commandReplies) {
       }
       const count = waited ? 2 : 1
       await turnsUntil("the command's final reply", () => routed.replies.length === count)
+      // The plugin wrote this text, the command's report, so it is marked as generated.
       expect(routed.replies[count - 1]).toEqual({
         result: {
           body: row.reply,
           followUp: waited,
+          generated: true,
           ...(row.outcome === "not_known" ? {} : { command_outcome: row.outcome }),
         },
         sessionId: "ses_command",

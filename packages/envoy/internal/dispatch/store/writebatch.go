@@ -34,6 +34,8 @@ type WriteBatch struct {
 	// Send reaches it (QueueBuilt), and nil for a statement queued with its arguments.
 	builds []func() ([]any, error)
 	run    string
+	// personTyped is whether a person typed the write this batch makes (PersonTyped).
+	personTyped bool
 }
 
 // runContextKey is the context key WithRun carries a run under.
@@ -55,14 +57,34 @@ func RunOf(ctx context.Context) string {
 	return run
 }
 
+// personTypedContextKey is the context key WithPersonTyped carries its mark under.
+type personTypedContextKey struct{}
+
+// WithPersonTyped is ctx carrying the mark that a person typed the write made on it in a session
+// (the request carried contracts.PersonTypedHeader): a batch built for it carries the mark
+// (NewWriteBatch), and each event that batch appends records person_typed (events.Broker).
+func WithPersonTyped(ctx context.Context) context.Context {
+	return context.WithValue(ctx, personTypedContextKey{}, true)
+}
+
+// PersonTyped reports whether ctx carries the mark of WithPersonTyped.
+func PersonTyped(ctx context.Context) bool {
+	typed, _ := ctx.Value(personTypedContextKey{}).(bool)
+	return typed
+}
+
 // NewWriteBatch is an empty write phase built for ctx: its writes are made for the run ctx
-// carries (RunOf), which the batch keeps for every statement queued on it (Run).
+// carries (RunOf), which the batch keeps for every statement queued on it (Run), and by a person
+// where ctx carries that mark (PersonTyped).
 func NewWriteBatch(ctx context.Context) WriteBatch {
-	return WriteBatch{run: RunOf(ctx)}
+	return WriteBatch{run: RunOf(ctx), personTyped: PersonTyped(ctx)}
 }
 
 // Run is the run of the command bar the batch's writes are made for, the empty string for none.
 func (b *WriteBatch) Run() string { return b.run }
+
+// PersonTyped reports whether a person typed the write the batch makes (WithPersonTyped).
+func (b *WriteBatch) PersonTyped() bool { return b.personTyped }
 
 // LatestEventID is the SQL expression for the id of the event this session appended last: the
 // events id sequence's currval, which the event's insert set (events.Broker.QueueAppend). A

@@ -25,6 +25,7 @@ var _ = declareRow(func(s *server) routeRow {
 			". 409 PLAN_APPROVED_BY_REVIEW for a plan, 409 NO_VERSION, 409 ISSUE_CLOSED, " +
 			"400 SUMMARY_INPUT for a blank summary, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND.",
 		Handler:  s.requestArtifactApprovalV2,
+		Writing:  writingRoute{Reader: readerDocument},
 		Resource: "approval-requests", Kind: kindCollection, Key: "{id}",
 		Body: requestBody{Kind: bodyJSON, Type: approvalRequestInput{}, Optional: true},
 		Shape: routeShape{

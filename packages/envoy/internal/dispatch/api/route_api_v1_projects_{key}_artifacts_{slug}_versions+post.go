@@ -12,6 +12,7 @@ var _ = declareRoute(routeDecl{
 	Auth:        authAny,
 	Description: "Name the current version of a project document, by slug or unambiguous filename. A retired document, which only its slug finds, is 409 DOCUMENT_RETIRED, as POST /api/v1/artifacts/{id}/versions answers it.",
 	Handler:     (*server).createNamedVersion,
+	Writing:     writingRoute{Reader: readerProject},
 	Successor:   deletedFor(http.MethodPost, "/artifacts/{id}/versions"),
 	WriteClass:  scopeProject,
 	Shape: routeShape{

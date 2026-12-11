@@ -749,7 +749,11 @@ describe("the Codex router of a person's messages", () => {
       await write?.handoff()
       await waitFor(async () => replies.length === 1, "the Codex command refusal")
       expect(replies).toEqual([
-        { body: `${command} was not run: ${CODEX_COMMAND_REFUSAL}`, command_outcome: "refused" },
+        {
+          body: `${command} was not run: ${CODEX_COMMAND_REFUSAL}`,
+          command_outcome: "refused",
+          generated: true,
+        },
       ])
       expect(replySessions).toEqual(["s1"])
       expect(delivered).toEqual([])
@@ -776,7 +780,11 @@ describe("the Codex router of a person's messages", () => {
     expect(await router.route(frame("steer", "/model gpt-y"))).toBe(true)
     await warned
     expect(replies).toEqual([
-      { body: `/model was not run: ${CODEX_COMMAND_REFUSAL}`, command_outcome: "refused" },
+      {
+        body: `/model was not run: ${CODEX_COMMAND_REFUSAL}`,
+        command_outcome: "refused",
+        generated: true,
+      },
     ])
     expect(warnings).toEqual([
       `a reply to message ${MESSAGE} landed on Dispatch, which gave no copy of its answer — ${REPLY_LANDED.message}`,

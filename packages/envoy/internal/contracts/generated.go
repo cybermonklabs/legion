@@ -728,6 +728,14 @@ const DispatchFilePickerUploadSource = "file-picker"
 const IdempotencyKeyHeader = "Idempotency-Key"
 const IdempotencyReplayedHeader = "Idempotency-Replayed"
 
+// GeneratedTextHeader marks a reply a plugin generated, which the writing check records
+// exempt_generated on the two delivery-reply routes alone, and PersonTypedHeader marks a write a
+// person typed in a session, which it records exempt_person_typed. Generated from
+// DISPATCH_GENERATED_TEXT_HEADER and DISPATCH_PERSON_TYPED_HEADER in packages/contracts so the
+// server and the agents' client name them once.
+const GeneratedTextHeader = "Dispatch-Generated-Text"
+const PersonTypedHeader = "Dispatch-Person-Typed"
+
 // IdempotencyKeyMax is the longest key and IdempotencyKeyPattern a whole one. Generated from
 // IDEMPOTENCY_KEY_MAX and IDEMPOTENCY_KEY_PATTERN in packages/contracts so the server's refusal and
 // the keys every client mints cannot drift apart.

@@ -318,6 +318,7 @@ var _ = declareRoute(routeDecl{
 		"/api/v1/artifacts/{id}/spec-form to read the findings and the root's list of terms without changing " +
 		"the document.",
 	Handler:    (*server).requestArtifactApproval,
+	Writing:    writingRoute{Reader: readerDocument},
 	Successor:  successorIs(http.MethodPost, "/artifacts/{id}/approval-requests"),
 	WriteClass: scopeProject,
 	ID:         &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},

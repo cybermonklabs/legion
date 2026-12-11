@@ -36,6 +36,7 @@ var _ = declareRoute(routeDecl{
 			pmdoc.MaxDocumentBytes>>20, routeDescriptionNumbers.Sprintf("%d", pmdoc.MaxDocumentElements)) +
 		"weighted elements. The ask text stays unchanged.",
 	Handler:    (*server).editAsk,
+	Writing:    writingRoute{Reader: readerAsk},
 	Successor:  successorIs(http.MethodPatch, "/asks/{id}"),
 	WriteClass: scopeProject,
 	ID:         &idRoute{Kind: "ask", NotFound: apicode.NotFound},

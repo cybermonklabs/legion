@@ -100,6 +100,8 @@ func (s *server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call i
 	}
 	call.writer, call.key = writer, r.PathValue("key")
 	call.outliving, call.adviceRoute = outlivingTheClient(r), routeName(r.Context())
+	// The writing check reads the title and the components' reason before the write's lock.
+	s.writingCheck(r, writer.actor, call.fields)
 	written, err := s.writeIssue(r.Context(), call)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

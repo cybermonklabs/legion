@@ -82,6 +82,8 @@ export interface ExecuteDispatchToolInput {
   /** The `User-Agent` the call's requests send (`DispatchClient`): the `dispatch` command names
    *  itself and the host plugin that ships it (`dispatchCommandUserAgent`). */
   readonly userAgent?: string;
+  /** A person's typed command, whose writes carry the origin mark. */
+  readonly personTyped?: boolean;
   /** Told once when a write waits for a run Dispatch may still be making of it. */
   readonly onRunWait?: (wait: DispatchRunWait) => void;
   readonly exec?: ExecFn;
@@ -427,7 +429,14 @@ export type DispatchCommand = (context: CommandContext) => Promise<DispatchToolR
 export function dispatchClientFor(
   input: Pick<
     ExecuteDispatchToolInput,
-    "config" | "fetchImpl" | "signal" | "writeRetry" | "sleep" | "userAgent" | "onRunWait"
+    | "config"
+    | "fetchImpl"
+    | "signal"
+    | "writeRetry"
+    | "sleep"
+    | "userAgent"
+    | "onRunWait"
+    | "personTyped"
   >,
   options: DispatchClientOptions = {}
 ): DispatchClient {
@@ -437,6 +446,7 @@ export function dispatchClientFor(
     sleep: input.sleep,
     userAgent: input.userAgent,
     onRunWait: input.onRunWait,
+    personTyped: input.personTyped,
     ...options,
   });
 }

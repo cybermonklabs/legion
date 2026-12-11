@@ -27,7 +27,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"an answered attempt posts nothing and answers 200 the stored reply marked duplicate. 404 MESSAGE_NOT_FOUND " +
 			"for an id no message has, or an attempt of 1 or more it does not have; an attempt below 1 is 403 " +
 			"REPLY_FORBIDDEN. " + replyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
-		Handler:  s.replyMessageV2,
+		Handler: s.replyMessageV2,
+		// No Generated: the generated-text header is a mark on the two /api/v1 delivery replies
+		// alone, and a reply here records as it would without it.
+		Writing:  writingRoute{Reader: readerMessageReply},
 		Resource: "replies", Kind: kindCollection, Key: "{id}",
 		Query: messageRepliesV2Query{},
 		Body:  requestBody{Kind: bodyJSON, Type: messageReplyInput{}},

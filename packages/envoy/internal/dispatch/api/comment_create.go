@@ -931,6 +931,9 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// The writing check reads the body and a suggestion's replacement before any listener lookup
+	// or transaction.
+	s.writingCheck(r, actor, input)
 
 	// Every Envoy listener lookup this comment needs happens here, with no transaction and no
 	// pooled connection held (resolveCommentDeliveries). beginCommentWrite re-reads the issue's

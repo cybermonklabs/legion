@@ -63,6 +63,7 @@ var _ = declareRoute(routeDecl{
 		maxNewArtifactKeyBytes, artifactUploadLimitsDescription,
 	),
 	Handler:    (*server).uploadArtifact,
+	Writing:    writingRoute{Reader: readerIssue},
 	Successor:  successorIs(http.MethodPost, "/issues/{key}/artifacts"),
 	WriteClass: scopeProject,
 	Shape: routeShape{

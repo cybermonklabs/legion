@@ -23,6 +23,7 @@ var _ = declareRoute(routeDecl{
 		"holds the edit to no revision: it writes over whatever the comment holds. PUT " +
 		"/api/v2/comments/{id}/body holds the edit to the body its editor read.",
 	Handler:    (*server).editComment,
+	Writing:    writingRoute{Reader: readerCommentEdit},
 	Successor:  successorIs(http.MethodPatch, "/comments/{id}"),
 	WriteClass: scopeProject,
 	ID:         &idRoute{Kind: "comment", NotFound: apicode.NotFound},

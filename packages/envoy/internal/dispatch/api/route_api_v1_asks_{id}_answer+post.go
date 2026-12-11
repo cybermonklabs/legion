@@ -46,6 +46,7 @@ var _ = declareRoute(routeDecl{
 		"approve-only answer, an approval from the review route, a settlement restore or a carried approval " +
 		"does not record named_targets.",
 	Handler:     (*server).answerAsk,
+	Writing:     writingRoute{Reader: readerAskReply},
 	Successor:   successorIs(http.MethodPut, "/asks/{id}/state"),
 	WriteClass:  scopeProject,
 	ID:          &idRoute{Kind: "ask", NotFound: apicode.NotFound},

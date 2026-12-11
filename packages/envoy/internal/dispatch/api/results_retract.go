@@ -87,6 +87,7 @@ func (s *server) retractCheckResultAs(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, resultID, reason string,
 	unchanged func(model.CheckResultRetracted) bool,
 ) (model.CheckResultRetraction, bool) {
+	s.writingCheck(r, actor, checkResultRetractionInput{Reason: reason})
 	// Asked before the transaction opens, because a cookie caller's credential is read through
 	// the pool (identity), and a caller that already holds a connection of the pool is refused
 	// a second one (store/pool.go): inside the transaction every person would read as holding
@@ -153,6 +154,8 @@ func (s *server) retractCheckResultAs(
 				return model.CheckResultRetraction{}, false
 			}
 			if unchanged(standing) {
+				// The retraction that stands again writes none of the words the check read.
+				dropWritingCheck(r)
 				return model.CheckResultRetraction{}, true
 			}
 		}

@@ -21,6 +21,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"ASK_KIND_FIXED, an ask on a closed issue 409 ISSUE_CLOSED; 404 ASK_NOT_FOUND. " +
 			specWriterDocumentText("a reword of a block ask in its spec or Verification document"),
 		Handler:  s.editAskV2,
+		Writing:  writingRoute{Reader: readerAsk},
 		Resource: "asks", Kind: kindItem, Key: "{id}",
 		Body:        requestBody{Kind: bodyJSON, Type: editAskV2Input{}},
 		Shape:       routeShape{Status: http.StatusOK, Response: askWriteV2{}},

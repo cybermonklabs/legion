@@ -295,6 +295,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		writeError(w, r, apicode.InvalidComment, "blocks: requires base_revision, the comment's revision the blocks were read at")
 		return
 	}
+	s.writingCheck(r, actor, input)
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -317,6 +318,8 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		}
 		input.BaseRevision = &present.revision
 		if commentBodyUnchanged(actor, comment, input, present) {
+			// The stored body again writes none of the words the check read.
+			dropWritingCheck(r)
 			writeCommentBody(w, present)
 			return
 		}

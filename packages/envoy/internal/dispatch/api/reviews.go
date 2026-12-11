@@ -488,6 +488,8 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 			return
 		}
 	}
+	// The writing check reads the review's reason before the transaction opens.
+	s.writingCheck(r, actor, input)
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -717,6 +719,8 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	if !ok {
 		return
 	}
+	// The writing check reads the summary before the coverage read and the transaction.
+	s.writingCheck(r, actor, input)
 	pool, err := s.readyPool()
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -828,6 +832,9 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		return
 	}
 	if settled {
+		// Nothing here commits, the request's summary included, so its answer records no row of
+		// the writing check.
+		dropWritingCheck(r)
 		// The approval's reason is read where it stands: this answer carries what the request
 		// has just written, and the write beside it stored the tree.
 		return http.StatusOK, approvalRequestResponse{Ask: nil, ArtifactID: artifact.ID, Version: version,
@@ -887,9 +894,19 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	// documents are found under.
 	approvalScope := refs.AskScopeOf(model.Ask{IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID}, deref(issueSpec))
 	if open != nil {
+		// Read before the renewal, which may reword the open request: a renewal that keeps its
+		// summary stores none of the words the check read, whatever event the renewal appends.
+		openSummary, err := docs.ApprovalAskSummary(*open)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		if appended, err = s.renewApprovalAsk(documentCtx, tx, ledger, open, actor, documents, summary, now, approvalScope); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
+		}
+		if summary == openSummary {
+			dropWritingCheck(r)
 		}
 	} else {
 		if ask, opened, err = s.openApprovalAsk(documentCtx, tx, ledger, owner, artifact, actor, documents, question, now, approvalScope); err != nil {

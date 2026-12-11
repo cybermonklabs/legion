@@ -268,6 +268,8 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
+	// The writing check reads the answer's text before the transition opens its transaction.
+	s.writingCheck(r, actor, input)
 	// The agents and roles the answer's text names, each of whom the outbox sends the answer to
 	// beside whoever asked and each follower, read from the text as the ask stores it
 	// (answerTransition's line feeds). Nothing they name refuses the answer. An approve-only
@@ -454,6 +456,7 @@ func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor 
 			"reason may not begin with "+strconv.Quote(docs.SettlementRetractionReason)+", which marks a retraction the document's settlement wrote")
 		return model.Ask{}, false
 	}
+	s.writingCheck(r, actor, resolveAskInput{Kind: kind, Reason: reason})
 	// Read before closeAsk opens its transaction (specWriterOf), for the checks in Apply.
 	writer := s.specWriterOf(r, actor)
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, askTransition{
@@ -566,6 +569,7 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 		capExceeded(w, r, "note", length, contracts.DispatchEventBodyMax)
 		return model.Ask{}, false
 	}
+	s.writingCheck(r, actor, input)
 	// The resolve route refuses a reason opening with docs.SettlementRetractionReason because
 	// such a reason marks a retraction settlement itself wrote, which returning the block undoes
 	// (docs.settlementRetraction, which reads that prefix on a retraction alone). A decline is

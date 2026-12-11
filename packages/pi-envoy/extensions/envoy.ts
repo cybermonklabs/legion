@@ -530,7 +530,7 @@ function commandReply(
   body: string,
   outcome: DeliveryReplyArgs["command_outcome"]
 ): DeliveryReplyArgs {
-  return { body, ...(outcome === undefined ? {} : { command_outcome: outcome }) };
+  return { body, generated: true, ...(outcome === undefined ? {} : { command_outcome: outcome }) };
 }
 
 function typedInputAnswer(
@@ -540,20 +540,20 @@ function typedInputAnswer(
   const body = typedInputReply(turn.body, result);
   if (body === undefined) return undefined;
   const command = slashCommandFrom(turn.body);
-  if (command === undefined) return { body };
+  if (command === undefined) return { body, generated: true };
   if (
     "error" in result ||
     "hostVersion" in result ||
     result.handled === "terminal-only" ||
     result.handled === "unavailable"
   ) {
-    return { body, command_outcome: "refused" };
+    return { body, generated: true, command_outcome: "refused" };
   }
   // Model and effort commands can be handled without changing a setting.
   // Only their recognized output reports a terminal outcome.
   const name = command.split(":", 1)[0];
   if (name === "/model" || name === "/models" || name === "/effort") {
-    if (result.handled !== "command") return { body };
+    if (result.handled !== "command") return { body, generated: true };
     const querying = turn.body.slice(name.length).replace(/^:/, "").trim() === "";
     if (name === "/effort") {
       if (body.startsWith("Unknown thinking level: ")) return commandReply(body, "refused");
@@ -2055,7 +2055,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       }
       await postDispatchReply(
         delivery,
-        { ...result, body: `Dispatch refused the command report: ${error.message}` },
+        {
+          ...result,
+          generated: true,
+          body: `Dispatch refused the command report: ${error.message}`,
+        },
         replySessionID
       );
     }
@@ -2609,7 +2613,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   const replyToMovedSend = (owner: Relay, delivery: DispatchDelivery): void => {
     const reply = underWay(owner.sessionID, () =>
-      postDispatchReply(delivery, { body: MOVED_ACCEPTED_SEND_REPLY }, owner.sessionID)
+      postDispatchReply(
+        delivery,
+        { body: MOVED_ACCEPTED_SEND_REPLY, generated: true },
+        owner.sessionID
+      )
     )
       .catch((error: unknown) => {
         logger.warn("envoy: could not reply to an accepted message returned by a closed relay", {
@@ -2659,7 +2667,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const inFlight = movedBtwReplies.get(file);
     if (inFlight !== undefined) return inFlight;
     const reply = underWay(session, async () => {
-      await postDispatchReply(delivery, { error: MOVED_BTW_REFUSAL }, session);
+      await postDispatchReply(delivery, { error: MOVED_BTW_REFUSAL, generated: true }, session);
       rememberMovedBtw(file, "answered");
       return true;
     })
@@ -2937,6 +2945,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                   rendered.delivery,
                   {
                     error: `This session already holds ${AGENT_STREAM_LIMITS.withdrawnMessages} pending Dispatch messages. Please resend later.`,
+                    generated: true,
                   },
                   session
                 )
@@ -3164,7 +3173,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // once the reply is posted: the re-send is a new frame.
     const refuse = async (delivery: DispatchDelivery, error: string): Promise<void> => {
       held.release();
-      await postDispatchReply(delivery, { error }, session);
+      await postDispatchReply(delivery, { error, generated: true }, session);
       relayed.done();
     };
     // The ordered host handoff starts side turns and replies but does not wait for either.

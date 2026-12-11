@@ -124,7 +124,7 @@ function expectedRelayTiming(request: unknown, storedAt: string) {
 
 interface RecordedReply {
   readonly target: DispatchDelivery
-  readonly result: { readonly body?: string; readonly error?: string; readonly followUp?: boolean }
+  readonly result: Parameters<UserTurnRouterOptions["reply"]>[1]
 }
 
 function recordingReply(): {
@@ -1665,7 +1665,7 @@ test("answers a rejected targeted frame on Dispatch instead of notifying the mod
         issueKey: "CORE-1",
         body: "Can this ship?",
       },
-      result: { error: "Invalid Dispatch targeted delivery frame" },
+      result: { error: "Invalid Dispatch targeted delivery frame", generated: true },
     },
   ])
 })
@@ -2031,7 +2031,7 @@ test("answers a malformed targeted comment through its supplied comment reply ad
         issueKey: "CORE-1",
         body: "Please review this.",
       },
-      result: { error: "Invalid Dispatch targeted delivery frame" },
+      result: { error: "Invalid Dispatch targeted delivery frame", generated: true },
     },
   ])
 })

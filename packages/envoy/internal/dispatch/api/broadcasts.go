@@ -189,6 +189,9 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// The writing check reads the body once, before any session is resolved or anything written:
+	// the broadcast is one text, whatever number of sessions it reaches.
+	s.writingCheck(r, actor, createBroadcastInput{Body: body})
 	if s.deps.Envoy == nil {
 		writeError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
 		return

@@ -14,6 +14,7 @@ var _ = declareRoute(routeDecl{
 		"after commit when it publishes the edit, the batch returns 200 with the lost operation indexes in " +
 		"lost_ops.",
 	Handler:    (*server).editArtifact,
+	Writing:    writingRoute{Reader: readerIssue},
 	Successor:  deletedFor(http.MethodPost, "/artifacts/{id}/edits"),
 	WriteClass: scopeProject,
 	Shape: routeShape{

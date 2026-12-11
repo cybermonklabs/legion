@@ -17,6 +17,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"ASK_KIND_INPUT for a question it refuses, 400 CAP_EXCEEDED past a bound, 400 ARTIFACT_LINKED for an issue's " +
 			"document, 400 ARTIFACT_AGENT_OWNED for a conversation's file, 404 ARTIFACT_NOT_FOUND.",
 		Handler:  s.createArtifactAskV2,
+		Writing:  writingRoute{Reader: readerNewAsk},
 		Resource: "asks", Kind: kindCollection, Key: "{id}",
 		Body: requestBody{Kind: bodyJSON, Type: createAskInput{}},
 		Shape: routeShape{

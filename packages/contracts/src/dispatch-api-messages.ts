@@ -7,6 +7,7 @@ import {
 import { ActorSchema, InboundActorSchema } from "./dispatch-api-core";
 import {
   carriedBodyFields,
+  personTypedFields,
   ReplyBlockSchema,
   referenceChangesFields,
   threadLoginsFields,
@@ -133,6 +134,7 @@ export const messageEventPayloadFields = {
   ...referenceChangesFields,
   ...threadLoginsFields,
   ...carriedBodyFields,
+  ...personTypedFields,
 };
 
 export const WrittenMessageEventPayloadSchema = z

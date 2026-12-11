@@ -11,8 +11,37 @@ import (
 // 20261119050002 list every outcome writing_check_events admits.
 const WritingCheckRewriteRequested = "rewrite_requested"
 
-// WritingCheckOutcomes are the outcomes this build writes. The migrations reserve the others.
-var WritingCheckOutcomes = []string{WritingCheckRewriteRequested}
+// The outcomes the writing check records for a write that took place (api/writing_check.go).
+const (
+	// WritingCheckFindings is a write in which the check found at least one sentence that breaks
+	// a rule; the write went on, and the row names the rules and the fields.
+	WritingCheckFindings = "findings"
+	// WritingCheckClean is a write the check read and found no break in.
+	WritingCheckClean = "clean"
+	// WritingCheckExemptPerson is a person writing for themselves.
+	WritingCheckExemptPerson = "exempt_person"
+	// WritingCheckExemptDaemon is a project's Legion daemon, or a person's act its session made.
+	WritingCheckExemptDaemon = "exempt_daemon"
+	// WritingCheckExemptSystem is Dispatch's own writer, or an actor that is neither a session
+	// nor a person.
+	WritingCheckExemptSystem = "exempt_system"
+	// WritingCheckExemptUnreadUpload is an uploaded file the check does not read.
+	WritingCheckExemptUnreadUpload = "exempt_unread_upload"
+	// WritingCheckExemptGenerated is a plugin's generated reply on a delivery reply route.
+	WritingCheckExemptGenerated = "exempt_generated"
+	// WritingCheckExemptPersonTyped is a write a person typed themselves in a session.
+	WritingCheckExemptPersonTyped = "exempt_person_typed"
+	// WritingCheckExemptNoReader is an agent's write whose text no person reads.
+	WritingCheckExemptNoReader = "exempt_no_reader"
+)
+
+// WritingCheckOutcomes are the outcomes this build writes. The migrations reserve the others,
+// which no writer in this build records.
+var WritingCheckOutcomes = []string{
+	WritingCheckRewriteRequested, WritingCheckFindings, WritingCheckClean, WritingCheckExemptPerson,
+	WritingCheckExemptDaemon, WritingCheckExemptSystem, WritingCheckExemptUnreadUpload,
+	WritingCheckExemptGenerated, WritingCheckExemptPersonTyped, WritingCheckExemptNoReader,
+}
 
 // WritingCheckEvent is one row of writing_check_events: what the writing check decided for one
 // write, or a Rewrite a person asked for. Every string the write did not carry is "", stored as

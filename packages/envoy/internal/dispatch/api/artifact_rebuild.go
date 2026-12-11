@@ -62,6 +62,19 @@ func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 		writeError(w, r, apicode.NotDocument, "artifact is not a document")
 		return
 	}
+	// Supplied markdown is a new version uploaded whole, so the check reads only the blocks it
+	// adds to the newest saved version.
+	checked := input
+	if input.Markdown != nil {
+		previous, err := s.previousDocumentMarkdown(r.Context(), artifact.ID)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		added := addedMarkdownBlocks(previous, *input.Markdown)
+		checked.Markdown = &added
+	}
+	s.writingCheck(r, actor, checked)
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)

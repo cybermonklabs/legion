@@ -85,7 +85,7 @@ async function bridge(beforeAccept?: (id: string) => Promise<void> | Promise<str
     })
   const logs: string[] = []
   const accepted: string[] = []
-  const replies: { id: string; error?: string }[] = []
+  const replies: ({ id: string } & Parameters<UserTurnRouterOptions["reply"]>[1])[] = []
   const notifier = createInboxNotifier(socketPath)
   const reply: UserTurnRouterOptions["reply"] = async (delivery, result) => {
     replies.push({ id: delivery.id, ...result })
@@ -516,7 +516,9 @@ test("a delivery the bridge withdraws after this server gave up on its stop at 3
     const reason = `withdrawn by a stop of turn ${TURN}`
     active.answer({ ok: false, code: "withdrawn", error: reason })
     expect(await first).toBe("refused")
-    expect(rig.replies).toEqual([{ id: messageId(1), error: expect.stringContaining(reason) }])
+    expect(rig.replies).toEqual([
+      { id: messageId(1), error: expect.stringContaining(reason), generated: true },
+    ])
     expect(rig.delivery.inbox()).toEqual([])
   } finally {
     jest.useRealTimers()
@@ -532,7 +534,9 @@ test("a delivery a stop line of another client withdrew is answered on Dispatch 
     const reason = `withdrawn by a stop of turn ${TURN}`
     active.answer({ ok: false, code: "withdrawn", error: reason })
     expect(await first).toBe("refused")
-    expect(rig.replies).toEqual([{ id: messageId(1), error: expect.stringContaining(reason) }])
+    expect(rig.replies).toEqual([
+      { id: messageId(1), error: expect.stringContaining(reason), generated: true },
+    ])
   } finally {
     rig.close()
   }
@@ -612,6 +616,7 @@ test("the bridge refuses the 101st queued person message before acceptance, name
       {
         id: messageId(101),
         error: expect.stringMatching(/100 queued messages.*send again.*space/i),
+        generated: true,
       },
     ])
     expect(rig.requests).toHaveLength(3)

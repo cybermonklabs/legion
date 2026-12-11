@@ -1715,6 +1715,15 @@ type ArtifactReviewEventPayload struct {
 	AskID               *string `json:"ask_id"`
 	ContentSHA256       *string `json:"content_sha256,omitempty"`
 	ContentSHA256Source *string `json:"content_sha256_source,omitempty"`
+	// PersonTyped marks a review a person typed themselves in a session (events.Broker); absent
+	// on every other review.
+	PersonTyped bool `json:"person_typed,omitempty"`
+}
+
+// WithPersonTyped is the payload marked as a person's typed write.
+func (p ArtifactReviewEventPayload) WithPersonTyped() any {
+	p.PersonTyped = true
+	return p
 }
 
 // DocumentRetiredEventType is the event docs.RetireDocument appends once per retirement, for the
@@ -2622,6 +2631,15 @@ type AskEventPayload struct {
 	// raw SQL makes) and on every event written before the field. It is never on Ask itself,
 	// which is /api/v1's ask answer, whose bytes do not change.
 	ScopeArtifactID string `json:"scope_artifact_id,omitempty"`
+	// PersonTyped marks the event of a write a person typed themselves in a session
+	// (events.Broker); absent on every other event.
+	PersonTyped bool `json:"person_typed,omitempty"`
+}
+
+// WithPersonTyped is the payload marked as a person's typed write.
+func (p AskEventPayload) WithPersonTyped() any {
+	p.PersonTyped = true
+	return p
 }
 
 // NewReferenceChangesPayload states what a write moved on a typed event payload.
@@ -2663,6 +2681,13 @@ type AskAnsweredEventPayload struct {
 	NamedTargets   []string   `json:"named_targets,omitempty"`
 }
 
+// WithPersonTyped is the payload marked as a person's typed write. It is its own method, not the
+// embedded AskEventPayload's, so the answer keeps its previous answer and its named targets.
+func (p AskAnsweredEventPayload) WithPersonTyped() any {
+	p.PersonTyped = true
+	return p
+}
+
 // IssueEventPayload is the wire payload of every `issue.*` event: the issue's own fields, flat,
 // plus what the write moved in the reference graph. A new issue's spec text is indexed in the
 // creating transaction, so `issue.created` names the nodes that body cited.
@@ -2702,6 +2727,15 @@ type IssueEventPayload struct {
 	// that made the event. No other event of that write carries it, and no event of any other
 	// write does.
 	WriteID string `json:"write_id,omitempty"`
+	// PersonTyped marks the event of a write a person typed themselves in a session
+	// (events.Broker); absent on every other event.
+	PersonTyped bool `json:"person_typed,omitempty"`
+}
+
+// WithPersonTyped is the payload marked as a person's typed write.
+func (p IssueEventPayload) WithPersonTyped() any {
+	p.PersonTyped = true
+	return p
 }
 
 // ForcedCreate is IssueEventPayload.Forced: what the near-copy refusal named when a create went
@@ -2770,6 +2804,15 @@ type AskEditEventPayload struct {
 	Rewrite *AskRewriteEdit `json:"rewrite,omitempty"`
 	// ScopeArtifactID is the ask's scope at the write, as AskEventPayload.ScopeArtifactID.
 	ScopeArtifactID string `json:"scope_artifact_id,omitempty"`
+	// PersonTyped marks the event of a write a person typed themselves in a session
+	// (events.Broker); absent on every other event.
+	PersonTyped bool `json:"person_typed,omitempty"`
+}
+
+// WithPersonTyped is the payload marked as a person's typed write.
+func (p AskEditEventPayload) WithPersonTyped() any {
+	p.PersonTyped = true
+	return p
 }
 
 // RewriteByPerson is the kind of a person's Rewrite (AskRewriteEdit.By, TextRewrite.By).
@@ -3967,6 +4010,15 @@ type CommentEventPayload struct {
 	// comment event, on a delete that renamed no version, and on an event a server older than the
 	// field wrote.
 	RenamedVersion *RenamedVersion `json:"renamed_version,omitempty"`
+	// PersonTyped marks the event of a write a person typed themselves in a session
+	// (events.Broker); absent on every other event.
+	PersonTyped bool `json:"person_typed,omitempty"`
+}
+
+// WithPersonTyped is the payload marked as a person's typed write.
+func (p CommentEventPayload) WithPersonTyped() any {
+	p.PersonTyped = true
+	return p
 }
 
 // RenamedVersion is a document version the delete of a comment renamed
@@ -4097,6 +4149,15 @@ type MessageEventPayload struct {
 	// by message.created, message.answered, message.edited and message.deleted; absent on a
 	// delivery frame.
 	ThreadLogins []string `json:"thread_logins,omitzero"`
+	// PersonTyped marks the event of a write a person typed themselves in a session
+	// (events.Broker); absent on every other event.
+	PersonTyped bool `json:"person_typed,omitempty"`
+}
+
+// WithPersonTyped is the payload marked as a person's typed write.
+func (p MessageEventPayload) WithPersonTyped() any {
+	p.PersonTyped = true
+	return p
 }
 
 // UserAgentStateEventPayload is `user_agent_state.updated`: one viewer's Clear or read mark on

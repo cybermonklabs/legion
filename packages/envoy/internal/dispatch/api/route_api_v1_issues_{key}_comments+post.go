@@ -28,6 +28,7 @@ var _ = declareRoute(routeDecl{
 		"CAP_EXCEEDED with the bound and both sizes. A quote mark returns 413 CAP_EXCEEDED if it increases " +
 		fmt.Sprintf("mark IDs and authors past the document’s %s mark limit.", docs.MaxAnchorSizeText()),
 	Handler:    (*server).createComment,
+	Writing:    writingRoute{Reader: readerComment},
 	Successor:  successorIs(http.MethodPost, "/issues/{key}/comments"),
 	WriteClass: scopeProject,
 	Shape: routeShape{

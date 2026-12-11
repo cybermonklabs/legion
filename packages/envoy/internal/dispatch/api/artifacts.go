@@ -147,7 +147,13 @@ type jsonArtifactUpload struct {
 	Summary      string                  `json:"summary"`
 	Actor        *model.Actor            `json:"actor"`
 	Precondition *model.EditPrecondition `json:"precondition"`
+	// unreadFile is the media type of an uploaded file the writing check does not read, one not
+	// stored as a Markdown document; "" for every upload it reads. It is no member of the body.
+	unreadFile string
 }
+
+// unreadUpload answers the media type of an uploaded file the writing check does not read.
+func (upload jsonArtifactUpload) unreadUpload() string { return upload.unreadFile }
 
 func (s *server) uploadArtifact(w http.ResponseWriter, r *http.Request) {
 	issueKey := r.PathValue("key")
@@ -419,6 +425,9 @@ func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artif
 			return
 		}
 	}
+	if !s.checkUploadWriting(w, r, input, actor, kind, mediaType, target) {
+		return
+	}
 	input.contentType = storedType
 	// Whether the credential is a person's, for the check of who writes an issue's spec or
 	// Verification document (refuseSpecWriter), read before storeArtifact opens its transaction.
@@ -430,6 +439,42 @@ func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artif
 		writer = s.specWriterOf(r, actor)
 	}
 	s.storeArtifact(w, r, input, writer, kind, target, answer)
+}
+
+// checkUploadWriting runs the writing check over an upload before anything of it is stored: a
+// Markdown document's text, read as inline content is, and the summary, which is read on a file
+// upload too. A new version of a document uploaded whole is read for the blocks it adds to the
+// newest saved version alone. Any other file is not read, and its record says so
+// (exempt_unread_upload). It answers whether the upload goes on: false where the read of the
+// document's newest version failed, which it answered.
+func (s *server) checkUploadWriting(
+	w http.ResponseWriter, r *http.Request, input artifactUploadInput, actor model.Actor, kind, mediaType string,
+	target artifactTarget,
+) bool {
+	checked := jsonArtifactUpload{Summary: input.summary}
+	if kind != "doc" {
+		checked.unreadFile = mediaType
+		s.writingCheck(r, actor, checked)
+		return true
+	}
+	content := string(input.content)
+	existing, err := lookupArtifactByNameOrSlug(r.Context(), s.deps.Store.Pool, target, input.name)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+	case err != nil:
+		s.writeHandlerError(w, r, err)
+		return false
+	case existing.Kind == "doc":
+		previous, err := s.previousDocumentMarkdown(r.Context(), existing.ID)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return false
+		}
+		content = addedMarkdownBlocks(previous, content)
+	}
+	checked.Content = &content
+	s.writingCheck(r, actor, checked)
+	return true
 }
 
 // jsonArtifactUpload reads an inline upload's JSON body. As decodeJSON does, it ignores a member
@@ -1871,6 +1916,7 @@ func (s *server) nameVersion(w http.ResponseWriter, r *http.Request, input creat
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	s.writingCheck(r, actor, input)
 	// Read before the transaction opens (specWriterOf), for the check below.
 	writer := s.specWriterOf(r, actor)
 	tx, err := s.begin(r.Context())
@@ -2079,6 +2125,9 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		s.writeHandlerError(w, r, readRetiredDocumentRefusal(r.Context(), s.deps.Store.Pool, artifact, artifact.Name))
 		return
 	}
+	// The writing check reads the text the ops add and the summary, before the conditional edit
+	// gate and the transaction.
+	s.writingCheck(r, actor, input)
 	// release ends the conditional edit gate once: right after the commit, which is all a later
 	// conditional edit of this document waits on, so the checks of this edit's new ask blocks
 	// never hold it; on every earlier return, here.
@@ -2132,6 +2181,10 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if !edit.Changed {
+		// A batch that leaves the document as it was writes none of the words the check read.
+		dropWritingCheck(r)
 	}
 	var written *docs.VersionResult
 	var published []*model.Event

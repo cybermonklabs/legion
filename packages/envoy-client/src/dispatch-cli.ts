@@ -390,10 +390,12 @@ async function runProxyCommand(
     );
     return OK;
   }
-  // The command's environment is the one the proxy was given, an empty variable kept as it is.
+  // The command's environment is the one the proxy was given, an empty variable kept as it is,
+  // less a person's typed mark (`personTypedCall`), which this call took for itself and which its
+  // command, a program of its own, did not type.
   const commandEnv: Record<string, string> = {};
   for (const [name, value] of Object.entries(rawEnv)) {
-    if (value !== undefined) commandEnv[name] = value;
+    if (name !== PERSON_TYPED_VARIABLE && value !== undefined) commandEnv[name] = value;
   }
   return await runDispatchProxy({
     socket,
@@ -406,6 +408,24 @@ async function runProxyCommand(
     userAgent: io.userAgent,
     stderr: (text) => io.stderr(text),
   });
+}
+
+/** The variable pi-envoy's typed shell sets for a `!dispatch` line a person typed. */
+const PERSON_TYPED_VARIABLE = "DISPATCH_PERSON_TYPED";
+
+/**
+ * Whether this call runs a person's own typed line: `DISPATCH_PERSON_TYPED=1`, which pi-envoy's
+ * typed shell puts before a `!dispatch …` line a person typed. The call reads it once, as it
+ * starts, and its clients send `Dispatch-Person-Typed: 1` on each write. It deletes the variable
+ * from `process.env` before the call logs in, presents a credential or starts any child process
+ * or proxy command, and every copy of the environment the call makes leaves it out, so nothing the
+ * call starts inherits it. A caller in this process that passes a detached `rawEnv` is read the
+ * same way.
+ */
+function personTypedCall(rawEnv: Readonly<Record<string, string | undefined>>): boolean {
+  const typed = rawEnv[PERSON_TYPED_VARIABLE] === "1";
+  delete process.env[PERSON_TYPED_VARIABLE];
+  return typed;
 }
 
 export async function runDispatchCli(
@@ -428,9 +448,10 @@ export async function runDispatchCli(
     if (io.stdoutBytes === undefined) io.stdout(new TextDecoder().decode(bytes));
     else io.stdoutBytes(bytes);
   };
+  const personTyped = personTypedCall(rawEnv);
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(rawEnv)) {
-    if (value !== undefined && value !== "") env[name] = value;
+    if (name !== PERSON_TYPED_VARIABLE && value !== undefined && value !== "") env[name] = value;
   }
   // `dispatch login` logs the machine in, before any session of it exists: a person runs it in a
   // terminal, so it reads no host, no session and no envoy.json (`dispatch-commands/login.ts`).
@@ -612,6 +633,7 @@ export async function runDispatchCli(
     try {
       const client = new DispatchClient(url, credential, io.fetchImpl ?? fetch, {
         userAgent: io.userAgent,
+        personTyped,
       });
       const result = await sendApiCall(args, env, client);
       for (const warning of result.warnings ?? []) io.stderr(`${warning}\n`);
@@ -725,7 +747,15 @@ export async function runDispatchCli(
   // the session's directory.
   const callFields = (): Pick<
     ExecuteDispatchToolInput,
-    "cwd" | "host" | "sessionId" | "sessionTitle" | "config" | "env" | "fetchImpl" | "userAgent"
+    | "cwd"
+    | "host"
+    | "sessionId"
+    | "sessionTitle"
+    | "config"
+    | "env"
+    | "fetchImpl"
+    | "userAgent"
+    | "personTyped"
   > => ({
     cwd: io.cwd,
     host,
@@ -733,6 +763,7 @@ export async function runDispatchCli(
     sessionTitle: env.DISPATCH_SESSION_TITLE ?? readSessionTitle(dir),
     config,
     env,
+    personTyped,
     ...(io.fetchImpl === undefined ? {} : { fetchImpl: io.fetchImpl }),
     ...(io.userAgent === undefined ? {} : { userAgent: io.userAgent }),
   });

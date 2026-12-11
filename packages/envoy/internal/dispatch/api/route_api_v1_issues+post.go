@@ -59,6 +59,7 @@ var _ = declareRoute(routeDecl{
 		routeDescriptionNumbers.Sprintf("%d", pmdoc.MaxDocumentElements), pmdoc.MaxDocumentBytes>>20,
 	),
 	Handler:   (*server).createIssue,
+	Writing:   writingRoute{Reader: readerNewIssue},
 	Successor: successorIs(http.MethodPost, "/issues"),
 	// The issue create is the one write of a project's own objects whose project its address
 	// does not name: createIssue reads it from the body and makes the check itself.

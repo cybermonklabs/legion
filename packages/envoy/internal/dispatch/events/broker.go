@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -159,6 +161,36 @@ const ownerClosedAtJSON = `coalesce((
 				from (select closed_at at time zone 'UTC' as at from issues where key = $1) c),
 				'null'::jsonb)`
 
+// personTypedPayload is the payload of a text write's event, which carries the mark that a person
+// typed the write in a session: the comment, message, ask, issue and review payloads
+// (model.CommentEventPayload and the others), each of which WithPersonTyped hands back marked, of
+// its own type, so a reader of the event takes its text as the person's though a session is its
+// actor.
+type personTypedPayload interface {
+	WithPersonTyped() any
+}
+
+// personTypedDocumentEvents are the events of a document's text, whose payload is a map
+// (docs.ArtifactVersionEventPayload, docs.ArtifactCreatedEventPayload) that takes the mark as a
+// key.
+var personTypedDocumentEvents = []string{"artifact.created", "artifact.version"}
+
+// markedPersonTyped is payload, an event of eventType's, marked as a person's typed write's: by its
+// own method (personTypedPayload), or with the key for a document's event; any other payload as
+// it came. A map is copied, so the caller's own map is left unmarked.
+func markedPersonTyped(eventType string, payload any) any {
+	if marked, ok := payload.(personTypedPayload); ok {
+		return marked.WithPersonTyped()
+	}
+	if values, ok := payload.(map[string]any); ok && slices.Contains(personTypedDocumentEvents, eventType) {
+		marked := make(map[string]any, len(values)+1)
+		maps.Copy(marked, values)
+		marked["person_typed"] = true
+		return marked
+	}
+	return payload
+}
+
 // QueueAppend queues e's append on a write phase's batch: its owner's lock and row
 // (lockEventOwner), which take the transaction's id, and the insert, which takes the next sequence
 // from the owner row as it stands when the insert runs and advances the row's last_seq (and an
@@ -193,6 +225,11 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		if _, err := withThreadLogins(e.Payload, nil); err != nil {
 			return err
 		}
+	}
+	// A write a person typed in a session marks the text events it appends as theirs
+	// (store.WithPersonTyped), which the batch carries (store.WriteBatch.PersonTyped).
+	if batch.PersonTyped() {
+		e.Payload = markedPersonTyped(e.Type, e.Payload)
 	}
 	e.Notify = b.Notify(e)
 	actor, err := json.Marshal(e.Actor)

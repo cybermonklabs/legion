@@ -103,6 +103,8 @@ func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor 
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// The writing check reads the body before the message's transaction opens.
+	s.writingCheck(r, actor, input)
 	issueKey := r.PathValue("key")
 	message, advice, err := s.createStoredMessage(r.Context(), "", &issueKey, input, delivery, false, actor)
 	if err != nil {
@@ -172,6 +174,7 @@ func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	s.writingCheck(r, actor, input)
 	// Only the browser's own Send has a transcript row to correlate. Take the key from
 	// the claim, not the body or a header the keyed-write layer did not accept.
 	if claim, ok := r.Context().Value(requestKeyClaimKey{}).(requestKeyClaim); ok &&

@@ -284,6 +284,13 @@ func mountedRequests() map[string][]any {
 // to it as an argument, whatever the callee does with it; a function of another package is not
 // walked, since the helper is unexported and no path to it leaves this one.
 func decisionBlockChecked(graph *lockGraph, handlers []*lockFunction) bool {
+	return routeReaches(graph, handlers, func(call *ast.CallExpr) bool {
+		return checksABody(graph, call)
+	})
+}
+
+// routeReaches walks the same package-local call graph for each prose guard.
+func routeReaches(graph *lockGraph, handlers []*lockFunction, matches func(*ast.CallExpr) bool) bool {
 	walked := map[*lockFunction]bool{}
 	var runs func(fn *lockFunction) bool
 	runs = func(fn *lockFunction) bool {
@@ -292,7 +299,7 @@ func decisionBlockChecked(graph *lockGraph, handlers []*lockFunction) bool {
 		}
 		walked[fn] = true
 		for _, call := range ownCalls(fn) {
-			if checksABody(graph, call) {
+			if matches(call) {
 				return true
 			}
 			for _, callee := range graph.callees(call) {
@@ -347,7 +354,19 @@ func checksABody(graph *lockGraph, call *ast.CallExpr) bool {
 // information does not resolve to a function.
 func calledFunctionName(graph *lockGraph, call *ast.CallExpr) string {
 	var object types.Object
-	switch fun := ast.Unparen(call.Fun).(type) {
+	fun := ast.Unparen(call.Fun)
+	for {
+		switch indexed := fun.(type) {
+		case *ast.IndexExpr:
+			fun = ast.Unparen(indexed.X)
+		case *ast.IndexListExpr:
+			fun = ast.Unparen(indexed.X)
+		default:
+			goto resolved
+		}
+	}
+resolved:
+	switch fun := fun.(type) {
 	case *ast.Ident:
 		object = graph.info.Uses[fun]
 	case *ast.SelectorExpr:

@@ -28,6 +28,7 @@ var _ = declareRoute(routeDecl{
 			pmdoc.MaxDocumentElements) +
 		"refusal returns 413 CAP_EXCEEDED, puts the reason in error and writes nothing.",
 	Handler:    (*server).editArtifact,
+	Writing:    writingRoute{Reader: readerDocument},
 	Successor:  successorIs(http.MethodPost, "/artifacts/{id}/edits"),
 	WriteClass: scopeProject,
 	ID:         &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},

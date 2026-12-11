@@ -1091,6 +1091,12 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// through the decoder (v2Body, v2Upload), and never r.FormValue.
 		handler = s.readV2Upload(decoder, handler)
 	}
+	if route.Writing.Reader != "" {
+		// Just around the handler and inside the keyed layer, so the writing check's rows for a
+		// write that carries prose are recorded once its handler answered it 2xx, and a keyed
+		// replay, which runs no handler, records none a second time (writing_check.go).
+		handler = s.recordTakenWrites(handler)
+	}
 	keyedWrite := keyedMethod(route)
 	if keyedWrite {
 		handler = s.keyedWrites(route, handler)
@@ -1118,6 +1124,9 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		handler = s.readV2Body(decoder, handler)
 	}
 	if route.Method != http.MethodGet {
+		// A write a person typed in a session marks the events its batches append
+		// (markPersonTyped), whatever runs it inside: a fresh handler, never a keyed replay.
+		handler = markPersonTyped(handler)
 		// A write made for a run of the command bar: the one reader of its header, inside the
 		// checks below, so a caller they refuse is told that first, and outside the keyed
 		// layer and the upload's spool, so a run it refuses claims no key and costs no body

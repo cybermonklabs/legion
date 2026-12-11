@@ -1550,6 +1550,8 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 	}
+	// The writing check reads the reply's body or error report before the transaction opens.
+	s.writingCheck(r, actor, input)
 
 	tx, err := s.begin(r.Context())
 	if err != nil {
@@ -1660,8 +1662,10 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	}
 	// A replay of a callback that already posted its reply writes nothing and answers the stored
 	// reply as it is, with no ask_waiting_on: that names whom the ask waits on once a reply is its
-	// newest, which a replayed reply need no longer be.
+	// newest, which a replayed reply need no longer be. Writing nothing, it records no writing
+	// check row.
 	if attempt.ReplyID != nil {
+		dropWritingCheck(r)
 		reply, err := s.loadComment(r.Context(), tx, *attempt.ReplyID)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -1678,7 +1682,10 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		WriteJSON(w, http.StatusOK, reply)
 		return
 	}
+	// An error report repeated on an attempt already failed writes nothing, and records no
+	// writing check row.
 	if attempt.State == "failed" && input.Error != nil {
+		dropWritingCheck(r)
 		if err := tx.Commit(r.Context()); err != nil {
 			s.writeHandlerError(w, r, err)
 			return

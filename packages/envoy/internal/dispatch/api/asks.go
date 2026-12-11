@@ -248,6 +248,8 @@ func (s *server) openAsk(
 		}
 		askedOf = &canonical
 	}
+	// The writing check reads the question and the options before the transaction opens.
+	s.writingCheck(r, actor, input)
 
 	tx, err := s.begin(r.Context())
 	if err != nil {
@@ -557,6 +559,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		}
 		asThePerson = &person
 	}
+	s.writingCheck(r, actor, input)
 
 	tx, err := s.begin(r.Context())
 	if err != nil {

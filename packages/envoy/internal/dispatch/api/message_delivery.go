@@ -1281,6 +1281,9 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 	}
+	// The writing check reads the reply's body or error report before the transaction opens. A
+	// definition's side question answered above is no message and records nothing here.
+	s.writingCheck(r, actor, input)
 
 	tx, err := s.begin(r.Context())
 	if err != nil {
@@ -1402,6 +1405,9 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			// The hydration wrote the block into the row the shape stands in front of, so the
 			// shape is taken again over it (display_trees.go).
 			shapeBuilt(wantsDisplayTrees(r), read.shape)
+			// A retry of the answer, or a follow-up already posted, writes nothing, and records no
+			// writing check row.
+			dropWritingCheck(r)
 		}
 		response = read
 		if posted != nil {
@@ -1409,6 +1415,9 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			status = http.StatusCreated
 		}
 	case input.Error != nil && attempt.State == "failed":
+		// An error report repeated on an attempt already failed writes nothing, and records no
+		// writing check row.
+		dropWritingCheck(r)
 		response = attempt
 	case input.Error != nil:
 		updated, err := scanMessageDelivery(tx.QueryRow(r.Context(), `

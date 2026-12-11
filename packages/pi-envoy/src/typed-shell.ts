@@ -110,6 +110,25 @@ let commandsStarted = 0;
 /** Appends each command's line to the file `SHELL_RECORD_FILE` names, where it names one. */
 const recordShellCommand = jsonLineRecord<ShellCommandRecord>(process.env, SHELL_RECORD_FILE);
 
+/** The assignment a person's typed `dispatch` line runs with, which the `dispatch` command reads
+ *  once and sends on each of its writes as `Dispatch-Person-Typed: 1`: Dispatch records such a
+ *  write as the person's (exempt_person_typed) and marks its events `person_typed`. */
+const PERSON_TYPED_ASSIGNMENT = "DISPATCH_PERSON_TYPED=1";
+
+/** A line whose first word is `dispatch`, and no longer word that starts with it. */
+const DISPATCH_FIRST_WORD = /^dispatch(?=$|[\s;&|<>()])/;
+
+/** The command a person's typed line runs as: the line itself, with `PERSON_TYPED_ASSIGNMENT`
+ *  before it when its first word is `dispatch`, and unchanged for every other line. The variable
+ *  is set as an assignment before the line's first simple command, never in the shell's
+ *  environment, `childEnv` or the session's, so in sh, bash, zsh and fish 3.1 and later it reaches
+ *  that one `dispatch` and no command after `;`, `&&`, `||` or `|`, and an agent a person starts
+ *  with `!claude -p …` inherits nothing. The person's stored line does not change: only the argv
+ *  this module spawns carries the assignment, after the host's prefix (`shellInvocation`). */
+function personTypedCommand(command: string): string {
+  return DISPATCH_FIRST_WORD.test(command) ? `${PERSON_TYPED_ASSIGNMENT} ${command}` : command;
+}
+
 /** What the host would spawn for a shell command of its own, with this caller's own `-c` in
  *  place of the host's args. `procmgr.getShellConfig()` is the host's own configuration, built
  *  once and refreshed where the extension changes what a child shell must see
@@ -152,7 +171,10 @@ function shellInvocation(command: string): {
   delete childEnv.BASH_ENV;
   delete childEnv.ENV;
   const args = basename(shell).includes("zsh") ? ["-f", "-c"] : ["-c"];
-  return { argv: [shell, ...args, prefix ? `${prefix} ${command}` : command], env: childEnv };
+  // The assignment goes on the person's own line, after the prefix, so it reaches the line's
+  // `dispatch` and never the prefix's first step.
+  const typed = personTypedCommand(command);
+  return { argv: [shell, ...args, prefix ? `${prefix} ${typed}` : typed], env: childEnv };
 }
 
 /** The shell this module starts: no standard input and no pty, and a pipe of its own for each

@@ -22,6 +22,7 @@ var _ = declareRoute(routeDecl{
 		"Inbox. The successor PUT /api/v2/asks/{id}/state accepts resolved or retracted and holds an approval " +
 		"request to the same author rule (403 NOT_AUTHOR).",
 	Handler:    (*server).resolveAsk,
+	Writing:    writingRoute{Reader: readerAskReply},
 	Successor:  successorIs(http.MethodPut, "/asks/{id}/state"),
 	WriteClass: scopeProject,
 	ID:         &idRoute{Kind: "ask", NotFound: apicode.NotFound},

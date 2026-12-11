@@ -92,7 +92,11 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
             const said = typedInputReply(turn.body, { error: CODEX_COMMAND_REFUSAL })
             if (said !== undefined) {
               void options
-                .reply(delivery, { body: said, command_outcome: "refused" }, acceptingSessionId)
+                .reply(
+                  delivery,
+                  { body: said, command_outcome: "refused", generated: true },
+                  acceptingSessionId,
+                )
                 .catch((error: unknown) => {
                   warn(replyWarning(delivery.id, error))
                 })

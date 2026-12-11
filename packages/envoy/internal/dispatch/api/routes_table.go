@@ -222,6 +222,8 @@ type routeDecl struct {
 	Pattern     string
 	Auth        routeAuth
 	Description string
+	// Writing declares the prose reader and header policy of this route.
+	Writing writingRoute
 	// Handler is the server's method that serves the route, as a method expression:
 	// (*server).getIssue. routes() binds it to the server it builds the table for.
 	Handler func(*server, http.ResponseWriter, *http.Request)

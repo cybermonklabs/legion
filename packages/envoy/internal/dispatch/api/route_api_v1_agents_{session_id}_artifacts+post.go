@@ -29,6 +29,7 @@ var _ = declareRoute(routeDecl{
 		"holds /, ?, #, whitespace, a control character or a character that ends a reference in text " +
 		"(<>\"'`[]|) is 400 INVALID_SESSION_ID on every agent artifact route.",
 	Handler:    (*server).uploadAgentArtifact,
+	Writing:    writingRoute{Reader: readerConversation},
 	Successor:  successorIs(http.MethodPost, "/agents/{session_id}/artifacts"),
 	WriteClass: scopeSession,
 	Shape: routeShape{

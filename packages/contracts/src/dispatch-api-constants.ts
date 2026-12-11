@@ -447,6 +447,19 @@ export const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
  *  the first request under the key rather than ran again. */
 export const IDEMPOTENCY_REPLAYED_HEADER = "Idempotency-Replayed";
 
+/** The request header, with value `1`, on a reply a plugin generated rather than an agent wrote:
+ *  a person's `!command` report, a slash command's output, a plugin's error reply. Dispatch reads
+ *  it on `POST /api/v1/messages/{id}/reply` and `POST /api/v1/comments/{id}/reply` alone, posts
+ *  such a reply as any other, and records it `exempt_generated` in its writing-check events; on
+ *  every other route it is ignored. A server without the writing check ignores it everywhere. */
+export const DISPATCH_GENERATED_TEXT_HEADER = "Dispatch-Generated-Text";
+
+/** The request header, with value `1`, on each write of a `dispatch` command a person typed
+ *  themselves in a session. Dispatch records such a write `exempt_person_typed` in its
+ *  writing-check events and marks the events it appends `person_typed`. It is the client's mark,
+ *  not a credential: it changes no scope, owner or validation check. A read never carries it. */
+export const DISPATCH_PERSON_TYPED_HEADER = "Dispatch-Person-Typed";
+
 /** The code of the `409` (with `Retry-After: 1`) for a key whose first request is still running;
  *  nothing was run, and the client asks again under the same key. */
 export const IDEMPOTENCY_KEY_IN_FLIGHT = "KEY_IN_FLIGHT";

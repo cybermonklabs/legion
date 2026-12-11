@@ -171,6 +171,9 @@ func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	if !ok {
 		return
 	}
+	// The writing check reads the run, the observed result and the negative control once the
+	// request is judged and before the result's transaction opens.
+	s.writingCheck(r, request.actor, input)
 	// The row keeps linkedCommitRepo, so the results read compares the result with the branches
 	// of that linked repository (comparisonReader, onNamedBranch), reads its pull requests
 	// through it (readThroughHead) and decides a `before_merge` result by it (commitStands):

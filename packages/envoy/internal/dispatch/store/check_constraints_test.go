@@ -121,10 +121,8 @@ var checkKinds = map[string]checkClass{
 		"Migration 20261119050003 reserves pending and failed for event classification; RecordDefineUse is the only writer and writes done.", "pending", "failed"),
 	"writing_check_events.writing_check_events_outcome_check": reserving(
 		words("store.WritingCheckOutcomes", goWords(&store.WritingCheckOutcomes), false),
-		"Migrations 20261119050001 and 20261119050002 reserve writing-check and automated-reviewer outcomes; only Rewrite requests have a writer.",
-		"findings", "exempt_person", "exempt_daemon", "exempt_system", "exempt_unread_upload",
-		"exempt_generated", "exempt_person_typed", "exempt_no_reader", "clean", "held", "passed",
-		"edited", "posted_as_written", "rewrite_posted", "posted_unreviewed", "reviewed_after"),
+		"no writer in this build: the server-side reviewer does not ship",
+		"held", "passed", "edited", "posted_as_written", "rewrite_posted", "posted_unreviewed", "reviewed_after"),
 
 	// Predicate probes use the same Go decision as the writer. Private decisions stay in-package.
 	"check_results.check_results_check":                    testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),

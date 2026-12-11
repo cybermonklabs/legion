@@ -283,6 +283,9 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// The writing check reads the title, the spec and the components' reason once the create is
+	// validated and before the near-copy gate or the transaction writes anything.
+	s.writingCheck(r, actor, input)
 	// The near-copy gate, run once for every create it covers whatever `force` says: a forced
 	// create's record of what it went past must be the refusal an unforced create would have met,
 	// and two reads would drift. The gate bounds and logs its own read (duplicateGate), and a read

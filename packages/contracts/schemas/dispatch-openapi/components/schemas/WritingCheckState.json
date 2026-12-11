@@ -1,0 +1,39 @@
+{
+  "properties": {
+    "bundle_model_id": {
+      "type": "string"
+    },
+    "detector": {
+      "$ref": "#/components/schemas/WritingCheckDetector"
+    },
+    "refuses": {
+      "type": "boolean"
+    },
+    "rules": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "rules_left_out": {
+      "items": {
+        "$ref": "#/components/schemas/WritingCheckRuleLeftOut"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "rules",
+    "rules_left_out",
+    "detector",
+    "bundle_model_id",
+    "refuses"
+  ],
+  "type": "object"
+}
