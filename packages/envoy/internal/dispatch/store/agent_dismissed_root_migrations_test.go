@@ -185,4 +185,3 @@ func TestTheLiveAgentRootsIndexHoldsTheRootsNoDismissalMarks(t *testing.T) {
 		t.Fatal("a root whose mark was deleted is not live again")
 	}
 }
-

@@ -10,7 +10,7 @@
 # Successor, both ways: a route file that names none and is not here fails it, and so does a line
 # here that is no such route. The /api/v2 route that answers one is added with its Successor, and
 # the line is taken out of this list, in the same commit.
-GET /api/v1/agents/{session_id}/conversation # #4182, one inbox: everything delivered to a person, their threads and their mentions, as one query (post-freeze, awaiting /api/v2)
+GET /api/v1/agents/{session_id}/conversation # #4182, one session's conversations with their reply chains and delivery attempts (post-freeze, awaiting /api/v2)
 GET /api/v1/artifacts/{id}/spec-form # #4179, refuse an approval request that breaks the form of The Spec (post-freeze, awaiting /api/v2)
 DELETE /api/v1/comments/{id}/followers/{session_id} # #6102, dispatch follow and dispatch unfollow, and a session can leave a comment thread (post-freeze, awaiting /api/v2)
 PUT /api/v1/comments/{id}/followers/{session_id} # #6102, dispatch follow and dispatch unfollow, and a session can leave a comment thread (post-freeze, awaiting /api/v2)

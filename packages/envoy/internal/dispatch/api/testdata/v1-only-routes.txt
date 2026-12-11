@@ -25,7 +25,7 @@ GET /api/v1/agents/{session_id}/artifacts # #3125, one reference framework: the 
 POST /api/v1/agents/{session_id}/artifacts
 GET /api/v1/agents/{session_id}/artifacts/{slug}
 GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}
-GET /api/v1/agents/{session_id}/conversation # #4182, one inbox: everything delivered to a person, their threads and their mentions, as one query (post-freeze, awaiting /api/v2)
+GET /api/v1/agents/{session_id}/conversation # #4182, one session's conversations with their reply chains and delivery attempts (post-freeze, awaiting /api/v2)
 GET /api/v1/agents/{session_id}/messages
 POST /api/v1/agents/{session_id}/messages
 DELETE /api/v1/artifacts/{id}

@@ -2272,7 +2272,7 @@ type OwnSendSize = "one row" | "two rows";
 /** An own Answer on the ask X, or an own Reply on X, the thread of an answered ask, alone in the
  *  list or beside the other row Y (`size`), sent from X's reading column beside the list from
  *  1280 px (`column`) or from the reading view below that width (`view`), its write held until
- *  `land` answers it or `refuse` refuses it. The case answers the one read (`answerOneRead`)
+ *  `land` answers it or `refuse` refuses it. The caller answers the one read (`answerOneRead`)
  *  from what Dispatch lists at first (`asks`, `threads`; `withoutX` once X has left) before
  *  `render` draws the Inbox, inside the page's `main` where `main` says (`renderInbox`);
  *  `pickAndSend` waits for the rows, picks X, sends and answers the rows listed before that

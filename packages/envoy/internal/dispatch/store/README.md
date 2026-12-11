@@ -32,6 +32,7 @@ It uses the migration's first-line marker to select the transaction mode, and `.
 A finding fails CI, and so does an added migration whose name holds a control character, which the script refuses before Squawk runs, since Squawk's report prints each name raw.
 There is no pre-deploy migration census.
 `.census.sql` companions are refused.
+SQL comments about a census limit describe the removed pre-deploy migration safeguard, not a current admission rule.
 
 `schema_migrations` records, beside each applied migration's version, an identity, a file's name (`name`) and the sha256 of its whole text (`checksum`), and the sha256 of the text the runner applied (`applied_checksum`); the runner adds the columns to a table an earlier runner made.
 The identity is the one the file's first replaces line names, the version's first file, or the file's own where it has none (`pgmigrate.Migration.RecordedIdentity`).
@@ -59,7 +60,6 @@ a change that cannot be written that way is split into releases that can, so no 
 The node and tuple store's migrations of lenses and runs of the command bar expand alone:
 `20261123174710_lens_catalogue` and `20261123174720_lens_catalogue_further_kinds` write type nodes and catalogue nodes with their tuples, `20261122230406_interaction_source` writes the interaction type's `source` attribute node with its tuples the same way, `20261116081010_block_pointer_targets_present` and `20261117042519_block_moved_to_lens` restate a function that answers every call the release before makes as it did, and `20261126050002_graph_edges_asks_and_store_class`, `20261126050007_graph_edges_store_class_last` and `20261126050008_graph_edges_one_inbox_and_store_class`, the view's last restatement, which states their class `store` and `lens_block` arm beside the one inbox's arms of `20261126045005_graph_edges_identity_and_tuple_arm_filter`, restate `graph_edges` with every arm the release before reads.
 No migration writes a run's node: `envoy-dispatch backfill-graph-store` does that work in batches while the service runs.
-SQL comments about a census limit describe the removed pre-deploy migration safeguard, not a current admission rule.
 A fixed set of literal inserts can still do work that grows with table size through constraints, triggers or conflict checks; literal rows alone give no size-independent bound.
 So `envoy-dispatch backfill-graph-store` writes the interaction node and `frame` values of each run recorded before this release, row by row, once the roll that brings it is done.
 During a roll the release before records a run with no node, appends its frames with no `frame` value and no lock on the node, and deletes a run's rows an hour old, leaving its node live.

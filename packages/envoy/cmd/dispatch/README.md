@@ -2470,11 +2470,12 @@ So for each surface the two builds share, this is what build N+1 may change whil
 - **Routes.**
   A route is added freely.
   Build N answers a route that only build N+1 serves with the JSON `404 NOT_FOUND` `no route for <METHOD> <path>`, and it answers a known path asked with a method it does not serve the same way (see `internal/dispatch/routes` package documentation).
-  The page (`web/src/api/client.ts`) and the `dispatch` command (`packages/envoy-client/src/dispatch-http.ts`) send that request again, with the same body, after 1, 2 and 4 seconds, each wait jittered by a quarter, but for the Inbox page's reads of `GET /api/v1/me/inbox` and `dispatch inbox`'s, which fall back (below):
+  The page (`web/src/api/client.ts`) and the `dispatch` command (`packages/envoy-client/src/dispatch-http.ts`) send that request again, with the same body, after 1, 2 and 4 seconds, each wait jittered by a quarter:
   no handler ran, and the next attempt can reach the other build.
   After the last attempt they say that the action is not offered yet because a release is in progress.
+  The Inbox page's reads of `GET /api/v1/me/inbox` and `dispatch inbox`'s are sent once, and fall back instead (below).
   A route is removed only in the release after the one that stops calling it, so no page or command still serving calls a route that is gone.
-  The Inbox page (`getMeInboxPage` and `inboxOfTheReleaseBefore` in `web/src/api/client.ts`) and `dispatch inbox` call `GET /api/v1/me/inbox`, which this release adds, so each asks it once, and where the server answers `404` for it, falls back to `GET /api/v1/inbox` and `GET /api/v1/me/replies`, the reads it replaces.
+  The Inbox page (`getMeInboxPage` and `inboxOfTheReleaseBefore` in `web/src/api/client.ts`) and `dispatch inbox` call `GET /api/v1/me/inbox`, which this release adds, so each asks it once, and where the server answers it with the no-route `404` (`isNoRoute`), falls back to `GET /api/v1/inbox` and `GET /api/v1/me/replies`, the reads it replaces; any other answer is the read's own.
 
 - **Query values and opaque tokens** (a cursor, a `kind`, an enum value in a query): reader-first.
   The release that reads a new value or token shape ships before the release that sends or mints it.

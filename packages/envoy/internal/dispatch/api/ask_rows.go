@@ -545,7 +545,7 @@ type askOwnerDocument struct {
 // without a fetch per ask. `answers` is empty on an open-ask row, which has none; the issue ask
 // list fills it for the answered asks on the page.
 type askThread struct {
-	Replies   []shapedComment                 `json:"replies"`
+	Replies   []shapedComment                  `json:"replies"`
 	Edits     []askEditRead                    `json:"edits"`
 	Answers   []displaymodel.AskAnswerWithTree `json:"answers"`
 	Followers []model.AskFollower              `json:"followers"`
