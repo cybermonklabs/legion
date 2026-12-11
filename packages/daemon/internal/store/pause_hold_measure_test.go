@@ -275,9 +275,35 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 		}
 		return result
 	}
+	inspect := func(measurements []pauseMeasurement) []pausePageDiagnostic {
+		t.Helper()
+		var holdTID, pauseTID string
+		if err := st.Pool().QueryRow(ctx, `select ctid::text from project_pause_pod_holds
+			where project = 'LEGION' and issue = $1 and ended_at is null`, rootIssue).Scan(&holdTID); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Pool().QueryRow(ctx, `select ctid::text from project_pauses where id = $1`, p.ID).Scan(&pauseTID); err != nil {
+			t.Fatal(err)
+		}
+		holdProbe := pauseMeasurement{SQL: `select exists (select 1 from project_pause_pod_holds where
+			project = upper($1) and lower(project) = $1 and issue = $2 and ended_at is null)`, Args: []any{"legion", rootIssue}}
+		pauseProbe := pauseMeasurement{SQL: `select max(latest.ended_at) from project_pauses latest where
+			latest.project = $1 and latest.id >= $2 and latest.ended_at is not null`, Args: []any{"LEGION", p.ID}}
+		return []pausePageDiagnostic{
+			diagnosePausePage(t, st, "project_pause_pod_holds_one_open", "project_pause_pod_holds", holdTID, measurements[2]),
+			diagnosePausePage(t, st, "pauses_latest_end", "project_pauses", pauseTID, measurements[0]),
+			diagnosePausePage(t, st, "project_pause_pod_holds_one_open", "project_pause_pod_holds", holdTID, measurements[3]),
+			diagnosePausePage(t, st, "project_pause_pod_holds_one_open", "project_pause_pod_holds", holdTID, holdProbe),
+			diagnosePausePage(t, st, "pauses_latest_end", "project_pauses", pauseTID, pauseProbe),
+		}
+	}
 	beforeCounts := counts()
 	beforeSweep, beforeFiltered, beforeView, beforeHeld, before := measure()
 	beforeLevels := levels(before)
+	var beforePages, afterPages, deepPages []pausePageDiagnostic
+	if os.Getenv("LEGION_PAUSE_DEEP_GROWTH") == "1" {
+		beforePages = inspect(before)
+	}
 	if len(beforeSweep) != 3 || len(beforeFiltered) != 1 || beforeFiltered[0].Issue != "LEGION-300" || !beforeFiltered[0].LetOut.Equal(pausedAt.Add(11*time.Minute)) {
 		t.Fatalf("unexpected baseline holds: sweep=%+v filtered=%+v", beforeSweep, beforeFiltered)
 	}
@@ -324,8 +350,58 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 			}
 		}
 		t.Logf("%s: before %d blocks %.3f ms; after %d blocks %.3f ms; allowance %d", name, before[i].Buffers, before[i].Millis, after[i].Buffers, after[i].Millis, allowances[i])
-		if after[i].Buffers > before[i].Buffers+allowances[i] {
-			t.Errorf("%s read grew from %d to %d shared blocks, allowance %d", name, before[i].Buffers, after[i].Buffers, allowances[i])
+	}
+	var deep []pauseMeasurement
+	var deepLevels, deepCounts map[string]int64
+	var deepAllowances []int64
+	if os.Getenv("LEGION_PAUSE_DEEP_GROWTH") == "1" {
+		afterPages = inspect(after)
+		seed(1000+10*base, 999+100*base)
+		checkFixtureProjects()
+		deepSweep, deepFiltered, deepView, deepHeld, measurements := measure()
+		deep, deepLevels, deepCounts = measurements, levels(measurements), counts()
+		if !reflect.DeepEqual(afterSweep, deepSweep) || !reflect.DeepEqual(afterFiltered, deepFiltered) ||
+			afterView.Paused != deepView.Paused || afterView.PauseHeld != deepView.PauseHeld ||
+			afterView.PauseUnused != deepView.PauseUnused || !reflect.DeepEqual(afterView.PauseRolesOnly, deepView.PauseRolesOnly) ||
+			afterHeld.Paused != deepHeld.Paused || afterHeld.PauseHeld != deepHeld.PauseHeld ||
+			afterHeld.PauseUnused != deepHeld.PauseUnused || !reflect.DeepEqual(afterHeld.PauseRolesOnly, deepHeld.PauseRolesOnly) {
+			t.Fatal("the second growth changed the relevant answers")
+		}
+		deepAllowances = make([]int64, 4)
+		for i, name := range []string{"sweep", "issue", "idle-owed", "idle-held-outbox"} {
+			for _, node := range pgplan.Nodes(t, pgplan.OnePlan(t, after[i].Plan)) {
+				if node.Index == "" {
+					continue
+				}
+				growth := deepLevels[node.Index] - afterLevels[node.Index]
+				if growth > 0 {
+					deepAllowances[i] += min(int64(node.IndexSearches), int64([]int{len(afterSweep), len(afterFiltered), 1, 1}[i])) * growth
+				}
+			}
+			t.Logf("second growth %s: %d to %d blocks; index-height allowance %d", name, after[i].Buffers, deep[i].Buffers, deepAllowances[i])
+			if deep[i].Buffers > after[i].Buffers+deepAllowances[i] {
+				t.Errorf("%s second growth exceeded the index-height allowance", name)
+			}
+		}
+		deepPages = inspect(deep)
+	}
+	credits := make([]int64, 4)
+	if len(deepPages) != 0 {
+		for _, pair := range []struct{ statement, page int }{{0, 1}, {2, 0}, {3, 2}} {
+			if beforePages[pair.page].Probe.Buffers != before[pair.statement].Buffers ||
+				afterPages[pair.page].Probe.Buffers != after[pair.statement].Buffers ||
+				deepPages[pair.page].Probe.Buffers != deep[pair.statement].Buffers {
+				continue
+			}
+			index := beforePages[pair.page].Index
+			credits[pair.statement] = visibilityGrowthCredit(t, beforePages[pair.page], afterPages[pair.page], deepPages[pair.page], beforeLevels[index], afterLevels[index])
+		}
+	}
+	for i, name := range []string{"sweep", "issue", "idle-owed", "idle-held-outbox"} {
+		t.Logf("%s: visibility-map block credit %d", name, credits[i])
+		if after[i].Buffers > before[i].Buffers+allowances[i]+credits[i] {
+			t.Errorf("%s read grew from %d to %d shared blocks, index allowance %d, identified map blocks %d",
+				name, before[i].Buffers, after[i].Buffers, allowances[i], credits[i])
 		}
 	}
 	if dir := os.Getenv("LEGION_GO_JOB_ARTIFACTS"); dir != "" {
@@ -333,7 +409,7 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 		if err := st.Pool().QueryRow(ctx, "show server_version").Scan(&version); err != nil {
 			t.Fatal(err)
 		}
-		data, err := json.MarshalIndent(map[string]any{"before": before, "after": after, "before_counts": beforeCounts, "after_counts": afterCounts, "before_levels": beforeLevels, "after_levels": afterLevels, "allowances": allowances, "postgres_version": version, "production_counts": productionCounts, "before_holds": beforeSweep, "after_holds": afterSweep, "before_issue_holds": beforeFiltered, "after_issue_holds": afterFiltered, "before_idle": beforeView, "after_idle": afterView, "before_held_idle": beforeHeld, "after_held_idle": afterHeld}, "", "  ")
+		data, err := json.MarshalIndent(map[string]any{"before": before, "after": after, "before_counts": beforeCounts, "after_counts": afterCounts, "before_levels": beforeLevels, "after_levels": afterLevels, "allowances": allowances, "visibility_credits": credits, "postgres_version": version, "production_counts": productionCounts, "before_holds": beforeSweep, "after_holds": afterSweep, "before_issue_holds": beforeFiltered, "after_issue_holds": afterFiltered, "before_idle": beforeView, "after_idle": afterView, "before_held_idle": beforeHeld, "after_held_idle": afterHeld, "before_pages": beforePages, "after_pages": afterPages, "deep_pages": deepPages, "deep": deep, "deep_counts": deepCounts, "deep_levels": deepLevels, "deep_allowances": deepAllowances}, "", "  ")
 		if err != nil {
 			t.Fatal(err)
 		}
