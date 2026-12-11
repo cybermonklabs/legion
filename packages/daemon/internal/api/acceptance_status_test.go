@@ -506,13 +506,13 @@ func TestASignOffThatLosesToAnotherLeavesTheAcceptanceInDispatch(t *testing.T) {
 		// accepting it read (openStep).
 		entry := openStepOf(ctx, t, h, "LEGION-208")
 		result, err := intake.ApplyFact(ctx, h.store.Pool(), "api", "the-other-sign-off",
-			intake.SignOff{Issue: "LEGION-208", By: rootArchitect208, Entry: entry}, engine)
+			intake.SignOff{Issue: "LEGION-208", By: rootArchitect208, Entry: entry, Commit: headSHA}, engine)
 		if err != nil || result.Refusal != nil {
 			t.Fatalf("the other sign-off = %+v, %v; want it taken", result.Refusal, err)
 		}
 	})
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),
+	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208", "commit": headSHA}, nil),
 		http.StatusConflict, "SIGNOFF_STALE_ENTRY")
 	if at := recordedPhase(t, h, "LEGION-208"); at != phase.Retro {
 		t.Fatalf("LEGION-208 is recorded in %s, want retro, the other sign-off's", at)
@@ -532,7 +532,7 @@ func TestASignOffRefusedInPlaceWritesBackTheStatusItReplaced(t *testing.T) {
 			Tree: "LEGION-208", Project: testProject, Title: "LEGION-209", Parent: &parent, Status: "in_progress"}, phase.Planning)
 	})
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),
+	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208", "commit": headSHA}, nil),
 		http.StatusConflict, "SIGNOFF_CHILD_IN_WORKFLOW")
 	if at := recordedPhase(t, h, "LEGION-208"); at != phase.Accepting {
 		t.Fatalf("LEGION-208 is recorded in %s, want accepting still", at)

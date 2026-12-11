@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -101,18 +102,19 @@ func describeSenderLimit(l *senderLimit) string {
 //
 // The sender is the session a secrets-broker token proved, else the request's trimmed
 // source_session: sessionNotBound has already refused a body that names a session the token does
-// not, so a token's session is the sender whether the body names it or not. Three messages are not
-// counted, and each answers nil and nil, as no limit does. One is a message with no sender, which is
-// how the Legion daemon sends its notices (packages/daemon/internal/notify) under its bearer. One is
-// a message under a Legion daemon's own broker token (daemonCaller): the same notices, whose sender
-// the token would otherwise name, and which the operator's limit on each agent session would
-// otherwise hold back, the daemon's whole outbox counted as one session's sends. The other is a
-// message whose source is not agent (contracts.MessageEnvelope writes agent for an absent one),
-// whatever credential the request presented: a secrets-broker token names the sender and does not
-// make the message count. Such a message is another system's delivery, Dispatch's or Envoy's own
-// among them, or a request its caller wrote itself. The Envoy tools send the source agent and give
-// an agent no argument for it, so the limit counts each of their messages that has a sender and is
-// not a security boundary.
+// not, so a token's session is the sender whether the body names it or not. A message with no
+// sender is not counted, and neither is a bearer request whose sender names the Legion daemon
+// (ciphertoken.LegionDaemonSessionPrefix). The daemon sends ordinary notices with that sender
+// (packages/daemon/internal/notify). This opens no new way past the limit: a bearer caller can
+// already leave the sender out and go uncounted. A broker caller gets no exemption for a
+// daemon-looking sender: only a Legion daemon's own broker token (daemonCaller) exempts it.
+// Otherwise the daemon's whole outbox would count as one agent session's sends.
+//
+// A message whose source is not agent is not counted either (contracts.MessageEnvelope writes
+// agent for an absent one), whatever credential the request presented. Such a message is another
+// system's delivery, Dispatch's or Envoy's own among them, or a request its caller wrote itself.
+// The Envoy tools send the source agent and give an agent no argument for it, so the limit counts
+// each of their messages that has an agent sender. The limit is not a security boundary.
 func (l *senderLimit) take(r *http.Request, item contracts.Envelope) (*senderCharge, *senderRefusal) {
 	if l == nil || item.Source != "agent" {
 		return nil, nil
@@ -121,8 +123,12 @@ func (l *senderLimit) take(r *http.Request, item contracts.Envelope) (*senderCha
 		return nil, nil
 	}
 	sender := strings.TrimSpace(item.SourceSession)
-	if caller, ok := brokerCaller(r); ok && caller.Session != "" {
-		sender = caller.Session
+	if caller, ok := brokerCaller(r); ok {
+		if caller.Session != "" {
+			sender = caller.Session
+		}
+	} else if strings.HasPrefix(sender, ciphertoken.LegionDaemonSessionPrefix) {
+		return nil, nil
 	}
 	if sender == "" {
 		return nil, nil

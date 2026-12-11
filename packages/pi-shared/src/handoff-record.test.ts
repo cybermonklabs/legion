@@ -454,10 +454,11 @@ test("the pane reports the record of the phase the daemon names for the claim, n
 });
 
 // A record that names no completionPhase gets no phase from the role or the issue's phase: a
-// daemon before the completion-phase entry names none, and a daemon from it names none for a claim,
-// other than an architect's, that has no run of a known phase at the issue's generation, or one of
-// no task of the plan. Every such completion is refused before Dispatch or the workspace is read,
-// where the role works the issue's phase as much as where it does not: the tester in testing, the
+// daemon before entry 20261207105549 names none. From entry 20261211075210, which selects the stored
+// run, the daemon names none for a claim, other than an architect's, that has no run of a known
+// phase at the issue's generation, or one of no task of the plan. Every such completion is refused
+// before Dispatch or the workspace is read, where the role works the issue's phase as much as
+// where it does not: the tester in testing, the
 // implementer in retro, a role of the deployment at its own step, the tester once the issue moved
 // on to reviewing, and the merger on a done issue.
 test("a record that names no completion phase is refused before Dispatch or the workspace is read, wherever the issue stands", async () => {

@@ -55,9 +55,9 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 	r.bootLogged()
 	var reviewer *liveClaimant
 
-	signOff := func() {
+	signOff := func(commit string) {
 		r.arch.startTurn("")
-		status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": r.arch.grant(), "issue": r.key}, false)
+		status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": r.arch.grant(), "issue": r.key, "commit": commit}, false)
 		if status != http.StatusOK {
 			t.Fatalf("the architect's sign-off = %d %s, want 200", status, body)
 		}
@@ -120,7 +120,7 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 		r.waitFor("the approval moving the issue to accepting", func(got api.Issue) bool { return got.Phase == phase.Accepting })
 		r.note("read back: the review App's approval of %s moved %s to accepting before the implementer's merge landed", afterReviewHead, r.key)
 		if landing == phase.Retro {
-			signOff()
+			signOff(afterReviewHead)
 		}
 		r.published(r.key)
 		r.heard, r.refused = r.heardOn(r.key), r.refusalsOn(r.key)
@@ -170,7 +170,7 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 				t.Fatalf("the architect took %+v, want the settlement naming merged head %s", told, afterMergeHead)
 			}
 			r.note("read back: the architect's role topic took the settlement at the merged head — %s", settlement)
-			signOff()
+			signOff(afterMergeHead)
 		}
 		rating, reason := 4, "The plan fit the work."
 		if status, failure := r.imp.completeWith(api.HandoffCompleteRequest{Summary: "retro complete", Commit: afterMergeHead,

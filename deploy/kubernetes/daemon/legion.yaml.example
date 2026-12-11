@@ -278,9 +278,8 @@ projects:
 #                                      # merging-implementing, or any other of the 44 moves
 #                                      # back a task's line can make, such as
 #                                      # testing-reviewing when review comes first).
-#                                      # A move into merging, into retro except from merging,
-#                                      # or from implementing to a pull-request-reading step
-#                                      # (testing, reviewing or accepting), is refused.
+#                                      # A move into merging, or into retro except from merging,
+#                                      # is refused.
 #                                      # Alternatively use any, the default when moves is absent.
 #                                      # every is a positive whole number: the hook
 #                                      # fires when the counts of the moves it counts, added up,

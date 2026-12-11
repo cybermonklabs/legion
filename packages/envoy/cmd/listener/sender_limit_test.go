@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -1642,13 +1643,37 @@ func TestSenderLimitSenders(t *testing.T) {
 		}
 	}
 
-	t.Run("no source and no sender, as the Legion daemon's notices send, is not counted", func(t *testing.T) {
+	t.Run("no source and no sender is not counted", func(t *testing.T) {
 		rig.limit(4, 1)
 		var notices []limitedAnswer
 		for range 3 {
 			notices = append(notices, rig.publishFrom(t, "", topic(), map[string]any{"source_session": nil}))
 		}
 		requireUncounted(t, "notice", notices)
+	})
+
+	t.Run("a bearer daemon notice is not counted but an agent session is", func(t *testing.T) {
+		rig.limit(4, 1)
+		const bearer = "sender-limit-bearer"
+		handler := apiAuth(listenerAPIAuth{token: bearer, logger: logging.NewWithWriter("test-machine", io.Discard)}, rig.mux)
+		publish := func(sender string) limitedAnswer {
+			t.Helper()
+			request := rig.publishRequestFrom(t, sender, topic(), map[string]any{"source": "agent"})
+			request.Host = "127.0.0.1:9020"
+			request.Header.Set("Authorization", bearerPrefix+bearer)
+			return serveLimited(t, handler, rig.harness.logs.String, request)
+		}
+		sender := " \t" + ciphertoken.LegionDaemonSessionPrefix + "EXAMPLE \t"
+		var notices []limitedAnswer
+		for range 3 {
+			notices = append(notices, publish(sender))
+		}
+		requireUncounted(t, "daemon notice", notices)
+		const agent = "ses_senders_bearer_agent"
+		counted := publish(agent)
+		counted.requireStatus(t, "the agent's first message", http.StatusOK)
+		counted.requireNamed(t, "the agent's first message", agent)
+		publish(agent).requireRefused(t, "the agent's next message", agent, 4, 1, 15)
 	})
 
 	for _, source := range []string{"envoy", "human"} {

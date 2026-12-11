@@ -5375,6 +5375,124 @@ test("complete_step posts the owner's report naming the run its owner-step named
   expect(calls.filter(([route]) => route === "grant")).toHaveLength(minted);
 });
 
+test("complete_step reads only a notice of the named task and run, else the daemon record", async () => {
+  const architect = claimSession("architect");
+  for (const row of [
+    {
+      name: "an older card of the named task",
+      named: { task: "a", run: 1 },
+      cards: [
+        ownerStepEntry(2, 1, "accepting", "acceptance", "a"),
+        ownerStepEntry(2, 1, "implementing", "implementer", "b"),
+      ],
+      readsRecord: false,
+    },
+    {
+      name: "an older card of the named run",
+      named: { task: "a", run: 1 },
+      cards: [
+        ownerStepEntry(2, 1, "accepting", "acceptance"),
+        ownerStepEntry(2, 2, "implementing", "implementer"),
+      ],
+      readsRecord: false,
+    },
+    {
+      name: "the run inferred from the named task's card",
+      named: { task: "a" },
+      cards: [
+        ownerStepEntry(2, 1, "accepting", "acceptance", "a"),
+        ownerStepEntry(2, 2, "implementing", "implementer", "b"),
+      ],
+      readsRecord: false,
+    },
+    {
+      name: "the task inferred from the named run's card",
+      named: { run: 1 },
+      cards: [
+        ownerStepEntry(2, 1, "accepting", "acceptance", "a"),
+        ownerStepEntry(2, 2, "implementing", "implementer", "b"),
+      ],
+      readsRecord: false,
+    },
+    {
+      name: "no card of the named task",
+      named: { task: "a", run: 1 },
+      cards: [
+        ownerStepEntry(2, 1, "reviewing", "reviewer", "b"),
+        ownerStepEntry(2, 1, "implementing", "implementer", "c"),
+      ],
+      readsRecord: true,
+    },
+    {
+      name: "no card of the named run",
+      named: { task: "a", run: 1 },
+      cards: [
+        ownerStepEntry(2, 2, "reviewing", "reviewer"),
+        ownerStepEntry(2, 3, "implementing", "implementer"),
+      ],
+      readsRecord: true,
+    },
+  ]) {
+    const { calls, daemon } = recordingDaemon({ state: stateAt("accepting") });
+    const captures: Array<LegionStepRole | undefined> = [];
+    const tool = createLegionTool({
+      pi,
+      daemon,
+      controllerGrant: noControllerGrant,
+      onUpdateAnswered: () => undefined,
+      handoffReport: async (role) => {
+        captures.push(role);
+        return async () => {
+          throw new Error("acceptance reads no handoff or workspace commit");
+        };
+      },
+      branchHead: noBranchHead,
+      dispatch: noDispatch,
+      session: () => architect,
+    });
+    const summary = row.name;
+    await expect(
+      tool.execute(
+        "",
+        {
+          op: "complete_step",
+          issue: "LEGION-208",
+          step: 2,
+          ...row.named,
+          summary,
+          verdict: "pass",
+          commit: REVIEWED,
+        },
+        undefined,
+        undefined,
+        contextShown(context(), row.cards)
+      )
+    ).resolves.toMatchObject({ details: {} });
+    expect(captures, row.name).toEqual(row.readsRecord ? ["reviewer"] : []);
+    expect(
+      calls.filter(([route]) => route === "record"),
+      row.name
+    ).toEqual(
+      row.readsRecord
+        ? [["record", { issue: "LEGION-208", claim: roleToken("omp", "LEGION-208", "architect") }]]
+        : []
+    );
+    expect(calls.at(-1), row.name).toEqual([
+      "completeStep",
+      {
+        grantId: "grant-208",
+        issue: "LEGION-208",
+        step: 2,
+        task: "a",
+        run: 1,
+        summary,
+        verdict: "pass",
+        commit: REVIEWED,
+      },
+    ]);
+  }
+});
+
 // A commit the owner names on a report of a step that no owner-step notice of this session names
 // goes to the daemon only where the issue's record shows no place of the owner's: at held the
 // daemon answers that the step does not run, naming where the task stands, and the tool gives that

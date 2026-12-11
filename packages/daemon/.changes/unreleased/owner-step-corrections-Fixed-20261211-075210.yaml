@@ -5,14 +5,31 @@ body: |-
   or status writes, then checks again when the fact applies. An architect above the owner
   retains its direct sign-off and backward move at the owner's acceptance.
   A failed acceptance report corrected after a refused reason applies as a new request.
-  Stale owner reports identify the actual open run when one exists. An after-close retro
-  ended by bound, todo or return names that end instead of reporting only a missing step.
+  Stale owner reports identify a different open run when one exists, without suggesting the
+  rejected run again for a held task. An after-close retro ended by bound, todo or return names
+  that end instead of reporting only a missing step.
 
   Restart recovery reads an owner's implementation handoff from that run's kept work role,
   task and branch. SQL row selection counts both the stored architect role and the work role,
   as the Go reader does. First-phase prediction batches plans in force and reads each tree
   once, without changing first-plan or admission-slot precedence. Newly queued merge-forward
   messages include the pull request's actual repository, as resends and landings do.
+
+  Log messages now describe every owner step or retro, not just acceptance:
+  `wake: could not read the released owners of an acceptance with no backstop; none is armed now`
+  becomes `wake: could not read released owners with no backstop; none is armed now`;
+  `wake: could not arm the backstop of a released owner of an acceptance`
+  becomes `wake: could not arm a released owner's backstop`;
+  `wake: the boot arms the backstop of a released owner of an acceptance that a release before armed none for`
+  becomes `wake: the tick arms a released owner's missing backstop for any owed step or retro`;
+  `workflow: the owner of an acceptance that no turn heard is told it again`
+  becomes `workflow: the owner of a step or retro that no turn heard is told it again`;
+  `wake: the backstop of an owner's released pod finds no acceptance owed to it; it wakes no one`
+  becomes `wake: the backstop of an owner's released pod finds no step or retro owed to it; it wakes no one`;
+  and `workflow: the owner of an acceptance whose claim failed starts again`
+  becomes `workflow: the owner whose claim failed during its step or retro starts again`.
+  The log `outbox write-back of an owner's slot dropped after its last attempt; later notices no longer wait for it`
+  now adds `; the slot keeps the act's App until a refresh, the owner's next act or a launch`.
 
   Daemon API entry 20261211075210 (stored-run-completion) versions immutable completion
   selection by the claim's stored run, generation and task. The independent retro-report

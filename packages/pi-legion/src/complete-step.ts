@@ -59,11 +59,12 @@ const refusesCommit = (phase: LegionPhase, role: string | undefined): boolean =>
 const COMPLETION_PHASES = LegionIssueRecordResponse.shape.completionPhase.unwrap().options;
 
 /** Posts the owner's report of a step of its own (`complete_step`). Every field is checked before
- * anything is read. The report is built once and a restart renews only the grant: where the
- * owner-step notice names the step's phase and role, from evidence captured at the call before any
- * daemon read; where it names none, from evidence captured at the call and selected by the issue's
- * record. The implementer's step at implementing reads the issue's record after the capture too,
- * for the pull request it holds: a pull request merged on a branch GitHub deleted makes its head
+ * anything is read. The report is built once and a restart renews only the grant: where
+ * a matching owner-step notice names the step's phase and role, from evidence captured at the call
+ * before any daemon read; where no matching notice names them, from evidence captured at the call
+ * and selected by the issue's record. The implementer's step at implementing reads the issue's
+ * record after the capture too, for the pull request it holds: a pull request merged on a branch
+ * GitHub deleted makes its head
  * the round's commit (`handoff-record.ts`'s deleted-branch exception). A named commit is refused
  * before any read where the place refuses one and is known without the record (the retro, step 0,
  * or a notice's phase), and after the record read but before any grant otherwise. */
@@ -119,7 +120,10 @@ export async function completeOwnerStep(
   }
   const lone = legionPlanRatingLoneField(fields.data.plan_rating, fields.data.plan_reason);
   if (lone !== undefined) throw new Error(planRatingLoneRefusal("complete_step", lone));
-  const told = newestOwnerStep(entries, issue, step);
+  const told = newestOwnerStep(entries, issue, step, {
+    ...(typeof input.task === "string" ? { task: input.task } : {}),
+    ...(typeof input.run === "number" ? { run: input.run } : {}),
+  });
   const task = input.task ?? told?.task;
   const run = input.run ?? told?.run;
   if (task === undefined || run === undefined) {

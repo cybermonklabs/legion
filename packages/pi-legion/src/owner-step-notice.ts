@@ -25,12 +25,14 @@ function cardText(content: unknown): string {
 }
 
 /** The newest owner-step notice of step `step` of `issue` among `entries`, the session entries the
- * host gives: its current branch, or every entry of the session where the host reads no branch. It
- * reads the structured Envoy cards those entries show. */
+ * host gives: its current branch, or every entry of the session where the host reads no branch.
+ * Where `filter` gives a task or run, only a matching notice is read.
+ * It reads the structured Envoy cards those entries show. */
 export function newestOwnerStep(
   entries: readonly unknown[],
   issue: string,
-  step: number
+  step: number,
+  filter?: { readonly task?: string; readonly run?: number }
 ): ToldOwnerStep | undefined {
   for (let at = entries.length - 1; at >= 0; at -= 1) {
     const entry = entries[at];
@@ -62,6 +64,8 @@ export function newestOwnerStep(
       continue;
     if (step === 0 ? kind !== "retro" : kind !== "step" || Reflect.get(named, "place") !== step)
       continue;
+    if (filter?.task !== undefined && task !== filter.task) continue;
+    if (filter?.run !== undefined && run !== filter.run) continue;
     return {
       task,
       run,

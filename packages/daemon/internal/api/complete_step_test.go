@@ -254,6 +254,29 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 				t.Fatalf("delayed report changed run: %+v", got)
 			}
 		})
+		t.Run("held acceptance "+verdict, func(t *testing.T) {
+			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+			seedIssueAt(t, h, key, phase.Admitted)
+			seedOwnerPlan(t, h, key, "implementer acceptance:owner", record.ReportedPlace(2))
+			owner := newLiveClaim(t, h, key, claim.RoleArchitect)
+			run := ownerRunAt(t, h, key, "a", 2)
+			if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				return record.NewStore().HoldTask(ctx, tx, run.Ref.Task(), record.HoldEscalated)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			message := refused(t, completeStep(h, ownerReportBody(t, owner, run, map[string]any{"commit": headSHA, "verdict": verdict})), 409, "OWNER_STEP_NOT_RUNNING")
+			if strings.Contains(message, "Your open run is") {
+				t.Fatalf("held report refusal suggests the same run that was refused: %q", message)
+			}
+			if !strings.Contains(message, fmt.Sprintf("step 2 of task a of %s at run %d", key, run.Ref.Starts())) {
+				t.Fatalf("held report refusal omits the rejected run: %q", message)
+			}
+			noOwnerFact(t, facts)
+			if got := ownerRunAt(t, h, key, "a", 2); got.Ref != run.Ref || got.Mark != record.RunOpen {
+				t.Fatalf("held report changed run: %+v", got)
+			}
+		})
 		t.Run("acceptance overtaken after its read "+verdict, func(t *testing.T) {
 			h, _, _ := newEntryHarness(t)
 			seedIssueAt(t, h, key, phase.Admitted)

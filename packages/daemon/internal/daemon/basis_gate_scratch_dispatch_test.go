@@ -1757,7 +1757,7 @@ func TestSignOffAndCloseRootRefuseAChildOfAnotherProjectFiledAfterTheTick(t *tes
 	// OTHR-1 filed under the issue in accepting after the tick; no tick runs.
 	filed := inOther("Tidal gauge calibration")
 	r.mustLinkAcross(filed.Key, accepting.Key)
-	status, refusal := r.architectCall("/legion/v1/signoff", map[string]any{"grantId": acceptingGrant(), "issue": accepting.Key})
+	status, refusal := r.architectCall("/legion/v1/signoff", map[string]any{"grantId": acceptingGrant(), "issue": accepting.Key, "commit": basisSignOffHead})
 	if status != http.StatusConflict || refusal.Code != "SIGNOFF_CHILD_OPEN" || !strings.Contains(refusal.Error, filed.Key) {
 		t.Fatalf("the sign-off of %s with %s open under it = %d %+v, want 409 SIGNOFF_CHILD_OPEN naming %s", accepting.Key, filed.Key, status, refusal, filed.Key)
 	}
@@ -1845,7 +1845,7 @@ func TestAnAcceptanceWritesNothingOverAPersonsMoveTheConsumerHasNotApplied(t *te
 	r.setStatus(accepting.Key, "needs_review")
 	r.moveRecord(accepting.Key, phase.Accepting)
 	moved(accepting.Key, "done")
-	status, refusal := r.architectCall("/legion/v1/signoff", map[string]any{"grantId": acceptingGrant(), "issue": accepting.Key})
+	status, refusal := r.architectCall("/legion/v1/signoff", map[string]any{"grantId": acceptingGrant(), "issue": accepting.Key, "commit": basisSignOffHead})
 	if status != http.StatusConflict || refusal.Code != "ISSUE_CHANGED" || !strings.Contains(refusal.Error, accepting.Key+" done") {
 		t.Fatalf("the sign-off of %s over the person's close = %d %+v, want 409 ISSUE_CHANGED naming the done", accepting.Key, status, refusal)
 	}

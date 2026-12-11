@@ -433,15 +433,17 @@ export async function findPushedBranchHead(input: {
  * The phase a completion is of: the daemon's `completionPhase` for the claim.
  * Its completion route reads that completion against this phase.
  * A daemon before the completion-phase entry names none and needs an upgrade.
- * A daemon from that entry names none for a claim, other than an architect's, that has no run of a
- * known phase at the issue's generation, and for a claim whose completion is of no task of the plan.
+ * Entry 20261207105549 reads the role and the issue's standing phase (`phase.Of`).
+ * From entry 20261211075210 (stored-run-completion), the daemon selects the claim's stored run and
+ * names none for a claim, other than an architect's, that has no run of a known phase at the issue's
+ * generation, and for a claim whose completion is of no task of the plan.
  * Nothing here reads a phase from the role or the issue's phase: a record that names none is
  * refused, explaining both cases, before Dispatch or the workspace is read.
  */
 function completionPhaseOf(input: HandoffReportInput): LegionPhase {
   if (input.completionPhase !== undefined) return input.completionPhase;
   throw new Error(
-    `handoff_complete cannot tell which phase the ${input.role}'s completion is of: the daemon's record of the issue, which stands in ${input.phase}, names no completionPhase for this claim. A daemon before contract entry 20261207105549_completion-phase names none: upgrade the Legion daemon, then complete again. A daemon from that entry names none where this claim has no run of a known phase at the issue's generation, or its completion is of no task of the issue's plan, which has no phase to complete`
+    `handoff_complete cannot tell which phase the ${input.role}'s completion is of: the daemon's record of the issue, which stands in ${input.phase}, names no completionPhase for this claim. A daemon before contract entry 20261207105549_completion-phase names none: upgrade the Legion daemon, then complete again. That entry reads the role and the issue's standing phase. From entry 20261211075210_stored-run-completion, the daemon selects the claim's stored run and names none where this claim has no run of a known phase at the issue's generation, or its completion is of no task of the issue's plan, which has no phase to complete`
   );
 }
 

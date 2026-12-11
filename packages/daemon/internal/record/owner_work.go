@@ -34,11 +34,12 @@ func OwnerStepRuns(issue Issue, task string, stored bool, state TaskState, repor
 	return fmt.Sprintf("the reported step %d of task %s of %s is not your running step; nothing was recorded", reported, task, issue.Key), false
 }
 
-// OwnerRunNotRunning identifies the rejected report and, when supplied, the owner's actual open
-// run from the caller's snapshot. It grants no authority and changes no selection.
+// OwnerRunNotRunning identifies the rejected report and, when supplied and different, the owner's
+// actual open run from the caller's snapshot. It grants no authority and changes no selection.
 func OwnerRunNotRunning(issue, task string, step int, starts int64, current *Run) string {
 	message := fmt.Sprintf("step %d of task %s of %s at run %d is not your open step.", step, task, issue, starts)
-	if current != nil {
+	if current != nil && (current.Ref.Issue() != issue || current.Ref.Task().String() != task ||
+		current.Ref.Position() != step || current.Ref.Starts() != starts) {
 		message += fmt.Sprintf(" Your open run is step %d of task %s at run %d, generation %d.",
 			current.Ref.Position(), current.Ref.Task(), current.Ref.Starts(), current.Ref.Generation())
 	}

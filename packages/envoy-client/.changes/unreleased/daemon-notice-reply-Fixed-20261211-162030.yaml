@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Agent envelopes whose source session starts with `legion-daemon:` offer no reply hint: the
+  daemon publishes notices but reads no session inbox for replies. Every other reply hint is
+  unchanged, including the address and reply correlation of another agent's message.
+time: 2026-12-11T16:20:30Z
+custom:
+  Issue: INFRA-4382

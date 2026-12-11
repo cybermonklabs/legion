@@ -195,6 +195,9 @@ describe("inbound delivery policy", () => {
       args: { session_id: "ses_agent", in_reply_to: "event-1", message: "..." },
     });
     expect(replyWith(envelope({ source: "agent" }))).toBeUndefined();
+    expect(
+      replyWith(envelope({ source: "agent", source_session: "legion-daemon:EXAMPLE" }))
+    ).toBeUndefined();
     expect(replyWith(envelope({ source: "human", source_session: "ses_human" }))).toBeUndefined();
     expect(replyWith(envelope({ source: "human" }))).toBeUndefined();
     expect(replyWith(envelope({ source: "github", source_session: "ses_github" }))).toBeUndefined();

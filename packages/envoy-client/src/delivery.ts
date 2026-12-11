@@ -615,6 +615,8 @@ export type ReplyHint =
 
 export function replyWith(envelope: DeliveryEnvelope): ReplyHint | undefined {
   if (envelope.source !== "agent" || envelope.source_session === undefined) return undefined;
+  // The daemon publishes notices as an agent but reads no session inbox for replies.
+  if (envelope.source_session.startsWith("legion-daemon:")) return undefined;
   return {
     tool: "envoy_send",
     args: {

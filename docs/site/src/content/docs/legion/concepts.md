@@ -309,12 +309,9 @@ adds) and its `prompt_file`, and may name its `model` and its `github_app`, `imp
 `review` (`review` where it names none, and the only one a role of the type `review` may name).
 The loader and `legion config check` judge these keys and the state's settings show them.
 `worker_backends`, `role_config_files` and `worker_stall_backstop_hours` take such a role.
-A step of such a role reads no pull request, so a plan may put it at any place, except that a role
-of the type implementation stands before the `implementer` step, since Legion's retro is done by
-the implementer. It runs at `step` and reports `pass` or `fail`: a fail sends the work back as a
-failed test does, and a fail of a step of the type review counts a review round. A role the
-deployment no longer defines stops each task that still has a step of it to run, and its owner is
-told (`docs/deployment.md`, "Roles the deployment defines").
+A step of such a role reads no pull request, so a plan may put it at any place, including a role of the type implementation before or after the `implementer` step.
+It runs at `step` and reports `pass` or `fail`: a fail sends the work back as a failed test does, and a fail of a step of the type review counts a review round.
+A role the deployment no longer defines stops each task that still has a step of it to run, and its owner is told (`docs/deployment.md`, "Roles the deployment defines").
 An owner's registered plan can run deployment roles. The project's `default_steps` and the
 operator's `legion claims spawn` remain Legion-only.
 

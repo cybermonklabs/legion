@@ -1018,21 +1018,23 @@ sends the same notice again, at most 3 times. The request's log line has the out
 of each message that cost its sender one has that field too, and no other line has it.
 
 The sender is the session that a secrets-broker token proves, else the request's `source_session`.
-The listener counts only a message whose `source` is `agent` or absent and that has a sender. It
-does not count a message with another source, such as Dispatch's (`dispatch`) or Envoy's own
-(`envoy`). It does not count a message with no sender either, which is how the Legion daemon sends
-its notices.
+The listener counts only a message whose `source` is `agent` or absent and that has a sender.
+It does not count a message with another source, such as Dispatch's (`dispatch`) or Envoy's own (`envoy`).
+It does not count a message with no sender either.
+The Legion daemon's ordinary notices use `source: agent` and its session `legion-daemon:<PROJECT>`.
+Those notices are uncounted under a bearer, as are messages under the daemon's own broker token.
+A broker token with a daemon-looking session but without the daemon's Legion status is still counted.
 
-A secrets-broker token names the session that the listener counts. A caller that presents one
-and names another session in the body gets `403`. A caller that the listener admits on a bearer, or
-with no credential where `/v1` is open, names the sender itself in `source_session`. Such a caller
-can send under another session's id and spend that session's count, which then takes up to
-`burst × 60 ÷ rate` seconds to fill again. That caller can already send messages as that session.
+A secrets-broker token names the session that the listener counts.
+A caller that presents one and names another session in the body gets `403`.
+A caller that the listener admits on a bearer, or with no credential where `/v1` is open, names the sender itself in `source_session`.
+Such a caller can send under another session's id and spend that session's count, which then takes up to `burst × 60 ÷ rate` seconds to fill again.
+That caller can already send messages as that session.
+The bearer exemption for daemon notices opens no new way past the limit: a bearer caller can already omit the sender and go uncounted.
 
-A token does not make a message with another `source` count. The agents' own Envoy tools send
-the source `agent` and give the agent no argument for it, so the limit counts each of their
-messages that has a sender. A caller that writes its own request can give another source, so the
-limit is not a security boundary.
+A token does not make a message with another `source` count.
+The agents' own Envoy tools send the source `agent` and give the agent no argument for it, so the limit counts each of their messages that has an agent sender.
+A caller that writes its own request can give another source, so the limit is not a security boundary.
 
 A counted message costs one when the listener stores it, may have stored it or reports a wake for
 it, whatever the answer is, except where this section says it costs nothing. A role send answered

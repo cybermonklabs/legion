@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  `complete_step` selects an owner-step card only when it matches any task and run the caller
+  names. A newer card of another task or run at the same step no longer decides which evidence
+  the report captures or whether it takes a reviewed commit. With no matching card, the tool
+  reads the daemon's record as it does when no notice was shown. Daemon-sender checks and
+  commit, verdict and grant refusals are unchanged.
+time: 2026-12-11T16:20:30Z
+custom:
+  Issue: INFRA-4382

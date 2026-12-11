@@ -20,7 +20,7 @@ body: |-
     tries that repair again until it lands: a run it started under the architect above ends
     `stopped` and starts again under the owner, which is told run 2; and an owner it left failed
     is started again, and is told its acceptance where the acceptance's run is still open.
-    Each telling again logs `workflow: the owner of an acceptance that no turn heard is told it
+    Each telling again logs `workflow: the owner of a step or retro that no turn heard is told it
     again`. Every publish of the daemon sends `"handoff": false`, so the Envoy listener hands no
     notice to a stopped agent's daemon, whose 200 would read as a notice its owner heard.
     Migration `20261128211638_step_owner_told` adds `step_starts.owner_told_launch`,
