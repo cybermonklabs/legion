@@ -54,8 +54,7 @@ const PENDING_PLACEHOLDER = "Waiting for the session to answer the switch…";
  *  one eight times over. */
 const PROBE = { intervals: [50, 50, 100, 100, 250] };
 
-/** A live session of the row's own: the relay's replay and responder are process-global, so a
- *  session another row seeded would carry that row's frames into this one. */
+/** A live session of the row's own. */
 function liveSession(row: number): FakeSession {
   return {
     capabilities: ["aside", "btw", "steer"],
