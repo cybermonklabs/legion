@@ -11,10 +11,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// capped is a window of acme/widgets whose queue cap is limit and whose merge queue holds
-// entries, front first.
+// capped is a window of acme/widgets whose rules require the window check, whose queue cap is
+// limit and whose merge queue holds entries, front first.
 func capped(limit int, entries []mergewindow.QueueEntry, prs ...mergewindow.PullRequest) mergewindow.Snapshot {
 	s := window(prs...)
+	s.RequiredChecks = append(s.RequiredChecks, mergewindow.CheckRunName)
 	s.QueueCap, s.Queue = limit, entries
 	return s
 }
@@ -333,7 +334,7 @@ func TestQueueCapNotJudgesOnAQueueReadOlderThanTheLastCompleteRead(t *testing.T)
 	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 	stale := now.Add(-time.Minute)
 	s := mergewindow.BuildSnapshot(mergewindow.SnapshotInput{Repo: "acme/widgets", ReadAt: &now, DefaultBranch: "main", BaseSHA: "base",
-		RequiredChecks: []string{"ci-ok"}, Queue: inQueue(), QueueReadAt: &stale,
+		RequiredChecks: []string{"ci-ok", mergewindow.CheckRunName}, Queue: inQueue(), QueueReadAt: &stale,
 		PullRequests: []mergewindow.SnapshotPullRequest{{PullRequest: pull(10, mergewindow.DeliveryRank{}), CheckedAt: &now}}}, now)
 	s.QueueCap = 3
 	requireKind(t, evaluate(s).Heads, 10, mergewindow.NotJudged, "Not judged: the merge queue of acme/widgets")
