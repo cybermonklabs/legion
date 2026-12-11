@@ -15,11 +15,10 @@ export async function goReadBack(markdown: string): Promise<string> {
 /** engine-reading.ts, which runs the headless engine under bun. */
 const ENGINE_SCRIPT = fileURLToPath(new URL("./engine-reading.ts", import.meta.url));
 
-/** engine-reading.ts's answer for stored markdown, given `args` on its command line. */
-function runEngine(markdown: string, ...args: string[]): unknown {
-  return JSON.parse(
-    execFileSync("bun", [ENGINE_SCRIPT, ...args], { encoding: "utf8", input: markdown })
-  );
+/** engine-reading.ts's answer for `input` on its standard input, stored markdown or, with the
+ *  argument `document-writing`, a document as JSON, given `args` on its command line. */
+function runEngine(input: string, ...args: string[]): unknown {
+  return JSON.parse(execFileSync("bun", [ENGINE_SCRIPT, ...args], { encoding: "utf8", input }));
 }
 
 /** The headless engine's reading of stored markdown, from engine-reading.ts. */
@@ -32,6 +31,19 @@ function engineReading(markdown: string): DocumentReading {
  *  of its own. */
 export function engineDocument(markdown: string): DocumentJSON {
   return runEngine(markdown, "document") as DocumentJSON;
+}
+
+/** The Markdown the headless engine's writer (`createHeadlessProof`'s `serializeMarkdown`) writes
+ *  for its own parse of `markdown`, from engine-reading.ts. */
+export function engineWriting(markdown: string): string {
+  return runEngine(markdown, "writing") as string;
+}
+
+/** The Markdown the headless engine's writer writes for `doc`, a document as JSON in the form
+ *  `engineDocument` answers, from engine-reading.ts: a tree no Markdown spelling reads as can be
+ *  written all the same. */
+export function engineDocumentWriting(doc: DocumentJSON): string {
+  return runEngine(JSON.stringify(doc), "document-writing") as string;
 }
 
 /** The headless engine's reading of stored markdown: each table's rows, as their cells' text. */
