@@ -210,8 +210,10 @@ var (
 	DeployNotNewest        = both("DEPLOY_NOT_NEWEST", http.StatusConflict)
 	DocNewerContent        = both("DOC_NEWER_CONTENT", http.StatusConflict)
 	DocServiceUnavailable  = both("DOC_SERVICE_UNAVAILABLE", http.StatusServiceUnavailable)
-	DocumentLive           = both("DOCUMENT_LIVE", http.StatusConflict)
-	DocumentLoads          = both("DOCUMENT_LOADS", http.StatusConflict)
+	// DocumentBodyAbsent is an existing document version whose body was not stored.
+	DocumentBodyAbsent = both("DOCUMENT_BODY_ABSENT", http.StatusConflict)
+	DocumentLive       = both("DOCUMENT_LIVE", http.StatusConflict)
+	DocumentLoads      = both("DOCUMENT_LOADS", http.StatusConflict)
 	// DocumentRetired refuses a write of new text to a retired document that is no decisions
 	// document (api's documentRetiredRefusal).
 	DocumentRetired            = both("DOCUMENT_RETIRED", http.StatusConflict)

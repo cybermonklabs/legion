@@ -82,15 +82,17 @@ func (l *Ledger) RenderStampOf(artifactID, markdown string) RenderStamp {
 // storedVersionSQL reads, for the room $1 names, everything a stored text read weighs, in one
 // statement so the version row and the document's stamp are of one snapshot: the latest version's
 // markdown, its document token and its render stamp, beside the document's DocumentStamp now
-// (documentStampSQL). Every value is null for a document with no version, as the markdown and the
-// stamp are for a version written before the stamp existed or by a write holding no tree.
+// (documentStampSQL), and the number of a version with no body, or 0. With no version, the text
+// and render stamp are null; a version written without a render stamp has null stamp fields too.
 const storedVersionSQL = `
 		select v.markdown, v.document_token, v.head_version, v.doc_update_row, v.renderer_version,
-			s.version, s.row_xmin
+			s.version, s.row_xmin,
+			case when v.markdown is null and not v.is_file then v.number else 0 end
 		from (` + documentStampSQL + `
 		) s
 		left join lateral (
-			select markdown, document_token, head_version, doc_update_row, renderer_version
+			select number, markdown, document_token, head_version, doc_update_row, renderer_version,
+				content is not null or sha256 is not null as is_file
 			from artifact_versions where artifact_id = $1 order by number desc limit 1
 		) v on true`
 
@@ -154,11 +156,15 @@ func (s *Service) storedText(ctx context.Context, artifactID string) (string, st
 	var markdown, token, row *string
 	var head *int64
 	var renderer *int
+	var absentVersion int
 	var stamp DocumentStamp
 	if err := s.store.Pool.QueryRow(ctx, storedVersionSQL, artifactID).Scan(
-		&markdown, &token, &head, &row, &renderer, &stamp.Version, &stamp.Row,
+		&markdown, &token, &head, &row, &renderer, &stamp.Version, &stamp.Row, &absentVersion,
 	); err != nil {
 		return "", "", false, fmt.Errorf("read the document's stored version: %w", err)
+	}
+	if stamp.Version == 0 && absentVersion != 0 {
+		return "", "", false, &DocumentBodyAbsentError{ArtifactID: artifactID, Version: absentVersion}
 	}
 	if markdown == nil || token == nil || head == nil || row == nil || renderer == nil {
 		return "", "", false, nil

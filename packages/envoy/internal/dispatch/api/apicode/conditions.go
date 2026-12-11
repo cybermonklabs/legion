@@ -398,6 +398,9 @@ var (
 
 // The conditions of what a write puts into a document, or of the document it writes into.
 var (
+	// DocumentBodyNotStored is an existing document version with no body and no durable document
+	// state. Recorded empty Markdown and object-backed file versions are not absent bodies.
+	DocumentBodyNotStored = Condition{"document body absent"}
 	// MarkdownRefused is markdown a write puts into a document that is no Proof document, that
 	// repeats a block id, or that leaves an open anchor's quote nowhere its mark may stand, or a
 	// block pointer it introduces that names a block the pointer may not name.

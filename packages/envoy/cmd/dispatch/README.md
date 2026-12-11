@@ -7825,6 +7825,22 @@ Each item below names a status and code, then its meaning.
   it completes the upgrade and closes with code `4425` (reason `DOC_NEWER_CONTENT`, `DOCUMENT_NEWER_CONTENT_CLOSE_CODE` and `DOCUMENT_NEWER_CONTENT_CLOSE_REASON` in `packages/contracts`, generated into Go) before any sync.
   The Hocuspocus provider reconnects on that code with its backoff, so a later connection can reach a build that reads the document.
 
+- `409 DOCUMENT_BODY_ABSENT`
+
+  The document has version metadata but no durable document state, and its newest version holds neither Markdown, bytes nor an object hash.
+  Its body is absent, not empty.
+  Reads of its text or blocks, including an artifact read that requests them with `include`, refuse it with this code rather than returning empty content or reporting a missing block.
+  The document socket refuses it with HTTP `409 DOCUMENT_BODY_ABSENT` before the upgrade, so no editor synchronizes an empty document.
+  The refusal names the document and version whose body is absent.
+  A recorded empty Markdown string or present zero-length bytea remains readable.
+  An artifact with no version metadata, or a document whose durable state was deliberately deleted but whose version still records a body, keeps its existing no-state behavior.
+  Metadata-only artifact and version-history reads do not require a body.
+  This code does not describe corrupt history or a failed document service and offers no rebuild.
+
+  Numbered-version reads and downloads already refuse a version with neither Markdown nor available bytes, using their file-read refusal.
+  A file version with NULL row bytes and an object hash remains object-backed and keeps its ordinary file-store and conditional-read behavior.
+  When no file store is configured, a byte-less file version is refused before an `If-None-Match` can produce `304`; present empty bytes are not refused.
+
 - `409 DOCUMENT_UNLOADABLE`
 
   A document's stored history does not decode, so nothing can read or open it.

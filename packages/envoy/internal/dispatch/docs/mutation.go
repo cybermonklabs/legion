@@ -1573,7 +1573,8 @@ const (
 // readDocument is the document the caller sees, without loading or writing a room. It takes
 // the resident room's rendering (residentRead) or the stored state's rendering (coldRead).
 // It returns the tree instead where the caller holds a fork, the room is behind the stored head,
-// or the tree does not admit a cache entry. No stored state and no room gives neither.
+// or the tree does not admit a cache entry. No stored state and no room gives neither, unless
+// an existing version's body is absent (ErrDocumentBodyAbsent).
 func (s *Service) readDocument(ctx context.Context, artifactID string) (*documentRead, *pmdoc.Node, error) {
 	return s.readDocumentMode(ctx, artifactID, readRendered)
 }
@@ -1631,6 +1632,11 @@ func (s *Service) heldDocument(ctx context.Context, artifactID string, mode docu
 	if err != nil {
 		return nil, nil, false, err
 	}
+	if head == 0 {
+		if err := s.requireDocumentBody(ctx, artifactID); err != nil {
+			return nil, nil, false, err
+		}
+	}
 	if !s.roomHoldsHead(live, head) {
 		unstored, err := s.unstoredShare(artifactID, live)
 		if err != nil {
@@ -1667,7 +1673,7 @@ func (s *Service) loadTree(ctx context.Context, artifactID string) (*pmdoc.Node,
 		return nil, nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 	}
 	if len(loaded.Update) == 0 {
-		return nil, &loaded, nil
+		return nil, &loaded, s.requireDocumentBody(ctx, artifactID)
 	}
 	doc := newDocumentCopy()
 	if err := decodeStoredState(doc, loaded.Update); err != nil {
@@ -1701,7 +1707,8 @@ func (s *Service) Blocks(ctx context.Context, artifactID string) ([]model.Artifa
 // TextWithBlocks returns the canonical markdown and blocks of one document snapshot
 // (readDocument), so their byte ranges index that markdown. The block slice is the
 // caller's own: it may write into it (References). A document with no stored state answers ""
-// with no blocks, as an empty document does; textWithBlocksAndState tells the two apart.
+// with no blocks unless its version's body is absent; textWithBlocksAndState tells no state
+// apart from an empty document.
 func (s *Service) TextWithBlocks(ctx context.Context, artifactID string) (string, []model.ArtifactBlock, error) {
 	markdown, blocks, _, err := s.textWithBlocksAndState(ctx, artifactID)
 	return markdown, blocks, err

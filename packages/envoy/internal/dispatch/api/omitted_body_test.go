@@ -1,0 +1,160 @@
+package api
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// seedBodyReadDocument records one document and version without live state. A nil markdown is
+// an absent body; a pointer to "" is a recorded empty body. These are read fixtures, not an
+// importer or a replacement for its transport proof.
+func seedBodyReadDocument(t *testing.T, database *store.Store, issue string, markdown *string) string {
+	t.Helper()
+	var artifactID string
+	if err := database.Pool.QueryRow(t.Context(), `
+		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+		select key, project_key, 'body-notes', 'Body notes', 'doc', false, '{"kind":"user","id":"alice"}'
+		from issues where key = $1 returning id::text
+	`, issue).Scan(&artifactID); err != nil {
+		t.Fatalf("record the document metadata: %v", err)
+	}
+	seedExec(t, database, "the document version", `
+		insert into artifact_versions (artifact_id, number, markdown, mime, size, authors)
+		values ($1, 1, $2, 'text/markdown', 0, '[{"kind":"user","id":"alice"}]')
+	`, artifactID, markdown)
+	return artifactID
+}
+
+func TestOmittedBodyHTTPReadersRefuseAbsentDocument(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	issue := createArtifactIssue(t, handler)
+	artifactID := seedBodyReadDocument(t, database, issue.Key, nil)
+	v1 := "/api/v1/artifacts/" + artifactID
+	v2 := "/api/v2/artifacts/" + artifactID
+	bySlug := "/api/v1/issues/" + issue.Key + "/artifacts/body-notes"
+	for _, read := range []apiRead{
+		{api: "/api/v1", path: v1 + "/text"},
+		{api: "/api/v1", path: v1 + "/text?blocks=true"},
+		{api: "/api/v1", path: v1 + "/blocks"},
+		{api: "/api/v1", path: v1 + "/blocks/absent"},
+		{api: "/api/v1", path: bySlug + "/text"},
+		{api: "/api/v1", path: bySlug + "/blocks"},
+		{api: "/api/v2", path: v2 + "?include=text"},
+		{api: "/api/v2", path: v2 + "?include=blocks"},
+		{api: "/api/v2", path: v2 + "?include=text,blocks"},
+		{api: "/api/v2", path: v2 + "/blocks/absent"},
+		{api: "/api/v2", path: "/api/v2/issues/" + issue.Key + "/artifacts?slug=body-notes&include=text"},
+		{api: "/api/v2", path: "/api/v2/issues/" + issue.Key + "/artifacts?slug=body-notes&include=blocks"},
+	} {
+		for _, asks := range []bool{false, true} {
+			request := newDispatchRequest(t, http.MethodGet, read.path, nil, "alice")
+			if asks {
+				request.Header.Set("Dispatch-Asks", "1")
+			}
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			refusal := decodeBody[refusedAnswer](t, response)
+			if response.Code != http.StatusConflict || refusal.Code != apicode.DocumentBodyAbsent.Name() ||
+				!strings.Contains(refusal.Error, "body is absent") || !strings.Contains(refusal.Error, artifactID) || !strings.Contains(refusal.Error, "version 1") {
+				t.Errorf("GET %s (reads asks %t): %d %s; want 409 DOCUMENT_BODY_ABSENT naming version 1, never empty 200 or block-not-found",
+					read.path, asks, response.Code, response.Body.String())
+			}
+		}
+	}
+
+	// Absence of a requested body does not remove its artifact or version metadata. /api/v1
+	// lists versions in the artifact read; its /versions route only names a version (POST).
+	for _, path := range []string{
+		v1, bySlug, v2, v2 + "/versions",
+		"/api/v2/issues/" + issue.Key + "/artifacts?slug=body-notes",
+	} {
+		response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Errorf("metadata-only GET %s: %d %s, want 200", path, response.Code, response.Body.String())
+		}
+	}
+
+	// Numbered versions and downloads already refuse the missing bytes. Keep their existing
+	// file-read refusal rather than interpreting NULL as an empty Markdown version.
+	requireVersionRefused(t, handler, artifactID, 1, apicode.FileStoreUnconfigured, apicode.FileStoreUnconfigured)
+	for _, api := range []string{"/api/v1", "/api/v2"} {
+		requireRefusedAt(t, handler, apiRead{api: api, path: api + "/artifacts/" + artifactID + "/versions/1?download=true"}, apicode.FileStoreUnconfigured)
+	}
+	requireVersionRefused(t, handler, artifactID, 9, apicode.NotFound, apicode.VersionNotFound)
+}
+
+func TestOmittedBodyRecordedEmptyHTTPReadsRemainValid(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	issue := createArtifactIssue(t, handler)
+	empty := ""
+	artifactID := seedBodyReadDocument(t, database, issue.Key, &empty)
+	for _, path := range []string{
+		"/api/v1/artifacts/" + artifactID + "/text",
+		"/api/v1/artifacts/" + artifactID + "/text?blocks=true",
+	} {
+		response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d %s, want the recorded empty document", path, response.Code, response.Body.String())
+		}
+		text := decodeBody[artifactText](t, response)
+		if text.Markdown != "" || text.Version == nil || *text.Version != 1 || text.Unsettled {
+			t.Errorf("GET %s: %+v, want the empty text of version 1", path, text)
+		}
+	}
+	for _, include := range []string{"text", "blocks", "text,blocks"} {
+		path := "/api/v2/artifacts/" + artifactID + "?include=" + include
+		response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Errorf("GET %s: %d %s, want the recorded empty document", path, response.Code, response.Body.String())
+		}
+	}
+	requireVersionMarkdown(t, handler, artifactID, 1, "")
+}
+
+func TestOmittedBodyNoStoreConditionalFileReadDoesNotReturn304(t *testing.T) {
+	t.Parallel()
+	for _, content := range [][]byte{[]byte("file bytes"), {}} {
+		name := "nonempty bytes"
+		if len(content) == 0 {
+			name = "present empty bytes"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			handler, database, _ := newTestServer(t, testServerOptions{})
+			issue := fileIssue(t, handler)
+			response := multipartRequest(t, handler, "/api/v1/issues/"+issue+"/artifacts", map[string]string{"name": "notes.bin"},
+				"notes.bin", "application/octet-stream", content, "alice")
+			if response.Code != http.StatusCreated {
+				t.Fatalf("upload row-backed bytes: %d %s", response.Code, response.Body.String())
+			}
+			artifactID := decodeBody[uploaded](t, response).Artifact.ID
+			path := "/api/v2/artifacts/" + artifactID + "/versions/1"
+			served := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+			if served.Code != http.StatusOK || served.Body.String() != string(content) || served.Header().Get("ETag") == "" {
+				t.Fatalf("read the present bytes: %d %q headers=%v, want 200 and their ETag", served.Code, served.Body.String(), served.Header())
+			}
+			seedExec(t, database, "the same file metadata without its bytes", `update artifact_versions set content = null where artifact_id = $1`, artifactID)
+			for _, tag := range []string{served.Header().Get("ETag"), "*"} {
+				for _, download := range []string{"", "?download=true"} {
+					request := newDispatchRequest(t, http.MethodGet, path+download, nil, "alice")
+					request.Header.Set("If-None-Match", tag)
+					refused := httptest.NewRecorder()
+					handler.ServeHTTP(refused, request)
+					if refused.Code != http.StatusServiceUnavailable || responseCode(t, refused) != apicode.FileStoreUnconfigured.Name() {
+						t.Errorf("read byte-less file without a store (If-None-Match %q, download %q): %d %s, want 503 FILE_STORE_UNCONFIGURED, never 304",
+							tag, download, refused.Code, refused.Body.String())
+					}
+					requireHeaders(t, "the refused file read", refused.Header(), map[string]string{"ETag": "", "Cache-Control": "", "Content-Disposition": ""})
+				}
+			}
+		})
+	}
+}

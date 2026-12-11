@@ -12,6 +12,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -57,6 +58,45 @@ func readDocumentStamp(ctx context.Context, q store.Queryer, room string) (Docum
 		return DocumentStamp{}, fmt.Errorf("read document stamp: %w", err)
 	}
 	return stamp, nil
+}
+
+// ErrDocumentBodyAbsent reports an existing version with no body, not an empty document or a
+// history that failed to decode. It offers no rebuild: there is no saved body to rebuild from.
+var ErrDocumentBodyAbsent = errors.New("the document's body is absent")
+
+// DocumentBodyAbsentError identifies the version whose body a read needs.
+type DocumentBodyAbsentError struct {
+	ArtifactID string
+	Version    int
+}
+
+func (e *DocumentBodyAbsentError) Error() string {
+	return fmt.Sprintf("document %s version %d: %s", e.ArtifactID, e.Version, ErrDocumentBodyAbsent)
+}
+
+func (e *DocumentBodyAbsentError) Is(target error) bool { return target == ErrDocumentBodyAbsent }
+
+// requireDocumentBody distinguishes missing state from an omitted body only after a read found
+// no durable document update. No version is still no state, and a recorded empty string or bytea
+// is a body. A hash-only version is an object-backed file, not an omitted document body. Only
+// NULL tests cross the connection, never the version's bytes.
+func (s *Service) requireDocumentBody(ctx context.Context, artifactID string) error {
+	var number int
+	var absent bool
+	err := s.queryFrom(ctx).QueryRow(ctx, `
+		select number, markdown is null and content is null and sha256 is null
+		from artifact_versions where artifact_id = $1 order by number desc limit 1
+	`, artifactID).Scan(&number, &absent)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil
+	case err != nil:
+		return fmt.Errorf("read document body availability: %w", err)
+	case absent:
+		return &DocumentBodyAbsentError{ArtifactID: artifactID, Version: number}
+	default:
+		return nil
+	}
 }
 
 const (
@@ -365,7 +405,7 @@ func (s *Service) coldRead(ctx context.Context, artifactID string) (*documentRea
 		return nil, nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 	}
 	if stamp.Version == 0 {
-		return nil, nil, nil
+		return nil, nil, s.requireDocumentBody(ctx, artifactID)
 	}
 	if read := s.reads.get(artifactID, stamp); read != nil {
 		return read, nil, nil
@@ -389,6 +429,11 @@ func (s *Service) coldRead(ctx context.Context, artifactID string) (*documentRea
 			return nil, nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, result.Err)
 		}
 		fold := result.Val.(coldFold)
+		if fold.read == nil && fold.tree == nil && fold.treeErr == nil {
+			// The state may have been deleted after the stamp read. Availability belongs to
+			// this request, not the shared fold or the transaction that started that fold.
+			return nil, nil, s.requireDocumentBody(ctx, artifactID)
+		}
 		return fold.read, fold.tree, fold.treeErr
 	}
 }

@@ -42,6 +42,7 @@ var v1CodeExceptions = map[string]string{
 
 	// Issue creation enforcement adds the same refusal to both existing create routes.
 	"ISSUE_CREATE_SCOPE_REQUIRED 403": "new default-off issue-creation permission refusal",
+	"DOCUMENT_BODY_ABSENT 409":        "an existing document version with no body is not an empty document",
 }
 
 // bothVersionRowCode is why /api/v1 answers a code no route of c8a44f97 answered: the decoder's,
