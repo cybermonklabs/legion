@@ -108,7 +108,7 @@ func registerBehindGraphArrivalGate(t *testing.T) (*store.Store, pgx.Tx, *clockt
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(1196576833, 0)`); err != nil {
+	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock($1, $2)`, store.GraphArrivalGateNamespace, store.GraphArrivalGateKey); err != nil {
 		t.Fatalf("hold the graph arrival gate: %v", err)
 	}
 	fake := clocktest.New(time.Now())

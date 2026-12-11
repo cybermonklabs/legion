@@ -41,7 +41,7 @@ begin
     perform pg_catalog.pg_advisory_xact_lock(1196576833, 0);
   exception when lock_not_available then
     raise exception using errcode = 'GX012',
-      message = 'the graph arrival gate is held by another arrival, such as a dashboard publish; registration will retry';
+      message = 'the graph arrival gate is held by another arrival, such as a dashboard publish';
   end;
   insert into public.graph_legacy_arrivals (kind, id, seen_at)
     values ('process', new.instance::text, pg_catalog.clock_timestamp())

@@ -34,18 +34,27 @@ func GraphMigrationRefusals(m Migration, foundation int, legacy bool) []string {
 		return []string{"migration does not parse; its graph writers cannot be read"}
 	}
 	if m.Version < foundation {
-		// The frozen legacy inventory describes direct data/protocol writes, not
-		// historical schema creation. Post-foundation DDL protections do not widen it.
-		graph := slices.ContainsFunc(statements, func(s sqlStatement) bool {
-			return s.node != "CreateFunctionStmt" && graphStatementWithDDL(s.tree, false)
-		})
-		if graph && !legacy {
-			return []string{"unlisted graph-writing migration predates the graph transaction protocol"}
+		if legacy {
+			return nil
 		}
-		return nil
+		// A version below the foundation exempts no writer: the loader runs a new file whose
+		// version precedes the tip. An unlisted file keeps its historical schema creation, which
+		// the frozen inventory does not describe, but it may not write a graph or protocol table's
+		// data or call the protocol, directly, in a DO branch or through a function it defines and
+		// calls, nor create a view or an inheritance child through which a write would reach one.
+		var refusals []string
+		if writesGraph(statements, hiddenGraphWriters(statements), false) {
+			refusals = append(refusals, "unlisted graph-writing migration predates the graph transaction protocol")
+		}
+		for i, s := range statements {
+			for _, why := range routedGraphWrites(s) {
+				refusals = append(refusals, fmt.Sprintf("statement %d: %s", i+1, why))
+			}
+		}
+		return refusals
 	}
 	hidden := hiddenGraphWriters(statements)
-	graph := writesGraph(statements, hidden)
+	graph := writesGraph(statements, hidden, true)
 	var refusals []string
 	refuse := func(format string, args ...any) { refusals = append(refusals, fmt.Sprintf(format, args...)) }
 	scope := graphSafetyScope{afterFoundation: m.Version > foundation, graphWriting: graph && m.Version > foundation}
@@ -219,12 +228,13 @@ func graphDocument(kind, id string) (string, bool) {
 
 // writesGraph reads executed statements, including DO branches and calls of locally defined
 // hidden writers. A definition alone does not execute its body; graphStatementSafety judges it.
-func writesGraph(statements []sqlStatement, hidden map[string]bool) bool {
+// includeDDL also counts a graph or protocol table's DDL as a write (graphStatementWithDDL).
+func writesGraph(statements []sqlStatement, hidden map[string]bool, includeDDL bool) bool {
 	for _, s := range statements {
 		if s.node == "CreateFunctionStmt" {
 			continue
 		}
-		if graphStatement(s.tree) {
+		if graphStatementWithDDL(s.tree, includeDDL) {
 			return true
 		}
 		if s.node == "DoStmt" {
@@ -235,7 +245,7 @@ func writesGraph(statements []sqlStatement, hidden map[string]bool) bool {
 			} else {
 				maps.Copy(nested, hidden)
 			}
-			if writesGraph(bodies, nested) {
+			if writesGraph(bodies, nested, includeDDL) {
 				return true
 			}
 		} else if callOfHiddenWriter(s, hidden) != "" {
@@ -243,6 +253,30 @@ func writesGraph(statements []sqlStatement, hidden map[string]bool) bool {
 		}
 	}
 	return false
+}
+
+// routedGraphWrites names each view (graphViewTable) and inheritance child (graphParentTable) that s
+// creates, or the DO branch or function body it holds creates, through which a write would reach a
+// graph or protocol table under a name the reader does not match.
+func routedGraphWrites(s sqlStatement) []string {
+	var routes []string
+	if _, msg, ok := nodeOf(s.tree); ok {
+		walk(msg, func(m protoreflect.Message) {
+			if table := graphViewTable(m); table != "" {
+				routes = append(routes, "a view that reads graph/protocol table "+table+" routes a write past the reader")
+			}
+			if table := graphParentTable(m); table != "" {
+				routes = append(routes, "an inheritance child of graph/protocol table "+table+" routes a write past the reader")
+			}
+		})
+	}
+	if s.node == "DoStmt" || s.node == "CreateFunctionStmt" {
+		bodies, _ := executableBodies(s)
+		for _, body := range bodies {
+			routes = append(routes, routedGraphWrites(body)...)
+		}
+	}
+	return routes
 }
 
 // hiddenGraphWriters names each function or procedure statements define, other than an admitted

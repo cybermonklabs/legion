@@ -173,10 +173,11 @@ func TestTheGraphReaderRefusesAViewOverAGraphTable(t *testing.T) {
 	}
 }
 
-// A later file may create a view that reads a graph table where PostgreSQL cannot write through
-// it: graph_edges, the UNION earlier migrations restate, and every other shape PostgreSQL does not
-// update on its own. Each is admitted with no refusal, so a refusal widened back to every view that
-// reads a graph table fails here.
+// A later file may create a view that reads a graph table where a clause of its query keeps
+// PostgreSQL from writing through it: graph_edges, the UNION earlier migrations restate, a join, more
+// than one table or a subquery in FROM, GROUP BY, HAVING, DISTINCT, LIMIT, OFFSET, WINDOW and WITH.
+// Each is admitted with no refusal, so a refusal widened back to every view that reads a graph table
+// fails here.
 func TestTheGraphReaderAdmitsAViewPostgreSQLCannotWriteThrough(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, sql string }{
@@ -241,5 +242,37 @@ func TestTheGraphReaderRefusesAnInheritanceChildOfAGraphTable(t *testing.T) {
 	}
 	if refusals := GraphMigrationRefusals(m, 20261210183000, false); !slices.Equal(refusals, want) {
 		t.Fatalf("refusals=%q; want %q", refusals, want)
+	}
+}
+
+// A version below the foundation admits only the pinned historical files: an unlisted file with
+// an earlier timestamp is read for every write the protocol would refuse later, a data write in a
+// DO branch, one through a function it defines and calls, a view and an inheritance child, while
+// its schema creation on a graph table stays admitted and a pinned file stays exempt.
+func TestAnUnlistedFileBelowTheFoundationIsReadForEveryWrite(t *testing.T) {
+	t.Parallel()
+	const version, foundation = 20261201120000, 20261210183000
+	writer := "unlisted graph-writing migration predates the graph transaction protocol"
+	for _, tc := range []struct {
+		name, sql string
+		want      []string
+	}{
+		{"a DO branch", `do $$ begin if false then delete from graph_nodes where kind = 'person' and id = 'p'; end if; end $$;`, []string{writer}},
+		{"a function it defines and calls", `create function unlisted_writer() returns void language sql as $$ delete from graph_tuples where false $$;
+select unlisted_writer();`, []string{writer}},
+		{"a view", graphViewRoute, []string{"statement 1: a view that reads graph/protocol table graph_tuples routes a write past the reader"}},
+		{"an inheritance child", graphInheritanceRoute, []string{
+			"statement 1: an inheritance child of graph/protocol table graph_tuples routes a write past the reader",
+			"statement 3: an inheritance child of graph/protocol table graph_tuples routes a write past the reader",
+		}},
+		{"schema creation", `create index graph_tuples_unlisted on graph_tuples (kind);`, nil},
+	} {
+		m := Migration{Version: version, Name: "20261201120000_unlisted.up.sql", SQL: tc.sql}
+		if refusals := GraphMigrationRefusals(m, foundation, false); !slices.Equal(refusals, tc.want) {
+			t.Errorf("%s: refusals=%q; want %q", tc.name, refusals, tc.want)
+		}
+		if refusals := GraphMigrationRefusals(m, foundation, true); len(refusals) != 0 {
+			t.Errorf("%s, pinned: refusals=%q; want none", tc.name, refusals)
+		}
 	}
 }

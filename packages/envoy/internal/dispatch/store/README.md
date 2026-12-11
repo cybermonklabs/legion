@@ -104,8 +104,9 @@ It reads every embedded migration, including untaken branches, through `pgmigrat
 In graph-writing files it refuses transaction/savepoint controls and PL/pgSQL EXCEPTION blocks.
 Every file above the foundation is refused for statistics resets or a write/reset of `track_counts`, including decoded setting names in executable bodies and role/database/system settings.
 The reader also refuses graph-table DDL in graph-writing files, protocol-table DDL in every later file, changes to the close trigger or protocol functions, and raw protocol-table DML, even when it would match no row.
-In every later file it refuses an automatically updatable, single-table view over a graph or protocol table, and a table made an inheritance child of one (`CREATE TABLE … INHERITS` or `PARTITION OF`, `ALTER TABLE … INHERIT`): a write through either reaches that table under a name the reader does not match, so the file would pass as one that writes no graph table, and an untaken branch's write would pass the observer too.
-It admits non-updatable views, including the `graph_edges` UNION view: their reads do not let PostgreSQL write through them.
+In every later file, and in an unlisted file whatever its version, it refuses a view whose query reads one graph or protocol table with no set operation, `WITH`, `DISTINCT`, `GROUP BY`, `HAVING`, `LIMIT`, `OFFSET` or `WINDOW` clause, and a table made an inheritance child of one (`CREATE TABLE … INHERITS` or `PARTITION OF`, `ALTER TABLE … INHERIT`): a write through either reaches that table under a name the reader does not match, so the file would pass as one that writes no graph table, and an untaken branch's write would pass the observer too.
+It admits a view with one of those clauses or with more than one relation in `FROM`, including the `graph_edges` UNION view: PostgreSQL does not write through such a view.
+Below the foundation an unlisted file keeps its graph-table schema creation, but not a data or protocol write, whether direct, in a `DO` branch or through a function it defines and calls.
 Its only exceptions are the sixteen historical files, read as pinned legacy writers, and the foundation's two files, which the test skips.
 Only that CI test calls it: no runner, boot or deployment path does.
 The marker is set by the file itself, never by its Go applier.
