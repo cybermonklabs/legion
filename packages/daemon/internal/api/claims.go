@@ -479,10 +479,12 @@ func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, cal
 // recorded is dropped rather than written. It is written onto the launch whose secret
 // authenticated it — the generation read with the capability check — and nowhere else.
 //
-// It refuses exactly as its siblings do — a blank field with the field's name, a claim this
-// daemon does not hold or a wrong secret with claim.InvalidSecret, a stale plugin with the
-// stale-contract 409 — and answers 204, as ready and exit do. A relaunch can move the claim on
-// after the check, while the report is on its way to the store, and what the report is answered
+// A retired claim answers 409 CLAIM_RETIRED, even after its machine has left memory. Retirement
+// clears the capability, so after authentication fails the machine's state decides the refusal,
+// or the stored claim does when no machine exists. Other unknown claims and wrong secrets answer
+// claim.InvalidSecret; a stale plugin gets the stale-contract 409. A successful report answers
+// 204, as ready and exit do. A relaunch can move the claim on after the check, while the report
+// is on its way to the store, and what it is answered
 // then depends on when the store's statement began (store.Store.PutClaimActivity). One that began
 // after the launch's write committed finds no row at its launch and is refused with
 // claim.InvalidSecret too, since its secret was that launch's. One whose update waited behind the
@@ -504,6 +506,22 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 	}
 	m, held, ok := s.authenticated(req.ClaimToken, req.Secret)
 	if !ok {
+		var retired bool
+		if machine, found := s.supervisor.Machine(req.ClaimToken); found {
+			retired = machine.Claim().State == supervise.StateRetired
+		} else {
+			c, found, err := s.supervisor.ClaimOfProject(r.Context(), req.ClaimToken)
+			if err != nil {
+				s.logRequestFailure(r, err, "api: could not read the claim of an activity report", "claim", req.ClaimToken)
+				s.refuse(w, r, http.StatusInternalServerError, "could not read the claim of the activity report")
+				return
+			}
+			retired = found && c.State == supervise.StateRetired
+		}
+		if retired {
+			s.writeFailure(w, r, http.StatusConflict, "CLAIM_RETIRED", "the claim is retired; the activity report was not recorded")
+			return
+		}
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 		return
 	}

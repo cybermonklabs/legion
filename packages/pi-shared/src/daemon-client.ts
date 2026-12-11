@@ -942,7 +942,20 @@ export function createLegionDaemonClient(
         LegionTurnOutcomeResponse,
         input
       ),
-    activity: (input, options) => acknowledge("/legion/v1/claims/activity", input, options?.signal),
+    activity: async (input, options) => {
+      try {
+        await acknowledge("/legion/v1/claims/activity", input, options?.signal);
+      } catch (error) {
+        if (
+          error instanceof LegionDaemonApiError &&
+          error.status === 409 &&
+          error.code === "CLAIM_RETIRED"
+        ) {
+          return;
+        }
+        throw error;
+      }
+    },
     // async, so a request the contract refuses comes back as a rejected promise, not a throw.
     owed: async (input, options) =>
       post("/legion/v1/claims/owed", LegionOwedRequest, LegionOwedResponse, input, options?.signal),

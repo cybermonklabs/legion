@@ -272,6 +272,41 @@ test("activity posts the claim wire's report and accepts only the empty 204", as
   await expect(talkative.activity(report)).rejects.toBeInstanceOf(LegionDaemonContractError);
 });
 
+test("activity accepts only the daemon's retired-claim refusal as an ended claim", async () => {
+  const report = {
+    claimToken: "legion-legion-legion-208-implementer",
+    sessionId: "ses_implementer_208",
+    secret: CLAIM_SECRET,
+    activity: {
+      at: "2026-11-01T12:00:00.000Z",
+      backgroundWork: { running: false, kinds: [] },
+      phase: { nextReminderAt: null },
+    },
+  };
+  const answer = (status: number, code: string) =>
+    createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: daemon(() => Response.json({ code, error: "the claim is retired" }, { status })).fetch,
+    });
+  await expect(answer(409, "CLAIM_RETIRED").activity(report)).resolves.toBeUndefined();
+  await expect(answer(403, "CLAIM_RETIRED").activity(report)).rejects.toBeInstanceOf(
+    LegionDaemonApiError
+  );
+  await expect(answer(409, "OTHER").activity(report)).rejects.toBeInstanceOf(LegionDaemonApiError);
+  const badSecret = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch: daemon(() => Response.json({ error: "Invalid session secret" }, { status: 403 })).fetch,
+  });
+  await expect(badSecret.activity(report)).rejects.toBeInstanceOf(LegionDaemonApiError);
+  for (const body of ['{"code":"CLAIM_RETIRED"}', '{"code":"CLAIM_RETIRED","error":""}', "{"]) {
+    const malformed = createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: daemon(() => new Response(body, { status: 409 })).fetch,
+    });
+    await expect(malformed.activity(report)).rejects.toBeInstanceOf(LegionDaemonApiError);
+  }
+});
+
 test("owed posts the claim's question and reads the daemon's answer through its contract", async () => {
   const owed = daemonFixture("owed.json");
   const { fetch, requests } = daemon(() => Response.json(owed));
