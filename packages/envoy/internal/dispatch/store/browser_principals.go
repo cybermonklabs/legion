@@ -17,7 +17,7 @@ import (
 // browser's principal cookie carries (auth.IssuePrincipalSession).
 func (s *PgPeopleStore) SignInPrincipal(ctx context.Context, email, refreshToken, name string, principal auth.Principal) (string, error) {
 	if !principal.Valid() {
-		return "", fmt.Errorf("record the verified sign-in of %q: %w", email, errNoPrincipal)
+		return "", fmt.Errorf("record a verified sign-in: %w", errNoPrincipal)
 	}
 	return s.signIn(ctx, email, nil, refreshToken, name, &principal)
 }
@@ -28,7 +28,7 @@ func (s *PgPeopleStore) SignInPrincipal(ctx context.Context, email, refreshToken
 // binding's run.
 func (s *PgPeopleStore) SignInSubjectPrincipal(ctx context.Context, email, subject, refreshToken, name string, principal auth.Principal) (string, error) {
 	if !principal.Valid() {
-		return "", fmt.Errorf("record the verified sign-in of %q: %w", email, errNoPrincipal)
+		return "", fmt.Errorf("record a verified sign-in: %w", errNoPrincipal)
 	}
 	return s.signIn(ctx, email, &subject, refreshToken, name, &principal)
 }
@@ -54,7 +54,7 @@ func bindPrincipalRun(ctx context.Context, tx pgx.Tx, email string, epoch int64,
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 	case err != nil:
-		return "", fmt.Errorf("read the browser principal the sign-in of %q replaces: %w", email, err)
+		return "", fmt.Errorf("read the browser principal a sign-in replaces: %w", err)
 	case boundEpoch == epoch && bound == principal:
 		return run, nil
 	}
@@ -70,7 +70,7 @@ func writePrincipal(ctx context.Context, tx pgx.Tx, email, run string, epoch int
 		set issuer = excluded.issuer, subject = excluded.subject, run = excluded.run,
 			signin_epoch = excluded.signin_epoch, bound_at = now()
 	`, email, principal.Issuer, principal.Subject, run, epoch); err != nil {
-		return fmt.Errorf("bind the browser principal of %q: %w", email, err)
+		return fmt.Errorf("bind a person's browser principal: %w", err)
 	}
 	return nil
 }
@@ -96,7 +96,7 @@ func (s *PgPeopleStore) BoundPrincipal(ctx context.Context, email, run string) (
 		return auth.Principal{}, false, nil
 	}
 	if err != nil {
-		return auth.Principal{}, false, fmt.Errorf("read the browser principal of %q: %w", email, err)
+		return auth.Principal{}, false, fmt.Errorf("read a person's browser principal: %w", err)
 	}
 	return principal, true, nil
 }
