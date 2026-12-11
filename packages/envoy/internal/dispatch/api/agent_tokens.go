@@ -16,16 +16,20 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 const agentTokenPrefixLength = 8
 
+// PersonalAgentTokenPrefix identifies a personal agent token in its plaintext form.
+const PersonalAgentTokenPrefix = "dsp_"
+
 // A person's personal tokens are kept in two tables. agent_tokens holds every token that may
 // write. agent_read_tokens holds every read-only token: one that holds read (model.ScopeRead),
-// alone or beside person, which Dispatch answers on the reads of its read class alone
-// (refuseLimitedToken). A build before read-only tokens looks a bearer up in agent_tokens alone,
-// so it finds no read-only token and answers it 401, rather than read its scopes and let it
-// write (migration 20261120023712_agent_read_tokens). Both tables carry the same columns, and
+// alone or beside person. Dispatch admits it on the read class and on caller-introspection
+// routes (refuseLimitedToken). A build before read-only tokens looks a bearer up in agent_tokens
+// alone, so it finds no read-only token and answers it 401, rather than read its scopes and let
+// it write (migration 20261120023712_agent_read_tokens). Both tables carry the same columns, and
 // agentTokenColumns is what every statement here answers of a row, as scanAgentToken reads it.
 const agentTokenColumns = `id::text, name, prefix, scopes, created_at, last_used_at, revoked_at`
 
@@ -132,7 +136,8 @@ func (s *server) createAgentToken(w http.ResponseWriter, r *http.Request) {
 // it: the work of POST /api/v1/me/agent-tokens and POST /api/v2/me/agent-tokens once each has read
 // its body.
 func (s *server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, actor model.Actor, input createAgentTokenInput) {
-	input.Name = strings.TrimSpace(input.Name)
+	// Stored with line feeds alone (pmdoc.LineFeeds), as every text a write stores is.
+	input.Name = strings.TrimSpace(pmdoc.LineFeeds(input.Name))
 	if input.Name == "" {
 		writeError(w, r, apicode.AgentTokenInput, "name is required")
 		return
@@ -152,7 +157,7 @@ func (s *server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, ac
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	prefix := plaintext[len("dsp_") : len("dsp_")+agentTokenPrefixLength]
+	prefix := plaintext[len(PersonalAgentTokenPrefix) : len(PersonalAgentTokenPrefix)+agentTokenPrefixLength]
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -347,7 +352,9 @@ func callerScopes(actor model.Actor) []string {
 
 // revokeAgentToken is DELETE /api/v1/me/agent-tokens/{id}: it revokes one of the caller's tokens,
 // whichever table keeps it, in one statement. A token already revoked keeps the time it was first
-// revoked, so a repeat answers 204 as the first did.
+// revoked, so a repeat answers 204 as the first did. Once the statement commits, the token's next
+// request is refused 401 TOKEN_REVOKED, since personalTokenActor reads the token's row on each
+// request.
 func (s *server) revokeAgentToken(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
@@ -462,7 +469,7 @@ func newAgentToken() (string, [sha256.Size]byte, error) {
 	if _, err := rand.Read(randomBytes[:]); err != nil {
 		return "", [sha256.Size]byte{}, fmt.Errorf("generate agent token: %w", err)
 	}
-	plaintext := "dsp_" + base64.RawURLEncoding.EncodeToString(randomBytes[:])
+	plaintext := PersonalAgentTokenPrefix + base64.RawURLEncoding.EncodeToString(randomBytes[:])
 	return plaintext, sha256.Sum256([]byte(plaintext)), nil
 }
 

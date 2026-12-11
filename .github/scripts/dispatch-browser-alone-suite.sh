@@ -67,9 +67,10 @@ trap 'kill "$sampler" 2>/dev/null || true' EXIT
 export DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin
 # Read in the binaries job, since this container has no Go (e2e/harness-postgres.ts).
 export DISPATCH_E2E_PG_CONNECTIONS=$connections
-# What the binaries job built, which run-server.sh and run-broker.sh
-# execute instead of building: the server by its path, the broker's three by the
-# directory that holds them.
+# What the binaries job built, which this leg executes instead of building: run-server.sh
+# executes the server by its path, and harness-bus.ts executes the natsd of the chromium-bus leg
+# from the directory that holds it. These projects select no row of broker-approval.e2e.ts, so
+# this leg starts no run-broker.sh (packages/dispatch/e2e/harness-real-broker.ts).
 export DISPATCH_E2E_SERVER_BIN="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker/dispatch"
 export DISPATCH_E2E_BROKER_BIN_DIR="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker"
 # The blob report this leg hands the merge job. Its name carries the leg, so the legs'
@@ -104,7 +105,7 @@ export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-alone-$project.zip"
 # The suite's own status is carried in a file rather than in `$?` or in PIPESTATUS,
 # for the reason dispatch-browser-shard-suite.sh gives at length.
 rm -f "$RUNNER_TEMP/suite-status"
-{ bunx playwright test --config e2e/playwright.config.ts --project="$project" --workers=1 --reporter=list,blob,./e2e/failure-reporter.ts 2>&1 ||
+{ NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" bunx playwright test --config e2e/playwright.config.ts --project="$project" --workers=1 --reporter=list,blob,./e2e/failure-reporter.ts 2>&1 ||
     echo "$?" > "$RUNNER_TEMP/suite-status"; } | tee "$RUNNER_TEMP/playwright-log.txt"
 status=0
 [ ! -f "$RUNNER_TEMP/suite-status" ] || status=$(cat "$RUNNER_TEMP/suite-status")

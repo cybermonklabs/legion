@@ -259,11 +259,10 @@ func (s *shim) runAdoption(request shimwire.AdoptWorkingCopy) error {
 }
 
 // adoptionDir is the working copy the adoption of branch runs in, derived from the role's
-// workspace dir (LEGION_WORKSPACE) and the branch, never from a path the daemon sends: dir itself
-// for "" — the frame of a daemon before the branch — and for the issue's own branch (so a reviewer
-// keeps adopting its own clone for either), and the task's working copy beside the issue's own
-// workspace otherwise (workspace.IssueWorkspace maps a reviewer's clone to its issue's workspace,
-// so nothing is built on the reviewer's clone); a branch of another issue is refused. A task's
+// workspace dir (LEGION_WORKSPACE, the issue's own workspace for every role) and the branch, never
+// from a path the daemon sends: dir itself for "" — the frame of a daemon before the branch — and
+// for the issue's own branch, and the task's working copy beside the issue's own workspace
+// otherwise; a branch of another issue is refused. A task's
 // working copy goes through workspace.ProvisionTask at every adoption, with the git and jj of
 // PATH, started through the shim's guard as every child it waits for is (shim.children): it makes
 // the working copy where it is not there, a workspace of the issue's clone on the task's branch as
@@ -280,12 +279,11 @@ func (s *shim) adoptionDir(ctx context.Context, budget time.Duration, jj, dir, b
 	if branch == "" {
 		return dir, nil
 	}
-	issue := workspace.IssueWorkspace(dir)
-	target, err := workspace.TaskDir(issue, branch)
+	target, err := workspace.TaskDir(dir, branch)
 	if err != nil {
 		return "", fmt.Errorf("worker-shim: the working copy of %s: %w", branch, err)
 	}
-	if target == issue {
+	if target == dir {
 		return dir, nil
 	}
 	git, err := exec.LookPath("git")
@@ -293,7 +291,7 @@ func (s *shim) adoptionDir(ctx context.Context, budget time.Duration, jj, dir, b
 		return "", fmt.Errorf("worker-shim: git is not on PATH (%s); no git to make the working copy of %s with", os.Getenv("PATH"), branch)
 	}
 	run := workspace.NewRunner(s.children.Starter(), budget, map[string]string{"git": git, "jj": jj})
-	task, err := workspace.ProvisionTask(ctx, s.commands, run, issue, branch, func(line string) { s.log.Printf("[worker-shim] %s", line) })
+	task, err := workspace.ProvisionTask(ctx, s.commands, run, dir, branch, func(line string) { s.log.Printf("[worker-shim] %s", line) })
 	if err != nil {
 		return "", fmt.Errorf("worker-shim: make the working copy of %s: %w", branch, err)
 	}

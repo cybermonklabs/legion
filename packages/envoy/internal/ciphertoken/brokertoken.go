@@ -124,11 +124,13 @@ var (
 // Shortening it costs broker requests in that proportion; lengthening it leaves a revoked token
 // accepted for longer, which is the other half of the trade and why the window is seconds.
 //
-// The window runs from the broker's answer, not from the revocation: an answer is remembered
-// when the introspection that produced it completes, and an introspection already in flight
-// when the token is revoked may take up to introspectTimeout to complete. So a revoked token
-// stops resolving within this window of the last introspection that called it live, which is up
-// to introspectTimeout later than the revocation itself.
+// The window runs from the broker's answer, not from revocation. An answer is remembered when
+// its introspection completes. An introspection already in flight when the broker ends a token
+// may take up to introspectTimeout to complete. A revoked broker token, a read-only one included,
+// therefore stops resolving within ten seconds of revocation: this five-second window plus the
+// five-second introspectTimeout. This bounds token resolution, not when an open socket closes.
+// Dispatch's whileCallerResolves checks sockets on StreamHeartbeat. Expiration of this cache
+// window does not itself close a socket.
 const AffirmativeCacheTTL = 5 * time.Second
 
 // AffirmativeCacheSize bounds how many answers are remembered at once, so a flood of distinct
@@ -235,8 +237,8 @@ type Caller struct {
 	// decides which of its routes the caller may call; it writes none of them.
 	ReadOnly bool
 	// ResultsOnly is true exactly when the verifier accepted a results token (shapeResults,
-	// Options.ServesResults). The service holds the caller to the routes that write a result of
-	// the one project of Projects for the run CI names, and no other.
+	// Options.ServesResults). Dispatch admits the caller on its results list and on
+	// caller-introspection routes. Results writes are held to the one project and the run CI names.
 	ResultsOnly bool
 	// CI is the run a results token was minted for, read whole from the broker's answer, and nil
 	// on every Caller that is not ResultsOnly. What the caller may write is held to this run: its
@@ -256,8 +258,8 @@ type Caller struct {
 	// Verifier's clock (Verifier.Lapsed); Dispatch does not read it yet.
 	NotHeldUntil time.Time
 	// ApproveOnly is true exactly when the verifier accepted an approve-only token
-	// (shapeApproveOnly, Options.ServesApproveOnly). The service holds the caller to the routes
-	// that settle what a person settles.
+	// (shapeApproveOnly, Options.ServesApproveOnly). Dispatch holds the caller to the routes
+	// that settle what a person settles (the approve list) and the caller-introspection routes.
 	ApproveOnly bool
 	// Approve is true only for an ordinary person approve token: one scope word person and
 	// one scope word approve under project scope person, with a person and no service, cut or run.
@@ -330,8 +332,8 @@ type Options struct {
 	// ServesResults admits a results token (Caller.ResultsOnly), with its run (Caller.CI). Only a
 	// service whose route list names the routes that write a result may set it.
 	ServesResults bool
-	// ServesApproveOnly admits an approve-only token (Caller.ApproveOnly). Only Dispatch sets it,
-	// whose approve list names the routes such a caller may call.
+	// ServesApproveOnly admits an approve-only token (Caller.ApproveOnly). Only Dispatch sets it:
+	// it admits the token on the approve list's routes and caller-introspection routes.
 	ServesApproveOnly bool
 }
 

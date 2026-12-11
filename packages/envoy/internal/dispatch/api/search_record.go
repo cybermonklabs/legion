@@ -13,7 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -305,8 +306,11 @@ func (t *searchTrace) take(origin searchorigin.Origin, parameters searchParamete
 // up to contracts.GoingWordsMax units, and the model's later queries have no bound. The cut keeps
 // every record within its 9,000 bytes (TestTheWorstSearchRecordRowFitsNineThousandBytes) and
 // changes nothing the search ran or answered.
+//
+// The words are kept with line feeds alone (pmdoc.LineFeeds), as every text a write stores is,
+// before they are cut, so the cut counts the text the record keeps.
 func searchRecordWords(written string) (words string, cut bool) {
-	return text.HeadUnits16(text.StorableReplacement(written), contracts.SearchQueryMax)
+	return text.HeadUnits16(pmdoc.LineFeeds(text.StorableReplacement(written)), contracts.SearchQueryMax)
 }
 
 // searchStepClock times one step of a search from its start (searchTrace.start) to its end.
@@ -418,7 +422,7 @@ func (t *searchTrace) noteMeaningTimeout() {
 
 // settle records how runSearch ended on ctx: its status, and where it answered, each result's
 // kind and id, the total and whether it broadened.
-func (t *searchTrace) settle(ctx context.Context, response model.SearchResponse, err error) {
+func (t *searchTrace) settle(ctx context.Context, response displaymodel.SearchResponse, err error) {
 	if t == nil {
 		return
 	}
@@ -520,7 +524,7 @@ const searchRecordInsert = `
 // is counted (searchRecordFailuresMetric) and logged, and changes nothing the search answered.
 //
 // The store is never the search's own work: it is a goroutine of the server's background work
-// (backgroundWork.goDetached), which shutdown waits for, so the caller does not wait for it and a
+// (detached.Go), which shutdown waits for, so the caller does not wait for it and a
 // route's answer is not held for an insert. It runs on ctx detached from its cancellation and its
 // access-log line (detachedFrom), so a search whose client went away still stores its record, and
 // from its cut (asof.WithoutCut), so a search at a past time stores its record now: the store
@@ -543,7 +547,7 @@ func (s *server) storeSearchRecord(ctx context.Context, trace *searchTrace) {
 	}
 	storing := store.ForConcurrentWorker(detachedFrom(asof.WithoutCut(ctx)))
 	pipeline := s.searchPipeline
-	s.detached.goDetached(func() {
+	s.detached.Go(func() {
 		ctx, cancel := context.WithTimeout(storing, searchRecordStoreTimeout)
 		defer cancel()
 		if err := s.insertSearchRecord(ctx, trace, pipeline); err != nil {

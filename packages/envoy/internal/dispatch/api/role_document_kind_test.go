@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -227,7 +228,7 @@ func convertAPlanStoredAsAFile(t *testing.T, api string) {
 	if coverageRead.Code != http.StatusOK {
 		t.Fatalf("read the coverage: status=%d body=%s", coverageRead.Code, coverageRead.Body.String())
 	}
-	coverage := decodeBody[model.IssueCoverage](t, coverageRead)
+	coverage := decodeBody[displaymodel.IssueCoverage](t, coverageRead)
 	if requirement := requirementOf(t, coverage, "r1"); !coverage.HasPlan || requirement.PlanTasks != 1 || slices.Contains(coverage.Gaps, "r1 "+noPlanTaskReason) {
 		t.Fatalf("the coverage reads has_plan %t, r1 %+v and gaps %q; want the plan task of the plan's Markdown counted",
 			coverage.HasPlan, requirement, coverage.Gaps)
