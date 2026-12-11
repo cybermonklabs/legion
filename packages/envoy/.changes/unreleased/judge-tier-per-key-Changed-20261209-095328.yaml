@@ -39,6 +39,9 @@ body: |-
   `Retry-After`, at most five times, as `judge-check.sh` does.
   Stack checks read banners without colliding with a caller's readonly log and inspect k7's
   configured fixture directory, including paths with spaces and URL-special characters.
+  Migration 0060 stores key lifetimes as `bigint` and stays one bounded step of the broker's
+  single migration transaction: it validates each foreign key and check as it adds it and builds
+  its partial indexes in that transaction.
 
   A request the judge was chosen for is decided key by key. Its create and status answers, its
   record lookup, its `GET /v1/pending` row and its grant's `GET /v1/grants` row carry
