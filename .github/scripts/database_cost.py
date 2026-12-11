@@ -226,6 +226,12 @@ Unset, empty and named-empty choose the default variable; named-nonempty chooses
 There is no fallback on parse failure, and exactly one established same-execution service is required.
 Selector-dependence discovery is separate from source admission; this validator proves no complete helper-chain discovery or independence by absence.
 Exact historical direct-variable proofs remain unchanged.
+Caller-supplied or unresolved spans cannot use the sole-service shortcut.
+Their classification reads emitter, wrapper and connection code in the actual compiled binary context.
+A separate caller_variable_servers entry may prove an independent caller's constant, URL transformations, pool choice, aliases and captured cleanup connection.
+It binds competing paths and recorded identities and matches each occurrence's package, exec_row, PID, full test, kind, key and database.
+Only variable_service on that occurrence's own execution row resolves a service; matching entries that disagree remain ambiguous.
+No selected service or occurrence match is cached, and no caller entry is admitted.
 Bindings cover the chooser, reader, constants, connection path, producer, joins, consumer, root test files and bound directories' non-test files.
 The entry's test_binaries roots, never the current execution package, decide which test files enter compiled-context scans.
 Dependency-only tests leave those scans, not existing bindings or the whole-pin key-site and setter searches.
@@ -1023,6 +1029,13 @@ class Repo:
         self.selector_source: dict[str, set[str] | None] = {}
         self.string_sites: dict[tuple, list[tuple[str, int, int]] | None] = {}
         self.selector_emissions: dict[tuple[str, str], bool] = {}
+        # Compiled source and caller-supplied classification, never occurrence matches or services.
+        self.caller_contexts: dict[tuple[str, str], dict | str] = {}
+        self.caller_spans: dict[tuple[str, str, str], str] = {}
+        self.caller_strings: dict[str, "GoStrings"] = {}
+        self.caller_files: dict[tuple[str, str], tuple | str] = {}
+        self.caller_directories: dict[tuple[str, str], dict[bool, tuple | str]] = {}
+        self.caller_emission_sites: dict[tuple[str, str], list[tuple] | str] = {}
         # The head_sha of every run the invocation reads (invocation_heads), None where it is not known:
         # pin_source reads the plain tree at --repo for a pin only where this is that pin alone.
         self.run_heads: set[str] | None = None
@@ -2717,9 +2730,9 @@ def service_keys(row: dict | None) -> list[str]:
     return keys
 
 
-# What row_service gives a span that names no server in a row of two or more postgres entries. K3's
-# third reading (variable_servers) may give such a span a server, and no other span; a span the
-# selector reading (selector_servers) takes never reaches it.
+# A span with no established server remains a gap. Legacy direct-variable entries and the separate
+# caller-scoped reading may establish one; neither a selector-dependent nor an unresolved caller
+# may borrow the row's sole service.
 AMBIGUOUS_SERVER = "not read: ambiguous server"
 
 
@@ -2800,6 +2813,7 @@ def server_of_spans(execution: Execution) -> dict[int, str]:
         else:
             repo, head = execution.job.plan.repo, execution.job.head_sha
             dependence = span_selector_dependence(repo, head, execution.package, span.get("key"))
+            caller = "direct"
             if dependence == "unreadable":
                 key = AMBIGUOUS_SERVER
             elif dependence == "dependent":
@@ -2815,6 +2829,12 @@ def server_of_spans(execution: Execution) -> dict[int, str]:
                     key = by_selector[0].get(span.get("key"), AMBIGUOUS_SERVER)
                     if not key.startswith("service:"):
                         key = AMBIGUOUS_SERVER
+            elif (span.get("kind") in CALLER_SPAN_KINDS
+                  and (caller := span_caller_supplied(repo, head, execution.package, span.get("key"))) in (
+                      "caller_supplied", "unresolved", "unreadable")):
+                if by_variable is None:
+                    by_variable = variable_servers(execution)
+                key = by_variable.get(span.get("key")) or caller_variable_server(execution, span) or AMBIGUOUS_SERVER
             else:
                 key = row_service(execution.row)
             if key.startswith("service:") and span.get("kind") == "create" and attrs.get("db") in renamed:
@@ -2822,7 +2842,7 @@ def server_of_spans(execution: Execution) -> dict[int, str]:
                 if (len(own) != len(own_seen)
                         or any(intersects(lo, hi, [bounds]) for bounds in own_span.values())):
                     key = "not read: renamed build has possible own-server work"
-            if key == AMBIGUOUS_SERVER and dependence == "legacy":
+            if key == AMBIGUOUS_SERVER and dependence == "legacy" and caller == "direct":
                 if by_variable is None:
                     by_variable = variable_servers(execution)
                 key = by_variable.get(span.get("key"), key)
@@ -3956,16 +3976,17 @@ class GoStrings:
     expressions stay unresolved. No call, interface, callback or cached connection is evaluated here.
     """
 
-    def __init__(self, repo: Repo, head: str):
-        self.repo, self.head = repo, head
+    def __init__(self, repo: Repo, head: str, retain_source: bool = False):
+        self.repo, self.head, self.retain_source = repo, head, retain_source
         self.raw: dict[str, str | None] = {}
         self.files: dict[str, tuple] = {}
         self.values: dict[tuple, set[str]] = {}
         self.dir_decls: dict[tuple[str, bool], dict[str, list[str]] | None] = {}
+        self.import_specs: dict[str, list[tuple[str, str]]] = {}
 
     def text(self, rel: str) -> str | None:
         if rel not in self.raw:
-            if len(self.raw) >= 2048:
+            if not self.retain_source and len(self.raw) >= 2048:
                 self.raw.clear()
             data = pin_source(self.repo, self.head, rel)
             try:
@@ -3990,8 +4011,10 @@ class GoStrings:
                     raw = self.text(rel)
                     if raw is None or not decl_hint.search(raw):
                         continue
-                    code = go_code(raw)
-                    for names, start, end in go_declared(code):
+                    cached = self.files.get(rel) if self.retain_source else None
+                    code = cached[1] if cached is not None else go_code(raw)
+                    declarations = cached[2] if cached is not None else go_declared(code)
+                    for names, start, end in declarations:
                         if end is not None and code.startswith(("const", "var"), start):
                             for declared in names:
                                 index[declared].append(rel)
@@ -4000,13 +4023,16 @@ class GoStrings:
 
     def file(self, rel: str) -> tuple | None:
         if rel not in self.files:
-            if len(self.files) >= 512:
+            if not self.retain_source and len(self.files) >= 512:
                 self.files.clear()
             text = self.text(rel)
             if text is None:
                 return None
             code = go_code(text)
-            self.files[rel] = (text, code, go_declared(code), go_imports(text, code))
+            specs = go_import_specs(text, code)
+            self.files[rel] = text, code, go_declared(code), dict(specs)
+            if self.retain_source:
+                self.import_specs[rel] = specs
         return self.files[rel]
 
     def tokens(self, text: str, start: int = 0, end: int | None = None) -> list[tuple[str, int, int]]:
@@ -4141,8 +4167,8 @@ def selector_source(repo: Repo, head: str) -> set[str] | None:
     """Packages with a resolved selector-name environment read, including initializers and closures.
 
     This is positive discovery only. Failure to resolve another expression is not an independence proof.
-    Other spans retain the one-service rule (row_service) and the variable_servers fallback rather than
-    acquiring a connection inferred by this scanner.
+    The separate compiled-context caller classifier narrows row_service for caller-supplied or unresolved
+    spans; this lexical scanner itself never infers a connection.
     """
     if head not in repo.selector_source:
         found = pin_grep(repo, head, ["-E", "-e", r"\b(Getenv|LookupEnv|Environ)\b"])
@@ -4272,8 +4298,8 @@ def pin_string_sites(repo: Repo, head: str, value: str) -> list[tuple[str, int, 
 
 
 def span_selector_dependence(repo: Repo, head: object, bin_pkg: str, span_key: object) -> str:
-    """Known selector keys validate first; other spans retain the one-service rule (row_service) and the
-    variable_servers fallback without an independence-by-absence claim."""
+    """Known selector keys validate first; other spans pass through the separate compiled-context caller
+    classifier before row_service, without an independence-by-absence claim."""
     if not isinstance(head, str) or pin_go_sources(repo, head) is None:
         return "unreadable"
     if any(span_key in entry["keys"] for entry in NO_SERVER["selector_servers"]):
@@ -5119,6 +5145,950 @@ def selector_servers(execution: Execution) -> tuple[dict[str, str], str]:
             given[key].add(service)
     return ({key: services.pop() if len(services) == 1 else "not read: selector entries give the key different servers"
              for key, services in given.items()}, "not read: no bound selector entry gives the span's key")
+
+
+def caller_source_file(repo: Repo, head: str, rel: str) -> tuple:
+    """Parse immutable caller source once per pin, shared by every compiled binary context."""
+    marker = head, rel
+    if marker not in repo.caller_files:
+        try:
+            if head not in repo.caller_strings:
+                repo.caller_strings[head] = GoStrings(repo, head, retain_source=True)
+            strings = repo.caller_strings[head]
+            source = strings.file(rel)
+            if source is None:
+                raise Failure("unreadable")
+            text, code, declared, _ = source
+            package = re.match(r"\s*package\s+([A-Za-z_]\w*)\b", code)
+            if package is None:
+                raise Failure("unresolved")
+            specs = strings.import_specs[rel]
+            aliases = [alias for alias, _ in specs if alias != "_"]
+            if len(aliases) != len(set(aliases)):
+                raise Failure("unresolved")
+            declarations = {}
+            for names, start, end in declared:
+                if end is None:
+                    raise Failure("unresolved")
+                for name in names:
+                    declarations[rel, name] = start, end
+            emits = package[1] == "testdbcost" or any(
+                alias not in ("_", ".") and path.endswith("/testdbcost") for alias, path in specs)
+            repo.caller_files[marker] = text, code, specs, package[1], declarations, emits
+        except (Failure, UnicodeError) as error:
+            repo.caller_files[marker] = "unreadable" if str(error) == "unreadable" else "unresolved"
+    facts = repo.caller_files[marker]
+    if isinstance(facts, str):
+        raise Failure(facts)
+    return facts
+
+
+def caller_source_directory(repo: Repo, head: str, directory: str, tests: bool) -> tuple:
+    """Cache source and test import edges separately: dependency-only tests stay outside the binary."""
+    modes = repo.caller_directories.setdefault((head, directory), {})
+    if tests not in modes:
+        try:
+            paths = pin_test_files(repo, head, directory) if tests else pin_go_files(repo, head, directory, False)
+            if paths is None:
+                raise Failure("unresolved")
+            dependencies = []
+            for rel in paths:
+                for _, path in caller_source_file(repo, head, rel)[2]:
+                    dependency = pin_package_dir(repo, head, path)
+                    if dependency is not None:
+                        dependencies.append(dependency)
+            modes[tests] = paths, dependencies
+        except (Failure, UnicodeError) as error:
+            modes[tests] = "unreadable" if str(error) == "unreadable" else "unresolved"
+    facts = modes[tests]
+    if isinstance(facts, str):
+        raise Failure(facts)
+    return facts
+
+
+def caller_context(repo: Repo, head: str, bin_pkg: str) -> dict:
+    """The binary root's source/tests and transitive repository dependencies' source, at one pin.
+
+    As with selector_context, dependency tests are not compiled into the root.
+    Build constraints are conservatively over-included; no Go driver or package initialization runs.
+    """
+    marker = head, bin_pkg
+    if marker in repo.caller_contexts:
+        context = repo.caller_contexts[marker]
+        if isinstance(context, str):
+            raise Failure(context)
+        return context
+    try:
+        root = pin_package_dir(repo, head, bin_pkg)
+        if root is None or pin_import_path(repo, head, root) != bin_pkg:
+            raise Failure("unresolved")
+        files, declarations, by_file, emitting_files = {}, {}, {}, set()
+        by_dir_decls, by_dir_func, by_dir_vars = defaultdict(dict), defaultdict(dict), defaultdict(set)
+        pending, directories = [root], set()
+        while pending:
+            directory = pending.pop()
+            if directory in directories:
+                continue
+            directories.add(directory)
+            sources, dependencies = caller_source_directory(repo, head, directory, False)
+            tests, test_dependencies = caller_source_directory(repo, head, directory, True) if directory == root else ([], [])
+            if not sources + tests or (directory == root and not tests):
+                raise Failure("unresolved")
+            pending.extend(dependencies)
+            pending.extend(test_dependencies)
+            for rel in sources + tests:
+                facts = caller_source_file(repo, head, rel)
+                files[rel] = facts[:3]
+                declarations.update(facts[4])
+                by_file[rel] = facts[4]
+                by_dir_decls[directory].update(facts[4])
+                for home, (start, _) in facts[4].items():
+                    name = home[1]
+                    if facts[1].startswith("var", start):
+                        by_dir_vars[directory].add(name)
+                    if "." not in name and facts[1].startswith("func", start):
+                        functions = by_dir_func[directory]
+                        functions[name] = None if name in functions else home
+                if facts[5]:
+                    emitting_files.add(rel)
+        strings = repo.caller_strings[head]
+        context = {"roots": {root}, "directories": directories, "files": files, "strings": strings,
+                   "declarations": declarations, "by_file": by_file, "by_dir_decls": by_dir_decls,
+                   "by_dir_func": by_dir_func, "by_dir_vars": by_dir_vars, "emitting_files": emitting_files}
+        repo.caller_contexts[marker] = context
+        return context
+    except (Failure, UnicodeError) as error:
+        reason = "unreadable" if str(error) == "unreadable" else "unresolved"
+        repo.caller_contexts[marker] = reason
+        raise Failure(reason) from error
+
+
+def caller_arguments(tokens: list, opened: int) -> tuple[list[list], int]:
+    """Call arguments using the shared balanced Go group reader, retaining original token positions."""
+    words_ = [token[0] for token in tokens]
+    _, stop = go_type_group(words_, opened)
+    arguments, start, index = [], opened + 1, opened + 1
+    while index < stop - 1:
+        word = words_[index]
+        if word in ("(", "[", "{"):
+            _, index = go_type_group(words_, index)
+            continue
+        if word == ",":
+            arguments.append(tokens[start:index])
+            start = index + 1
+        index += 1
+    if start < stop - 1:
+        arguments.append(tokens[start:stop - 1])
+    return arguments, stop
+
+
+def caller_signature(context: dict, home: tuple[str, str]) -> tuple[list, dict, str | None]:
+    """Reuse the complete signature reader, with a method receiver represented as an extra input."""
+    cache = context.setdefault("signatures", {})
+    if home in cache:
+        return cache[home]
+    rel, name = home
+    start, end = context["declarations"][home]
+    text, code, _ = context["files"][rel]
+    source, receiver = text[start:end], None
+    if "." in name:
+        tokens = go_type_tokens(source)
+        group, stop = go_type_group(tokens, 1)
+        parameters = go_parameters(group)
+        if len(parameters) != 1:
+            raise Failure("unresolved")
+        receiver = parameters[0][0] if parameters[0][0] not in ("", "_") else None
+        # Only the receiver prefix is removed; go_origin_signature still parses the entire result/body.
+        match = re.match(r"func\s*\([^)]*\)\s*", source)
+        if match is None:
+            raise Failure("unresolved")
+        source = "func " + source[match.end():]
+    parsed, generics = go_origin_signature(source, name.rpartition(".")[2])
+    cache[home] = parsed, generics, receiver
+    return cache[home]
+
+
+def caller_references(context: dict, target: tuple[str, str]) -> list[tuple[tuple[str, str], int, list | None]]:
+    """References, including function values, to a declaration in this binary's compiled context."""
+    cache = context.setdefault("references", {})
+    if target in cache:
+        return cache[target]
+    rel, name = target
+    directory, bare = posixpath.dirname(rel) or ".", name.rpartition(".")[2]
+    package = re.match(r"\s*package\s+(\w+)", context["files"][rel][1])[1]
+    found = []
+    by_file = context["by_file"]
+    for file, (source, code, specs) in context["files"].items():
+        if bare not in code:
+            continue
+        own = ((posixpath.dirname(file) or ".") == directory
+               and re.match(r"\s*package\s+(\w+)", code)[1] == package)
+        aliases = [alias for alias, path in specs
+                   if alias not in ("_", ".") and path == context["imports"][directory]]
+        if own:
+            pattern = rf"(?<![\w.]){re.escape(bare)}\b" if "." not in name else rf"\.\s*{re.escape(bare)}\b"
+        elif not bare[:1].isupper():
+            continue
+        elif "." in name:
+            pattern = rf"\.\s*{re.escape(bare)}\b"
+        elif aliases:
+            pattern = rf"\b(?:{'|'.join(re.escape(alias) for alias in aliases)})\s*\.\s*{re.escape(bare)}\b"
+        else:
+            continue
+        for home, (start, end) in by_file.get(file, {}).items():
+            if code.find(bare, start, end) < 0:
+                continue
+            if own and "." not in name and code.startswith("func", start):
+                parameters, _, receiver = caller_signature(context, home)
+                if receiver == bare or any(parameter == bare for parameter, _, _ in parameters):
+                    continue
+            body_start = code.find("{", start, end) if code.startswith("func", start) else start
+            if body_start < 0:
+                continue
+            for match in re.finditer(pattern, code[body_start:end]):
+                position = body_start + match.start()
+                after = body_start + match.end()
+                tokens = context["strings"].tokens(source, after, end)
+                arguments = caller_arguments(tokens, 0)[0] if tokens and tokens[0][0] == "(" else None
+                found.append((home, position, arguments))
+    cache[target] = found
+    return found
+
+
+def caller_types(context: dict, rel: str) -> GoOriginTypes:
+    """Reuse the bound type reader for immutable declarations in one compiled package."""
+    directory = posixpath.dirname(rel) or "."
+    package = re.match(r"\s*package\s+(\w+)", context["files"][rel][1])[1]
+    marker = directory, package
+    cache = context.setdefault("types", {})
+    if marker not in cache:
+        bodies = {}
+        for path, (text, code, _) in context["files"].items():
+            if (posixpath.dirname(path) or ".") == directory:
+                spans = [(start, end, name) for (_, name), (start, end) in context["by_file"].get(path, {}).items()]
+                bodies[path] = code, spans, text
+        cache[marker] = GoOriginTypes({**context, "package": package}, bodies, directory)
+    return cache[marker]
+
+
+def caller_inputs(context: dict, home: tuple[str, str], expression: str) -> set[str]:
+    """Conservative parameter dependencies through local aliases and URL/config transformations.
+
+    This discovers possible caller inputs, not a positive connection-flow proof.
+    An unresolved input can only narrow attribution; reviewed bound accounts supply positive proof.
+    """
+    rel, _ = home
+    parsed, _, receiver = caller_signature(context, home)
+    types = caller_types(context, rel)
+    names = {name for name, _, node in parsed if not types.plumbing(node, rel)}
+    if receiver:
+        names.add(receiver)
+    start, end = context["declarations"][home]
+    code = context["files"][rel][1]
+    taints = {name: {name} for name in names}
+    assignments = list(re.finditer(r"(?m)(?<![\w.])([A-Za-z_]\w*(?:\.\w+)?"
+                                   r"(?:[ \t]*,[ \t]*[A-Za-z_]\w*)*)[ \t]*(?::=|=(?!=))[ \t]*([^\n;]+)",
+                                   code[start:end]))
+    for _ in range(len(assignments) + 1):
+        changed = False
+        for match in assignments:
+            inputs = set().union(*(taints.get(word, taints.get(word.split(".")[0], set()))
+                                   for word in re.findall(r"\b[A-Za-z_]\w*(?:\.\w+)*", match[2])))
+            for name in re.split(r"\s*,\s*", match[1]):
+                old = taints.setdefault(name, set())
+                if not inputs <= old:
+                    old.update(inputs)
+                    changed = True
+        if not changed:
+            break
+    return set().union(*(taints.get(word, set()) | taints.get(word.split(".")[0], set())
+                        for word in re.findall(r"\b[A-Za-z_]\w*(?:\.\w+)*", go_code(expression))))
+
+
+def caller_emitter_sites(repo: Repo, head: str, rel: str) -> list[tuple]:
+    """Cache only raw Start/Migration call sites, not binary-dependent key or connection resolutions."""
+    marker = head, rel
+    if marker not in repo.caller_emission_sites:
+        try:
+            text, code, specs, package, declarations, emits = caller_source_file(repo, head, rel)
+            sites = []
+            if emits:
+                strings = repo.caller_strings[head]
+                aliases = {alias for alias, path in specs
+                           if path.endswith("/testdbcost") and alias not in ("_", ".")}
+                own = package == "testdbcost"
+                for home, (start, end) in declarations.items():
+                    if not code.startswith("func", start):
+                        continue
+                    tokens = strings.tokens(text, start, end)
+                    for index, token in enumerate(tokens):
+                        if (token[0] not in ("Start", "Migration") or index + 1 >= len(tokens)
+                                or tokens[index + 1][0] != "("):
+                            continue
+                        qualified = index >= 2 and tokens[index - 1][0] == "." and tokens[index - 2][0] in aliases
+                        if not qualified and not (own and (index == 0 or tokens[index - 1][0] != ".")):
+                            continue
+                        if index and tokens[index - 1][0] == "func":
+                            continue
+                        if token[0] == "Migration":
+                            sites.append((home, token[0], token[1], None))
+                            continue
+                        arguments, _ = caller_arguments(tokens, index + 1)
+                        if len(arguments) < 3:
+                            raise Failure("unresolved")
+                        sites.append((home, token[0], token[1], arguments[2]))
+            repo.caller_emission_sites[marker] = sites
+        except (Failure, UnicodeError) as error:
+            repo.caller_emission_sites[marker] = "unreadable" if str(error) == "unreadable" else "unresolved"
+    sites = repo.caller_emission_sites[marker]
+    if isinstance(sites, str):
+        raise Failure(sites)
+    return sites
+
+
+def caller_emitters(context: dict, key: str) -> set[tuple[str, str]]:
+    """Every compiled declaration resolving Start's key, including keys forwarded through parameters."""
+    cache = context.setdefault("emitters", {})
+    if key in cache:
+        return cache[key]
+    strings, emitted = context["strings"], set()
+
+    projected = context.setdefault("emitter_inputs", {}).setdefault(key, {})
+
+    def forwarded(home: tuple, parameter: str, seen: frozenset) -> list[list[tuple]]:
+        marker = home, parameter
+        if marker in seen:
+            return []
+        parsed, _, _ = caller_signature(context, home)
+        positions = [index for index, (name, _, _) in enumerate(parsed) if name == parameter]
+        if len(positions) != 1:
+            return []
+        chains = []
+        for caller, position, arguments in caller_references(context, home):
+            if arguments is None or len(arguments) <= positions[0]:
+                continue
+            argument = arguments[positions[0]]
+            edge = home, caller, arguments
+            if key in strings.expression(argument, caller[0], position):
+                chains.append([edge])
+            elif len(argument) == 1:
+                chains.extend([edge, *chain] for chain in forwarded(caller, argument[0][0], seen | {marker}))
+        return chains
+
+    emitting_files = context.get("emitting_files")
+    for rel in context["files"]:
+        if emitting_files is not None and rel not in emitting_files:
+            continue
+        for home, operation, position, argument in caller_emitter_sites(strings.repo, strings.head, rel):
+            if operation == "Migration":
+                if key == "direct":
+                    emitted.add(home)
+                continue
+            if key in strings.expression(argument, rel, position):
+                emitted.add(home)
+            elif len(argument) == 1:
+                parameters, _, _ = caller_signature(context, home)
+                if not any(parameter == argument[0][0] for parameter, _, _ in parameters):
+                    continue
+                chains = forwarded(home, argument[0][0], frozenset())
+                if not chains:
+                    continue
+                # Resolve connection flow only after a compiled caller actually supplies this key.
+                needed = caller_connection_inputs(context, home)
+                for chain in chains:
+                    inputs = needed
+                    for target, caller, call_arguments in chain:
+                        parameters, _, _ = caller_signature(context, target)
+                        source = context["files"][caller[0]][0]
+                        supplied_inputs = set()
+                        for index, (parameter, _, _) in enumerate(parameters):
+                            if parameter in inputs and index < len(call_arguments) and call_arguments[index]:
+                                value = call_arguments[index]
+                                supplied_inputs |= caller_inputs(context, caller, source[value[0][1]:value[-1][2]])
+                        inputs = supplied_inputs
+                    projected.setdefault(caller, set()).update(inputs)
+                    emitted.add(caller)
+                context.setdefault("emission_bodies", {}).setdefault(key, set()).update(
+                    target for chain in chains for target, _, _ in chain)
+    cache[key] = emitted
+    return emitted
+
+
+def caller_callback_timed(context: dict, home: tuple[str, str], parameter: str) -> bool:
+    """Locate callback work inside recorded intervals, not an enclosing helper's lifecycle callbacks."""
+    rel, _ = home
+    start, end = context["declarations"][home]
+    text, code, specs = context["files"][rel]
+    tokens = context["strings"].tokens(text, start, end)
+    words_ = [token[0] for token in tokens]
+    aliases = {alias for alias, path in specs if path.endswith("/testdbcost") and alias not in ("_", ".")}
+    own = re.match(r"\s*package\s+testdbcost\b", code) is not None
+    deferred = []
+    for index, word in enumerate(words_[:-1]):
+        if word != "defer" or words_[index + 1] != "func":
+            continue
+        cursor = index + 2
+        while cursor < len(tokens) and words_[cursor] != "{":
+            if words_[cursor] in ("(", "["):
+                _, cursor = go_type_group(words_, cursor)
+            else:
+                cursor += 1
+        if cursor < len(tokens):
+            _, stop = go_type_group(words_, cursor)
+            deferred.append((tokens[cursor][1], tokens[stop - 1][2]))
+    invocations = [token[1] for index, token in enumerate(tokens[:-1])
+                   if token[0] == parameter and words_[index + 1] == "("
+                   and (index == 0 or words_[index - 1] != ".")]
+    for index, token in enumerate(tokens[:-1]):
+        word = token[0]
+        if words_[index + 1] != "(":
+            continue
+        qualified = index >= 2 and words_[index - 1] == "." and words_[index - 2] in aliases
+        recorder = qualified or (own and (index == 0 or words_[index - 1] != "."))
+        if word == "Statement" or (word == "Migration" and recorder):
+            arguments, _ = caller_arguments(tokens, index + 1)
+            if any(item[0] == parameter for argument in arguments for item in argument):
+                return True
+        if word != "Start" or not recorder or (index and words_[index - 1] == "func"):
+            continue
+        _, stop = caller_arguments(tokens, index + 1)
+        prefix = index - 2 if qualified else index
+        span = words_[prefix - 2] if prefix >= 2 and words_[prefix - 1] in (":=", "=") else None
+        finish = end
+        if span is not None:
+            for other in range(stop, len(tokens) - 1):
+                if (words_[other] != "End" or other < 2 or words_[other - 2:other] != [span, "."]
+                        or words_[other + 1] != "("):
+                    continue
+                if ((other >= 3 and words_[other - 3] == "defer")
+                        or any(a <= tokens[other][1] < b for a, b in deferred)):
+                    continue
+                finish = tokens[other][1]
+                break
+        if any(tokens[stop - 1][2] <= position < finish for position in invocations):
+            return True
+    return False
+
+
+def caller_connection_inputs(context: dict, home: tuple[str, str]) -> set[str]:
+    """Possible incoming connection suppliers, following constructors and local helper calls."""
+    cache = context.setdefault("connection_inputs", {})
+    if home in cache:
+        return cache[home]
+    # A recursive path remains unresolved rather than being assigned a connection by absence.
+    visiting = context.setdefault("connection_visiting", set())
+    if home in visiting:
+        raise Failure("unresolved")
+    visiting.add(home)
+    try:
+        rel, name = home
+        start, end = context["declarations"][home]
+        text, code, specs = context["files"][rel]
+        directory = posixpath.dirname(rel) or "."
+        types = caller_types(context, rel)
+        parsed, generics, receiver = caller_signature(context, home)
+        body = code[code.find("{", start, end):end]
+        plumbing_names = {parameter for parameter, _, node in parsed if parameter and types.plumbing(node, rel)}
+        needed, suspect = set(), set()
+        for parameter, _, node in parsed:
+            if not parameter or not re.search(rf"\b{re.escape(parameter)}\b", body) or parameter in plumbing_names:
+                continue
+            if node[0] == "func":
+                try:
+                    types.check(node, rel, generics)
+                except Failure:
+                    needed.add(parameter)
+                else:
+                    if caller_callback_timed(context, home, parameter):
+                        needed.add(parameter)
+            else:
+                try:
+                    if types.check(node, rel, generics):
+                        if (re.search(rf"(?<![\w.]){re.escape(parameter)}\s*\(", body)
+                                and caller_callback_timed(context, home, parameter)):
+                            needed.add(parameter)
+                        else:
+                            suspect.add(parameter)
+                except Failure:
+                    if re.search(rf"(?<![\w.]){re.escape(parameter)}\s*\(", body):
+                        needed.add(parameter)
+                    else:
+                        suspect.add(parameter)
+        tokens = context["strings"].tokens(text, start, end)
+        imported = dict(specs)
+        for index in range(2, len(tokens) - 1):
+            qualifier, dot, member = (tokens[index - 2][0], tokens[index - 1][0], tokens[index][0])
+            if dot != "." or tokens[index + 1][0] != "(":
+                continue
+            arguments, _ = caller_arguments(tokens, index + 1)
+            path = imported.get(qualifier, "")
+            if (path.startswith("github.com/jackc/pgx") or path == "database/sql") and member.startswith((
+                    "Connect", "Open", "New")):
+                for argument in arguments:
+                    expression = text[argument[0][1]:argument[-1][2]] if argument else ""
+                    needed |= caller_inputs(context, home, expression)
+            elif not path and member in ("Exec", "Query", "QueryRow", "Acquire", "Begin", "SendBatch",
+                                         "Prepare", "CopyFrom", "Ping"):
+                receiver_start = index - 2
+                while receiver_start >= 2 and tokens[receiver_start - 1][0] == ".":
+                    receiver_start -= 2
+                expression = text[tokens[receiver_start][1]:tokens[index - 1][1]]
+                inputs = caller_inputs(context, home, expression)
+                if not inputs:
+                    base = tokens[receiver_start][0]
+                    if base in context["by_dir_vars"].get(directory, ()):
+                        raise Failure("unresolved")
+                needed |= inputs
+            elif not path and suspect:
+                receiver_start = index - 2
+                while receiver_start >= 2 and tokens[receiver_start - 1][0] == ".":
+                    receiver_start -= 2
+                base = tokens[receiver_start][0]
+                if base not in plumbing_names:
+                    expression = text[tokens[receiver_start][1]:tokens[index - 1][1]]
+                    needed |= caller_inputs(context, home, expression) & suspect
+                    for argument in arguments:
+                        if argument:
+                            arg_expr = text[argument[0][1]:argument[-1][2]]
+                            needed |= caller_inputs(context, home, arg_expr) & suspect
+            elif suspect and (("." in path.split("/")[0] and not path.endswith("/testdbcost"))
+                              or path in ("database/sql", "net")):
+                for argument in arguments:
+                    if argument:
+                        arg_expr = text[argument[0][1]:argument[-1][2]]
+                        needed |= caller_inputs(context, home, arg_expr) & suspect
+        # Resolve only bare calls actually present in this body, not reverse references across the binary.
+        functions = context["by_dir_func"].get(directory, {})
+        shadowed = {parameter for parameter, _, _ in parsed}
+        if receiver:
+            shadowed.add(receiver)
+        body_start = code.find("{", start, end)
+        for index, token in enumerate(tokens[:-1]):
+            callee = token[0]
+            if (token[1] < body_start or tokens[index + 1][0] != "("
+                    or (index and tokens[index - 1][0] in (".", "func"))
+                    or callee in shadowed or callee not in functions):
+                continue
+            target = functions[callee]
+            if target is None:
+                raise Failure("unresolved")
+            if target == home:
+                continue
+            target_inputs = caller_connection_inputs(context, target)
+            parameters, _, _ = caller_signature(context, target)
+            arguments, _ = caller_arguments(tokens, index + 1)
+            for position, (parameter, _, _) in enumerate(parameters):
+                if parameter in target_inputs and position < len(arguments) and arguments[position]:
+                    argument = arguments[position]
+                    needed |= caller_inputs(context, home, text[argument[0][1]:argument[-1][2]])
+        cache[home] = needed
+        return needed
+    finally:
+        visiting.remove(home)
+
+
+def span_caller_supplied(repo: Repo, head: object, bin_pkg: str, span_key: object) -> str:
+    """Narrow only pinned caller-supplied forms in this binary; unknown flow cannot use a sole service."""
+    if not isinstance(head, str) or not isinstance(span_key, str) or not span_key:
+        return "unresolved"
+    marker = head, bin_pkg, span_key
+    if marker in repo.caller_spans:
+        return repo.caller_spans[marker]
+    try:
+        context = caller_context(repo, head, bin_pkg)
+        context.setdefault("imports", {directory: pin_import_path(repo, head, directory)
+                                       for directory in context["directories"]})
+        emitted = caller_emitters(context, span_key)
+        if not emitted:
+            result = "unresolved"
+        else:
+            def supplied(home: tuple, needed: set[str], seen: frozenset) -> bool:
+                if not needed:
+                    return False
+                if home in seen:
+                    raise Failure("unresolved")
+                rel, name = home
+                parsed, _, receiver = caller_signature(context, home)
+                text, code, _ = context["files"][rel]
+                directory = posixpath.dirname(rel) or "."
+                if receiver and receiver in needed:
+                    # Resolve private receiver storage from its package's actual assignments.
+                    start, end = context["declarations"][home]
+                    receiver_type = name.partition(".")[0]
+                    fields = set()
+                    for (path, declared), (a, b) in context["by_dir_decls"].get(directory, {}).items():
+                        if declared != receiver_type:
+                            continue
+                        tokens = go_type_tokens(context["files"][path][0][a:b])
+                        definition = go_type_node(tokens[2:])
+                        if definition[0] != "struct":
+                            raise Failure("unresolved")
+                        for field, node in definition[1]:
+                            inner = node[1] if node[0] == "*" else node
+                            if (inner[0] == "name" and inner[1]
+                                    and dict(context["files"][path][2]).get(inner[1], "").startswith(
+                                        ("github.com/jackc/pgx", "database/sql"))):
+                                fields.add(field)
+                    writes = set()
+                    for target, (a, b) in context["by_dir_decls"].get(directory, {}).items():
+                        target_code = context["files"][target[0]][1]
+                        if any(re.search(rf"\.\s*{re.escape(field)}\s*=(?!=)", target_code[a:b])
+                               for field in fields):
+                            writes.add(target)
+                    if not writes or any(field[:1].isupper() for field in fields):
+                        return True
+                    if any(supplied(target, caller_connection_inputs(context, target), seen | {home})
+                           for target in writes if target != home):
+                        return True
+                    needed = needed - {receiver}
+                if not needed:
+                    return False
+                # An exported boundary can take a connection from any of this binary's callers.
+                if name.rpartition(".")[2][:1].isupper():
+                    return True
+                references = caller_references(context, home)
+                if not references:
+                    raise Failure("unresolved")
+                for caller, position, arguments in references:
+                    if arguments is None:
+                        raise Failure("unresolved")
+                    source = context["files"][caller[0]][0]
+                    inputs = set()
+                    for index, (parameter, _, _) in enumerate(parsed):
+                        if parameter in needed:
+                            if index >= len(arguments) or not arguments[index]:
+                                raise Failure("unresolved")
+                            argument = arguments[index]
+                            inputs |= caller_inputs(context, caller, source[argument[0][1]:argument[-1][2]])
+                    if supplied(caller, inputs, seen | {home}):
+                        return True
+                return False
+            projected = context.get("emitter_inputs", {}).get(span_key, {})
+            classifications = []
+            for home in sorted(emitted):
+                try:
+                    inputs = projected[home] if home in projected else caller_connection_inputs(context, home)
+                    if not inputs and home not in projected:
+                        rel, _ = home
+                        start, end = context["declarations"][home]
+                        text, code, _ = context["files"][rel]
+                        parameters, _, _ = caller_signature(context, home)
+                        types = caller_types(context, rel)
+                        possible_strings = any(node == ("name", "", "string", ()) and not types.plumbing(node, rel)
+                                               for _, _, node in parameters)
+                        if (possible_strings and GO_CONNECTING_METHOD.search(code, start, end) is None
+                                and not env_reads(text, code, start, end)):
+                            raise Failure("unresolved")
+                    classifications.append("caller_supplied" if supplied(home, inputs, frozenset()) else "direct")
+                except (Failure, IndexError, ValueError):
+                    classifications.append("unresolved")
+                if classifications[-1] == "caller_supplied":
+                    break
+            result = ("caller_supplied" if "caller_supplied" in classifications else
+                      "unresolved" if "unresolved" in classifications else "direct")
+    except (Failure, UnicodeError, IndexError, ValueError):
+        result = "unresolved"
+    repo.caller_spans[marker] = result
+    return result
+
+
+CALLER_SPAN_KINDS = frozenset(("create", "drop", "migrate", "seed", "prepare", "rename"))
+CALLER_PROOF_PARTS = frozenset(("caller", "url", "pool", "aliases", "cleanup", "emitter", "recorder",
+                                "database", "competing"))
+
+
+def caller_variable_holds(repo: Repo, head: str, binding: dict, entry: dict) -> bool:
+    """Separate caller-scoped reading 3: exact bodies, imports, competing paths and reviewed connection flow.
+
+    Whole-file bindings freeze context; each flow account must also cite bound declarations.
+    Neither hashes alone nor an emitter key establish a caller's connection provenance.
+    """
+    try:
+        roots = entry.get("test_binaries")
+        if (not isinstance(roots, list) or not roots or len(set(roots)) != len(roots)
+                or any(not isinstance(root, str) or posixpath.normpath(root) != root for root in roots)
+                or any(not isinstance(entry.get(field), str) or not entry[field] for field in (
+                    "package", "emitter_package", "constant_package", "variable", "constant", "key"))
+                or not re.fullmatch(r"[A-Z][A-Z0-9_]*", entry["variable"])
+                or not re.fullmatch(r"[A-Za-z_]\w*", entry["constant"])
+                or not isinstance(entry.get("kinds"), list) or not entry["kinds"]
+                or not set(entry["kinds"]) <= CALLER_SPAN_KINDS):
+            return False
+        matches = entry.get("match")
+        if not isinstance(matches, list) or not matches:
+            return False
+        bodies = bound_bodies(repo, head, binding.get("bodies", {}))
+        if not bodies:
+            return False
+        # Reuse the selector's root/directory validation without weakening its existing predicate.
+        contexts = [caller_context(repo, head, pin_import_path(repo, head, root) or "") for root in roots]
+        files = {rel: source for context in contexts for rel, source in context["files"].items()}
+        directories = {entry[field] for field in ("package", "emitter_package", "constant_package")}
+        directories.update(posixpath.dirname(rel) or "." for rel in bodies)
+        required = set()
+        for directory in directories | set(roots):
+            source = pin_go_files(repo, head, directory, False)
+            tests = pin_test_files(repo, head, directory) if directory in roots else []
+            if source is None or tests is None or not source + tests:
+                return False
+            required.update(source + tests)
+        # Freeze the complete compiled context used to enumerate competitors.
+        required.update(files)
+        digests = binding.get("files", {})
+        if not required <= digests.keys() or not bodies.keys() <= digests.keys():
+            return False
+        for rel, digest in digests.items():
+            data = pin_source(repo, head, rel)
+            if data is None or hashlib.sha256(data).hexdigest() != digest:
+                return False
+        bound_imports = {pin_import_path(repo, head, directory) for directory in directories}
+        if None in bound_imports:
+            return False
+        hygiene = dict(files)
+        for rel in required - files.keys():
+            data = pin_source(repo, head, rel)
+            if data is None:
+                return False
+            text = data.decode("utf-8")
+            hygiene[rel] = text, go_code(text), go_import_specs(text)
+        for rel, (text, code, specs) in hygiene.items():
+            if (any(not go_in_raw(code, match.start())
+                    for match in re.finditer(r"(?m)^[ \t]*//go:linkname\b", text))
+                    or any(alias == "." and path in bound_imports for alias, path in specs)
+                    or ((posixpath.dirname(rel) or ".") in directories
+                        and any(alias == "." or (alias == "_" and path != "embed") for alias, path in specs))):
+                return False
+        constants = [(rel, start, end) for rel, (code, spans, _) in bodies.items()
+                     if (posixpath.dirname(rel) or ".") == entry["constant_package"]
+                     for start, end, name in spans if name == entry["constant"] and code.startswith("const", start)]
+        if len(constants) != 1:
+            return False
+        rel, start, end = constants[0]
+        strings = GoStrings(repo, head)
+        if strings.name(entry["constant_package"], entry["constant"], None, frozenset()) != {entry["variable"]}:
+            return False
+        if not go_literal(bodies[rel][2], bodies[rel][0], start, end, entry["variable"]):
+            return False
+        proof = binding.get("proof")
+        if not isinstance(proof, dict) or set(proof) != CALLER_PROOF_PARTS:
+            return False
+        reads = binding.get("reads")
+        if not isinstance(reads, dict) or set(reads) != set(bodies):
+            return False
+        own_reads = 0
+        for rel, (code, spans, text) in bodies.items():
+            if set(reads[rel]) != {name for _, _, name in spans}:
+                return False
+            specs = go_import_specs(text, code)
+            aliases = [alias for alias, path in specs
+                       if alias not in ("_", ".") and pin_package_dir(repo, head, path) == entry["constant_package"]]
+            for start, end, name in spans:
+                actual = [argument for _, argument in env_reads(text, code, start, end)]
+                if None in actual or sorted(actual) != sorted(reads[rel][name]):
+                    return False
+                for argument in actual:
+                    tokens = strings.tokens(argument)
+                    values = strings.expression(tokens, rel, start)
+                    if SELECTOR_VARIABLE in values or not values:
+                        return False
+                    if values != {entry["variable"]}:
+                        recorder = proof["recorder"]
+                        accounts = recorder.get("reads", {}).get(rel, {}).get(name, {})
+                        if (len(values) != 1 or accounts.get(argument) != next(iter(values))
+                                or re.match(r"\s*package\s+testdbcost\b", code) is None
+                                or not selector_evidence(recorder.get("evidence"), bodies, (rel, name))):
+                            return False
+                        continue
+                    qualified = re.fullmatch(r"([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)", argument)
+                    if qualified:
+                        if qualified[1] not in aliases or qualified[2] != entry["constant"]:
+                            return False
+                    elif argument == entry["constant"]:
+                        if (posixpath.dirname(rel) or ".") != entry["constant_package"]:
+                            return False
+                    elif go_string_literal(argument) != entry["variable"]:
+                        return False
+                    if values != {entry["variable"]}:
+                        return False
+                    own_reads += 1
+        if not own_reads:
+            return False
+        for part in proof.values():
+            if (not isinstance(part, dict) or not isinstance(part.get("account"), str) or not part["account"].strip()
+                    or not selector_evidence(part.get("evidence"), bodies)):
+                return False
+        recorder_text = "\n".join(
+            bodies[item["file"]][2][start:end] for item in proof["recorder"]["evidence"]
+            for start, end, name in bodies[item["file"]][1] if name == item["name"])
+        if any(re.search(rf"\b{field}\b", recorder_text) is None
+               for field in ("package", "exec_row", "pid", "test", "db")):
+            return False
+        if (proof["pool"].get("origin") != "variable" or proof["aliases"].get("mutable_escape") != "none"
+                or proof["cleanup"].get("captured") != "same-connection"
+                or proof["competing"].get("complete") is not True):
+            return False
+        caller = proof["caller"].get("source")
+        if not isinstance(caller, dict) or not selector_evidence([caller], bodies):
+            return False
+        caller_home = caller["file"], caller["name"]
+        if (posixpath.dirname(caller_home[0]) or ".") != entry["package"]:
+            return False
+        caller_context_ = next((context for context in contexts if caller_home in context["declarations"]), None)
+        if caller_context_ is None:
+            return False
+        caller_package = re.match(r"\s*package\s+(\w+)", caller_context_["files"][caller_home[0]][1])[1]
+        types = GoOriginTypes({**caller_context_, "package": caller_package}, bodies, entry["package"])
+        parameters, _, receiver = caller_signature(caller_context_, caller_home)
+        if "." in caller_home[1] or receiver or any(not types.plumbing(node, caller_home[0]) for _, _, node in parameters):
+            return False
+        # Package caches and injected globals are not fresh observations of this variable.
+        a, b = caller_context_["declarations"][caller_home]
+        caller_code = caller_context_["files"][caller_home[0]][1][a:b]
+        for (path, name), (x, y) in caller_context_["declarations"].items():
+            source_code = caller_context_["files"][path][1]
+            if ((posixpath.dirname(path) or ".") == entry["package"] and source_code.startswith("var", x)
+                    and re.search(rf"\b{re.escape(name)}\b", caller_code)):
+                return False
+        for match in matches:
+            if (not isinstance(match, dict) or not isinstance(match.get("test"), str) or not match["test"]
+                    or not selector_evidence(match.get("evidence"), bodies, (match.get("file"), match.get("name")))
+                    or top_test(match["test"]) != match.get("name") or not match["name"].startswith("Test")
+                    or (posixpath.dirname(match["file"]) or ".") not in roots):
+                return False
+            code, spans, text = bodies[match["file"]]
+            a, b, _ = next(item for item in spans if item[2] == match["name"])
+            if any(not go_literal(text, code, a, b, subtest) for subtest in match["test"].split("/")[1:]):
+                return False
+            if "db" in match:
+                if not isinstance(match["db"], str) or not match["db"] or "db_prefix" in match:
+                    return False
+                literal = match["db"]
+            else:
+                if match.get("db_format") != "hex16" or not isinstance(match.get("db_prefix"), str) or not match["db_prefix"]:
+                    return False
+                literal = match["db_prefix"]
+                constructor = proof["database"].get("constructor")
+                if not isinstance(constructor, dict) or not selector_evidence([constructor], bodies):
+                    return False
+                path, declared = constructor["file"], constructor["name"]
+                c, held, raw = bodies[path]
+                x, y, _ = next(item for item in held if item[2] == declared)
+                if (not re.search(r"\[\s*8\s*\]\s*byte\b", c[x:y])
+                        or "EncodeToString" not in c[x:y] or not go_literal(raw, c, x, y, "_")):
+                    return False
+            evidence = match["evidence"]
+            if not any(go_literal(bodies[item["file"]][2], bodies[item["file"]][0], x, y, literal)
+                       for item in evidence for x, y, declared in bodies[item["file"]][1] if declared == item["name"]):
+                return False
+        for context in contexts:
+            context.setdefault("imports", {directory: pin_import_path(repo, head, directory)
+                                           for directory in context["directories"]})
+            emitted = caller_emitters(context, entry["key"])
+            if not emitted or any((posixpath.dirname(rel) or ".") != entry["emitter_package"] for rel, _ in emitted):
+                return False
+            if any(rel not in bodies or name not in {declared for _, _, declared in bodies[rel][1]}
+                   for rel, name in context.get("emission_bodies", {}).get(entry["key"], ())):
+                return False
+            pending, closure = list(emitted), set()
+            while pending:
+                home = pending.pop()
+                if home in closure:
+                    continue
+                closure.add(home)
+                rel, name = home
+                if rel not in bodies or name not in {declared for _, _, declared in bodies[rel][1]}:
+                    return False
+                for caller, _, arguments in caller_references(context, home):
+                    if arguments is None:
+                        return False
+                    pending.append(caller)
+            # Every competing root/wrapper is source-bound, and reviewed individually, not just hashed.
+            evidence = {(item["file"], item["name"]) for item in proof["competing"]["evidence"]}
+            if not closure <= evidence:
+                return False
+            paths = proof["competing"].get("paths")
+            if not isinstance(paths, list):
+                return False
+            root_sites = set()
+            for target in closure:
+                for home, position, arguments in caller_references(context, target):
+                    start, _ = context["declarations"][home]
+                    code = context["files"][home[0]][1]
+                    if ((posixpath.dirname(home[0]) or ".") in context["roots"] and "." not in home[1]
+                            and (home[1] == "init" or home[1].startswith(("Test", "Benchmark", "Fuzz", "Example"))
+                                 or code.startswith("var", start))):
+                        root_sites.add((home[0], home[1], position))
+            reviewed_sites = set()
+            for path in paths:
+                identity = path.get("file"), path.get("name"), path.get("offset")
+                if identity not in root_sites or identity in reviewed_sites:
+                    return False
+                reviewed_sites.add(identity)
+                if (path.get("flow") not in ("variable", "disjoint")
+                        or not isinstance(path.get("test"), str)
+                        or top_test(path["test"]) != path["name"]
+                        or not selector_evidence(path.get("evidence"), bodies, identity[:2])):
+                    return False
+                def same_identity(left: dict, right: dict) -> bool:
+                    if left.get("test") != right.get("test"):
+                        return False
+                    if "db" in left and "db" in right:
+                        return left["db"] == right["db"]
+                    if left.get("db_format") == right.get("db_format") == "hex16":
+                        return left.get("db_prefix") == right.get("db_prefix")
+                    return True
+                if path["flow"] == "variable":
+                    if not any(same_identity(path, match) for match in matches):
+                        return False
+                elif any(same_identity(path, match) for match in matches):
+                    return False
+                literal = path.get("db", path.get("db_prefix"))
+                if not isinstance(literal, str) or not literal or not any(
+                        go_literal(bodies[item["file"]][2], bodies[item["file"]][0], x, y, literal)
+                        for item in path["evidence"] for x, y, declared in bodies[item["file"]][1]
+                        if declared == item["name"]):
+                    return False
+            if reviewed_sites != root_sites or not root_sites:
+                return False
+        hits = binding.get("ruled_out")
+        if not isinstance(hits, list) or any(not isinstance(hit.get("reason"), str) or not hit["reason"].strip()
+                                             for hit in hits):
+            return False
+        # A linked setter cannot be excluded by prose. Unlinked exclusions still need bound source evidence.
+        for hit in hits:
+            if hit.get("file") in files or not selector_evidence(hit.get("evidence"), bodies):
+                return False
+        names = entry["variable"], entry["constant"]
+        return setter_hits(repo, head, names, computed=True) == sorted((hit["file"], hit["text"]) for hit in hits)
+    except (Failure, KeyError, TypeError, ValueError, IndexError, AttributeError, StopIteration):
+        return False
+
+
+def caller_variable_server(execution: Execution, span: dict) -> str | None:
+    """Match this occurrence's recorded execution, process, full test and database; never match by key alone."""
+    repo, head, row = execution.job.plan.repo, execution.job.head_sha, execution.row
+    if (not isinstance(head, str) or row is None or not isinstance(row.get("id"), str) or not row["id"]
+            or span.get("exec_row") != row["id"] or not isinstance(row.get("pid"), int)
+            or span.get("pid") != row["pid"] or span.get("package") != execution.package):
+        return None
+    services = set()
+    for entry in NO_SERVER.get("caller_variable_servers", []):
+        if (execution.package not in {pin_import_path(repo, head, root) for root in entry["test_binaries"]}
+                or span.get("kind") not in entry["kinds"] or span.get("key") != entry["key"]):
+            continue
+        database = (span.get("attrs") or {}).get("db")
+        matched = False
+        for match in entry["match"]:
+            if span.get("test") != match["test"] or not isinstance(database, str) or not database:
+                continue
+            if "db" in match:
+                matched |= database == match["db"]
+            elif match.get("db_format") == "hex16":
+                matched |= re.fullmatch(re.escape(match["db_prefix"]) + r"_[0-9a-f]{16}", database) is not None
+        if matched and bound(repo, head, entry, caller_variable_holds):
+            service = variable_service(row, entry["variable"])
+            services.add(service)
+    return next(iter(services)) if len(services) == 1 and None not in services else None
 
 
 def build_holds(repo: Repo, head: str, binding: dict, entry: dict) -> bool:
@@ -7011,16 +7981,30 @@ class Document:
             "by a selector entry (even without its pin binding) or emitted in a package whose pinned code has a "
             "resolved selector-name read. Go string escapes, aliases and concatenations are read lexically, "
             "including initializers and closures; no call graph or independence-by-absence proof is inferred. "
-            "An unreadable pin fails closed. Every other span keeps the one-service rule (`row_service`) and the "
-            "`variable_servers` fallback. Cross-package caller-supplied keys "
-            "without an entry keep the one-service rule and remain unresolved on multi-service rows; hashing a "
-            "generic external emitter never grants positive selector attribution. Proven-dependent keys need a "
+            "An unreadable pin fails closed. A separate compiled-context classifier follows source forms taking "
+            "the timed work's URL, connection, pool, store, receiver or callback from callers. Such spans and "
+            "unresolved forms remain ambiguous on one-service and multi-service rows unless an exact legacy "
+            "proof or a separate caller-scoped reading resolves them. Other spans retain `row_service` and the "
+            "`variable_servers` fallback. Hashing a generic emitter grants no positive selector attribution. "
+            "Proven-dependent keys need a "
             "valid runtime record and an exact hash-bound chooser/connection/source/setter entry, with whole-pin "
-            "key/caller containment and plumbing-only exported entrypoints. Missing, malformed, unsupported, "
+            "key/caller containment and source-bound origin proofs. Missing, malformed, unsupported, "
             "contradicted or unmatched records remain ambiguous even on one-service rows. Unset/empty/named-empty "
             "choose the default, named-nonempty chooses its variable, and a parse failure never falls back. The "
             "variable must match one established service in this execution. Explicit own-server evidence keeps "
             "precedence, and only source facts, never execution choices, are cached.",
+            "",
+            "The separate `caller_variable_servers` reading binds the qualified constant through its actual import, "
+            "the complete connection and cleanup path, recorder and database-name construction, and every "
+            "competing compiled root-test/wrapper path. Every flow account cites bound declarations; hashes "
+            "alone prove no connection flow. Selector-reading paths, injected connections, cached foreign pools, "
+            "unknown callbacks, indistinguishable competitors and relevant setters (computed setters and "
+            "function values included) refuse independence. Each occurrence must match its own package, "
+            "non-empty execution-row id, PID, full test, kind, key and complete source-proven database identity. "
+            "Create and cleanup drop match independently, and only this occurrence's execution row supplies "
+            "the variable's uniquely established service. Conflicting matches remain ambiguous. Explicit server "
+            "identity and established own-server windows keep precedence; legacy entries are unchanged. "
+            "Only source facts are cached; the caller table admits no entry.",
             "",
             "Its fourth reading: a Go target of a listed package that a job runs with no test database and no "
             "wrapper, in a job that keeps no go test events, reads its package's row of that job from the Bazel "

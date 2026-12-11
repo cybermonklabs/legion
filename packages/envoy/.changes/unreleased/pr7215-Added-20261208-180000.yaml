@@ -29,6 +29,8 @@ body: |-
   Each pin recomputes and binds its exported origins and wrappers, checks full input signatures with callback direction and ordered per-parameter accounts, and requires bound span-start and callback provenance with unexported connection fields.
   Missing or unresolved source, types, provenance, imports, connection redirection or selector admission remains a gap; dependence discovery is separate from this source-admission proof.
   The pi-legion package reader accepts the kept helper's optional `-tags` compile flag, and selector source checks preserve every import spec, decode interpreted and raw import paths, and allow only the standard-library `embed` blank import.
+  Database cost reports classify caller-supplied span forms from each pinned binary's compiled source, including root tests but not dependency tests, and keep unresolved callers ambiguous even when the row has one service.
+  A separate caller-scoped direct-variable proof binds actual constant imports, the connection and cleanup path, competing callers and source-proven database identities, then matches each occurrence's execution row, PID, package, full test, kind, key and database before resolving its own row's service; explicit and own-server identities keep precedence, legacy entries remain unchanged, and the new table admits no entries.
 time: 2026-12-08T18:00:00Z
 custom:
   Issue: pr7215

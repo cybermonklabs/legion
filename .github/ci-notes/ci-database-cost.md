@@ -413,6 +413,32 @@ Every key's `operations` evidence names its bound span-start body and explains w
 Callback accounts explicitly cover the bound URL supplied to `OpenFrom`'s migrate callback and the separate keys of its own work.
 They do not admit connection replacement through setters or connection-field writes.
 Connection fields must be unexported, and unresolved flow, mutable escape, aliases, getters, constructors and cached connection history remain gaps.
+
+The third reading also has a separate caller-scoped variant; it does not change the legacy predicates or their entries (`.github/scripts/database_cost.py#caller_variable_holds`).
+The table's caller entries name the independent caller, emitter and constant packages, the exact variable, constant, key, kinds, binary roots and recorded identities.
+The qualifier must resolve through the caller file's actual import to the bound constant declaration and value, not merely have the expected spelling or package basename.
+Whole-file bindings freeze the compiled context, while individual bound declarations and reviewed flow accounts prove URL transformations, pool choice, aliases, the captured cleanup connection, recorder identities and database-name construction.
+Every bound declaration has an exact environment-read list, and a selector-reading path cannot pass as independent.
+The reader also checks the repository-wide direct, computed and function-value setter search.
+Unknown callbacks, injected connections, foreign caches, unbound competing callers and unresolved connection history supply no proof.
+
+The compiled-context classifier reads the binary root's source and test files and transitive repository dependencies' non-test source (`.github/scripts/database_cost.py#span_caller_supplied`).
+Dependency-only tests are excluded, and unknown roots, unreadable source or malformed imports fail closed.
+It discovers span starts, migration callbacks and forwarded dynamic keys from pinned code, not a key allowlist, table membership or the presence of a selector package.
+Where the timed work takes its URL, connection, pool, store, receiver or callback from a caller, an unresolved occurrence cannot take the sole-service shortcut.
+An unresolved classification also remains a gap.
+Exact legacy direct-variable entries still apply first.
+Spans that are neither selector-dependent nor caller-supplied or unresolved retain their existing service reading.
+
+Caller matching is per occurrence, never a key-wide exemption (`.github/scripts/database_cost.py#caller_variable_server`).
+The recorded package, non-empty execution-row id, integer PID, full test name, kind, key and complete source-proven database identity must match this execution.
+A source-bound literal database name or a bound constructor's full prefix-and-random-suffix structure may distinguish paths inside the same test.
+A bare test prefix, key, target or timing window cannot.
+Every compiled competing root-test call site and wrapper must be body-bound and accounted for; indistinguishable paths stay ambiguous.
+Create and cleanup drop are checked independently.
+Only this occurrence's own row can supply the variable's uniquely established service, and conflicting matching proofs give none (`.github/scripts/database_cost.py#variable_service`).
+Explicit server identities and established own-server windows keep precedence.
+Only pinned source facts are cached, never an occurrence match or selected service.
 These accounts are reviewed source evidence tied to exact bound declarations, not flow facts inferred from prose.
 The repository-wide setter search still covers the default variable, selector, admitted selected variables and unresolved setters/function values (`.github/scripts/database_cost.py#setter_hits`).
 Only source validity facts are cached, never an execution's selector choice or service.
@@ -469,6 +495,7 @@ At both pins cipher `storetest`'s build-owner entry binds `makeTemplateOn` (same
 No entry names the head of #7215, which holds neither fake.
 The table holds no `unset_jobs` entry.
 The table holds no `selector_servers` entry, so every span that depends on the selector stays a gap.
+The table holds no caller-scoped variable entry, so caller-supplied and unresolved spans without an exact legacy proof remain gaps even on one-service rows.
 
 Other binaries' logical requests use finite L–U bounds on each server and union window.
 An operation wholly inside contributes to both bounds; one that straddles an edge contributes only to U.
