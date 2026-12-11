@@ -113,7 +113,7 @@ values ('attribute', 'plan_task/attests', 'state', 'value', 'live', now(), '{"ki
 -- version at 16 in place of 15, and on `plan_role` its `creatable_since` at 17 in place of 16.
 -- `decision` and `reading` keep the `creatable_since` 15 that 20261201081635 gave them. Nothing
 -- but a migration writes a type node, so that is what each holds, and this rewrites nothing but
--- those values (the census says why). No two carry the same value, so each is a statement of its
+-- those values. No two carry the same value, so each is a statement of its
 -- own. A supertag that declares no block type carries no version and is left alone.
 update graph_nodes
 set attributes = '{"block_type": true, "content": "block+", "render": "host", "version": 16, "position": 0}'::jsonb
@@ -150,7 +150,7 @@ where kind = 'supertag' and id = 'plan_role';
 -- The staged attribute. The attribute node `check/ci_repo` is set to its whole attributes, as a
 -- bounded write sets a column to a literal: what 20261201193844 left on it, its `creatable_since`
 -- at 17 in place of 16. Nothing but a migration writes an attribute node, so that is what it holds,
--- and this rewrites nothing but `creatable_since` (the census says why); the node keeps the
+-- and this rewrites nothing but `creatable_since`; the node keeps the
 -- `made_at` and `made_by` 20261201081635 gave it.
 update graph_nodes
 set attributes = '{"kind": "string", "since": 14, "creatable_since": 17, "name": "ci_repo", "store_name": "ci_repo", "position": 8}'::jsonb

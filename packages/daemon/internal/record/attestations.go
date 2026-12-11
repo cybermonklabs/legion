@@ -250,6 +250,8 @@ func (p *StoredPlan) BeforeImplementation(task string, position int) bool {
 	return false
 }
 
+// EarlierImplementation must agree with workflow.Walk.returnTarget for a step between
+// implementation steps: the attester must read the head of the step its failure returns to.
 func (p *StoredPlan) EarlierImplementation(task string, position int) (PlanStep, bool) {
 	if p == nil {
 		return PlanStep{}, false
