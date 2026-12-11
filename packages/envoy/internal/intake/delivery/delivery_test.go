@@ -118,7 +118,7 @@ func TestAStoredDeliveryReadsTheSameInTheProcessorAsTheReceiverWroteIt(t *testin
 		{"a sender's id that ends in a space and holds a line break", whole(delivery.Slack, "Ev0PV52K21 \r\nEv0PV52K22 ", "", "app_mention", []byte(slackEvent))},
 		{"a sender's id of 70 KiB", whole(delivery.Slack, strings.Repeat("Ev0PV52K21", 7<<10), "", "app_mention", []byte(slackEvent))},
 		{"a sender's id that is not UTF-8", whole(delivery.GitHub, "\xff\xfe72d3162e-cc78-11e3-81ab-4c9367dc0908", hook, "issue_comment", issueComment)},
-		{"a received time in another zone, with a monotonic reading", zoned},
+		{"a received time in another zone", zoned},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

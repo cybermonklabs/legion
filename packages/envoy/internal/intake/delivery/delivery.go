@@ -32,6 +32,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/intake/bodies"
 )
 
 // ErrUnreadable is wrapped by Read's error for a message that is no delivery a receiver stored and
@@ -54,8 +55,7 @@ func Routes() []Route { return []Route{GitHub, Slack} }
 
 // Token is the subject token of a sender's id, the sender's token (bus.SenderToken): the lowercase
 // hex of the first 16 bytes of its sha256, so any id GitHub or Slack sends is one token of a fixed
-// length, and every attempt of one delivery shares it. The bus spells it, since an envelope whose
-// listener key would not fit in a header is published under it too (bus.TokenMsgID).
+// length, and every attempt of one delivery shares it.
 func Token(senderID string) string { return bus.SenderToken(senderID) }
 
 // tokenLength is the length of every Token.
@@ -222,7 +222,7 @@ func (d Delivery) check() (string, error) {
 		return "", fmt.Errorf("the receiver serves no route %q", d.Route)
 	case d.SenderID == "":
 		return "", errors.New("the delivery has no sender's id")
-	case !subjectToken(d.Attempt) || len(d.Attempt) > 22:
+	case !subjectToken(d.Attempt) || len(d.Attempt) > bodies.MaxAttemptID:
 		return "", fmt.Errorf("the attempt id %q is not a subject token of 1 to 22 bytes", d.Attempt)
 	case d.Received.IsZero():
 		return "", errors.New("the delivery has no received time")
@@ -258,7 +258,7 @@ func (d Delivery) check() (string, error) {
 	if !isDigest(parts[2]) {
 		return "", errors.New("the object's digest is not 64 bytes of lowercase hex")
 	}
-	if !subjectToken(parts[3]) || len(parts[3]) > 22 {
+	if !subjectToken(parts[3]) || len(parts[3]) > bodies.MaxAttemptID {
 		return "", errors.New("the object's attempt is not a subject token of 1 to 22 bytes")
 	}
 	return "", fmt.Errorf("a body of %d bytes is the object %q of its attempt, not %q", d.Size, want, d.Object)
@@ -395,7 +395,7 @@ func parseSubject(s string) (route Route, token, attempt string, err error) {
 	if !ok || len(token) != tokenLength || !lowerHex(token) {
 		return "", "", "", errors.New("its sender token is not 32 bytes of lowercase hex")
 	}
-	if !subjectToken(attempt) || len(attempt) > 22 {
+	if !subjectToken(attempt) || len(attempt) > bodies.MaxAttemptID {
 		return "", "", "", errors.New("its attempt is not a subject token of 1 to 22 bytes")
 	}
 	return Route(routeToken), token, attempt, nil

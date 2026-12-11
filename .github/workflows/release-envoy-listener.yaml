@@ -82,9 +82,10 @@ jobs:
           if [ "$GITHUB_REF" = refs/heads/main ]; then main=true; else main=false; fi
           echo "main=$main" >> "$GITHUB_OUTPUT"
 
-  # The archives' architectures, and the image docker_push, image_index, attest, release_publish
-  # and the worker's merge_window_push, merge_window_index and merge_window_attest use, derived here
-  # because the jobs holding credentials may run no script to derive it.
+  # The archives' architectures, and the image docker_push, image_index, attest, release_publish,
+  # the worker's merge_window_push, merge_window_index and merge_window_attest, and the receiver's
+  # intake_receiver_push, intake_receiver_index and intake_receiver_attest use, derived here because
+  # the jobs holding credentials may run no script to derive it.
   # why: .github/ci-notes/release-envoy-listener.md#what-the-targets-job-reads-and-derives-and-why-it-is-a-build-job
   targets:
     runs-on: ubuntu-24.04
@@ -103,8 +104,8 @@ jobs:
           # Each value is assigned first, never written as `echo "key=$(…)"`: a command
           # substitution inside echo's arguments cannot fail the step, since echo exits 0
           # whatever the substitution did, so a refusal would publish an empty job output that
-          # docker_push, image_index, attest, release_publish and the worker's three jobs would all
-          # read.
+          # docker_push, image_index, attest, release_publish, the worker's three jobs and the
+          # receiver's three jobs would all read.
           envoy=$(jq -c .envoy .github/go-release-targets.json)
           image=$(.github/scripts/repo-paths.sh envoy_image)
           {

@@ -145,7 +145,7 @@ func New(config Config) (*Receiver, error) {
 		return nil, errors.New("intake receiver: no store")
 	}
 	if config.BodyBudget < 0 || config.RoomWait < 0 || config.GitHubBound < 0 || config.SlackBound < 0 {
-		return nil, errors.New("intake receiver: budgets and waits must be positive")
+		return nil, errors.New("intake receiver: budgets and waits must be non-negative")
 	}
 	if config.BodyBudget == 0 {
 		config.BodyBudget = bodybudget.DefaultBodyBudget
@@ -289,6 +289,11 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 	if err != nil {
 		refuse(StoreError, err)
 		return
+	}
+	if d.Object == "" {
+		// Message copied the inline body. Keep its charge until Publish returns,
+		// but do not keep the original read buffer alive beside msg.Data.
+		body, d.Body = nil, nil
 	}
 	if ctx.Err() != nil {
 		refuse(StoreTimeout, ctx.Err())

@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "stores",
@@ -20,7 +21,15 @@ go_test(
         "full_test.go",
         "main_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        ":provision_go_srcs",  # keep
+        "//:go_work",  # keep
+    ],
+    # These tests build the provisioning command with the host Go tool.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = select({
         "@rules_go//go/platform:aix": [
             ":stores",
@@ -145,4 +154,11 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# testdata/provision imports stores; its main.go is already in the testdata glob.
+# keep
+go_srcs(
+    name = "provision_go_srcs",
+    deps = [":stores"],
 )

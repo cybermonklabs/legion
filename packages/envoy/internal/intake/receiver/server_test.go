@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -102,4 +104,55 @@ func TestNoTwoHundredLeavesAfterTheWriteDeadline(t *testing.T) {
 	require.Equal(t, int64(1), intaketest.Count(served.registry, receiver.DeliveriesMetric, map[string]string{"route": "github", "outcome": "stored"}),
 		"the handler did not store the delivery and go on to its 2xx:\n%s", served.registry.Text(receiver.DeliveriesMetric))
 	require.True(t, slices.ContainsFunc(served.store.Calls(), func(call string) bool { return strings.HasPrefix(call, "publish ") }), "the delivery never reached the store: %q", served.store.Calls())
+}
+
+func TestAReceiverRefusalReachesAnUnfinishedTCPUpload(t *testing.T) {
+	// Exercise Server's connection wrapper, not httptest's direct handler path.
+	server, address := openReceiverServer(t)
+	served := newRouteRig(t, func(c *receiver.Config) { c.BodyBudget = 1 })
+	server.Ready(served.handler, func() bool { return true }, nil)
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		require.NoError(t, server.Stop(ctx))
+	}()
+	for _, row := range []struct {
+		name   string
+		size   int
+		status int
+		retry  string
+	}{
+		{"over the route cap", 25<<20 + 1, http.StatusRequestEntityTooLarge, ""},
+		{"no body room", 25 << 20, http.StatusServiceUnavailable, "1"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx := testwait.Context(t)
+			conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
+			require.NoError(t, err)
+			defer conn.Close()
+			deadline, ok := ctx.Deadline()
+			require.True(t, ok)
+			require.NoError(t, conn.SetDeadline(deadline))
+			// More than net/http's 256 KiB early-close drain remains unread, but
+			// far less than Content-Length arrives. The client never finishes.
+			upload := fmt.Sprintf("POST /webhook/github HTTP/1.1\r\nHost: test\r\nContent-Length: %d\r\n\r\n%s",
+				row.size, strings.Repeat("x", 512<<10))
+			_, err = io.WriteString(conn, upload)
+			require.NoError(t, err)
+			reader := bufio.NewReader(conn)
+			response, err := http.ReadResponse(reader, nil)
+			require.NoError(t, err, "the refusal was lost while closing an unread upload")
+			defer response.Body.Close()
+			require.Equal(t, row.status, response.StatusCode)
+			require.Equal(t, row.retry, response.Header.Get("Retry-After"))
+			body, err := io.ReadAll(response.Body)
+			require.NoError(t, err, "the refusal was truncated")
+			require.NotEmpty(t, body)
+			// A TCP half-close delivers FIN after the full response. Closing both
+			// directions with unread bytes instead delivers a reset to this peer.
+			_, err = reader.ReadByte()
+			require.ErrorIs(t, err, io.EOF, "the receiver reset the unfinished upload instead of half-closing its response")
+		})
+	}
+	require.Empty(t, served.store.Calls(), "a refused upload reached storage")
 }

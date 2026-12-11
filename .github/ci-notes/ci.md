@@ -20,6 +20,9 @@ Modelled tests, checks, builds and harnesses have Bazel targets beside their cod
 Complete native fallbacks remain for `test`, `envoy-go`'s five unit legs, `envoy-go-race-docs`,
 the pull-request lane's `ask-card`, and the browser and pgvector-textsearch image jobs.
 Their prepared graph declarations do not select or execute those native units.
+Native fallback admission uses event and lane policy, never graph reach.
+The native browser and pgvector-textsearch image outputs exclude specialized alone dispatches,
+not unreached targets.
 Each modelled job declares its runner shape as one or
 more Bazel *units* in the `env:` of the sub-job that runs it (in the workflow its ci.yaml job
 calls, a `.github/workflows/ci-job-*.yaml` file, dispatch-browser.yaml, docs-site.yaml,
@@ -147,6 +150,9 @@ It also writes `selector_failed` when the first job could not answer, which make
 The changes job runs only `bazel query` and `bazel mod` through bazel-diff and `bazel/affected.sh`.
 These execute no actions and never read the disk cache, so setup-bazel restores no disk cache for this job.
 
+The changes job restores main's Git objects one commit deep before checkout, then fetches only
+what the tested commit adds.
+`.github/ci-notes/ci-caches.md#the-entry-the-changes-job-restores` describes that entry.
 
 ## Physical shares do not promise fixed membership
 
@@ -4468,11 +4474,8 @@ The job exports and lists the image's files, requires its one Envoy binary and e
 Its result is a dependency of `ci-ok`.
 It pushes nothing.
 
-The new job has no observed run duration or p90 yet.
+No run duration or p90 has been observed for `intake-images`.
 Each selected CI event starts two runner jobs; measured selected-event frequency and rounded job minutes determine gross daily cost.
 Standard hosted runners on this public repository have a net GitHub bill of $0, not a gross resource cost of $0.
 
 The receiver and merge-window image jobs share `ci-job-merge-window-image.yaml`, selected by its `job` input, so the router adds no reusable workflow.
-Native fallback admission uses event and lane policy, never graph reach; native image admission excludes specialized alone dispatches, not unreached targets.
-The changes job restores main's objects one commit deep, then fetches only what the tested commit adds.
-

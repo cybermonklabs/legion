@@ -95,7 +95,7 @@ func (r *Rig) StartReceiver(t *testing.T, setup ReceiverSetup) *Receiver {
 		Store:        store,
 		GitHubBound:  setup.GitHubBound,
 		SlackBound:   setup.SlackBound,
-		Clock:        orReal(setup.Clock),
+		Clock:        setup.Clock,
 		Logger:       r.Logger(),
 		Metrics:      registry,
 	})
@@ -243,12 +243,4 @@ func LinesOf(t testing.TB, logs *logtest.Buffer, msg string) []map[string]any {
 		found = append(found, decoded)
 	}
 	return found
-}
-
-// orReal is c, or the wall clock where c is nil.
-func orReal(c clock.Clock) clock.Clock {
-	if c == nil {
-		return clock.Real()
-	}
-	return c
 }

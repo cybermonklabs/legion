@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -34,7 +35,8 @@ func TestTheReceiverReadsSignedSlackFixtures(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, verify.Slack(signature.Secret, []byte(signature.Body), signature.Timestamp, signature.Signature, time.Unix(seconds, 0)))
 	rig, served := realReceiver(t, nil)
-	body, err := os.ReadFile(testcheckout.Runfile(filepath.Join("..", "..", "..", "scripts", "fixtures", "slack", "event_callback.json")))
+	_, here, _, _ := runtime.Caller(0)
+	body, err := os.ReadFile(testcheckout.Runfile(filepath.Join(filepath.Dir(here), "..", "..", "..", "scripts", "fixtures", "slack", "event_callback.json")))
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, served.serve(intaketest.SlackRequest(t, "/webhook/slack", body, time.Now())).Code)
 	d, err := delivery.Read(testnats.Context(t), intaketest.Take(t, rig.JS, delivery.Slack, 1)[0], nil)

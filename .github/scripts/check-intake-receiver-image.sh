@@ -10,8 +10,7 @@ cleanup() {
 }
 trap cleanup EXIT
 container=$(docker create "$image")
-docker export --output "$scratch/rootfs.tar" "$container"
-tar -tf "$scratch/rootfs.tar" > "$scratch/files"
+docker export "$container" | tar -t > "$scratch/files"
 cat "$scratch/files"
 entrypoint=$(docker image inspect --format '{{json .Config.Entrypoint}}' "$image")
 printf 'entrypoint: %s\n' "$entrypoint"

@@ -20,8 +20,8 @@ const startBound = 30 * time.Second
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Run(func() int { return testnats.Main(m) })) }
 
-// ownSettings is the receiver's own environment: a value for each setting of its closed list,
-// its NATS server one no dial reaches.
+// ownSettings is the receiver's own environment: values from its closed settings list.
+// Both listen addresses are deliberately occupied, and its NATS address refuses dials.
 func ownSettings(t *testing.T) []string {
 	t.Helper()
 	values := map[string]string{
@@ -41,9 +41,9 @@ func ownSettings(t *testing.T) []string {
 }
 
 // startReceiver runs the receiver's binary with environ and no argument, and answers its exit
-// code and its standard error. A start that its settings refuse exits 2 before it dials anything;
-// one that passes its settings dials a NATS server no dial reaches, and is stopped after
-// startBound if it has not exited by then, which reads as -1.
+// code and its standard error. A start that its settings refuse exits 2 before it dials anything.
+// Passing settings admission can instead fail at the occupied listen addresses before any dial.
+// A start still running after startBound is stopped, which reads as -1.
 func startReceiver(t *testing.T, environ []string) (int, string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), startBound)
@@ -63,7 +63,7 @@ func startReceiver(t *testing.T, environ []string) (int, string) {
 }
 
 // Startup refuses settings belonging to other programs without printing their values.
-// The control uses the receiver's own settings alone.
+// The control proves settings admission with the receiver's own settings alone, not a NATS dial.
 func TestTheReceiverRefusesEverySettingOutsideItsList(t *testing.T) {
 	t.Parallel()
 	for _, refused := range []string{

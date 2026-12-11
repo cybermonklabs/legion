@@ -87,9 +87,9 @@ func deliveryStoreReaches(grant natsgrant.Permissions) []string {
 }
 
 // No grant but the receiver's own can read intake's stored bytes: none may subscribe a
-// subject of intakeCarriers, under the delivery subjects, the pending subjects, either object
-// store's or the held bucket's, or either program's reply inbox, and none may publish a JetStream
-// call that reads one of intakeStreams. The walk takes every row of grantTable but intakeGrants',
+// subject of intakeCarriers, under the delivery subjects, the body store's subjects or the
+// receiver's reply inbox, and none may publish a JetStream call that reads one of intakeStreams.
+// The walk takes every row of grantTable but intakeGrants',
 // so a grant added later is held to it with no edit here. Stream create/update copy routes of
 // pre-existing grants are closed by the provisioning cut, independently of the receiver grant's
 // own prohibition of those calls. The controls are a grant of every subject, which reaches each

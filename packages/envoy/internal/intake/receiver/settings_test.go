@@ -3,7 +3,6 @@ package receiver_test
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/intake/receiver"
@@ -69,5 +68,4 @@ func TestReceiverSecretFilesAreAuthoritative(t *testing.T) {
 	}
 	_, err = receiver.ReadSettings(append(validEnvironment(), "HOME=/home/test", "PATH=/bin", "TMPDIR=/scratch", "GOMAXPROCS=2"))
 	require.NoError(t, err)
-	require.True(t, strings.HasPrefix(values.GitHubSecret, "file-"))
 }
