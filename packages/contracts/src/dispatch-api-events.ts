@@ -35,6 +35,7 @@ import type {
   BlockRepairedEventPayload,
   DecisionKeptEventPayload,
   DocumentRetiredEventPayload,
+  ReferencesPublishedEventPayload,
 } from "./dispatch-api-documents";
 import type {
   CheckResultEventPayload,
@@ -233,6 +234,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "artifact.version";
       readonly payload: ArtifactVersionEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "references.published";
+      readonly payload: ReferencesPublishedEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "artifact.human_edited";

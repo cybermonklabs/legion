@@ -195,6 +195,19 @@ export const ArtifactRestoredEventPayloadSchema = z
 
 export type ArtifactRestoredEventPayload = z.output<typeof ArtifactRestoredEventPayloadSchema>;
 
+/** A late block index publishes previously unlisted mentions at its own ownerless event. */
+export const ReferencesPublishedEventPayloadSchema = z
+  .strictObject({
+    artifact_id: z.string(),
+    version: z.number().int(),
+    version_event_id: z.number().int().nullable(),
+  })
+  .readonly();
+
+export type ReferencesPublishedEventPayload = z.output<
+  typeof ReferencesPublishedEventPayloadSchema
+>;
+
 export const artifactVersionEventPayloadFields = {
   artifact_id: z.string(),
   name: z.string(),
