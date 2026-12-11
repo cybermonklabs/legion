@@ -76,7 +76,7 @@ each requirement of that spec as a `requirement` block, and write the child's Ve
 document (`verification.md`) with it: one `check` block per thing to prove, each with
 `serves`, `surface`, `run`, `when` and `negative_control`, since a reviewer step approves only on
 this issue's own checks, your acceptance reads them, and the retro reports one with no pass
-standing as a defect. A check carrying `ci_check` is CI's and takes no `run`
+standing as a defect. A check carrying `ci_check` or `ci_target` is CI's and takes no `run`
 (`skill://legion-architect/references/design-gate.md`). When your `Production check` line names a
 role, write one `after_merge` check for the production check in the Verification document, with
 the spec and while the issue is open. Under `Production check: off`, write none. A child issue's

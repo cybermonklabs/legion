@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Dispatch spec-writing guidance treats ci_target checks as CI-owned alongside ci_check and
+  assigns neither kind a manual run, while retaining specific-test commands and whole-suite
+  CI-job checks.
+time: 2026-12-11T05:03:21Z
+custom:
+  Issue: pr8782

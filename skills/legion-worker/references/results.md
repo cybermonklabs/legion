@@ -9,7 +9,7 @@ A gap that a result lists, and that its author could close with the data and too
 
 - **A check** is a `check` block of the issue's Verification document:
   what it `serves`, its `surface` (`browser`, `cli` or `api`), its `run`, its `when` (`before_merge`, `after_merge` or `default_branch`) and its `negative_control`.
-  The architect writes the checks; one carrying `ci_check` is CI's (`skill://legion-worker/references/ci-checks.md`).
+  The architect writes the checks; one carrying `ci_check` or `ci_target` is CI's (`skill://legion-worker/references/ci-checks.md`).
 
 - **A result** is one run of one check: `dispatch result --issue <issue> --check <block id> --verdict pass --commit <sha>`, with `--surface`, `--run`, `--observed` and `--negative-control`.
   These refuse a bare `-`: use `--run-file` and its kin, one reading stdin per call.
@@ -21,7 +21,7 @@ A gap that a result lists, and that its author could close with the data and too
 
 - The surface is production-like (the real-process harness, a sandbox repository, a real browser, a development stack, staging) and has the resource the change touches;
   `--run` or `--observed` links to the run.
-  A unit or integration test is no result, except as the job a `ci_check` names.
+  A unit or integration test is no result, except through the job's run a `ci_check` names or target reports a `ci_target` selects.
 
 - Record a result only after its commit is pushed (`400 RESULT_COMMIT_UNKNOWN`).
 
@@ -36,8 +36,8 @@ A gap that a result lists, and that its author could close with the data and too
   A result stands while no part of the check's block has changed.
   A pass and a fail at one required head read not known until one of them is retracted.
   Results at a head that is not required do not decide the check.
-  After a push, record each `before_merge` check with no `ci_check` again at the new head.
-  Run it again only when the change since its pass can affect what it drives; otherwise record its earlier pass at the new head with `--observed 'carried from <old sha>: <why the change cannot affect it>'`.
+  After a push, record each `before_merge` check with neither `ci_check` nor `ci_target` again at the new head.
+  Run such a check again only when the change since its pass can affect what it drives; otherwise record its earlier pass at the new head with `--observed 'carried from <old sha>: <why the change cannot affect it>'`.
 
 - An `after_merge` result counts only at a commit on the branch the issue's pull request merged into, or on the default branch.
   That commit must also be the merge of the work on that branch, or have it in its history.
@@ -51,7 +51,7 @@ A gap that a result lists, and that its author could close with the data and too
 - The tester tries to break the changed surface (wrong and boundary inputs, the second and the concurrent run, the party it must refuse) and writes a failing test for each way it breaks that no existing test catches.
   Lint, types and the unit and integration suites are CI's: read on GitHub the ones the head ran, rerun no lane as evidence, and wait for none; a slow suite the repository holds back on a pull request has no run at the head unless a label turns it on, and that is no gap in the tester's evidence.
 
-- On a new head, the tester reruns each check the change since the head it last tested can reach (for a merge of the base, `skill://legion-worker/references/conflicts-and-rewrites.md#reading-a-merge-of-the-base`) and records each other check with no `ci_check` at the new head unrun, its `--observed` naming the earlier pass and why the merge misses it.
+- On a new head, the tester reruns each check with neither `ci_check` nor `ci_target` that the change since the head it last tested can reach (for a merge of the base, `skill://legion-worker/references/conflicts-and-rewrites.md#reading-a-merge-of-the-base`) and records each other such check at the new head unrun, its `--observed` naming the earlier pass and why the merge misses it.
 
 ## Never waiting on CI
 

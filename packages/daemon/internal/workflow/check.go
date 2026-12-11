@@ -445,7 +445,7 @@ func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, 
 	case unread != "":
 		fmt.Fprintf(&text, "\nThe newest read of the Verification document is not usable, so this task lists no check. The cause: %s.", unread)
 		fmt.Fprintf(&text, " The daemon asked for a fresh read of the checks. Read the checks yourself with `dispatch results --issue %s`.", issue.Key)
-		text.WriteString(" Run each after_merge or default_branch check it lists that names no ci_check in production, and record each result with dispatch result.")
+		text.WriteString(" Run each after_merge or default_branch check it lists with neither ci_check nor ci_target in production. Record each result with dispatch result.")
 		fmt.Fprintf(&text, " Record a production or graph check's result at %s.", resultCommit(dispatch.CheckBlock{Subject: dispatch.CheckSubjectProduction}, merge))
 		fmt.Fprintf(&text, " Record any other check's result at %s.", resultCommit(dispatch.CheckBlock{}, merge))
 	case len(checks) == 0:

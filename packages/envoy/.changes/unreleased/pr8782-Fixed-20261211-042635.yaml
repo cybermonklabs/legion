@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Generated Dispatch tool descriptions explain ci_target ownership, manual-result exclusion and
+  target-report evidence alongside job-backed ci_check checks. The results --at description keeps
+  both kinds restricted to attributed open or merged pull-request heads.
+time: 2026-12-11T04:26:35Z
+custom:
+  Issue: pr8782

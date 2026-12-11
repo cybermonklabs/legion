@@ -780,21 +780,22 @@ function componentsArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
 
 const SPEC_WRITING_POINTER = "Write a spec as skill://dispatch-writing-specs says.";
 
-/** The rules a check block naming the CI check run that proves it keeps, written once for the
+/** The ownership rules a check block naming a CI job or Bazel target keeps, written once for the
  *  three tools that write a document. The server holds every document write to them
- *  (`docs.CICheckRuleIn`), for each check block the write adds or whose ci_check, run, when or
- *  negative_control it changes. */
+ *  (`docs.CICheckRuleIn`), for each check block the write adds or whose ci_check, ci_target, run,
+ *  when or negative_control it changes. */
 const CI_CHECK_RULE =
-  "A check block whose ci_check names the CI check run that proves it carries no run, keeps when " +
-  "before_merge, names its negative_control, and holds no recorded result. A write that adds a " +
-  "check block, or changes a check's ci_check, run, when or negative_control, so that it breaks " +
-  "one of those rules is refused with 400 INVALID_CI_CHECK, which names the block and the rule. " +
+  "A check block whose ci_check names a CI job's check run or whose ci_target selects Bazel " +
+  "target reports carries no run, keeps when before_merge, names its negative_control, and " +
+  "holds no recorded result. A write that adds a check block, or changes a check's ci_check, " +
+  "ci_target, run, when or negative_control, so that it breaks one of those rules is refused " +
+  "with 400 INVALID_CI_CHECK, which names the block and the rule. " +
   "A check that already holds a result never becomes CI's: write a new check block under a new id.";
 
 /** Which check CI proves, written once for the two tools that record and read results, each
  *  ending it with its own punctuation. */
 const CHECK_PROVED_BY_CI =
-  "A check whose ci_check names a CI check run, and that holds no recorded result, is proved by CI";
+  "A check with ci_check or ci_target, and no recorded result, is proved by CI";
 
 /**
  * The `images` argument of the three tools that write text a person reads: local picture files,
@@ -2746,8 +2747,10 @@ export const dispatchToolSpecs = [
       "409 CHECK_AMBIGUOUS names both documents. An id no Verification document of the issue " +
       "or of an issue above it holds is 400 UNKNOWN_CHECK. " +
       `${CHECK_PROVED_BY_CI}. ` +
-      "Dispatch reads its result from that run, so a record for it is 409 " +
-      "CHECK_PROVED_BY_CI from every role, which names the check and the run. " +
+      "Dispatch reads a ci_check result from the named job's run and conclusion. " +
+      "For ci_target, it reads target reports, not the reporting job's conclusion. " +
+      "A record for either kind is 409 CHECK_PROVED_BY_CI from every role, which names the check " +
+      "and the run or target. " +
       "A pass that counts a failed, a skipped or an excluded case contradicts itself, and is " +
       "400 RESULT_CONTRADICTS. " +
       "Dispatch asks GitHub whether the repository of the check's issue holds the commit. If " +
@@ -2991,10 +2994,12 @@ export const dispatchToolSpecs = [
       "A result nobody gave a reading says so. A retracted result prints as retracted, with " +
       "the reason and the caller that retracted it. A check with no result says so. " +
       `${CHECK_PROVED_BY_CI}: ` +
-      "no role records its result. Dispatch reads GitHub at every open head, or the final head " +
-      "of the last pull request to merge when none is open, each in that pull request's own " +
-      "repository, and derives one result from the run that its ci_check names at each head it " +
-      "reads. The derived result at the open pull request of the highest " +
+      "no role records its result. At every open head, or the final head of the last pull request " +
+      "to merge when none is open, each in that pull request's own repository, Dispatch derives " +
+      "one result. For ci_check, it uses the named job's run and conclusion from GitHub. " +
+      "For ci_target, it uses stored target reports, not the reporting job's conclusion. " +
+      "The following CI-run output applies only to job-backed ci_check checks. The derived result " +
+      "at the open pull request of the highest " +
       "number prints as `- <id> (before_merge): <verdict> at " +
       "<commit> by ci (CI run <name>, <conclusion>), <where that commit stands>. <the check's " +
       "words>`, then the `A pass stands:` line a recorded check prints, then the line of each " +
@@ -3058,7 +3063,7 @@ export const dispatchToolSpecs = [
       at: z
         .string()
         .describe(
-          "One commit of 40 lowercase hex characters. It becomes the only thing every check is compared with. Dispatch reads GitHub for none of it, except for a check CI proves: where the issue has no open pull request, the read of a merged one Dispatch holds no time of merge for, which orders the merged heads, and its check runs, which it reads at each open pull request head, or with none open the final head of the newest merged one, as on every read, and at this commit too, in each repository where it heads an open or a merged pull request of the issue, so that check's result stands at this commit only where it is the head it was read at. At a commit that heads none, that check reads not_derived_at, and Dispatch reads no check run there. Where the issue holds no open or merged pull request head at all, that check reads no_head instead, and Dispatch reads no check run either."
+          "One commit of 40 lowercase hex characters. It becomes the only thing every check is compared with. Except for checks CI proves, Dispatch reads nothing from GitHub for this comparison. For both ci_check and ci_target, only attributed open or merged pull request heads of the issue participate. As on every read, Dispatch selects each open head or, with none open, the final head of the newest merged pull request. It also selects this commit in each repository where it heads an attributed open or merged pull request of the issue. With none open, Dispatch may read GitHub to fill missing merge times and order merged heads. For ci_check, Dispatch reads the named job's check run from GitHub at each selected head. For ci_target, it derives the result at each selected head from stored target-report evidence, which may follow recorded selection bases. This target result does not use the reporting job's conclusion. Either check's result stands at this commit only where it is a head selected for that check. A commit that heads none reads not_derived_at, with neither a check-run read nor target evidence derived there. Where the issue holds no open or merged pull request head at all, the check reads no_head instead, with neither source read."
         )
         .optional(),
       brief: z

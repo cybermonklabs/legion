@@ -92,7 +92,7 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
 
 They override this skill, except: no deferrals;
 the base merged forward only as `skill://legion-worker/references/conflicts-and-rewrites.md#reintegrating-the-base` allows;
-the implementer's own result for every `before_merge` check with no `ci_check` (`skill://legion-worker/references/results.md#what-a-result-is`);
+the implementer's own result for every `before_merge` check with neither `ci_check` nor `ci_target` (`skill://legion-worker/references/results.md#what-a-result-is`);
 and the production check after the merge.
 
 ## References
@@ -103,7 +103,7 @@ and the production check after the merge.
 
 - A check's result, the evidence each phase owes, a red or missing CI check, no surface for the changed path: `skill://legion-worker/references/results.md`.
 
-- A check carrying `ci_check`: `skill://legion-worker/references/ci-checks.md`.
+- A check carrying `ci_check` or `ci_target`: `skill://legion-worker/references/ci-checks.md`.
 
 - Review, approval, merge, production check: `skill://legion-worker/references/merge-gate.md`.
 

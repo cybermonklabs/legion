@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Dispatch authoring and result descriptions treat ci_target as CI-owned alongside ci_check,
+  preserving the ban on recorded results. Help distinguishes target-report evidence from job-run
+  evidence and applies the same attributed pull-request-head restriction to both with --at.
+time: 2026-12-11T04:26:35Z
+custom:
+  Issue: pr8782

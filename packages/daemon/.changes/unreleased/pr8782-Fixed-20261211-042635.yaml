@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Role prompts treat ci_target checks as CI-owned alongside ci_check checks, with no manual run
+  or result. Result guidance distinguishes target reports from named job runs, and an unusable
+  Verification read excludes both kinds from the production checks a role runs.
+time: 2026-12-11T04:26:35Z
+custom:
+  Issue: pr8782

@@ -16,4 +16,4 @@ body: |-
   Rollback uses the reader image alone, retaining the schema nodes, tuples and migration record.
 time: 2026-12-11T02:40:24Z
 custom:
-  Issue: INFRA-8642
+  Issue: pr8782

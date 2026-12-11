@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The spec-writing skill treats a Verification check carrying ci_target as CI-owned, like one
+  carrying ci_check, so neither kind takes a manual run.
+time: 2026-12-11T04:26:35Z
+custom:
+  Issue: pr8782

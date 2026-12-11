@@ -38,16 +38,16 @@ send the command and its output to the architect's topic on your `Legion address
    Read the GitHub review of the last worker step's head where it has a reviewer step.
    A pass must stand at the last worker step's head for every `before_merge` check, and the body's `Checks` block carries each.
 
-   - A check carrying `ci_check` is CI's: its derived result is the pass it needs (`skill://legion-worker/references/ci-checks.md`).
-     A `ci_check` check has no pass standing at that head when its derived result is a fail, its run concluded `skipped`, `neutral` or `cancelled`, or it names a job held back without its label, whose run is `absent` or `skipped` until the label is on.
+   - A check with `ci_check` or `ci_target` is CI's: its derived result supplies its pass (`skill://legion-worker/references/ci-checks.md`).
+     Neither has a pass at that head if its derived result fails, or, for `ci_check`, its run concluded `skipped`, `neutral` or `cancelled` or its held-back job lacks its label, leaving the run `absent` or `skipped` until labelled.
      A run that has not concluded, or one GitHub could not be read for, is neither a pass nor a fail yet: never wait for, watch or poll it, as your role prompt says of CI.
      Name each run that has not concluded, with the time you read it, in step 5's `Runs still going` line, and go on; when CI settles, the daemon tells the architect and the worker of the phase the issue then stands in.
      Send any other name that no run answers (`absent`) to the architect as a finding, since the check's words are wrong, and the same for a check whose `run` is a whole test suite.
 
-   - A `ci_check` check whose derived result is a fail is the merger's: the change passed every step of its task, and the merger decides at the merge whether the base or the change broke it.
+   - A `ci_check` or `ci_target` check whose derived result fails is the merger's: every task step passed, and the merger decides at merge whether the base or change broke it.
      Name it in your retro message and complete.
 
-   - Any other check with no pass standing, or a check with no `ci_check` whose only evidence is a unit suite, is a defect: name its block id and the result that stands.
+   - Any other check with no pass standing, or one with neither `ci_check` nor `ci_target` whose only evidence is a unit suite, is a defect: name its block id and standing result.
 
    - With no reviewer step, list the unresolved bot threads and answer the ones you find, as `skill://legion-worker/references/review-threads.md` says.
      A thread that needs a fix is a defect: name its URL, and leave it open.
@@ -90,7 +90,8 @@ send the command and its output to the architect's topic on your `Legion address
    EOF
    ```
 
-   A Dispatch comment or message never carries the `<!-- legion: … -->` footer. Dispatch records the session that wrote it, and only a pull-request comment or review needs it.
+   A Dispatch comment or message never carries the `<!-- legion: … -->` footer.
+   Dispatch records the session that wrote it, and only a pull-request comment or review needs it.
 
 6. **Complete** with the `legion` tool's `handoff_complete`, its summary two sentences for the architect.
    In the same call, rate the plan the issue ran (its steps and the role that worked each, not the planner's `plan.md`):

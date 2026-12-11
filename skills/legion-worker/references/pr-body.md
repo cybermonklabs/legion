@@ -37,7 +37,7 @@ With no reviewer step, the implementer writes the pair as the one line `thermonu
 
 **Checks:** one line per `check` block of the issue's Verification document, in the document's
 order. Each is the line `dispatch result` printed when the result was recorded, or the
-`Pull request line` that `dispatch results` prints for a check with `ci_check`:
+`Pull request line` that `dispatch results` prints for a check with `ci_check` or `ci_target` (the CI-run examples below are job-backed):
 - Check <block id> (<when>): <pass|fail> at <the commit>, recorded by <role>. <the reading that role recorded, cut with an ellipsis where it is long>
 - Check <block id> (<when>): <pass|fail> at <the commit>, recorded with no role of the issue. <the reading that session recorded, cut with an ellipsis where it is long>
 - Check <block id> (before_merge): <pass|fail> at <the commit>, from CI run <name>. <the check's words>
