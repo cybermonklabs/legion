@@ -145,7 +145,7 @@ Root `biome.json` excludes `packages/envoy/loadtest/cmd/webhook-corpus/schemas/*
 The pinned schemas must retain their upstream bytes and provenance hashes.
 Recorded GitHub bodies must retain the scrub command's exact output bytes and hashes.
 These exclusions do not change file selection, parsing or lint rules.
-Authored mix files and hand-written Prometheus test inputs still use the repository formatter.
+Authored mix files and Prometheus test inputs still use the repository formatter.
 
 | Pair | From | Added | Changed | Removed |
 | --- | --- | --- | --- | --- |
@@ -193,7 +193,8 @@ The manifest's `payloads` entry of the mention keeps the field layout of every d
 - `fields_added` is `["event.channel", "event.text", "event.ts"]`, `fields_changed` is `["event.type"]`, and `fields_removed` is `["event.item", "event.item_user", "event.reaction"]`;
 - `schema` is the empty string: no JSON schema checked the body. A reader of the manifest checks a derived Slack body against `AppMentionEvent`'s documented fields above, and a derived GitHub body against the octokit schema its `schema` names.
 
-The provisional mix has no `mention` pair, because no reading gives Slack's kinds; a mix built from a reading that counts mentions makes deliveries of this body.
+The provisional mix has no `mention` pair, because no production reading gives Slack's kinds.
+The session capture's bootstrap mix exercises both Slack kinds, and a mix built from that capture generates both bodies.
 
 ## The mix file
 
@@ -285,8 +286,10 @@ This inventory does not synthesize payloads: generation still refuses a retained
 
 The builder writes no mix and refuses an unsuccessful or non-vector answer, a delivery count without route, event, action or hook, a bucket with any label besides route and le, a value that is no count, and a bound that is no size.
 It also refuses a route that has deliveries but no finite bucket or no `+Inf` count, buckets that fall or exceed `+Inf`, and a read with no retained delivery.
-`TestTheMixBuilderRefusesAReadWithNoActionLabel` holds the refusal of a missing action label on `testdata/prometheus/no-action-label.json`, a hand-written answer of a listener before the action label.
-`TestAMixFileIsBuiltFromAReading` builds from `testdata/prometheus/with-action-label.json`, an answer captured from a fresh session listener that replayed the provisional corpus; its source note names the query, versions and the raw answer's sha256.
+`TestTheMixBuilderRefusesAReadWithNoActionLabel` holds the refusal on `testdata/prometheus/session-capture-without-action.json`, a negative-control copy of the captured answer with the action removed from its highest-count positive GitHub counter.
+It restores that one label and checks the generated mix's share for the restored pair.
+`TestAMixFileIsBuiltFromAReading` builds from `testdata/prometheus/session-capture.json`, an answer captured from a fresh session listener after a bootstrap replay of 9,000 GitHub deliveries, 500 Slack messages and 500 generated Slack mentions.
+Its source note names the query, versions, builds Job, listener controls and raw answer's sha256.
 A fresh listener's counters start at 0, so that capture used the cumulative form of the query, which gives the replay's exact counts:
 
 ```promql
@@ -393,17 +396,21 @@ print('replayed', sum(answers.values()))
 PY
 } | tee "$W/replay.txt"
 
-# The scrape-completion check: Prometheus holds every replayed delivery.
+# The scrape-completion check: both the counter and histogram have all 10,000 deliveries.
+# Keep this query's precise evaluation time; flooring the wall clock could select an older scrape.
+T=
 for _ in $(seq 60); do
-  n=$(curl -fsS --get http://127.0.0.1:9090/api/v1/query --data-urlencode 'query=sum(envoy_webhook_deliveries_total)' |
-    python3 -c 'import json, sys; r = json.load(sys.stdin)["data"]["result"]; print(int(float(r[0]["value"][1])) if r else 0)')
-  [ "$n" -eq 10000 ] && break
+  state=$(curl -fsS --get http://127.0.0.1:9090/api/v1/query \
+    --data-urlencode 'query=sum(envoy_webhook_deliveries_total) + sum(envoy_webhook_body_bytes_count)' |
+    python3 -c 'import json, sys; r = json.load(sys.stdin)["data"]["result"]; print(int(float(r[0]["value"][1])), r[0]["value"][0]) if r else print(0, 0)')
+  read -r n evaluated <<<"$state"
+  if [ "$n" -eq 20000 ]; then T=$evaluated; break; fi
   sleep 1
 done
-[ "$n" -eq 10000 ]
+[ -n "$T" ]
+printf 'evaluation_time=%s\n' "$T"
 
-# The read at one fixed evaluation time.
-T=$(date +%s)
+# The read at that same fixed evaluation time.
 curl -fsS --get http://127.0.0.1:9090/api/v1/query --data-urlencode "time=$T" \
   --data-urlencode 'query=sum by (route, event, action, hook) (envoy_webhook_deliveries_total) or sum by (route, le) (envoy_webhook_body_bytes_bucket)' \
   >"$W/read.json"
@@ -414,11 +421,13 @@ go version
 
 <!-- capture-procedure:end -->
 
-The committed copy is the raw answer formatted by the repository's Biome, which changes whitespace alone, and the negative-control copy is the same answer with the `action` label taken off every delivery sample:
+The committed `session-capture.json` is the raw answer formatted by the repository's Biome, which changes whitespace alone.
+The negative-control copy, `session-capture-without-action.json`, removes `action` only from the highest-count positive GitHub counter whose action is neither `none` nor `other`.
+It preserves every other label, value, sample and timestamp:
 
 ```bash
 cp "$W/read.json" loadtest/cmd/webhook-corpus/testdata/prometheus/session-capture.json
-python3 -c 'import json, sys; a = json.load(open(sys.argv[1])); [s["metric"].pop("action", None) for s in a["data"]["result"] if "le" not in s["metric"]]; json.dump(a, open(sys.argv[2], "w"))' \
+python3 -c 'import json, sys; a = json.load(open(sys.argv[1])); s = max((s for s in a["data"]["result"] if "le" not in s["metric"] and s["metric"]["route"] == "github" and s["metric"]["action"] not in ("none", "other") and float(s["value"][1]) > 0), key=lambda s: float(s["value"][1])); del s["metric"]["action"]; json.dump(a, open(sys.argv[2], "w"), indent=2)' \
   "$W/read.json" loadtest/cmd/webhook-corpus/testdata/prometheus/session-capture-without-action.json
 ../../node_modules/.bin/biome format --write loadtest/cmd/webhook-corpus/testdata/prometheus/session-capture*.json
 ```
@@ -480,8 +489,8 @@ Whole-package suites run in CI, not an issue pod.
 | `TestTheSameMixAndSeedGiveTheSameCorpus` | Exact file inventory and byte-for-byte determinism. |
 | `TestTheCorpusFollowsItsMixFile` | Mixed shares within one percentage point and nearest-rank p50 and p99 within 5% for GitHub and the provisional mix's three Slack deliveries, excluding supplemental bodies. |
 | `TestSparseRoutesKeepTheirHistogramQuantiles` | For every route size from 2 through 99, ordered targets with exact nearest-rank p50/p99 and unchanged other midpoint samples; unchanged dense sampling at 100, 101, 1000 and 10,000 bodies. |
-| `TestAMixFileIsBuiltFromAReading` | Build from the captured action-labelled API answer, with expectations computed from the read itself, and generate its corpus. |
-| `TestTheMixBuilderRefusesAReadWithNoActionLabel` | Refuse missing action labels without writing a mix, and build the same read with action labels added. |
+| `TestAMixFileIsBuiltFromAReading` | Build from the captured action-labelled API answer, including both Slack kinds, with expectations computed from the read itself, and generate its corpus. |
+| `TestTheMixBuilderRefusesAReadWithNoActionLabel` | Refuse one missing action label without writing a mix, then restore it and check the built mix's restored pair share and reading. |
 | `TestTheMixBuilderExcludesPairsWithoutUsablePayloads` | Original-read shares of other-action, schema-less and unknown Slack-kind exclusions, retained `none`, `message` and `mention` pairs, retained normalization, histograms with every delivery, and refusal of a bucket that carries event. |
 | `TestTheMixBuilderRefusesInvalidReadings` | Refusal of bad answers, labels, values and buckets, of a counted empty action and of a Slack action other than `none`; fractional counts and zero-valued cells, Slack's `other` among them. |
 | `TestTheSameFractionalReadingGivesTheSameMix` | Exact encoded mix bytes across repeated builds with fractional counts at disparate magnitudes. |

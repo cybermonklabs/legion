@@ -14,8 +14,8 @@ import (
 )
 
 const (
-	noActionRead   = "testdata/prometheus/no-action-label.json"
-	withActionRead = "testdata/prometheus/with-action-label.json"
+	noActionRead   = "testdata/prometheus/session-capture-without-action.json"
+	withActionRead = "testdata/prometheus/session-capture.json"
 )
 
 func (m *mixFile) route(name string) mixRoute {
@@ -79,20 +79,10 @@ func TestTheSameFractionalReadingGivesTheSameMix(t *testing.T) {
 	}
 }
 
-// A listener's delivery series must all carry action, even events with no action in their
-// payload. The same read with action labels added builds without changing its route buckets.
+// Removing one positive counter's action label refuses the read without writing a mix.
+// Restoring it builds a non-provisional mix with that pair's share from the captured counters.
 func TestTheMixBuilderRefusesAReadWithNoActionLabel(t *testing.T) {
 	t.Parallel()
-	out := filepath.Join(t.TempDir(), "mix.json")
-	var stdout, stderr bytes.Buffer
-	code := run([]string{"mix", "-read", noActionRead, "-reading", "a test read", "-out", out}, &stdout, &stderr)
-	if code != 1 || !strings.Contains(stderr.String(), `no "action" label`) || !strings.Contains(stderr.String(), `event="check_run"`) {
-		t.Errorf("exit %d, want 1 and a refusal naming the action label and a series without it; stderr:\n%s", code, stderr.String())
-	}
-	if _, err := os.Stat(out); !os.IsNotExist(err) {
-		t.Errorf("a refused read wrote %s (stat: %v)", out, err)
-	}
-
 	b, err := os.ReadFile(noActionRead)
 	if err != nil {
 		t.Fatal(err)
@@ -101,27 +91,47 @@ func TestTheMixBuilderRefusesAReadWithNoActionLabel(t *testing.T) {
 	if err := json.Unmarshal(b, &read); err != nil {
 		t.Fatal(err)
 	}
-	actions := map[string]string{
-		"check_run":             "completed",
-		"check_suite":           "completed",
-		"workflow_run":          "in_progress",
-		"pull_request":          "edited",
-		"push":                  "none",
-		"issues":                "other",
-		"security_and_analysis": "none",
-		"message":               "none",
-		"mention":               "none",
-	}
+	var missing map[string]string
+	var restoredCount, total float64
 	for _, sample := range read.Data.Result {
 		if _, isBucket := sample.Metric["le"]; isBucket {
 			continue
 		}
-		action, ok := actions[sample.Metric["event"]]
-		if !ok {
-			t.Fatalf("no control action for series %s", seriesText(sample.Metric))
+		if len(sample.Value) != 2 {
+			t.Fatalf("series %s has no [time, value] pair", seriesText(sample.Metric))
 		}
-		sample.Metric["action"] = action
+		var value string
+		if err := json.Unmarshal(sample.Value[1], &value); err != nil {
+			t.Fatal(err)
+		}
+		var count float64
+		if _, err := fmt.Sscan(value, &count); err != nil {
+			t.Fatal(err)
+		}
+		total += count
+		if _, hasAction := sample.Metric["action"]; hasAction {
+			continue
+		}
+		if missing != nil {
+			t.Fatal("the negative control has more than one counter without an action label")
+		}
+		missing, restoredCount = sample.Metric, count
 	}
+	if missing == nil || missing["route"] != "github" || missing["event"] != "check_run" || restoredCount <= 0 {
+		t.Fatalf("the negative control lacks its positive GitHub check_run counter without an action: %v", missing)
+	}
+
+	out := filepath.Join(t.TempDir(), "mix.json")
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"mix", "-read", noActionRead, "-reading", "a test read", "-out", out}, &stdout, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), `no "action" label`) || !strings.Contains(stderr.String(), seriesText(missing)) {
+		t.Errorf("exit %d, want 1 and a refusal naming the missing action label and series %s; stderr:\n%s", code, seriesText(missing), stderr.String())
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatalf("a refused read wrote %s (stat: %v)", out, err)
+	}
+
+	missing["action"] = "completed"
 	labelled, err := json.Marshal(read)
 	if err != nil {
 		t.Fatal(err)
@@ -132,7 +142,7 @@ func TestTheMixBuilderRefusesAReadWithNoActionLabel(t *testing.T) {
 	}
 	stderr.Reset()
 	if code := run([]string{"mix", "-read", readPath, "-reading", "a test read", "-out", out}, &stdout, &stderr); code != 0 {
-		t.Fatalf("the labelled read: exit %d: %s", code, stderr.String())
+		t.Fatalf("the restored read: exit %d: %s", code, stderr.String())
 	}
 	mix, err := readMix(out)
 	if err != nil {
@@ -141,32 +151,18 @@ func TestTheMixBuilderRefusesAReadWithNoActionLabel(t *testing.T) {
 	if mix.Provisional || mix.Reading != "a test read" {
 		t.Errorf("the built mix is provisional %v and names the reading %q", mix.Provisional, mix.Reading)
 	}
-	total := 7800.0 + 700 + 120 + 60 + 80 + 3 + 7
-	want := map[pairKey]float64{
-		{"github", "check_run", "completed"}:      7800 / total,
-		{"github", "check_suite", "completed"}:    700 / total,
-		{"github", "workflow_run", "in_progress"}: 120 / total,
-		{"github", "pull_request", "edited"}:      60 / total,
-		{"github", "push", "none"}:                80 / total,
-		{"slack", "message", "none"}:              3 / total,
-		{"slack", "mention", "none"}:              7 / total,
-	}
-	if len(mix.Pairs) != len(want) {
-		t.Errorf("the mix holds %d pairs, want %d", len(mix.Pairs), len(want))
-	}
-	for _, p := range mix.Pairs {
-		key := pairKey{p.Route, p.Event, p.Action}
-		if share, ok := want[key]; !ok || math.Abs(p.Share-share) > 1e-9 {
-			t.Errorf("%s: share %v, want %v (present %v)", key, p.Share, share, ok)
+	// Every positive counter in this capture is retained.
+	key := pairKey{missing["route"], missing["event"], missing["action"]}
+	for _, pair := range mix.Pairs {
+		if (pairKey{pair.Route, pair.Event, pair.Action}) != key {
+			continue
 		}
+		if want := restoredCount / total; math.Abs(pair.Share-want) > 1e-9 {
+			t.Errorf("%s: share %v, want the restored counter's share %v", key, pair.Share, want)
+		}
+		return
 	}
-	github := mix.route("github").BodyBytes
-	if len(github) < 3 {
-		t.Fatalf("github's histogram: %+v, want the read's finite buckets", github)
-	}
-	if got, want := github[2], (bucket{LE: 16384, Share: 5670.0 / 8790}); got.LE != want.LE || math.Abs(got.Share-want.Share) > 1e-9 {
-		t.Errorf("github's third bucket %+v, want %+v", got, want)
-	}
+	t.Fatalf("the mix has no restored pair %s", key)
 }
 
 // Exclusions keep their original-read shares while retained pairs normalize separately.

@@ -202,14 +202,14 @@ func TestAMixFileIsBuiltFromAReading(t *testing.T) {
 	t.Parallel()
 	mixPath := filepath.Join(t.TempDir(), "read-mix.json")
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"mix", "-read", withActionRead, "-reading", "the test read with-action-label.json", "-out", mixPath}, &stdout, &stderr); code != 0 {
+	if code := run([]string{"mix", "-read", withActionRead, "-reading", "the test read session-capture.json", "-out", mixPath}, &stdout, &stderr); code != 0 {
 		t.Fatalf("the mix builder: exit %d: %s", code, stderr.String())
 	}
 	mix, err := readMix(mixPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mix.Provisional || mix.Reading != "the test read with-action-label.json" || !strings.Contains(strings.Join(mix.About, " "), "with-action-label.json") {
+	if mix.Provisional || mix.Reading != "the test read session-capture.json" || !strings.Contains(strings.Join(mix.About, " "), filepath.Base(withActionRead)) {
 		t.Errorf("the built mix: provisional %v, reading %q, about %q", mix.Provisional, mix.Reading, mix.About)
 	}
 	b, err := os.ReadFile(withActionRead)
