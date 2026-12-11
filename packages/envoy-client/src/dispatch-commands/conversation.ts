@@ -574,12 +574,13 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
         details: { in_reply_to: inReplyTo, posted: false, withdrawn_at: withdrawnAt },
       };
     }
-    // Dispatch stores the body with line feeds alone, so it answers the sent text in that form.
-    const storedBody = body.replace(/\r\n?/g, "\n");
+    // Dispatch stores the body with line feeds alone and answers with the reply it stored, so
+    // the sent text is compared in that form.
+    const sentAsStored = body.replace(/\r\n?/g, "\n");
     // Text this session already posted in the conversation (its first reply or an earlier
     // follow-up) posts nothing, and Dispatch says so, so the session is not told it sent
     // something new.
-    if (reply.duplicate === true && reply.body === storedBody) {
+    if (reply.duplicate === true && reply.body === sentAsStored) {
       return {
         text:
           `Dispatch already has this exact text in the conversation (message ${reply.id}); ` +
@@ -592,7 +593,7 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
     // automatic BTW answer, sent before the model got here - and posts nothing. The stored
     // body is how that reads apart from a send, so this says what happened instead of
     // reporting a send that did not occur.
-    if (reply.body !== storedBody) {
+    if (reply.body !== sentAsStored) {
       return {
         text:
           `Message ${inReplyTo} was already answered by message ${reply.id}; Dispatch kept ` +

@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A `dispatch message --in-reply-to` reply whose text holds a CR LF or a lone CR now says it
+  posted. Dispatch stores a reply with line feeds alone and answers with the reply it stored, so
+  the command now compares that reply with the sent text in line-feed form. Before, it compared
+  the raw text and reported such a reply as an earlier answer that Dispatch kept, although
+  Dispatch had posted it.
+time: 2026-12-11T22:26:40Z
+custom:
+  Issue: pr7226
