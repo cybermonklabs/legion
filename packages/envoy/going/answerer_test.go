@@ -1,7 +1,6 @@
 package going_test
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -690,7 +689,7 @@ func TestRunEndsWhenAToolsSearchCannotBeRead(t *testing.T) {
 // that let it would tell the reader its answer did not arrive in time, which is not what
 // happened, and would say nothing at all about the store.
 func TestRunEndsOnTheFirstFailedReadOfATurnsCalls(t *testing.T) {
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 	model := goingtest.NewModel(t,
 		goingtest.Reply{ToolCalls: []going.ToolCall{

@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+    The review App's write token now asks GitHub for `workflows: write`, so its architect can queue
+    a pull request that changes a file under `.github/workflows/`: GitHub refuses that enqueue from
+    an App token without the permission. With a key, an installation not granted it is asked for
+    less, as before, and the daemon says once that the token lacks it. A review App on a
+    `token_command` holds it once the secrets broker's write profile for that App
+    (`LEGION_REVIEW_APP` in `docs/deployment.md`) names it. The review App's manifest
+    (`scripts/github-apps/review.json`) names it too. A review App registered before this change
+    gets it once the permission is added in the App's settings and each account that installed the
+    App approves it.
+time: 2026-12-10T16:44:40Z
+custom:
+    Issue: pr8668
