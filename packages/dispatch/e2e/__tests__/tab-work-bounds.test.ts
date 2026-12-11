@@ -98,6 +98,11 @@ const ownerless = (type: string, payload: Readonly<Record<string, unknown>>): Ev
 const TO_SESSION = ownerless("message.created", { target: `session:${SESSION}` });
 const OF_PRIORITY = ownerless("priority.updated", { change: "changed", id: "prio-1" });
 const OF_GROUP = ownerless("access_group.changed", { change: "updated", name: "ops" });
+const OF_REFERENCES = ownerless("references.published", {
+  artifact_id: "doc-1",
+  version: 2,
+  version_event_id: null,
+});
 
 /** No ask or document resolved to an issue. */
 const NONE: OwnerIssues = new Map();
@@ -271,6 +276,44 @@ describe("the owner of a read", () => {
     // refuses them.
     expect(eventOwnerOf(ownerless("message.created", { target: "role:architect" }))).toBeNull();
     expect(eventOwnerOf(ownerless("message.created", { target: "session:a b" }))).toBeNull();
+  });
+
+  test("a references publication and a document event have distinct owners even with the same artifact id", () => {
+    const ofDocument = {
+      ...ownerless("artifact.version", { artifact_id: "doc-1" }),
+      artifactId: "doc-1",
+    };
+    expect(eventOwnerOf(OF_REFERENCES)).toEqual({
+      ownerKey: "doc-1",
+      ownerKind: "references",
+    });
+    expect(eventOwnerOf(ofDocument)).toEqual({ ownerKey: "doc-1", ownerKind: "artifact" });
+    const reads = [
+      "GET /api/v1/artifacts/doc-1",
+      "GET /api/v1/artifacts/doc-1/text",
+      "GET /api/v1/artifacts/doc-1/references",
+      "GET /api/v2/artifacts/doc-1/references",
+      "GET /api/v1/references/questions?id=doc-1&kind=artifact",
+    ];
+    for (const key of reads) {
+      expect(ownerOfRead(key)).toEqual({ ownerKey: "doc-1", ownerKind: "artifact" });
+      expect(isOwnersRead(key, ofDocument, IN_A), key).toBe(true);
+      expect(isOwnersRead(key, OF_REFERENCES, IN_A), key).toBe(false);
+    }
+    for (const key of [
+      "GET /api/v1/references?from=SHAPE-1/spec&since=31",
+      "GET /api/v2/references?from=SHAPE-1/spec&after=31",
+      ISSUE_A,
+      INBOX,
+    ]) {
+      expect(isOwnersRead(key, OF_REFERENCES, IN_A), key).toBe(false);
+    }
+  });
+
+  test("a references publication with no nonempty string artifact id has no broker owner", () => {
+    for (const payload of [{}, { artifact_id: "" }, { artifact_id: null }, { artifact_id: 7 }]) {
+      expect(eventOwnerOf(ownerless("references.published", payload))).toBeNull();
+    }
   });
 
   test("a read of the session or the priority an ownerless event names is the event's own; another session's read and a whole list are not", () => {
@@ -476,6 +519,79 @@ describe("requests", () => {
     ]);
   });
 
+  test("hook window: a references publication gives unchanged document, graph and list reads no owner exception", () => {
+    const keys = [
+      "GET /api/v1/artifacts/doc-1/text",
+      "GET /api/v1/artifacts/doc-1/references",
+      "GET /api/v2/artifacts/doc-1/references",
+      "GET /api/v1/references/questions?id=doc-1&kind=artifact",
+      "GET /api/v1/references?from=SHAPE-1/spec&since=31",
+      "GET /api/v2/references?from=SHAPE-1/spec&after=31",
+      ISSUE_A,
+      INBOX,
+    ];
+    const hook = window({
+      classType: "references.published",
+      event: OF_REFERENCES,
+      ownerIssues: IN_A,
+      reads: keys.map((key) => ({ answer: "unchanged", key, requests: 1 })),
+      source: "hook",
+    });
+    expect(hook.reads.map((read) => readJudgment(hook, read))).toEqual(
+      keys.map(() => "unchanged")
+    );
+    expect(
+      judgeRequests([hook]).breaches.map((item) => [
+        item.classType,
+        item.read,
+        item.count,
+        item.why,
+        item.hookWindow,
+      ])
+    ).toEqual(
+      keys.map((key) => [
+        "references.published",
+        key,
+        1,
+        "a request to a read that a published event did not change",
+        true,
+      ])
+    );
+    expect(
+      judgeRequests([
+        { ...hook, reads: hook.reads.map((read) => ({ ...read, requests: 0 })) },
+      ]).breaches
+    ).toEqual([]);
+  });
+
+  test("hook window: a references publication preserves the one-request bound for changed and new reads", () => {
+    for (const answer of ["changed", "new"] as const) {
+      const read = { answer, key: "GET /api/v1/artifacts/doc-1/references", requests: 1 };
+      const hook = window({
+        classType: "references.published",
+        event: OF_REFERENCES,
+        reads: [read],
+        source: "hook",
+      });
+      expect(judgeRequests([hook]).breaches).toEqual([]);
+      const twice = { ...hook, reads: [{ ...read, requests: 2 }] };
+      expect(judgeRequests([twice]).breaches).toEqual([
+        {
+          classType: "references.published",
+          count: 2,
+          group: "requests",
+          hookWindow: true,
+          page: "issue",
+          read: "GET /api/v1/artifacts/doc-1/references",
+          why:
+            answer === "changed"
+              ? "more than one request to a read that the event changed"
+              : "more than one request to a new read",
+        },
+      ]);
+    }
+  });
+
   test("control: in a product-write window, one request to the same read with the same unchanged answer breaches", () => {
     const write = window({
       reads: [{ answer: "unchanged", key: COMMENTS_A, requests: 1 }],
@@ -528,7 +644,15 @@ describe("requests", () => {
 
   test("the hook-window rule's printed line names each owner the broker gives an event, and the roster as a whole list", () => {
     const line = broadRuleLines().at(-1) ?? "";
-    for (const owner of ["issue", "document", "project", "priority", "access group", "session"]) {
+    for (const owner of [
+      "issue",
+      "document",
+      "project",
+      "priority",
+      "access group",
+      "references publication",
+      "session",
+    ]) {
       expect(line).toContain(owner);
     }
     expect(line).toContain("the roster");

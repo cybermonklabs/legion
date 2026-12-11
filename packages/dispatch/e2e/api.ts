@@ -1551,8 +1551,9 @@ export function rotateLiveSockets(options: ApiOptions = {}) {
  * server's own event write, so the event log and the live feed carry it as they carry any event of
  * that type, and answers `{id, seq, type}`. `owner` is the issue or the project that owns the
  * event, or `null` for a type the server writes with no owner (`priority.updated`,
- * `user_agent_state.updated` and the message events addressed to a session). The server refuses a
- * payload its type's contract (`EVENT_PAYLOAD_CONTRACTS`) does not read. Test-only endpoint
+ * `references.published`, `user_agent_state.updated` and the message events addressed to a
+ * session). The server refuses a payload its type's contract (`EVENT_PAYLOAD_CONTRACTS`) does
+ * not read. Test-only endpoint
  * (mounted when DISPATCH_TEST_HOOKS=1, see run-server.sh); in two-process mode the round-robin
  * proxy sends it to one process, since the event it writes reaches both processes' sockets.
  */

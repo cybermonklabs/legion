@@ -1823,6 +1823,15 @@
     }
   },
   {
+    "type": "references.published",
+    "source": "writer packages/envoy/internal/dispatch/docs/block_index.go#indexStoredVersion, authored from its ReferencesPublishedEventPayload with no version event",
+    "payload": {
+      "artifact_id": "b1f970fb-45a2-4afd-9b57-ab76bfce4bdd",
+      "version": 2,
+      "version_event_id": null
+    }
+  },
+  {
     "type": "result.recorded",
     "source": "writer packages/envoy/internal/dispatch/api/results.go:653",
     "payload": {

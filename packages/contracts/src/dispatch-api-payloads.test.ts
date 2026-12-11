@@ -81,6 +81,7 @@ const PAYLOAD_TYPES = [
   "ProjectControllerChangedEventPayload",
   "ProjectDefaultAssigneeUpdatedEventPayload",
   "ReferenceChangesPayload",
+  "ReferencesPublishedEventPayload",
   "RepoProjectUpdatedEventPayload",
   "RoleUndeliveredEventPayload",
   "SpecSourceUpdatedEventPayload",

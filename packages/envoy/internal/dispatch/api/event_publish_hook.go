@@ -55,12 +55,14 @@ type publishedPayload struct {
 // publishedPayloads are the types whose payload the broker requires to be a Go type of its own:
 // ask.opened's model.AskEventPayload, whose opened_event_id the insert records
 // (events.Broker.QueueAppend), and the types it appends with no owner - a priority's write, a
-// viewer's state on one session, and the message events addressed to a session - whose key it
-// reads from that type (events.EventOwnerKey). Every other payload is appended as the JSON object
-// it was given, which every reader decodes as it decodes a stored payload.
+// late document index's publication, a viewer's state on one session, and the message events
+// addressed to a session - whose key it reads from that type (events.EventOwnerKey). Every other
+// payload is appended as the JSON object it was given, which every reader decodes as it decodes a
+// stored payload.
 var publishedPayloads = map[string]publishedPayload{
 	"ask.opened":               {decode: decodeEventPayload[model.AskEventPayload]},
 	"priority.updated":         {ownerless: true, decode: decodeEventPayload[model.PriorityEventPayload]},
+	"references.published":     {ownerless: true, decode: decodeEventPayload[model.ReferencesPublishedEventPayload]},
 	"user_agent_state.updated": {ownerless: true, decode: decodeEventPayload[model.UserAgentStateEventPayload]},
 	"message.created":          {ownerless: true, decode: decodeEventPayload[model.MessageEventPayload]},
 	"message.answered":         {ownerless: true, decode: decodeEventPayload[model.MessageEventPayload]},
@@ -305,8 +307,8 @@ func (s *server) publishTestEvent(w http.ResponseWriter, r *http.Request) {
 		IssueKey: input.Issue, ProjectKey: input.Project, Type: input.Type, Actor: actor, Payload: payload,
 	}
 	// The broker's own rule of what owns an event (events.EventOwnerKey), asked before any
-	// transaction opens: an ownerless payload that names no session to file it under, or a
-	// priority.updated that names no priority, is an owner the event cannot take.
+	// transaction opens: an ownerless payload that names no session, priority or artifact to
+	// file it under is an owner the event cannot take.
 	if _, err := events.EventOwnerKey(event); err != nil {
 		writeError(w, r, apicode.EventOwnerInput,
 			fmt.Sprintf("%s names no owner the server can file it under: %v", input.Type, err))

@@ -41,10 +41,12 @@ type publishedEvent struct {
 }
 
 // hookOwnerlessTypes are the types the broker appends with no owner (events.EventOwnerKey): a
-// priority's write, a viewer's state on one session, and the message events
-// addressed to a session. The hook takes no owner for them, and exactly one for every other type.
+// priority's write, a late document index's publication, a viewer's state on one session, and the
+// message events addressed to a session. The hook takes no owner for them, and exactly one for
+// every other type.
 var hookOwnerlessTypes = map[string]bool{
 	"priority.updated":         true,
+	"references.published":     true,
 	"user_agent_state.updated": true,
 	"message.accepted":         true,
 	"message.answered":         true,
@@ -594,6 +596,7 @@ func TestTheEventPublishHook(t *testing.T) {
 		}{
 			{"comment.created", "body", map[string]string{"issue": issue}},
 			{"project.created", "name", map[string]string{"project": "ACME"}},
+			{"references.published", "artifact_id", nil},
 		} {
 			payload := withMember(t, fixtures[wrong.eventType], wrong.member, 7)
 			for _, path := range publishHookPaths {
@@ -635,6 +638,8 @@ func TestTheEventPublishHook(t *testing.T) {
 			for _, body := range []map[string]any{
 				publishBody("comment.created", map[string]string{"issue": issue, "project": "ACME"}, comment),
 				publishBody("priority.updated", map[string]string{"issue": issue}, priority),
+				publishBody("references.published", map[string]string{"issue": issue}, fixtures["references.published"]),
+				publishBody("references.published", map[string]string{"project": "ACME"}, fixtures["references.published"]),
 				publishBody("comment.created", nil, comment),
 			} {
 				requireHookRefusal(t, handler, path, body, http.StatusBadRequest, "EVENT_OWNER_INPUT", "")
@@ -650,6 +655,7 @@ func TestTheEventPublishHook(t *testing.T) {
 				{"message.created", "target", nil, "session target"},
 				{"user_agent_state.updated", "session_id", "", "session target"},
 				{"priority.updated", "id", "", "a priority id"},
+				{"references.published", "artifact_id", "", "an artifact id"},
 			} {
 				payload := withMember(t, fixtures[ownerless.eventType], ownerless.member, ownerless.value)
 				requireHookRefusal(t, handler, path, publishBody(ownerless.eventType, nil, payload),

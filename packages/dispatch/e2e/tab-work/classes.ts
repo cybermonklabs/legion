@@ -900,6 +900,12 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
     },
     "a change of a scratch project's gated steps writes one event (api/project_gated_steps.go:172), and a list the row holds writes none (api/project_gated_steps.go:163), so the write sends the list the row does not hold: the server's own answers give it, createProject's and then each setGatedSteps', since no e2e/api.ts helper reads the list and this class is the row's only writer in a run"
   ),
+  "references.published": hook(
+    "references.published",
+    "none",
+    ofA("references.published"),
+    internal("docs/block_index.go#indexStoredVersion")
+  ),
   "result.recorded": hook(
     "result.recorded",
     "subject",

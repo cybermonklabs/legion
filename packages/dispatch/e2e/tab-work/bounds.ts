@@ -27,9 +27,11 @@
  * off the frame. It is the event's issue (`issue_key`) where it names one, else its document
  * (`artifact_id`), else its project. An event of none of them is owned by its priority (the
  * payload's `id` of `priority.updated`), by its access group (the payload's `name` of
- * `access_group.changed`), or else by the session it addresses: the payload's `target` in the
- * route form `session:<id>`, or the `session_id` of `user_agent_state.updated`. A message to a
- * role has no owner. The owner of a read is read off its route (`ownerOfRead`). The first path
+ * `access_group.changed`), by its references publication (the payload's `artifact_id` of
+ * `references.published`, keyed `references:<artifact id>`, not document ownership), or else by
+ * the session it addresses: the payload's `target` in the route form `session:<id>`, or the
+ * `session_id` of `user_agent_state.updated`. A message to a role has no owner.
+ * The owner of a read is read off its route (`ownerOfRead`). The first path
  * parameter of the template that follows an `issues`, `projects`, `artifacts`, `asks`, `agents` or
  * `priorities` segment names an issue, a project, a document, an ask, a session or a priority
  * (`/api/v1/issues/{key}/comments` is a read of issue `key`, `/api/v1/asks/{id}` a read of ask
@@ -40,14 +42,17 @@
  * (`/api/v1/references/questions?id=X&kind=artifact` is a read of document `X`). Every other read
  * is a whole list, such as the Inbox, the roster (`/api/v1/agents`), the agents' states
  * (`/api/v1/me/agents/state`), the priorities (`/api/v1/priorities`), or an issues list narrowed
- * to no owner. The OpenAPI documents hold no GET route of one access group, so no read is a
- * group's: every read of an `access_group.changed` window is another owner's. The spec reads, once
- * for each id, the issue that holds each ask and each document a hook window's reads name, from
+ * to no owner. No GET route reads one access group or one references publication, so every read
+ * of an `access_group.changed` or `references.published` window is another owner's. The references
+ * routes read a node's graph edges, a document's references or its question map, not the
+ * publication keyed `references:<artifact id>`. The spec reads, once for each id, the issue that
+ * holds each ask and each document a hook window's reads name, from
  * the server as the reader (`ownerIssueRead`): only a normal answer naming no issue leaves an id
  * unresolved. A failed or unanswered lookup makes the affected hook window UNKNOWN through
  * `ownerUnknowns`. A read is the event's own when it names the event's issue. It is the
- * event's own when it names the document the event names (`artifact_id`). It is the event's own
- * when it names an ask or a document that the server placed in the event's issue. For an event of
+ * event's own when it names the document the event's frame names (`artifact_id`, not the
+ * payload's `artifact_id` of a references publication). It is the event's own when it names an
+ * ask or a document that the server placed in the event's issue. For an event of
  * a project and no issue, it is the event's own when it names that project. For an event of a
  * session or of a priority, it is the event's own when it names that session or that priority, so
  * a read of another session is another owner's read. A read of an unresolved ask or document is
@@ -182,7 +187,7 @@ function breach(
 // Owners
 
 /** Whose a read is: an issue's, a project's, a document's, an ask's, a session's, a priority's,
- *  or a whole list's. No route of the OpenAPI documents reads one access group. */
+ *  or a whole list's. No route reads one access group or one references publication. */
 export type ReadOwner =
   | {
       readonly ownerKind: "issue" | "project" | "artifact" | "ask" | "session" | "priority";
@@ -242,7 +247,14 @@ export function ownerOfRead(key: string): ReadOwner {
 /** The owner Dispatch's broker gives an event (`EventOwnerKey`,
  *  `packages/envoy/internal/dispatch/events/broker.go`). */
 export interface EventOwner {
-  readonly ownerKind: "issue" | "artifact" | "project" | "priority" | "access_group" | "session";
+  readonly ownerKind:
+    | "issue"
+    | "artifact"
+    | "project"
+    | "priority"
+    | "access_group"
+    | "references"
+    | "session";
   readonly ownerKey: string;
 }
 
@@ -267,9 +279,10 @@ function addressedRoute(event: EventReading): string | null {
 /** The owner the broker gives `event`, as `EventOwnerKey` does: its issue, else its document
  *  (`artifact_id`), else its project. An event of none of them is owned by its priority (the
  *  payload's `id` of `priority.updated`), its access group (the payload's `name` of
- *  `access_group.changed`), or else the session it addresses (`addressedRoute` in the route form
- *  `session:<id>`). Null where the broker gives it no owner, as a message to a role. A frame
- *  carries an empty `project` for an event of no project. */
+ *  `access_group.changed`), its references publication (the payload's `artifact_id` of
+ *  `references.published`, not the frame's document ownership), or else the session it addresses
+ *  (`addressedRoute` in the route form `session:<id>`). Null where the broker gives it no owner,
+ *  as a message to a role. A frame carries an empty `project` for an event of no project. */
 export function eventOwnerOf(event: EventReading): EventOwner | null {
   const issue = nonEmpty(event.issueKey);
   if (issue !== null) return { ownerKey: issue, ownerKind: "issue" };
@@ -284,6 +297,10 @@ export function eventOwnerOf(event: EventReading): EventOwner | null {
   if (event.eventType === "access_group.changed") {
     const name = nonEmpty(field(event.payload, "name"));
     return name === null ? null : { ownerKey: name, ownerKind: "access_group" };
+  }
+  if (event.eventType === "references.published") {
+    const artifactId = nonEmpty(field(event.payload, "artifact_id"));
+    return artifactId === null ? null : { ownerKey: artifactId, ownerKind: "references" };
   }
   const session = SESSION_ROUTE.exec(addressedRoute(event) ?? "")?.[1];
   return session === undefined ? null : { ownerKey: session, ownerKind: "session" };
@@ -344,7 +361,8 @@ export function issueOfOwnerAnswer(kind: "ask" | "artifact", answer: TabAnswer):
 /** Whether the read `key` is a read of `event`'s own issue, document, project, session or
  *  priority, with the issue `ownerIssues` places each ask and document in. A read of a session or
  *  of a priority is the event's own when it names the owner the broker gives the event
- *  (`eventOwnerOf`). */
+ *  (`eventOwnerOf`). No read belongs to a references publication: its payload's artifact id is
+ *  not frame document ownership. */
 export function isOwnersRead(key: string, event: EventReading, ownerIssues: OwnerIssues): boolean {
   const owner = ownerOfRead(key);
   if (owner.ownerKind === "list") return false;
@@ -421,7 +439,7 @@ export const BROAD_RULES: readonly BroadRule[] = [
 /** The hook-window rule, which the printed list of broad rules holds beside them. */
 export const HOOK_WINDOW_RULE = {
   reason:
-    "a hook event changes no row, so the server's answers cannot say which reads of its owner it would change: the owner is the one Dispatch's broker gives the event (its issue, else its document, else its project; else its priority, its access group or the session it addresses), and a request to a read of that owner (no route reads one access group) is counted and printed, not judged changed or unchanged, and still at most one for each shown read; a request to another owner's read or to a whole list, the roster among them, counts against the bound as in any window",
+    "a hook event changes no row, so the server's answers cannot say which reads of its owner it would change: the owner is the one Dispatch's broker gives the event (its issue, else its document, else its project; else its priority, its access group, its references publication or the session it addresses), and a request to a read of that owner (no route reads one access group or one references publication; a publication's payload artifact_id is not document ownership) is counted and printed, not judged changed or unchanged, and still at most one for each shown read; a request to another owner's read or to a whole list, the roster among them, counts against the bound as in any window",
   rule: "a window the test hook makes is judged by the owner its event names",
 } as const;
 

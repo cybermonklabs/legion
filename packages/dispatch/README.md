@@ -421,7 +421,7 @@ With `DISPATCH_TEST_HOOKS=1`, `POST /api/v1/events/_test/publish` takes `{type, 
 It accepts any type of `DISPATCH_EVENT_TYPES` and answers `{id, seq, type}`, so a browser test can make an event of a type that no single write of the harness makes.
 The event log and the live feed carry it as they carry any event of that type.
 The hook accepts a cookie, trusted header or bearer, and `actor` names the session a bearer that proves none writes as, as on every write.
-It takes exactly one of `issue` and `project`, the event's owner, or neither for `priority.updated`, `user_agent_state.updated` and the message events addressed to a session, which the server writes with no owner.
+It takes exactly one of `issue` and `project`, the event's owner, or neither for `priority.updated`, `references.published`, `user_agent_state.updated` and the message events addressed to a session, which the server writes with no owner.
 The server embeds `packages/contracts/schemas/dispatch-event-payloads.schema.json` and reads `payload` with its type's contract.
 It refuses a type outside the list with `400 EVENT_TYPE_INPUT`, an owner the type does not take with `400 EVENT_OWNER_INPUT`, a payload the contract does not read with `400 EVENT_PAYLOAD_INPUT`, which names the first place that fails, and an issue or a project that does not exist with `404 ISSUE_NOT_FOUND` or `404 PROJECT_NOT_FOUND`.
 An ask event's `id` is a uuid, and every ask event but `ask.opened` names an ask that an event of the log already opens.
@@ -456,12 +456,16 @@ Its inputs are the harness's own.
 `DATABASE_URL`, when set, is used as given:
 it must be a single `postgres://` URL whose host (its `host` query parameter when it has one, as for libpq) is `127.0.0.1`, `localhost`, `[::1]` or a Unix socket directory, and it is emptied and reseeded on every start.
 Unset, the command runs `packages/envoy/scripts/dev-postgres.sh`, which creates, starts or reuses the `dispatch-pg` container, and creates database `dispatch_local` in it once.
-That script runs the container from its pinned image, pgvector on PostgreSQL 18, the version Dispatch's tests and dev databases run;
-Dispatch's migrations need its `vector` extension.
-They also need `btree_gin`, a contrib extension that PostgreSQL includes, and a migration creates each of the two extensions.
+That script runs the container from its pinned image, pgvector on PostgreSQL 18 with `pg_textsearch` 1.5.1 preloaded.
+PostgreSQL 18 is the version Dispatch's tests and dev databases run.
+Dispatch's migrations need `vector`, `btree_gin` (a contrib extension that PostgreSQL includes) and `pg_textsearch`.
+A migration creates each of the three extensions.
+A server must load `pg_textsearch` in `shared_preload_libraries`, or its migration fails and the boot says so.
+On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
 The script refuses a `dispatch-pg` on any other image or major and prints the commands that dump its databases and restore them into a new container on the pinned image, quoted so they paste as they read.
 The harness ports (`DISPATCH_E2E_PORT`, `FAKE_ENVOY_PORT`, `PLAIN_HTTP_PORT`, `FAKE_GITHUB_PORT`, `FAKE_BROKER_PORT`) are unset unless you need a fixed one:
-unset, the OS chooses each, so two instances never collide; set, the port is used as given, and an occupied one fails with `address already in use`.
+unset, the OS chooses each, so two instances never collide.
+Set, the port is used as given, and an occupied one fails with `address already in use`.
 psql runs without `PGHOSTADDR` (`e2e/psql.ts`), and a Ctrl-C ends a psql in flight too.
 
 `DISPATCH_E2E_SPEC_ROOTS` names the roots of The Spec for the server, which `e2e/run-server.sh`
