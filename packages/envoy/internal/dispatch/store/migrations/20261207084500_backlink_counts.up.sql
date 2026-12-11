@@ -234,7 +234,7 @@ create table public.issue_backlink_counts (
   issue_key text not null,
   definition_id text not null,
   part text not null,
-  count int not null,
+  count bigint not null,
   counted_at timestamptz not null,
   first_counted_at timestamptz not null,
   generation bigint not null,
