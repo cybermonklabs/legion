@@ -320,11 +320,11 @@ var legionStatusScopes = []string{model.ScopeLegionStatus}
 //     broker-provided wait, no Retry-After is supplied.
 //   - 503 PROOF_STORE_UNAVAILABLE — Dispatch's own DPoP proof store (store.DPoPProofs) did not
 //     record the proof: it failed, or did not answer within its 2-second bound (store's
-//     proofSpendTimeout). This can happen after the broker judged the token live, so the answer
-//     names the store and never the broker. It is a 503 with Retry-After: 1 for the reason
-//     BROKER_UNAVAILABLE is: nothing was judged and nothing ran, and a client does not retry a
-//     401. Its log line, "dispatch: the DPoP proof store could not record a proof", names the
-//     failure's class alone (proofStoreFault) and never the caller's jti or htu, as the Envoy
+//     proofSpendTimeout). It always follows the broker's live answer (Verify asks the broker
+//     first), so the answer names the store and never the broker. It is a 503 with
+//     Retry-After: 1 because the request did nothing, and a client does not retry a 401. Its log
+//     line, "dispatch: the DPoP proof store could not record a proof", names the failure's
+//     class alone (proofStoreFault) and never the caller's jti or htu, as the Envoy
 //     listener logs the same failure of its own store (cmd/listener, brokerTokenReason's
 //     check_failed).
 func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
