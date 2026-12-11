@@ -528,30 +528,53 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // that needs one.
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
-// because the other process holds the lease holds a connection for that round trip too. These
-// names are leased - the document compaction, the keyed writes' maintenance sweep
-// (api.RunMaintenanceSweep, which keeps the lease name suggestion-outcomes the suggestion sweep
-// carried that work under), the reference-excerpt reconciliation, the block-index reconciliation,
-// the reference forms drain (docs.RefsFormsLease, beside the block index on a goroutine of its
-// own, one lease for its four queues), the term-statistics refresh, the GitHub webhook
-// redelivery sweep, the CI reconcile pass
-// (cireconcile.Lease), the CI verify loop (cireconcile.VerifyLease, taken only by a pass with a
-// verify request to answer, beside a reconcile pass that holds its own for minutes), the
-// architecture import, the delivery reconcile, the edit-notice sweep, the
-// document settlement resumption (docs.Service.RunSettlementResumption), the repair of closed and
-// reopened issues' asks (api.RunIssueAskRepair), the per-issue Legion facts (legionfacts.Lease, a
-// pass on each of its three feeds' wakes, one PassRetry after a pass that failed and one soon
-// after a pass whose safe horizon held an event back), one per durable for its intake's take-over
-// (delivery.consumerLease, a name each for delivery-events, delivery-jobs and the Legion state
-// intake's legion-state-events) and the server process registry's prune (processes.RunPrune), the
-// embeddings project_key fill (api.RunEmbeddingProjectKeyFill), the search items fill
-// (api.RunSearchItemsFill, lease search-items-fill), the display tree fill
-// (texttreefill.fillLease), the merge window reconcile (delivery.WindowReconcile, lease
-// merge-window-reconcile), the merge window's evaluator (mergewindow.Run, lease merge-window) and
-// R25's one-time fix of parents' statuses at boot
-// (api.RunParentStatusFixAtBoot, lease parent-status-fix) - one caller each, since each intake
-// takes its own durable's name from its own goroutine, so each of them can be inside Exclusive
-// at once. The two fills are the ones that are no loop of a cadence: the embeddings fill labels
+// because the other process holds the lease holds a connection for that round trip too.
+// Twenty-five names are leased. The thirteen timer loops also record each pass in duty_passes
+// (migration 0115), in a row per lease and period:
+//   - delivery-reconcile: the delivery reconcile.
+//   - architecture-import: the architecture import.
+//   - webhook-redelivery: the GitHub webhook redelivery sweep.
+//   - ci-reconcile: the CI reconcile pass (cireconcile.Lease), beside the redelivery sweep in
+//     what it recovers.
+//   - document-compaction: the hourly document compaction sweep
+//     (docs.Service.RunCompactionSweep), first tick at start, with or without NATS.
+//   - block-index: the block-index reconciliation.
+//   - refs-forms-store: the reference forms drain (docs.RefsFormsLease), at the block index's
+//     pace, on a goroutine of its own, one lease for its four queues and one pass of each active
+//     queue per tick.
+//   - search-term-stats: the term-statistics refresh.
+//   - issue-ask-repair: the repair of closed and reopened issues' asks (api.RunIssueAskRepair).
+//   - suggestion-outcomes: the keyed writes' maintenance sweep (api.RunMaintenanceSweep).
+//   - settlement-resumption: the document settlement resumption
+//     (docs.Service.RunSettlementResumption).
+//   - server-processes: the server process registry's prune (processes.RunPrune).
+//   - text-tree-fill: the display tree fill (texttreefill.Run, texttreefill.fillLease).
+//
+// The three leased woken loops bring those loops' names to sixteen:
+//   - reference-excerpts: the reference-excerpt reconciliation.
+//   - edit-notices: the edit-notice sweep.
+//   - legion-facts: the per-issue Legion facts (legionfacts.Lease), a pass on its feeds' wakes,
+//     one PassRetry after a pass that failed and one soon after a pass whose safe horizon held an
+//     event back.
+//
+// The other leased names are:
+//   - ci-verify: the CI verify loop (cireconcile.VerifyLease), taken only by a pass that lists a
+//     request to answer, beside a reconcile pass that holds its own for minutes.
+//   - delivery-consumer-delivery-events, delivery-consumer-delivery-jobs and
+//     delivery-consumer-legion-state-events: one per durable for its intake's take-over
+//     (delivery.consumerLease), the two delivery durables and the Legion state intake's
+//     legion-state-events.
+//   - embeddings-project-key-fill: the embeddings project_key fill
+//     (api.RunEmbeddingProjectKeyFill).
+//   - search-items-fill: the search items fill (api.RunSearchItemsFill).
+//   - parent-status-fix: the boot's one-time fix of parents' statuses
+//     (api.RunParentStatusFixAtBoot).
+//   - merge-window-reconcile: the merge window reconcile (delivery.WindowReconcile).
+//   - merge-window: the merge window's evaluator (mergewindow.Run).
+//
+// Each name has one caller; each intake takes its own durable's name from its own goroutine,
+// so each of them can be inside Exclusive at once.
+// The two fills are the ones that are no loop of a cadence: the embeddings fill labels
 // in a single pass of one to two hours and the search items fill writes the row of every
 // searchable item in a single pass, each holds its connection for the whole of its pass, tries
 // for its lease again every five minutes while another process makes that pass, and gives the
