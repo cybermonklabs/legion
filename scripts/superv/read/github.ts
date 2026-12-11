@@ -163,7 +163,7 @@ export async function readPrs(reader: Pick<GithubReader, 'graphql'>, repo: strin
   return [...found.values()].map(pr => ({repo,number:pr.number,headRefName:pr.headRefName,body:pr.body,openedAt:pr.createdAt,updatedAt:pr.updatedAt,state:pr.state,mergedAt:pr.mergedAt,closedAt:pr.closedAt}));
 }
 
-export async function readHeads(reader: Pick<GithubReader,'graphql'>, pr: PullRequest, transcriptPushes: {sha: string; at: string}[] = [], db?:Store) {
+export async function readHeads(reader: Pick<GithubReader,'graphql'>, pr: PullRequest, transcriptPushes: {sha: string; at: string}[] = [], db?:Store, unresolvedPushes = 0) {
   const [owner,name] = repository(pr.repo);
   const vars = {owner,name,number:pr.number};
   const scope=JSON.stringify([pr.repo,pr.number,pr.updatedAt ?? null,pr.state ?? null]);
@@ -178,16 +178,22 @@ export async function readHeads(reader: Pick<GithubReader,'graphql'>, pr: PullRe
   }
   const shas = new Set<string>();
   const forcePushes: {sha:string;createdAt:string}[] = [];
+  let commitCount=0;
+  let totalCount=0;
   let cursor: string | null = null;
   do {
-    const data: {repository:{pullRequest:{commits:Page<{commit:{oid:string}}>}}} = await load('pr-commits',2,
-      `query($owner:String!,$name:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){commits(first:100,after:$cursor){nodes{commit{oid}} pageInfo{hasNextPage endCursor}}}} rateLimit{cost}}`,
+    const data: {repository:{pullRequest:{commits:Page<{commit:{oid:string}}> & {totalCount:number}}}} = await load('pr-commits',2,
+      `query($owner:String!,$name:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){commits(first:100,after:$cursor){totalCount nodes{commit{oid}} pageInfo{hasNextPage endCursor}}}} rateLimit{cost}}`,
       {...vars,cursor});
     const page = data.repository.pullRequest.commits;
+    if (!Number.isInteger(page.totalCount) || page.totalCount < 0) throw new Error('GitHub commits returned no total count');
+    totalCount=page.totalCount;
+    commitCount+=page.nodes.length;
     for (const node of page.nodes) shas.add(node.commit.oid);
     cursor = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
     if (page.pageInfo.hasNextPage && !cursor) throw new Error('GitHub commits returned no next cursor');
   } while (cursor);
+  if (commitCount < totalCount && (unresolvedPushes > 0 || transcriptPushes.length === 0)) throw new Error(`GitHub commits truncated: ${unresolvedPushes} unresolved push(es)${transcriptPushes.length ? '' : ', no transcript push evidence'}; CI settlement unknown`);
   do {
     const data = await load<{repository:{pullRequest:{timelineItems:Page<TimelineEvent>}}}>('pr-force-pushes',2,
       `query($owner:String!,$name:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){timelineItems(first:100,after:$cursor,itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT]){nodes{... on HeadRefForcePushedEvent{createdAt afterCommit{oid}}} pageInfo{hasNextPage endCursor}}}} rateLimit{cost}}`,
@@ -200,6 +206,33 @@ export async function readHeads(reader: Pick<GithubReader,'graphql'>, pr: PullRe
     cursor = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
     if (page.pageInfo.hasNextPage && !cursor) throw new Error('GitHub timeline returned no next cursor');
   } while (cursor);
+  const resolvedPushes:{sha:string;at:string}[] = [];
+  const resolved=new Map<string,string>();
+  for (const push of transcriptPushes) {
+    const prefix=push.sha.toLowerCase();
+    if (!/^[0-9a-f]{7,40}$/.test(prefix)) throw new Error(`GitHub cannot resolve pushed head ${push.sha}; CI settlement unknown`);
+    let sha=prefix;
+    if (prefix.length < 40) {
+      let oid=resolved.get(prefix);
+      if (!oid) {
+        try {
+          const data=await load<{repository:{object:{oid:string} | null}}>('resolve-push',2,
+            `query($owner:String!,$name:String!,$expression:String!){repository(owner:$owner,name:$name){object(expression:$expression){... on Commit{oid}}} rateLimit{cost}}`,
+            {owner,name,expression:prefix}, value => !!value.repository.object?.oid);
+          oid=data.repository.object?.oid?.toLowerCase();
+        } catch (error) {
+          if (error instanceof GithubBudgetError) throw error;
+          throw new Error(`GitHub cannot resolve pushed head ${prefix}; CI settlement unknown: ${error}`);
+        }
+        if (!oid || !/^[0-9a-f]{40}$/.test(oid) || !oid.startsWith(prefix)) throw new Error(`GitHub cannot resolve pushed head ${prefix}; CI settlement unknown`);
+        resolved.set(prefix,oid);
+      }
+      sha=oid;
+    }
+    shas.add(sha);
+    resolvedPushes.push({sha,at:push.at});
+  }
+  const pushedShas=new Set(resolvedPushes.map(push => push.sha));
   const commits: HeadResponse['commits'] = [];
   for (const sha of shas) {
     const cached=cache?.query<{data:string},[string,string]>('SELECT data FROM head_checkpoint WHERE scope=? AND sha=?').get(scope,sha);
@@ -209,7 +242,7 @@ export async function readHeads(reader: Pick<GithubReader,'graphql'>, pr: PullRe
       const data = await load<{repository:{object:{checkSuites:Page<GhSuite>} | null}}>('check-suites',2,
         `query($owner:String!,$name:String!,$oid:GitObjectID!,$cursor:String){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{checkSuites(first:100,after:$cursor){nodes{id createdAt status conclusion} pageInfo{hasNextPage endCursor}}}}} rateLimit{cost}}`,
         {owner,name,oid:sha,cursor}, value => value.repository.object !== null && (value.repository.object.checkSuites.nodes.length > 0 || pr.state === 'MERGED' || pr.state === 'CLOSED') && value.repository.object.checkSuites.nodes.every(suite => suite.status === 'COMPLETED'));
-      if (!data.repository.object) throw new Error(`GitHub cannot read commit ${sha}`);
+      if (!data.repository.object) throw new Error(pushedShas.has(sha) ? `GitHub cannot read pushed head ${sha}; CI settlement unknown` : `GitHub cannot read commit ${sha}`);
       const page = data.repository.object.checkSuites;
       for (const suite of page.nodes) {
         const saved=cache?.query<{data:string},[string]>('SELECT data FROM suite_checkpoint WHERE id=?').get(suite.id);
@@ -236,5 +269,5 @@ export async function readHeads(reader: Pick<GithubReader,'graphql'>, pr: PullRe
     if (cache && suites.every(suite => suite.status === 'COMPLETED') && (suites.length > 0 || pr.state === 'MERGED' || pr.state === 'CLOSED')) cache.query('INSERT OR REPLACE INTO head_checkpoint(scope,sha,data) VALUES(?,?,?)').run(scope,sha,JSON.stringify(suites));
     commits.push({sha,suites});
   }
-  return headsFromResponse({commits,forcePushes},transcriptPushes);
+  return headsFromResponse({commits,forcePushes},resolvedPushes);
 }

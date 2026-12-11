@@ -82,7 +82,7 @@ test('resumes a pull request after the budget ends without repeating successful 
     if (key === 'check-runs:suite-two' && exhausted) throw new GithubBudgetError();
     successes.push(key);
     const pageInfo={hasNextPage:false,endCursor:null};
-    const value=kind === 'pr-commits' ? {repository:{pullRequest:{commits:{nodes:[{commit:{oid:'sha-one'}}],pageInfo}}}}
+    const value=kind === 'pr-commits' ? {repository:{pullRequest:{commits:{nodes:[{commit:{oid:'sha-one'}}],totalCount:1,pageInfo}}}}
       : kind === 'pr-force-pushes' ? {repository:{pullRequest:{timelineItems:{nodes:[],pageInfo}}}}
       : kind === 'check-suites' ? {repository:{object:{checkSuites:{nodes:[
         {id:'suite-one',createdAt:'2026-12-01T00:00:00Z',status:'COMPLETED',conclusion:'SUCCESS'},
@@ -142,4 +142,83 @@ test('the default GitHub executor refuses network access under the test runner',
   const reader=new GithubReader(db);
   await expect(reader.graphql('test',1,'query { rateLimit { cost } }',{},'example/app')).rejects.toThrow('real GitHub call in a test');
   db.close();
+});
+
+test('recovers a transcript-only head beyond the 250 commit connection cap', async () => {
+  const db=openStore(':memory:');
+  const pageInfo={hasNextPage:false,endCursor:null};
+  const recovered='abcdef1234567890abcdef1234567890abcdef12';
+  const repos:string[]=[];
+  const reader={graphql:async <T>(kind:string,_estimate:number,query:string,vars:Record<string,string | number | null>,repo?:string):Promise<T> => {
+    repos.push(repo ?? '');
+    if (kind === 'pr-commits') {
+      if (!query.includes('totalCount')) throw new Error('missing totalCount');
+      const start=vars.cursor === null ? 0 : vars.cursor === '100' ? 100 : 200;
+      const count=start === 200 ? 50 : 100;
+      return {repository:{pullRequest:{commits:{nodes:Array.from({length:count},(_,i) => ({commit:{oid:(start+i).toString(16).padStart(40,'0')}})),totalCount:251,pageInfo:{hasNextPage:start < 200,endCursor:start < 200 ? String(start+100) : null}}}}} as T;
+    }
+    if (kind === 'pr-force-pushes') return {repository:{pullRequest:{timelineItems:{nodes:[],pageInfo}}}} as T;
+    if (kind === 'resolve-push') return {repository:{object:{oid:recovered}}} as T;
+    if (kind === 'check-suites') return {repository:{object:{checkSuites:{nodes:vars.oid === recovered ? [{id:'recovered-suite',createdAt:'2026-12-10T00:01:00Z',status:'COMPLETED',conclusion:'SUCCESS'}] : [],pageInfo}}}} as T;
+    if (kind === 'check-runs') return {node:{checkRuns:{nodes:[{completedAt:'2026-12-10T00:05:00Z'}],pageInfo}}} as T;
+    throw new Error(`unexpected ${kind}`);
+  }};
+  const pr={repo:'example/fork',number:42,headRefName:'legion/ACME-1',body:'',openedAt:'2026-12-01T00:00:00Z',mergedAt:null,closedAt:null,updatedAt:'2026-12-10T00:00:00Z',state:'OPEN'};
+  const heads=await readHeads(reader,pr,[{sha:'abcdef123456',at:'2026-12-10T00:00:00Z'}],db);
+  expect(heads.find(head => head.sha === recovered)).toMatchObject({pushed_at:'2026-12-10T00:00:00Z',checks_state:'complete',conclusion:'SUCCESS'});
+  expect(repos.every(repo => repo === 'example/fork')).toBe(true);
+  db.close();
+});
+
+test('a truncated commit connection with an unresolved push refuses a partial CI result', async () => {
+  const pageInfo={hasNextPage:false,endCursor:null};
+  const reader={graphql:async <T>(kind:string):Promise<T> => {
+    if (kind === 'pr-commits') return {repository:{pullRequest:{commits:{nodes:[{commit:{oid:'a'.repeat(40)}}],totalCount:2,pageInfo}}}} as T;
+    throw new Error(`unexpected ${kind}`);
+  }};
+  const pr={repo:'example/app',number:42,headRefName:'legion/ACME-1',body:'',openedAt:'2026-12-01T00:00:00Z',mergedAt:null,closedAt:null};
+  await expect(readHeads(reader,pr,[],undefined,1)).rejects.toThrow('unresolved push');
+});
+
+test('an abbreviated transcript head that GitHub cannot resolve is unknown', async () => {
+  const pageInfo={hasNextPage:false,endCursor:null};
+  const reader={graphql:async <T>(kind:string):Promise<T> => {
+    if (kind === 'pr-commits') return {repository:{pullRequest:{commits:{nodes:[{commit:{oid:'a'.repeat(40)}}],totalCount:2,pageInfo}}}} as T;
+    if (kind === 'pr-force-pushes') return {repository:{pullRequest:{timelineItems:{nodes:[],pageInfo}}}} as T;
+    if (kind === 'resolve-push') return {repository:{object:null}} as T;
+    throw new Error(`unexpected ${kind}`);
+  }};
+  const pr={repo:'example/app',number:42,headRefName:'legion/ACME-1',body:'',openedAt:'2026-12-01T00:00:00Z',mergedAt:null,closedAt:null};
+  await expect(readHeads(reader,pr,[{sha:'abcdef1',at:'2026-12-10T00:00:00Z'}])).rejects.toThrow('cannot resolve pushed head');
+});
+
+test('an ambiguous abbreviated pushed head reports an unknown settlement', async () => {
+  const pageInfo={hasNextPage:false,endCursor:null};
+  const reader={graphql:async <T>(kind:string):Promise<T> => {
+    if (kind === 'pr-commits') return {repository:{pullRequest:{commits:{nodes:[],totalCount:1,pageInfo}}}} as T;
+    if (kind === 'pr-force-pushes') return {repository:{pullRequest:{timelineItems:{nodes:[],pageInfo}}}} as T;
+    if (kind === 'resolve-push') throw new Error('ambiguous object name');
+    throw new Error(`unexpected ${kind}`);
+  }};
+  const pr={repo:'example/app',number:42,headRefName:'legion/ACME-1',body:'',openedAt:'2026-12-01T00:00:00Z',mergedAt:null,closedAt:null};
+  await expect(readHeads(reader,pr,[{sha:'abcdef1',at:'2026-12-10T00:00:00Z'}])).rejects.toThrow('cannot resolve pushed head abcdef1');
+});
+
+test('a recovered full pushed head that GitHub cannot read leaves CI unknown', async () => {
+  const pageInfo={hasNextPage:false,endCursor:null};
+  const missing='abcdef1234567890abcdef1234567890abcdef12';
+  const reader={graphql:async <T>(kind:string):Promise<T> => {
+    if (kind === 'pr-commits') return {repository:{pullRequest:{commits:{nodes:[],totalCount:1,pageInfo}}}} as T;
+    if (kind === 'pr-force-pushes') return {repository:{pullRequest:{timelineItems:{nodes:[],pageInfo}}}} as T;
+    if (kind === 'check-suites') return {repository:{object:null}} as T;
+    throw new Error(`unexpected ${kind}`);
+  }};
+  const pr={repo:'example/app',number:42,headRefName:'legion/ACME-1',body:'',openedAt:'2026-12-01T00:00:00Z',mergedAt:null,closedAt:null};
+  await expect(readHeads(reader,pr,[{sha:missing,at:'2026-12-10T00:00:00Z'}])).rejects.toThrow('cannot read pushed head');
+});
+
+test('a truncated commit connection with no transcript push evidence is unknown', async () => {
+  const reader={graphql:async <T>() => ({repository:{pullRequest:{commits:{totalCount:251,nodes:Array.from({length:250},(_,n)=>({commit:{oid:n.toString(16).padStart(40,'0')}})),pageInfo:{hasNextPage:false,endCursor:null}}}}} as T)};
+  const pr={repo:'example/app',number:42,headRefName:'legion/ACME-1',body:'',openedAt:'2026-12-01T00:00:00Z',mergedAt:null,closedAt:null,updatedAt:'2026-12-01T00:00:00Z',state:'OPEN'};
+  await expect(readHeads(reader,pr,[],undefined,0)).rejects.toThrow('CI settlement unknown');
 });
