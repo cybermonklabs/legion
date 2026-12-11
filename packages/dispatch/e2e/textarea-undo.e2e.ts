@@ -1062,12 +1062,17 @@ for (const box of ["comment", "agent live composer"] as const) {
         { by: "press", keys: "End" },
         {
           keys: "Z",
-          until: async () => {
-            await settled((within) => expect(list.getByRole("option")).toHaveCount(0, within));
-            await settled((within) =>
-              expect(list.getByTestId("ref-picker-empty")).toBeVisible(within)
-            );
-          },
+          // The note in place of the last row, read in one look so the wait between `Z` and `e`
+          // costs one round trip once the page shows it.
+          until: () =>
+            settled((within) =>
+              expect(
+                list.filter({
+                  has: page.getByTestId("ref-picker-empty"),
+                  hasNot: page.getByRole("option"),
+                })
+              ).toBeVisible(within)
+            ),
         },
         { keys: "e" },
       ]);
