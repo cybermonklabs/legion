@@ -123,9 +123,10 @@ type Probe struct {
 	// ctx is what the sends and the control's calls run under: Run's context once it runs.
 	ctx context.Context
 
-	// passes serializes the registration passes, the start's, each heartbeat's and each retry's,
-	// so the role is never claimed twice and each session's registration is kept in the order the
-	// passes ran. A pass holds it across its calls to the listener, which mu it never holds across.
+	// passes serializes the start's, each heartbeat's and each retry's registration pass with
+	// ReleaseRole and ClaimRole, so an earlier claim cannot land after a successful release.
+	// Each operation holds it across its state changes and listener calls, and takes it before
+	// mu. No operation holds mu across a listener call.
 	passes sync.Mutex
 	// afterRetry arms a session's retry: it calls fire once delay has passed on the real clock,
 	// which the probe's clock never drives. It is time.AfterFunc's, unless a test captures each

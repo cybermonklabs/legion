@@ -65,6 +65,9 @@ type stubListener struct {
 	standing      *listenerwire.RoleSetRequest
 	lookups       int
 	during        func(path int, text string)
+	// These hooks hold a request before it changes the standing claim, with mu released.
+	beforeClaim   func()
+	beforeRelease func()
 }
 
 func newStubListener(t *testing.T) *stubListener {
@@ -99,6 +102,12 @@ func newStubListener(t *testing.T) *stubListener {
 			if json.NewDecoder(r.Body).Decode(&body) != nil {
 				http.Error(w, "unreadable role claim", http.StatusBadRequest)
 				return
+			}
+			stub.mu.Lock()
+			before := stub.beforeClaim
+			stub.mu.Unlock()
+			if before != nil {
+				before()
 			}
 			stub.mu.Lock()
 			stub.claims = append(stub.claims, body)
@@ -155,6 +164,12 @@ func newStubListener(t *testing.T) *stubListener {
 			if json.NewDecoder(r.Body).Decode(&body) != nil {
 				http.Error(w, "unreadable", http.StatusBadRequest)
 				return
+			}
+			stub.mu.Lock()
+			before := stub.beforeRelease
+			stub.mu.Unlock()
+			if before != nil {
+				before()
 			}
 			stub.mu.Lock()
 			stub.released = append(stub.released, body)
