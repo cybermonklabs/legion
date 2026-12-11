@@ -866,6 +866,49 @@ what that entry lacks, so a run that stays on an earlier commit's objects costs 
 fetch. ci-caches.yaml's fills run one at a time, so there no entry is newer than the kept one and
 the same mode deletes every other.
 
+## A Bazel job's host go is Bazel's Go SDK
+
+A job that runs `.github/actions/setup-bazel` and runs a host `go` gives setup-bazel
+`host-go: 'true'` and runs no actions/setup-go. Each such job runs the host go: bazel-test's step
+"Keep each Go test target's test2json events" runs `go tool test2json` on the log of every Go
+test it executed, setup-bazel's `export-go-env` runs `go env`, Go tests that run `go` find it on
+the PATH `.bazelrc` passes them (`test --test_env=PATH`), the ceiling step's
+`pg-connection-ceiling.sh` runs `go run`, and some jobs run go or gofmt in steps of their own.
+
+The host go is the Go SDK Bazel already uses. rules_go's go_sdk extension takes its version from
+go.work (MODULE.bazel's `go_sdk.from_file`) and fetches that go.dev archive, whose sha256
+MODULE.bazel.lock's facts hold, into Bazel's output base, from the repository cache setup-bazel
+restores first. `.github/actions/setup-bazel/host-go.sh` asks Bazel for rules_go's
+go_bin_for_host target (`@rules_go//go/tools/go_bin_runner:go_bin_for_host`, the go of the
+toolchain resolved for the host, which `bazel run @rules_go//go` runs), a query that fetches the
+SDK and builds nothing, and then does what setup-go does: GOTOOLCHAIN=local for the job, the SDK's
+bin and the GOPATH bin first on PATH, and the version as the output go-version, the string
+setup-go's output of that name gives. A query that names no go, a go that is not one, or a go of
+another version than go.work's fails the step by name (`host-go.test.sh` holds each case).
+
+Why: Go 1.27.3 is in no hosted runner's tool cache, so setup-go downloaded and unpacked the whole
+toolchain in every job, 8 s at the median and 35 s in lint on arm64: in the 24 hours from
+2026-12-10T16:30Z, 6,376 runner-minutes across 43,889 jobs. A job whose tests build Go under
+Bazel unpacks the same SDK for its first build anyway, so there the host go costs Bazel's query
+and no second download.
+
+What it changes for the Go families: nothing in their keys. Such a job gives its setup-bazel step
+the id setup-go, so each key line that names `steps.setup-go.outputs.go-version` reads the same in
+the job as in the fill that still runs setup-go, and the version is the same string, so the job
+restores the entry its fill saved. Go keys a compile on the compiler's own build
+ID and hides GOROOT for a package of the standard library (cmd/go/internal/work/exec.go,
+buildActionID), and the two Go installs are one archive, so a restored object is a hit; a link's
+key holds GOROOT (linkActionID), so a binary the fill linked under setup-go's GOROOT is linked
+again, from the restored objects, in the job.
+
+A job that runs no setup-bazel keeps setup-go: envoy-go's and envoy-go-race-docs' legs, the
+formal-models jobs, envoy-e2e-local, envoy-go-build's readme-guard job, the binaries and ask-card
+jobs of dispatch-browser.yaml, and the jobs of ci-caches.yaml, cache-sweep.yaml, cache-upload.yaml,
+ci-proof-reader.yaml, ci-results.yaml, codeql.yaml, dispatch-browser-nightly.yaml,
+dispatch-grant-backfill.yaml, e2e.yaml and the release workflows. So does envoy-go-build's own
+job, whose architecture-check and spec-check actions set their own Go up for the other
+repositories that use them, and whose pooled go steps start before its Bazel setup.
+
 ## The Bazel caches
 
 Every job of ci.yaml that runs Bazel sets it up through `.github/actions/setup-bazel`, which configures a repository cache (`--repository_cache`) at `/tmp/legion-bazel/repository-cache` and a disk cache (`--disk_cache`) at `/tmp/legion-bazel/disk-cache` and restores both from the Actions cache.

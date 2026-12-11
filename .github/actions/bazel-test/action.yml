@@ -350,7 +350,7 @@ runs:
             [ -n "$module" ] || continue
             path=$(awk '$1 == "module" { print $2; exit }' "$GITHUB_WORKSPACE/$module/go.mod")
             if ! command -v go > /dev/null; then
-              echo "::error::bazel-test: converting $label/test.log requires go on PATH. Run actions/setup-go before bazel-test." >&2
+              echo "::error::bazel-test: converting $label/test.log requires go on PATH. Give the job's setup-bazel step host-go: 'true' (or run actions/setup-go) before bazel-test." >&2
               exit 1
             fi
             file="bazel-$UNIT-$LEG-${package//\//-}-$name-$run-$shard-$attempt.jsonl"

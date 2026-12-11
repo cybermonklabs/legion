@@ -1267,8 +1267,8 @@ filegroup(
 )
 
 # The workspace files go list reads, for the tests that run it (textcheck_go_list_test,
-# textcheck_claims_walk_test and claimwalk_go_list_test), and the worker image's build, which
-# copies them.
+# textcheck_claims_walk_test and claimwalk_go_list_test), the worker image's build, which
+# copies them, and the steps of //.github/ci/jobs: setup-bazel's host go reads go.work's version.
 # keep
 exports_files(
     [

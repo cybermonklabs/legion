@@ -296,7 +296,8 @@ The formal-models deep fuzz legs can save one on main. dispatch-two-builds resto
 earlier Dispatch builds it runs (ci-job-dispatch-two-builds.yaml) and builds one on a miss;
 ci-caches.yaml's dispatch-builds job fills both on main (the two-build section below says why).
 setup-go caches nothing here (`cache: false` on every step, the two check actions'
-included). The jobs that cache Go restore, in steps of their own, one of the families below with
+included), and setup-bazel's host go, which a Bazel job takes in its place, brings no module or
+build cache either (.github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk). The jobs that cache Go restore, in steps of their own, one of the families below with
 actions/cache/restore: go-daemon (typecheck, daemon-go, plugin-pack — which compiles internal/daemon's
 test binary with no race detector — step-models-chain, which compiles that
 package's test binary under the `e2e` tag, and pi-legion; the test job restored
@@ -328,8 +329,10 @@ go-envoy-test entry, which the other envoy jobs download), go-envoy-infra (envoy
 and envoy-infra-go) and go-notices (lint's notices step). Every family but go-docs is filled by
 .github/workflows/ci-caches.yaml, which builds those sets on a push to main and saves them;
 go-docs stays with docs-pages.yaml, which saves it on that same push. Each family is kept per
-runner architecture, keyed on the runner's architecture and on the Go version its job's
-setup-go installed: a build cache holds the objects of the architecture that compiled them, so
+runner architecture, keyed on the runner's architecture and on the Go version of its job's
+host go (setup-go's go-version output; a job whose host go is Bazel's Go SDK gives its setup-bazel
+step the id setup-go, whose go-version output is the same string for the same Go, so the key's text
+is one in a fill and a reader): a build cache holds the objects of the architecture that compiled them, so
 an entry an x86_64 runner filled would give a job on ubuntu-24.04-arm its modules and none of
 its objects, so each family is filled on every runner one of its jobs runs on.
 go-notices puts the architecture before the OS in its key and the other families put it after:
@@ -1424,7 +1427,7 @@ holds the arm's text once, so the rename of the arm alone fails the citation, wh
 of its usage line would not.
 
 No file outside .github is read for its citations.
-The check runs in the lint job, which every pull request and merge group runs, since a rename can be in any file of the repository, after the job's setup-go and its bun install, which its scanners need.
+The check runs in the lint job, which every pull request and merge group runs, since a rename can be in any file of the repository, after the job's setup-bazel, whose Go SDK is the job's host go, and its bun install, which its scanners need.
 The TypeScript scanner's bun run resolves typescript from this repository, where the scanner stands: in CI from the node_modules that the lint job's bun install --frozen-lockfile fills from bun.lock.
 A local run with no node_modules does not fail on that: Bun installs typescript itself into its own cache, at the version the root package.json and bun.lock give.
 
@@ -2126,7 +2129,7 @@ It reads `go env GOVERSION` in a private staging directory outside the repositor
 An empty result reaches the explicit `::error` guard even when `go env` fails, before the step constructs a cache key or installs anything.
 It uses `$RUNNER_TEMP/quality-cache/golangci-lint-<version>-<goversion>`, the report's release and Go toolchain key (`tools/quality/internal/tools/golangci.go#golangciInstall`).
 It runs `go install` with the same staging directory and Go settings on every run of the step.
-`go install` of a package at a version builds it with the Go `setup-go` installed, in module mode outside the workspace, so it reads no file of this repository.
+`go install` of a package at a version builds it with the job's host Go, the Go SDK setup-bazel puts on PATH, in module mode outside the workspace, so it reads no file of this repository.
 The step removes the old directory at that key and renames the completed staging directory into place, so no partial binary appears there.
 The report reuses this compatible binary through its default cache (`tools/quality/internal/run/env.go#DefaultCache`) and installs it only where no binary is there, without a release-only fallback, so a pull-request run builds golangci-lint once.
 
@@ -3575,7 +3578,7 @@ says why).
 ## Why the two-builds jobs restore go-envoy-test
 
 Both jobs of ci-job-dispatch-two-builds.yaml restore go-envoy-test and save nothing, as
-dispatch-browser.yaml's multiprocess job does. setup-go's own cache is off,
+dispatch-browser.yaml's multiprocess job does. Their host go, Bazel's Go SDK, brings no cache,
 so without a restore their Go steps start on an empty module cache and an empty build cache.
 When the two earlier builds come out of their own cache entries, the ceiling step's
 `go run ./internal/dispatch/store/cmd/connections` and the twobuild test step are the first
@@ -3609,7 +3612,7 @@ included, which the fill deletes.
 ci-job-dispatch-memory.yaml's second job, dispatch-memory-cistore, which has no database, restores
 none: it runs no ceiling step.
 Bazel's caches hold the CI store's memory-test binary, built under `--config=memory`.
-The job installs host Go for `go tool test2json`, not for its test build.
+The job takes a host Go (setup-bazel's host-go) for `go tool test2json`, not for its test build.
 envoy-session-stall restores go-envoy, 192 MiB in 1 to 4 s, after which its ceiling step
 downloaded 9 modules and its tests 2 and none, fewer seconds than go-envoy-test's larger download
 would add, so it keeps go-envoy; envoy-go-race-docs, which kept go-envoy for the same reason,

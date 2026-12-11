@@ -118,15 +118,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # All three modules pin the same Go in their go.mod, so one install serves the three
-      # directories below; packages/envoy's is the one this reads.
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-      - name: Set up Bazel
+      # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
+      - id: setup-go
+        name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: text-checks
@@ -134,6 +128,7 @@ jobs:
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
+          host-go: 'true'
       # legion-carry's TestASignalEndsTheCommandThroughItsDeferredCalls
       # (//tools/moves/cmd/legion-carry:legion-carry_test) builds the command with the host go and
       # GOPROXY=off, so every module that build reads must already be in the module cache. This step

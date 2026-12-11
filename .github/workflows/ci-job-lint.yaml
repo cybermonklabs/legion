@@ -373,19 +373,25 @@ jobs:
           export -f pooled_quality_class_census
           .github/scripts/harness-pool.sh start quality-class-census bash -e -c pooled_quality_class_census
 
-      # No setup-go cache: gofmt needs none, nor does the citation check's go run of its scanner,
-      # which compiles only standard-library packages (4 s from an empty build cache, measured on
-      # a development machine), and the notices step below keeps its own (go-notices, the restore
-      # right after this step), keyed on the Go version this installs, which the release-path
-      # check reads too. A plain step, as the restore is: each pooled command below that runs go
-      # takes the PATH this step leaves.
+      # Bazel's Go SDK is the host go of every pooled command below that runs go (gofmt, the
+      # citation check's go run of its scanner, the notices and release-path checks, the module
+      # boundary and the quality report), so Bazel is set up before they are queued; each takes the
+      # PATH this step leaves. No Go cache here: gofmt needs none, nor does the citation scanner,
+      # which compiles only standard-library packages, and the notices step keeps its own
+      # (go-notices, the restore right after this step), keyed on the Go version this step gives,
+      # which the release-path check reads too. check-image-trigger-paths.sh and each step from it
+      # to the waits run bazel, which one Bazel server runs one command at a time, so they run one
+      # after another while the pools work.
+      # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
       - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
         with:
-          go-version-file: packages/daemon/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
+          job: lint
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          host-go: 'true'
 
       # The notices step below builds go-licenses and loads every release binary's modules. It
       # keeps them in a cache family of its own, go-notices, which ci-caches.yaml fills again from
@@ -574,18 +580,6 @@ jobs:
           # names, else the merge base of its branch with main (.github/scripts/edited-migrations-base.sh).
           BASE: ${{ fromJSON(inputs.ci-ok-changes).outputs.base }}
         run: HARNESS_POOL_DIR="$RUNNER_TEMP/harness-pool/quality" .github/scripts/harness-pool.sh start --minutes 15 quality-report bash -c 'tools/quality/cmd/quality/quality report --repo "$RUNNER_TEMP/quality-head" ${BASE:+--base "$BASE"} --out "$RUNNER_TEMP/quality" --summary "$GITHUB_STEP_SUMMARY" --job-timeout "${JOB_TIMEOUT_MINUTES}m"'
-
-      # check-image-trigger-paths.sh queries Bazel for each gated image build's image target. Bazel
-      # is set up after every pooled command is queued, the quality report's included: each step
-      # from here to the waits runs bazel, which one Bazel server runs one command at a time, so
-      # they run one after another while the pools work.
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: lint
-          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
-          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
 
       - name: Check image triggers cover every image input
         run: .github/scripts/check-image-trigger-paths.sh

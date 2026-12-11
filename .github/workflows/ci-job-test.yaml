@@ -256,14 +256,17 @@ jobs:
         run: python3 -m unittest -v pg_test stream_test measure_test quality_set_test quality_run_test quality_score_test quality_judge_test quality_outcome_test quality_gate_test quality_candidates_test dispatch_read_test
         working-directory: scripts/search-measure
 
-      # Native fixture builds use this Go toolchain.
+      # Bazel for the selector harnesses below (the replacement selector and the shared workflow and
+      # cache rules, run whole; this setup executes no deferred Bazel port), and its Go SDK as the
+      # host go every harness from here on builds its native fixtures with.
+      # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
       - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        name: Set up Bazel for the selector harnesses
+        uses: ./.github/actions/setup-bazel
         with:
-          go-version-file: packages/daemon/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
+          restore-disk-cache: 'false'
+          export-go-env: 'true'
+          host-go: 'true'
       - name: Test the red-at-base tool (a scratch repository)
         run: .github/scripts/harness-pool.sh start scripts/red-at-base.test.sh bash scripts/red-at-base.test.sh
       - name: Test the build cache prune of the cache fills
@@ -276,6 +279,8 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/go-cpu.test.sh .github/scripts/go-cpu.test.sh
       - name: Test setup-bazel's remote cache with owned stand-in processes
         run: .github/scripts/harness-pool.sh start .github/actions/setup-bazel/remote-cache.test.sh .github/actions/setup-bazel/remote-cache.test.sh
+      - name: Test setup-bazel's host go with a stand-in Bazel and Go SDK
+        run: .github/scripts/harness-pool.sh start .github/actions/setup-bazel/host-go.test.sh .github/actions/setup-bazel/host-go.test.sh
       - name: Test the legion release path check and the legion build it asks
         run: |
           .github/scripts/harness-pool.sh start .github/scripts/check-legion-release-paths.test.sh .github/scripts/check-legion-release-paths.test.sh
@@ -285,13 +290,6 @@ jobs:
       - name: Check that every checksum a download in the root or the envoy workspace needs is committed
         run: .github/scripts/check-go-work-sum.sh
 
-      # These regression suites test the replacement selector and shared workflow/cache rules.
-      # They run whole; this setup does not execute any deferred Bazel port.
-      - name: Set up Bazel for the selector harnesses
-        uses: ./.github/actions/setup-bazel
-        with:
-          restore-disk-cache: 'false'
-          export-go-env: 'true'
       - name: Test the workflow rules
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-workflow-rules.test.sh .github/scripts/ci-workflow-rules.test.sh
       - name: Test fetching main's history

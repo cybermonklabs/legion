@@ -16,8 +16,8 @@ bun.lock, which check-playwright-version.sh and the tree-wide scans read; on a m
 step finds main's commit under the group and fetches it; and the fetch step fetches each base commit
 the daemon API contract check, ShellCheck and the quality report compare with that the checkout
 lacks. Those two steps are the job's only fetches with a depth, and they run one after the other, so
-no pooled command fetches with a depth. Four are queued after setup-go and the `go-notices` restore,
-since every command that runs `go` takes the PATH and cache they leave. The daemon API contract
+no pooled command fetches with a depth. Four are queued after setup-bazel, whose Go SDK is the job's host go, and the
+`go-notices` restore, since every command that runs `go` takes the PATH and cache they leave. The daemon API contract
 check and ShellCheck share one pooled command: the contract check runs only while `JOB_STATUS` is
 `success`, then ShellCheck whatever the contract check did, and the command fails when either
 failed.

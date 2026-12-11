@@ -36,6 +36,11 @@ description: >-
   misses or fails runs the action on the runner; an output of a cache hit that a later action needs
   and cannot download makes Bazel run the command again, up to 5 times by its default, and then
   fail it (.github/ci-notes/ci-caches.md#the-remote-cache).
+
+  Where `host-go` is 'true', it then makes the Go SDK Bazel uses the job's host `go`, as
+  actions/setup-go would and in its place: the go.dev archive of the version go.work names, which
+  Bazel fetches from the repository cache restored above (host-go.sh says how, and
+  .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk why).
 inputs:
   job:
     description: >-
@@ -71,7 +76,15 @@ inputs:
   export-go-env:
     description: >-
       'true' to export GOCACHE, GOMODCACHE and GOROOT from the host `go env` into $GITHUB_ENV
-      for Bazel no-sandbox tests that invoke the host go command.
+      for Bazel no-sandbox tests that invoke the host go command: the go `host-go` puts on PATH,
+      or else the one an earlier step installed.
+    required: false
+    default: "false"
+  host-go:
+    description: >-
+      'true' to put the go of Bazel's Go SDK (the version go.work names) first on PATH for the
+      job's later steps, with GOTOOLCHAIN=local, as actions/setup-go does, and give its version
+      as the output go-version; a job that sets this runs no actions/setup-go.
     required: false
     default: "false"
   restore-cache:
@@ -90,6 +103,11 @@ outputs:
   remote-cache:
     description: Whether the job actually started the remote cache, which it reads and writes.
     value: ${{ steps.cache.outputs.use == 'true' }}
+  go-version:
+    description: >-
+      With `host-go`, the host go's version without its "go" (1.27.3), as actions/setup-go's
+      go-version output gives it; empty without.
+    value: ${{ steps.host-go.outputs.go-version }}
 runs:
   using: composite
   steps:
@@ -97,7 +115,6 @@ runs:
       shell: bash
       env:
         WITH_BAZEL_DIFF: ${{ inputs.bazel-diff }}
-        EXPORT_GO_ENV: ${{ inputs.export-go-env }}
         JOB: ${{ inputs.job }}
         RESTORE_CACHE: ${{ inputs.restore-cache }}
         RESTORE_DISK_CACHE: ${{ inputs.restore-disk-cache }}
@@ -160,13 +177,6 @@ runs:
           echo "BAZELISK_HOME=$home"
           echo "BAZELISK_VERIFY_SHA256=$digest"
         } >> "$GITHUB_ENV"
-        if [ "$EXPORT_GO_ENV" = true ]; then
-          {
-            echo "GOCACHE=$(go env GOCACHE)"
-            echo "GOMODCACHE=$(go env GOMODCACHE)"
-            echo "GOROOT=$(go env GOROOT)"
-          } >> "$GITHUB_ENV"
-        fi
         if [ "$WITH_BAZEL_DIFF" = true ]; then
           ci_tools_fetch "$bazel_diff_row" "$bin/bazel-diff"
           chmod +x "$bin/bazel-diff"
@@ -306,3 +316,26 @@ runs:
       env:
         USE: ${{ steps.cache.outputs.use == 'true' }}
       run: printf 'setup-bazel remote-cache=%s\n' "$USE"
+
+    # After the caches and the remote cache's start, so the SDK comes from the repository cache
+    # restored above and the Bazel server this starts reads the same ~/.bazelrc as every later
+    # command of the job. The matcher is setup-go's own, so a go error line keeps its annotation.
+    # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
+    - if: inputs.host-go == 'true'
+      id: host-go
+      name: Make the Go SDK Bazel uses the job's host go
+      shell: bash
+      run: |
+        bash "$GITHUB_ACTION_PATH/host-go.sh"
+        echo "::add-matcher::$GITHUB_ACTION_PATH/go-matcher.json"
+
+    - if: inputs.export-go-env == 'true'
+      name: Export the host go's caches and root for Bazel's no-sandbox tests
+      shell: bash
+      run: |
+        set -euo pipefail
+        {
+          echo "GOCACHE=$(go env GOCACHE)"
+          echo "GOMODCACHE=$(go env GOMODCACHE)"
+          echo "GOROOT=$(go env GOROOT)"
+        } >> "$GITHUB_ENV"

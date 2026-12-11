@@ -85,16 +85,9 @@ jobs:
         with:
           persist-credentials: false
 
-      # The Go the build runs under, from the module it builds in. No cache: the header says why,
-      # and setup-go caches nothing in any job of ci.yaml.
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/daemon/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-
-      - name: Set up Bazel
+      # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
+      - id: setup-go
+        name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: private-names-port
@@ -102,6 +95,7 @@ jobs:
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
+          host-go: 'true'
       # The harness runs in the checkout outside the sandbox: its go build of the daemon's legion
       # embeds files, and go refuses to embed a link.
       - name: Test the private-name rules' port against the frozen script

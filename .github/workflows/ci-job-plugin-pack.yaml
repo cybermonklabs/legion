@@ -118,13 +118,23 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile --ignore-scripts
 
+      # The tests run the Oh My Pi the worker image ships and refuse on GitHub Actions without
+      # one (internal/testbin's OMP). The pin is read from .omp-pin, the repository's one copy of
+      # it (.github/actions/install-omp).
+      # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
+      - uses: ./.github/actions/install-omp
+
+      # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
       - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
         with:
-          go-version-file: packages/daemon/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
+          job: plugin-pack
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          export-go-env: 'true'
+          host-go: 'true'
 
       # go-daemon, shared with typecheck, daemon-go, step-models-chain and pi-legion: this step
       # compiles internal/daemon's test binary, with no race detector, on the dependencies that
@@ -137,20 +147,6 @@ jobs:
             ~/.cache/go-build
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
-
-      # The tests run the Oh My Pi the worker image ships and refuse on GitHub Actions without
-      # one (internal/testbin's OMP). The pin is read from .omp-pin, the repository's one copy of
-      # it (.github/actions/install-omp).
-      - uses: ./.github/actions/install-omp
-
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: plugin-pack
-          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
-          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
-          export-go-env: 'true'
 
       # The three tests, by name, in //packages/daemon/internal/daemon:daemon_plugin_pack_test
       # (held current by .github/scripts/go_name_lists.py). --test_env=HOME keeps Oh My Pi's and
@@ -252,27 +248,6 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile --ignore-scripts
 
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/daemon/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-
-      # go-daemon, shared with typecheck, daemon-go, plugin-pack and pi-legion. This step compiles
-      # internal/daemon's test binary under -tags e2e, with no -race. It reads the module cache and
-      # the objects of the packages that binary imports, which the fill's build of every package's
-      # test binary leaves (.github/ci-notes/ci-caches.md#what-the-go-daemon-fill-builds-on-each-leg).
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
-
       # The test seeds each issue's workspace with the real jj.
       - uses: ./.github/actions/install-jj
 
@@ -301,6 +276,31 @@ jobs:
           WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
 
+      # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
+      - id: setup-go
+        name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: step-models-chain
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          export-go-env: 'true'
+          host-go: 'true'
+
+      # go-daemon, shared with typecheck, daemon-go, plugin-pack and pi-legion. This step compiles
+      # internal/daemon's test binary under -tags e2e, with no -race. It reads the module cache and
+      # the objects of the packages that binary imports, which the fill's build of every package's
+      # test binary leaves (.github/ci-notes/ci-caches.md#what-the-go-daemon-fill-builds-on-each-leg).
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
+
       # The test starts a Dispatch process, and one such process opens up to
       # store.ConnectionsPerProcess connections, more than PostgreSQL's default max_connections
       # allows. So the service's command line allows what a Dispatch test lane needs, and this
@@ -309,15 +309,6 @@ jobs:
       # reads the restored module cache.
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
-
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: step-models-chain
-          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
-          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
-          export-go-env: 'true'
 
       # The e2e-tagged tests of internal/daemon in
       # //packages/daemon/internal/daemon:daemon_step_models_chain_test.

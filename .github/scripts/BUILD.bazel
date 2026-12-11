@@ -1370,6 +1370,7 @@ exports_files(
     ["test-lib.sh"],
     visibility = [
         "//.github/actions/architecture-check:__pkg__",
+        "//.github/actions/setup-bazel:__pkg__",
         "//.github/ci/jobs:__pkg__",
         "//bazel:__pkg__",
     ],
