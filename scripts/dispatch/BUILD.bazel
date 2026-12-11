@@ -45,6 +45,7 @@ bun_script_test(
     ],
     data = glob(["**"]) + ["//:biome_config"],
     directory = "",
+    tags = ["quality"],
 )
 
 # Job tooling-checks (unit tooling-checks/tooling-checks): the Dispatch census script's
@@ -66,6 +67,7 @@ bun_script_test(
         "//packages/pi-shared:srcs",
     ],
     directory = "",
+    tags = ["quality"],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

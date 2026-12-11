@@ -55,10 +55,12 @@ and `steps.<id>.outcome`, and under --steps, --jobs, --ci-jobs and --verdict-eve
 three any other job's result and outputs, read as a job that succeeded and wrote
 none; `github.repository` and `github.event.pull_request.head.repo.full_name` only where a caller's
 context supplies them, as ci_workflow_rules.py's check_pr_disk_cache_saves does, and the router's
-own context does not, so it refuses a read of either; `!`, `==`, `!=`, `&&`, `||` and parentheses; the functions `contains`,
+own context does not, so it refuses a read of either; `job.workflow_file_path` only where a
+caller's context supplies it, as bazel/bazel-select.sh's effective verb does for a sub-job's
+bazel-test step, and the router's own context does not; `!`, `==`, `!=`, `&&`, `||` and parentheses; the functions `contains`,
 `toJSON`, `fromJSON` and `format`; and the status functions `always()`, `success()`, `failure()`
 and `cancelled()` with no argument, read as on a run where every step and job before succeeded.
-`&&` and `||` yield an operand, as GitHub's do (a non-empty string such as
+`&&` and `||` short-circuit and yield an operand, as GitHub's do (a non-empty string such as
 'false' is truthy), `==` and `!=` compare strings without regard to case and coerce mismatched
 primitive types to numbers; arrays and objects compare by identity. `contains` of an array
 asks whether an element equals the item, and `contains` of a string whether it holds the item,
@@ -114,6 +116,11 @@ from that list.
 job hands ci-ok.sh evaluates to, the expression read off the file as it writes it, on a run of
 --event whose changes job succeeded and wrote the outputs --changes-outputs gives (a JSON object,
 `{}` by default): it reads `github.event_name` and needs.changes alone.
+The defaults above (--sha, --run-id, --base, runner.temp) are this command line's alone:
+github_context, changes_context, run_steps and output_values build the context and read the
+outputs from the facts their caller gives, and bazel/bazel-select.sh's effective verb calls them
+with the run's facts only, so a fact it lacks leaves an expression refused rather than read as a
+default.
 Run from anywhere; ci.yaml's test job runs its harness."""
 import argparse
 import json
@@ -168,7 +175,9 @@ def unknown_in(value):
     return None
 
 
-def known(value):
+def known(value, active=True):
+    if not active:
+        return None
     unknown = unknown_in(value)
     if unknown is not None:
         raise Unresolved(unknown.description)
@@ -181,8 +190,9 @@ def known(value):
 # a step's outputs, one of them or its outcome; and under --steps, --jobs, --ci-jobs and
 # --verdict-event the changes job's result and outputs, and under the first three any other needed
 # job's result and outputs (read as a job that succeeded and wrote none), which only those modes'
-# context holds. Matrix readers may supply matrix and its properties, and cache-save checks may
-# supply `github.repository` and `github.event.pull_request.head.repo.full_name`. A read of anything
+# context holds. Matrix readers may supply matrix and its properties, cache-save checks may
+# supply `github.repository` and `github.event.pull_request.head.repo.full_name`, and the effective
+# verb of bazel/bazel-select.sh supplies `job.workflow_file_path`. A read of anything
 # else, `github.event.pull_request` or `github.event`
 # as a whole among them, is refused. The pull request's labels are refused too: an output reads
 # them only from the event step (LABELS_READ), which reads them, or a dispatch's
@@ -194,7 +204,8 @@ MODELLED = re.compile(r"github\.event_name|github\.ref|github\.sha|github\.run_i
                       r"|github\.event\.merge_group\.base_sha"
                       r"|runner\.temp|inputs\.[A-Za-z0-9_-]+|vars\.[A-Za-z0-9_-]+|matrix(?:\.[A-Za-z0-9_-]+)*"
                       r"|steps\.[A-Za-z0-9_-]+\.outputs(?:\.[A-Za-z0-9_-]+)?|steps\.[A-Za-z0-9_-]+\.outcome"
-                      r"|needs\.[A-Za-z0-9_-]+(?:\.result|\.outputs(?:\.[A-Za-z0-9_-]+)?)?", re.I)
+                      r"|needs\.[A-Za-z0-9_-]+(?:\.result|\.outputs(?:\.[A-Za-z0-9_-]+)?)?"
+                      r"|job\.workflow_file_path", re.I)
 # The one read of the labels a run selects with: the event step's output, which
 # bazel/bazel-select.sh event-fields writes. held_back finds the slow suites' outputs by it.
 LABELS_READ = "steps.event.outputs.labels"
@@ -376,46 +387,54 @@ class Evaluator:
         return self.items[self.at][1] if self.at < len(self.items) else None
 
     def take(self, op=None):
+        if self.at == len(self.items):
+            raise Refused("unexpected end of expression")
         kind, value = self.items[self.at]
         if op is not None and value != op:
             raise Refused(f"expected {op!r}, read {value!r}")
         self.at += 1
         return kind, value
 
-    def either(self):
-        left = self.both()
+    def either(self, active=True):
+        left = self.both(active)
         while self.peek() == "||":
             self.take()
-            right = self.both()
-            left = left if truthy(left) else right
+            take = active and not truthy(left)
+            right = self.both(take)
+            if take:
+                left = right
         return left
 
-    def both(self):
-        left = self.compare()
+    def both(self, active=True):
+        left = self.compare(active)
         while self.peek() == "&&":
             self.take()
-            right = self.compare()
-            left = right if truthy(left) else left
+            take = active and truthy(left)
+            right = self.compare(take)
+            if take:
+                left = right
         return left
 
-    def compare(self):
-        left = self.unary()
+    def compare(self, active=True):
+        left = self.unary(active)
         while self.peek() in ("==", "!="):
             op = self.take()[1]
-            right = self.unary()
-            left = equal(left, right) if op == "==" else not equal(left, right)
+            right = self.unary(active)
+            if active:
+                left = equal(left, right) if op == "==" else not equal(left, right)
         return left
 
-    def unary(self):
+    def unary(self, active=True):
         if self.peek() == "!":
             self.take()
-            return not truthy(self.unary())
-        return self.primary()
+            value = self.unary(active)
+            return not truthy(value) if active else None
+        return self.primary(active)
 
-    def primary(self):
+    def primary(self, active=True):
         kind, value = self.take()
         if value == "(":
-            result = self.either()
+            result = self.either(active)
             self.take(")")
         elif kind == "string":
             result = value[1:-1].replace("''", "'")
@@ -427,11 +446,11 @@ class Evaluator:
             elif value == "null":
                 result = None
             elif self.peek() == "(":
-                result = self.call(value)
+                result = self.call(value, active)
             elif not MODELLED.fullmatch(value):
                 raise Refused(f"context {value} is outside the modelled contexts")
             else:
-                result = self.lookup(value)
+                result = self.lookup(value, active)
         else:
             raise Refused(f"cannot read {value!r} here")
         while self.peek() in (".", "["):
@@ -442,7 +461,7 @@ class Evaluator:
                     raise Refused(f"expected property after '.', read {attr!r}")
                 for part in attr.split("."):
                     if isinstance(result, Unknown):
-                        known(result)
+                        known(result, active)
                     if isinstance(result, dict):
                         key = next((k for k in result if str(k).lower() == part.lower()), None)
                         result = result[key] if key is not None else None
@@ -450,10 +469,10 @@ class Evaluator:
                         result = None
             else:
                 self.take("[")
-                idx = self.either()
+                idx = self.either(active)
                 self.take("]")
                 if isinstance(result, Unknown):
-                    known(result)
+                    known(result, active)
                 if isinstance(result, dict):
                     key = next((k for k in result if str(k).lower() == str(idx).lower()), None)
                     result = result[key] if key is not None else None
@@ -462,9 +481,9 @@ class Evaluator:
                     result = result[i] if 0 <= i < len(result) else None
                 else:
                     result = None
-        return known(result)
+        return known(result, active)
 
-    def call(self, function):
+    def call(self, function, active=True):
         self.take("(")
         if self.peek() == ")":
             self.take(")")
@@ -472,31 +491,35 @@ class Evaluator:
             # run --steps and --jobs read a called workflow for.
             status = {"always": True, "success": True, "failure": False, "cancelled": False}
             if function.lower() in status:
-                return status[function.lower()]
+                return status[function.lower()] if active else None
             raise Refused(f"function {function} with no argument is not modelled")
-        args = [self.either()]
+        args = [self.either(active)]
         while self.peek() == ",":
             self.take()
-            args.append(self.either())
+            args.append(self.either(active))
         self.take(")")
         function = function.lower()
-        if function == "contains" and len(args) == 2:
+        if not ((function == "contains" and len(args) == 2)
+                or (function in ("tojson", "fromjson") and len(args) == 1)
+                or function == "format"):
+            raise Refused(f"function {function} with {len(args)} arguments is not modelled")
+        if not active:
+            return None
+        if function == "contains":
             search, item = args
             if isinstance(search, list):
                 return any(equal(element, item) for element in search)
             return str(item).lower() in str(search).lower()
-        if function == "tojson" and len(args) == 1:
+        if function == "tojson":
             return json.dumps(args[0], indent=2)
-        if function == "fromjson" and len(args) == 1:
+        if function == "fromjson":
             try:
                 return json.loads(text_of(args[0]))
             except ValueError as error:
                 raise Refused(f"fromJSON({args[0]!r}) is not JSON: {error}") from error
-        if function == "format":
-            return formatted(args[0], args[1:])
-        raise Refused(f"function {function} with {len(args)} arguments is not modelled")
+        return formatted(args[0], args[1:])
 
-    def lookup(self, path):
+    def lookup(self, path, active=True):
         parts = path.split(".")
         # A repository variable reads as unset, as on a repository that sets none: GitHub reads an
         # unset one as empty.
@@ -505,12 +528,12 @@ class Evaluator:
         value = self.context
         for at, part in enumerate(parts):
             if isinstance(value, Unknown):
-                known(value)
+                return known(value, active)
             if part == "*":
                 if not isinstance(value, list):
                     raise Refused(f"{'.'.join(parts[:at])} is no array in {path}")
                 rest = ".".join(parts[at + 1:])
-                return [Evaluator(element).lookup(rest) if rest else element for element in value]
+                return [Evaluator(element).lookup(rest, active) if rest else element for element in value]
             if isinstance(value, Skipped):
                 return None
             if isinstance(value, Succeeded) and not any(str(k).lower() == part.lower() for k in value):
@@ -527,6 +550,8 @@ class Evaluator:
                 # GitHub reads one.
                 if at == 3 and len(parts) == 4 and parts[0].lower() in ("steps", "needs") and parts[2].lower() == "outputs":
                     return ""
+                if not active and parts[0].lower() != "matrix":
+                    return None
                 refusal = Refused if parts[0].lower() == "matrix" else Unresolved
                 raise refusal(f"context {path} is outside the modelled contexts")
             value = value[key]
@@ -687,7 +712,7 @@ def payload(context):
     changes job reads (bazel/bazel-select.sh event-fields): the pull request's number, draft, base
     and labels on pull_request and pull_request_review, the group's base and head on merge_group,
     and on workflow_dispatch the ref and every input this workflow declares, each as text, as
-    GitHub writes them there."""
+    GitHub writes them there. A ref or commit the context does not hold is written as null."""
     github = context["github"]
     event = github["event_name"]
     pull_request = github["event"]["pull_request"]
@@ -696,9 +721,9 @@ def payload(context):
         body["pull_request"] = {"number": pull_request["number"], "draft": False,
                                 "base": {"sha": pull_request["base"]["sha"]}, "labels": pull_request["labels"]}
     if event == "merge_group":
-        body["merge_group"] = {"base_sha": github["event"]["merge_group"]["base_sha"], "head_sha": github["sha"]}
+        body["merge_group"] = {"base_sha": github["event"]["merge_group"]["base_sha"], "head_sha": github.get("sha")}
     if event == "workflow_dispatch":
-        body["ref"] = github["ref"]
+        body["ref"] = github.get("ref")
         body["inputs"] = {name: text_of(value) for name, value in context["inputs"].items()}
     return body
 
@@ -707,10 +732,12 @@ def run_step(step, env, context):
     """A `run:` step's outputs: the script run by bash -e from the repository's root, as the
     runner's default shell runs it, with `env`, its `env:` as evaluated when it started, the
     run's payload at GITHUB_EVENT_PATH and a RUNNER_TEMP of its own, and the `name=value` lines it
-    wrote to GITHUB_OUTPUT."""
+    wrote to GITHUB_OUTPUT. GITHUB_REF and GITHUB_SHA are set only where the context holds the
+    run's ref and commit."""
     github = context["github"]
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GITHUB_EVENT_NAME": github["event_name"],
-           "GITHUB_REF": github["ref"], "GITHUB_SHA": github["sha"], **env}
+           **{name: github[key] for name, key in (("GITHUB_REF", "ref"), ("GITHUB_SHA", "sha")) if key in github},
+           **env}
     with tempfile.TemporaryDirectory() as scratch:
         env["GITHUB_OUTPUT"] = os.path.join(scratch, "output")
         open(env["GITHUB_OUTPUT"], "w").close()
@@ -903,6 +930,56 @@ def held_back(document, read):
             if name not in pr_only and LABELS_READ in str(expression)]
 
 
+def step_ids(job):
+    """Every step of the job that has an id."""
+    return {str(step["id"]) for step in job.get("steps") or [] if isinstance(step, dict) and step.get("id")}
+
+
+def github_context(event, facts, pull_request=None, labels=(), group_base=None):
+    """The github context of a run of the event: its name, the run's facts (any of ref, sha,
+    run_id and run_attempt, each only where the caller knows it, so an expression that reads one
+    left out is refused rather than read as a default), the pull request's number, draft and base
+    commit on pull_request and pull_request_review, and the merge group's base commit on
+    merge_group, each null on an event that carries none, as GitHub reads them. `pull_request`
+    holds number, draft and base_sha; `labels` are the pull request's label names, which payload()
+    writes and no expression may read."""
+    carries = event in ("pull_request", "pull_request_review")
+    pull_request = pull_request or {}
+    return {"event_name": event, **facts,
+            "event": {"pull_request": {"number": pull_request.get("number") if carries else None,
+                                       "draft": pull_request.get("draft") if carries else None,
+                                       "labels": [{"name": label} for label in labels],
+                                       "base": {"sha": pull_request.get("base_sha") if carries else None}},
+                      "merge_group": {"base_sha": group_base if event == "merge_group" else None}}}
+
+
+def changes_context(document, github, inputs=(), runner=None):
+    """The context the changes job's steps and outputs are read in: `github` (github_context), the
+    workflow_dispatch inputs the workflow declares with `inputs` (`<name>=<value>` words) given,
+    every step of the changes job that has an id with no outputs yet, and `runner` only where the
+    caller gives it."""
+    context = {} if runner is None else {"runner": runner}
+    context.update(github=github, inputs=dispatch_inputs(document, github["event_name"], inputs),
+                   steps={step_id: {"outputs": {}, "outcome": None} for step_id in step_ids(document["jobs"]["changes"])})
+    return context
+
+
+def output_values(document, context):
+    """Each output of the changes job, its expression read over the context once run_steps has
+    run the job's steps in it. Refused, naming the output, for one that is no expression or that
+    reads what the context does not hold."""
+    values = {}
+    for name, expression in document["jobs"]["changes"]["outputs"].items():
+        text = expression_of(expression)
+        if text is None:
+            raise Refused(f"output {name} is no expression: {str(expression).strip()}")
+        try:
+            values[name] = text_of(Evaluator(context).evaluate(text))
+        except Refused as refusal:
+            raise Refused(f"output {name}: {refusal}") from refusal
+    return values
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("workflow")
@@ -963,8 +1040,7 @@ def main():
             return 2
         answer[name] = value
     changes = document["jobs"]["changes"]
-    # Every step of the changes job that has an id, its outputs empty until a step writes one.
-    ids = {str(step["id"]) for step in changes.get("steps") or [] if isinstance(step, dict) and step.get("id")}
+    ids = step_ids(changes)
     given = {}
     for pair in args.step_outputs:
         step_id, _, path = pair.partition("=")
@@ -984,18 +1060,10 @@ def main():
     ref = args.ref or ("refs/pull/1/merge" if pull_request else
                        {"merge_group": f"refs/heads/gh-readonly-queue/main/pr-1-{args.sha}"}.get(args.event, "refs/heads/main"))
     try:
-        context = {
-            "runner": {"temp": "/home/runner/work/_temp"},
-            "github": {"event_name": args.event, "ref": ref, "sha": args.sha, "run_id": args.run_id,
-                       "run_attempt": args.run_attempt,
-                       "event": {"pull_request": {"number": 1 if pull_request else None,
-                                                  "draft": False if pull_request else None,
-                                                  "labels": [{"name": label} for label in args.label],
-                                                  "base": {"sha": (args.pull_base or args.base) if pull_request else None}},
-                                 "merge_group": {"base_sha": (args.group_base or args.base) if args.event == "merge_group" else None}}},
-            "inputs": dispatch_inputs(document, args.event, args.input),
-            "steps": {step_id: {"outputs": {}, "outcome": None} for step_id in ids},
-        }
+        github = github_context(args.event, {"ref": ref, "sha": args.sha, "run_id": args.run_id, "run_attempt": args.run_attempt},
+                                {"number": 1, "draft": False, "base_sha": args.pull_base or args.base},
+                                args.label, args.group_base or args.base)
+        context = changes_context(document, github, args.input, runner={"temp": "/home/runner/work/_temp"})
         evaluator = Evaluator(context)
         if args.concurrency:
             concurrency = document.get("concurrency") or {}
@@ -1006,20 +1074,10 @@ def main():
         if args.step_env:
             print(json.dumps(step_env(started, lambda s: s.get("name") == args.step_env, f"step named {args.step_env!r}")))
             return 0
+        values = output_values(document, context)
     except Refused as refusal:
         print(f"ci_router_outputs: {refusal}", file=sys.stderr)
         return 2
-    values = {}
-    for name, expression in outputs.items():
-        text = expression_of(expression)
-        if text is None:
-            print(f"ci_router_outputs: output {name} is no expression: {str(expression).strip()}", file=sys.stderr)
-            return 2
-        try:
-            values[name] = text_of(evaluator.evaluate(text))
-        except Refused as refusal:
-            print(f"ci_router_outputs: output {name}: {refusal}", file=sys.stderr)
-            return 2
     if args.steps:
         try:
             for name, running in steps_of(args.workflow, document, args.steps, values, context, args.changes_result):

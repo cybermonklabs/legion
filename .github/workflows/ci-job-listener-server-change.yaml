@@ -40,9 +40,9 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       BAZEL_UNIT: listener-server-change/listener-server-change
-      BAZEL_TARGETS: >-
-        //packages/envoy/cmd/listener:listener_test
-        //.github/ci/jobs:listener-server-change_steps
+      BAZEL_TARGETS: //packages/envoy/cmd/listener:listener_test
+      BAZEL_UNIT_2: listener-server-change/step-files
+      BAZEL_TARGETS_2: //.github/ci/jobs:listener-server-change_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -68,6 +68,16 @@ jobs:
         with:
           job: listener-server-change
           export-go-env: 'true'
+      # The static checks need no runtime filter from the behavior suite's tagged-test list.
+      # Preserve the action's no-changes and unsuccessful-changes fallback.
+      - name: Check the job step files with Bazel
+        if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['listener-server-change']['step-files'] != null
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: listener-server-change
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: step-files
       # Only what the serverchange tag adds: envoy-go-race runs cmd/listener's untagged tests, so
       # the filter comes from go-tagged-tests.sh at run time
       # (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).

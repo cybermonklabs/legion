@@ -30,11 +30,10 @@ jobs:
     timeout-minutes: 15
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      MERGE_WINDOW_IMAGE: legion-merge-window:${{ github.sha }}
       BAZEL_UNIT: merge-window-image/merge-window-image
-      BAZEL_TARGETS: >-
-        //packages/envoy:merge_window_image
-        //.github/ci/jobs:merge-window-image_steps
+      BAZEL_TARGETS: //packages/envoy:merge_window_image
+      BAZEL_UNIT_2: merge-window-image/step-files
+      BAZEL_TARGETS_2: //.github/ci/jobs:merge-window-image_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -43,12 +42,24 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: merge-window-image
+      # The static checks do not read the image build's commit-specific tag.
+      # Preserve the action's no-changes and unsuccessful-changes fallback.
+      - name: Check the job step files with Bazel
+        if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['merge-window-image']['step-files'] != null
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: merge-window-image
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: step-files
       # why: .github/ci-notes/ci.md#the-merge-window-workers-image-is-built-on-every-change-to-what-it-builds-from
       # The image target is the build of packages/envoy/docker/merge-window.Dockerfile from the
       # checkout (its command is `docker buildx build --load --provenance=false`, tagged
       # MERGE_WINDOW_IMAGE), with every file it copies in its data; the job publishes nothing.
       - name: Build the merge window worker's image
         uses: ./.github/actions/bazel-test
+        env:
+          MERGE_WINDOW_IMAGE: legion-merge-window:${{ github.sha }}
         with:
           workflow: ${{ job.workflow_file_path }}
           job: merge-window-image

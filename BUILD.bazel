@@ -1,8 +1,9 @@
-load("@gazelle//:def.bzl", "gazelle")
+load("@gazelle//:def.bzl", "gazelle", "gazelle_test")
+load("//bazel/bun:defs.bzl", "bun_script_test")  # keep
 
 # Gazelle writes the BUILD.bazel file of every Go package, and CI's lint job runs
-# `bazel run //:gazelle -- -mode=diff`: a Go change whose BUILD.bazel change is missing fails the
-# run, and `bazel run //:gazelle` writes it.
+# //:gazelle_diff through //:lint_checks: a Go change whose BUILD.bazel change is missing fails
+# the test, and `bazel run //:gazelle` writes it.
 #
 # The library of a package is named after its directory and its test <directory>_test. Every Go
 # rule is //bazel/go:defs.bzl's, which declares the package's all_files and context_files, and its
@@ -36,6 +37,25 @@ load("@gazelle//:def.bzl", "gazelle")
 # gazelle:exclude scripts/nats-census
 # gazelle:exclude scripts/red-at-base
 gazelle(name = "gazelle")
+
+# What `bazel run //:gazelle -- -mode=diff` checks, as a test: the same Gazelle, with the same
+# settings and directives, in diff mode. It prints each change Gazelle would make to a BUILD.bazel
+# and fails when there is one. gazelle_test's script runs Gazelle in the directory of the file its
+# workspace runfile links to. MODULE.bazel is a file of the repository's root, so that directory is
+# the checkout that Bazel runs in, and Gazelle reads it outside the sandbox. The macro adds the tags
+# no-sandbox, no-cache and external, so Bazel reruns the test instead of reusing a prior result.
+# Its data declares what Gazelle's walk reads, every package's files (:tree), and the pins that
+# every test holds (:bazel_pins).
+# keep
+gazelle_test(
+    name = "gazelle_diff",
+    data = [
+        ":bazel_pins",
+        ":tree",
+    ],
+    tags = ["quality"],
+    workspace = "MODULE.bazel",
+)
 
 # The pins no rule reads as a label: every test target holds them through its macro.
 filegroup(
@@ -81,6 +101,34 @@ filegroup(
 exports_files(
     [".bun-version"],
     visibility = ["//visibility:public"],
+)
+
+# Job lint: "Check bun.lock agrees with the workspace manifests". The step's two commands, in the
+# target's copy of what decides the lock (:bun_install_inputs, the files bazel/bun/repositories.bzl
+# installs from): `bun install --lockfile-only --ignore-scripts` (before), which writes the lock the
+# manifests imply and installs nothing, then `git diff --exit-code bun.lock`. git_index fills the
+# copy's index from the declared bun.lock before the install runs, so the diff compares the
+# rewritten lock with the committed one, and every write stays in the test's own directory. The
+# step's Actions annotation is not repeated: the diff names each line, and CONTRIBUTING.md says how
+# to repair the lock. A manifest change the lock lacks is resolved from npm's registry, as in the
+# step, so the target takes requires-network.
+# keep
+bun_script_test(
+    name = "bun_lockfile_check",
+    before = "bun install --lockfile-only --ignore-scripts",
+    command = [
+        "git",
+        "diff",
+        "--exit-code",
+        "bun.lock",
+    ],
+    data = [":bun_install_inputs"],
+    git_index = True,
+    install = False,
+    tags = [
+        "quality",
+        "requires-network",
+    ],
 )
 
 # The workspace and module files a host go reads: a Bun or shell test that runs `go build` or
@@ -218,10 +266,15 @@ filegroup(
     visibility = ["//packages/envoy/internal/dispatch/embedqueue:__pkg__"],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+# Every source file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+# REPO.bazel ignores an ordinary clone's .git directory; a linked worktree has a root .git pointer file.
+# Exclude only that Git administration file, leaving .gitignore and .gitattributes eligible.
 filegroup(
     name = "all_files",
-    srcs = glob(["**"]),
+    srcs = glob(
+        ["**"],
+        exclude = [".git"],
+    ),
     visibility = ["//visibility:public"],
 )
 
@@ -593,6 +646,7 @@ filegroup(
     srcs = glob([".dispatch/architecture/**"]),
     visibility = [
         "//.github/ci/jobs:__pkg__",
+        "//packages/envoy/cmd/architecture-check:__pkg__",
         "//packages/envoy/cmd/dispatch-modules:__pkg__",
         "//packages/envoy/internal/dispatch/tables:__pkg__",
     ],
@@ -611,6 +665,7 @@ filegroup(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//packages/envoy/cmd/spec-check:__pkg__",
     ],
 )
 
@@ -1262,9 +1317,11 @@ exports_files(
     ],
 )
 
-# The paths the model manifest names, for its test (tools/models/internal/manifest), the tool
-# list the harnesses of .github/scripts read, the steps of //.github/ci/jobs, whose install
-# actions read it, and fixturegit's pin of jj, which every test that runs the pinned jj reads.
+# The paths the model manifest names, for its test (tools/models/internal/manifest) and the models
+# command's validate target (//tools/models/cmd/models:validate_manifest), which finds the
+# repository's root by it, the tool list the harnesses of .github/scripts read, the steps of
+# //.github/ci/jobs, whose install actions read it, and fixturegit's pin of jj, which every test
+# that runs the pinned jj reads.
 # keep
 exports_files(
     [".github/ci-tools.yaml"],
@@ -1273,6 +1330,7 @@ exports_files(
         "//.github/scripts:__pkg__",
         "//packages/daemon/internal/fixturegit:__pkg__",
         "//packages/envoy/modelreplay:__pkg__",
+        "//tools/models/cmd/models:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
 )
@@ -1282,4 +1340,35 @@ exports_files(
 exports_files(
     ["MODULE.bazel"],
     visibility = ["//.github/ci/jobs:__pkg__"],
+)
+
+# keep
+test_suite(
+    name = "lint_checks",
+    tests = [
+        "//:bun_lockfile_check",
+        "//:gazelle_diff",
+        "//.github/scripts:check_action_pins",
+        "//.github/scripts:check_azure_cli_lock",
+        "//.github/scripts:check_bun_version",
+        "//.github/scripts:check_bun_workspace_manifests",
+        "//.github/scripts:check_ci_images_tree",
+        "//.github/scripts:check_ci_tools",
+        "//.github/scripts:check_fireevent_reasons",
+        "//.github/scripts:check_gh_version",
+        "//.github/scripts:check_gitleaks_version",
+        "//.github/scripts:check_image_build_inputs",
+        "//.github/scripts:check_kept_for_one_release",
+        "//.github/scripts:check_playwright_version",
+        "//.github/scripts:check_plugin_names",
+        "//.github/scripts:check_readers_place",
+        "//.github/scripts:check_release_credentials",
+        "//.github/scripts:check_zod_version",
+        "//.github/scripts:ci_citations",
+        "//.github/scripts:release_push_fold_orphans",
+        "//packages/dispatch:census_names",
+        "//packages/dispatch:check_editor_imports",
+        "//scripts/e2e/lib:bun_test_worker_tar",
+    ],
+    visibility = ["//visibility:public"],
 )

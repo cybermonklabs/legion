@@ -1,3 +1,4 @@
+load("//bazel/bun:defs.bzl", "bun_script_test")
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 
 # The shell harnesses of .github/scripts: one harness_test per *.test.sh that a job runs, each
@@ -245,6 +246,23 @@ harness_test(
     ],
 )
 
+# Job lint: "Check each image stage copies every file its Bun builds read"
+# (check-image-build-inputs.sh, from the root). It walks every file of the tree, not git's list, for
+# the Dockerfiles and their .dockerignore files, and runs each build a stage's step runs with the
+# pinned Bun and the frozen install: so its copy holds the whole tree (//:tree) beside the runner's
+# install, as the job's checkout holds both after its bun install. It reads no git state, and its
+# builds write into scratch directories alone.
+bun_script_test(
+    name = "check_image_build_inputs",
+    command = [
+        "bash",
+        ".github/scripts/check-image-build-inputs.sh",
+    ],
+    data = ["//:tree"],
+    directory = ".",
+    tags = ["quality"],
+)
+
 # Job test: the CI image check. Its last case runs the package mode over this repository's own
 # image list, whose built row it holds to the recipe ci_images.recipe_sha256 hashes: every file of
 # .github/docker and the build workflow.
@@ -289,6 +307,18 @@ harness_test(
         "ci-tools.sh",
         "test-lib.sh",
         "//:.github/ci-tools.yaml",
+    ],
+)
+
+# Job test: the shared Bazel bootstrap and the setup-bazel action's run body. A loopback
+# origin serves release and registry fixtures through the real ci-tools helper.
+harness_test(
+    name = "setup_bazel_bootstrap_test",
+    src = "setup-bazel-bootstrap.test.sh",
+    data = [
+        "ci-tools.sh",
+        "test-lib.sh",
+        "//.github/actions/setup-bazel:all_files",
     ],
 )
 
@@ -1030,6 +1060,7 @@ harness_test(
     ],
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )
@@ -1066,6 +1097,68 @@ harness_test(
     tags = ["no-sandbox"],
 )
 
+# Job lint: "Check every Go release archive's third-party notices can be written and the
+# cross-built commands compile" (go-release-notices.sh, writing the notices into a directory of the
+# test's own). The host go builds and links legion, and compiles the agent-secrets client and the
+# envoy-infra commands, for every target of the three lists, and go-third-party-notices.sh installs
+# go-licenses, which reads the module cache: so it runs in the checkout and fetches what the cache
+# lacks. Its data are the scripts it runs (//scripts:all_files holds the notices script), the three
+# lists, //:go_work and the tree of each module go.work uses, which holds every Go file, embed and
+# LICENSE or NOTICE file of every target's platform, not one configuration's closure. Those
+# cross-builds take minutes, so its timeout is long.
+harness_test(
+    name = "go_release_notices",
+    timeout = "long",
+    src = "go-release-notices.sh",
+    args = ["$${TEST_TMPDIR}/notices"],
+    checkout = True,
+    data = [
+        "release-build-legion.sh",
+        "release-push.sh",
+        "//:.github/agent-secrets-client-targets.json",
+        "//:.github/envoy-infra-targets.json",
+        "//:.github/go-release-targets.json",
+        "//:go_work",
+        "//packages/daemon:tree",
+        "//packages/envoy:tree",
+        "//scripts:all_files",
+        "//tools:tree",
+    ],
+    tags = [
+        "no-sandbox",
+        "quality",
+        "requires-network",
+    ],
+)
+
+# Job lint: "Check the legion release's version paths cover every package the binary links"
+# (check-legion-release-paths.sh). It reads release.yaml's LEGION_VERSION_ARGS with PyYAML, asks
+# release-push.sh for the targets and the paths and release-build-legion.sh for the host go's
+# go list of each target, which fetches the modules the cache lacks, and lists the covered and the
+# tracked files with git ls-files: so it runs in the checkout. A file it requires is one go list
+# names for some target, or a module or workspace file, so //:go_work and the tree of each module
+# go.work uses hold every one of them, for every target's platform.
+harness_test(
+    name = "check_legion_release_paths",
+    src = "check-legion-release-paths.sh",
+    checkout = True,
+    data = [
+        "release-build-legion.sh",
+        "release-push.sh",
+        "//:.github/go-release-targets.json",
+        "//:.github/workflows/release.yaml",
+        "//:go_work",
+        "//packages/daemon:tree",
+        "//packages/envoy:tree",
+        "//tools:tree",
+    ],
+    tags = [
+        "no-sandbox",
+        "quality",
+        "requires-network",
+    ],
+)
+
 # Job test: the router outputs' label terms. It evaluates ci.yaml's outputs, running the
 # changes job's event step (bazel-select.sh event-fields), the steps of the workflows whose steps
 # a gate of changes holds (lint's notices and pull-request steps, the two-build Go step,
@@ -1094,6 +1187,246 @@ harness_test(
         "//.github/actions/bazel-test:all_files",
         "//:github_workflows",
         "//bazel:bazel-select.sh",
+        "//bazel:event-outputs.jq",
+    ],
+)
+
+# Job lint: "Check every citation under .github is a token whose file holds its name"
+# (`python3 .github/scripts/ci_citations.py`, from the root), the whole-tree scan that
+# ci_citations_test's last case also runs. It lists git's tracked files and reads every text file
+# under .github and each file a token cites anywhere in the tree, so its copy holds the whole tree
+# (//:tree) with an index of the copied files the checkout tracks (git_index). Its TypeScript
+# scanner runs on the pinned Bun and imports the frozen install's typescript. Its Go scanner runs on
+# the host go and keeps a GOCACHE the run inherits (go_build_tags.go_environment), which CI may
+# forward from outside the sandbox's writable directories, so the target is tagged no-sandbox.
+bun_script_test(
+    name = "ci_citations",
+    command = [
+        "python3",
+        ".github/scripts/ci_citations.py",
+    ],
+    data = ["//:tree"],
+    directory = ".",
+    git_index = True,
+    tags = [
+        "no-sandbox",
+        "quality",
+    ],
+)
+
+# Job lint: "Check every Bun install reads .bun-version". Its walk discovers workflows, actions,
+# Dockerfiles and tool-manager manifests anywhere in the checkout, so it reads the whole tree
+# outside the sandbox, including the pin, MODULE.bazel and ci_images.py.
+harness_test(
+    name = "check_bun_version",
+    src = "check-bun-version.sh",
+    checkout = True,
+    data = ["//:tree"],
+    tags = [
+        "no-sandbox",
+        "quality",
+    ],
+)
+
+# Job lint: "Check the browser image's Playwright is the one bun.lock resolves". It reads only
+# the lock, the browser Dockerfile and its image row through ci_images.py, all declared here.
+harness_test(
+    name = "check_playwright_version",
+    src = "check-playwright-version.sh",
+    data = [
+        "ci_images.py",
+        "//:.github/ci-images.yaml",
+        "//:.github/docker/browser.Dockerfile",
+        "//:bun.lock",
+    ],
+    tags = ["quality"],
+)
+
+# Job lint: "Check frozen Bun installs copy every workspace manifest". It walks the whole
+# checkout for Dockerfiles and reads the root manifest and each workspace manifest's existence,
+# so the checkout runner preserves that discovery beyond any one image's current inputs.
+harness_test(
+    name = "check_bun_workspace_manifests",
+    src = "check-bun-workspace-manifests.sh",
+    checkout = True,
+    data = ["//:tree"],
+    tags = [
+        "no-sandbox",
+        "quality",
+    ],
+)
+
+# Job lint: "Check every manifest names the one exact zod". The install input group holds the
+# root manifest and every workspace manifest it lists, which are the check's only file reads.
+harness_test(
+    name = "check_zod_version",
+    src = "check-zod-version.sh",
+    data = ["//:bun_install_inputs"],
+    tags = ["quality"],
+)
+
+# Job lint: "Check the saved gh help is the worker image's gh". The two package filegroups hold
+# the worker Dockerfile and the saved help's VERSION, without needing git or a gh installation.
+harness_test(
+    name = "check_gh_version",
+    src = "check-gh-version.sh",
+    data = [
+        "//packages/daemon:all_files",
+        "//packages/daemon/cmd/legion:all_files",
+    ],
+    tags = ["quality"],
+)
+
+# Job lint: "Check the gitleaks the release lane fetches is the one the daemon links". It
+# compares the release script's URL with the module requirement, without running either tool.
+harness_test(
+    name = "check_gitleaks_version",
+    src = "check-gitleaks-version.sh",
+    data = [
+        "release-push.sh",
+        "//packages/daemon:go.mod",
+    ],
+    tags = ["quality"],
+)
+
+# Job lint: "Check the Azure CLI lock pins requirements.in's versions and records its compile
+# command". It reads these two files alone and resolves or installs nothing.
+harness_test(
+    name = "check_azure_cli_lock",
+    src = "check-azure-cli-lock.sh",
+    data = [
+        "//packages/daemon:docker/azure-cli/requirements.in",
+        "//packages/daemon:docker/azure-cli/requirements.txt",
+    ],
+    tags = ["quality"],
+)
+
+# Job lint: "Check every tool asset of .github/ci-tools.yaml agrees with its pin". It reads
+# every .github file, the Bun and Bazel pins, the worker Dockerfile, the Pulumi constant and
+# the NATS render's Helm pin; the package groups also hold the helper scripts it runs.
+harness_test(
+    name = "check_ci_tools",
+    src = "check-ci-tools.sh",
+    data = [
+        ":all_files",
+        "//:all_files",
+        "//.github/actions:tree",
+        "//.github/ci/jobs:all_files",
+        "//packages/daemon:all_files",
+        "//packages/envoy/infra/internal/pulumitest:all_files",
+        "//packages/envoy/loadtest:all_files",
+    ],
+    tags = ["quality"],
+)
+
+# Job lint: "Check every remote action is pinned to a commit SHA, every setup-go step reads Go
+# from go.dev, and every buildx step skips the builder's teardown". Its discovery walks the
+# whole checkout for action files as well as workflows, so it runs from that checkout.
+harness_test(
+    name = "check_action_pins",
+    src = "check-action-pins.sh",
+    checkout = True,
+    data = ["//:tree"],
+    tags = [
+        "no-sandbox",
+        "quality",
+    ],
+)
+
+# Job lint: "Check no current file names the pre-split Oh My Pi plugin". Its git ls-files and
+# git grep read tracked and untracked paths and text across the checkout, including ignore rules.
+harness_test(
+    name = "check_plugin_names",
+    src = "check-plugin-names.sh",
+    checkout = True,
+    data = ["//:tree"],
+    tags = [
+        "no-sandbox",
+        "quality",
+    ],
+)
+
+# Job lint: "Check every thing kept for one release is listed and marked". It reads Dispatch's
+# root-deletes.txt and git grep's tracked and untracked text across the whole checkout.
+harness_test(
+    name = "check_kept_for_one_release",
+    src = "check-kept-for-one-release.sh",
+    checkout = True,
+    data = ["//:tree"],
+    tags = [
+        "no-sandbox",
+        "quality",
+    ],
+)
+
+# Job lint: "Check every fireEvent call of the Dispatch suite carries its own reason". It
+# reads only the web app's TypeScript, held by the same group as the check's harness.
+harness_test(
+    name = "check_fireevent_reasons",
+    src = "check-fireevent-reasons.sh",
+    data = ["//packages/dispatch:reads_github_scripts"],
+    tags = ["quality"],
+)
+
+# Job lint: "Check every reading of a reader's place and every scroll write goes through one
+# module". It reads the web app and proof editor's TypeScript and checks that module exists.
+harness_test(
+    name = "check_readers_place",
+    src = "check-readers-place.sh",
+    data = [
+        "//packages/dispatch:reads_github_scripts",
+        "//packages/proof-editor:reads_github_scripts",
+    ],
+    tags = ["quality"],
+)
+
+# Job lint: "Check the release workflows keep credentials out of jobs that run dependency code".
+# It reads the release, backfill and candidate workflows, follows their local composite actions,
+# and imports the shell-command and workflow-condition readers beside the script.
+harness_test(
+    name = "check_release_credentials",
+    src = "check-release-credentials.sh",
+    data = [
+        "shell_commands.py",
+        "workflow_conditions.py",
+        "//:github_workflows",
+        "//.github/actions:tree",
+    ],
+    tags = ["quality"],
+)
+
+# Job lint: the daemon API contract half of the pooled contract-and-ShellCheck step. It reads
+# HEAD and the comparison base's git objects across the tree, fetching a missing base if needed.
+# The caller supplies the event and its prepared base; the script alone decides the comparison.
+harness_test(
+    name = "check_daemon_api_contract",
+    src = "check-daemon-api-contract.sh",
+    checkout = True,
+    data = ["//:tree"],
+    env_inherit = [
+        "CI_COMPARISON_KIND",
+        "DAEMON_API_CONTRACT_BASE",
+        "GITHUB_EVENT_NAME",
+    ],
+    tags = [
+        "no-sandbox",
+        "quality",
+        "requires-network",
+    ],
+)
+
+# Job private-names: "Check no file names the private deployment repository, company, internal
+# host or tailnet host". It scans git's tracked and untracked public files from the checkout.
+# It sets public-only mode without supplying or inheriting the deployment's term list.
+harness_test(
+    name = "check_private_names_public",
+    src = "check-private-names.sh",
+    checkout = True,
+    data = ["//:tree"],
+    env = {"PRIVATE_NAME_PUBLIC_ONLY": "yes"},
+    tags = [
+        "no-sandbox",
+        "quality",
     ],
 )
 
@@ -1122,7 +1455,31 @@ harness_test(
         "//packages/pi-envoy:changelog",
         "//packages/pi-legion:changelog",
     ],
-    tags = ["no-sandbox"],
+    tags = [
+        "no-sandbox",
+        "quality",
+    ],
+)
+
+# Job lint: "Check every changelog fragment belongs to a listed package". checkout.sh expands
+# the package list as the step's shell does; fold-orphans reads HEAD's package paths with git,
+# including fragments of packages absent from that list, so its data holds the whole tree.
+harness_test(
+    name = "release_push_fold_orphans",
+    src = "release-push.sh",
+    args = [
+        "fold-orphans",
+        "@.github/changelog-packages",
+    ],
+    checkout = True,
+    data = [
+        "//:.github/changelog-packages",
+        "//:tree",
+    ],
+    tags = [
+        "no-sandbox",
+        "quality",
+    ],
 )
 
 # Job ci-images: "Check the package holds every row of .github/ci-images.yaml", whose bazel-test
@@ -1145,6 +1502,21 @@ harness_test(
     tags = ["requires-network"],
 )
 
+# Job lint: "Check every image a CI job fetches is a row of .github/ci-images.yaml". The tree
+# mode reads CI's reach, its pins and ci_images.py, then sweeps every text file of the checkout
+# through workflow_paths.py, so it runs in the checkout and makes no registry read.
+harness_test(
+    name = "check_ci_images_tree",
+    src = "check-ci-images.sh",
+    args = ["tree"],
+    checkout = True,
+    data = ["//:tree"],
+    tags = [
+        "no-sandbox",
+        "quality",
+    ],
+)
+
 # Job ci-filters: every workflow file GitHub can read and its size, the first of the job's three
 # checks. It reads every workflow, every action file and every
 # non-test .github/scripts/*.sh (rule 6's helper_reachers search for scripts reaching gh-read.sh),
@@ -1161,13 +1533,16 @@ harness_test(
         "//:dispatch_spec",
         "//.github/actions:tree",
     ],
+    tags = ["quality"],
 )
 
 # Job ci-filters, the second check: actionlint over every workflow file, a docker run of the
 # actionlint copy .github/ci-images.yaml's actionlint row names, with .github/actionlint.yaml,
 # over the checkout. The unit passes that copy's reference with
 # --test_env=ACTIONLINT_IMAGE=<the row's digest reference>, so the pin is written in the job's
-# workflow, where .github/scripts/check-ci-images.sh reads it.
+# workflow, where .github/scripts/check-ci-images.sh reads it. A quality check that runs Docker:
+# requires-docker beside quality keeps it out of .bazelrc's test:quality, so a check outside CI
+# names it as not run, until a native actionlint target replaces it and the tag goes.
 step_test(
     name = "actionlint",
     command = [
@@ -1184,6 +1559,8 @@ step_test(
     ],
     tags = [
         "no-sandbox",
+        "quality",
+        "requires-docker",
         "requires-network",
     ],
 )
@@ -1204,6 +1581,7 @@ harness_test(
     ],
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )
@@ -1251,8 +1629,11 @@ exports_files(
 # //.github/ci/jobs name (each in the data of a job's _steps target), the suites and the scripts
 # the browser legs of //packages/dispatch and the docs site's build (//docs/site:build) run,
 # ci_unit_results.py, which the native stable-proof jobs of envoy-go-build and envoy-infra-build run,
-# go_build_tags.py, which the darwin vets of the Go modules run (their go_vet_darwin targets), and
-# ci_ok_classes.py with its jq program, which bazel/coverage-list.py reads ci-ok's classes with.
+# go_build_tags.py, which the darwin vets of the Go modules run (their go_vet_darwin targets),
+# ci_ok_classes.py with its jq program, which bazel/coverage-list.py reads ci-ok's classes with,
+# and the scripts bazel/bazel-select.sh reads (ci-ok-classes.jq, ci_ok_classes.py,
+# ci_router_outputs.py, fetch-depth-if-shallow.sh), which the leak guard's push-step harness
+# commits beside the head's bazel/prepush.sh.
 exports_files(
     [
         "build-envoy-command.sh",
@@ -1336,6 +1717,7 @@ exports_files(
         "//bazel:__pkg__",
         "//docs/site:__pkg__",
         "//packages/daemon:__pkg__",
+        "//packages/daemon/internal/leakguard:__pkg__",
         "//packages/dispatch:__pkg__",
         "//packages/envoy:__pkg__",
         "//packages/envoy/infra:__pkg__",
@@ -1349,6 +1731,7 @@ exports_files(
         "//.github/actions/architecture-check:__pkg__",
         "//.github/ci/jobs:__pkg__",
         "//bazel:__pkg__",
+        "//bazel/bun:__pkg__",
     ],
 )
 

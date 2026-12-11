@@ -68,6 +68,7 @@ bun_test(
     ],
     directory = "",
     script = None,
+    tags = ["quality"],
 )
 
 # Job tooling-checks (unit tooling-checks/tooling-checks): the typecheck of the e2e scripts and
@@ -99,6 +100,7 @@ bun_script_test(
         "//scripts:e2e_files",
     ],
     directory = "",
+    tags = ["quality"],
 )
 
 # The scripts the harness lane of //packages/dispatch runs (its replace-blocks acceptance script

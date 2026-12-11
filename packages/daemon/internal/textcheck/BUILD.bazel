@@ -90,6 +90,8 @@ go_test(
         "//packages/pi-legion:AGENTS.md",  # keep
     ],
     embed = [":textcheck"],
+    # Its parts take this tag unless they give tags of their own (go_test_part).
+    tags = ["quality"],  # keep
     deps = [
         "//packages/daemon/internal/testdoc",
         "//packages/daemon/internal/textcheck/claimwalk",
@@ -127,6 +129,7 @@ go_test_part(
     ],
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )
@@ -154,6 +157,7 @@ go_test_part(
     ],
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )

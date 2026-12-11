@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/sh:defs.bzl", "harness_test")  # keep
 
 go_library(
     name = "edited-migrations_lib",
@@ -19,4 +20,27 @@ go_test(
     srcs = ["main_test.go"],
     embed = [":edited-migrations_lib"],
     deps = ["//packages/envoy/internal/fixtureenv"],
+)
+
+# Compare migrations using the checkout's git history and working tree. check.sh passes BASE and
+# CI_COMPARISON_KIND to the binary, which validates them; data includes both migration sets.
+# keep
+harness_test(
+    name = "check",
+    src = "check.sh",
+    args = ["$(rootpath :edited-migrations)"],
+    checkout = True,
+    data = [
+        ":edited-migrations",
+        "//packages/envoy/internal/cipher/store:all_files",
+        "//packages/envoy/internal/dispatch/store:all_files",
+    ],
+    env_inherit = [
+        "BASE",
+        "CI_COMPARISON_KIND",
+    ],
+    tags = [
+        "no-sandbox",
+        "quality",
+    ],
 )

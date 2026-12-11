@@ -14,6 +14,9 @@ ignore_directories([
     # bun install's output, on a developer's machine; the Bun targets read the install that
     # bazel/bun/repositories.bzl makes.
     "**/node_modules",
+    # The bytecode Python writes beside a script another script or test imports: it is no
+    # source, it holds the path of the checkout that made it, and .gitignore keeps it out of git.
+    "**/__pycache__",
     # What the airlock model's lake build writes beside its sources (formal-models' `models run
     # airlock`, and //packages/envoy/internal/cipher/proxyrules:airlock_model, from the checkout), so a build
     # leaves the package's files as they were.

@@ -36,6 +36,7 @@ bun_script_test(
         "//packages/envoy-client:srcs",
     ],
     directory = "packages/envoy-client",
+    tags = ["quality"],
 )
 
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).

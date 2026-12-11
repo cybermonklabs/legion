@@ -41,6 +41,9 @@ name: CI job envoy-go-build
 # The README guard runs in the file's second job, readme-guard, on a runner of its own
 # (.github/ci-notes/ci.md#why-a-job-of-its-own-guards-the-dispatch-server-readme).
 #
+# The composite-action checks and their output-count steps remain CI-only: the repository
+# targets check the architecture-note and spec-file trees.
+#
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
@@ -107,7 +110,9 @@ jobs:
         //packages/envoy/internal/runnerlog:runnerlog_test
         //packages/envoy/internal/dispatch/specgraph:specgraph_test
         //packages/envoy/cmd/architecture-check:architecture-check_test
+        //packages/envoy/cmd/architecture-check:check_repository
         //packages/envoy/cmd/spec-check:spec-check_test
+        //packages/envoy/cmd/spec-check:check_repository
         //packages/envoy/cmd/ci-report:ci-report_test
         //packages/envoy/cmd/dispatch-readme-guard:dispatch-readme-guard_test
         //packages/envoy/listenerwire:listenerwire_test
@@ -118,6 +123,7 @@ jobs:
         //packages/envoy/internal/dispatch/pmdoc/gen:check
         //packages/envoy/internal/dispatch/pmdoc/gen:typecheck
         //packages/envoy/internal/dispatch/pmdoc/gen:differential_test
+        //packages/envoy/internal/pgmigrate/cmd/edited-migrations:check
         //packages/envoy:pack_envoy_binaries
         //packages/envoy:gofmt
         //packages/envoy/cmd/dispatch:openapi_check
@@ -314,11 +320,13 @@ jobs:
           job: envoy-go-build
           export-go-env: 'true'
       # Runs the reached no-database envoy Go tests, pmdoc web-fixture & noinline table tests,
-      # contracts Go generation check, pmdoc fixture check and the typecheck of pmdoc's generator
-      # scripts.
+      # contracts Go generation check, pmdoc fixture check, the typecheck of pmdoc's generator
+      # scripts, architecture-note and spec-file checks, and the migration identity check.
       - name: Run the reached envoy-go-build tests with Bazel
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-build']['envoy-go-build'] != null
         uses: ./.github/actions/bazel-test
+        env:
+          BASE: ${{ (github.event_name != 'local' && github.event_name != 'pull_request' || fromJSON(inputs.ci-ok-changes).result != 'success') && steps.migration-base.outputs.base || fromJSON(inputs.ci-ok-changes).outputs.base }}
         with:
           workflow: ${{ job.workflow_file_path }}
           job: envoy-go-build
@@ -353,15 +361,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: services
           command: build
-      # A migration a database may already have run must keep its identity or declare -- replaces:
-      # lines (internal/pgmigrate, Reconcile). Building and running the binary keeps exit code 2.
-      - name: Check that no migration a database may have run is edited without its replaces line
-        env:
-          BASE: ${{ steps.migration-base.outputs.base }}
-        run: |
-          bazel build --config=ci //packages/envoy/internal/pgmigrate/cmd/edited-migrations:edited-migrations
-          bin="$(bazel info execution_root)/$(bazel cquery --config=ci --output=files //packages/envoy/internal/pgmigrate/cmd/edited-migrations:edited-migrations)"
-          "$bin" --base "$BASE"
       - name: Vet envoy for darwin, its tagged tests included
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-build']['vet-darwin'] != null
         env:

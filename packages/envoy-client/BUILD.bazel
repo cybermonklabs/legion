@@ -91,6 +91,7 @@ bun_script_test(
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
     ],
+    tags = ["quality"],
 )
 
 # Job envoy-client (unit envoy-client/envoy-client): the build (`bun run build`).
@@ -100,6 +101,7 @@ bun_script_test(
         "//packages/cipher-client:srcs",
         "//packages/contracts:srcs",
     ],
+    tags = ["quality"],
 )
 
 # The session-stall job's suites (.github/workflows/ci-job-envoy-session-stall.yaml), one target

@@ -38,6 +38,7 @@ bun_script_test(
     ],
     data = glob(["**"]) + ["//:biome_config"],
     directory = "",
+    tags = ["quality"],
 )
 
 # Job conflicts-script (unit conflicts-script/conflicts-script): the conflict measurement
@@ -55,6 +56,7 @@ bun_script_test(
     ],
     data = glob(["**"]),
     directory = "",
+    tags = ["quality"],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

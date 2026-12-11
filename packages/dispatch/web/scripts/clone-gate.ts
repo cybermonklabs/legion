@@ -65,6 +65,8 @@
  * that read no file), and 2 with a usage line on an argument it does not know.
  */
 import {
+  accessSync,
+  constants,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -252,8 +254,21 @@ function repoPath(top: string, path: string): string {
   return below.startsWith("..") || isAbsolute(below) ? path : below;
 }
 
-/** The jscpd that `bun install` linked: packages/dispatch's, else the repository root's. */
+/** The jscpd to run: the one JSCPD_BIN names where it is set (//packages/dispatch:check_clones
+ *  names its install's, since the checkout it runs in may hold no node_modules), else the one that
+ *  `bun install` linked: packages/dispatch's, else the repository root's. A JSCPD_BIN that names
+ *  no executable file gives none, so the gate fails rather than run another install's jscpd. */
 function findJscpd(top: string): string | null {
+  const given = process.env.JSCPD_BIN;
+  if (given !== undefined && given !== "") {
+    const path = resolve(given);
+    try {
+      accessSync(path, constants.X_OK);
+      return statSync(path).isFile() ? path : null;
+    } catch {
+      return null;
+    }
+  }
   const bins = [join(PACKAGE_DIR, "node_modules", ".bin"), join(top, "node_modules", ".bin")];
   return Bun.which("jscpd", { PATH: bins.join(":") });
 }
@@ -827,9 +842,12 @@ function main(given: string | undefined, update: boolean): number {
   }
   const jscpd = findJscpd(top);
   if (jscpd === null) {
+    const given = process.env.JSCPD_BIN;
     fault(
       annotation(
-        "clone gate: jscpd is in neither packages/dispatch/node_modules/.bin nor the repository root's: run `bun install`"
+        given !== undefined && given !== ""
+          ? `clone gate: JSCPD_BIN is ${given}, which is no executable file`
+          : "clone gate: jscpd is in neither packages/dispatch/node_modules/.bin nor the repository root's: run `bun install`"
       )
     );
   } else {
