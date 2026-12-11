@@ -269,21 +269,6 @@
   }
 }
 
-/* The new issue page's one stack. `[data-issue-page]` is the attribute that page's outermost
-   element carries, so the rule matches only while the page is in the document, and the whole
-   document then draws in the stack: the selector is on `html` and not on that element, because a
-   menu or a dialog attached to `body` is outside it, and so that the shell's words beside the
-   page share its typeface. It sets `--font-sans` too, which Tailwind's `font-sans` reads. Its
-   specificity, (0,1,1), outranks the (0,1,0) of the root's rule above. No other page matches,
-   so none names `Dispatch Inter` and none requests its file: the root's font and the
-   `font-sans` Tailwind ships stay what they are there. */
-html:has([data-issue-page]) {
-  --font-sans:
-    "Dispatch Inter", "Inter fallback", "Inter fallback DejaVu", ui-sans-serif, system-ui,
-    sans-serif;
-  font-family: var(--font-sans);
-}
-
 /* What a scroll brings into view on the new issue page stands below everything that stays at the
    top of the screen above its rows (decision 113 of the parts). The page scrolls the document,
    so the padding is on `html`. `--issue-identity-height` is the band the header publishes

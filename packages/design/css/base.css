@@ -2,7 +2,10 @@
    value. The document's ink and canvas are the root's two tokens, so the document edge draws
    before React mounts in the scheme it keeps after, without flashing the other one. */
 :root {
-  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+  --font-sans:
+    "Dispatch Inter", "Inter fallback", "Inter fallback DejaVu", ui-sans-serif, system-ui,
+    sans-serif;
+  font-family: var(--font-sans);
   color: var(--color-root-ink);
   background: var(--color-root-canvas);
   color-scheme: light dark;
@@ -20,14 +23,12 @@ a {
     border-color 150ms ease;
 }
 
-/* The shared Inter face, shipped so an app's opted-in surfaces use the same typeface on every
-   machine. Its family name is `Dispatch Inter`; an app activates it in its own stylesheet.
-   Dispatch activates it only on its new issue page, and the independent consumer on
-   `[data-consumer]`. Elsewhere the root's `Inter` can only be a face the reader's machine holds
-   and requests no font file. `fonts/inter/subset.sh` cuts the file from rsms/inter's release 4.1
-   to weights 400 to 700 and the characters `unicode-range` lists. Change both lists together
-   and record the new file's SHA-256 in the script. `fonts/inter/package.json`, beside the
-   release's LICENSE.txt, lists it under the SIL Open Font License 1.1 in THIRD_PARTY_NOTICES.txt.
+/* The shared Inter face, activated by :root's --font-sans so every page uses the shipped
+   typeface on every machine. Monospace stacks keep their own faces. `fonts/inter/subset.sh`
+   cuts the file from rsms/inter's release 4.1 to weights 400 to 700 and the characters
+   `unicode-range` lists. Change both lists together and record the new file's SHA-256 in the
+   script. `fonts/inter/package.json`, beside the release's LICENSE.txt, lists it under the
+   SIL Open Font License 1.1 in THIRD_PARTY_NOTICES.txt.
 
    `font-display: swap` draws the text at once in the fallback below and redraws it in Inter
    when the file arrives, so a reader on a slow network reads straight away and still ends on the

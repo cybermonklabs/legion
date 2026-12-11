@@ -1,33 +1,41 @@
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { subsetRanges } from "@legion/design/fonts/subset-script";
 import * as ts from "typescript";
 
 /**
- * The page draws its own words in its typeface, the cut of Inter that `packages/design/fonts/inter/subset.sh`
- * writes, whose `unicode-range` is that script's UNICODES (`packages/design/tests/fonts/subset.test.ts`). A
- * character outside UNICODES is drawn in a face of the reader's own machine, at that face's
- * width, or in none. So every string, template and JSX text of the page's own source - each file
- * of this directory but its tests and fixtures, `page-words.ts` among them, and the shared files
- * the page draws its status mark with (`SHARED_FILES`) - holds only
- * characters UNICODES keeps. A JSX text or attribute string is read as JSX draws it, so a
- * character reference there is the character it names. A comment is not text the page draws,
- * and neither is a regular expression.
+ * Every page draws its words in the cut of Inter that `packages/design/fonts/inter/subset.sh`
+ * writes, whose `unicode-range` is that script's UNICODES (`packages/design/tests/fonts/subset.test.ts`).
+ * A character outside UNICODES falls back to a face of the reader's machine, at its own width.
+ * The scan reads every production TypeScript file under `web/src`, with the same exclusions as
+ * `ui-census.ts`: tests, specifications, coverage, fixtures and `__tests__` are not page source.
+ * Strings, template parts and JSX text are read; JSX references are decoded as JSX draws them.
+ * Comments and regular expressions are not text the page draws.
  *
- * A shape the page draws as an inline svg is named by a character it never draws as text:
- * `SHAPE_NAMES` lists each such character with the files that name it, and is held to them.
+ * `SHAPE_NAMES` lists characters that name an SVG shape rather than text.
+ * `FALLBACK_GLYPHS` lists the exact pre-migration characters and files that still need a fallback.
+ * Both maps are checked for stale entries, so replacing a glyph requires removing its entry.
  */
 
 /** `components/status-glyph.ts`'s `statusGlyph` names a status's shape by a character, which
  *  `components/StatusGlyph.tsx` draws as an svg with no text; the page's typeface lacks ◐. */
 const SHAPE_NAMES: Readonly<Record<string, readonly string[]>> = {
-  "◐": ["../../components/status-glyph.ts"],
+  "◐": ["components/status-glyph.ts"],
 };
 
-/** The files outside this directory whose text the page draws: the status mark, which every
- *  issue reference of Dispatch draws too, so it lives with the shared components. */
-const SHARED_FILES = ["../../components/StatusGlyph.tsx", "../../components/status-glyph.ts"];
+/** Pre-migration glyphs outside the subset, kept until their surfaces replace them with shapes.
+ *  Shared design controls (including Chip's ✕) are outside this app-source scan. */
+const FALLBACK_GLYPHS: Readonly<Record<string, readonly string[]>> = {
+  "⊞": ["features/agent-view/OpenAgentsColumn.tsx", "features/agent-view/MountedLiveViews.tsx"],
+  "✕": ["features/delivery/DrillDown.tsx", "features/delivery/SessionGroupsEditor.tsx"],
+  "✦": ["features/inbox/RowMarks.tsx"],
+  "✎": ["features/inbox/Inbox.tsx"],
+  "⠿": ["features/agent-view/OpenAgentsColumn.tsx"],
+  "▾": ["features/project/issues-table-rows.tsx"],
+  "≥": ["features/delivery/MeasuresPanel.tsx"],
+  "▤": ["app.tsx"],
+};
 
 const ranges = subsetRanges();
 
@@ -114,34 +122,52 @@ function reading({ character, line, path }: Finding): string {
   return `${path}:${line}: ${character} (U+${point})`;
 }
 
-const pageFiles = [
-  ...readdirSync(import.meta.dir, { encoding: "utf8", recursive: true }).filter(
-    (path) => /\.tsx?$/.test(path) && !/\.test\.tsx?$/.test(path) && !/fixture/.test(path)
-  ),
-  ...SHARED_FILES,
-].sort();
+const sourceRoot = join(import.meta.dir, "../..");
+const pageFiles = readdirSync(sourceRoot, { encoding: "utf8", recursive: true })
+  .filter(
+    (path) =>
+      /\.tsx?$/.test(path) &&
+      !/\.(?:test|spec|e2e|coverage)\./.test(path) &&
+      !`/${path}`.includes("/__tests__/") &&
+      !/fixture[^/]*\.tsx?$/.test(basename(path))
+  )
+  .sort();
 
 const outside: string[] = [];
 const shapesNamed = new Set<string>();
+const fallbackGlyphsDrawn = new Set<string>();
 for (const path of pageFiles) {
-  const source = readFileSync(join(import.meta.dir, path), "utf8");
+  const source = readFileSync(join(sourceRoot, path), "utf8");
   for (const finding of charactersOutside(path, source)) {
     if (SHAPE_NAMES[finding.character]?.includes(path)) {
       shapesNamed.add(`${finding.character} ${path}`);
+    } else if (FALLBACK_GLYPHS[finding.character]?.includes(path)) {
+      fallbackGlyphsDrawn.add(`${finding.character} ${path}`);
     } else {
       outside.push(reading(finding));
     }
   }
 }
 
-test("the page's own text holds only characters its typeface keeps", () => {
-  expect(pageFiles).toContain("page-words.ts");
+test("every page's own text holds only characters its typeface keeps or explicitly lists", () => {
+  expect(pageFiles).toContain("features/issue-page/page-words.ts");
+  expect(pageFiles).toContain("inbox-page.tsx");
+  expect(pageFiles).toContain("features/delivery/MeasuresPanel.tsx");
+  expect(pageFiles).toContain("components/status-glyph.ts");
   expect(outside).toEqual([]);
 });
 
 test("each character SHAPE_NAMES lists still names a shape in each file it lists", () => {
   expect([...shapesNamed].sort()).toEqual(
     Object.entries(SHAPE_NAMES)
+      .flatMap(([character, paths]) => paths.map((path) => `${character} ${path}`))
+      .sort()
+  );
+});
+
+test("each character FALLBACK_GLYPHS lists is still drawn in each file it lists", () => {
+  expect([...fallbackGlyphsDrawn].sort()).toEqual(
+    Object.entries(FALLBACK_GLYPHS)
       .flatMap(([character, paths]) => paths.map((path) => `${character} ${path}`))
       .sort()
   );

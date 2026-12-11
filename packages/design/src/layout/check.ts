@@ -8,42 +8,33 @@ export const MIN_ELEMENTS = 100;
 
 export const HEIGHT = 900;
 
-/** The faces the rows draw the app's font stacks in, from the files committed under `layout-fonts/`
- *  (each directory holds its licence), in the faces CI's Chromium resolves today (read with
- *  `CSS.getPlatformFontsForNode`). The pages load no font file for these stacks, so each machine
- *  draws them in what it holds, and the list's exact counts follow the text's width. Each face is
- *  declared under the first family its stack names, and an installed font of that name loses to
- *  it on any browser. A stack whose first family is a keyword some browser resolves itself
- *  (`ui-monospace`, `-apple-system`) cannot be won that way, since `@font-face` does not override
- *  a keyword, so the two stacks that open with one, which are Tailwind's variables, are set below
- *  to open with their pinned face:
- *  - `Inter`, the first family of the shared root stack: DejaVu Sans 2.37.
- *  - `--font-mono`, Tailwind's `font-mono`, which `code`, `kbd`, `samp` and `pre` take through
- *    `--default-mono-font-family`: set to open with `Liberation Mono`, Liberation Mono 2.1.5, the
- *    face its `"Liberation Mono"` gives on Linux.
- *  - `--font-sans`, Tailwind's `font-sans`: set to open with `Liberation Sans`, Liberation Sans
- *    2.1.5, the face its `Arial` gives on Linux. A scoped font variable in the app's own sheet
- *    still outranks this sheet's `:root`.
+/** The faces the layout rows draw in, from the committed Inter subset in `fonts/` and the
+ *  reproducible system faces in `layout-fonts/` (each directory holds its licence).
+ *  `Dispatch Inter` uses the same variable face as the app, at weights 400 to 700.
+ *  The other stacks are pinned to the faces CI's Chromium resolves (`CSS.getPlatformFontsForNode`):
+ *  - `Liberation Mono`, Tailwind's monospace stack: Liberation Mono 2.1.5.
+ *  - `Liberation Sans`, for a stack that names it: Liberation Sans 2.1.5.
  *  - `SF Mono` and `JetBrains Mono`, the editor and diagram stacks: DejaVu Sans Mono 2.37.
- *  Each is a Book and a Bold face. A weight between is matched to them as the browser matches it
- *  to the installed fonts, and italic is drawn slanted from Book; a monospace face's advances do
- *  not change with its slant, and that machine holds no DejaVu Sans Oblique. */
+ *  Each system family has a Book and a Bold face. Intermediate weights match those faces,
+ *  and italic is synthesized. The root's sans stack and Tailwind's monospace stack open with
+ *  their pinned families below, so neither depends on a font installed on the reader's machine. */
 const PINNED_FACES = [
-  ...["Inter"].flatMap((family) => [
-    { dir: "dejavu", family, file: "DejaVuSans.ttf", weight: 400 },
-    { dir: "dejavu", family, file: "DejaVuSans-Bold.ttf", weight: 700 },
-  ]),
+  {
+    family: "Dispatch Inter",
+    file: "fonts/inter/InterVariable-subset.woff2",
+    weight: "400 700",
+  },
   ...["Liberation Mono"].flatMap((family) => [
-    { dir: "liberation", family, file: "LiberationMono-Regular.ttf", weight: 400 },
-    { dir: "liberation", family, file: "LiberationMono-Bold.ttf", weight: 700 },
+    { family, file: "layout-fonts/liberation/LiberationMono-Regular.ttf", weight: 400 },
+    { family, file: "layout-fonts/liberation/LiberationMono-Bold.ttf", weight: 700 },
   ]),
   ...["Liberation Sans"].flatMap((family) => [
-    { dir: "liberation", family, file: "LiberationSans-Regular.ttf", weight: 400 },
-    { dir: "liberation", family, file: "LiberationSans-Bold.ttf", weight: 700 },
+    { family, file: "layout-fonts/liberation/LiberationSans-Regular.ttf", weight: 400 },
+    { family, file: "layout-fonts/liberation/LiberationSans-Bold.ttf", weight: 700 },
   ]),
   ...["SF Mono", "JetBrains Mono"].flatMap((family) => [
-    { dir: "dejavu", family, file: "DejaVuSansMono.ttf", weight: 400 },
-    { dir: "dejavu", family, file: "DejaVuSansMono-Bold.ttf", weight: 700 },
+    { family, file: "layout-fonts/dejavu/DejaVuSansMono.ttf", weight: 400 },
+    { family, file: "layout-fonts/dejavu/DejaVuSansMono-Bold.ttf", weight: 700 },
   ]),
 ];
 
@@ -61,10 +52,10 @@ const PINNED_FACE_PATH = "/__layout-fonts/";
 /** The faces, and Tailwind's two font variables opened with their pinned face. */
 export const PINNED_FACE_SHEET = [
   ...PINNED_FACES.map(
-    ({ dir, family, file, weight }) =>
-      `@font-face { font-family: ${JSON.stringify(family)}; font-style: normal; font-weight: ${weight}; src: url("${PINNED_FACE_PATH}${dir}/${file}") format("truetype"); }`
+    ({ family, file, weight }) =>
+      `@font-face { font-family: ${JSON.stringify(family)}; font-style: normal; font-weight: ${weight}; src: url("${PINNED_FACE_PATH}${file}") format("${file.endsWith(".woff2") ? "woff2" : "truetype"}"); }`
   ),
-  ':root { --font-mono: "Liberation Mono", monospace; --font-sans: "Liberation Sans", sans-serif; }',
+  ':root { --font-mono: "Liberation Mono", monospace; --font-sans: "Dispatch Inter", sans-serif; }',
 ].join("\n");
 
 /** The sheet every document a layout row loads gets before it draws: no transitions, so a width
@@ -77,7 +68,7 @@ const LAYOUT_SHEET_ID = "layout-pinned-sheet";
 const pinnedPages = new WeakSet<Page>();
 
 /** Adds the layout sheet to every document the page loads from now on, before its first frame,
- *  and answers the faces' requests from `layout-fonts/`; once per page. An init script, not a style
+ *  and answers the faces' requests from their committed files; once per page. An init script, not a style
  *  tag added after the load: a page can replace its document after `page.goto` returns - a
  *  reload for a chunk that failed to download,
  *  which a loaded box can provoke - and a tag added then lands in the old document, or fails
@@ -88,14 +79,14 @@ export async function installLayoutSheet(page: Page): Promise<void> {
   pinnedPages.add(page);
   await page.route(`**${PINNED_FACE_PATH}**`, async (route) => {
     const asked = new URL(route.request().url()).pathname.slice(PINNED_FACE_PATH.length);
-    const face = PINNED_FACES.find((candidate) => `${candidate.dir}/${candidate.file}` === asked);
+    const face = PINNED_FACES.find((candidate) => candidate.file === asked);
     if (face === undefined) {
       await route.fulfill({ body: `no pinned face ${asked}`, status: 404 });
       return;
     }
     await route.fulfill({
-      body: readFileSync(new URL(`../../layout-fonts/${face.dir}/${face.file}`, import.meta.url)),
-      contentType: "font/ttf",
+      body: readFileSync(new URL(`../../${face.file}`, import.meta.url)),
+      contentType: face.file.endsWith(".woff2") ? "font/woff2" : "font/ttf",
     });
   });
   await page.addInitScript(addLayoutSheet, { id: LAYOUT_SHEET_ID, sheet: LAYOUT_SHEET });
@@ -132,7 +123,9 @@ export async function expectPinnedFacesLoaded(page: Page): Promise<void> {
     const missing: string[] = [];
     for (const { family, weight } of faces) {
       try {
-        const loaded = await document.fonts.load(`${weight} 16px ${JSON.stringify(family)}`);
+        const loaded = await document.fonts.load(
+          `${Number.parseInt(String(weight), 10)} 16px ${JSON.stringify(family)}`
+        );
         if (loaded.length === 0 || loaded.some((face) => face.status !== "loaded")) {
           missing.push(`${family} ${weight}`);
         }
@@ -147,8 +140,8 @@ export async function expectPinnedFacesLoaded(page: Page): Promise<void> {
   );
 }
 
-/** The face the shared root stack opens with: `Inter` at 400, DejaVu Sans Book. */
-const ROOT_FACE = { family: "Inter", weight: 400 } as const;
+/** The variable face the shared root stack opens with. */
+const ROOT_FACE = { family: "Dispatch Inter", weight: "400 700" } as const;
 
 /** Fails unless the page's current document draws its text in the pinned faces: a layout
  *  reading's check (`measureSettledPage`), made once the page has settled, when the text it
@@ -157,12 +150,12 @@ const ROOT_FACE = { family: "Inter", weight: 400 } as const;
  *  - a pinned face with no `FontFace` in the document, as when the sheet never reached the page;
  *  - a pinned face that is `error`, as when the page drew it and its request failed, or that is
  *    still `loading`;
- *  - `Inter` 400 still `unloaded` where the root's stack opens with `Inter`, so the root's text
- *    is not drawn in DejaVu Sans Book. A page that sets another first family on its root needs
+ *  - `Dispatch Inter` still `unloaded` where the root's stack opens with it, so the root's text
+ *    is not drawn in the shipped subset. A page that sets another first family on its root needs
  *    no pinned face loaded unless it draws one.
  *  Unlike `pinFontFaces`, it asks the browser to load no face: a face no text draws changes no
  *  reading, so loading each face would download, on every reading, the files of faces the page
- *  never draws; and a load by name marks the face loaded, so it would hide an `Inter` 400 the
+ *  never draws; and a load by name marks the face loaded, so it would hide an Inter face the
  *  text is not drawn in. */
 export async function expectDrawnInPinnedFaces(page: Page): Promise<void> {
   const problems = await page.evaluate(
@@ -180,7 +173,7 @@ export async function expectDrawnInPinnedFaces(page: Page): Promise<void> {
       for (const { family, weight } of faces) {
         const name = `${family} ${weight}`;
         const statuses = fontFaces
-          .filter((face) => unquoted(face.family) === family && Number(face.weight) === weight)
+          .filter((face) => unquoted(face.family) === family && face.weight === String(weight))
           .map((face) => face.status);
         if (statuses.length === 0) found.push(`${name} (no FontFace)`);
         for (const status of statuses) {

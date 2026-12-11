@@ -104,18 +104,9 @@ The registration names `src/` alone: the package's `tests/` are not read for cla
 
 `css/base.css` declares the face `"Dispatch Inter"`: `fonts/inter/InterVariable-subset.woff2`, weights 400 to 700, for the characters of its `unicode-range`.
 It also declares the fallback families `"Inter fallback"` and `"Inter fallback DejaVu"`.
-It activates none of them: the root's stack is `Inter, ui-sans-serif, system-ui, sans-serif`, which names no face the package ships, so a page requests the font file only where a rule of the app names `"Dispatch Inter"`.
-
-An app opts in with a rule for its own scope.
-The consumer's rule (`consumer/src/styles.css`):
-
-```css
-[data-consumer] {
-  font-family: "Dispatch Inter", "Inter fallback", "Inter fallback DejaVu", sans-serif;
-}
-```
-
-Dispatch activates the face only on its new issue page (`html:has([data-issue-page])`, `packages/dispatch/web/src/styles.css`).
+The root activates `"Dispatch Inter"` first in `--font-sans`, followed by those fallbacks, `ui-sans-serif`, `system-ui` and `sans-serif`.
+Its `font-family: var(--font-sans)` applies to every page, including Dispatch and the independent consumer, without an app-specific activation rule.
+Monospace text keeps its own font stack.
 
 `fonts/inter/LICENSE.txt` is the font's licence, the SIL Open Font License 1.1.
 `fonts/inter/package.json` is what `scripts/third-party-notices.ts` reads to list the typeface in a build's notices.

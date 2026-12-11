@@ -534,11 +534,6 @@ const OVERRIDDEN_STACKS: readonly { selector: string; property: string; why: str
     selector: ".proof-editor",
     why: "the editor's own; .dispatch-doc .proof-editor sets it to inherit, and both editor hosts are .dispatch-doc",
   },
-  {
-    property: "--font-sans",
-    selector: "html:has([data-issue-page])",
-    why: "the new issue page's, which opens with the Inter the build ships (Dispatch Inter)",
-  },
 ];
 
 /** Every font stack the style rules of the page's sheets set - `font-family`, and the custom
@@ -655,10 +650,9 @@ test("a window scrolled sideways reads as it does unscrolled @pr", async ({ page
 // trace of the agents row). The layout sheet reaches the new document without another call, so
 // the reading taken there is still in the pinned faces and with no transitions. A layout reading
 // requires only the faces its page draws, and loads none itself (`expectDrawnInPinnedFaces`). On
-// pages whose root is in `Inter`, as the app's is, a page of words passes it with `Inter` 400 the
-// one pinned face loaded, and still passes with the bold face answered with a 404, which fails a
-// page whose words hold bold (`Inter` 700); a 404 for the face of its words fails the page of
-// words (`Inter` 400).
+// pages whose root is in `Dispatch Inter`, as the app's is, the variable subset loads as one face.
+// The Book and Bold system faces remain independent: a failed unused bold face does not fail a
+// page of regular words, but does fail words that draw it.
 test("a pinned face that does not load fails pinFontFaces, one the page draws fails a reading, and the layout sheet reaches a document the page replaces @pr", async ({
   page,
 }) => {
@@ -683,15 +677,15 @@ test("a pinned face that does not load fails pinFontFaces, one the page draws fa
       transition: getComputedStyle(document.querySelector("p") as Element).transitionDuration,
     };
   });
-  expect(sheet).toEqual({ fontFaces: 10, noTransitions: true, transition: "0s" });
+  expect(sheet).toEqual({ fontFaces: 9, noTransitions: true, transition: "0s" });
 
   await page.goto(`${origin}/`);
   await pinFontFaces(page);
-  await page.route("**/__layout-fonts/liberation/LiberationSans-Bold.ttf", (route) =>
+  await page.route("**/__layout-fonts/layout-fonts/liberation/LiberationMono-Bold.ttf", (route) =>
     route.fulfill({ body: "gone", status: 404 })
   );
   await page.goto(`${origin}/`);
-  await expect(pinFontFaces(page)).rejects.toThrow("Liberation Sans 700");
+  await expect(pinFontFaces(page)).rejects.toThrow("Liberation Mono 700");
 
   for (const [path, words] of [
     ["/words", "words"],
@@ -699,7 +693,7 @@ test("a pinned face that does not load fails pinFontFaces, one the page draws fa
   ]) {
     await page.route(`${origin}${path}`, (route) =>
       route.fulfill({
-        body: `<!doctype html><html style="font-family: Inter"><p>${words}</p></html>`,
+        body: `<!doctype html><html style='font-family: "Liberation Sans"'><p>${words}</p></html>`,
         contentType: "text/html",
       })
     );
@@ -713,19 +707,41 @@ test("a pinned face that does not load fails pinFontFaces, one the page draws fa
         .filter((face) => face.status === "loaded")
         .map((face) => `${face.family.replace(/^"|"$/g, "")} ${face.weight}`)
     )
-  ).toEqual(["Inter 400"]);
-  await page.route("**/__layout-fonts/dejavu/DejaVuSans-Bold.ttf", (route) =>
+  ).toEqual(["Liberation Sans 400"]);
+  await page.route("**/__layout-fonts/layout-fonts/liberation/LiberationSans-Bold.ttf", (route) =>
     route.fulfill({ body: "gone", status: 404 })
   );
   await page.goto(`${origin}/bold`);
-  await expect(expectDrawnInPinnedFaces(page)).rejects.toThrow("Inter 700 (error)");
+  await expect(expectDrawnInPinnedFaces(page)).rejects.toThrow("Liberation Sans 700 (error)");
   await page.goto(`${origin}/words`);
   await expectDrawnInPinnedFaces(page);
-  await page.route("**/__layout-fonts/dejavu/DejaVuSans.ttf", (route) =>
-    route.fulfill({ body: "gone", status: 404 })
+  await page.route(
+    "**/__layout-fonts/layout-fonts/liberation/LiberationSans-Regular.ttf",
+    (route) => route.fulfill({ body: "gone", status: 404 })
   );
   await page.goto(`${origin}/words`);
-  await expect(expectDrawnInPinnedFaces(page)).rejects.toThrow("Inter 400 (error)");
+  await expect(expectDrawnInPinnedFaces(page)).rejects.toThrow("Liberation Sans 400 (error)");
+
+  await page.route(`${origin}/inter`, (route) =>
+    route.fulfill({
+      body: "<!doctype html><html style='font-family: \"Dispatch Inter\"'><p>words <b>bold</b></p></html>",
+      contentType: "text/html",
+    })
+  );
+  await page.goto(`${origin}/inter`);
+  await expectDrawnInPinnedFaces(page);
+  expect(
+    await page.evaluate(() =>
+      [...document.fonts]
+        .filter((face) => face.status === "loaded")
+        .map((face) => `${face.family.replace(/^"|"$/g, "")} ${face.weight}`)
+    )
+  ).toEqual(["Dispatch Inter 400 700"]);
+  await page.route("**/__layout-fonts/fonts/inter/InterVariable-subset.woff2", (route) =>
+    route.fulfill({ body: "gone", status: 404 })
+  );
+  await page.goto(`${origin}/inter`);
+  await expect(expectDrawnInPinnedFaces(page)).rejects.toThrow("Dispatch Inter 400 700 (error)");
 });
 
 /** How long the settle row holds the shown document's own Inbox read, and then the Inbox mark,
