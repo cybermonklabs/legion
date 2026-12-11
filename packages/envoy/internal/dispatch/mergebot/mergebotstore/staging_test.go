@@ -2,6 +2,7 @@ package mergebotstore_test
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -206,5 +207,63 @@ func TestGroupRoundTripKeepsTheLowerLayer(t *testing.T) {
 	got, ok, err := s.LastGroup(t.Context(), g.Repo)
 	if err != nil || !ok || got.Members[1].Lower != 7 {
 		t.Fatalf("lower layer lost: %+v %v %v", got, ok, err)
+	}
+}
+
+func TestStagingReadByKeyKeepsTheAdvancedRow(t *testing.T) {
+	t.Parallel()
+	s, _, first := stagingFixture(t)
+	active, found, err := s.Staging(t.Context(), first.Repo, first.ID)
+	if err != nil || !found || active.ID != first.ID || !active.EndedAt.IsZero() {
+		t.Fatalf("keyed active read = %+v %v %v", active, found, err)
+	}
+	if ok, err := s.EndStaging(t.Context(), first.Repo, first.ID, 0, 0, mergebot.StagingBuildChanged, nil, nil, mergebot.ModeStage); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	second := first
+	second.ID = newID(t)
+	if ok, err := s.StartStaging(t.Context(), second); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if ok, err := s.EndStaging(t.Context(), second.Repo, second.ID, 0, 0, mergebot.StagingBuildChanged, nil, nil, mergebot.ModeStage); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	ended, found, err := s.Staging(t.Context(), first.Repo, first.ID)
+	if err != nil || !found || ended.ID != first.ID || ended.EndedAt.IsZero() {
+		t.Fatalf("keyed ending read returned another staging: %+v %v %v", ended, found, err)
+	}
+	if got, found, err := s.Staging(t.Context(), first.Repo, newID(t)); err != nil || found {
+		t.Fatalf("missing staging read = %+v %v %v", got, found, err)
+	}
+	if got, found, err := s.Staging(t.Context(), "other/repository", first.ID); err != nil || found {
+		t.Fatalf("foreign repository read = %+v %v %v", got, found, err)
+	}
+}
+
+func TestStagingRefCleanupUsesItsPendingHistoryIndex(t *testing.T) {
+	t.Parallel()
+	_, p := openStore(t)
+	const repo = "acme/widgets"
+	tag, err := p.Exec(t.Context(), `insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits,ended_at,verdict)
+ select $1,gen_random_uuid(),gen_random_uuid(),'base','[]','[]',now()-interval '7 hours','build_changed' from generate_series(1,80)`, repo)
+	if err != nil || tag.RowsAffected() != 80 {
+		t.Fatalf("cleanup history population = %d %v", tag.RowsAffected(), err)
+	}
+	tx, err := p.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(t.Context()) }()
+	if _, err := tx.Exec(t.Context(), `set local enable_seqscan=off`); err != nil {
+		t.Fatal(err)
+	}
+	var plan string
+	if err := tx.QueryRow(t.Context(), `explain (format json) select s.id from merge_bot_stagings s
+ where s.repo=$1 and s.ended_at < now()-$2::bigint*interval '1 microsecond' and s.refs_deleted_at is null
+ order by s.ended_at,s.id limit 20`, repo, time.Hour.Microseconds()).Scan(&plan); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plan, "merge_bot_stagings_refs_pending") || strings.Contains(plan, `"Node Type": "Sort"`) {
+		t.Fatalf("ref cleanup still sorts staging history instead of using its pending index: %s", plan)
 	}
 }

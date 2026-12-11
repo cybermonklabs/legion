@@ -32,7 +32,7 @@ func TestInfrastructureNoticesUseTheRecordedRetryDeadline(t *testing.T) {
 			if err := p.QueryRow(t.Context(), `select ended_mode from merge_bot_stagings where repo=$1 and id=$2`, st.Repo, st.ID).Scan(&endedMode); err != nil || endedMode != mergebot.ModeLand {
 				t.Fatalf("infrastructure ending mode = %q, %v", endedMode, err)
 			}
-			ended, ok, err := s.LastEndedStaging(t.Context(), st.Repo)
+			ended, ok, err := s.Staging(t.Context(), st.Repo, st.ID)
 			if err != nil || !ok {
 				t.Fatal(ok, err)
 			}

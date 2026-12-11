@@ -327,6 +327,9 @@ Departure/comment records preserve their reporting outcome. Stored endings and c
 derive infrastructure retry deadlines; the current staging API does not return those deadlines.
 Tree-check records preserve the subject, member binding, write claims, visible checks and
 dispatched run. Migrations document their own tables and columns in SQL headers.
+The loop reads the staging it just advanced by repository and staging id, not by sorting
+completed history. Ref retention walks a partial index of ended stagings with undeleted refs,
+ordered by repository, ending time and id.
 
 All four routes are read-only with respect to GitHub. Their `repo` is `owner/name`; `day` is a real
 UTC date in `YYYY-MM-DD` form. The [HTTP API reference](/legion/dispatch/reference/api/) is generated
