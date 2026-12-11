@@ -39,6 +39,7 @@ go_library(
         "sessions_listener.go",
         "stage.go",
         "storage.go",
+        "timings.go",
         "workload.go",
     ],
     embedsrcs = [
