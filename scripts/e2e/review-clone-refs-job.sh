@@ -116,9 +116,9 @@ cpu=4
 memory=8Gi
 ephemeral_storage=20Gi   # the emptyDir, the builds' caches and module downloads among it
 run_label_key=review-clone-refs-run
-result_max_bytes=$((1024 * 1024))       # cap on the result's bytes
-metadata_max_bytes=$((1024 * 1024))     # cap on each object's metadata
-log_max_bytes=$((4 * 1024 * 1024))      # cap on the log's bytes
+result_max_bytes=$((1024 * 1024))
+metadata_max_bytes=$((1024 * 1024))
+log_max_bytes=$((4 * 1024 * 1024))
 
 image=""
 harness=""
@@ -744,7 +744,6 @@ gcs_get() {
     echo "the $kind of gs://$out_bucket/$1 ran past the cap of $3 bytes; none of it is read"
     exit 2
   fi
-  # A stage that failed is a failed read.
   if [ "${statuses[0]}" -ne 0 ] || [ "${statuses[1]}" -ne 0 ]; then
     return 1
   fi
