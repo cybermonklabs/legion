@@ -1725,7 +1725,10 @@ func decodeDecision(column []byte) (*ReviewDecision, error) {
 // held that branch when the row was written, and a row's link is the link the issue holds now. A
 // query that selects them names the table pull_requests with no alias, since pullRequestPlan and
 // pullRequestLinked refer to pull_requests.
-const pullRequestColumns = `issue, ` + pullRequestPlan + `, ` + pullRequestLinked + `, repo, number, branch, base, base_moved, head_sha,
+const pullRequestColumns = pullRequestColumnsHead + pullRequestLinked + pullRequestColumnsTail
+
+const pullRequestColumnsHead = `issue, ` + pullRequestPlan + `, `
+const pullRequestColumnsTail = `, repo, number, branch, base, base_moved, head_sha,
 	head_updated_at, failing, cancelled, check_runs,
 	generation, snapshot, statuses, pushes, head_moves, head_run, review_seen, review_seen_at, state,
 	checked_head, mergeability, merge_state, reviews_requested, head_checks, null_mergeable_reads, null_mergeable_since,
@@ -1745,7 +1748,7 @@ const pullRequestPlan = `(select json_build_object('githubRepo', i.github_repo, 
 	from issues i where i.key = pull_requests.issue)`
 
 // pullRequestLinked is whether a pull_requests row's issue links it, a link the daemon took
-// (PullRequest.Linked): one lookup of pull_request_links_lower_repo_number.
+// (PullRequest.Linked). The unique link is keyed by repository and number.
 const pullRequestLinked = `exists (select 1 from pull_request_links l where lower(l.repo) = lower(pull_requests.repo)
 	and l.number = pull_requests.number and l.issue = pull_requests.issue and l.refused = '')`
 
@@ -1887,11 +1890,22 @@ func followsMerge(rows []pullRequestRow, match func(pullRequestRow) bool, row *p
 	return false
 }
 
+// issueRowsSQL joins the unique link of each repository and number. The join lets PostgreSQL
+// choose an index lookup for a small batch rather than hashing every link in the database.
+const issueRowsSQL = `select ` + pullRequestColumnsHead + `coalesce(link_match.linked, false)` + pullRequestColumnsTail + `
+	from pull_requests left join lateral (
+		select true as linked
+		from pull_request_links l
+		where lower(l.repo) = lower(pull_requests.repo) and l.number = pull_requests.number
+			and l.issue = pull_requests.issue and l.refused = ''
+	) link_match on true
+	where issue = any($1) order by issue, branch, number`
+
 // issueRows is every row of issues, by issue key, each in branch and number order, read by one
 // statement whatever the number of issues and marked with readBy (PullRequest.readBy): the read
 // every read of the pull requests of an issue makes, which then keeps the rows its rule answers.
 func issueRows(ctx context.Context, tx pgx.Tx, issues []string, describe, readBy string) (map[string][]pullRequestRow, error) {
-	rows, err := tx.Query(ctx, "select "+pullRequestColumns+" from pull_requests where issue = any($1) order by issue, branch, number", issues)
+	rows, err := tx.Query(ctx, issueRowsSQL, issues)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}

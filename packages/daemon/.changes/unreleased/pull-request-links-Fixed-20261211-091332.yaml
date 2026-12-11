@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Batch reads of pull requests join their links by repository and number, so PostgreSQL can use
+  the link index instead of reading every link when the batch is small.
+time: 2026-12-11T09:13:32Z
+custom:
+    Issue: pull-request-links
