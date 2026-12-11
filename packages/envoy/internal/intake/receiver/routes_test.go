@@ -242,6 +242,12 @@ var provocations = map[receiver.Reason]provocation{
 			return badlySigned[route](t, path, eventBody(t, route), false)
 		},
 	},
+	receiver.BadRequest: {
+		status: http.StatusBadRequest, signed: true,
+		request: func(t *testing.T, route delivery.Route, path string) *http.Request {
+			return signedRequest(t, route, path, []byte("null"))
+		},
+	},
 	receiver.TooLarge: {
 		status: http.StatusRequestEntityTooLarge,
 		request: func(t *testing.T, route delivery.Route, path string) *http.Request {
@@ -275,6 +281,10 @@ func TestEveryRefusalReasonIsCountedAndLogged(t *testing.T) {
 	require.NotEmpty(t, reasons, "the receiver's reason list is empty, so the walk held nothing")
 	for _, route := range receiver.Routes() {
 		for _, reason := range reasons {
+			// GitHub preserves raw signed bodies and has no JSON-object refusal.
+			if reason == receiver.BadRequest && route.Route != delivery.Slack {
+				continue
+			}
 			t.Run(string(route.Route)+" "+string(reason), func(t *testing.T) {
 				t.Parallel()
 				provoke, ok := provocations[reason]
@@ -323,6 +333,12 @@ func TestEveryRefusalReasonIsCountedAndLogged(t *testing.T) {
 				}
 				if route.Route == delivery.GitHub {
 					require.Equal(t, senderID(route.Route), line["sender_id"], "the line's sender id: %v", line)
+				} else if reason == receiver.BadRequest {
+					require.Equal(t, expectedBodyToken([]byte("null")), line["sender_id"])
+				} else if provoke.signed {
+					require.Equal(t, senderID(route.Route), line["sender_id"])
+				} else {
+					require.Empty(t, line["sender_id"], "pre-body or unverified Slack requests have no receipt identity")
 				}
 				written, _ := line["time"].(string)
 				at, err := time.Parse(time.RFC3339Nano, written)
@@ -330,6 +346,23 @@ func TestEveryRefusalReasonIsCountedAndLogged(t *testing.T) {
 				require.False(t, at.Before(before.Add(-time.Second)), "the line's time %s is before the request", at)
 			})
 		}
+	}
+	for _, reason := range []receiver.Reason{receiver.FullStore, receiver.StoreTimeout, receiver.StoreError} {
+		t.Run("missing-ID slack "+string(reason), func(t *testing.T) {
+			body := []byte(`{"type":"app_rate_limited","team_id":"TTEST"}`)
+			provoke := provocations[reason]
+			rig := newRouteRig(t, func(config *receiver.Config) {
+				provoke.configure(config, config.Store.(*recordingStore))
+			})
+			answer := rig.serve(intaketest.SlackRequest(t, "/webhook/slack", body, time.Now()))
+			require.Equal(t, provoke.status, answer.Code)
+			labels := map[string]string{"route": "slack", "hook": "", "reason": string(reason)}
+			require.EqualValues(t, 1, intaketest.Count(rig.registry, receiver.RefusalsMetric, labels))
+			lines := intaketest.LinesOf(t, rig.logs, receiver.RefusedLine)
+			require.Len(t, lines, 1)
+			require.Equal(t, expectedBodyToken(body), lines[0]["sender_id"])
+			require.NotContains(t, rig.logs.String(), string(body))
+		})
 	}
 }
 

@@ -152,6 +152,15 @@ It never creates or updates topology.
 POST requests to `/webhook/github` and `/webhook/slack` return 2xx only after storage acknowledges them.
 Requests are bounded by 7 seconds/25 MiB for GitHub and 2 seconds/1 MiB for Slack.
 No-room refusals return 503 with `Retry-After: 1`; full, failed or timed-out storage returns 503 too.
+Signed Slack bodies that are malformed JSON or not top-level objects return 400 `bad_request` and store nothing.
+All other signed Slack objects except `url_verification` are stored, including `app_rate_limited`.
+Only an exact-case nonempty string `event_id` supplies an ID.
+Otherwise `SenderID` stays empty and the receipt token is `body` plus the first 28 lowercase-hex characters of sha256 of the complete raw body.
+Supplied IDs keep their existing 32-byte hex tokens and serialized receipts.
+Both token forms remain 32 bytes, with unchanged storage limits.
+Refusal logs use the body token in `sender_id` for missing-ID objects and signed invalid JSON, never the raw body.
+Before the receiver rollout starts or any receiver emits body-token receipts, every processor instance eligible to consume intake receipts must support this identity grammar and be ready.
+Remove incompatible processor instances from the eligible consumers first; starting both rollouts together or comparing image source age does not establish compatibility.
 
 Scrape `/metrics` and probe `/healthz` and `/readyz` on the metrics port.
 The receiver logs JSON lines `intake refused`, `intake stored`, `intake receiver started`, `intake receiver stopped`, and a heartbeat every five seconds.

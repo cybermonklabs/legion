@@ -38,6 +38,8 @@ The receiver uses the pure NATS dial path, not the notification bus client's str
 - `POST /webhook/github`: raw HMAC-SHA256 verification, then durable storage; at most 25 MiB and seven seconds from the request's first byte.
 - `POST /webhook/slack`: Slack v0 verification with a timestamp within five minutes, then durable storage; at most 1 MiB and two seconds.
 - A verified Slack `url_verification` request returns its JSON challenge and stores nothing. The answer histogram counts it, but the delivery counter does not call it stored.
+- Every other signed Slack JSON object is stored, including `app_rate_limited` and objects without a supplied `event_id`.
+- Signed malformed JSON and top-level null, arrays, strings, numbers or booleans get 400 `bad_request` and store nothing.
 - Another method on either route gets 405 with `Allow: POST`; a bad or absent signature gets 401; an oversized body gets 413.
 - A full or failed store, an expired read/store bound, or exhausted body room gets 503. No room also sets `Retry-After: 1`.
 
@@ -60,10 +62,18 @@ It creates no stream, bucket or consumer.
 Bodies at or below 512 KiB are inline; larger bodies are objects acknowledged in full before the delivery is published.
 2xx follows the stream's acknowledgement, including a duplicate acknowledgement.
 
-A delivery's subject and message id contain the route and a fixed-length token of its raw sender id.
-The unmodified sender id is length-framed in message content, never a NATS header, subject or object name.
-Each large body's object also contains its digest and a fresh attempt id.
-The sender token is exactly 32 lowercase hex bytes and the digest is 64 lowercase hex bytes.
+A delivery's subject and message id contain its route and a fixed-length receipt token.
+A supplied sender ID retains the lowercase hex of the first 16 bytes of sha256 of that exact ID.
+Only an exact-case top-level nonempty string `event_id` supplies a Slack sender ID.
+Missing, null, non-string, empty and wrong-case values leave `SenderID` empty.
+Those Slack receipts use `body` followed by the first 28 characters of the complete raw body's lowercase-hex sha256.
+Both token domains are exactly 32 ASCII bytes and remain distinct even when a supplied ID equals a body-token string.
+Exact-byte repeats share an identity; JSON is neither trimmed nor canonicalized.
+The unmodified sender ID is length-framed in content, never in a NATS header, subject or object name.
+Only Slack's validated body-token variant permits empty `0:` framing.
+Each large body's object also contains its full 64-character lowercase-hex digest and a fresh attempt id.
+`delivery.NewIdentity` validates the route, sender ID and digest.
+Its value supplies `Subject`, `MessageID` and `ObjectName`; `ValidToken` checks the shared route-aware grammar.
 The attempt is one subject token of 1 to 22 bytes.
 The receipt's subject is at most 86 bytes, its object name at most 127, and the object's metadata subject at most 197.
 Both encoder and decoder reject invalid parts by name.
@@ -89,7 +99,7 @@ There are no admin routes.
 | Metric | Labels |
 | --- | --- |
 | `envoy_intake_deliveries_total` | `route`, `hook`, `outcome` (`stored`, `duplicate`, `refused`) |
-| `envoy_intake_refusals_total` | `route`, `hook`, `reason` (`full_store`, `store_timeout`, `store_error`, `no_room`, `bad_signature`, `too_large`, `method`) |
+| `envoy_intake_refusals_total` | `route`, `hook`, `reason` (`full_store`, `store_timeout`, `store_error`, `no_room`, `bad_signature`, `bad_request`, `too_large`, `method`) |
 | `envoy_intake_answer_seconds` | `route` |
 | `envoy_intake_store_differences_total` | `store`, `setting` |
 
@@ -98,7 +108,9 @@ Each refusal writes `intake refused` with `sender_id`, `route`, `hook`, `reason`
 Each stored or duplicate GitHub delivery writes `intake stored` with `sender_id`, `outcome`, `time`, `X-GitHub-Hook-ID` and `X-GitHub-Hook-Installation-Target-Type` exactly as received.
 The metric/stored-delivery hook label is the bare `X-GitHub-Hook-ID`, never an App id or a target-type prefix.
 An unverified request uses only `unverified`, not its supplied hook headers.
-A Slack sender id is available only after a successful signature check and JSON decode.
+For missing-ID Slack objects and signed invalid or non-object JSON, refusal logs use the raw body's receipt token in `sender_id`.
+No raw request body is logged.
+Pre-body and signature failures have no validated Slack receipt identity and do not invent a token.
 Each run writes `intake receiver started`, `intake receiver heartbeat` every five seconds, and `intake receiver stopped` after a successful drain.
 A store-setting difference writes `intake store setting differs` at ERROR.
 A failed attempt-object cleanup writes `intake object cleanup failed`; the processor's reclaim can remove the orphan.

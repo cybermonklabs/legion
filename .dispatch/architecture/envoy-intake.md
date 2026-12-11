@@ -6,7 +6,9 @@ paths: [.dispatch/architecture/envoy-intake.md, packages/envoy/cmd/intake-receiv
 ---
 
 The public receiver verifies raw GitHub and Slack requests and stores a receipt before it answers.
-`delivery` owns the receipt codec; `bodies` owns whole-body puts and two-purge deletes.
+`delivery` owns the validated receipt identity, route-aware token grammar and receipt codec; `bodies` owns whole-body puts and two-purge deletes.
+Supplied sender IDs retain their hex tokens; Slack objects without a supplied ID keep an empty ID and use a fixed-width body-digest token.
+Signed Slack non-objects and malformed JSON are refused with 400 before storage.
 `stores` declares the two stores and two provisioned route durables and checks them without topology writes.
 `intaketest` runs receiver-only tests; `importtest` guards the executable's dependency boundary.
 

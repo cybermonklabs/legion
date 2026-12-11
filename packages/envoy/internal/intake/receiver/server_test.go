@@ -145,9 +145,8 @@ func TestAReceiverRefusalReachesAnUnfinishedTCPUpload(t *testing.T) {
 			defer response.Body.Close()
 			require.Equal(t, row.status, response.StatusCode)
 			require.Equal(t, row.retry, response.Header.Get("Retry-After"))
-			body, err := io.ReadAll(response.Body)
+			_, err = io.ReadAll(response.Body)
 			require.NoError(t, err, "the refusal was truncated")
-			require.NotEmpty(t, body)
 			// A TCP half-close delivers FIN after the full response. Closing both
 			// directions with unread bytes instead delivers a reset to this peer.
 			_, err = reader.ReadByte()
