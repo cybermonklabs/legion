@@ -204,6 +204,7 @@ begin
     'pending_membership_install_tracking()'
   ] loop
     execute format('alter function %I.%s set search_path = pg_catalog, %I, pg_temp',tables_schema,signature,tables_schema);
+    execute format('revoke all privileges on function %I.%s from public',tables_schema,signature);
   end loop;
 end
 $$;

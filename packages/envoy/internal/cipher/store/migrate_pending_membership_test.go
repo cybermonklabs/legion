@@ -92,11 +92,27 @@ func TestExplicitMigrateResumesPendingMembershipWithoutBootBackfill(t *testing.T
 				if _, err := held.Exec(ctx, `lock table `+table+` in row exclusive mode`); err != nil {
 					t.Fatal(err)
 				}
+				var before string
+				var observer *Store
+				if name == "seed_trigger_contention" {
+					// The runner owns the size-one pool until the command ends.
+					observer, err = Open(ctx, s.Pool.Config().ConnString())
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer observer.Close()
+					before = membershipSnapshot(t, observer)
+				}
 				running, cancel := context.WithCancel(ctx)
 				defer cancel()
 				done := make(chan error, 1)
 				go func() { var err error; report, err = s.migrateAll(running, migrationFiles); done <- err }()
 				fake.AwaitArmedAt(t, "the membership NOWAIT retry pause", fake.Now().Add(pgmigrate.LockTimeoutRetryPause))
+				if name == "seed_trigger_contention" {
+					if after := membershipSnapshot(t, observer); after != before {
+						t.Fatalf("seed install NOWAIT attempt committed membership writes: before=%s after=%s", before, after)
+					}
+				}
 				var active, ready bool
 				if err := holder.QueryRow(ctx, `select tracking_active,ready from pending_membership_generations where generation=1`).Scan(&active, &ready); err != nil || active || ready {
 					t.Fatalf("held %s: active=%v ready=%v error=%v", stage, active, ready, err)
@@ -160,9 +176,33 @@ func TestExplicitMigrateResumesPendingMembershipWithoutBootBackfill(t *testing.T
      grant select on credential_requests,requests,credential_request_events,credential_request_dismissals,pending_membership_generations to ` + role + `;
      grant select,insert,update on pending_memberships to ` + role + `;
      set local role ` + role + `;
+     do $$ begin
+       begin
+         perform pending_membership_install_seed();
+         raise exception 'restricted writer executed the seed installer';
+       exception when insufficient_privilege then null;
+       end;
+       begin
+         perform pending_membership_refresh(null);
+         raise exception 'restricted writer executed an ungranted helper';
+       exception when insufficient_privilege then null;
+       end;
+     end $$;
+     reset role;
+     grant execute on function pending_membership_require_tracking(),pending_membership_refresh(text),pending_membership_derive(text[]) to ` + role + `;
+     set local role ` + role + `;
      insert into credential_requests(id,kind,approver,body,expires_at) values ('restricted-before','launcher_credential','approver@example.com','{}',now()+interval '1 day')`)}
 				if _, err := s.migrateAll(ctx, set); err != nil {
 					t.Fatal(err)
+				}
+				var functions, publicPrivileges, writerPrivilegeMismatches int
+				if err := s.Pool.QueryRow(ctx, `select count(*),
+    count(*) filter(where exists(select 1 from aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a where a.grantee=0)),
+    count(*) filter(where has_function_privilege($1,p.oid,'execute') is distinct from
+      (p.proname in ('pending_membership_require_tracking','pending_membership_refresh','pending_membership_derive')))
+    from pg_proc p join pg_namespace n on n.oid=p.pronamespace
+    where n.nspname=current_schema() and p.proname like 'pending_membership_%'`, role).Scan(&functions, &publicPrivileges, &writerPrivilegeMismatches); err != nil || functions != 9 || publicPrivileges != 0 || writerPrivilegeMismatches != 0 {
+					t.Fatalf("membership function privileges: functions=%d public=%d writer_mismatches=%d error=%v", functions, publicPrivileges, writerPrivilegeMismatches, err)
 				}
 				membershipExec(t, s, `set role `+role+`; insert into credential_requests(id,kind,approver,body,expires_at) values ('restricted-after','launcher_credential','approver@example.com','{}',now()+interval '1 day'); reset role`)
 				membershipComplete(t, s)

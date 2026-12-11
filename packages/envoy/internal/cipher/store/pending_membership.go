@@ -102,27 +102,45 @@ func initializePendingMembership(ctx context.Context, run pgmigrate.Locking, con
 	}()
 	var err error
 	report, err = readPendingMembership(ctx, run, conn)
-	if errors.Is(err, pgx.ErrNoRows) {
+	generationMissing := errors.Is(err, pgx.ErrNoRows)
+	if err != nil && !generationMissing {
+		return report, err
+	}
+	if report.Ready {
+		return report, nil
+	}
+	if generationMissing || !report.SeedTriggerInstalled {
 		err = pendingMembershipTx(ctx, run, conn, stage, func(tx pgx.Tx) error {
-			// The installed full tracking stays in place during a new
-			// generation's bounded re-seed, and the new row inherits it. Writers
-			// only require tracking active in some generation visible in their
-			// own snapshot. Completed generations perform no writes at all.
-			_, err := tx.Exec(ctx, `insert into pending_membership_generations(generation,seed_trigger_installed,tracking_active)
+			if generationMissing {
+				// Full tracking stays installed during a new generation's bounded
+				// re-seed. Inherit it so source writers keep maintaining anchors.
+				if err := tx.QueryRow(ctx, `insert into pending_membership_generations(generation,seed_trigger_installed,tracking_active)
    select pending_membership_version(),coalesce(bool_or(seed_trigger_installed),false),coalesce(bool_or(tracking_active),false)
-   from pending_membership_generations`)
+   from pending_membership_generations returning generation,seed_trigger_installed`).Scan(&report.Generation, &report.SeedTriggerInstalled); err != nil {
+					return err
+				}
+			}
+			if report.SeedTriggerInstalled {
+				return nil
+			}
+			// The first commit includes the install. Write metadata before taking
+			// the source-table lock, and roll it all back if NOWAIT refuses.
+			if _, err := tx.Exec(ctx, `update pending_membership_generations set failing_stage='seed',seed_trigger_installed=true where generation=$1`, report.Generation); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `lock table credential_requests in share row exclusive mode nowait`); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `select pending_membership_install_seed()`)
 			return err
 		})
 		if err != nil {
 			return report, err
 		}
 		report, err = readPendingMembership(ctx, run, conn)
-	}
-	if err != nil {
-		return report, err
-	}
-	if report.Ready {
-		return report, nil
+		if err != nil {
+			return report, err
+		}
 	}
 	// Reconciliation is never resumed from a previous run's read snapshot.
 	if err = pendingMembershipTx(ctx, run, conn, stage, func(tx pgx.Tx) error {
@@ -144,22 +162,6 @@ func initializePendingMembership(ctx context.Context, run pgmigrate.Locking, con
 	}
 	if err = beginStage("seed"); err != nil {
 		return report, err
-	}
-	if !report.SeedTriggerInstalled {
-		err = pendingMembershipTx(ctx, run, conn, stage, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, `lock table credential_requests in share row exclusive mode nowait`); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, `select pending_membership_install_seed()`); err != nil {
-				return err
-			}
-			_, err := tx.Exec(ctx, `update pending_membership_generations set seed_trigger_installed=true where generation=$1`, report.Generation)
-			return err
-		})
-		if err != nil {
-			return report, err
-		}
-		report.SeedTriggerInstalled = true
 	}
 	for !report.SeedComplete {
 		var cursor string
