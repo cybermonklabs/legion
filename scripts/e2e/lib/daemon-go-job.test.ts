@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
@@ -82,18 +82,12 @@ function clientArgs(repo: string, args: string[]): string[] {
   return ["bash", join(repo, "scripts/e2e/daemon-go-job.sh"), ...args];
 }
 
-function client(
-  repo: string,
-  args: string[],
-  env: Record<string, string | undefined> = {},
-  timeout?: number
-) {
+function client(repo: string, args: string[], env: Record<string, string | undefined> = {}) {
   return Bun.spawnSync(clientArgs(repo, args), {
     cwd: repo,
     env: { ...process.env, ...env },
     stdout: "pipe",
     stderr: "pipe",
-    timeout,
   });
 }
 
@@ -505,8 +499,7 @@ test("the client retries a Job read and reports missing evidence", () => {
       JOB_EVENTS: join(dir, "job-events"),
       JOB_COPIES: join(dir, "job-copies"),
       PATH: `${bin}:${process.env.PATH}`,
-    },
-    2000
+    }
   );
   expect(result.exitCode).toBe(3);
   expect(result.stderr.toString()).toContain("before verdict");
@@ -516,6 +509,63 @@ test("the client retries a Job read and reports missing evidence", () => {
   expect(readFileSync(join(dir, "job-copies"), "utf8")).toBe("attempted\nattempted\n");
   expect(result.stdout.toString()).toContain("Job admission: suspended=false start=not-started");
   expect(result.stdout.toString()).not.toContain("VERDICT");
+});
+
+test("bounds the wait for suspended and unreadable Jobs", () => {
+  const dir = scratch();
+  const repo = checkout(dir);
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  writeFileSync(
+    join(bin, "kubectl"),
+    `#!/bin/bash
+case "$*" in
+  *--dry-run=server*) printf kueue.x-k8s.io/multikueue;;
+  *"get job"*) if [ "$JOB_MODE" = unreadable ]; then exit 1; else printf '{"spec":{"suspend":true},"status":{}}'; fi;;
+  *"delete job"*) exit 0;;
+  *) printf job;;
+esac
+`,
+    { mode: 0o755 }
+  );
+  writeFileSync(
+    join(bin, "gcloud"),
+    '#!/bin/bash\ncase "$*" in *"objects describe"*) echo 1;; *verdict.tsv*) exit 1;; esac\n',
+    { mode: 0o755 }
+  );
+  const settings = validSettings(dir);
+  for (const [mode, message] of [
+    ["suspended", "no completed verdict"],
+    ["unreadable", "cannot read Job state"],
+  ]) {
+    const result = client(
+      repo,
+      [
+        "--ref",
+        "HEAD",
+        "--step",
+        "packages/daemon:./internal/intake:TestExample",
+        "--session",
+        "abc",
+        "--session-title",
+        "fixture",
+        "--deadline",
+        "1",
+        "--out",
+        join(dir, mode),
+      ],
+      {
+        LEGION_BUILD_JOB_SETTINGS: settings,
+        LEGION_DAEMON_GO_JOB_WAIT_SLACK: "0",
+        JOB_MODE: mode,
+        PATH: `${bin}:${process.env.PATH}`,
+      }
+    );
+    expect(result.exitCode).toBe(3);
+    expect(result.stderr.toString()).toContain(message);
+    expect(result.stdout.toString()).not.toContain("VERDICT");
+  }
 });
 
 test("interrupting a create deletes the Job after its name arrives", async () => {
@@ -588,7 +638,7 @@ esac
   await unblock.exited;
   expect(code).toBe(143);
   expect(readFileSync(deleted, "utf8")).toBe("deleted\n");
-}, 10_000);
+});
 
 test("interrupting after the verdict still deletes the Job", async () => {
   const dir = scratch();
@@ -598,13 +648,6 @@ test("interrupting after the verdict still deletes the Job", async () => {
   const release = join(dir, "release");
   const deleted = join(dir, "deleted");
   expect(Bun.spawnSync(["mkfifo", release]).exitCode).toBe(0);
-  const awk = Bun.which("awk");
-  if (awk === null) throw new Error("awk is required");
-  writeFileSync(
-    join(bin, "awk"),
-    `#!/bin/bash\ncase "$*" in *"NF != 3"*) exit 0;; *) exec ${JSON.stringify(awk)} "$@";; esac\n`,
-    { mode: 0o755 }
-  );
   writeFileSync(
     join(bin, "kubectl"),
     `#!/bin/bash
@@ -673,7 +716,7 @@ esac
   expect(await unblock.exited).toBe(0);
   expect(await proc.exited).toBe(143);
   expect(readFileSync(deleted, "utf8")).toBe("deleted\n");
-}, 10_000);
+});
 
 test("the client downloads the step's artifacts to its output directory", () => {
   const dir = scratch();
@@ -714,12 +757,13 @@ esac
 for arg; do last=$arg; done
 if [[ "$last" == gs://* ]]; then exit 0; fi
 case "$*" in
+  *"objects describe"*"artifacts.tar"*) echo "\${ARTIFACT_SIZE:-1}";;
   *"objects describe"*) echo 1;;
   *"/out/builds/"*"verdict.tsv"*) cp "$FIXTURE/verdict.tsv" "$last";;
   *"/out/builds/"*"run.json"*) cp "$FIXTURE/run.json" "$last";;
   *"/out/builds/"*"step-1.log"*) cp "$FIXTURE/step-1.log" "$last";;
   *"/out/builds/"*"step-1.stderr.log"*) cp "$FIXTURE/step-1.stderr.log" "$last";;
-  *"/out/builds/"*"artifacts.tar"*) cp "$FIXTURE/artifacts.tar" "$last";;
+  *"/out/builds/"*"artifacts.tar"*) if [ -n "\${DOWNLOAD_MARKER:-}" ]; then touch "$DOWNLOAD_MARKER"; fi; cp "$FIXTURE/artifacts.tar" "$last";;
 esac
 `,
     { mode: 0o755 }
@@ -823,6 +867,33 @@ esac
   expect(broken.exitCode).toBe(1);
   expect(broken.stdout.toString()).toContain("VERDICT fail");
   writeFileSync(join(fixture, "run.json"), '{"step_exit_codes":[0]}\n');
+  const marker = join(dir, "archive-downloaded");
+  const remoteOversized = client(
+    repo,
+    [
+      "--ref",
+      "HEAD",
+      "--step",
+      "packages/daemon:./internal/intake:TestArtifact",
+      "--session",
+      "abc",
+      "--session-title",
+      "fixture",
+      "--out",
+      join(dir, "remote-oversized"),
+    ],
+    {
+      LEGION_BUILD_JOB_SETTINGS: settings,
+      FIXTURE: fixture,
+      ARTIFACT_SIZE: "1073741825",
+      DOWNLOAD_MARKER: marker,
+      PATH: `${bin}:${process.env.PATH}`,
+    }
+  );
+  expect(remoteOversized.exitCode).toBe(3);
+  expect(remoteOversized.stderr.toString()).toContain("artifact archive exceeds");
+  expect(existsSync(marker)).toBe(false);
+  writeFileSync(join(fixture, "run.json"), '{"step_exit_codes":[0]}\n');
   writeFileSync(join(bin, "stat"), "#!/bin/sh\necho 1073741825\n", { mode: 0o755 });
   const oversized = client(
     repo,
@@ -919,13 +990,28 @@ test("dry-run carries steps, environment and race into its Job", () => {
   expect(() => Bun.YAML.parse(manifest)).not.toThrow();
   const parsed = Bun.YAML.parse(manifest) as {
     metadata: { annotations: Record<string, string> };
-    spec: { backoffLimit: number; podFailurePolicy: { rules: unknown[] } };
+    spec: {
+      backoffLimit: number;
+      podFailurePolicy: { rules: unknown[] };
+      template: { spec: { securityContext: unknown; containers: { securityContext: unknown }[] } };
+    };
   };
   expect(parsed.spec.backoffLimit).toBe(3);
   expect(parsed.spec.podFailurePolicy.rules).toEqual([
     { action: "Count", onPodConditions: [{ type: "DisruptionTarget" }] },
     { action: "FailJob", onExitCodes: { containerName: "test", operator: "NotIn", values: [0] } },
   ]);
+  expect(parsed.spec.template.spec.securityContext).toMatchObject({
+    runAsNonRoot: true,
+    runAsUser: 1000,
+    runAsGroup: 1000,
+    fsGroup: 1000,
+  });
+  expect(parsed.spec.template.spec.containers[0]?.securityContext).toEqual({
+    allowPrivilegeEscalation: false,
+    capabilities: { drop: ["ALL"] },
+    seccompProfile: { type: "RuntimeDefault" },
+  });
   expect(parsed.metadata.annotations["example.org/omp-session-title"]).toBe(sessionTitle);
   expect(manifest).toContain(sessionTitle);
   const encoded = manifest.match(/name: CONFIG, value: "([^"]+)"/)?.[1];

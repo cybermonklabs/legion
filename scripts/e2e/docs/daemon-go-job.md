@@ -34,7 +34,8 @@ Tests may write files to `LEGION_GO_JOB_ARTIFACTS` for collection.
 `--image` selects a worker image by digest.
 `--timeout` sets the Go test timeout for each package's test binary (default `60m`).
 `--deadline` sets the Job deadline in seconds (default `7200`).
-The client waits at most the Job deadline plus 3600 seconds, including queue time.
+The client waits at most the Job deadline plus `LEGION_DAEMON_GO_JOB_WAIT_SLACK` seconds, including queue time.
+The slack defaults to 3600 seconds.
 `--cpu` and `--memory` set requests and limits (defaults `8` and `32Gi`).
 `--session` and `--session-title` identify the session on the Job.
 The session defaults to `OMP_SESSION_ID`, and the title defaults to the session title reported by Envoy.
@@ -55,5 +56,6 @@ The client prints the final failed-pod count and records it in `run.json`.
 The Job counts disruptions and retries them within its backoff limit.
 A nonzero test-container exit that is not a disruption fails the Job without retry.
 The client prints the failed Job's reason and message and exits 3.
-The client refuses an artifact archive larger than 1 GiB before it extracts the archive.
+The client checks the artifact archive's stored size before download and its local size before extraction.
+It refuses an archive larger than 1 GiB.
 The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid input, and 3 when the Job cannot provide evidence.

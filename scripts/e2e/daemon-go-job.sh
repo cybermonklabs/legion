@@ -4,6 +4,7 @@
 set -euo pipefail
 ref='' out='' patch='' image=''
 timeout=60m deadline=7200 cpu=8 memory=32Gi race=false nats=true dry=false
+wait_slack=${LEGION_DAEMON_GO_JOB_WAIT_SLACK:-3600}
 session=${OMP_SESSION_ID:-} title=''
 steps=() envs=()
 refuse() { echo "daemon-go-job: $*" >&2; exit 2; }
@@ -28,6 +29,7 @@ image=${image:-$(awk '/^# default-image: / {print $3; exit}' "$here/daemon-go-jo
 [ -n "$ref" ] && [ -n "$out" ] && [ "${#steps[@]}" -gt 0 ] || refuse '--ref, --out and at least one --step are required'
 [[ $image =~ ^[^[:space:]@]+@sha256:[0-9a-f]{64}$ ]] || refuse '--image must be a digest'
 [[ $deadline =~ ^[1-9][0-9]*$ ]] || refuse '--deadline must be seconds'
+[[ $wait_slack =~ ^[0-9]+$ ]] || refuse 'LEGION_DAEMON_GO_JOB_WAIT_SLACK must be nonnegative seconds'
 [[ $timeout = 0 || $timeout =~ ^([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h)(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))*$ ]] || refuse '--timeout must be a Go duration'
 [[ $cpu =~ ^[0-9]+([.][0-9]+)?m?$ ]] || refuse '--cpu is not a quantity'
 [[ $memory =~ ^[0-9]+([.][0-9]+)?(Ki|Mi|Gi|Ti|k|M|G|T)?$ ]] || refuse '--memory is not a quantity'
@@ -166,7 +168,7 @@ create_pid=''
 echo "Job $job: $output"
 complete=false
 read_failures=0
-wait_end=$((SECONDS + deadline + 3600))
+wait_end=$((SECONDS + deadline + wait_slack))
 admission=''
 while [ "$SECONDS" -lt "$wait_end" ]; do
   if ! state=$(kubectl --kubeconfig "$kube" -n "$namespace" get job "$job" -o json); then
@@ -205,6 +207,8 @@ for ((n=1; n<=${#steps[@]}; n++)); do
   gcloud storage cp "$output/step-$n.log" "$out/step-$n.log" || exit 3
   gcloud storage cp "$output/step-$n.stderr.log" "$out/step-$n.stderr.log" || exit 3
 done
+remote_archive_size=$(gcloud storage objects describe "$output/artifacts.tar" --format='value(size)') || exit 3
+[[ $remote_archive_size =~ ^[0-9]+$ ]] && [ "$remote_archive_size" -le 1073741824 ] || { echo 'artifact archive exceeds 1 GiB or has invalid size' >&2; exit 3; }
 gcloud storage cp "$output/artifacts.tar" "$work/artifacts.tar" || exit 3
 archive_size=$(stat -c %s "$work/artifacts.tar")
 [[ $archive_size =~ ^[0-9]+$ ]] && [ "$archive_size" -le 1073741824 ] || { echo 'artifact archive exceeds 1 GiB' >&2; exit 3; }

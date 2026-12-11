@@ -44,12 +44,23 @@ spec:
       activeDeadlineSeconds: ${DEADLINE}
       terminationGracePeriodSeconds: 30
       nodeSelector: ${NODE_SELECTOR}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
       volumes:
         - name: scratch
           emptyDir: {sizeLimit: 58Gi}
       containers:
         - name: test
           image: ${IMAGE}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
           env:
             - {name: HOME, value: /scratch/home}
             - {name: TMPDIR, value: /scratch/tmp}
