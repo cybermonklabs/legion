@@ -23,6 +23,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/cipher/requests",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/exchange",
@@ -40,7 +41,6 @@ go_library(
         "//packages/envoy/internal/cipher/secretstore",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/wire",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/oidc",
@@ -176,6 +176,7 @@ go_test(
     # input of the test's action holds that server's state, so no pass of it is reused.
     tags = ["external"],  # keep
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/exchange",
@@ -205,7 +206,6 @@ go_test(
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/cipher/wire",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/logtest",

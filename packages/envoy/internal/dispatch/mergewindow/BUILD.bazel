@@ -18,9 +18,9 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/mergewindow",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/buildversion",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/githubapp",
@@ -76,8 +76,8 @@ go_test(
     # input of the test's action holds that server's state, so no pass of it is reused.
     tags = ["external"],  # keep
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/githubrate",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/githubapp",

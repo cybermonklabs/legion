@@ -1,5 +1,5 @@
-// Package clocktest is Envoy's one fake clock: a clock.Clock that moves only when the test
-// moves it, and that tells the test what the code has armed on it.
+// Package clocktest is the fake shared by the repository's Go modules: a clock.Clock that moves
+// only when the test moves it, and that tells the test what the code has armed on it.
 //
 // # Two fakes
 //
@@ -81,7 +81,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -89,10 +89,8 @@ import (
 // Held make one.
 type Fake struct {
 	mu sync.Mutex
-	// held is whether Now reads the wall clock plus added (Held) rather than now (New), and wall
-	// is that wall clock: time.Now, or the one a test of this package names (HeldOn).
+	// held is whether Now reads the wall clock plus added (Held) rather than now (New).
 	held  bool
-	wall  func() time.Time
 	now   time.Time
 	added time.Duration
 	// stepped is every step StepWall has made, which Now reads on top of the fake's moment and the
@@ -113,7 +111,7 @@ var _ clock.Clock = (*Fake)(nil)
 func New(start time.Time) *Fake { return &Fake{now: start} }
 
 // Held is a fake whose Now is the wall clock plus what Advance and Set have added.
-func Held() *Fake { return &Fake{held: true, wall: time.Now} }
+func Held() *Fake { return &Fake{held: true} }
 
 // WithNow is c with the moment it reads taken from now: every timer, sleep and deadline context
 // runs on c, and Now answers now's moment. It is for code whose waits must run on c while the
@@ -164,7 +162,7 @@ func (c *Fake) StepWall(d time.Duration) {
 
 func (c *Fake) nowLocked() time.Time {
 	if c.held {
-		return c.wall().Add(c.added)
+		return time.Now().Add(c.added)
 	}
 	return c.now
 }
@@ -172,7 +170,7 @@ func (c *Fake) nowLocked() time.Time {
 func (c *Fake) setLocked(at time.Time) {
 	c.changedLocked()
 	if c.held {
-		c.added = at.Sub(c.wall())
+		c.added = at.Sub(time.Now())
 		return
 	}
 	c.now = at
@@ -591,6 +589,8 @@ type timer struct {
 
 func (t *timer) C() <-chan time.Time { return t.c }
 
+// Stop disarms t and takes back any unread channel firing. It reports whether t was armed or a
+// firing was taken back. An AfterFunc reports only whether it was armed; Stop never waits for f.
 func (t *timer) Stop() bool {
 	c := t.fake
 	c.mu.Lock()
@@ -599,8 +599,8 @@ func (t *timer) Stop() bool {
 	if was {
 		c.disarmLocked(t)
 	}
-	t.drainLocked()
-	return was
+	drained := t.drainLocked()
+	return was || drained
 }
 
 func (t *timer) Reset(d time.Duration) bool {
@@ -625,29 +625,33 @@ func (t *timer) ResetAt(at time.Time) bool {
 // resetLocked is Reset and ResetAt begun under the hold of the lock its caller took, which it lets
 // go: it disarms t when armed, takes a value t sent and nobody received (drainLocked), places t at
 // at, a moment of the fake's own (placeLocked), and once it has let the lock go runs what that
-// placing answers. It reports whether t was armed.
+// placing answers. It reports whether t was armed or an unread channel firing was taken back.
+// An AfterFunc reports only whether it was armed.
 func (t *timer) resetLocked(at time.Time) bool {
 	c := t.fake
 	was := t.armed
 	if was {
 		c.disarmLocked(t)
 	}
-	t.drainLocked()
+	drained := t.drainLocked()
 	fire := c.placeLocked(t, at)
 	c.mu.Unlock()
 	fire()
-	return was
+	return was || drained
 }
 
-// drainLocked takes a value the timer sent and nobody received, so no receive after a Stop or a
-// Reset reads a firing from before it, as time.Timer promises since Go 1.23.
-func (t *timer) drainLocked() {
+// drainLocked takes a value the timer sent and nobody received, so no receive after a Stop,
+// Reset or ResetAt reads a firing from before it, as time.Timer promises since Go 1.23. It reports
+// whether it took a value; an AfterFunc has no channel and always reports false.
+func (t *timer) drainLocked() bool {
 	if t.c == nil {
-		return
+		return false
 	}
 	select {
 	case <-t.c:
+		return true
 	default:
+		return false
 	}
 }
 

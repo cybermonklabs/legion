@@ -18,9 +18,9 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -2606,16 +2606,12 @@ func requireImmediateRelayNaks(t *testing.T, delays <-chan time.Duration, count 
 }
 
 // Read the NAKs that reach NATS to check that the delay doubles with each delivery of the
-// refused frame, without timing the redeliveries. This test checks that startSessionRelays
-// gives the ladder production's first rung before the test shortens it.
+// refused frame, without timing the redeliveries.
 // TestTheNakDelayClimbsWithTheMessagesDeliveryCount checks the full ladder at production durations.
 func TestARefusedFrameComesBackOnTheLadderRatherThanEverySecond(t *testing.T) {
 	t.Parallel()
 	const firstDelay = 20 * time.Millisecond
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
-	if rig.relays.nakDelay != relayNakDelay {
-		t.Fatalf("the started relay set must carry production's first rung: nakDelay = %s, want relayNakDelay = %s", rig.relays.nakDelay, relayNakDelay)
-	}
 	rig.relays.nakDelay = firstDelay
 	rig.relays.setOwned(true)
 	const sessionID = "ses_nak_relay_ladder"

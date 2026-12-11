@@ -22,7 +22,6 @@ go_library(
         "//packages/daemon/internal/appauth",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
-        "//packages/daemon/internal/clock",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/leakguard",
@@ -34,6 +33,7 @@ go_library(
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/runtime/workerbin",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/clock",
     ],
 )
 
@@ -88,8 +88,6 @@ go_test(
         "//packages/daemon/internal/appauth",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
-        "//packages/daemon/internal/clock",
-        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghconfig",
@@ -107,6 +105,8 @@ go_test(
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/testcheckout",
     ],
 )

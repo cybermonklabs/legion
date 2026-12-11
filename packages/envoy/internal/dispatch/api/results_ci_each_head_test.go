@@ -9,7 +9,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -18,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -32,35 +31,6 @@ const (
 	ciEachHeadH2 = "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
 	ciEachHeadH3 = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
 )
-
-// TestCIReadBoundHasDeadline holds ciReadBound to ciReadDeadline on the clock it is handed, the
-// server's (s.clock()), with no allowance: on a fake that stands still, the one deadline the bound
-// arms is ciReadDeadline after the fake's moment, exactly; the bound is still open a nanosecond
-// before that deadline, and ends with context.DeadlineExceeded once the fake reaches it. The fake's
-// deadline context keeps its deadline to itself (its Deadline reports the parent's, so no library
-// compares it with the wall clock), so the test reads the deadline the bound armed on the fake. A
-// bound of another length, one on the wall clock, which arms nothing on the fake, and one with no
-// deadline each fail it.
-func TestCIReadBoundHasDeadline(t *testing.T) {
-	t.Parallel()
-	fake := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
-	deadline := fake.Now().Add(ciReadDeadline)
-	bound, cancel := ciReadBound(context.Background(), fake)
-	defer cancel()
-	if armed := fake.Armed(); len(armed) != 1 || !armed[0].Equal(deadline) {
-		t.Fatalf("ciReadBound armed %v on the server's clock at %s, want the one deadline %s, %s later",
-			armed, fake.Now(), deadline, ciReadDeadline)
-	}
-	fake.Set(deadline.Add(-time.Nanosecond))
-	if err := bound.Err(); err != nil {
-		t.Fatalf("ciReadBound ended with %v at %s, a nanosecond before its deadline %s", err, fake.Now(), deadline)
-	}
-	fake.Set(deadline)
-	testwait.Receive(t, "ciReadBound to end once the server's clock reaches its deadline", bound.Done())
-	if err := bound.Err(); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("ciReadBound ended at its deadline with %v, want %v", err, context.DeadlineExceeded)
-	}
-}
 
 // ciEachHeadVerification is c1, a check whose ci_check names the job go-checks.
 const ciEachHeadVerification = ":::check{#c1 negative_control=\"A build whose server does not build.\" ci_check=\"go-checks\"}\n" +
@@ -192,10 +162,13 @@ func ciEachHeadWants(t *testing.T, what string, subjects map[string]ciEachHeadSu
 // run at each open head, each in its own pull request's repository, and a read whose bound ends
 // before it does makes that head alone not known.
 func TestACheckCIProvesDerivesAResultAtEachOpenHead(t *testing.T) {
-	// Not parallel: it writes the package variable ciReadBound (holdCIReadBounds), which every server of the package reads.
+	// Not parallel: it writes githubapp.RequestTimeout, which every GitHub client of the package reads.
 	github := newCIEachHeadGitHub()
-	handler, database, _ := resultsGitHubServed(t, map[string]bool{"acme/widgets": true, "acme/infra": true}, nil, "main",
+	options := resultsGitHubOptions(t, map[string]bool{"acme/widgets": true, "acme/infra": true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+	readClock := clocktest.New(time.Now())
+	options.clock = readClock
+	handler, database, _ := newTestServer(t, options)
 	issue := issueInRepository(t, handler, "RESEH", "acme/widgets", "A check CI proves at each head")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciEachHeadVerification)
 	writeHead(t, database, "acme/widgets", 70, ciEachHeadH1, "open", issue.Key)
@@ -225,13 +198,12 @@ func TestACheckCIProvesDerivesAResultAtEachOpenHead(t *testing.T) {
 		}
 	})
 
-	// H2's read is held until its caller gives up. The reads of every head share one bound
-	// (readCIHeads), which the test ends as ciReadDeadline would, once H2's read has reached GitHub
-	// and the reads of H1 and H3 have returned, so no clock decides which head was read in time.
-	// H2 then reads unknown for read_failed, H1 keeps its fail, and the held read sees its context
-	// end. The time each step took is logged, and asserted nowhere.
+	// H2's read is held until its caller gives up. The production bound of every head's reads
+	// (readCIHeads) runs on readClock. Once H2 has reached GitHub and H1 and H3 have returned,
+	// the test advances that clock by ciReadDeadline. H2 then reads unknown for read_failed,
+	// H1 keeps its fail, and the held read sees its context end. The time each step took is
+	// logged, and asserted nowhere.
 	t.Run("a read that does not end", func(t *testing.T) {
-		bounds := holdCIReadBounds(t)
 		// GitHub's client timeout must outlast the row's wait, so only ciReadBound can end H2's read.
 		// githubapp.RequestTimeout is a package variable every results read of the test binary
 		// reads, which keeps this test serial too.
@@ -240,17 +212,37 @@ func TestACheckCIProvesDerivesAResultAtEachOpenHead(t *testing.T) {
 		testcleanup.Add(t, func() { githubapp.RequestTimeout = savedTimeout })
 		held := github.hold(t, "acme/widgets", ciEachHeadH2)
 		started := time.Now()
-		answered := make(chan *httptest.ResponseRecorder, 1)
+		arms := readClock.Arms()
+		request := newDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue.Key+"/results", nil, "alice")
+		request = request.WithContext(t.Context())
+		response := httptest.NewRecorder()
+		answered := make(chan struct{})
 		go func() {
-			answered <- dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/results", nil, "alice")
+			handler.ServeHTTP(response, request)
+			close(answered)
 		}()
+		testcleanup.Add(t, func() {
+			ciAwait(t, "the results read to stop after cancellation", answered)
+		})
 		ciAwait(t, "H2's read to reach GitHub", held.entered)
-		ciAwait(t, "the read of the first of H1 and H3 to return", bounds.ended)
-		ciAwait(t, "the read of the second of H1 and H3 to return", bounds.ended)
+		if readClock.Arms() == arms {
+			t.Fatal("H2's read reached GitHub without arming the CI-reader deadline")
+		}
+		// All three heads must have begun before two pending deadlines can mean that H1 and H3
+		// finished: otherwise either read could still be waiting to start. Each completed read
+		// stops its deadline before returning; the whole-read and held H2 deadlines remain.
+		readClock.AwaitArmedWhere(t, "the whole-read and all three heads' CI-reader deadlines", func([]time.Time) bool {
+			return readClock.Arms() == arms+4
+		})
+		deadline := readClock.Now().Add(ciReadDeadline)
+		readClock.AwaitArmedWhere(t, "H1 and H3 to finish before the CI-reader deadline", func(armed []time.Time) bool {
+			return len(armed) == 2 && armed[0].Equal(deadline) && armed[1].Equal(deadline)
+		})
 		reads := time.Since(started)
-		bounds.expire(t)
+		readClock.Advance(ciReadDeadline)
 		ciAwait(t, "H2's held read to see its context end", held.cancelled)
-		subjects := ciEachHeadSubjectsOf(t, issue.Key, ciAwait(t, "the results read to answer", answered))
+		ciAwait(t, "the results read to answer", answered)
+		subjects := ciEachHeadSubjectsOf(t, issue.Key, response)
 		t.Logf("H1 and H3 were read %s after the results read began; H2's held read saw its bound end and the read answered %s after it began",
 			reads, time.Since(started))
 		ciEachHeadWants(t, "H2 held until its bound ended", subjects, ciEachHeadH2, "unknown", "read_failed")
@@ -285,20 +277,20 @@ func (h *ciHeldRead) wait(r *http.Request) {
 }
 
 // ciReadBounds stands in for ciReadBound for one test, so no bound of a read of GitHub ends on a
-// clock: it ignores the server's clock it is handed. The first bound made outside another of its
-// own is the bound of the reads of every head (readCIHeads): it ends with context.DeadlineExceeded
-// when expire is called, as ciReadDeadline would end it. A bound made inside one is the bound of
-// one head's read (readCIRuns), and it says on ended when its read has returned and cancelled it.
+// clock: it ignores the server's clock it is handed. It keeps only the first bound it is asked
+// for. readCIHeads asks for the bound of the reads of every head before readCIRuns asks for each
+// head's bound under it, so the bound kept is the whole read's: it ends with
+// context.DeadlineExceeded when expire is called, as ciReadDeadline would end it. A head's bound
+// ends only with the context it was made under or with its own cancel.
 type ciReadBounds struct {
 	mu    sync.Mutex
 	outer *ciEndedBound
-	ended chan struct{}
 }
 
 // holdCIReadBounds puts a ciReadBounds in ciReadBound's place until t ends.
 func holdCIReadBounds(t *testing.T) *ciReadBounds {
 	t.Helper()
-	bounds := &ciReadBounds{ended: make(chan struct{}, 64)}
+	bounds := &ciReadBounds{}
 	before := ciReadBound
 	ciReadBound = bounds.bound
 	testcleanup.Add(t, func() { ciReadBound = before })
@@ -306,20 +298,16 @@ func holdCIReadBounds(t *testing.T) *ciReadBounds {
 }
 
 func (b *ciReadBounds) bound(ctx context.Context, _ clock.Clock) (context.Context, context.CancelFunc) {
-	inner := ctx.Value(ciEndedBoundKey{}) != nil
 	bound := &ciEndedBound{parent: ctx, done: make(chan struct{})}
 	stop := context.AfterFunc(ctx, func() { bound.end(ctx.Err()) })
 	b.mu.Lock()
-	if !inner && b.outer == nil {
+	if b.outer == nil {
 		b.outer = bound
 	}
 	b.mu.Unlock()
 	return bound, func() {
 		stop()
 		bound.end(context.Canceled)
-		if inner {
-			b.ended <- struct{}{}
-		}
 	}
 }
 
@@ -334,9 +322,6 @@ func (b *ciReadBounds) expire(t *testing.T) {
 	}
 	outer.end(context.DeadlineExceeded)
 }
-
-// ciEndedBoundKey is the key a ciEndedBound answers itself for, so a bound made under one knows it.
-type ciEndedBoundKey struct{}
 
 // ciEndedBound is a context with no deadline that ends with the error end gives it, or with its
 // parent. It answers its parent's values, so the context package cancels a context made under it
@@ -369,9 +354,6 @@ func (c *ciEndedBound) Err() error {
 }
 
 func (c *ciEndedBound) Value(key any) any {
-	if key == (ciEndedBoundKey{}) {
-		return c
-	}
 	return c.parent.Value(key)
 }
 

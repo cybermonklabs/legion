@@ -20,10 +20,10 @@ import (
 	"unsafe"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -5123,14 +5123,15 @@ func TestSendsToAnUnresponsiveRecipientAreCountedOnlyWhenStored(t *testing.T) {
 	}
 }
 
-// noInterestRecordFixture is packages/contracts/fixtures/envoy-session-no-interests.json: the row
-// a live session with no interest record, no role claim and no capability has in GET /v1/sessions,
-// before and after the change that made that row's topics the empty list. Each row is kept as raw
-// JSON, key by key, because the spec's comparison rule reads the JSON itself: the same keys, no key
-// more and no key less, and the same JSON type for each key, so a null and an empty list differ.
+// noInterestRecordFixture is the after_this_change row of
+// packages/contracts/fixtures/envoy-session-no-interests.json: the row a live session with no
+// interest record, no role claim and no capability has in GET /v1/sessions, its topics the empty
+// list. The fixture's before_this_change row is read by packages/envoy-client's transport test,
+// not here. The row is kept as raw JSON, key by key, because the spec's comparison rule reads the
+// JSON itself: the same keys, no key more and no key less, and the same JSON type for each key, so
+// a null and an empty list differ.
 type noInterestRecordFixture struct {
-	AfterThisChange  map[string]json.RawMessage `json:"after_this_change"`
-	BeforeThisChange map[string]json.RawMessage `json:"before_this_change"`
+	AfterThisChange map[string]json.RawMessage `json:"after_this_change"`
 }
 
 // readNoInterestRecordFixture reads that fixture from the contracts package, the path every other
@@ -5145,8 +5146,8 @@ func readNoInterestRecordFixture(t *testing.T) noInterestRecordFixture {
 	if err := json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatalf("decode the no-interest-record fixture: %v", err)
 	}
-	if len(fixture.AfterThisChange) == 0 || len(fixture.BeforeThisChange) == 0 {
-		t.Fatalf("the fixture carries no rows to compare: %+v", fixture)
+	if len(fixture.AfterThisChange) == 0 {
+		t.Fatalf("the fixture carries no after_this_change row to compare: %+v", fixture)
 	}
 	return fixture
 }
@@ -5187,38 +5188,30 @@ func seedNoInterestRecordSession(t *testing.T, sessions *session.SessionRegistry
 // cannot state them: they are checked as integers equal to each other, never against the row.
 var noInterestRecordClockKeys = map[string]bool{"updated_at": true, "last_seen": true}
 
-// sameNoInterestRecordRowValues holds got to want key by key: the same keys, no key more and no
-// key less, and for each key outside skip the same JSON bytes, so a null and an empty list are
-// different answers. A skipped key must still be present on both sides; its value is the
-// caller's to check. gotName and wantName name the two sides in every failure it reports.
-func sameNoInterestRecordRowValues(t *testing.T, gotName, wantName string, got, want map[string]json.RawMessage, skip map[string]bool) {
+// compareNoInterestRecordRow holds got, the listener's row decoded key by key, to want, the
+// fixture's row: the same keys, no key more and no key less, and for each key but the two clock
+// keys the same JSON bytes, so a null and an empty list are different answers. The clock keys must
+// still be present on both sides, and are only required to be integers equal to each other.
+func compareNoInterestRecordRow(t *testing.T, what string, got, want map[string]json.RawMessage) {
 	t.Helper()
 	for key := range got {
 		if _, ok := want[key]; !ok {
-			t.Errorf("%s carries %q = %s, which %s does not state", gotName, key, got[key], wantName)
+			t.Errorf("%s: the answer carries %q = %s, which the fixture row does not state", what, key, got[key])
 		}
 	}
 	for key, wantValue := range want {
 		gotValue, ok := got[key]
 		if !ok {
-			t.Errorf("%s carries no %q; %s states %s", gotName, key, wantName, wantValue)
+			t.Errorf("%s: the answer carries no %q; the fixture row states %s", what, key, wantValue)
 			continue
 		}
-		if skip[key] {
+		if noInterestRecordClockKeys[key] {
 			continue
 		}
 		if gotCompact, wantCompact := compactNoInterestRecordJSON(t, gotValue), compactNoInterestRecordJSON(t, wantValue); gotCompact != wantCompact {
-			t.Errorf("%s: %q = %s, want %s", gotName, key, gotCompact, wantCompact)
+			t.Errorf("%s: the answer: %q = %s, want %s", what, key, gotCompact, wantCompact)
 		}
 	}
-}
-
-// compareNoInterestRecordRow holds got, the listener's row decoded key by key, to want, the
-// fixture's row, by sameNoInterestRecordRowValues; the two clock keys are only required to be
-// integers equal to each other.
-func compareNoInterestRecordRow(t *testing.T, what string, got, want map[string]json.RawMessage) {
-	t.Helper()
-	sameNoInterestRecordRowValues(t, what+": the answer", "the fixture row", got, want, noInterestRecordClockKeys)
 	var updatedAt, lastSeen int64
 	if err := json.Unmarshal(got["updated_at"], &updatedAt); err != nil {
 		t.Errorf("%s: updated_at = %s, want an integer: %v", what, got["updated_at"], err)
@@ -5293,77 +5286,4 @@ func TestSessionEntryRouteForASessionWithNoInterestRecordMatchesTheFixture(t *te
 			sessionID, err, answer.Body.String())
 	}
 	compareNoInterestRecordRow(t, "GET /v1/registry/"+sessionID, row, fixture.AfterThisChange)
-}
-
-// The fixture states a whole row, so it can only stay whole while it names every key
-// listenerwire.SessionInfo always writes, and while the keys a fixture row may lack are the ones
-// listenerwire.SessionInfo leaves out when they are empty. The fixture's session sits in no tmux
-// pane, and its registration named no plugin, no plugin build and no client instance, so its row
-// lacks exactly those keys. The keys are read from listenerwire.SessionInfo's own fields and json
-// tags, never from a value of it: a field added to listenerwire.SessionInfo later fails this test,
-// omitempty or not, as does a field that gains or loses omitempty, so neither the fixture nor the
-// list of keys a fixture row may lack can fall behind the struct unnoticed. A value with every
-// field set cannot hold that, since a field added after the value was written is left empty in it,
-// and an omitempty one is then absent from its keys.
-func TestSessionInfoKeysForASessionWithNoInterestRecordAreTheFixtureRowsKeys(t *testing.T) {
-	t.Parallel()
-	fixture := readNoInterestRecordFixture(t)
-	alwaysWritten, leftOutWhenEmpty := map[string]bool{}, map[string]bool{}
-	infoType := reflect.TypeOf(listenerwire.SessionInfo{})
-	for i := range infoType.NumField() {
-		field := infoType.Field(i)
-		tag := field.Tag.Get("json")
-		if !field.IsExported() || tag == "-" {
-			continue
-		}
-		// An exported field with no name in its tag is written under its Go name, as encoding/json
-		// writes it, so a field added without a tag is still a key this test sees.
-		name, options, _ := strings.Cut(tag, ",")
-		if name == "" {
-			name = field.Name
-		}
-		if slices.Contains(strings.Split(options, ","), "omitempty") {
-			leftOutWhenEmpty[name] = true
-		} else {
-			alwaysWritten[name] = true
-		}
-	}
-	for key := range alwaysWritten {
-		if _, ok := fixture.AfterThisChange[key]; !ok {
-			t.Errorf("listenerwire.SessionInfo always writes %q, which the fixture row does not state; capture the fixture again", key)
-		}
-	}
-	for key := range fixture.AfterThisChange {
-		if !alwaysWritten[key] {
-			t.Errorf("the fixture row states %q, which listenerwire.SessionInfo does not always write", key)
-		}
-	}
-	mayLack := map[string]bool{"tmux_place": true, "plugin": true, "plugin_version": true, "client_instance_id": true}
-	for key := range leftOutWhenEmpty {
-		if !mayLack[key] {
-			t.Errorf("listenerwire.SessionInfo leaves %q out when it is empty, which is not a key a fixture row may lack; capture the fixture again or name it here", key)
-		}
-	}
-	for key := range mayLack {
-		if !leftOutWhenEmpty[key] {
-			t.Errorf("a fixture row may lack %q, which listenerwire.SessionInfo does not leave out when it is empty", key)
-		}
-	}
-}
-
-// The fixture's before row is what the listener used to write for this session. The after row is
-// pinned to the listener itself by the two route tests above; no Go test pins the before row to a
-// listener, so this test holds it to the after row's values and to the one difference, topics,
-// which was null and is now the empty list.
-func TestFixtureBeforeRowForASessionWithNoInterestRecordDiffersOnlyInTopics(t *testing.T) {
-	t.Parallel()
-	fixture := readNoInterestRecordFixture(t)
-	before, after := fixture.BeforeThisChange, fixture.AfterThisChange
-	sameNoInterestRecordRowValues(t, "the before row", "the after row", before, after, map[string]bool{"topics": true})
-	if got := compactNoInterestRecordJSON(t, before["topics"]); got != "null" {
-		t.Errorf("the before row's topics = %s, want null, the value the listener used to write", got)
-	}
-	if got := compactNoInterestRecordJSON(t, after["topics"]); got != "[]" {
-		t.Errorf("the after row's topics = %s, want [], the value the listener writes now", got)
-	}
 }

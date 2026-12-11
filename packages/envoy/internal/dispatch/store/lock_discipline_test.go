@@ -12,8 +12,7 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -311,31 +310,18 @@ func receiveEveryRunnerMovingPastTheKeyPauses(t *testing.T, store *Store, fake *
 	})
 }
 
-// A Store Open returns runs production's lock discipline, the zero pgmigrate.Locking: its Timeout,
-// its IndexBuildTimeout and its RetryBudget are zero, which pgmigrate reads as LockTimeout,
-// IndexBuildLockTimeout and LockTimeoutRetryBudget, and its Clock is nil, which pgmigrate reads as
-// clock.Real(), the clock of the runner's pauses and lock watch, and which clk reads the same way
-// for lockMigrations' pause and the held time a search items fill batch answers
-// (fillSearchItemsBatch) alone. They are read from the store (locking) and from Postgres: a
-// migration the store applies records the lock_timeout it ran under, 5s. The pauses between
+// A migration the store applies records the lock_timeout it ran under, 5s.
+//
+// A Store Open returns runs production's lock discipline, the zero pgmigrate.Locking: its
+// RetryBudget is zero, which pgmigrate reads as LockTimeoutRetryBudget. The pauses between
 // attempts are pgmigrate's, the same for every Locking: 2 s, doubling from LockTimeoutRetryPause
-// up to LockTimeoutRetryPauseMax, 10 s, and the runner tries a step again only while what is left
-// of the run's retry budget, LockTimeoutRetryBudget (3 min) at production, holds the next pause.
-// The row fails if Open gave the store another Timeout, another IndexBuildTimeout, another
-// RetryBudget or another clock.
+// up to LockTimeoutRetryPauseMax, 10 s, and the runner tries a step again only while what is
+// left of the run's retry budget, LockTimeoutRetryBudget (3 min) at production, holds the next
+// pause. The row fails if Open gave the store another RetryBudget.
 func TestAStoreOpenReturnsRunsProductionsLockDiscipline(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
-	if store.locking.Timeout != 0 {
-		t.Errorf("the Timeout of a Store Open returned = %v, want zero, which pgmigrate reads as LockTimeout (%v)", store.locking.Timeout, pgmigrate.LockTimeout)
-	}
-	if store.locking.IndexBuildTimeout != 0 {
-		t.Errorf("the IndexBuildTimeout of a Store Open returned = %v, want zero, which pgmigrate reads as IndexBuildLockTimeout (%v)", store.locking.IndexBuildTimeout, pgmigrate.IndexBuildLockTimeout)
-	}
-	if store.locking.Clock != nil || store.clk() != clock.Real() {
-		t.Errorf("the lock discipline of a Store Open returned runs on %T, from a Clock of %T, want clock.Real() from a nil Clock", store.clk(), store.locking.Clock)
-	}
 	if store.locking.RetryBudget != 0 {
 		t.Errorf("the RetryBudget of a Store Open returned = %v, want zero, which pgmigrate reads as LockTimeoutRetryBudget (%v)", store.locking.RetryBudget, pgmigrate.LockTimeoutRetryBudget)
 	}

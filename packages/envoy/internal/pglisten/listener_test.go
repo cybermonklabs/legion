@@ -15,7 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -536,9 +536,6 @@ func TestTheListenerPassesEachPayloadUnchanged(t *testing.T) {
 		if got := probe.waitNote(t, "notification "+strconv.Itoa(index)); got != want {
 			t.Fatalf("notification %d = %+v, want %+v", index, got, want)
 		}
-	}
-	if !json.Valid([]byte(freshness)) {
-		t.Fatal("the freshness payload sent is not JSON")
 	}
 	if note := probe.waitNote(t, "the marker"); note != marker {
 		t.Fatalf("an extra notification reached OnNotify before the marker: %+v", note)

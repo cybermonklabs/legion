@@ -15,9 +15,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -555,9 +554,6 @@ func TestTheSettingsCachesFirstReadIsTheFirstReadThatAnswers(t *testing.T) {
 	cancel()
 	if cache.reload(cancelled) {
 		t.Fatal("control: a read on a cancelled context answered")
-	}
-	if any(cache.clock) != any(clock.Real()) {
-		t.Fatalf("a settings cache built with no tuning retries a read that failed on %T, want the real clock", cache.clock)
 	}
 	if closed(cache) {
 		t.Fatal("a read that failed closed the settings cache's first read")

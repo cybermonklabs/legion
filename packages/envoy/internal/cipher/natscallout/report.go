@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
 // logInterval is the least time between two log lines of one kind while the replica runs: the

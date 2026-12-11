@@ -80,11 +80,6 @@ type serverWriteState struct {
 	// for (POST /api/v1/writes/_test/slow and POST /api/v2/_test/writes/slow), by "METHOD path"; it
 	// holds nothing on a server without TestHooksEnabled, which mounts no hook.
 	slowWrites sync.Map
-	// slowWriteRuns is the slowWriteRecord of each route the slow-write test hook has delayed a
-	// run of, by the same "METHOD path" slowWrites uses. A disarm takes the route out of
-	// slowWrites and leaves its record here, so a test can disarm a route and still read what the
-	// hook did before and since.
-	slowWriteRuns sync.Map
 	// newIssueOverride is what the new-issue test hook last set
 	// (POST /api/v1/settings/new-issue/_test and POST /api/v2/_test/settings/new-issue), which GET
 	// /api/v1/settings/new-issue and GET /api/v2/settings/new-issue answer in place of the two

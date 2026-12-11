@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embed/embedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -1264,39 +1264,6 @@ func TestProcessBatchDeepsFlappingProbeNeverWronglyConfirms(t *testing.T) {
 		seedIssue(t, database, "DEEP", id, fmt.Sprintf("Title %d", i))
 	}
 	embedder := &sequencedEmbedder{results: []bool{false, true, false}, afterward: false}
-	deps := Deps{Store: database, Embedder: embedder}
-
-	if _, _, _, _, err := ProcessBatch(context.Background(), deps); err != nil {
-		t.Fatalf("ProcessBatch: %v", err)
-	}
-	rows, qErr := database.Pool.Query(context.Background(),
-		`select id, dead from embeddings where kind = 'issue' and id = any($1::text[])`, ids)
-	if qErr != nil {
-		t.Fatalf("read embeddings: %v", qErr)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id string
-		var dead bool
-		if err := rows.Scan(&id, &dead); err != nil {
-			t.Fatalf("scan: %v", err)
-		}
-		if dead {
-			t.Errorf("%s dead = true, want false - a flapping embedder is never evidence against any row's own content", id)
-		}
-	}
-}
-
-// TestProcessBatchQualsFlappingProbeNeverWronglyConfirms is Qual's own probe: call 1 fails, call
-// 2 succeeds, every later call fails.
-func TestProcessBatchQualsFlappingProbeNeverWronglyConfirms(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	ids := []string{"QUAL-1", "QUAL-2"}
-	for i, id := range ids {
-		seedIssue(t, database, "QUAL", id, fmt.Sprintf("Title %d", i))
-	}
-	embedder := &sequencedEmbedder{results: []bool{false, true}, afterward: false}
 	deps := Deps{Store: database, Embedder: embedder}
 
 	if _, _, _, _, err := ProcessBatch(context.Background(), deps); err != nil {

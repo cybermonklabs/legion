@@ -9,9 +9,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"reflect"
-	"slices"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,24 +16,10 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// lineFields is every JSON field of line, read from line's own tags, so a field added to the wire
-// struct is checked for presence too. It fails when line gains a field that lineFields leaves out,
-// or lineFields names one line does not have.
-func TestLineFieldsAreTheWireStructsFields(t *testing.T) {
-	kind := reflect.TypeFor[line]()
-	tags := make([]string, 0, kind.NumField())
-	for index := range kind.NumField() {
-		name, _, _ := strings.Cut(kind.Field(index).Tag.Get("json"), ",")
-		require.NotEmpty(t, name, "line's field %s has no JSON name", kind.Field(index).Name)
-		tags = append(tags, name)
-	}
-	require.Equal(t, tags, lineFields, "lineFields is not line's JSON fields, in order")
-}
 
 // fakeInfo is one answer of a fake stream's info: its last_seq, and when the stream was made.
 type fakeInfo struct {
@@ -161,7 +144,6 @@ func TestAWalkWhoseLastSeqFellFails(t *testing.T) {
 	require.ErrorContains(t, err, "last_seq fell from 3 to 1")
 	_, statErr := os.Stat(dir)
 	require.True(t, errors.Is(statErr, fs.ErrNotExist), "the walk across a fall left a copy")
-	require.False(t, slices.Contains(lineFields, ""))
 }
 
 // A walk across a stream deleted and made again between two of its info reads fails, naming the

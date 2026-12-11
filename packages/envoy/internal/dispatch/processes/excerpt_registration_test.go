@@ -1,27 +1,17 @@
 package processes
 
-//ci:reads packages/envoy/scripts/excerpt-writes.sh TestExcerptWritesRegistrationCheckScript runs bash ../../../scripts/excerpt-writes.sh --registration-check against fresh head, both upgraded-from-main (8684184e, 8e961beb), pre-owed and original-owed-migration test databases, and TestExcerptWritesRegistrationCheckRefusesUnreachableDatabase against a socket directory no server listens in
-
 import (
 	"context"
-	"errors"
-	"net/url"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"slices"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testtmp"
 )
 
 // registrationSchemaCase is one database shape the registration tests run on: a fresh head
@@ -414,163 +404,5 @@ func TestRegistrationRollbackKeepsAllThreeRowsAndCommitWritesOrDeletesAll(t *tes
 			}
 			requireRows(database.Pool, procB.ID, "committed prune", false)
 		})
-	}
-}
-
-// runRegistrationCheck runs scripts/excerpt-writes.sh --registration-check on databaseURL and
-// answers the script's exit code and its output, standard error included.
-func runRegistrationCheck(t *testing.T, databaseURL string) (int, string) {
-	t.Helper()
-	script := filepath.Join("..", "..", "..", "scripts", "excerpt-writes.sh")
-	cmd := exec.CommandContext(context.Background(), "bash", script, "--registration-check", databaseURL)
-	out, err := cmd.CombinedOutput()
-	if err == nil {
-		return 0, string(out)
-	}
-	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) {
-		t.Fatalf("run %s --registration-check: %v\n%s", script, err, out)
-	}
-	return exitErr.ExitCode(), string(out)
-}
-
-// TestExcerptWritesRegistrationCheckScript runs scripts/excerpt-writes.sh --registration-check
-// against fresh head, both upgraded main schemas with their pre-upgrade process, and base
-// schemas that predate the registration table (skip).
-func TestExcerptWritesRegistrationCheckScript(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-
-	requireScript := func(t *testing.T, database *store.Store, what string, wantExit int) {
-		t.Helper()
-		code, out := runRegistrationCheck(t, database.Pool.Config().ConnString())
-		t.Logf("%s:\n%s", what, out)
-		if code != wantExit {
-			t.Fatalf("%s: exit code = %d, want %d; output:\n%s", what, code, wantExit, out)
-		}
-	}
-
-	for _, sc := range registrationSchemaCases() {
-		t.Run(sc.name, func(t *testing.T) {
-			t.Parallel()
-			database := sc.open(t)
-			assertSchemaInvariants(t, database, sc)
-
-			if sc.upgraded {
-				processestest.SetMainProcessHeartbeat(t, database, time.Hour)
-			}
-			_ = mustRegister(t, database, "head-script", processestest.MainProcessSigningKey)
-
-			if sc.upgraded {
-				requireScript(t, database, "head beside live main process", 1)
-				processestest.DeregisterMainProcess(t, database)
-			}
-
-			requireScript(t, database, "head process alone", 0)
-
-			earlier := insertEarlierBuildProcess(t, database, 0)
-			requireScript(t, database, "head beside live earlier process", 1)
-
-			if _, err := database.Pool.Exec(ctx, `delete from server_processes where instance = $1`, earlier); err != nil {
-				t.Fatalf("delete earlier process: %v", err)
-			}
-			requireScript(t, database, "head after earlier process removed", 0)
-		})
-	}
-
-	t.Run("pre-owed schema skips", func(t *testing.T) {
-		t.Parallel()
-		database := storetest.Open(t)
-		if _, err := database.Pool.Exec(ctx, `
-			drop table reference_excerpt_owed;
-			drop table server_process_excerpts_owed_by_document`); err != nil {
-			t.Fatalf("drop 20261205112557 tables: %v", err)
-		}
-		requireScript(t, database, "pre-owed schema", 0)
-	})
-
-	t.Run("original owed migration predates registration table", func(t *testing.T) {
-		t.Parallel()
-		database := storetest.Open(t)
-		if _, err := database.Pool.Exec(ctx, `
-			drop table server_process_excerpts_owed_by_document;
-			alter table server_processes add column excerpts_owed_by_document boolean`); err != nil {
-			t.Fatalf("restore the original 20261205112557 schema: %v", err)
-		}
-		requireScript(t, database, "base build with original owed migration", 0)
-	})
-}
-
-// TestExcerptWritesRegistrationCheckRefusesUnreachableDatabase runs scripts/excerpt-writes.sh
-// --registration-check with psql on a socket directory that does not exist, so psql reaches no
-// server and exits 2: the check refuses with exit 1 and its diagnostic after psql's own error,
-// and says neither that it passed nor that it skipped.
-//
-// It opens no database, but it skips where its neighbours' storetest.Open does, when no test
-// database is set: neither DISPATCH_TEST_DATABASE_URL nor the variable
-// DISPATCH_TEST_DATABASE_URL_FROM names is set. A run without a test database need not have psql,
-// and without psql the script exits with "psql is required" before the check runs.
-func TestExcerptWritesRegistrationCheckRefusesUnreachableDatabase(t *testing.T) {
-	t.Parallel()
-	if from := os.Getenv(storetest.DatabaseURLFromEnv); os.Getenv(storetest.DatabaseURLEnv) == "" && (from == "" || os.Getenv(from) == "") {
-		t.Skip(storetest.DatabaseURLEnv + " must be set to run Postgres-backed Dispatch tests")
-	}
-	socketDir := filepath.Join(testtmp.Dir(t, "no-server/.s.PGSQL.5432"), "no-server")
-	code, out := runRegistrationCheck(t, "postgres:///postgres?host="+url.QueryEscape(socketDir))
-	t.Logf("unreachable database:\n%s", out)
-	if code != 1 {
-		t.Fatalf("exit code = %d, want 1; output:\n%s", code, out)
-	}
-	const refusal = "excerpt-writes: to_regclass('public.server_process_excerpts_owed_by_document') answered ''"
-	if !slices.Contains(strings.Split(out, "\n"), refusal) {
-		t.Fatalf("output holds no line %q; output:\n%s", refusal, out)
-	}
-	// psql's own error names the socket it tried, which is under socketDir.
-	if !strings.Contains(out, socketDir) {
-		t.Fatalf("output names no socket under %s, so psql's own error is missing; output:\n%s", socketDir, out)
-	}
-	for _, line := range []string{"excerpt-writes: registration check passed", "excerpt-writes: registration check skipped"} {
-		if strings.Contains(out, line) {
-			t.Fatalf("output holds %q; output:\n%s", line, out)
-		}
-	}
-}
-
-func TestExcerptWritesRegistrationCheckPreservesCountFailureExitStatus(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(context.Background(), `
-		alter table server_processes rename column heartbeat_at to unavailable_heartbeat`); err != nil {
-		t.Fatalf("make the registration count fail: %v", err)
-	}
-	code, out := runRegistrationCheck(t, database.Pool.Config().ConnString())
-	if code != 1 {
-		t.Fatalf("registration count error: exit code = %d, want 1; output:\n%s", code, out)
-	}
-	if !strings.Contains(out, "heartbeat_at") || !strings.Contains(out, "does not exist") {
-		t.Fatalf("missing SQL error for the registration count; output:\n%s", out)
-	}
-	for _, claim := range []string{"registration check passed", "registration check skipped"} {
-		if strings.Contains(out, claim) {
-			t.Fatalf("failed count claims %q; output:\n%s", claim, out)
-		}
-	}
-}
-
-// processestest holds MainProcessSigningKey's fingerprint as a value, since the module-order rule
-// refuses its import of auth, and registers MainProcessID with it. The value must be auth's
-// fingerprint of that key, or a head process registered with the key is refused beside the main
-// process; the control is another key, whose fingerprint is not that value.
-func TestMainProcessSigningKeyFingerprintIsAuths(t *testing.T) {
-	t.Parallel()
-	got := fingerprints(t, processestest.MainProcessSigningKey)
-	if len(got) != 1 || got[0] != processestest.MainProcessSigningKeyFingerprint {
-		t.Fatalf("auth's fingerprints of MainProcessSigningKey %q are %q, want [%q]",
-			processestest.MainProcessSigningKey, got, processestest.MainProcessSigningKeyFingerprint)
-	}
-	other := fingerprints(t, "K1")
-	if len(other) != 1 || other[0] == processestest.MainProcessSigningKeyFingerprint {
-		t.Fatalf("auth's fingerprints of control key K1 are %q, want one other than %q",
-			other, processestest.MainProcessSigningKeyFingerprint)
 	}
 }

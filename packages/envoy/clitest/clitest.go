@@ -5,7 +5,7 @@
 // any module: a conversion runs it against the build before the conversion, where it must fail,
 // and against its own, where it must pass.
 //
-// It imports the standard library and internal/clock, internal/testport and internal/testwait
+// It imports the standard library and clock, internal/testport and internal/testwait
 // of this module, which import the standard library alone, so a module that imports it gains
 // no module through it.
 // It is public, rather than under internal/, so another module of this repository (the daemon's,
@@ -153,7 +153,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )

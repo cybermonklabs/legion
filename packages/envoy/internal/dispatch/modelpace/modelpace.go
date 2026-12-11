@@ -24,7 +24,7 @@ import (
 
 	"golang.org/x/time/rate"
 
-	envoyclock "github.com/sjawhar/envoy/internal/clock"
+	envoyclock "github.com/sjawhar/envoy/clock"
 )
 
 // ErrPastDeadline is a call the pacer cannot serve inside the time its context has left, or

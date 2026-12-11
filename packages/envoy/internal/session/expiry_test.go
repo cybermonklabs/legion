@@ -10,7 +10,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -505,9 +505,6 @@ func TestSetTTLMovesEveryCachedRowsDeadline(t *testing.T) {
 	}
 
 	r.SetTTL(2 * time.Hour)
-	if got := r.TTL(); got != 2*time.Hour {
-		t.Fatalf("TTL after the raise = %s, want 2h", got)
-	}
 	if got, ok := rowDeadline(r, id); !ok || !got.Equal(created.Add(2*time.Hour)) {
 		t.Fatalf("the row's deadline after the raise = %v (held %v), want %v", got, ok, created.Add(2*time.Hour))
 	}

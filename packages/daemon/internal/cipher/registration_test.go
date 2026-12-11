@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 )
 
 // registrationBroker is POST /v1/oauth/exchange/pod-sessions as the broker serves it: it records

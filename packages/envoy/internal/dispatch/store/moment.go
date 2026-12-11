@@ -3,7 +3,7 @@ package store
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
 // MomentOn is the moment a statement that takes one in place of the database's now() is handed,

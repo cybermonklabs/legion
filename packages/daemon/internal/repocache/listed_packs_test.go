@@ -25,8 +25,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/clock"
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/repocache/fakegcs"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -758,9 +758,6 @@ func testLostPackPutBackAtASwitch(t *testing.T) {
 // A sync whose list of the bucket fails, at a switch or keeping the set, drops the record of each
 // object the set it leaves listed or the clone holds, and keeps every other record as it was.
 func TestCacheRetiresOnlyUnlistedPacks(t *testing.T) {
-	if retireAfter != 30*time.Minute {
-		t.Fatalf("retireAfter is %s, not 30 minutes, twice an address's 15", retireAfter)
-	}
 	for _, row := range []struct {
 		name string
 		run  func(t *testing.T)

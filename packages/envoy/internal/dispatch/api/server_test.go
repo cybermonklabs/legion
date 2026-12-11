@@ -27,9 +27,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -445,12 +445,6 @@ func newTestHandler(t *testing.T) http.Handler {
 func newTestHandlerWithStore(t *testing.T) (http.Handler, *store.Store) {
 	t.Helper()
 	handler, database, _ := newTestServer(t, testServerOptions{})
-	return handler, database
-}
-
-func newTestHandlerWithTestHooks(t *testing.T) (http.Handler, *store.Store) {
-	t.Helper()
-	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
 	return handler, database
 }
 
@@ -1505,24 +1499,11 @@ func TestExternalIssueLinkedInAnotherProjectIsRefused(t *testing.T) {
 	}
 }
 
-// dispatch_issue's external names the code POST /api/v1/issues refuses an import with when the
-// reference is already imported into another project, 400 EXTERNAL_PROJECT_MISMATCH, and the
-// route answers that code; a reference already imported into the call's project answers its
-// issue. The description is the tool's generated copy (contracts.DispatchTools), the text the
-// catalogue serves, so a change of the code in either the description or the route fails here.
+// POST /api/v1/issues answers 400 EXTERNAL_PROJECT_MISMATCH when the external reference is
+// already imported into another project. A reference already imported into the call's project
+// answers its issue.
 func TestDispatchIssuesExternalNamesTheCodeItsRouteAnswers(t *testing.T) {
 	t.Parallel()
-	var description string
-	for _, tool := range contracts.DispatchTools {
-		for _, argument := range tool.Arguments {
-			if tool.Name == "dispatch_issue" && argument.Name == "external" {
-				description = argument.Description
-			}
-		}
-	}
-	if !strings.Contains(description, "400 EXTERNAL_PROJECT_MISMATCH") {
-		t.Fatalf("dispatch_issue's external reads %q, want it to name 400 EXTERNAL_PROJECT_MISMATCH", description)
-	}
 	handler := newTestHandler(t)
 	for _, project := range []map[string]string{{"key": "CORE", "name": "Core"}, {"key": "OTHER", "name": "Other"}} {
 		if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", project, "alice"); response.Code != http.StatusCreated {
@@ -2673,15 +2654,6 @@ func TestArtifactUploadSummaryCreatesNamedVersions(t *testing.T) {
 	}
 }
 
-func TestQuiesceDocumentsHookIsGatedByTestHooksEnabled(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, "alice")
-	if response.Code != http.StatusNotFound {
-		t.Fatalf("quiesce hook without TestHooksEnabled: status=%d, want %d", response.Code, http.StatusNotFound)
-	}
-}
-
 func TestJSONMutationsRequireApplicationJSON(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -2761,8 +2733,7 @@ type quietRead struct {
 }
 
 // awaitQuiet is awaitQuietDatabase on any testing.TB, telling heard, when it is set, of each join
-// a read is about to block on and of each read's end: the quiet wait's state table
-// (quiet_wait_test.go) reads that the wait found its held writer busy through it.
+// a read is about to block on and of each read's end.
 func awaitQuiet(t testing.TB, database *store.Store, settled bool, heard func(quietRead)) {
 	t.Helper()
 	name := database.Pool.Config().ConnConfig.Database

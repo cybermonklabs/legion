@@ -15,7 +15,5 @@ it is a helper process that exits the test binary (`TestIdleRigRoleProcess`);
 or it holds a wall-clock bound that the parallel tests' load could make it miss, which the comment names (`podStopBound`'s one second in `TestAPodStartsItsRolesOneLoadAtATime`, or the rig's two-second boot timeout in `TestSuspendOfAPodWhoseLauncherNeverConnectedReturnsAtOnce`).
 A new test with neither the call nor the comment runs alone for no reason.
 
-So each of the eight packages fails such a test by name: `TestEveryTestCallsParallelOrSaysWhyNot`,
-in the file that declares `TestMain`, runs the one check of "[A test in a package whose tests run
-beside each other](a-test-in-a-package-whose-tests-run-beside-each-other.md#a-test-in-a-package-whose-tests-run-beside-each-other)" above (`packages/envoy/testparallel`, whose own tests plant a package with a
-test of each shape).
+Seven of these packages, all but `internal/workspace`, fail such a test by name:
+`TestEveryTestCallsParallelOrSaysWhyNot`, in the file that declares `TestMain`, runs the check of "[A test in a package whose tests run beside each other](a-test-in-a-package-whose-tests-run-beside-each-other.md#a-test-in-a-package-whose-tests-run-beside-each-other)" above (`packages/envoy/testparallel`).

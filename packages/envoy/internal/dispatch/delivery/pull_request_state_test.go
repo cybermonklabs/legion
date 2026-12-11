@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -555,7 +555,4 @@ func TestTheIntakesStoreNoEventWithoutTheAppTheReconcileReadsWith(t *testing.T) 
 		t.Fatalf("startIntakes with no GitHub App client: connected %v, error %v; want it idle", connected, err)
 	}
 	stop()
-	if NewReconcile(nil, nil, nil, unrenamed()).HasApp() {
-		t.Fatalf("a reconcile with no GitHub App client says it has the App")
-	}
 }

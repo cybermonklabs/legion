@@ -13,7 +13,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
 // decidePath is the path a decision is posted to, under the endpoint's base URL.

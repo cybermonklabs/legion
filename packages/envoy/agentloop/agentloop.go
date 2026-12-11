@@ -120,8 +120,8 @@ type Bounds struct {
 
 // Clock is the time a run reads and waits on: its Bounds.Time, the transport's one retry pause,
 // and the reading of a wait an endpoint names. It is the part of the module's clock
-// (internal/clock) a run needs, in the standard library's types alone, so the wall clock, the
-// module's fake (clocktest.Fake) and a caller's own clock outside the module all fit it.
+// (github.com/sjawhar/envoy/clock) a run needs, in the standard library's types alone, so the wall
+// clock, the module's fake (clocktest.Fake) and a caller's own clock outside the module all fit it.
 type Clock interface {
 	Now() time.Time
 	// After is a channel that receives the time once d has passed.

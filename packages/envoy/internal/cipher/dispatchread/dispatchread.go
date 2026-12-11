@@ -23,8 +23,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // ErrBrokerRefused is the broker's own account token not working: Dispatch answering 401 or 403 to

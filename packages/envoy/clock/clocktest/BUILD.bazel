@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "clocktest",
+    srcs = [
+        "clocktest.go",
+        "timeouts.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/clock/clocktest",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/testwait",
+    ],
+)

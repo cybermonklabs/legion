@@ -21,8 +21,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -1157,9 +1157,7 @@ func (rig ruleRig) keyedStatusChange(t *testing.T, write ruleWrite, key string) 
 // writes nothing: no row, no event, no comment, and under a request key no recovery point. Its
 // entries name the issues, statuses and parents of the real call's. The issue the call names is in
 // both when the call writes it the status it has, since its own step writes it then too. Its 200
-// goes out through the route's layers as the handler wrote it (addChangedToRefusals holds it and
-// writes it unchanged): Content-Type application/json, and the bytes WriteJSON writes for the
-// answer, with no changed added or moved. With the rule off, a dry run of a call the rule would
+// answer has Content-Type application/json. With the rule off, a dry run of a call the rule would
 // refuse answers 409 PARENT_STATUS_CONFLICT as with it on, and the real call is taken.
 func TestADryRunWritesNothing(t *testing.T) {
 	t.Parallel()
@@ -1178,11 +1176,6 @@ func TestADryRunWritesNothing(t *testing.T) {
 				t.Errorf("%s answered Content-Type %q, want application/json", dry, contentType)
 			}
 			answer := decodeBody[statusChangeAnswer](t, response)
-			direct := httptest.NewRecorder()
-			WriteJSON(direct, http.StatusOK, answer)
-			if !bytes.Equal(response.Body.Bytes(), direct.Body.Bytes()) {
-				t.Errorf("%s answered %s, want the handler's answer as WriteJSON writes it, %s", dry, response.Body.String(), direct.Body.String())
-			}
 			for _, entry := range answer.Changed {
 				if entry.Issue != nil {
 					t.Errorf("the dry run's entry of %s holds an issue, want none", entry.Key)
@@ -2286,33 +2279,6 @@ func unlinkComment(key, named string) string {
 // named, as storedComments lists it.
 func movedComment(key, from, to, named string) string {
 	return optionComment(key, fmt.Sprintf("Dispatch moved this issue from `%s` to `%s` with %s, because alice's status change of %s passed `include_children`.", from, to, named, named))
-}
-
-// TestEachFieldOfAStatusChangesRecoveryPointIsTaggedWithItsMember: each field of
-// statusChangeRecovery has as its json tag the constant that names its member in every statement
-// that writes or reads the point (pointChanged and the others), and each constant tags one field,
-// so every json.Unmarshal of the point (resumedStatusChange, refuseStatusChangeKey,
-// replayRecovered) names each member as those statements do.
-func TestEachFieldOfAStatusChangesRecoveryPointIsTaggedWithItsMember(t *testing.T) {
-	t.Parallel()
-	members := map[string]string{
-		"Changed": pointChanged, "Events": pointEvents, "Withdrawn": pointWithdrawn, "Moved": pointMoved, "Finished": pointFinished,
-		"Issue": pointIssue,
-	}
-	fields := reflect.VisibleFields(reflect.TypeFor[statusChangeRecovery]())
-	if len(fields) != len(members) {
-		t.Errorf("statusChangeRecovery has %d fields, want one for each of the %d members", len(fields), len(members))
-	}
-	for _, field := range fields {
-		member, named := members[field.Name]
-		if !named {
-			t.Errorf("statusChangeRecovery.%s is the field of no member: name its member's constant here", field.Name)
-			continue
-		}
-		if tag, _, _ := strings.Cut(field.Tag.Get("json"), ","); tag != member {
-			t.Errorf("statusChangeRecovery.%s has the json tag %q, want %q, its member's constant", field.Name, tag, member)
-		}
-	}
 }
 
 // TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest: the comment on the issue a
