@@ -3625,6 +3625,66 @@
       "written": "$\\verb|\\text|\\verb|{a|$`# }`\n"
     },
     {
+      "name": "padded code keeps a line feed before a protected character",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\text{a"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "}\n#x",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\text{a"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "}\n#x",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$\\text{a$`\n}\n#x `\n"
+    },
+    {
       "name": "refused text group before adjacent raw HTML",
       "tree": {
         "type": "doc",
@@ -3781,6 +3841,110 @@
         ]
       },
       "written": "$x$ \\$ [^a\\}].\n\n[^a\\}]: Note.\n"
+    },
+    {
+      "name": "footnote label backslash beside a held group",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\text{a"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " "
+              },
+              {
+                "type": "footnote_reference",
+                "attrs": {
+                  "label": "\\}"
+                }
+              },
+              {
+                "type": "text",
+                "text": "."
+              }
+            ]
+          },
+          {
+            "type": "footnote_definition",
+            "attrs": {
+              "label": "\\}"
+            },
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Note."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\text{a"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " "
+              },
+              {
+                "type": "footnote_reference",
+                "attrs": {
+                  "label": "\\}"
+                }
+              },
+              {
+                "type": "text",
+                "text": "."
+              }
+            ]
+          },
+          {
+            "type": "footnote_definition",
+            "attrs": {
+              "label": "\\}"
+            },
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Note."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$\\text{a$ [^\\\\\\}].\n\n[^\\\\\\}]: Note.\n"
     },
     {
       "name": "image alt brace",
@@ -4358,6 +4522,86 @@
         ]
       },
       "written": "$\\text{a$\n<i data-x=\"}\">\n"
+    },
+    {
+      "name": "later strong code span with a fence",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\text{a"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " "
+              },
+              {
+                "type": "text",
+                "text": "}\nx`y``z",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  },
+                  {
+                    "type": "inlineCode"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\text{a"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " "
+              },
+              {
+                "type": "text",
+                "text": "}\nx`y``z",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  },
+                  {
+                    "type": "inlineCode"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$\\text{a$\n**```}\nx`y``z```**\n"
     },
     {
       "name": "later link destination",
@@ -9019,6 +9263,20 @@
         "\\verb|\\text{a|"
       ],
       "written": "Before $\\verb|\\text{a|$\n[^a]<i data-x=\"}\"> after.\n\n[^a]: Note.\n"
+    },
+    {
+      "markdown": "$\\text{a$`---\n#x}`\n",
+      "formulas": [
+        "\\text{a"
+      ],
+      "written": "$\\text{a$`---\n#x}`\n"
+    },
+    {
+      "markdown": "$\\verb|\\text{a|$`---\n#x}`\n",
+      "formulas": [
+        "\\verb|\\text{a|"
+      ],
+      "written": "$\\verb|\\text{a|$`---\n#x}`\n"
     }
   ],
   "kept_formula_sources": [

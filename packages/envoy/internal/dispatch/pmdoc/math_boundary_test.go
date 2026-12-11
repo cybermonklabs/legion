@@ -97,6 +97,10 @@ func mathBoundaryRows(t *testing.T) []mathBoundaryRow {
 		tree:      doc(para(formula(`\verb|\text{a|`), text("# }", code))),
 		canonical: doc(para(formula(`\verb|\text|\verb|{a|`), text("# }", code))),
 		written:   "$\\verb|\\text|\\verb|{a|$`# }`\n"})
+	// The library's code writer would write this value's line feed before `#` as a space. A code
+	// span the scan reads keeps it in the browser too, where its next line continues the paragraph.
+	keep("padded code keeps a line feed before a protected character",
+		doc(para(formula(`\text{a`), text("}\n#x", code))), "$\\text{a$`\n}\n#x `\n")
 	// Unlike verb content, a real open text group is already a KaTeX error and may be spaced
 	// in an editor-only tree with no line slot.
 	rows = append(rows, mathBoundaryRow{name: "refused text group before adjacent raw HTML",
@@ -108,6 +112,13 @@ func mathBoundaryRows(t *testing.T) []mathBoundaryRow {
 		doc(para(formula("x"), text(" $ "), &Node{Type: "footnote_reference", Attrs: label}, text(".")),
 			&Node{Type: "footnote_definition", Attrs: label, Children: []*Node{para(text("Note."))}}),
 		"$x$ \\$ [^a\\}].\n\n[^a\\}]: Note.\n")
+	// The scan reads a label as its writer writes it: the backslash doubled before punctuation and
+	// the brace escaped, so the label's brace closes no held group in either engine.
+	backslashLabel := Attrs{Core: FootnoteAttrs{Label: Some(`\}`)}}
+	keep("footnote label backslash beside a held group",
+		doc(para(formula(`\text{a`), text(" "), &Node{Type: "footnote_reference", Attrs: backslashLabel}, text(".")),
+			&Node{Type: "footnote_definition", Attrs: backslashLabel, Children: []*Node{para(text("Note."))}}),
+		"$\\text{a$ [^\\\\\\}].\n\n[^\\\\\\}]: Note.\n")
 	image := func(src, alt string) *Node {
 		return &Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some(src), Alt: Some(alt), Title: Null[string]()}}}
 	}
@@ -129,6 +140,9 @@ func mathBoundaryRows(t *testing.T) []mathBoundaryRow {
 		{"later formula", formula("}"), "$}$"},
 		{"later code span", text("}", code), "`}`"},
 		{"later raw HTML", &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(`<i data-x="}">`)}}}, `<i data-x="}">`},
+		// A fence of three backticks opens no code block behind the strong delimiter, so the space
+		// before this code stays a slot (opensBlockAfter).
+		{"later strong code span with a fence", text("}\nx`y``z", strong, code), "**```}\nx`y``z```**"},
 	} {
 		// Each tree is Markdown-readable with a soft line ending at its space. Keep the source,
 		// rather than recording the old spaced-opener fallback.

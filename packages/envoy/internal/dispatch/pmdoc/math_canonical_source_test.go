@@ -1743,6 +1743,20 @@ func mathKeptFormulaTexts() []mathKeptFormulaText {
 			Formulas: []string{`\verb|\text{a|`},
 			Written:  "Before $\\verb|\\text{a|$\n[^a]<i data-x=\"}\"> after.\n\n[^a]: Note.\n",
 		},
+		// The code span's `}` stands on its next line, after a line feed both writers keep: the
+		// browser writes a code span the boundary scan reads with Go's line endings, where the
+		// library's writer would write this one as a space and bring the brace onto the
+		// formula's line.
+		{
+			Markdown: "$\\text{a$`---\n#x}`\n",
+			Formulas: []string{`\text{a`},
+			Written:  "$\\text{a$`---\n#x}`\n",
+		},
+		{
+			Markdown: "$\\verb|\\text{a|$`---\n#x}`\n",
+			Formulas: []string{`\verb|\text{a|`},
+			Written:  "$\\verb|\\text{a|$`---\n#x}`\n",
+		},
 	}
 }
 

@@ -6,7 +6,7 @@ import { $nodeSchema, $prose } from "@milkdown/kit/utils";
 import type { Literal, Root } from "mdast";
 import type { Extension as FromMarkdownExtension } from "mdast-util-from-markdown";
 import { mathFromMarkdown } from "mdast-util-math";
-import { defaultHandlers, type Handle } from "mdast-util-to-markdown";
+import { defaultHandlers, type Handle, type State as WriterState } from "mdast-util-to-markdown";
 import { math } from "micromark-extension-math";
 import type {
   Code,
@@ -1443,6 +1443,7 @@ interface MathWriteNode {
   title?: string | null;
   alt?: string | null;
   identifier?: string;
+  label?: string | null;
   depth?: number;
 }
 
@@ -1556,30 +1557,14 @@ export function withMathBoundaries(root: Handle, keepsCodeLine: (line: string) =
     };
     state.handlers.image = withEscapedSafeBraces(state.handlers.image, defaultHandlers.image.peek);
     state.handlers.link = withEscapedSafeBraces(state.handlers.link, defaultHandlers.link.peek);
+    // A code span the boundary scan reads after a formula holding an open text group is written
+    // as the scan spelled it (boundaryCodeSpan); every other code span as the writer writes it.
     const writeCode = state.handlers.inlineCode as Handle & { peek?: Handle };
     state.handlers.inlineCode = Object.assign(
-      (...args: Parameters<Handle>) => {
-        const [code, codeParent, codeState, codeInfo] = args;
-        const value = paddedBoundaryCodes.get(code);
-        if (value === undefined) return writeCode(code, codeParent, codeState, codeInfo);
-        const written = writeCode(
-          { ...code, value } as typeof code,
-          codeParent,
-          codeState,
-          codeInfo
-        );
-        const fence = /^`+/.exec(written)?.[0] ?? "`";
-        const padded =
-          value.startsWith("`") ||
-          value.endsWith("`") ||
-          (/^[ \n]/.test(value) && /[ \n]$/.test(value) && /[^ \n]/.test(value));
-        const pad = padded ? 1 : 0;
-        const body = written.slice(fence.length + pad, -fence.length - pad);
-        return `${fence}\n${body} ${fence}`;
-      },
+      (...args: Parameters<Handle>) => boundaryCodeSpans.get(args[0]) ?? writeCode(...args),
       { peek: writeCode.peek ?? defaultHandlers.inlineCode.peek }
     );
-    writeMathBoundaries(node as MathWriteNode, keepsCodeLine);
+    writeMathBoundaries(node as MathWriteNode, state, keepsCodeLine);
     writeDigitsAfterFormulas(node as MathWriteNode);
     return root(node, parent, state, info);
   };
@@ -1651,13 +1636,17 @@ function escapeKeptBraces(written: string, value: string, offsets: Set<number>):
  * with no line slot writes an opener apart: a verb is split before its apparent group brace;
  * only a real open text group is spaced. Complete groups use heldTextGroups' brace rule.
  */
-function writeMathBoundaries(root: MathWriteNode, keepsCodeLine: (line: string) => boolean): void {
+function writeMathBoundaries(
+  root: MathWriteNode,
+  state: WriterState,
+  keepsCodeLine: (line: string) => boolean
+): void {
   function walk(node: MathWriteNode, cell: boolean): void {
     cell ||= node.type === "tableCell";
     if (node.type === "paragraph" || node.type === "heading" || node.type === "tableCell") {
       if (!hasTextGroupCandidate(node)) return;
       const lineBreaks = !cell && (node.type !== "heading" || (node.depth ?? 1) <= 2);
-      const scan = new MathBoundaryScan(cell, lineBreaks, keepsCodeLine);
+      const scan = new MathBoundaryScan(cell, lineBreaks, state, keepsCodeLine);
       scan.walk(node);
       scan.finish(node);
     } else {
@@ -1697,45 +1686,101 @@ function writeDigitsAfterFormulas(node: MathWriteNode): void {
   if (written !== undefined) node.children = written;
 }
 
-/** One literal, formula or real break in the textblock's writing order, through its marks. */
-interface BoundaryPiece {
-  node?: MathWriteNode;
-  part?: BoundaryBrace["part"];
-  value?: string;
-  formula?: MathWriteNode;
-  line?: boolean;
-  prose?: boolean;
-  startSlot?: boolean;
-  endSlot?: boolean;
-  beforeHtml?: boolean;
-  blockedAfter?: boolean;
-  code?: MathWriteNode;
+/**
+ * One piece of a textblock's writing order, through its marks: a formula; a hard break, whose
+ * line ending is real where the textblock's lines end at line endings; bytes the writer writes as
+ * they are (raw HTML, a footnote call, an autolink); a code span's value, which the scan may spell
+ * itself, padded with a line ending or not (`boundaryCodeSpan`); a string of a link or an image
+ * the writer escapes (`withEscapedSafeBraces`); and a text, whose spaces can be prose line slots
+ * (`TextEdges`).
+ */
+type BoundaryPiece =
+  | { kind: "formula"; node: MathWriteNode }
+  | { kind: "break" }
+  | { kind: "verbatim"; value: string }
+  | { kind: "code"; node: MathWriteNode; value: string }
+  | { kind: "safe"; node: MathWriteNode; part: SafePart; value: string }
+  | { kind: "text"; node: MathWriteNode; value: string; edges: TextEdges };
+
+/** The pieces whose bytes the brace scan reads (`MathBoundaryScan.bytes`). */
+type LiteralPiece = Exclude<BoundaryPiece, { kind: "formula" } | { kind: "break" }>;
+
+/**
+ * Where a text's space can be a prose line slot: at the text's start and end only where every
+ * mark continues across that edge (`start`, `end`), and not at its end where the next line would
+ * open a block (`blockedAfter`: a footnote definition's label, or a code fence). Where raw HTML
+ * follows the text (`beforeHtml`), a line ending that ends it is written as a hard break's.
+ */
+interface TextEdges {
+  start: boolean;
+  end: boolean;
+  beforeHtml: boolean;
+  blockedAfter: boolean;
 }
 
-/** A prose slot and the number of kept braces when its literal was entered. */
+/** A prose slot: the text it stands in, that text's piece, the slot's offset in it, and the
+ *  number of kept braces when the text was entered. */
 interface BoundarySlot {
   piece: number;
+  node: MathWriteNode;
   at: number;
   braces: number;
 }
 
 // Only serializer-owned nodes enter these weak collections. The HTML/break handlers preserve a
-// soft slot's LF before HTML; the code handler writes padding around the original literal value.
+// soft slot's LF before HTML; the code handler writes a code span the scan read as the scan
+// spelled it (boundaryCodeSpan).
 const softBoundaryBreaks = new WeakSet<object>();
-const paddedBoundaryCodes = new WeakMap<object, string>();
+const boundaryCodeSpans = new WeakMap<object, string>();
 
 export function isMathBoundarySoftBreak(node: object): boolean {
   return softBoundaryBreaks.has(node);
 }
 
-/** The same padded first line pmdoc's codeStartsLine asks its line-start judgement about. */
-function codeStartsLine(value: string, keepsLine: (line: string) => boolean): boolean {
-  if (!/[^ \n]/.test(value)) return false;
-  const end = value.indexOf("\n");
-  if (end >= 0) return keepsLine(value.slice(0, end));
-  let width = 1;
-  for (const run of value.matchAll(/`+/g)) width = Math.max(width, run[0].length + 1);
-  return keepsLine(`${value} ${"`".repeat(width)}`);
+/**
+ * A code span the boundary scan reads after a formula holding an open text group, in a textblock
+ * whose lines end at line endings: the one spelling of it, which the scan reads (`literal`, the
+ * value between the fence and its padding) and the code handler writes (`written`). Its fence and
+ * space padding are those mdast-util-to-markdown 2.1.2's inlineCode writer chooses
+ * (lib/handle/inline-code.js): the shortest backtick run the value holds no run of, and a space
+ * inside each fence where the value is not all spaces and line endings and its ends are both one,
+ * or either a backtick. Where `padded`, the value goes instead between a line ending and a space,
+ * which both readers take off the span's ends. Each line ending of the value stays as it is, as
+ * pmdoc writes it, where the line after it as written continues the paragraph (`keepsLine`, the
+ * writer's line-start judgement), rather than becoming the space that writer writes before a
+ * character it protects. Elsewhere it is a space, and so is every line ending before one that is
+ * a space, so each line judged is a whole written line.
+ */
+function boundaryCodeSpan(
+  value: string,
+  padded: boolean,
+  keepsLine: (line: string) => boolean
+): { written: string; literal: string; fence: string } {
+  let fence = "`";
+  while (new RegExp(`(^|[^\`])${fence}([^\`]|$)`).test(value)) fence += "`";
+  const spaced =
+    !padded &&
+    /[^ \r\n]/.test(value) &&
+    ((/^[ \r\n]/.test(value) && /[ \r\n]$/.test(value)) || /^`|`$/.test(value));
+  const space = spaced ? " " : "";
+  const close = `${padded ? " " : space}${fence}`;
+  const parts: string[] = [];
+  let lineEnd = value.length;
+  let whole = true;
+  for (let at = value.length - 1; at >= 0; at--) {
+    const char = value.charAt(at);
+    if (char !== "\n" && char !== "\r") continue;
+    // A CR LF is one line ending.
+    const start = char === "\n" && value.charAt(at - 1) === "\r" ? at - 1 : at;
+    const line = value.slice(at + 1, lineEnd);
+    whole = whole && keepsLine(lineEnd === value.length ? `${line}${close}` : line);
+    parts.push(line, whole ? value.slice(start, at + 1) : " ");
+    lineEnd = start;
+    at = start;
+  }
+  parts.push(value.slice(0, lineEnd));
+  const literal = parts.reverse().join("");
+  return { written: `${fence}${padded ? "\n" : space}${literal}${close}`, literal, fence };
 }
 
 /**
@@ -1807,7 +1852,9 @@ class MathBoundaryScan {
   private readonly lines = new Map<MathWriteNode, number[]>();
   private reading = false;
   private heldCount = 0;
-  private codeLineAllowed: boolean | undefined;
+  // The written padded spelling of the code span the scan reads (boundaryCodeSpan), null where its
+  // line refuses padding, and undefined until a closer in it needs padding.
+  private paddedCode: string | null | undefined;
   private index = 0;
   private slot: BoundarySlot | undefined;
   private restart: { piece: number; from: number } | undefined;
@@ -1815,6 +1862,7 @@ class MathBoundaryScan {
   constructor(
     private readonly cell: boolean,
     private readonly lineBreaks: boolean,
+    private readonly state: WriterState,
     private readonly keepsCodeLine: (line: string) => boolean
   ) {}
 
@@ -1823,47 +1871,47 @@ class MathBoundaryScan {
   walk(
     node: MathWriteNode,
     next?: MathWriteNode,
-    prose = false,
     startSlot = true,
     endSlot = true,
     definitionAfter = false
   ): void {
     switch (node.type) {
       case "math_inline":
-        this.pieces.push({ formula: node });
+        this.pieces.push({ kind: "formula", node });
         return;
       case "text":
         this.pieces.push({
+          kind: "text",
           node,
-          part: "value",
           value: node.value ?? "",
-          prose,
-          startSlot,
-          endSlot,
-          beforeHtml: next?.type === "html",
-          blockedAfter:
-            definitionAfter ||
-            (next?.type === "inlineCode" &&
-              next.value?.includes("\n") === true &&
-              next.value.includes("``") &&
-              !next.value.slice(0, next.value.indexOf("\n")).includes("`")),
+          edges: {
+            start: startSlot,
+            end: endSlot,
+            beforeHtml: next?.type === "html",
+            blockedAfter:
+              definitionAfter ||
+              (next?.type === "inlineCode" &&
+                next.value?.includes("\n") === true &&
+                next.value.includes("``") &&
+                !next.value.slice(0, next.value.indexOf("\n")).includes("`")),
+          },
         });
         return;
       case "inlineCode":
-        this.pieces.push({ value: node.value ?? "", code: node });
+        this.pieces.push({ kind: "code", node, value: node.value ?? "" });
         return;
       case "html":
-        this.pieces.push({ value: node.value ?? "" });
+        this.pieces.push({ kind: "verbatim", value: node.value ?? "" });
         return;
       case "break":
-        this.pieces.push({ line: true });
+        this.pieces.push({ kind: "break" });
         return;
       case "image":
-        this.pieces.push({ node, part: "alt", value: node.alt ?? "" });
+        this.pieces.push({ kind: "safe", node, part: "alt", value: node.alt ?? "" });
         this.resource(node);
         return;
       case "footnoteReference":
-        this.pieces.push({ value: `[^${(node.identifier ?? "").replaceAll("}", "\\}")}]` });
+        this.pieces.push({ kind: "verbatim", value: this.footnoteCall(node) });
         return;
       case "link": {
         const text = node.children?.length === 1 ? node.children[0] : undefined;
@@ -1878,10 +1926,11 @@ class MathBoundaryScan {
         if (autolink) {
           // mdast-util-to-markdown 2.1.2 doubles backslashes before punctuation even in an
           // autolink. Its reader takes these bytes literally, including the resulting braces.
-          this.pieces.push({ value: `<${url.replace(/\\(?=[!-/:-@[-`{-~])/g, "\\\\")}>` });
+          const written = url.replace(/\\(?=[!-/:-@[-`{-~])/g, "\\\\");
+          this.pieces.push({ kind: "verbatim", value: `<${written}>` });
           return;
         }
-        this.children(node, true);
+        this.children(node);
         this.resource(node);
         return;
       }
@@ -1889,18 +1938,17 @@ class MathBoundaryScan {
         const block =
           node.type === "paragraph" || node.type === "heading" || node.type === "tableCell";
         const transparent = node.type === "proofMark" || node.type === "dispatchMark";
-        this.children(node, block || prose, block || transparent);
+        this.children(node, block || transparent);
       }
     }
   }
 
-  private children(node: MathWriteNode, prose: boolean, freeEdges = false): void {
+  private children(node: MathWriteNode, freeEdges = false): void {
     const children = node.children ?? [];
     for (const [index, child] of children.entries())
       this.walk(
         child,
         children[index + 1],
-        prose,
         freeEdges || index > 0,
         freeEdges || index + 1 < children.length,
         children[index + 1]?.type === "footnoteReference" &&
@@ -1910,34 +1958,37 @@ class MathBoundaryScan {
   }
 
   private resource(node: MathWriteNode): void {
-    this.pieces.push({ node, part: "url", value: node.url ?? "" });
-    this.pieces.push({ node, part: "title", value: node.title ?? "" });
+    this.pieces.push({ kind: "safe", node, part: "url", value: node.url ?? "" });
+    this.pieces.push({ kind: "safe", node, part: "title", value: node.title ?? "" });
   }
 
-  private bytes(piece: BoundaryPiece, from: number): void {
-    const value = piece.value ?? "";
-    this.codeLineAllowed = undefined;
-    if (this.reading && this.lineBreaks && piece.prose) {
+  private bytes(piece: LiteralPiece, from: number): void {
+    const value = piece.kind === "code" ? this.codeValue(piece) : piece.value;
+    const beforeHtml = piece.kind === "text" && piece.edges.beforeHtml;
+    this.paddedCode = undefined;
+    if (piece.kind === "text" && this.reading && this.lineBreaks) {
+      const { edges } = piece;
       let at = value.lastIndexOf(" ");
-      if (at === value.length - 1 && (piece.blockedAfter || !piece.endSlot))
+      if (at === value.length - 1 && (edges.blockedAfter || !edges.end))
         at = at === 0 ? -1 : value.lastIndexOf(" ", at - 1);
-      if (at === 0 && !piece.startSlot) at = -1;
+      if (at === 0 && !edges.start) at = -1;
       // Go writes a text LF as a hard break. Before HTML the default browser writer would
       // replace it with a space. Keep it as a possible hard-line slot instead.
-      if (piece.beforeHtml && value.endsWith("\n")) at = value.length - 1;
-      if (at >= from) this.slot = { piece: this.index, at, braces: this.braces.length };
+      if (beforeHtml && value.endsWith("\n")) at = value.length - 1;
+      if (at >= from)
+        this.slot = { piece: this.index, node: piece.node, at, braces: this.braces.length };
     }
     let start = from;
     for (;;) {
       let newline = this.lineBreaks ? value.indexOf("\n", start) : -1;
-      if (piece.beforeHtml && newline === value.length - 1) newline = -1;
+      if (beforeHtml && newline === value.length - 1) newline = -1;
       const end = newline < 0 ? value.length : newline;
       if (this.reading) {
         textGroupBraces(value.slice(start, end), false, (at, code) => {
           if (!this.reading || this.restart !== undefined) return;
           if (code === 123)
             this.stack.push({ at: -1, held: false, first: -1, last: -1, piece: this.index });
-          else this.close(piece.node, piece.part ?? "value", start + at, piece.code);
+          else this.close(piece, start + at);
         });
       }
       if (newline < 0) return;
@@ -1978,25 +2029,64 @@ class MathBoundaryScan {
     }
   }
 
-  // Probe only a code span whose closer actually needs padding, once even in a cascade.
-  private padsCode(code: MathWriteNode): boolean {
-    if (!this.lineBreaks) return false;
-    if (this.codeLineAllowed === undefined)
-      this.codeLineAllowed = codeStartsLine(code.value ?? "", this.keepsCodeLine);
-    return this.codeLineAllowed;
+  /**
+   * The call `[^label]` as the footnote writer writes it (mdast-util-gfm-footnote 2.1.0's
+   * footnoteReference): the label through the writer's own `safe`, inside the constructs that
+   * writer enters, so every backslash it doubles and the math grammar's brace escape
+   * (withMathBoundaries) are in the bytes the scan reads, as pmdoc reads escapeFootnoteLabel's.
+   */
+  private footnoteCall(node: MathWriteNode): string {
+    const exit = this.state.enter("footnoteReference");
+    const subexit = this.state.enter("reference");
+    const association = { identifier: node.identifier ?? "", label: node.label };
+    const label = this.state.safe(this.state.associationId(association), {
+      before: "[^",
+      after: "]",
+    });
+    subexit();
+    exit();
+    return `[^${label}]`;
   }
 
-  private close(
-    node?: MathWriteNode,
-    part: BoundaryBrace["part"] = "value",
-    at = 0,
-    code?: MathWriteNode
-  ): void {
+  // The value of the code span `piece` as the scan reads its lines. After a formula holding an
+  // open text group, where lines end at line endings, the code handler writes the scan's spelling
+  // of it (boundaryCodeSpan), whose line endings are pmdoc's where the next line continues the
+  // paragraph, so the scan reads the written lines; elsewhere the writer writes it as it does.
+  private codeValue(piece: Extract<BoundaryPiece, { kind: "code" }>): string {
+    if (!this.reading || this.heldCount === 0 || !this.lineBreaks) {
+      boundaryCodeSpans.delete(piece.node);
+      return piece.value;
+    }
+    const spelled = boundaryCodeSpan(piece.value, false, this.keepsCodeLine);
+    boundaryCodeSpans.set(piece.node, spelled.written);
+    return spelled.literal;
+  }
+
+  // The padded spelling of the code span `piece` (boundaryCodeSpan), or null where padding cannot
+  // stand: its value holds only spaces and line endings, or the writer's line-start judgement
+  // refuses the line the value opens, which with pmdoc's line endings is the line pmdoc's
+  // codeStartsLine judges. It is judged only when a closer needs padding, once even in a cascade.
+  private paddedSpelling(piece: Extract<BoundaryPiece, { kind: "code" }>): string | null {
+    if (!this.lineBreaks) return null;
+    if (this.paddedCode === undefined) {
+      this.paddedCode = null;
+      if (/[^ \n]/.test(piece.value)) {
+        const { written, literal, fence } = boundaryCodeSpan(piece.value, true, this.keepsCodeLine);
+        const end = literal.search(/[\r\n]/);
+        if (this.keepsCodeLine(end < 0 ? `${literal} ${fence}` : literal.slice(0, end)))
+          this.paddedCode = written;
+      }
+    }
+    return this.paddedCode;
+  }
+
+  private close(piece?: LiteralPiece, at = 0): void {
     const opener = this.stack[this.stack.length - 1];
     if (opener === undefined) return;
-    if (node !== undefined && this.heldCount > 0) {
+    if ((piece?.kind === "text" || piece?.kind === "safe") && this.heldCount > 0) {
       const index = this.braces.length;
-      this.braces.push({ node, part, at, next: -1, escaped: false });
+      const part = piece.kind === "safe" ? piece.part : "value";
+      this.braces.push({ node: piece.node, part, at, next: -1, escaped: false });
       if (opener.first < 0) opener.first = index;
       else this.braces[opener.last].next = index;
       opener.last = index;
@@ -2016,10 +2106,12 @@ class MathBoundaryScan {
           this.endLineAtSlot(this.slot);
           return;
         }
-        if (code !== undefined && this.padsCode(code)) {
-          const value = code.value ?? "";
-          paddedBoundaryCodes.set(code, value);
-          code.value = `\n${value} `;
+        const padded = piece?.kind === "code" ? this.paddedSpelling(piece) : null;
+        if (piece?.kind === "code" && padded !== null) {
+          // The node's value gains the padding's line ending too, so the HTML handlers that read
+          // which line a node ends (./hard-break-before-html.ts) see the line it opens.
+          boundaryCodeSpans.set(piece.node, padded);
+          piece.node.value = `\n${piece.value} `;
           this.endLine();
           return;
         }
@@ -2051,8 +2143,7 @@ class MathBoundaryScan {
   }
 
   private endLineAtSlot(slot: BoundarySlot): void {
-    const piece = this.pieces[slot.piece];
-    const node = piece.node as MathWriteNode;
+    const { node } = slot;
     let cut = slot.braces;
     while (
       cut < this.braces.length &&
@@ -2067,8 +2158,8 @@ class MathBoundaryScan {
     }
     this.braces.length = cut;
     for (let index = slot.piece + 1; index <= this.index; index++) {
-      const formula = this.pieces[index].formula;
-      if (formula !== undefined) this.apart.delete(formula);
+      const piece = this.pieces[index];
+      if (piece.kind === "formula") this.apart.delete(piece.node);
     }
     let offsets = this.lines.get(node);
     if (offsets === undefined) {
@@ -2098,10 +2189,16 @@ class MathBoundaryScan {
     let from = 0;
     for (this.index = 0; this.index < this.pieces.length; ) {
       const piece = this.pieces[this.index];
-      if (piece.formula !== undefined) this.formula(piece.formula);
-      else if (piece.line) {
-        if (this.lineBreaks) this.endLine();
-      } else this.bytes(piece, from);
+      switch (piece.kind) {
+        case "formula":
+          this.formula(piece.node);
+          break;
+        case "break":
+          if (this.lineBreaks) this.endLine();
+          break;
+        default:
+          this.bytes(piece, from);
+      }
       if (this.restart !== undefined) {
         this.index = this.restart.piece;
         from = this.restart.from;

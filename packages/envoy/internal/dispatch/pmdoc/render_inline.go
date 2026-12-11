@@ -861,7 +861,24 @@ func inlineCodeFence(nodes []*Node, index int) (string, bool) {
 		content.WriteString(node.Text)
 	}
 	value := content.String()
-	return strings.Repeat("`", longestRun(value, '`')+1), inlineCodePadding(value)
+	return codeSpanFence(value), inlineCodePadding(value)
+}
+
+// codeSpanFence is the fence the writer writes around a code span whose text is value: one
+// backtick more than its longest run of them, so no run inside closes it.
+func codeSpanFence(value string) string {
+	return strings.Repeat("`", longestRun(value, '`')+1)
+}
+
+// paddedCodeLine is the line a code span padded with a line ending (renderer.lineCode) opens.
+// Such a span is written fence, line ending, value, space, fence (openInlineMark,
+// writeInlineText, closeInlineMark), so the line holds the value up to its first line ending, a
+// CR or a line feed, or, where it holds none, the value, the space and the fence.
+func paddedCodeLine(value string) string {
+	if end := strings.IndexAny(value, "\r\n"); end >= 0 {
+		return value[:end]
+	}
+	return value + " " + codeSpanFence(value)
 }
 
 // inlineCodePadding reports whether a code span's text is written with a space inside each

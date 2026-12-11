@@ -290,7 +290,7 @@ func scanFormulaBoundaries(nodes []*Node, block boundaryBlock, explicitWWW map[*
 				if block.lineBreaks {
 					s.endLine()
 				}
-			case s.reading && s.endsLines() && !s.opensBlockAfter(index):
+			case s.reading && s.endsLines() && !s.opensBlockAfter(index, nil):
 				// A soft break is written as a space under no mark (writtenLineBreaks).
 				s.slot = boundarySlot{node: index, at: -1, braces: len(s.braces)}
 			}
@@ -465,7 +465,7 @@ func (s *boundaryScan) endsLines() bool {
 func (s *boundaryScan) lineSlot() int {
 	node := s.nodes[s.index]
 	for at := strings.LastIndexByte(node.Text, ' '); at >= 0; at = strings.LastIndexByte(node.Text[:at], ' ') {
-		if at == len(node.Text)-1 && s.opensBlockAfter(s.index) {
+		if at == len(node.Text)-1 && s.opensBlockAfter(s.index, node.Marks) {
 			continue
 		}
 		allowed := true
@@ -486,12 +486,14 @@ func (s *boundaryScan) lineSlot() int {
 	return -1
 }
 
-// opensBlockAfter reports whether the node after nodes[index] could open a block where it starts
-// a written line: a footnote reference, which a colon after it makes a definition's label, or a
-// code span written under no other mark that holds a line feed and two backticks in a row, whose
-// fence of three or more backticks a reader takes for a code block's where its line holds no
-// other backtick.
-func (s *boundaryScan) opensBlockAfter(index int) bool {
+// opensBlockAfter reports whether the node after nodes[index], whose slot is written under marks,
+// could open a block where it starts a written line: a footnote reference, which a colon after it
+// makes a definition's label, or a code span that holds a line feed and two backticks in a row,
+// whose fence of three or more backticks a reader takes for a code block's where its line holds no
+// other backtick. The fence starts the line where every other mark of the code continues across
+// the slot, whatever those marks are, since only the marks it opens write a delimiter before it;
+// the browser editor's writer reads the same case as a code span that is the text's next sibling.
+func (s *boundaryScan) opensBlockAfter(index int, marks []Mark) bool {
 	if index+1 == len(s.nodes) {
 		return false
 	}
@@ -501,13 +503,19 @@ func (s *boundaryScan) opensBlockAfter(index int) bool {
 			return false
 		}
 		after := s.nodes[index+2]
-		marks, _ := renderedMarks(after.Marks)
-		return len(marks) == 0 && strings.HasPrefix(after.Text, ":")
+		afterMarks, _ := renderedMarks(after.Marks)
+		return len(afterMarks) == 0 && strings.HasPrefix(after.Text, ":")
 	}
-	marks, _ := renderedMarks(next.Marks)
+	if next.Type != "text" || !HasMark(next, "inlineCode") {
+		return false
+	}
+	for _, mark := range next.Marks {
+		if mark.Type != "inlineCode" && renderedMarkTypes[mark.Type] && !containsSameMark(marks, mark) {
+			return false
+		}
+	}
 	first, _, multiline := strings.Cut(next.Text, "\n")
-	return next.Type == "text" && len(marks) == 1 && marks[0].Type == "inlineCode" &&
-		multiline && strings.Contains(next.Text, "``") && !strings.Contains(first, "`")
+	return multiline && strings.Contains(next.Text, "``") && !strings.Contains(first, "`")
 }
 
 // padsWithLine reports whether the current node opens a code span that can offer padding. Its
@@ -521,17 +529,16 @@ func (s *boundaryScan) padsWithLine(index int) bool {
 		(index == 0 || s.nodes[index-1].Type != "text" || !HasMark(s.nodes[index-1], "inlineCode"))
 }
 
-// codeStartsLine reports whether the code's first padded line continues a paragraph, using the
-// same line-start judgement as endLine. The actual closing fence follows a one-line value;
-// otherwise the first interior LF ends the candidate line. No byte of the value is changed.
+// codeStartsLine reports whether a padded code span's value may open its own line: it holds more
+// than spaces and line feeds, and the writer's line-start judgement keeps the line it opens
+// (paddedCodeLine) in the paragraph, as endLine judges a line. The browser editor writes a code
+// span the scan reads with Go's line endings (boundaryCodeSpan), so it judges the same line. No
+// byte of the value is changed.
 func codeStartsLine(value string) bool {
 	if strings.Trim(value, " \n") == "" {
 		return false
 	}
-	line, _, more := strings.Cut(value, "\n")
-	if !more {
-		line += " " + strings.Repeat("`", longestRun(value, '`')+1)
-	}
+	line := paddedCodeLine(value)
 	bare := strings.TrimLeft(line, " \t")
 	if _, refused := browserLineReason(strings.TrimSpace(bare)); refused || htmlBlockStart(bare, true) {
 		return false
