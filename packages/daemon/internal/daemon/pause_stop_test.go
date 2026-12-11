@@ -889,6 +889,33 @@ func TestAPauseStopEndsItsStopRowByWhatTheClaimAnswers(t *testing.T) {
 	}
 }
 
+func TestAPauseStopReadsAnEvictedRetiredClaim(t *testing.T) {
+	r := newPauseRig(t, claim.RoleTester)
+	held := r.pauseLegion()
+	retired := r.claim(claim.RoleTester, supervise.StateRetired)
+	if err := r.st.PutClaim(r.ctx, retired); err != nil {
+		t.Fatal(err)
+	}
+	sup, _ := r.supervisor()
+	sup.store, sup.deps.Store = r.st, r.st
+	runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, trees: r.st, project: "legion",
+		dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(r.logs, nil)), now: time.Now}
+	row := mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "pause_stop", Tree: pauseIssue,
+		Role: claim.RoleTester, Generation: 1, Pause: held.ID, Reason: "project LEGION is paused"}, time.Now())
+	if err := runner.execute(r.ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.stops(held.ID, claim.RoleTester); len(got) != 1 || got[0].end != store.PauseStopFailed {
+		t.Fatalf("the retired claim's stop = %+v, want failed", got)
+	}
+	if !strings.Contains(r.logs.String(), "the claim has failed or retired") {
+		t.Fatalf("the stop did not recognize the retired claim: %s", r.logs.String())
+	}
+	if got := sup.count(); got != 0 {
+		t.Errorf("the retired claim left %d machines in memory", got)
+	}
+}
+
 // A pause's stop of a claim whose token is not its role's own — here `…-checker` on the tester's
 // step, beside the tester's own `…-tester` — runs through pauseStop on the row pause.StopRow wrote
 // naming that claim (ClaimOf). Both claims are queued, so pauseStop ends each stop row through the
