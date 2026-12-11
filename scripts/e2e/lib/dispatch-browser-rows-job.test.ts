@@ -640,10 +640,7 @@ esac
         failed_tests: [failedTitle],
       };
       objects = new Map([
-        [
-          results,
-          resultsJson({ rows: { "list-tab": { ...tested, ...failed } }, verdict: "fail" }),
-        ],
+        [results, resultsJson({ rows: { "list-tab": { ...tested, ...failed } }, verdict: "fail" })],
         [logs, archive],
       ]);
       const { code, out } = await finished(startHarness(dir, "Complete "));
