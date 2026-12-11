@@ -30,6 +30,7 @@ import { strikethroughHandler } from "./inline-attention.js";
 import type { RawHtml, SoftBreaks } from "./markdown-policies.js";
 import { createProofSchema, type MarkdownParsedSpec } from "./proof-schema.js";
 import { applyParseRemarkPlugins, applySerializerRemarkPlugins } from "./remark-plugins.js";
+import { remarkWholeCharacterReferences } from "./whole-character-references.js";
 import { remarkWithoutEmptyTexts } from "./without-empty-texts.js";
 
 export type { RawHtml, SoftBreaks } from "./markdown-policies.js";
@@ -206,7 +207,10 @@ export async function createHeadlessProof(
     } as RemarkStringifyOptions)
     // After remark-stringify, whose writer it wraps, so a link that opens a marked run is written
     // back as the same words (./without-empty-texts.ts).
-    .use(remarkWithoutEmptyTexts);
+    .use(remarkWithoutEmptyTexts)
+    // A letter outside the Basic Multilingual Plane beside a run is one character reference
+    // (./whole-character-references.ts).
+    .use(remarkWholeCharacterReferences);
   const serializer = SerializerState.create(
     schema as never,
     serializeProcessor as never

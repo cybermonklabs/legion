@@ -892,12 +892,12 @@ const inlineUnicodeBoundariesPath = "../../../../proof-editor/tests/fixtures/inl
 // where CommonMark's flanking rules open or close no run: written as it is, the run reads back as
 // literal delimiters and the mark is lost. Each fixture of the shared inventory is one paragraph of
 // plain text, a marked text and plain text, whose marked text holds such a character at its start,
-// its end or both, beside letters or at the paragraph's edges. Its seed, every character written as
-// a numeric character reference, must first read in Go and in the engine as the fixture's tree, so
-// the inventory is one both readers can hold. Then each of this repository's three writers - Go's
-// Render, the live Proof editor (the engine's `serialize` answer) and its headless writer
-// (`serialize-headless`) - must write the tree as Markdown both read back as it: the same text,
-// every whitespace character in place and inside the mark.
+// its end or both, or is that character alone, beside letters or at the paragraph's edges. Its
+// seed, every character written as a numeric character reference, must first read in Go and in the
+// engine as the fixture's tree, so the inventory is one both readers can hold. Then each of this
+// repository's three writers - Go's Render, the live Proof editor (the engine's `serialize` answer)
+// and its headless writer (`serialize-headless`) - must write the tree as Markdown both read back
+// as it: the same text, every whitespace character in place and inside the mark.
 func TestRenderInlineUnicodeBoundaryFixtures(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(inlineUnicodeBoundariesPath)
@@ -917,17 +917,34 @@ func TestRenderInlineUnicodeBoundaryFixtures(t *testing.T) {
 	names := make([]string, len(inventory.Fixtures))
 	seeds := make([]string, len(inventory.Fixtures))
 	trees := make([]*Node, len(inventory.Fixtures))
-	docs := make([]string, len(inventory.Fixtures))
 	for index, fixture := range inventory.Fixtures {
 		doc, err := FromJSON(fixture.Input)
 		if err != nil {
 			t.Fatalf("%s: the input tree: %v", fixture.Name, err)
 		}
+		names[index], seeds[index], trees[index] = fixture.Name, fixture.Seed, doc
+	}
+	readsBackInBothParsers(t, "the seed", names, seeds, engineReadings(t, seeds), trees)
+	if t.Failed() {
+		t.Fatal("a seed does not read as its fixture, so no writer is held to the inventory")
+	}
+	everyWriterReadsBack(t, names, trees)
+}
+
+// everyWriterReadsBack writes each tree with each of this repository's three writers - Go's
+// Render, the live Proof editor (the engine's `serialize` answer) and its headless writer
+// (`serialize-headless`) - and reads each writing back with Parse and with the engine
+// (readsBackInBothParsers), in one batch of the engine's readings, so one round of
+// gen/engine-answers.sh asks them all.
+func everyWriterReadsBack(t *testing.T, names []string, trees []*Node) {
+	t.Helper()
+	docs := make([]string, len(trees))
+	for index, doc := range trees {
 		encoded, err := doc.JSON()
 		if err != nil {
-			t.Fatalf("%s: the input tree's JSON: %v", fixture.Name, err)
+			t.Fatalf("%s: the tree's JSON: %v", names[index], err)
 		}
-		names[index], seeds[index], trees[index], docs[index] = fixture.Name, fixture.Seed, doc, string(encoded)
+		docs[index] = string(encoded)
 	}
 	live, headless := liveProofWritings(t, docs), headlessProofWritings(t, docs)
 	writers := []struct {
@@ -938,22 +955,51 @@ func TestRenderInlineUnicodeBoundaryFixtures(t *testing.T) {
 		{"the live Proof editor's writing", live},
 		{"the headless Proof writer's writing", headless},
 	}
-	// One batch of the engine's readings, the seeds' first, so one round of gen/engine-answers.sh
-	// asks them all.
-	asked := slices.Clone(seeds)
+	var asked []string
 	for _, writer := range writers {
 		asked = append(asked, writer.writings...)
 	}
 	readings := engineReadings(t, asked)
-	count := len(trees)
-	readsBackInBothParsers(t, "the seed", names, seeds, readings[:count], trees)
-	if t.Failed() {
-		t.Fatal("a seed does not read as its fixture, so no writer is held to the inventory")
-	}
 	for index, writer := range writers {
-		from := (index + 1) * count
-		readsBackInBothParsers(t, writer.what, names, writer.writings, readings[from:from+count], trees)
+		from := index * len(trees)
+		readsBackInBothParsers(t, writer.what, names, writer.writings, readings[from:from+len(trees)], trees)
 	}
+}
+
+// A run whose words start or end with Unicode whitespace has the letter outside it written as a
+// character reference, and a letter outside the Basic Multilingual Plane, such as U+10400, is two
+// UTF-16 units to the browser editor's writers. They wrote one of those units as a reference and
+// left the other alone, which both readers read as U+FFFD beside a lone half, so the letter was
+// lost (packages/proof-editor/src/whole-character-references.ts). Each markdown is such a letter
+// right before or right after a strong, emphasis or strikethrough run whose words open or close
+// with U+00A0, U+3000 or U+FEFF; both parsers read it alike, and each writer's writing of its
+// reading must read back as it.
+func TestALetterOutsideTheBMPBesideAWhitespaceEdgedRunReadsBackFromEveryWriter(t *testing.T) {
+	t.Parallel()
+	var markdowns []string
+	for _, delimiter := range []string{"**", "*", "~~"} {
+		for _, space := range []string{"&#xA0;", "&#x3000;", "&#xFEFF;"} {
+			markdowns = append(markdowns,
+				"A&#x10400;"+delimiter+space+"text"+delimiter+"Z\n",
+				"A"+delimiter+"text"+space+delimiter+"&#x10400;Z\n")
+		}
+	}
+	parseAsTheEngine(t, markdowns)
+	if t.Failed() {
+		t.Fatal("a markdown reads otherwise in Go than in the engine, so no writer is held to it")
+	}
+	// Each tree takes block ids from a counter, so the questions the writers are asked are the same
+	// on every run (gen/engine-answers.sh).
+	names := make([]string, len(markdowns))
+	trees := make([]*Node, len(markdowns))
+	for index, markdown := range markdowns {
+		doc, err := ParseWithBlockIDs(markdown, counterBlockIDs())
+		if err != nil {
+			t.Fatalf("ParseWithBlockIDs(%q): %v", markdown, err)
+		}
+		names[index], trees[index] = "the reading of "+markdown, doc
+	}
+	everyWriterReadsBack(t, names, trees)
 }
 
 // Outside a delimiter run the writer writes a byte-order mark as it is, which goldmark reads as a

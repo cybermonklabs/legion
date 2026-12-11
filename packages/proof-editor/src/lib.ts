@@ -206,6 +206,7 @@ import { relaxTableContentCheck, tableRepairPlugin } from "./table-repair";
 import { trailingNewlineInputPlugin } from "./trailing-newline-input";
 import { createTypedBlockCommands, type TypedBlockCommands } from "./typed-block-commands";
 import { keepTheEditableInItsBox } from "./view-container";
+import { wholeCharacterReferencesPlugin } from "./whole-character-references";
 
 export { TextSelection } from "@milkdown/kit/prose/state";
 export type {
@@ -837,6 +838,9 @@ async function theConstruction(
           : { mode: "none" },
       })
     )
+    // A letter outside the Basic Multilingual Plane beside a run is one character reference in
+    // what the serializer writes (./whole-character-references.ts).
+    .use(wholeCharacterReferencesPlugin)
     .use(frontmatterSchema)
     // `use` flattens its argument twice, so an array of composed schemas — each of them a pair
     // of plugins — is an argument Milkdown accepts but its own signature cannot express.
