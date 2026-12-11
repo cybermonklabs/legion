@@ -359,8 +359,9 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 // takes a key of its own (the completion key names the task and its pass), and no pair, round or
 // hook is counted, since no step failed; a task stopped before its first step went out, and a new
 // task, keep their counts. Where a task it needs is not done, it waits at no act, its stop's reason
-// gone (moveTask), and starts when its needs are done (startReady); the issue stands where its tasks
-// then put it (putScope). Else it takes its branch (startTaskCopy: the one it was given at its first
+// gone (moveTask), keeping its start's reason and carried reports on its own row (waitAtNoAct).
+// It starts when its needs are done (startReady); the issue stands where its tasks then put it
+// (putScope). Else it takes its branch (startTaskCopy: the one it was given at its first
 // start, or its first), the hold is cleared, the task runs at step 1 with its stop's reason gone
 // (moveTask), and the issue stands where its tasks then put it (putScope): for a task alone, the
 // phase of step 1. The Dispatch status of that phase is queued over the status Dispatch shows, not
@@ -418,7 +419,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 		}
 	}
 	if !needsDone(s.plan, row) {
-		if _, err := e.waitAtNoAct(ctx, tx, &s); err != nil {
+		if _, err := e.waitAtNoAct(ctx, tx, &s, withCarried(reason, carried)); err != nil {
 			return err
 		}
 		e.logOnCommit(ctx, "workflow: a stopped task waits for the tasks it needs", "issue", issue.Key, "tree", issue.Tree, "task", s.walk.Task,
@@ -510,7 +511,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 // (PhaseStatus), so none is written. The issue leaves held, which is a movement (the rule in
 // dispatchIssue). The act is task_released, which the log line names.
 func (e *Engine) waitForFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, reason string) error {
-	written, err := e.waitAtNoAct(ctx, tx, &s)
+	written, err := e.waitAtNoAct(ctx, tx, &s, "")
 	if err != nil {
 		return err
 	}
@@ -523,16 +524,18 @@ func (e *Engine) waitForFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 // answers the issue as written: the task waits again with its stop's reason gone (moveTask), the
 // hold is cleared, the issue is written where its tasks put it (putScope), and its leaving held is
 // marked as a movement (the rule in dispatchIssue). Its callers each log their own act:
-// waitForFirstStep, and startAtFirstStep for a task a need of which is not done. Where a held
-// root's release ends the stop (withReadmission), the task's row keeps that person's re-admission
-// for the start of its first step (record.Store.SetStartReadmission), which admission or the
-// completion of a need makes on a later fact (startReady), so that start names it.
-func (e *Engine) waitAtNoAct(ctx context.Context, tx pgx.Tx, s *TaskScope) (record.Issue, error) {
+// waitForFirstStep, and startAtFirstStep for a task a need of which is not done. The task's row
+// keeps reason for its first start, including the reports its restart carried, and, where a held
+// root's release ends the stop (withReadmission), that person's re-admission
+// (record.Store.KeepStartAtNoAct). Admission or a need's completion makes that start on a later
+// fact (startReady), which reads both before moving the task.
+func (e *Engine) waitAtNoAct(ctx context.Context, tx pgx.Tx, s *TaskScope, reason string) (record.Issue, error) {
 	if err := e.moveTask(ctx, tx, s, phase.Admitted, record.TaskPlace{}, record.TaskWaiting); err != nil {
 		return record.Issue{}, err
 	}
-	if readmission := readmissionIn(ctx, s.issue.Key); readmission != nil {
-		if err := e.store.SetStartReadmission(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, readmission); err != nil {
+	readmission := readmissionIn(ctx, s.issue.Key)
+	if reason != "" || readmission != nil {
+		if err := e.store.KeepStartAtNoAct(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, reason, readmission); err != nil {
 			return record.Issue{}, err
 		}
 	}

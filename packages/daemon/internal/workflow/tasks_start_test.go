@@ -75,9 +75,10 @@ func TestAStoppedTaskAtNoActKeepsItsPassWhenItStartsAgain(t *testing.T) {
 // needs, and discloses them when its first step can start, through a later wait for children too.
 // A changed task keeps a at pass 1; a replacement starts b at pass 0. Neither starts before its
 // need finishes, and neither tells the fixing worker another generation's defect or a request.
+// The need's implementer names none of those reports.
 //
-// The fault it catches is disclosure kept only in startAtFirstStep's local carried slice, lost
-// when the restart waits at no act; a second control is holdFirstStep composing an empty reason.
+// The faults it catches are disclosure lost at no act or a child wait, and disclosure rebuilt
+// from generation-wide responsibility and given to an unrelated task.
 func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T) {
 	t.Parallel()
 	for _, selection := range []struct {
@@ -143,6 +144,13 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 					tasks := identity()
 					assertTask(t, tasks, selection.task, record.TaskWaiting, record.TaskPlace{})
 					assertTask(t, tasks, "need", record.TaskRunning, stepPlace(1))
+					// The need is another task that starts in the same fact, after the restart carried the defect.
+					// Only the restarted task's own start takes that defect; the need's start names none of it.
+					needStarts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "need")
+					if len(needStarts) != 1 {
+						t.Fatalf("the need's implementer starts = %+v, want one", needStarts)
+					}
+					lacks(t, "need implementer", needStarts[0].Task, text, earlier, request)
 					if tasks[selection.task].StoppedReason != "" {
 						t.Fatalf("the restarted task still has its stop's reason: %+v", tasks[selection.task])
 					}

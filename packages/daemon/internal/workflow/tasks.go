@@ -86,9 +86,9 @@ func tasksWaitingOn(stored *record.StoredPlan, task string) []string {
 //
 // At the gate's opening of a next change, each task's first start names each reason the change
 // carries, whatever its kind (carriedByChange, withChangeReasons, D7), as transition's start names
-// them on a run with no plan rows. Other first-step starts name the open defects this generation
-// already carries from a return (readyStartReason): a restarted task may have waited for unfinished
-// needs after carryReturn recorded responsibility. A child wait keeps that same disclosure.
+// them on a run with no plan rows. Other first-step starts name only the reason their own task
+// kept while waiting at no act (waitAtNoAct), including the reports its restart carried before
+// waiting for unfinished needs. A child wait keeps that same disclosure.
 func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, trigger TriggerKind, cause string) error {
 	if stored == nil {
 		return nil
@@ -105,7 +105,7 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	// opening holds until the first task the gate's opening starts has written the plan node and
 	// the notice, each once.
 	opening := trigger == TriggerGateOpened
-	startReason, err := e.readyStartReason(ctx, tx, trigger, issue)
+	carried, err := e.carriedByChange(ctx, tx, trigger, issue)
 	if err != nil {
 		return err
 	}
@@ -148,12 +148,15 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		if len(steps) == 0 {
 			return fmt.Errorf("start task %s of %s: its line %v holds no first step", id, issue.Key, s.walk.Line)
 		}
-		// The person's re-admission a held root's release left on the task's row for this start
-		// (waitAtNoAct), read before the task's arrival at its first step clears it.
+		// The reason and person's re-admission this task kept at no act (waitAtNoAct), read before
+		// its arrival or child hold moves it to its first step and clears them.
+		var startReason string
 		var readmission *record.Readmission
 		if row, ok := stored.TaskOf(id); ok {
+			startReason = row.StartReason
 			readmission = row.Readmission
 		}
+		startReason = withChangeReasons(startReason, carried)
 		if trigger != TriggerGateOpened {
 			pr, err := e.scopePullRequest(ctx, tx, s)
 			if err != nil {
@@ -191,8 +194,7 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			}
 		}
 		// The first start of a task names no pull request, as the move out of admitted never named
-		// one, and no report; its reason names the next change's reasons or the defects a return
-		// already made this generation responsible for, even before a wait for unfinished needs.
+		// one, and no report.
 		if err := e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: from, StartReason: startReason, Readmission: readmission}); err != nil {
 			return err
 		}
