@@ -374,15 +374,15 @@ func TestTheIdleViewReadsTheMergingTasksPullRequest(t *testing.T) {
 // A conflict notice is written on the one pull request its caller read, the one its repository and
 // number name (PutConflictNotice), not on every row of the issue at the notice's head. LEGION-208's
 // plan holds task a, on legion/LEGION-208, task c, on legion/LEGION-208.c, and task b, which needs
-// both, on legion/LEGION-208.b (AssignTaskBranch). Their pull requests are a's #7 and b's #8 in
-// acme/widgets and c's #8 in acme/gadgets, all at head-shared: b's and c's are pull requests of two
-// repositories with one number at one head, b's the first of them in task order and c's the
-// second. The notice of head-shared written on b's #8 is b's alone: b's row holds it, and neither
-// a's row nor c's holds a notice. A delivered notice of another owner, written next on c's #8, is
-// c's alone: c's row holds it, b's row still holds the notice written on it, and a's row holds
-// none. A notice on #8 of head-other, a head #8 does not stand at, is refused. Controls: the update
-// on the issue and the head alone, which writes the notice on a's row with b's; and the update on
-// the issue, the number and the head, which writes each notice on both b's row and c's.
+// both, on legion/LEGION-208.b (AssignTaskBranch). The rows are a's #7 and b's #8 in
+// acme/widgets and a linked #8 in acme/gadgets on c's branch name, all at head-shared.
+// The foreign row is no task's own pull request. The notice of head-shared written on b's #8
+// is b's alone: b's row holds it, and neither a's row nor the linked row holds a notice.
+// A delivered notice of another owner, written next on the linked #8, is that row's alone:
+// b's row still holds the notice written on it, and a's row holds none. A notice on #8 of
+// head-other, a head #8 does not stand at, is refused. Controls: the update on the issue and
+// the head alone, which writes the notice on a's row with b's; and the update on the issue,
+// the number and the head, which writes each notice on both b's row and the linked row.
 func TestAConflictNoticeIsWrittenOnTheOnePullRequestItNames(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -415,14 +415,15 @@ func TestAConflictNoticeIsWrittenOnTheOnePullRequestItNames(t *testing.T) {
 		must(t, records.PutPullRequest(ctx, tx, a))
 		must(t, records.PutPullRequest(ctx, tx, b))
 		must(t, records.PutPullRequest(ctx, tx, c))
+		must(t, records.ReplacePullRequestLinks(ctx, tx, planIssue, []PullRequestLink{{Repo: c.Repo, Number: c.Number}}))
 	})
-	// noticeOf is the conflict notice of want's row, read by its task.
+	// noticeOf reads want's exact row by repository and number, not task ownership.
 	noticeOf := func(tx pgx.Tx, want PullRequest) *ConflictNoticeState {
 		t.Helper()
-		got, err := records.PullRequestOfTask(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, want.Task).ID)
+		got, err := records.PullRequestRowByNumber(ctx, tx, want.Repo, want.Number)
 		must(t, err)
 		if got == nil || got.Repo != want.Repo || got.Number != want.Number {
-			t.Fatalf("the pull request of task %s = %+v, want #%d in %s", want.Task, got, want.Number, want.Repo)
+			t.Fatalf("the pull request %s#%d = %+v, want its own row", want.Repo, want.Number, got)
 		}
 		return got.ConflictNotice
 	}
