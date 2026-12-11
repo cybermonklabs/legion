@@ -18,7 +18,7 @@ legion completion fish	--no-descriptions bool
 legion completion powershell	--no-descriptions bool
 legion completion zsh	--no-descriptions bool
 legion config
-legion config check	--config string
+legion config check	words unread
 legion config reference	--json bool
 legion controller
 legion controller start	--config string	--daemon-url string
@@ -55,7 +55,7 @@ legion rank-readers	--config string	--dispatch-token-file string	--dispatch-url 
 legion restart
 legion sessions
 legion sessions import	--claims string	--dsn-file string	--tree string	--tree-volume string
-legion start	--config string
+legion start	words unread
 legion state	--config string	--json bool	--operator-token-file string	--port int
 legion status
 legion stop	--config string

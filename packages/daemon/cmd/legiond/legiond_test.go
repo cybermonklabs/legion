@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -37,7 +38,9 @@ func legionState(t *testing.T) string {
 func claim(t *testing.T, path string, e registry.Entry) {
 	t.Helper()
 	held, ok, err := registry.Claim(path, e)
-	if err != nil || !ok { t.Fatalf("claim %s: held=%+v, ok=%v, err=%v", e.Team, held, ok, err) }
+	if err != nil || !ok {
+		t.Fatalf("claim %s: held=%+v, ok=%v, err=%v", e.Team, held, ok, err)
+	}
 }
 
 func buildLegion(t *testing.T) string {
@@ -46,7 +49,9 @@ func buildLegion(t *testing.T) string {
 	for _, name := range []string{"legion", "legiond"} {
 		build := exec.Command("go", "build", "-o", filepath.Join(dir, name), "../"+name)
 		build.Dir = testcheckout.Dir(t)
-		if out, err := build.CombinedOutput(); err != nil { t.Fatalf("build %s: %v\n%s", name, err, out) }
+		if out, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("build %s: %v\n%s", name, err, out)
+		}
 	}
 	return filepath.Join(dir, "legion")
 }
@@ -236,29 +241,48 @@ func daemonLifecycle(t *testing.T) {
 		t.Fatalf("stopped daemon remains registered: found=%v, err=%v", found, err)
 	}
 	logged, err := os.ReadFile(log.Name())
-	if err != nil { t.Fatal(err) }
-	if !strings.Contains(string(logged), "\"binary\":\"legiond\"") || !strings.Contains(string(logged), "control stop requested") || strings.Contains(string(logged), "SIGTERM") {
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(logged), "\"binary\":\"legiond\"") || !strings.Contains(string(logged), "control stop requested") || strings.Contains(string(logged), "terminated signal received") {
 		t.Fatalf("daemon log does not show control-only stop by legiond: %s", logged)
 	}
 	third := exec.Command(binary, "start", "--config", second)
 	third.Env = append(os.Environ(), "HOME="+home, "LEGION_OMP_PATH="+omp, "LEGION_LISTEN_FD=3")
 	third.ExtraFiles = []*os.File{fd}
 	third.Stderr = log
-	if err := third.Start(); err != nil { t.Fatal(err) }
+	if err := third.Start(); err != nil {
+		t.Fatal(err)
+	}
 	thirdDone := make(chan error, 1)
 	go func() { thirdDone <- third.Wait() }()
 	t.Cleanup(func() { _ = third.Process.Kill() })
 	for {
 		id, err := control.Ask(ctx, filepath.Join(dir, control.SocketName))
-		if err == nil && id.PID == third.Process.Pid { break }
+		if err == nil && id.PID == third.Process.Pid {
+			break
+		}
 		select {
-		case err := <-thirdDone: t.Fatalf("new legiond exited before taking the lock: %v", err)
-		case <-ctx.Done(): t.Fatal("new legiond did not take the state lock")
-		case <-time.After(50*time.Millisecond):
+		case err := <-thirdDone:
+			t.Fatalf("new legiond exited before taking the lock: %v", err)
+		case <-ctx.Done():
+			t.Fatal("new legiond did not take the state lock")
+		case <-time.After(50 * time.Millisecond):
 		}
 	}
-	if err := third.Process.Kill(); err != nil { t.Fatal(err) }
-	_ = <-thirdDone
+	if err := third.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-thirdDone; err != nil {
+		t.Fatalf("signal stop: %v", err)
+	}
+	logged, err = os.ReadFile(log.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(logged), "terminated signal received") {
+		t.Fatalf("SIGTERM was not recorded in the daemon log: %s", logged)
+	}
 }
 
 func plantBrokenSidecars(t *testing.T, registryPath string) {

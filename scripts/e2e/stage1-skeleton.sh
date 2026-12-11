@@ -529,6 +529,9 @@ grep -qF 'the daemon answered 400 Bad Request (INVALID_P0_BOUND): ' "$work/p0-bo
 }
 kill -TERM "$pid"
 stop_daemon SIGTERM
+jq -Rne '[inputs | fromjson? | objects | select(.cause == "terminated signal received")] | length > 0' \
+  "$work/logs/daemon.log" >/dev/null ||
+  fail "the signal control did not record the SIGTERM stop"
 
 start_kept daemon daemon_keeper LEGION_LISTEN_FD -- "${pane_home[@]}" "$work/legion" start --config "$work/legion.yaml"
 pid=$daemon_pid
@@ -627,8 +630,9 @@ XDG_STATE_HOME="$work/second-xdg" "$work/legion" legions --json |
 jq -Rne '[inputs | fromjson? | objects | select(.msg == "control stop requested")] | length > 0' \
   "$work/logs/second_daemon.log" >/dev/null ||
   fail "the daemon did not log its control stop"
-if grep -qF SIGTERM "$work/logs/second_daemon.log"; then
-  fail "the daemon logged SIGTERM during its control stop"
+if jq -Rne '[inputs | fromjson? | objects | select(.cause == "terminated signal received")] | length > 0' \
+  "$work/logs/second_daemon.log" >/dev/null; then
+  fail "the daemon logged a SIGTERM during its control stop"
 fi
 # B's keeper is the step's own, as step 2's is, and exits 0 on SIGTERM.
 kill -TERM "$second_keeper_pid"

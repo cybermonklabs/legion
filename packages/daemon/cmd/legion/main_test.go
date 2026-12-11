@@ -668,8 +668,8 @@ func heldSocket(t *testing.T) (*os.File, int) {
 // and stderr once it exits. The test's copy of descriptor is closed once the process has started.
 func startOnDescriptor(t *testing.T, config string, descriptor *os.File) (int, string) {
 	t.Helper()
-	command := exec.Command(legionCopy(t), "start", "--config", config)
-	command.Env = append(os.Environ(), testMainEnv+"=1", "LEGION_LISTEN_FD=3")
+	command := exec.Command(buildLegion(t), "start", "--config", config)
+	command.Env = append(os.Environ(), "LEGION_LISTEN_FD=3")
 	command.ExtraFiles = []*os.File{descriptor}
 	var stderr bytes.Buffer
 	command.Stderr = &stderr
