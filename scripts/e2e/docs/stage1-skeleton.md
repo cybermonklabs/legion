@@ -5,7 +5,8 @@
   `legion start` boots against a local Postgres, serves `/healthz` and `GET /legion/v1/state`, answers `GET /readyz` 200 once it serves, read after `/healthz` at the first boot and again after the restart, since the readiness latch is one-way and the booting process's own, so a daemon that answers `/healthz` while it never latches is what each of the two reads catches;
   answers `legion state` with the 22-row capability report on it (`resource-limits` open under tmux, carrying the `capabilities.decided` line to write;
   `pool-capacity` present, since tmux runs no probe pod; `repository-cache-room` present with `source` `caches`, since tmux runs no repository cache), registers itself in the Go daemon's own legions registry, survives a restart against the same store with its first boot time intact, refuses a wrong Postgres password at once by the host and never by the password, and, as a second daemon behind a proxy that resets its first two connections to that Postgres, opens its store by trying again 1 s and then 2 s later, and serves;
-  a second `legion start` of the project, while its daemon serves, waits on the project's hold and does not serve, and boots once the first daemon has stopped, which frees the hold
+  a second `legion start` of the project, while its daemon serves, waits on the project's hold and does not serve, and boots once the first daemon has stopped, which frees the hold;
+  and every daemon's store is one database the run creates for itself on the Postgres it is given and drops at its end, so the database that Postgres's DSN names keeps nothing of the run's
 
 ```sh
 bash scripts/e2e/stage1-skeleton.sh     # → "stage 1 e2e: PASS", exit 0
@@ -22,6 +23,8 @@ Needs:
 - `curl`
 
 - `python3`
+
+- `psql`, and the libpq that [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy) reads the DSN with
 
 - `tmux`
 
@@ -50,8 +53,14 @@ Each item below names an input and its default, then what it means.
   the Postgres to run against.
   Unset, the script starts its own PostgreSQL 18 container (`legion-e2e-pg-<pid>`) on an ephemeral loopback port and removes it on the way out — the devbox path.
   Set, it starts no container: that is how CI hands it the job's service.
-  Either way the run reads the DSN's host, port, user, password and database once, with Python's `urllib.parse`, and writes the DSNs of its first two steps from them;
-  the server must check passwords, as CI's service and the container do, because the first step's wrong password must be refused.
+  Either way the run creates a database of its own there, and every daemon's store is that database: the wrong password's, the proxied daemon's, the daemon's and its restart's, and the project's second daemon's.
+  The database the DSN names is only where the run's `psql` connects to create and drop its own, so the run writes nothing there.
+  So the DSN must name this machine (`127.0.0.1`, `localhost` or `::1`, as libpq reads it), and its role must be allowed to create a database (`CREATEDB`, or a superuser, as CI's `postgres` and the container's `legion` are), which it then owns and drops with `drop database … with (force)`.
+  A forced drop ends every session still attached, which PostgreSQL refuses to a role that is neither a superuser nor a member of `pg_signal_backend` while an autovacuum worker is attached (`Drop` in `packages/daemon/internal/testpg/testdb/testdb.go` says so), so give the run a role of either kind.
+  [`run_database_url_env`](./lib/loopback-dsn.md#libloopback-dsnsh) reads the DSN with libpq, refuses one that names another machine, and rebuilds the daemons' connection string from what libpq reads, with the run's database as its one `dbname`, so a `?dbname=` the DSN carries names no database the run writes.
+  The first two steps' connection strings are that one as libpq reads it, through [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)'s own functions: the first step's with a wrong password, and the second's with the proxy's host and port and `sslmode=disable`.
+  A DSN that names no port means `PGPORT`, else 5432, to the proxy and to the first step's address, as it does to psql and to each daemon.
+  The server must check passwords, as CI's service and the container do, because the first step's wrong password must be refused.
 
 Everything the run takes is its own, so two runs on one box
 — a CI job and a devbox session, or two sessions — neither collide nor report each other as a leftover:
@@ -71,6 +80,9 @@ Everything the run takes is its own, so two runs on one box
   the proxied daemon and the second daemon of the project each have a port and a keeper of their own, and the proxy a port the kernel chose;
   and on the devbox path the container `legion-e2e-pg-<pid>`.
 
+- a database of its own, `legion_e2e_stage1_<pid>_<six hex digits>`, on the Postgres `LEGION_E2E_PG_DSN` names, which holds every daemon's store;
+  a run that passes drops it as its last step, and the `EXIT` trap drops it on any other exit.
+
 After each of the main daemon's two healthy starts, the first and the restart, the run checks that the socket the daemon serves on is held by the daemon's and the keeper's processes alone (`held_only_by`:
 the socket's inode from the `LISTEN` row of `127.0.0.1:PORT` in `/proc/net/tcp`, its holders from `/proc/*/fd`):
 a copy that leaked into the daemon's tmux server, a pane or a `legion` CLI call would keep the port listening after the daemon stops.
@@ -86,8 +98,11 @@ It then runs `legion project set-p0-bound --bound 0 --reason …` and requires e
 Stage 1's daemon has no `dispatch_url`, so it runs no workflow and refuses every valid live change `P0_BOUND_UNAVAILABLE`, and an invalid bound `INVALID_P0_BOUND` first;
 this step proves the configured bound and the floor of 1 on the real binary, so it reads neither the counts the `P0:` line gives before the bound nor the words of the refusal.
 
+A run that passes drops its database as its last step, once every daemon and the proxy have stopped and been waited for, and a drop that fails there fails the run.
 After any exit — pass, failure, or an interrupt
-— the `EXIT` trap removes the container and signals the daemons, the proxy and the keepers;
+— the `EXIT` trap stops each daemon and keeper that may still run with [`stop_pid`](./lib/process-tree.md#libprocess-treesh), held to the process the run started, sends the proxy a `SIGTERM`, and waits for each;
+then it drops the run's database if the run created it and has not dropped it yet, and removes the container.
+A drop that fails there is named, with the database to drop by hand, and the run's own status stands.
 `docker ps -a --filter name=legion-e2e-pg` comes back empty and nothing is left holding the run's ports.
 A failed run prints each log of `<work>/logs` that holds anything: the three daemons' (`daemon.log`, `retry_daemon.log`, `second_daemon.log`), the proxy's and the keepers'.
 
@@ -97,6 +112,7 @@ Every step is fatal and names its reason:
 a keeper that never held a port, a wrong password the daemon does not refuse, a refusal that does not name its host or that prints the password, a proxy that exits or holds no port, a first tmux that is a script or mise itself while neither `mise which tmux` nor `PATH` names a real tmux (`real_bin_path` refuses), a daemon that exits before it answers `/healthz` (the run stops at once and names the daemon's exit status; a daemon behind the proxy that exits at the first reset, as one that opens its store once does, stops it there), a `/healthz` that never answers (each poll times out after 2 s:
 the kept port queues a request no daemon accepts), a `/readyz` that answers anything but 200 at either boot, behind the proxy or from the second daemon of the project (the failure names the status it got and the body with it, which says whether the daemon called itself starting or stopping), a daemon behind the proxy whose log does not hold exactly its two waits to open the store, attempt `1/10` with `retryIn` `1s` and `2/10` with `2s`, a socket held by any process but the daemon and its keeper, a state document that is not boot 1 with cap 4 and no issues, a `P0:` line that does not report 3 in force and in `legion.yaml` with none set while the daemon runs, a `legion project set-p0-bound --bound 0` that does not exit 1 with the daemon's `400 Bad Request (INVALID_P0_BOUND)` named on stderr, a registry without exactly one entry for this run, a `firstBootAt` that moved across the restart,
 a second daemon of the project whose log holds no wait of the boot probe `project lock` naming the first daemon's pid within 30 s, that exits or answers `/healthz` while the first serves, or whose log holds no line that it took the project's hold within 30 s of the first daemon's stop, a state document of the second daemon that is not the project's third boot, a daemon that ignored a stop (SIGKILLed on the way out) or exited non-zero on one.
+The run's database adds its own: no `psql` on `PATH`, a DSN that `run_database_url_env` refuses (a host that is not this machine's, as libpq reads it, or a value the rebuilt connection string cannot carry), a DSN that names no user or no password as libpq reads it (every daemon runs under the run's own `HOME`, where no passfile is), a `create database` that fails, and a drop that fails after every other step passed.
 `stop_daemon` reads and judges the exit status, because `daemon.Run` returns 0 on a cancelled context — a non-zero status there is a defect, not a stop.
 
 Two notes on what the script had to learn about its own surface:
@@ -109,8 +125,8 @@ Two notes on what the script had to learn about its own surface:
 
 ## In CI
 
-On every pull request whose diff selects them, the `typecheck` job of `.github/workflows/ci.yaml` runs `go vet -tags e2e ./...` (which also compiles the e2e-tagged Stage 4a harness) in `packages/daemon`, and its `daemon-go` job installs `tmux` — the tmux runtime's tests drive a real tmux server and skip without one, and the daemon refuses to start without it
-— and the pinned `jj` (through mise, as the pi-legion job does)
-— the workspace tests drive a real jj, and the daemon resolves jj at boot and refuses to start without it
-— then runs `go test ./...` against its Postgres service (`LEGION_TEST_PG_DSN`, and `BROKER_TEST_DATABASE_URL` for the real broker that `internal/cipher`'s contract tests drive, which fail there rather than skip without it), then this script with `LEGION_E2E_PG_DSN` pointing at the same service, so the script runs no docker of its own there.
-`daemon-go` is the Go daemon's own job: that suite left the `test` job in dispatch://INFRA-1413, where one filter had to cover both it and the shell-script harnesses.
+Its Bazel target is `//scripts:stage1_skeleton_test` in `scripts/BUILD.bazel`, whose data names the files the run reads, and it runs the script from the checkout.
+The `daemon-go-legs` job of `.github/workflows/ci-job-daemon-go.yaml` lists that target among its `BAZEL_TARGETS`, beside the daemon's Go tests.
+That job installs `tmux` (`.github/actions/install-tmux`), which the daemon refuses to start without, and takes `psql` from the runner's image;
+its step `Test the Go daemon` passes `LEGION_E2E_PG_DSN`, which names its Postgres service's `postgres` database, to the target with `--test_env`, so the script runs no docker of its own there, and that database keeps no table of the run's.
+`.github/e2e-scripts.json` also lists the script as a hosted proof, whose row installs `tmux` and `postgresql-client`, and `.github/workflows/e2e.yaml` runs it on a GitHub-hosted runner against a Postgres service of its own ([On a GitHub-hosted runner](./github-hosted-runner.md)).

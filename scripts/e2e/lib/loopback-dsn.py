@@ -55,6 +55,9 @@ prints no other part of the DSN, because the user name and the password are in i
 
 This helper needs libpq itself. Where ctypes.util.find_library("pq") finds none, every DSN is
 refused and the refusal names libpq: there is no second, weaker check to fall back on.
+
+`scripts/e2e/stage1-skeleton.sh` also loads this file as a module and calls host_and_keywords and
+connection_string, so a rename of either breaks that live proof.
 """
 
 import ctypes

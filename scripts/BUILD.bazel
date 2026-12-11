@@ -4,9 +4,10 @@ load("//bazel/sh:defs.bzl", "harness_test")
 
 # Job daemon-go (unit daemon-go/legs): the Stage 1 live proof (`bash
 # scripts/e2e/stage1-skeleton.sh`). It builds the daemon's legion with the host go, checks its vcs
-# stamp against the checkout's HEAD and boots it on the job's Postgres (LEGION_E2E_PG_DSN) with
-# tmux, in the checkout: no-sandbox. Its data is legion's sources (go_srcs) and the files its
-# lines read.
+# stamp against the checkout's HEAD and boots it with tmux, in the checkout: no-sandbox. Every
+# daemon's store is a database the run creates on the job's Postgres (LEGION_E2E_PG_DSN) with the
+# runner's psql and drops, and the database that DSN names keeps nothing of the run's. Its data is
+# legion's sources (go_srcs) and the files its lines read.
 # keep
 harness_test(
     name = "stage1_skeleton_test",
