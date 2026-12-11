@@ -10,8 +10,9 @@
 # (packages/envoy/cmd/listener) from this checkout with `go build`, or starts them from the
 # directory `LEGION_ENVOY_STACK_BIN` names, which the envoy-session-stall job sets (`--base-rev`
 # and `--listener-bin` still choose the listener), and runs both on loopback ports of its own,
-# exactly as packages/envoy-client/test/envoy-stack.ts does, and then drives each row with real
-# client processes:
+# exactly as packages/envoy-client/test/envoy-stack.ts does; natsd listens on a loopback address
+# it claims for itself (127.0.0.1 off Linux), which the smoke reads from its log. It then drives
+# each row with real client processes:
 #
 #   - one Bun process per Oh My Pi Envoy extension instance (scripts/role-takeover/omp-client.ts),
 #     each loading this checkout's extensions/envoy.ts against the stand-in host the package's own
@@ -374,10 +375,7 @@ evidence() {
 }
 
 # end_row: prints the row's verdict line, `PASS: <row> — <evidence>` or `FAIL: <row> — <its first
-# failure>`, as the row ends. CI's harness pool stamps each line with the time it was written, and
-# .github/scripts/harness_case_times.py reads a row's verdict line as the moment the row ended, so
-# a verdict printed later would give the row a false time. The end of the run lists each failed
-# row again, in a form that reader takes for no case.
+# failure>`, as the row ends. The end of the run lists each failed row again.
 end_row() {
   local outcome=PASS detail="$current_evidence"
   if [[ -n "$current_failure" ]]; then
@@ -452,14 +450,13 @@ set_natsd_argv "$natsd_exe" "${work}/nats-store" monitor
 service_pids+=($!)
 wait_for 60 natsd_serving "${work}/logs/natsd.log" ||
   refuse "natsd did not start: $(tail -n 5 "${work}/logs/natsd.log")"
-nats_port="" monitor_port=""
-if ! natsd_port "${work}/logs/natsd.log" client nats_port ||
-  ! natsd_port "${work}/logs/natsd.log" monitor monitor_port; then
-  refuse "natsd is serving but reported no client or monitoring port: $(tail -n 5 "${work}/logs/natsd.log")"
-fi
-readonly nats_port monitor_port
-readonly nats_url="nats://127.0.0.1:${nats_port}"
-note "natsd serves ${nats_url} (monitoring 127.0.0.1:${monitor_port})"
+natsd_address "${work}/logs/natsd.log" client nats_address ||
+  refuse "natsd named no client address: $(tail -n 5 "${work}/logs/natsd.log")"
+natsd_address "${work}/logs/natsd.log" monitor monitor_address ||
+  refuse "natsd named no monitor address: $(tail -n 5 "${work}/logs/natsd.log")"
+readonly nats_address monitor_address
+readonly nats_url="nats://${nats_address}"
+note "natsd serves ${nats_url} (monitoring ${monitor_address})"
 
 # The two windows this run's listener carries are appended to the assignments local-stack.sh
 # hands out, so the two smokes that share that file are run exactly as they were.

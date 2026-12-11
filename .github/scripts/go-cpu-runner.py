@@ -91,8 +91,8 @@ The script only measures, so it never fails the job: each fact it cannot read pr
 its place (postgres_cpu too, when any one container's usage_usec cannot be read), a file it cannot
 write is left unwritten, and it exits 0. Only a usage error exits 2: an unknown argument, a
 --postgres that is not NAME=CONTAINER, or no RUNNER_TEMP to put D under. It writes nothing to
-$GITHUB_ENV or $GITHUB_PATH, for the reason disk_watch.py's header gives: a step that writes either
-changes what ci_filter_coverage.py reads of its whole job.
+$GITHUB_ENV or $GITHUB_PATH, for the reason disk_watch.py's header gives: every later step of the
+job would inherit what it wrote.
 
 Standard library only. Linux only: it reads /proc.
 """

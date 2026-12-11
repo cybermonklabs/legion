@@ -16,8 +16,8 @@
 -- is "no adoption left edits in a commit": nothing backfills it, since no release before this one
 -- brings a stale working copy up to date at the adoption.
 --
--- There is no down file: migrations here are forward-only. The release before this one names each
--- column of claims it reads and writes (the claim store's claimSelect and upsertClaim), so it
+-- It carries no way back: migrations here are forward-only, and the release before this one names
+-- each column of claims it reads and writes (the claim store's claimSelect and upsertClaim), so it
 -- boots with the column standing, reads none of it, and leaves it as it is on every write; the
 -- database needs nothing taken off for a rollback. What a rollback costs is the telling: that
 -- release names no commit in any task, so a record still untold at the rollback is told after the

@@ -1,15 +1,16 @@
 /**
- * The three marks every Inbox row wears, drawn the same way in the short row beside the reading
- * pane and in the card below its width: what kind of row it is, how its issue is prioritised,
- * and how urgent the question is. Each one is `shrink-0` and never wraps, so none of them can
- * grow over the title or over the issue key beside it - the row's own text is what shortens.
+ * The shared Inbox row marks: kind, priority, urgency and approval. The marks do not shrink;
+ * row titles are cut and their owner groups wrap when they no longer fit.
  */
 
 import type { ReactNode } from "react";
 
-import type { AskUrgency } from "../../api/types";
+import type { ApprovalGateLine, ArtifactApproval, AskUrgency } from "../../api/types";
+import { approvalPillClassName } from "../../components/Pill";
 import { badgeHigh, badgeLow, badgeMed, priorityBadge } from "../../theme/classes";
 import { badgeBlocking } from "../../theme/shell-classes";
+import { APPROVAL_NOT_REQUESTED_LABEL, approvalLabel } from "../doc/ApprovalChip";
+import { gateStepLabel } from "../issue/gated-steps";
 import { inheritedPriorityWords, type PriorityView } from "../issue/issue-priority";
 import { URGENCY_LABELS } from "./ask-urgency";
 import { TYPE_LABELS } from "./grouping";
@@ -80,6 +81,39 @@ export function RowUrgencyMark({ urgency }: { urgency: AskUrgency | null }): Rea
       data-inbox-urgency={urgency}
     >
       {URGENCY_LABELS[urgency]}
+    </span>
+  );
+}
+
+/** A missing document and a draft both mean nobody has requested approval. */
+export function gateLineWords(approval: ArtifactApproval | null, showScope = true): string {
+  return approval === null || approval.state === "draft"
+    ? APPROVAL_NOT_REQUESTED_LABEL
+    : approvalLabel(approval, undefined, showScope);
+}
+
+export function gateLineState(state: ArtifactApproval["state"]): string {
+  return state === "draft" ? "not_requested" : state;
+}
+
+/** The first step that is not currently approved, or the last when all are approved. */
+export function RowApprovalMark({
+  gate,
+}: {
+  gate: readonly ApprovalGateLine[] | undefined;
+}): ReactNode {
+  if (gate === undefined) return null;
+  const line = gate.find((line) => line.approval?.state !== "approved") ?? gate.at(-1);
+  if (line === undefined) return null;
+  const state = line.approval?.state ?? "draft";
+  const step = gate.length > 1 ? gateStepLabel(line.step) : undefined;
+  const words = gateLineWords(line.approval, false);
+  return (
+    <span
+      className={`${approvalPillClassName(state, "compact")} shrink-0 whitespace-nowrap`}
+      data-inbox-approval={gateLineState(state)}
+    >
+      {step === undefined ? words : `${step} · ${words}`}
     </span>
   );
 }

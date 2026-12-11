@@ -28,7 +28,7 @@ import (
 //
 // The first three are exported because they are the vocabulary a command that stands in for the
 // check exits with as well — `legion leak-check`, which a pre-push hook runs — and a second copy
-// of the three numbers is one an edit here would silently part from. StatusWantsStdin stays
+// of the three numbers is one an edit here would silently part from. checkWantsStdin stays
 // unexported: it is a step of the gh shape's own handshake (Guard.askAgain), never a status this
 // package answers a caller with. `legion leak-check` also exits StatusSetupFailure for a
 // destination GitHub answers 404 for (a *NotFound), a write it has not cleared either.
@@ -231,11 +231,19 @@ func (r sharedRun) remove() {
 // local path runs no check: the hook clears it first (Guard.StaysLocal); an in-process Guard.Push
 // still runs the check.
 //
+// Where the role is told the pair its pod's install built (BytecodeCheckerVar), the check found
+// must hold that pair too, built from the program the manifest digest just held
+// (readHeldBytecode), or the answer is the setup failure whyOtherCheck. The pair's bytes, as that
+// one read took them, go into the private copy beside the four files, so the check loads its code
+// from them and compiles no source, and a pair another role of the pod wrote or changed after the
+// read is never the one that runs.
+//
 // With no digest told there is nothing to hold the check to, and the write runs the check where
 // Resolve found it, as it did before the deployment's setting existed: a tmux pane's check in its
 // operator's own home, or a pod of a deployment that names none.
 func (g *Guard) sharedCheck(what string) (sharedRun, error) {
-	checker := value(g.base(), CheckerVar)
+	base := g.base()
+	checker := value(base, CheckerVar)
 	check, err := g.Resolve()
 	if err != nil {
 		if NoneNamed(err) && checker == "" {
@@ -254,6 +262,14 @@ func (g *Guard) sharedCheck(what string) (sharedRun, error) {
 	case !strings.EqualFold(held.digest, checker):
 		return sharedRun{}, &SetupFailure{What: what, Why: whyOtherCheck,
 			Err: fmt.Errorf("%s=%s, and the check at %s has the manifest digest %s", CheckerVar, checker, shownText(check), held.digest)}
+	}
+	if bytecode := value(base, BytecodeCheckerVar); bytecode != "" {
+		pair, err := readHeldBytecode(held.dir, bytecode, held.files[checkProgram])
+		if err != nil {
+			return sharedRun{}, &SetupFailure{What: what, Why: whyOtherCheck,
+				Err: fmt.Errorf("%s=%s, and the bytecode pair of the check at %s could not be verified: %w", BytecodeCheckerVar, shownText(bytecode), shownText(check), err)}
+		}
+		held.bytecode = pair
 	}
 	dir, err := held.privateCopy(g.privateBase, g.privateFallback)
 	if err != nil {
@@ -309,10 +325,12 @@ func copyBase(base, fallback string) (string, error) {
 }
 
 // privateCopy writes the four files h holds into a new directory under copyBase's answer of base
-// and fallback, and answers that directory. The directory is made 0700 (os.MkdirTemp), and each
-// file is created anew (programfile.Write): the launcher, which the guard runs, 0500, and the
-// three it only reads 0400. A failure removes what it made as sharedRun.remove removes the copy,
-// following no link and waiting on no fifo (rolefile.RemoveTree).
+// and fallback, and answers that directory, with the bytecode pair h holds, where it holds one,
+// under the copy's own bytecodeDir. The directory and bytecodeDir are each set to exactly 0700
+// after creation (os.Chmod). Each file is created anew (programfile.Write): the launcher, which
+// the guard runs, 0500, and every other file, which it only reads, 0400. A failure removes what
+// it made as sharedRun.remove removes the copy, following no link and waiting on no fifo
+// (rolefile.RemoveTree).
 func (h heldCheck) privateCopy(base, fallback string) (string, error) {
 	under, err := copyBase(base, fallback)
 	if err != nil {
@@ -322,17 +340,50 @@ func (h heldCheck) privateCopy(base, fallback string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		_ = rolefile.RemoveTree(dir)
+		return "", err
+	}
+	// The guard runs this copy's launcher, so programfile.Write writes each file, of mode exactly.
+	// os.O_EXCL and syscall.O_NOFOLLOW: nothing already at the path, a link included, is opened or
+	// written through.
+	write := func(rel string, mode os.FileMode, body []byte) error {
+		if err := programfile.Write(filepath.Join(dir, rel), os.O_EXCL|syscall.O_NOFOLLOW, mode, bytes.NewReader(body)); err != nil {
+			_ = rolefile.RemoveTree(dir)
+			return fmt.Errorf("%s: %w", rel, err)
+		}
+		return nil
+	}
 	for _, name := range ManifestFiles {
 		mode := os.FileMode(0o400)
 		if name == checkName {
 			mode = 0o500
 		}
-		// The guard runs this copy's launcher, so programfile.Write writes each file, of mode
-		// exactly. os.O_EXCL and syscall.O_NOFOLLOW: nothing already at the path, a link included,
-		// is opened or written through.
-		if err := programfile.Write(filepath.Join(dir, name), os.O_EXCL|syscall.O_NOFOLLOW, mode, bytes.NewReader(h.files[name])); err != nil {
+		if err := write(name, mode, h.files[name]); err != nil {
+			return "", err
+		}
+	}
+	if h.bytecode != nil {
+		// The pair the guard read beside the four files, where the check's launcher finds it beside
+		// the module (bytecodeDir), each file read-only: the check loads its code from these bytes
+		// and compiles nothing, and writes nothing under the copy.
+		bytecodePath := filepath.Join(dir, bytecodeDir)
+		if err := os.Mkdir(bytecodePath, 0o700); err != nil {
 			_ = rolefile.RemoveTree(dir)
-			return "", fmt.Errorf("%s: %w", name, err)
+			return "", err
+		}
+		if err := os.Chmod(bytecodePath, 0o700); err != nil {
+			_ = rolefile.RemoveTree(dir)
+			return "", err
+		}
+		pycName, sumsName := bytecodeNames(h.bytecode.cacheTag)
+		for _, file := range []struct {
+			name string
+			body []byte
+		}{{pycName, h.bytecode.pyc}, {sumsName, h.bytecode.sums}} {
+			if err := write(bytecodeDir+"/"+file.name, 0o400, file.body); err != nil {
+				return "", err
+			}
 		}
 	}
 	return dir, nil
@@ -429,10 +480,11 @@ type child struct {
 	// can depend on another, as ALL_PROXY does on what HTTPS_PROXY names (TokenChildKeeps). The
 	// guard's own names and env go on top either way. Nil keeps the whole base. The anonymous
 	// Git reads for visibility and the fork parent (anonymousGit) use lsRemoteInherits. The curl
-	// read (Guard.CurlGet) uses TokenChildKeeps, and the destination read (Guard.advertised) uses
-	// heldReadInherits. The read of the push's configuration (Guard.pushConfiguration) keeps all
-	// of the base but GIT_CONFIG (withoutConfigFile), and the read of git's own exec path
-	// (Guard.ownExecPath) keeps all of the base but GIT_EXEC_PATH (withoutExecPath).
+	// read (Guard.CurlGet) uses TokenChildKeeps. The destination read (Guard.advertised) uses
+	// heldReadInherits for its transport policy and its GIT_DIR and GIT_CONFIG* exclusions.
+	// The read of the push's configuration (Guard.pushConfiguration) keeps all of the base but
+	// GIT_CONFIG (withoutConfigFile). The read of git's own exec path (Guard.ownExecPath) keeps all
+	// of the base but GIT_EXEC_PATH (withoutExecPath).
 	inherit func(base []string) func(name, value string) bool
 	// stdin is the child's standard input, nil for none.
 	stdin io.Reader
@@ -580,15 +632,25 @@ func (s *stoppedError) Error() string {
 	return s.said(s.program)
 }
 
-// said is the stop as one sentence about name, in whole seconds: what ran, for how long, and the
-// bound or the cancel that stopped it. It is the one place the wording lives, so the error of a
-// child and the setup failure of the shared check say the same thing. A context with no deadline
-// can end only by a cancel, so it is said as one.
+// said is the stop as one sentence about name: what ran, for how long, and the bound or the
+// cancel that stopped it, each time as spoken says it. It is the one place the wording lives, so
+// the error of a child and the setup failure of the shared check say the same thing. A context
+// with no deadline can end only by a cancel, so it is said as one.
 func (s *stoppedError) said(name string) string {
 	if s.cancelled || s.bound == 0 {
-		return fmt.Sprintf("%s ran %d s and was stopped by a cancel", name, wholeSeconds(s.ran))
+		return fmt.Sprintf("%s ran %s and was stopped by a cancel", name, spoken(s.ran))
 	}
-	return fmt.Sprintf("%s ran %d s and was stopped by its bound of %d s", name, wholeSeconds(s.ran), wholeSeconds(s.bound))
+	return fmt.Sprintf("%s ran %s and was stopped by its bound of %s", name, spoken(s.ran), spoken(s.bound))
+}
+
+// spoken rounds d to milliseconds to select the unit: below one second it says whole
+// milliseconds; otherwise it rounds the original d to whole seconds. The transition is 999.5 ms,
+// so 999.6 ms says "1 s". A bound of 364 ms said as "0 s" would look like no bound at all.
+func spoken(d time.Duration) string {
+	if ms := d.Round(time.Millisecond); ms < time.Second {
+		return fmt.Sprintf("%d ms", ms/time.Millisecond)
+	}
+	return fmt.Sprintf("%d s", wholeSeconds(d))
 }
 
 // wholeSeconds is d rounded to the nearest second, as a count of seconds.

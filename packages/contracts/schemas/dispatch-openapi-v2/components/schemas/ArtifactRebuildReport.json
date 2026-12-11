@@ -1,0 +1,36 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "head": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "removed_checkpoints": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "removed_snapshots": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "removed_updates": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "source_version": {
+      "type": "integer"
+    },
+    "validation_error": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "head",
+    "removed_checkpoints",
+    "removed_snapshots",
+    "removed_updates",
+    "source_version",
+    "validation_error"
+  ],
+  "type": "object"
+}

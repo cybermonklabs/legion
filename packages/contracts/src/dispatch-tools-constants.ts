@@ -175,7 +175,7 @@ export function fileNameExistsRule(kind: string, statesToken: boolean): string {
  * such an upload under that name whatever it carries, `--force` and a token included (400
  * ARTIFACT_KIND_MISMATCH, "give it another name"), so the rule names another name and nothing
  * else. A change of kind Dispatch takes is not this rule's: a Markdown upload under the name
- * of an issue's plan, Verification document or decisions document that an earlier upload stored as
+ * of an issue's plan or Verification document that an earlier upload stored as
  * a file or a picture, which it takes as that artifact's next version and makes the document; the
  * command advises `--force` for it (`artifactNameExistsProblem`, packages/envoy-client).
  */

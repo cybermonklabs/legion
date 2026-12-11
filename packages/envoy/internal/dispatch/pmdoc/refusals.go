@@ -57,10 +57,7 @@ func blockRefusal(node ast.Node, source []byte, firstLine int, htmlFlow map[int]
 			return refuse("a lone - under a table that text stands before in its paragraph, which the browser editor's parser reads as an empty list item after the table, and goldmark as the underline of a heading holding that text")
 		}
 	case *ast.FencedCodeBlock:
-		// The browser editor's parser decodes backslash escapes and character references in the
-		// info string's first word, the language, where goldmark keeps them as written.
-		language := current.Language(source)
-		if decodeMarkdownText(language) != string(language) {
+		if languageDecodes(current.Language(source)) {
 			return refuse("a code block whose language holds a backslash escape or a character reference, which the browser editor's parser decodes and goldmark keeps as written")
 		}
 	case *ast.CodeBlock:
@@ -115,6 +112,14 @@ func blockRefusal(node ast.Node, source []byte, firstLine int, htmlFlow map[int]
 		}
 	}
 	return nil
+}
+
+// languageDecodes reports whether language, the first word of a fenced code block's info string,
+// holds a backslash escape or a character reference that decodes: the browser editor's parser
+// decodes both there (decodeMarkdownText), where goldmark keeps them as written. A language with
+// nothing to decode (nothingToDecode) is not decoded.
+func languageDecodes[T string | []byte](language T) bool {
+	return !nothingToDecode(language) && decodeMarkdownText([]byte(language)) != string(language)
 }
 
 // convertedBlocks are the block kinds conversion converts: parseBlock's, and the rows and cells
@@ -197,21 +202,21 @@ func typedDirectiveRefusal(directive *typedDirective) error {
 	if err := undeclaredAttributes(directive.Name, directive.Attrs, typ.Attributes); err != nil {
 		return err
 	}
-	values := defaultAttributes(typ)
+	values := Attrs{Block: defaultAttributes(typ)}
 	for name, raw := range directive.Attrs {
 		if name == BlockIDAttr {
-			values[name] = raw
+			values.BlockID = Some(raw.(string))
 			continue
 		}
 		definition := typ.Attributes.Get(name)
 		if !definition.InMarkdown() {
 			continue
 		}
-		value, err := parseTypedAttributeValue(name, definition, raw)
+		value, err := parseTypedAttributeValue(directive.Name, name, definition, raw)
 		if err != nil {
 			return fmt.Errorf("%w: typed block %q attribute %q: %w", ErrSchema, directive.Name, name, err)
 		}
-		values[name] = value
+		values.Block[name] = value
 	}
 	directive.values = values
 	return nil

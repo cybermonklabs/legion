@@ -1,8 +1,5 @@
 package textcheck
 
-//ci:reads skills/**/*.md TestNoSkillOrRolePromptRestatesAnAgentSecretsInvocation walks ../../../../skills and reads every .md file under it
-//ci:reads packages/daemon/internal/prompts/**/*.md TestNoSkillOrRolePromptRestatesAnAgentSecretsInvocation walks ../../../daemon/internal/prompts and reads every .md file under it
-
 import (
 	"fmt"
 	"io/fs"

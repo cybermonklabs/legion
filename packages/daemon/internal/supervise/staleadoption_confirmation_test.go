@@ -63,7 +63,7 @@ import (
 //     is in doubt goes back to untold before the join, and the carry holds the whole joined
 //     record across a refused write (leftEdits). The two retirements of a task a turn has taken,
 //     by a newer task (queue) and by the workflow's stop (RetireStoppedTask), keep the same rule
-//     for the task they retire (untellLeftEditsInDoubt). Subtest 9 holds a row for each reachable
+//     for the task they retire (untellInFlight). Subtest 9 holds a row for each reachable
 //     cell of the state table below, or one row for a group of cells whose outcome an axis does
 //     not change, each named by its cell, and rows for those retirements, of a task whose
 //     confirmation is in doubt and of one whose confirmation stands, and reads the record and the
@@ -125,8 +125,8 @@ import (
 //     along (takeBackPending, leftEdits), a let-go that gives a confirmed task a new id untells
 //     first what its doubt holds (interrupted), a task retires as served only once no result of
 //     it is pending (settle), and the retirements of a task a turn has taken, by a newer task
-//     (queue) and by the workflow's stop (RetireStoppedTask), untell first a LeftEdits telling the
-//     task's doubt holds (untellLeftEditsInDoubt). A row of each branch stands for each group, and
+//     (queue) and by the workflow's stop (RetireStoppedTask), untell first what the task's doubt
+//     holds (untellInFlight). A row of each branch stands for each group, and
 //     told by another id the moving branch has three. Untold, each branch has one more, which
 //     reaches the cell through one of those two retirements of a task whose confirmation told the
 //     record in doubt: "stays, untold by a newer task's retirement", where a foreign turn
@@ -904,7 +904,7 @@ func TestAStaleAdoptionUnderATurnThatConfirmedTheTaskStillTellsWhyTheProcessEnde
 					waitFor(t, "the next task's adoption", gated.entered)
 					return cell{join: paused(h, gated), past: stopped}
 				},
-				joined: []string{staleEditsCommit, laterEditsCommit}, ended: endedByPast, confirmed: false,
+				joined: []string{staleEditsCommit, laterEditsCommit}, ended: endedUntold, confirmed: false,
 				next: sentByTheJoin, named: []string{staleEditsCommit, laterEditsCommit},
 			},
 			{
@@ -1029,7 +1029,7 @@ func TestAStaleAdoptionUnderATurnThatConfirmedTheTaskStillTellsWhyTheProcessEnde
 					}
 					return cell{join: paused(h, gated), past: taken, goesOn: true}
 				},
-				joined: []string{staleEditsCommit, laterEditsCommit}, ended: endedByPast, confirmed: false,
+				joined: []string{staleEditsCommit, laterEditsCommit}, ended: endedUntold, confirmed: false,
 				next: pastBusyThenTurnEnds, named: []string{staleEditsCommit, laterEditsCommit},
 			},
 			{

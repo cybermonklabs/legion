@@ -256,15 +256,20 @@ func (f documentSearchFixture) meaningArguments() []any {
 	return []any{embed.Literal(queryVector()), searchMeaningFloor, f.embedder.Identity()}
 }
 
-// relatedArguments is what relatedSearch passes the related-item check's keyword and meaning
-// statements over this fixture: search's own eight, the meaning stage's further three, and the
-// chosen lexemes and their idf last. Both shapes of each statement are run with them, so the
-// plain pair and the excluding pair differ in the filter and in nothing else. The check's $1 is
-// a tsquery already built (relatedQOpener), never re-stemmed, so it is written here as the
-// picker writes it.
+// relatedArguments is relatedArgumentsFor's pair for a check of the fixture's project.
 func (f documentSearchFixture) relatedArguments() (keyword, meaning []any) {
+	return f.relatedArgumentsFor(f.project)
+}
+
+// relatedArgumentsFor is what relatedSearch passes the related-item check's keyword and meaning
+// statements over this fixture for a check of project (every project when empty): search's own
+// eight, the meaning stage's further three, and the chosen lexemes and their idf last. Both
+// shapes of each statement are run with them, so the plain pair and the excluding pair differ in
+// the filter and in nothing else. The check's $1 is a tsquery already built (relatedQOpener),
+// never re-stemmed, so it is written here as the picker writes it.
+func (f documentSearchFixture) relatedArgumentsFor(project string) (keyword, meaning []any) {
 	word := documentSearchWord
-	search := []any{"'" + word + "'", f.project, suggestionSearchDepth, word, headlineOptions,
+	search := []any{"'" + word + "'", project, suggestionSearchDepth, word, headlineOptions,
 		0, contracts.SearchKindDepth, searchFusionK}
 	lexemes, weights := []string{word}, []float64{2.5}
 	return slices.Concat(search, []any{lexemes, weights}),
@@ -275,7 +280,7 @@ func (f documentSearchFixture) relatedArguments() (keyword, meaning []any) {
 // the same text with relatedExcludedOwners in its kinds CTE, over one further parameter holding
 // the owners the check leaves out. relatedSearch runs that shape whenever a check excludes
 // anything, and every recording source names an owner - a new issue's key, an ask's id, the
-// document a block sits on - so a create, an ask and a decision block all run these two, and
+// document a block sits on - so a create, an ask and an ask block all run these two, and
 // the plain pair above is the no-write route's alone (INFRA-1160).
 //
 // The owners are the fixture's own issue, as an issue create leaves its own issue out, and the
@@ -407,9 +412,8 @@ type documentSearchPlanNode struct {
 // filter of the lateral's Nested Loop, which names no relation of its own, so the condition is
 // matched against the relations below it rather than against the node's own. The page's lateral
 // still reads artifact_versions for the snippet's markdown, and tests no tsquery there, so the
-// assertion is about the match and not about the table. The meaning candidates read no
-// artifact_versions at all: a document's date comes from document_search
-// (TestNoMeaningDocumentArmReadsArtifactVersions).
+// assertion is about the match and not about the table. The meaning arms read no
+// artifact_versions at all (TestEverySearchStatementReadsEachGrowingTableThroughAnIndex).
 func artifactVersionsTestingATSQuery(t *testing.T, planJSON json.RawMessage) []string {
 	t.Helper()
 	var root documentSearchPlanNode

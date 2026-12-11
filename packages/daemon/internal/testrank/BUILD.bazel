@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "testrank",
+    srcs = ["rank.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/testrank",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/intake",
+        "//packages/daemon/internal/record",
+        "//packages/daemon/internal/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

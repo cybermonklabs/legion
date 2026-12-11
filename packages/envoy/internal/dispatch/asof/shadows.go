@@ -28,6 +28,7 @@ var shadows = [...]shadow{
 	{Table: "issue_components", Definition: issueComponentsShadow},
 	{Table: "priority_tuples", Definition: priorityTuplesShadow},
 	{Table: "projects", Definition: projectsShadow},
+	{Table: "project_rank_orders", Definition: projectRankOrdersShadow},
 	{Table: "asks", Definition: asksShadow},
 	{Table: "ask_followers", Definition: askFollowersShadow},
 	{Table: "comments", Definition: commentsShadow},
@@ -35,6 +36,7 @@ var shadows = [...]shadow{
 	{Table: "comment_deliveries", Definition: commentDeliveriesShadow},
 	{Table: "message_deliveries", Definition: messageDeliveriesShadow},
 	{Table: "artifacts", Definition: artifactsShadow},
+	{Table: "artifact_retirements", Definition: artifactRetirementsShadow},
 	{Table: "artifact_versions", Definition: createdByTheCut("artifact_versions")},
 	{Table: "artifact_reviews", Definition: createdByTheCut("artifact_reviews")},
 	{Table: "check_results", Definition: createdByTheCut("check_results")},
@@ -57,6 +59,12 @@ func ShadowedTables() []string {
 // change here. These writers change such a row after its insert, and the row as it stands is
 // right at the cut too:
 //   - artifact_reviews.event_seq: the transaction of the review's insert writes it (docs.QueueReview).
+//   - artifact_reviews.carries_version: the back-fill 20261130181734 writes it, with no event, into
+//     a review written before migration 20261130181700, which left it null. Every later review
+//     holds it from its insert, which names it (docs.QueueReview) or, an insert of the release
+//     before, which names none, takes it from that migration's insert trigger. Each writes the
+//     version the review's carry followed, or nothing, and a carry was a carry from its insert,
+//     so the row as it stands is right at every cut.
 //   - artifact_versions.accepted_from: the transaction that inserts the version writes it, the
 //     accept of a suggestion (api/comment_actions.go).
 //   - artifact_versions.summary and renamed_by_delete: the delete of a comment renames the version
@@ -168,9 +176,11 @@ func historyEventsCount(post, states, rewrites, cut string) string {
 // events_comment_state, events_message_state, events_ask_state or events_ask_follower. Where the
 // index's predicate also holds created_at is not null (events_ask_state), dated is true and the
 // subquery tests created_at > '-infinity', which every event passes: only a comparison of
-// created_at proves that predicate to the planner (AskUnchangedAfter), and a range of the whole
-// log is no cheaper read through events_created_at than the item's own index. Two other indexes
-// can serve a read that names more:
+// created_at in the where clause proves that predicate to the planner (migration
+// 20261120004316). Written as created_at is not null, the test of a column that is not null,
+// PostgreSQL 18.7 dropped it and read all of events for each ask. The range > '-infinity' is the
+// whole log, which is no cheaper read through events_created_at than the item's own index. Two
+// other indexes can serve a read that names more:
 //   - The edit and delete types alone imply the predicate of events_post_text_changes, the index
 //     of every post's text changes in event id order. A read that named them beside the order by
 //     id and the limit could be planned on that index in id order, testing each event for the
@@ -329,8 +339,9 @@ var MachineryTables = map[string]string{
 		"That progress selects the statement of a meaning search, at the present and at a cut " +
 		"(api/search.go, meaningStatementFor and meaningStatementAtACut). " +
 		"It holds no Dispatch content.",
-	"search_text_versions_fill": "It holds the cursor of the keyword table's fill and the time the fill reached. " +
-		"That reach decides whether a search at a cut is answered or refused (store.TextVersionsAt). " +
+	"search_text_versions_fill": "It holds the cursor of the keyword table's fill, the time the fill reached and the token its pass's marks carry. " +
+		"That reach decides whether a search at a cut is answered or refused (store.TextVersionsAt), " +
+		"and that token which marks the keyword relation counts (store.TextVersions.SQL). " +
 		"It holds no Dispatch content.",
 }
 
@@ -352,6 +363,8 @@ var CutReadTables = map[string]string{
 	"message_blocks": "Only the node and the id of the block that a reply names, which the reply's own row names, " +
 		"and the blocks of a message deleted at any time, whose blocks read removed with no text as the message reads deleted at the cut: " +
 		"the block index rewrites a message's blocks with no event, so an answer leaves out the text of every other block that a reply names, and whether it is removed.",
+	"message_send_request_keys": "Only the key of a message that the messages shadow gives at the cut, joined to it by the message's id: " +
+		"the transaction that stores a direct Send writes its key, and no write changes or deletes it after it.",
 	"document_blocks": "Only the nodes of a document whose newest version at the cut is its present newest version: " +
 		"a search at a cut leaves out the href of an ask hit whose typed block is in a document that changed after the cut.",
 	"document_block_texts": "Only the rows of the document's version at the cut, " +
@@ -373,4 +386,5 @@ var CutReadTables = map[string]string{
 		"the keyword table's fill has reached: through store.TextVersions.SQL(), or, in a meaning arm at a cut, " +
 		"as the version of the highest event_seq of those that started at or before the cut, the same version " +
 		"(api's searchAsOfVersionThen).",
+	"search_text_versions_spec": "Only through store.TextVersions.SQL(), for the rows of search_text_versions it names.",
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // RebuildReport describes the durable history a rebuild replaced. SourceVersion is the artifact
@@ -37,11 +38,11 @@ type RebuildReport struct {
 // supplied markdown, which changes the document), a latest version holding an element this build
 // does not know (ErrDocNewerContent, as every read of it answers), and markdown that is not a
 // Proof document, drops an open ask block, introduces a check block that breaks a rule of a check
-// CI proves or of `ci_repo` (refuseCICheckText, refuseCICheckBlocks) or a block pointer at a block
-// the attribute may not name (refuseBlockPointers), each against the latest version. Supplied
-// markdown is caller text: it is parsed as an upload is, and its rendering is weighed as a new
-// document's is (SeedText).
-// The latest version is the server's own rendering of the document, read back as
+// CI proves or of `ci_repo` (refuseCICheckText, refuseCICheckBlocks), a block pointer at a block
+// the attribute may not name (refuseBlockPointers), or a reading in an ask that holds no answer
+// (refuseReadingsWithoutAnswers), each against the latest version. Supplied markdown is caller
+// text: it is parsed as an upload is, and its rendering is weighed as a new document's is
+// (SeedText). The latest version is the server's own rendering of the document, read back as
 // every stored rendering is (pmdoc.ParseRendering), so a document whose version is past what one
 // write may make - stored before that bound, or grown past it by browser edits - still rebuilds,
 // and so does one holding an element this build reads but may not create yet, which the seed puts
@@ -115,9 +116,14 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	}
 	// The owner's lock before the room lock the write below takes, as every writer that takes both
 	// does (lockDocumentRoom). Held, it also keeps the open asks the replacement must keep, and
-	// the approval request the version moves, from changing under this transaction.
+	// the approval request the version moves, from changing under this transaction. A retired
+	// document, which takes no new text, read beside that lock, is refused (retiredWriteRefusal):
+	// its history is not replaced and no version is written.
 	owner, open, err := lockArtifactOwner(ctx, tx, artifactID)
 	if err != nil {
+		return RebuildReport{}, VersionResult{}, err
+	}
+	if err := retiredWriteRefusal(ctx, tx, artifactID, owner); err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
 	latest, err := latestVersion(ctx, tx, artifactID)
@@ -165,8 +171,9 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if err := content(tree); err != nil {
 		return RebuildReport{}, VersionResult{}, &ErrInvalidAskBlock{Reason: err}
 	}
-	if err := s.refuseDroppedAskBlocks(ctx, artifactID, tree); err != nil {
-		return RebuildReport{}, VersionResult{}, &ErrInvalidAskBlock{Reason: err}
+	// A rebuild is a person's own write: its route needs the person scope (api's routeScopes).
+	if err := s.refuseDroppedAskBlocks(ctx, artifactID, tree, dropper{person: true, remover: personOf(actor), actor: actor}); err != nil {
+		return RebuildReport{}, VersionResult{}, err
 	}
 	// A closed issue's document shows its asks as the close left them, and the tree read from the
 	// latest version need not: no settlement versions a document whose history does not load,
@@ -225,6 +232,9 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 			return RebuildReport{}, VersionResult{}, err
 		}
 		if err := refuseCICheckBlocks(ctx, tx, artifactID, introduced); err != nil {
+			return RebuildReport{}, VersionResult{}, err
+		}
+		if err := refuseReadingsWithoutAnswers(ctx, tx, artifactID, tree, prior); err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
 	}
@@ -307,16 +317,17 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 // refused, ErrDocumentLive, and leaves that rebuild's mark in place; a failed read of the members
 // or of the live processes is ErrServiceUnavailable.
 //
-// Both rebuilds take it, and their checks differ. A person's (RebuildDocument) rebuilds a history
-// that cannot load, so no room anywhere can serve it: it tests this process by resident rooms
-// alone, and goes on past a process it could not ask. An upload's (rebuildUpload) rebuilds a
-// history that loads and that a room in any process may serve, and the edits such a room
-// acknowledges after the rebuild reach no store: it tests this process by every room resident or
-// loading (roomHeld), and is refused unless every live process is a member that answered. A member
-// is a process whose room-sync listener is connected (roomSyncMembership), so a process whose
-// listener is redialing or not yet up is live and no member, and a process of another build may
-// answer by an older rule (a room it is still loading answered as none) and refuses no retired
-// client: a deploy that rolls between builds holds an upload's rebuild off until it has ended.
+// Both rebuild paths take it, and their checks differ. A person's rebuild (RebuildDocument)
+// replaces a history that cannot load, so no room anywhere can serve it: it tests this process by
+// resident rooms alone, and goes on past a process it could not ask. An automatic rebuild
+// (rebuildUpload) replaces a history that loads and that a room in any process may serve, and the
+// edits such a room acknowledges after the rebuild reach no store: it tests this process by every
+// room resident or loading (roomHeld), and is refused unless every live process is a member that
+// answered. A member is a process whose room-sync listener is connected (roomSyncMembership), so a
+// process whose listener is redialing or not yet up is live and no member, and a process of another
+// build may answer by an older rule (a room it is still loading answered as none) and refuses no
+// retired client: a deploy that rolls between builds holds an automatic rebuild off until it has
+// ended.
 // Members and live processes are compared by count, each member counted once however many listener
 // connections it holds (roomQueryMembersStatement), since a member names its document service's
 // process id and a live process its registry instance: a member that no longer counts as live (a
@@ -370,8 +381,8 @@ func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID 
 	return "", nil
 }
 
-// The causes and next steps of the rebuild refusals: liveRebuildRefusal's, a person's rebuild's,
-// and uploadRebuildRefused's, an upload's.
+// The shared causes of person-directed and automatic rebuild refusals, and the next steps of
+// liveRebuildRefusal and uploadRebuildRefused.
 const (
 	roomOpenHere       = "is open in this Dispatch process, or its last editor left it less than two minutes ago"
 	roomOpenElsewhere  = "is open in another Dispatch process, or its last editor left it less than two minutes ago"
@@ -400,11 +411,14 @@ func liveRebuildRefusal(ctx context.Context, tx pgx.Tx, artifactID, cause, next 
 		ErrDocumentLive, artifactID, cause, latest, next)
 }
 
-// savedVersionNumber is the number of artifactID's latest saved version, which a refused rebuild
-// names: a rebuild discards every edit made after it.
-func savedVersionNumber(ctx context.Context, tx pgx.Tx, artifactID string) (int, error) {
+// savedVersionNumber is the number of artifactID's latest saved version, read in q: the version a
+// refused rebuild names, since a rebuild discards every edit made after it, and the one a refused
+// write into a retired document names (RetiredDocumentError). A retired document takes no new
+// version, so its number stays the latest, and the version's own address
+// (GET /api/v1/artifacts/{id}/versions/{number}) answers a read of it.
+func savedVersionNumber(ctx context.Context, q store.Queryer, artifactID string) (int, error) {
 	var number int
-	if err := tx.QueryRow(ctx, `
+	if err := q.QueryRow(ctx, `
 		select coalesce(max(number), 0) from artifact_versions where artifact_id = $1
 	`, artifactID).Scan(&number); err != nil {
 		return 0, fmt.Errorf("read latest document version number: %w", err)

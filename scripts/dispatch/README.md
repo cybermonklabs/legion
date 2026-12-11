@@ -27,7 +27,7 @@ URL from `DISPATCH_URL`, else `dispatch.serverUrl` with `dispatch.enabled`; the 
 `DISPATCH_TOKEN_FILE`, else `DISPATCH_TOKEN`, else `dispatch.token`. A checkout's
 `.opencode/envoy.json`, which is not read, is named on stderr with its rename while the checkout
 has no `.envoy/envoy.json`. With Dispatch off it stops with `Dispatch is not configured: <notice>`,
-the notice saying which file and why, or `dispatch config: <error>`. It prints total asks, decision
+the notice saying which file and why, or `dispatch config: <error>`. It prints total asks, ask
 blocks, standalone question asks, approval requests, per-issue counts, approval rounds, every
 standalone question with a blank `code` column, and a per-session table.
 
@@ -58,7 +58,7 @@ summary) and never arrives; a hand-back with a new summary is an `ask.edited` fo
 `ask.handed_back`, one arrival. Before #1671, when an approval request began following its
 document's versions, a request made again opened a new row, so there each arrival is an
 `ask.opened`. A human turn is an answer to the request or a reply in its thread,
-and, from the round's first request on, an answer or reply on a decision block in the document
+and, from the round's first request on, an answer or reply on an ask block in the document
 the request names: a choice the human raises while the request is open becomes such a block, and
 the hand-back after its answer responds to that turn. A round with more arrivals than human turns
 plus one is flagged.
@@ -169,6 +169,15 @@ production's prose. It doubles as the resume file. Each unit of work - one list,
 appended as one JSONL line as it lands, and a pass started again skips every unit already in it,
 so an outage an hour in costs the hour and not the pass. INFRA-172's first pass lost 689 requests
 to an outage and was discarded.
+
+The census never decodes as JSON a version the route answers as an attachment (a stored file's
+bytes), whatever the bytes spell: it records the version with no text and `"served":"file"`. A
+version read as JSON records `"served":"markdown"`, and a version whose read failed records
+neither, with its error and no text. A version unit with a text and no `served` may hold a stored
+file's bytes as its text, which nothing in the text tells apart. The next run that fetches reads
+each such unit again and keeps every other unit, an empty version and a failed read among them.
+No run reads the texts of a corpus that still holds one (`--no-fetch`, the classing after a
+fetch, `--check-no-stored-text`): it stops and names how many there are.
 
 Both readings come from the readers themselves, through the pmdoc differential's harnesses
 (`packages/envoy/internal/dispatch/pmdoc/gen/differential.ts` and that package's

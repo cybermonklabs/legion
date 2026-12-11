@@ -1,7 +1,7 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { hasReadingPane, isPhone } from "./reading-pane";
-import { expandedState, settledState } from "./settled";
+import { clickExpandedControl, expandedState, settledState } from "./settled";
 
 /**
  * The Inbox's reading column (INFRA-575) and, below its width, its reading view (INFRA-5200),
@@ -68,10 +68,17 @@ export function selectedRow(page: Page): Locator {
  * the question's length leaves on the line. From the column's width it selects the row and
  * leaves the focus on it; below it, it opens the row's reading view in place of the list, back
  * to the list first if another row's view is open.
+ *
+ * From the column's width the click waits for the column's own pick and its pane first. Once
+ * every row the list will draw has arrived, the column selects one by itself
+ * (`pane-selection.ts`), opens its pane and narrows the list. A click pressed before that pick
+ * can be released over the pane the pick opened, and then it selects nothing.
  */
 export async function selectRow(page: Page, askId: string): Promise<void> {
   const row = inboxRow(page, askId);
   if (hasReadingPane(page)) {
+    await expect(inboxPane(page)).toBeVisible();
+    await expect(selectedRow(page)).toHaveCount(1);
     await row.locator("time").first().click();
     await expect(row).toHaveAttribute("data-inbox-selected", "true");
     return;
@@ -128,9 +135,8 @@ export async function headControls(page: Page): Promise<Locator> {
       await paneScroller(page).evaluate((scroller) => scroller.scrollBy(0, -8));
       await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
     }
-    await more.click();
+    await clickExpandedControl("the reading view's More", more, "open");
   }
-  await expect(more).toHaveAttribute("aria-expanded", "true");
   return readingView(page).locator("[data-inbox-more-menu] header");
 }
 

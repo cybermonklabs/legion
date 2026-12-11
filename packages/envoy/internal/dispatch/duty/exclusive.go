@@ -228,10 +228,12 @@ func periodBoundary(due time.Time, period time.Duration) time.Time {
 const leaseCallTimeout = 5 * time.Second
 
 // LeaseCall is the context of one statement on a session lock's own connection: a lease's, any
-// lock FreeSessionLock gives back, and the rollback a room's batch of browser updates sends on
-// that connection before its unlock (internal/dispatch/docs, appendRoomTx), which must be bounded
-// for the same reason the unlock is (leaseCallTimeout). Three statements outside that set also
-// use it to run detached and bounded by leaseCallTimeout: a CI reconcile pass's start write
+// lock FreeSessionLock gives back, the unlock of the migration key the store's runner sends on a
+// concurrent build's connection before it closes it (internal/dispatch/store, freeKeyThenClose),
+// and the rollback a room's batch of browser updates sends on its lock's connection before its
+// unlock (internal/dispatch/docs, appendRoomTx), which must be bounded for the same reason the
+// unlock is (leaseCallTimeout). Three statements outside that set also use it to run detached and
+// bounded by leaseCallTimeout: a CI reconcile pass's start write
 // (internal/dispatch/cireconcile, beginPass), and its end write and the prune of old rows that
 // follows it on the same context (endPass). None may run on the pass's context, which a shutdown
 // cancels. Its timeout runs on clock.Real().
@@ -292,10 +294,9 @@ type ExclusiveFunc func(ctx context.Context, logger *slog.Logger, leases Leases,
 // pass has not already done. Nothing here is leadership: no process holds the loop, and a process
 // that dies mid-pass costs that loop one period rather than a hand-over.
 //
-// It opens no transaction. A pass runs for as long as its work takes, and the pre-deploy census
-// refuses a session holding a lock on a table a pending migration touches whose transaction has
-// been open a minute (cmd/dispatch/README.md, "Pre-deploy census"), so a pass that held its lease
-// inside a transaction would fail a deploy taken while it ran.
+// It opens no transaction. A pass runs for as long as its work takes, and a pass that held its
+// lease inside a transaction could hold a lock a booting migration waits behind until that
+// migration's lock timeout ends its attempt.
 //
 // Because the lock belongs to the session, Postgres drops it when that session's backend exits: a
 // process killed in the middle of a pass - a task replaced by a deploy, an out-of-memory kill -
