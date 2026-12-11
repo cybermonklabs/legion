@@ -1,8 +1,4 @@
-import {
-  awaitsDecision,
-  INBOX_DISMISSED_PAGE,
-  INBOX_THREAD_KINDS,
-} from "@legion/contracts/dispatch-api-constants";
+import { awaitsDecision, INBOX_DISMISSED_PAGE } from "@legion/contracts/dispatch-api-constants";
 import { hashKey, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type FocusEvent,
@@ -153,9 +149,10 @@ import {
   AssignToMe,
   useAskAssign,
 } from "./AssignToMe";
+import { answerFailure, clarificationFailure } from "./answer-failure";
 import { formatAskAge } from "./ask-age";
 import { ASK_CARD, inAskCardHead, outsideAskCard } from "./ask-card";
-import { ASKING_BACK_SELECTOR, askCardActions, useAskCardKeys } from "./ask-card-keys";
+import { askCardActions, useAskCardKeys } from "./ask-card-keys";
 import { askOrdinals } from "./ask-name";
 import { InAskRowContext, useHeldRefusalOf, useInboxWrites } from "./ask-writes";
 import { blockedOnYouText, needsYou, waitingOnHuman } from "./BlockedOnYou";
@@ -269,7 +266,6 @@ import {
 import { isSnoozed } from "./snooze";
 import { ThreadRowCard } from "./ThreadRowCard";
 import { ThreadTitle, UnreadMark } from "./ThreadTitle";
-import { answerFailure, clarificationFailure } from "./useAskAnswerForm";
 import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
 import { AskSnoozeContext, AskSnoozeWritesProvider, useAskSnooze } from "./useAskSnooze";
 import { seedAskThreads } from "./useAskThreadRead";
@@ -2967,17 +2963,13 @@ function InboxBody({
         : inHeldDialog()
           ? null
           : (closestMatching(document.activeElement, "[data-ask-card]") ?? answerHand());
-  /** Whether the card in hand is asking back, where Escape returns its box to answering
-   *  (`ask-card-keys.ts`) and the list's own Escape waits. */
-  const askingBackInHand = () => cardHand()?.querySelector(ASKING_BACK_SELECTOR) != null;
   /** Where `back` takes the reader one level out: from inside a row to the row, from a row off
-   *  it, and from the reading column to the row it shows. Escape's order is inner first: a card
-   *  asking back, then this, then the selection the rows were marked with (`clear-selection`).
+   *  it, and from the reading column to the row it shows. Escape's order is inner first: this,
+   *  then the selection the rows were marked with (`clear-selection`).
    *  Below 1280 px a row's reading view hides the list, so there is no row to come back to:
    *  `leave-reading` is that width's Escape, and this one stands down there. */
   const backApplies = () =>
     mode !== "reading" &&
-    !askingBackInHand() &&
     (rowAround(document.activeElement) !== null ||
       (mode === "columns" && focusInPane() && paneWayBack() !== null));
   /** The list's own keys. While the compose dialog is open every key is the dialog's: in the
@@ -3244,8 +3236,6 @@ function InboxBody({
       // the selected row having none; every other way into the column records no row, and there
       // the selected row is the way out. With only the selected row tested, Escape in a column
       // held open over a hidden row would match no binding and do nothing.
-      //
-      // A card asking back takes Escape first, returning to answering without leaving it.
       when: backApplies,
     },
     {
@@ -3257,10 +3247,9 @@ function InboxBody({
       // holds no text of the reader's, so Escape there is the way back to the row, as it was
       // from the loose head line the frame head took over (the design's Part 2, 9.2; step 9's
       // review, fix 5). Inside the question's card - an option, a button - one level out is the
-      // view itself, its scroller, where the next Escape is the list: the options the reader
-      // picked are the card's own state, and closing the view would drop them. Registered ahead
-      // of `clear-selection`, so the marks the bar holds outlast it. Not a palette row, for the
-      // reason `clear-selection` gives.
+      // view itself, its scroller, where the next Escape is the list: one press never leaves the
+      // card and the view at once. Registered ahead of `clear-selection`, so the marks the bar
+      // holds outlast it. Not a palette row, for the reason `clear-selection` gives.
       effect: "moves the reader",
       id: "leave-reading",
       inEditable: true,
@@ -3488,10 +3477,9 @@ function InboxBody({
       run: clearSelection,
       // A popover of the bar's takes Escape first: one press closes it, and dropping what the
       // reader marked at the same time would be two undos for one key. So does every step
-      // nearer the reader - a card asking back, `back` from anywhere in a row or the column - so
-      // one press never both leaves where the reader is and drops what they marked.
-      when: () =>
-        !askingBackInHand() && !backApplies() && focusedRow() === null && bulkBarShown && !barOpen,
+      // nearer the reader - `back` from anywhere in a row or the column - so one press never
+      // both leaves where the reader is and drops what they marked.
+      when: () => !backApplies() && focusedRow() === null && bulkBarShown && !barOpen,
     },
     {
       // The box is one key away from anywhere on the page, and `f` is not `inEditable`: inside
@@ -4031,17 +4019,10 @@ function InboxBody({
           );
           // A count is drawn only once the read of the rows it counts has answered. In Done those
           // rows are the pages read so far, the rows the list holds and a filter narrows, so a
-          // count there counts those pages while **Show more** has more to read. A Type value
-          // names the one read its rows come from: an ask kind's, the Inbox's own read, which
-          // answered before this panel was drawn; a thread kind's, the thread read. Every other
-          // field counts asks and threads together. So while the thread read is out or refused
-          // (`threads.answered`), the ask kinds keep their count and every other value is offered
-          // with no count, never a 0 or an asks-only count.
-          const counted = (value: string) =>
-            countsAnswered ||
-            (!showDone &&
-              field === "type" &&
-              !(INBOX_THREAD_KINDS as readonly string[]).includes(value));
+          // count there counts those pages while **Show more** has more to read. Every field
+          // counts asks and threads together - a Type value too, since an ask's thread takes its
+          // ask's type - so while the thread read is out or refused (`countsAnswered`) every value
+          // is offered with no count, never a 0 or an asks-only count.
           return (
             <MultiSelect
               {...filterPanel(field)}
@@ -4050,9 +4031,9 @@ function InboxBody({
               label={DIMENSION_LABELS[field]}
               look="field"
               onChange={(next) => chooseField(field, next)}
-              optionDetail={(value) => (counted(value) ? `${counts.get(value) ?? 0}` : undefined)}
+              optionDetail={(value) => (countsAnswered ? `${counts.get(value) ?? 0}` : undefined)}
               optionDetailLabel={(value) =>
-                counted(value) ? `${counts.get(value) ?? 0} rows` : undefined
+                countsAnswered ? `${counts.get(value) ?? 0} rows` : undefined
               }
               optionLabel={(value) => dimensionValueLabel(field, value)}
               options={fieldOptions(field, candidates, viewer, chosen)}

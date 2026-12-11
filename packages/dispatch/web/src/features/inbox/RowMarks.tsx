@@ -11,7 +11,13 @@
 
 import { createContext, type ReactNode, useContext } from "react";
 
-import type { Actor, ApprovalGateLine, ArtifactApproval, AskUrgency } from "../../api/types";
+import type {
+  Actor,
+  ApprovalGateLine,
+  ArtifactApproval,
+  AskUrgency,
+  InboxThreadType,
+} from "../../api/types";
 import { StatusGlyph } from "../../components/StatusGlyph";
 import { UrgencyWord } from "../../components/UrgencyWord";
 import {
@@ -34,7 +40,6 @@ import { PriorityBars, UrgentSquare } from "../issue/PriorityControl";
 import { useAgentText } from "../refs/AgentName";
 import type { InboxGroupBy } from "../refs/routes";
 import { TYPE_LABELS } from "./grouping";
-import type { InboxRowType } from "./list-row";
 
 /** What the heading over a row's band says of every row under it, for the marks the row then
  *  leaves to that heading (`RowPriorityTag`; the design's Part 2, 10.1 row 2). Each row of the
@@ -45,14 +50,16 @@ import type { InboxRowType } from "./list-row";
  *  grouped list leaves it at `none`, where every mark is the row's own to wear. */
 export const InboxGroupedByContext = createContext<InboxGroupBy>("none");
 
-/** One character per kind, in place of the word the row used to spend a badge on. The ask
- *  card's head draws its kind with the same glyph (`AskFrameHead`'s `KindMark`). */
-export const TYPE_GLYPHS: Record<InboxRowType, string> = {
+/** One character per type, in place of the word the row used to spend a badge on. The ask
+ *  card's head draws its kind with the same glyph (`AskFrameHead`'s `KindMark`). The message's
+ *  envelope carries the text-presentation selector, so no platform draws it as a colour emoji. */
+export const TYPE_GLYPHS: Record<InboxThreadType, string> = {
   agent: "✦",
   approval: "✓",
+  comment: "❝",
   decision: "◆",
+  message: "✉\uFE0E",
   question: "?",
-  reply: "↩",
 };
 
 /** What the row is, at the left edge of its first line, in the card's own neutral square
@@ -65,7 +72,7 @@ export function RowKindIcon({
   type,
 }: {
   badge?: boolean;
-  type: InboxRowType;
+  type: InboxThreadType;
 }): ReactNode {
   return (
     <span
@@ -90,7 +97,13 @@ const KIND_SQUARE = `grid size-5 shrink-0 place-items-center rounded-md border t
  *  stand inside the row's lead at the row's 56 px (the audit of boxes, the design's Part 5,
  *  22.3). The tile is decoration: the row names who wrote on its line two, and the badge names
  *  the kind. `actor` is null where the reader wrote it, an answered ask's row in Done. */
-export function RowAvatar({ actor, type }: { actor: Actor | null; type: InboxRowType }): ReactNode {
+export function RowAvatar({
+  actor,
+  type,
+}: {
+  actor: Actor | null;
+  type: InboxThreadType;
+}): ReactNode {
   const text = useAgentText();
   return (
     <span className="relative flex h-13 w-9 shrink-0" data-inbox-avatar="">
@@ -222,11 +235,11 @@ export function RowApprovalMark({
 }
 
 /** The kind of a thread's card in the reading column, drawn as the ask card's head draws its
- *  own (`AskFrameHead`'s `KindLabel`): the row's glyph in its square and the row's word,
- *  "↩ Reply" or "✦ Agent message" (the design's Part 2, 10.3 row 1). The word is drawn, not
- *  only labelled: a thread card carries no other word for what it is, which is the fault
- *  PreviewSmoke read in the column (c-fixes row 19). */
-export function ThreadKindLabel({ type }: { type: InboxRowType }): ReactNode {
+ *  own (`AskFrameHead`'s `KindLabel`): the row's glyph in its square and the row's word, the
+ *  type of the item the thread starts from, "❝ Comment" or "✦ Agent message" (the design's
+ *  Part 2, 10.3 row 1). The word is drawn, not only labelled: a thread card carries no other
+ *  word for what it is, which is the fault PreviewSmoke read in the column (c-fixes row 19). */
+export function ThreadKindLabel({ type }: { type: InboxThreadType }): ReactNode {
   return (
     <span
       className="inline-flex h-7 shrink-0 items-center gap-2 text-sm font-semibold max-md:h-9"

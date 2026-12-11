@@ -78,13 +78,13 @@ func TestHolderState(t *testing.T) {
 		}(),
 		func() row {
 			facts := holderFactsAt(phase.Implementing)
-			facts.Starting = []time.Time{*holderMinutesBefore(15)}
+			facts.OnItsWay = []time.Time{*holderMinutesBefore(15)}
 			return row{name: "no claim in a turn and a start of one of its roles queued",
 				facts: facts, state: HolderWorking, since: holderMinutesBefore(15)}
 		}(),
 		func() row {
 			facts := holderFactsAt(phase.Implementing)
-			facts.PendingTasks = []time.Time{*holderMinutesBefore(10)}
+			facts.OnItsWay = []time.Time{*holderMinutesBefore(10)}
 			return row{name: "no turn and a claim holding a task no turn has taken",
 				facts: facts, state: HolderWorking, since: holderMinutesBefore(10)}
 		}(),

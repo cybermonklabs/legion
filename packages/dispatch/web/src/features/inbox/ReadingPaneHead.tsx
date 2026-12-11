@@ -13,7 +13,7 @@ import { AskMoreMenu } from "./AskFrameHead";
 import { ThreadOwnerLine } from "./AskOwnerLink";
 import { askIssueKey } from "./ask-name";
 import { DismissControl } from "./DismissControl";
-import { rowApprovalGate, threadReferenceRoute } from "./list-row";
+import { rowApprovalGate, threadReferenceRoute, threadType } from "./list-row";
 import { gateLineState, gateLineWords, ThreadKindLabel } from "./RowMarks";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 
@@ -233,7 +233,7 @@ export function ThreadFrameHead({
       data-ask-card-head=""
       data-ask-copy={reference === undefined ? undefined : buildDispatchReference(reference)}
     >
-      <ThreadKindLabel type={thread.kind === "agent" ? "agent" : "reply"} />
+      <ThreadKindLabel type={threadType(thread)} />
       {/* Inside a phone's reading view the strip over the card already names the issue, so the
           head draws it no second time: "◔ INFRA-1196 Dispatch'…" stood in the strip and
           "↩ Reply ◔ INFRA-1196 Dispatch's is…" in the head under it

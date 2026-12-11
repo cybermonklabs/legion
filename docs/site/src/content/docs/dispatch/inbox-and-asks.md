@@ -145,8 +145,9 @@ Each shows its current values; press it to open its choices underneath. Priority
 show all five choices without a search box. Project and Assignee have a search line. Each value
 counts the rows the other fields keep. The panel scrolls in a short window; its rows keep their height.
 
-Type is the field that tells the kinds apart: Question, Decision, Approval, Reply and Agent
-message.
+Type is the field that tells the kinds apart: Question, Decision, Approval, Comment, Message and
+Agent message. A thread row takes the type of the item its thread starts from, so the thread of an
+answered question is a Question, and an approval request's thread is an Approval.
 
 When the bar is at least 640 px wide, the values you pick appear as chips after **Filter · N**, and a **+N more** chip holds any that do not fit.
 Use **Clear filters**, the × beside **Filter** on the wide bar or the row at the panel's foot,
@@ -285,10 +286,12 @@ shift-click selects no text on the page.
 
 ## Replies and agent messages
 
-Two kinds of row in the Inbox are threads rather than questions:
+Some rows in the Inbox are threads rather than open questions:
 
-- A **Reply** row is a thread you wrote in — an ask, a comment thread, a message thread on an
-  issue — that somebody else has written in since you last read it.
+- A thread you wrote in — an ask, a comment thread, a message thread on an issue — that somebody
+  else has written in too, whether you have read it or not. Its row has the type of the item the
+  thread starts from: an ask's thread is a **Question**, a **Decision** or an **Approval**, as its
+  ask is, a comment thread is a **Comment**, and a message thread on an issue is a **Message**.
 - An **Agent message** row is a one-off message you sent an agent session that the session has
   answered.
 
@@ -299,14 +302,19 @@ A reply you write here goes exactly where one written on the thread's own page g
 
 Reading a thread marks it read and leaves its row in place.
 **Mark all read**, in the bar's **More** (⋯) or in **Inbox options** on a phone, marks every thread the filtered list shows.
+Under the **Type** filter it marks only the threads of the types you picked, so **Comment** and
+**Message** leave every ask's thread unread.
 The marks change at once.
 If the server refuses the request, the marks come back and the line under the bar says `Nothing was marked read.`
 A reply that arrived after the list loaded stays unread.
 
-Replying to a thread in your Inbox dismisses it for you, not for its other participants.
-An answer dismisses an ask's thread if somebody else had replied after you took part.
+Replying to a thread keeps it in your Inbox: its row stays where it is, drawn as read.
+An answer, an approval, a request for changes or a decline takes the ask and its thread out of
+your Inbox, and out of nobody else's.
+A new write by somebody else in a thread you took part in puts it back in your Inbox, unread, also
+the thread of an ask you answered.
 
-To remove a thread without replying, choose **Dismiss** in the open card's head, beside **⋯**.
+To remove a thread, choose **Dismiss** in the open card's head, beside **⋯**.
 Compact list rows have no Dismiss control.
 Press `e` to dismiss the current thread.
 If you select several rows, the selection bar dismisses them together.
@@ -324,8 +332,8 @@ If no row follows, focus moves to the nearest row before it that you did not act
 If no row remains, focus moves to the empty message.
 **Clear selection** returns focus to the last checkbox you marked if its row is still listed.
 
-The **Type** filter has a value for each kind, so **Reply** narrows the list to those threads
-alone, which is also what the address `/replies` opens.
+The **Type** filter has a value for each type, so **Comment** and **Message** narrow the list to
+the comment threads and the issue message threads, which is also what the address `/replies` opens.
 
 Opening a thread row in the drawer shows its card, with **Open**, which goes to the thread's own
 page, **Mark read** and **Dismiss**.
@@ -403,7 +411,7 @@ An ask card holds the question and the answer. The Inbox page draws it in the ri
 below 1024 px in place of the list. There, the card of an ask block also holds the document the
 block is in. The drawer draws the card in the ask's own row.
 
-![An ask card in the Inbox drawer, its row opened: the question, its two options and Other, the answer field, and Answer.](/legion/media/dispatch/ask-card.png)
+![An ask card in the Inbox drawer, its row opened: the question, its two options and Other, a box for a question back, and Ask back.](/legion/media/dispatch/ask-card.png)
 
 1. Read the question. The card's head names its kind and urgency. The byline above the question
    shows who asked and when. The head's **⋯** menu copies the ask's `dispatch://` reference and
@@ -415,26 +423,35 @@ block is in. The drawer draws the card in the ask's own row.
 3. Add a note if you want. You can type context beside any option.
 4. Choose **Answer**, or press `Ctrl+Enter` (`⌘Enter` on a Mac). `Enter` alone starts a new line.
 
-The ask leaves the Inbox once your answer is saved. Its question, options, and your answer stay on
-the issue's Conversation tab.
+The ask leaves the Inbox once your answer is saved, and so does its thread. **Approve** and
+**Request changes**, on the card or on the document itself, and **Decline to answer** take the ask
+and its thread out the same way. A reply to the ask keeps its thread in the Inbox. A later write by
+somebody else in the thread puts the thread back, unread. The question, its options, and your
+answer stay on the issue's Conversation tab.
 
 The rewrite badge follows the time in the byline. The whole byline stays on one line when it
 fits; otherwise its words wrap under the name, with the time and badge together. A rewrite
 starting, failing or finishing does not move the question.
 
-If the agent edits the question while you are answering, the card loads the new wording, keeps your
-text, and clears your pick. Pick again so your answer matches the question you read. If someone
-answered or closed the ask before you, the card says so and offers no retry.
+If the agent edits the question while you are answering, the card loads the new wording and keeps
+your text and your pick, trimmed to the options the new wording still offers. When none of your
+options is left and the box holds your text, **Answer** stays refused until you pick again or
+change the text, so the edit never sends your answer in one press. If someone answered or closed
+the ask before you, the card says so and offers no retry.
 
 ### The card's other actions
 
-**Decline to answer** and **Ask back** remain beside **Answer** on the control line.
-**Answer** is also the left half of a split button.
+**Decline to answer** stands on the control line, with **Ask back** beside the card's action while that action reads **Answer**.
+The card's action is the left half of a split button.
+On an ask that offers options — a question with options, or an approval request whose card lists **Approve** and **Request changes** as choices — it reads **Ask back** until you pick an option, and **Answer** after.
+On an ask with no options it reads **Answer**.
 The chevron on its right opens the card's other actions, each with its key:
 
 - **Rewrite** (`r`) asks Dispatch to rewrite the question for you ([Rewrite](#rewrite)).
 
-- **Ask back** (`b`) turns the answer box into a question back to the agent ([Ask back](#ask-back)).
+- **Ask back** (`b`) sends what the answer box holds as a question back to the agent, in one press
+  ([Ask back](#ask-back)). The menu holds it wherever the card's action reads **Answer**; where
+  the action already reads **Ask back**, that press is the same send.
 
 - **Hand this question to…** (`a`) hands the question to another person ([Whose asks you see](#whose-asks-you-see)).
 
@@ -510,14 +527,17 @@ reply in the card's thread.
 
 ### Ask back
 
-Type what you need to know and choose the control-line **Ask back** to send it.
-The menu's **Ask back**, or `b`, instead switches the box into asking-back mode and keeps
-what you typed; **Ask back** or `Ctrl+Enter` then sends it.
+When you cannot answer yet, type what you need to know in the answer box.
+On an ask that offers options, with no option picked, the card's action reads **Ask back**: one press, or `Ctrl+Enter`, sends it.
+To answer in your own words instead, pick **Other** and type.
+Everywhere else — on an ask with no options, and on an ask with options once you picked one — choose the control-line **Ask back** beside **Answer**, choose **Ask back** in the card's menu, or press `b`: each sends what the box holds at once, and the action goes on reading **Answer**.
 Your question is posted as a reply on the ask.
 The ask stays open and waits on the agent until it replies.
-`Escape` in the box turns it back into an answer.
+With the box empty, **Ask back** sends nothing and says why.
+If Dispatch refuses your question back, or it was not confirmed, its words stay in the box and **Answer** refuses them until you send the question back, discard it on the card or in **Pending changes**, or change the words, so they never go out as your answer by mistake.
+Use **Retry** while it is shown; if it is not shown after a reload, use **Ask back** to send the words again.
 
-If you type a question and choose **Answer** with no option picked, Dispatch checks first. It
+On an ask with no options, if you type a question and choose **Answer**, Dispatch checks first. It
 offers **Ask back instead** and **Answer with it anyway**.
 
 ### Reply thread

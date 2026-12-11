@@ -324,7 +324,7 @@ export function SplitButton({
                       aria-disabled={item.refused !== undefined}
                       // The key is drawn beside the label and told to a screen reader as the
                       // item's shortcut, so the item's name is its label alone.
-                      aria-keyshortcuts={item.hotkey === "Esc" ? "Escape" : item.hotkey}
+                      aria-keyshortcuts={item.hotkey}
                       aria-label={item.label}
                       className={`group flex ${look === "card" ? "ds-control h-7 max-md:h-9 touch-floor:h-[44px]" : "min-h-11 sm:min-h-9"} w-full items-center justify-between gap-6 rounded-md px-2.5 text-left text-sm outline-none ${tooltips ? `${textSecondaryOnSurface} ${menuItemActiveBg} ${menuItemRefusedText}` : ON_PAGE.item}`}
                       data-ask-menu-item={item.id}

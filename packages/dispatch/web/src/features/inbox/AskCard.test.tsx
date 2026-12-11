@@ -875,8 +875,8 @@ test("a question closed under the reader keeps their unsent answer, out of the f
   const { queryClient, view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />);
   const card = within(view.container);
   try {
-    await user.clear(card.getByLabelText("Your answer"));
-    await user.click(card.getByLabelText("Your answer"));
+    await user.clear(card.getByLabelText("Ask a question back"));
+    await user.click(card.getByLabelText("Ask a question back"));
     await user.paste(typed);
 
     // The server withdraws the question while that answer is still a draft.
@@ -1052,7 +1052,7 @@ for (const surface of ["inline", "collapsed"] as const) {
           <QueryClientProvider client={queryClient}>{card(reopened)}</QueryClientProvider>
         </MemoryRouter>
       );
-      expect(await scope.findByLabelText("Your answer")).toBeInTheDocument();
+      expect(await scope.findByLabelText("Ask a question back")).toBeInTheDocument();
       expect(await scope.findByTestId("ask-unsent-reply")).toHaveTextContent(typed);
       expect(scope.queryByRole("textbox", { name: "Reply" })).not.toBeInTheDocument();
       // The reader's own unsent words are no words of the ask's: Define is not offered over them,
@@ -1426,6 +1426,7 @@ function threadReplyBodies(thread: HTMLElement): (string | null | undefined)[] {
 const THREAD_ORDER_KEY = userPreferenceStorageKey("alice", "inbox.thread-order");
 
 // The thread order places the fold furthest from the newest reply, and the answer box beside it.
+// The ask offers options and none is picked, so the box is named for the question back it holds.
 for (const order of ["oldest", "newest"] as const) {
   test(`with ${order} first, the thread reads in that order and the answer box stays beside its newest reply`, async () => {
     window.localStorage.setItem(THREAD_ORDER_KEY, order);
@@ -1448,7 +1449,7 @@ for (const order of ["oldest", "newest"] as const) {
       );
       const fold = view.getByRole("button", { name: "Show 1 earlier reply" });
       const newest = view.getByText("Reply reply-3");
-      const answerBox = view.getByLabelText("Your answer");
+      const answerBox = view.getByLabelText("Ask a question back");
       expect(precedes(fold, newest)).toBe(order === "oldest");
       expect(view.getByTestId("thread-ask-1").contains(answerBox)).toBe(true);
       expect(precedes(answerBox, newest)).toBe(order === "newest");
@@ -1493,10 +1494,10 @@ test("an open ask's thread keeps its fold and its element when the thread order 
     ]);
     // The card hands the box to the thread, which keeps it beside the newest reply: under the
     // replies in Oldest first.
-    expect(threadElement.contains(view.getByLabelText("Your answer"))).toBe(true);
-    expect(precedes(view.getByText("Reply reply-3"), view.getByLabelText("Your answer"))).toBe(
-      true
-    );
+    expect(threadElement.contains(view.getByLabelText("Ask a question back"))).toBe(true);
+    expect(
+      precedes(view.getByText("Reply reply-3"), view.getByLabelText("Ask a question back"))
+    ).toBe(true);
     // The question stands above its thread, as every thread's root does.
     const question = () => {
       const element = view.container.querySelector("[data-ask-question]");
@@ -1518,7 +1519,7 @@ test("an open ask's thread keeps its fold and its element when the thread order 
         pick
       ).toBe(pick === "Newest first");
       expect(precedes(question(), threadElement), pick).toBe(true);
-      expect(threadElement.contains(view.getByLabelText("Your answer")), pick).toBe(true);
+      expect(threadElement.contains(view.getByLabelText("Ask a question back")), pick).toBe(true);
       // The fold the reader opened is still open, and every reply reads in the order picked.
       expect(
         within(threadElement)
@@ -1816,7 +1817,9 @@ test("Define is not offered over a reply in an open ask's thread, and is over it
     expect(defineWords).not.toHaveBeenCalled();
     expect(document.querySelector("[data-define-popover]")).toBeNull();
     await user.keyboard("q");
-    expect(view.getByRole("textbox", { name: "Your answer" })).toHaveValue("> Reply reply-4\n\n");
+    expect(view.getByRole("textbox", { name: "Ask a question back" })).toHaveValue(
+      "> Reply reply-4\n\n"
+    );
 
     const question = view.container.querySelector<HTMLElement>("[data-ask-question]");
     if (question === null) throw new Error("the card drew no question");
@@ -2094,7 +2097,7 @@ test("an answer to an ask block outside an Inbox hands the focus to the form's n
 // the rule).
 test("Ask back instead outside an Inbox, pressed by the reader, hands the focus to the form's nearest focusable ancestor once their question back lands", async () => {
   const user = userEvent.setup();
-  const open = answeredAsk({ answer: null, state: "open" });
+  const open = answeredAsk({ answer: null, options: [], state: "open" });
   const sent: [string, CreateCommentInput][] = [];
   recordReplies(sent);
   const { view } = renderCard(
@@ -2112,6 +2115,36 @@ test("Ask back instead outside an Inbox, pressed by the reader, hands the focus 
     await waitFor(() => expect(instead).not.toBeInTheDocument());
     expect(sent).toHaveLength(1);
     expect(view.getByTestId("main-content")).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("b on Ask back instead keeps focus until the question lands, then hands it to the ancestor", async () => {
+  const user = userEvent.setup();
+  const open = answeredAsk({ answer: null, options: [], state: "open" });
+  const out = Promise.withResolvers<Comment>();
+  const posted = answerIssueComments().mockReturnValue(out.promise);
+  const { view } = renderCard(
+    <KeymapProvider>
+      <div data-testid="ancestor" tabIndex={-1}>
+        <AskCard ask={open} getAskThread={async () => thread(open)} initialThread={thread(open)} />
+      </div>
+    </KeymapProvider>
+  );
+  try {
+    await user.click(await view.findByLabelText("Your answer"));
+    await user.paste("How does this fit our release plan?");
+    await user.click(view.getByRole("button", { name: "Answer" }));
+    const instead = await view.findByRole("button", { name: "Ask back instead" });
+    expect(instead).toHaveFocus();
+    await user.keyboard("b");
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(instead).toHaveTextContent("Sending…"));
+    expect(instead).toHaveFocus();
+    await act(async () => out.resolve(askReply("reply-1", "2026-10-08T04:00:00Z")));
+    await waitFor(() => expect(instead).not.toBeInTheDocument());
+    expect(view.getByTestId("ancestor")).toHaveFocus();
   } finally {
     view.unmount();
   }

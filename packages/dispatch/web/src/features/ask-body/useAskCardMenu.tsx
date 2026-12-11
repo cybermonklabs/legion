@@ -1,10 +1,9 @@
-import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useRef, useState } from "react";
 
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import { SplitButton, type SplitButtonItem } from "../../components/SplitButton";
 import { TIMING_ACTION } from "../../lib/timing-contract";
-import type { MentionFieldHandle } from "../conversation/MentionField";
 import type { AskCardActions } from "../inbox/ask-card-keys";
 import { DefinePopover, type SelectedWords, selectedWordsIn } from "../inbox/DefinePopover";
 import { askWaitingOnPerson } from "../inbox/list-row";
@@ -29,8 +28,9 @@ export interface AskCardMenu {
   readonly actions: AskCardActions | null;
   /** The split button, under which Hand this question to… opens its picker. */
   readonly actionsRef: RefObject<HTMLDivElement | null>;
-  /** Whether the answer box asks a question back rather than answering. */
-  readonly askingBack: boolean;
+  /** Whether the action sends what the box holds as a question back: on an ask that offers
+   *  options while none is picked and no answer of it is out. */
+  readonly asksBack: boolean;
   /** Returns the runner that opens Define on the words selected now, or undefined when Define
    *  does not take the selection (none selected, or words of `AskAnchorHeader`'s
    *  `data-ask-anchor`, of a reply of the ask's thread or of its unsent reply: `NOT_THE_ASKS`). */
@@ -42,11 +42,11 @@ export interface AskCardMenu {
   /** What the menu opens over the card: Decline to answer's dialog, Hand this question to…'s
    *  picker, and Define. */
   readonly overlays: ReactNode;
-  /** The line's own Ask back, beside Answer: sends the box as a question back and keeps the box
-   *  answering, so the pressed button stays drawn while its write is out. */
+  /** The line's own Ask back, beside Answer: sends the box as a question back and leaves the
+   *  action as it was, so the pressed button stays drawn while its write is out. */
   readonly sendAskBack: () => void;
-  /** The open ask's action, Answer, or Ask back while the reader asks a question back, and the
-   *  menu of the card's other actions, wired to `AskAnswerArea`'s refusal state. */
+  /** The open ask's action, Answer, or Ask back while it sends a question back (`asksBack`), and
+   *  the menu of the card's other actions, wired to `AskAnswerArea`'s refusal state. */
   readonly splitButton: (state: {
     form?: string;
     look?: "card";
@@ -54,18 +54,34 @@ export interface AskCardMenu {
     onRefusedPress?: () => void;
     reasonId?: string;
   }) => ReactNode;
-  readonly stopAskingBack: () => boolean;
 }
 
 /**
- * The card's split button (`SplitButton`): Answer, and a menu of the card's other actions -
+ * The card's split button (`SplitButton`): its action, and a menu of the card's other actions -
  * Rewrite, Ask back, Hand this question to…, Decline to answer and Define selected words - which
  * the card's keys press too (`inbox/ask-card-keys.ts`). The hook holds what those actions open:
- * the box asking back, the picker of the person to hand the question to and the hand-on it
- * makes, Decline to answer's dialog, and Define.
+ * the picker of the person to hand the question to and the hand-on it makes, Decline to answer's
+ * dialog, and Define.
+ *
+ * On an ask that offers options - a question with options, and an approval request - an answer is
+ * an option, or Other with the reader's own words, so what the box holds while no option is picked
+ * is a question back: the action reads Ask back until an option is picked, and Answer after.
+ * While an answer of the ask is out - the form's own, or a kept one's Retry, which a card drawn
+ * for the ask again holds no pick of - the action is that answer's, and reads "Answering…"; while
+ * a question back of the ask is out it reads "Sending…". On an ask that offers no options the
+ * box's text is the answer, and the action is Answer.
+ *
+ * `b` and the menu's Ask back send what the box holds as a question back at once, through that
+ * same send, and refuse an empty box as the action does ("Write something first."): neither puts
+ * the box into a mode of its own. The menu offers Ask back wherever the action the card draws
+ * reads Answer, and never where that action already asks back. A host that answers an approval
+ * request with the request's own controls in place of the action (`approvalControls`, the ask
+ * card's Approve, Request changes and Reply) draws no action that asks back, so its menu keeps
+ * Ask back, which sends in one press as `b` does.
  */
 export function useAskCardMenu({
-  answerFieldRef,
+  approvalControls = false,
+  askBackRefused,
   assignee,
   form,
   formRef,
@@ -76,8 +92,13 @@ export function useAskCardMenu({
   root,
   uploading,
 }: {
-  /** The answer box, which takes the focus as it starts asking back. */
-  answerFieldRef: RefObject<MentionFieldHandle | null>;
+  /** Whether the host answers an approval request with the request's own controls and draws no
+   *  action of the split button (`AskBody`'s `approvalActions`): the action then never asks back.
+   *  An ask of another kind ignores it. */
+  approvalControls?: boolean;
+  /** Says under the box why Ask back refuses what it holds, for `b`, which has no button of its
+   *  own to describe it (`AskAnswerArea`'s `refusedPress`). */
+  askBackRefused?: () => void;
   /** The assignee of the ask's own issue, whom the picker lists first. */
   assignee: string | null;
   form: AskAnswerForm;
@@ -98,16 +119,17 @@ export function useAskCardMenu({
     answerOut,
     answerRefusal,
     changing,
-    clarification,
     clarificationRefusal,
     completed,
     displayedAsk,
     isApproval,
+    otherSelected,
+    pickHeld,
     questionBackOut,
     refusedWhileOut,
     refusing,
+    selected,
     sendClarification,
-    setQuestionChoice,
   } = form;
   const actionsRef = useRef<HTMLDivElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -116,13 +138,6 @@ export function useAskCardMenu({
   const [menuSelection, setMenuSelection] = useState<SelectedWords | null>(null);
   const [handOnOpen, setHandOnOpen] = useState(false);
   const [declineOpen, setDeclineOpen] = useState(false);
-  // Whether the box asks a question back: the reader's own choice (`startAskBack`,
-  // `stopAskingBack`, and `sendAskBack`, which keeps the box answering), and until they make one,
-  // whether a question back of the ask is out - a kept one's Retry, or the Inbox's question back
-  // of a card drawn before this one - so a card drawn for the ask again reads Ask back, and
-  // "Sending…", while it is.
-  const [askingBackChosen, setAskingBack] = useState<boolean | null>(null);
-  const askingBack = askingBackChosen ?? questionBackOut;
   const [definition, setDefinition] = useState<SelectedWords | null>(null);
   // The hand-on write of an open ask, which the menu's Hand this question to… makes. Inside an
   // Inbox it is the Inbox's write of the ask (`AskHandOnWritesContext`), as `AskHandOn`'s is: the
@@ -140,37 +155,55 @@ export function useAskCardMenu({
   const handOnHeld = useHeldThroughAnswer(handOn.pending);
   const isOpen = displayedAsk.state === "open";
   const declinable = isOpen && displayedAsk.kind === "question";
-  const startAskBack = () => {
-    setQuestionChoice(false);
-    setAskingBack(true);
-  };
-  const stopAskingBack = () => {
-    if (!askingBack) return false;
-    setAskingBack(false);
-    return true;
-  };
-  // A press of the line's own Ask back (`AskBody`'s `questionSends`) sends the box as it stands
-  // and keeps the box answering, so the question back it puts out is not read as one from
-  // elsewhere: the action stays Answer, and the pressed Ask back, which holds the focus, stays on
-  // the line and says "Sending…" while the write is out.
-  const sendAskBack = () => {
-    setAskingBack(false);
+  const offersOptions = isApproval || (displayedAsk.options ?? []).length > 0;
+  // While nothing is picked, the form's hold (`pickHeld`) keeps the action at Answer, never an
+  // implicit Ask back that sends the box in one press: over words whose pick the card cannot know,
+  // until the reader picks or edits, and on an ask whose answer landed, until the card leaves or
+  // the Inbox adopts its read after that answer. A question back out - a kept one's Retry, or the
+  // Inbox's of a card drawn before this one - reads "Sending…" on the action only where this rule
+  // makes the action Ask back, where nothing is picked (`questionBackOut`, below); `b` and the
+  // menu's Ask back leave the action as it was, over a pick or on an ask with no options.
+  const asksBack =
+    !(approvalControls && isApproval) &&
+    isOpen &&
+    !changing &&
+    offersOptions &&
+    selected.length === 0 &&
+    !otherSelected &&
+    !answerOut &&
+    !pickHeld;
+  // `b` and the menu's Ask back: what the box holds goes as a question back now, through the
+  // action's own send. An empty box is refused as the action refuses it, and a picture pasted
+  // into the box holds it as the card's send key is held (`uploading`): a question back sent
+  // before the upload lands goes without the picture; and while the form holds its sends
+  // (`refusing`) nothing goes. The menu item names those refusals, so the menu never runs it; `b`
+  // answers an empty box through the reason the host draws under the box (`askBackRefused`), and
+  // says nothing of an upload, which the line under the box already says.
+  const askBackNow = () => {
+    if (refusing || uploading) return;
+    if (clarificationRefusal !== null) {
+      askBackRefused?.();
+      return;
+    }
+    // An offered choice stays until the question lands, so its focused button hands focus on then.
     sendClarification();
   };
-  useEffect(() => {
-    if (askingBackChosen === true) answerFieldRef.current?.textarea()?.focus();
-  }, [askingBackChosen, answerFieldRef]);
-  useEffect(() => {
-    if (clarification.isSuccess) setAskingBack(false);
-  }, [clarification.isSuccess]);
+  // A press of the line's own Ask back (`AskBody`'s `questionSends`) sends the box as it stands,
+  // through the same send: the action stays as it was, and the pressed Ask back, which holds the
+  // focus, stays on the line and says "Sending…" while the write is out. Its own refusal and hold
+  // (`RefusableButton`) answer an empty box, a picture still uploading and a held form.
+  const sendAskBack = () => {
+    sendClarification();
+  };
   // Whether the action sends a question back, read as the form's held values are (`held` in
   // `useAskAnswerForm`): while the form refuses, as the press found it, recorded while rendering
   // in the first render that refuses. A question back that lands turns the action back into
-  // Answer, which stays refused rather than `disabled` until the form stops refusing.
+  // Answer where an option is picked, which stays refused rather than `disabled` until the form
+  // stops refusing.
   const [heldAskingBack, setHeldAskingBack] = useState<boolean | null>(null);
-  const pressAskedBack = refusedWhileOut ? (heldAskingBack ?? askingBack) : null;
+  const pressAskedBack = refusedWhileOut ? (heldAskingBack ?? asksBack) : null;
   if (pressAskedBack !== heldAskingBack) setHeldAskingBack(pressAskedBack);
-  const sendsQuestionBack = pressAskedBack ?? askingBack;
+  const sendsQuestionBack = pressAskedBack ?? asksBack;
   /** The words the reader selected in the body, outside any field: the card's `q` applies over
    *  them (`hasSelection`) and quotes them. */
   const wordsInCard = () => {
@@ -225,7 +258,7 @@ export function useAskCardMenu({
     root === null || (!isOpen && !changing)
       ? null
       : {
-          askBack: isOpen ? startAskBack : undefined,
+          askBack: isOpen ? askBackNow : undefined,
           canDefine,
           decline: declinable ? () => setDeclineOpen(true) : undefined,
           define,
@@ -237,12 +270,12 @@ export function useAskCardMenu({
           send: () => {
             if (!uploading) formRef.current?.requestSubmit();
           },
-          stopAskingBack,
           toggleOriginal: rewriting.toggleOriginal,
         };
   // The menu in the shortcut help's order: what the reader does with the question, the way out
   // of it, and last Define, which acts on words they select. An approval request is not
-  // rewritten and cannot be declined.
+  // rewritten and cannot be declined. Ask back is offered wherever the action reads Answer, and
+  // never where the action already asks back, which would be the same send twice.
   const menuGroups: SplitButtonItem[][] = !isOpen
     ? []
     : [
@@ -258,14 +291,21 @@ export function useAskCardMenu({
                   run: rewriting.start,
                 },
               ]),
-          askingBack
-            ? {
-                hotkey: "Esc",
-                id: "ask-back",
-                label: ASK_MENU_WORDS.answer_instead,
-                run: stopAskingBack,
-              }
-            : { hotkey: "b", id: "ask-back", label: ASK_MENU_WORDS.ask_back, run: startAskBack },
+          ...(asksBack
+            ? []
+            : [
+                {
+                  hotkey: "b",
+                  id: "ask-back",
+                  label: ASK_MENU_WORDS.ask_back,
+                  refused: refusing
+                    ? ASK_MENU_WORDS.ask_back_held
+                    : uploading
+                      ? ASK_MENU_WORDS.ask_back_uploading
+                      : (clarificationRefusal ?? undefined),
+                  run: askBackNow,
+                },
+              ]),
           {
             hotkey: "a",
             id: "hand-on",
@@ -294,11 +334,11 @@ export function useAskCardMenu({
           },
         ],
       ];
-  const actionLabel = askingBack ? ASK_FORM_WORDS.ask_back : ASK_FORM_WORDS.answer;
+  const actionLabel = asksBack ? ASK_FORM_WORDS.ask_back : ASK_FORM_WORDS.answer;
   // Answer says "Answering…" only while its write is out, as the body's other sends do
   // (`answerOut`, `useAskAnswerForm`): an Inbox's hold of the answer before its write keeps the
   // label standing.
-  const actionBusy = askingBack
+  const actionBusy = asksBack
     ? questionBackOut
       ? ASK_FORM_WORDS.sending
       : uploading
@@ -312,7 +352,7 @@ export function useAskCardMenu({
   const actionRefusal = sendsQuestionBack ? clarificationRefusal : answerRefusal;
   // The answer's press is the one the browser's timings name (`usePressCapture`); Ask back's is
   // a question back, which they do not time.
-  const actionMark = askingBack
+  const actionMark = asksBack
     ? undefined
     : { "data-dd-action-name": TIMING_ACTION.askAnswer, "data-timing-submit": "" };
   const splitButton = ({
@@ -386,13 +426,12 @@ export function useAskCardMenu({
   return {
     actions,
     actionsRef,
-    askingBack,
+    asksBack,
     define: () => (canDefine() ? define : undefined),
     declineControl,
     handOn,
     overlays,
     sendAskBack,
     splitButton,
-    stopAskingBack,
   };
 }

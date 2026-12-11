@@ -218,7 +218,7 @@ const SURFACES: readonly Surface[] = [
     question: "Which orders work for the next batch?",
     async open(page, seed) {
       await wide(page);
-      await page.goto("/?type=reply");
+      await page.goto("/?type=question");
       await inboxRow(page, replyRowId(seed.records.thread)).locator("time").first().click();
       return ask(inboxPane(page).locator('[data-inbox-thread-body="ask"]'), seed.records.thread);
     },
@@ -454,8 +454,12 @@ test("each surface draws the ask with the one ask body", async ({ page }) => {
         other,
         body.locator(ANSWER),
         ...(surface.changing ? [] : [button(body, "Decline to answer")]),
-        button(body, surface.changing ? "Cancel" : "Ask back"),
-        button(body, surface.changing ? "Save answer" : "Answer"),
+        // Every surface's ask offers options and none is picked, so its action asks back in one
+        // press and the line draws no second Ask back; a change of a recorded answer is saved or
+        // cancelled alone.
+        ...(surface.changing ? [button(body, "Cancel")] : []),
+        button(body, surface.changing ? "Save answer" : "Ask back"),
+        // The split button's chevron, whose menu holds the hand-on and Define.
         ...(surface.changing ? [] : [button(body, "More actions")]),
       ]);
 
@@ -594,7 +598,7 @@ const LINE_SURFACES: readonly LineSurface[] = [
     ownRecord: true,
     async open(page, seed) {
       if (hasReadingPane(page)) await wide(page);
-      await page.goto("/?type=reply");
+      await page.goto("/?type=question");
       await selectRow(page, replyRowId(seed.records.thread));
       return {
         asker: seed.plannerName,
@@ -1799,7 +1803,7 @@ async function collectInventory(page: Page, data: AskTodaySeed): Promise<Invento
   }
   await measure("reading pane");
 
-  await page.goto("/?type=reply");
+  await page.goto("/?type=question");
   await inboxRow(page, replyRowId(seeded.thread)).locator("time").first().click();
   const thread = ask(inboxPane(page).locator('[data-inbox-thread-body="ask"]'), seeded.thread);
   await thread.getByText(ASK_TODAY.reply, { exact: true }).waitFor({ state: "visible" });

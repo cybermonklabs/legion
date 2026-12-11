@@ -1340,10 +1340,10 @@ test("the person's note survives a refused Approve: the field holds Dispatch's r
       .locator(`[data-margin-item="${tree.asks.card}"]`)
       .getByTestId(`ask-${tree.asks.card}`);
     const note = "I read each statement, and I approve it.";
-    await card.getByLabel("Reason", { exact: true }).fill(note);
-    // The card's own Approve sends the note with it (dispatch://INFRA-6758; the design's 9.2
-    // row 10d): an approval's box is labelled Reason until a pick needs one, Reason (required)
-    // then.
+    await card.getByLabel("Note (optional)", { exact: true }).fill(note);
+    // The card's own Approve sends the note with it (the design's 9.2 row 10d): an approval's box
+    // is named Note (optional), as its placeholder reads, until a pick needs a reason, and Reason
+    // (required) then.
     await card.getByRole("button", { exact: true, name: "Approve" }).click();
 
     for (const each of [card, margin]) {

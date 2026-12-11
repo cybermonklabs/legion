@@ -144,10 +144,9 @@ async function openIssueAndInbox(
 /** The block hosts the open, answerable card. */
 async function expectOpenDecision(decision: Locator): Promise<void> {
   await expect(decision.getByRole("radio", { name: "Ship Release it" })).toBeVisible();
-  await expect(decision.getByRole("textbox", { name: "Your answer" })).toBeVisible();
+  await expect(decision.getByRole("textbox", { name: "Ask a question back" })).toBeVisible();
   // A settled block says how it closed in words; the card draws no badge of its own, and a
-  // block's own frame has no card head to name a state (CR-1 and CR-3 of
-  // dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be).
+  // block's own frame has no card head to name a state.
   await expect(decision).not.toContainText("Withdrawn");
 }
 
@@ -164,7 +163,7 @@ async function expectWithdrawn(
   // The server's reason repeats the sentence, so the card does not show it.
   await expect(decision).not.toContainText("Withdrawn by the close of");
   await expect(decision.getByRole("radio")).toHaveCount(0);
-  await expect(decision.getByRole("textbox", { name: "Your answer" })).toHaveCount(0);
+  await expect(decision.locator("[data-ask-answer]")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Awaiting approval" })).toHaveCount(0);
   // The close takes every one of the issue's questions out of the Inbox. From 1280 px the
   // reading column is showing one of them, and a row the reader is reading is held where they

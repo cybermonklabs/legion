@@ -1588,11 +1588,12 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       // (`ask-body/DeclineControl.tsx`): below 768 px it is its mark alone, so its words are
       // its tooltip here.
       "Decline to answer",
-      // Ask back and Answer are `RefusableButton`s, which carry a refusal as their `title`
-      // outside `NoTooltips`. They stand at the right end of the box's one line of controls,
-      // which the card draws under the whole thread, after Decline to answer (CR-8).
+      // The split button's action - Ask back, as no option is picked - is a `RefusableButton`,
+      // which carries its refusal of the empty box as its `title` outside `NoTooltips`, and the
+      // line draws no second Ask back. It stands at the right end of the box's one line of
+      // controls, which the card draws under the whole thread, after Decline to answer (CR-8),
+      // followed by its chevron.
       "Write something first.",
-      "Pick an option or write an answer.",
       "More actions",
     ],
   ],
@@ -1607,10 +1608,9 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       RUNNING_READING,
       localTime("2026-10-08T00:00:00Z"),
       // The card's box and its sends stand in place: Approve and Request changes answer the
-      // request, and the note they carry is the card's one box, with no reply box beside it
-      // (step 9's review, fix 6). The quiet "Reply" beside them sends that note as a plain
-      // reply, and refuses an empty box as every other send does, which is its
-      // `RefusableButton`'s title outside `NoTooltips` (INFRA-6758's architect, 2026-12-03).
+      // request, and the note they carry is the card's one box, with no reply box beside it. The
+      // quiet "Reply" beside them sends that note as a plain reply, and refuses an empty box as
+      // every other send does, which is its `RefusableButton`'s title outside `NoTooltips`.
       "Write something first.",
       "More actions",
     ],
@@ -1641,7 +1641,7 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
   [mountNamed("DefinePopover, a meaning with its links and the asking agent's answer"), []],
   [
     mountNamed("DefinePopover, words Dispatch gave no meaning for, and words it refused to define"),
-    [DEFINE_FAILURE, DEFINE_REFUSAL],
+    [],
   ],
   // The priorities' line draws each priority as its chip (`PriorityChip`), which carries the
   // whole title as its `title`, and says so of one inherited from an issue above; while the
@@ -2812,7 +2812,7 @@ test("inside NoTooltips no shared control sets a title", async () => {
       mountNamed("AskCard, an open blocking question with its session's handles open"),
       (view) => [
         scope(view).getByRole("button", { expanded: true, name: /^More for/ }),
-        scope(view).getByRole("button", { name: "Answer" }),
+        scope(view).getByRole("button", { name: "Ask back" }),
       ],
     ],
     [
@@ -3101,8 +3101,10 @@ test("inside NoTooltips a fact that only a title held is drawn", async () => {
     }
   );
 
-  // Define, which `main` does not have, draws why Dispatch gave no meaning for the words, or
-  // refused to define them, under what it says of them, where a `title` holds it today.
+  // Inside `NoTooltips`, Define draws why Dispatch gave no meaning for the words, or refused to
+  // define them, as text under what it says of them. It carries no title outside `NoTooltips`
+  // either (`MAIN_TITLES` above), and `DefinePopover.test.tsx` reads the reason with tooltips on
+  // and off.
   await readDrawn(
     mountNamed("DefinePopover, words Dispatch gave no meaning for, and words it refused to define"),
     "inside",

@@ -10,6 +10,7 @@
  * selection and the row itself all ask the same questions of whichever row they hold.
  */
 
+import type { InboxThreadKind } from "@legion/contracts";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 
 import type {
@@ -17,6 +18,7 @@ import type {
   ApprovalGateLine,
   AskUrgency,
   InboxRow,
+  InboxThreadType,
   MyAnswerRow,
   MyReplyRow,
   OpenAskOwner,
@@ -53,18 +55,14 @@ export type InboxListRow =
   | { kind: "ask"; ask: InboxRow }
   | { kind: "thread"; thread: MyReplyRow };
 
-/** What kind of row this is, as the Type filter, the Type grouping and the row's own icon name
- *  it: the three shapes an ask comes in, and the two a thread does. */
-export const INBOX_ROW_TYPES = ["question", "decision", "approval", "reply", "agent"] as const;
-export type InboxRowType = (typeof INBOX_ROW_TYPES)[number];
-
 /** The row's identity, and exactly what `?item=` carries: an ask by its own id, an answered ask
  *  by its ask's, a thread by its kind and its thread id, so an ask and a thread can never collide
- *  in the address. */
+ *  in the address. A thread's is its kind whatever type it is drawn as, which is the id the
+ *  dismiss route names it by (`INBOX_DISMISS_ROW_PREFIXES`). */
 export function rowId(row: InboxListRow): string {
   if (row.kind === "ask") return row.ask.id;
   if (row.kind === "answered") return row.answered.id;
-  return `${rowType(row)}:${row.thread.thread_id}`;
+  return `${threadKind(row.thread)}:${row.thread.thread_id}`;
 }
 
 /** When the row last had something written in it: the thread's own reply, or the ask's newest
@@ -167,9 +165,8 @@ export function askWaitingOnPerson(ask: { readonly waiting_on_person?: string })
  * something this module could look up: the Inbox has it already, and a helper that read it again
  * would be a second answer to the same question. An answered ask in Done counts as the reader's
  * own too, as a thread does, so the Assignee filter's default, "You", keeps every ask the reader
- * answered, whoever it waits on now (the panels design v5, 6.8, after INFRA-6758's architect,
- * dispatch://INFRA-6758/comment/0b965381-062d-4efe-993b-89451a89f2e0): 6.3 keeps every such ask
- * in Done for good, and Answered by you listed it with no filter.
+ * answered, whoever it waits on now (the panels design v5, 6.8): 6.3 keeps every such ask in Done
+ * for good, and Answered by you listed it with no filter.
  */
 export function rowAssignee(row: InboxListRow, viewer: string): string | null {
   if (row.kind === "thread" || row.kind === "answered") return viewer;
@@ -192,12 +189,16 @@ export function rowAssignees(row: InboxListRow, viewer: string): readonly (strin
   return waitsOn === holder ? [holder] : [holder, waitsOn];
 }
 
-/** What kind of row this is. An ask is a decision when it was written as a document's typed
- *  block, an approval when it is a document review, and a question otherwise - today's
- *  `askKind` rule, which named the row's badge before it named its icon. An answered ask is read
- *  off the kind and the block its answers name, by the same rule. */
-export function rowType(row: InboxListRow): InboxRowType {
-  if (row.kind === "thread") return row.thread.kind === "agent" ? "agent" : "reply";
+/** What type of row this is, as the Type filter, the Type grouping and the row's own icon name
+ *  it (`INBOX_THREAD_TYPES`): the type of the item the row starts from. An ask is a decision when
+ *  it was written as a document's typed block, an approval when it is a document review, and a
+ *  question otherwise - today's `askKind` rule, which named the row's badge before it named its
+ *  icon. A thread takes the type of the item it starts from (`threadType`): an ask's thread its
+ *  ask's, else a comment thread, an issue message thread or a message the reader sent an agent
+ *  session. An answered ask is read off the kind and the block its answers name, by the ask's
+ *  rule. */
+export function rowType(row: InboxListRow): InboxThreadType {
+  if (row.kind === "thread") return threadType(row.thread);
   if (row.kind === "answered") {
     const [newest] = row.answered.entries;
     if (newest.ask_kind === "approval") return "approval";
@@ -205,6 +206,23 @@ export function rowType(row: InboxListRow): InboxRowType {
   }
   if (isDecisionAsk(row.ask)) return "decision";
   return row.ask.kind === "approval" ? "approval" : "question";
+}
+
+/** The type of the item `thread` starts from: an ask's thread the type of its ask, which the
+ *  thread read works out by the rule above (`ask_type`) and which reads as a question where a
+ *  server sends none, a comment thread or an issue message thread its kind, and a message the
+ *  reader sent a session `agent`. */
+export function threadType(thread: MyReplyRow): InboxThreadType {
+  const row = inboxThreadRow(thread);
+  if (row.kind === "agent") return "agent";
+  if (row.kind === "ask") return row.ask_type ?? "question";
+  return row.kind === "message" ? "message" : "comment";
+}
+
+/** The kind of row `thread` is, as the routes by kind name it: an Agent row, or a Reply row of
+ *  any other type. */
+export function threadKind(thread: MyReplyRow): InboxThreadKind {
+  return thread.kind === "agent" ? "agent" : "reply";
 }
 
 /** The issue or project document a thread belongs to, or null for an Agent row, which belongs

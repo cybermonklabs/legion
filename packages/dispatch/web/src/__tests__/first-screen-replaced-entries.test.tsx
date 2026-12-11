@@ -562,7 +562,7 @@ test("on today's page an item's link under another issue's key, its read answeri
   );
 });
 
-test("a load of the old Replies address times the Inbox's Reply rows from the load", async () => {
+test("a load of the old Replies address times the Inbox's Comment and Message rows from the load", async () => {
   await onTimedShell(
     "/replies",
     async ({ mark, paint, startView }) => {
@@ -571,7 +571,7 @@ test("a load of the old Replies address times the Inbox's Reply rows from the lo
       // (`?item=`), so the address is read by the parts the redirect writes.
       const address = new URL(location.href);
       expect(address.pathname).toBe("/");
-      expect(address.searchParams.get("type")).toBe("reply");
+      expect(address.searchParams.get("type")).toBe("comment,message");
       expect(startView).toHaveBeenLastCalledWith("/");
       expect(firstScreenMarks(mark)).toEqual([]);
 

@@ -98,7 +98,7 @@ const dispatch: ShotSet<DispatchWorkspace> = {
     },
     {
       id: "ask-card",
-      alt: "An ask card in the Inbox drawer, its row opened: the question, its two options and Other, the answer field, and Answer.",
+      alt: "An ask card in the Inbox drawer, its row opened: the question, its two options and Other, a box for a question back, and Ask back.",
       route: "/projects/CORE/issues",
       viewport: "desktop",
       // The drawer opens one row at a time as its question's card, and the other rows stay short

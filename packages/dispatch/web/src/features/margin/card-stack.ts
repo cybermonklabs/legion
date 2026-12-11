@@ -3,6 +3,7 @@ import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "
 import { flushSync } from "react-dom";
 
 import { EDITOR_SELECTOR } from "../doc/editor-attributes";
+import { usePlacementReports } from "./margin-context";
 import type { MarkPlacement } from "./useMarginItems";
 
 /** The room between two cards one region of the margin stacks, in pixels. */
@@ -103,15 +104,16 @@ interface MeasuredAnchor {
  * the element's outermost ancestor-or-self that a fold hides (`foldAnchor`), so that no box read
  * lays out what a fold hides.
  *
- * A placement pass runs after every commit. While the region is drawn, it reads the margin's
- * scrollport origin, or the region's own top when there is no scrollport. Inside a document
- * editor, the effective anchor is read again only when that element, its editor or its reported
- * `pos`/`top` changes. Opening or closing a fold can change the effective anchor, invalidating its
- * cached offset even when the report stays equal. A changed reported `top` also invalidates the
- * offset when a fold hides or reveals the element itself. Otherwise the pass keeps the anchor's
- * offset inside the editor and adds the editor's current top. Moving the editor or the box that
- * supplies the origin still moves the card. The cached offset keeps a remote character to at
- * most one block box read per card (R3).
+ * A placement pass runs after every commit and at each editor placement report, including a
+ * report that keeps the margin's placements unchanged. While the region is drawn, it reads the
+ * margin's scrollport origin, or the region's own top when there is no scrollport. Inside a
+ * document editor, the effective anchor is read again only when that element, its editor or its
+ * reported `pos`/`top` changes. Opening or closing a fold can change the effective anchor,
+ * invalidating its cached offset even when the report stays equal. A changed reported `top` also
+ * invalidates the offset when a fold hides or reveals the element itself. Otherwise the pass
+ * keeps the anchor's offset inside the editor and adds the editor's current top. Moving the
+ * editor or the box that supplies the origin still moves the card. The cached offset keeps a
+ * remote character to at most one block box read per card (R3).
  *
  * Existing cards keep their last drawn heights during a placement pass: Markdown layout effects
  * can replace portal text before a nested commit restores it, so that pass can see intermediate
@@ -129,6 +131,7 @@ export function useCardStack<Card>(
   elementOf: (card: Card) => HTMLElement | null
 ): CardStack {
   const region = useRef<HTMLElement | null>(null);
+  const listenToReports = usePlacementReports();
   const boxes = useRef(new Map<string, HTMLDivElement>());
   const heights = useRef(new Map<string, number>());
   const wanted = useRef(new Map<string, number | undefined>());
@@ -155,7 +158,8 @@ export function useCardStack<Card>(
     });
     setHeight(Math.max(bottom, room.current));
   }, []);
-  useLayoutEffect(() => {
+  const place = useRef(() => {});
+  const placeCards = () => {
     const next = new Map<string, number | undefined>();
     const nextAnchors = new Map<string, MeasuredAnchor>();
     let changed = false;
@@ -222,7 +226,12 @@ export function useCardStack<Card>(
     for (const key of refs.current.keys()) {
       if (!wanted.current.has(key)) refs.current.delete(key);
     }
+  };
+  useLayoutEffect(() => {
+    place.current = placeCards;
+    place.current();
   });
+  useLayoutEffect(() => listenToReports(() => place.current()), [listenToReports]);
   useLayoutEffect(() => {
     const sizes = new ResizeObserver(() => {
       let changed = false;

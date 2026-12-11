@@ -16,9 +16,9 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import { dismissedThreadsQuery, inboxThreadsQuery } from "../../api/queries";
+import { dismissedThreadsQuery, inboxThreadsQuery, whoAmIQuery } from "../../api/queries";
 import type { MyReplyRow } from "../../api/types";
-import { useIsHuman } from "../../hooks/useIsHuman";
+import { isHuman } from "../../hooks/useIsHuman";
 import type { InboxShow } from "../refs/routes";
 import type { InboxListRow } from "./list-row";
 import { useMotionHold } from "./motion-hold";
@@ -36,12 +36,13 @@ export interface InboxThreadRows {
    *  **Select all** dismiss both carry. */
   readonly asOf: string | undefined;
   /** Whether `rows` are the answer of the read they come from: false while that read is out, was
-   *  refused with no answer before it, or is not asked (until the sign-in read says the reader is
-   *  a person), so nothing counted over them stands for a list not read yet. A count over them is
-   *  drawn only once that read has answered. In the Dismissed view the read is the pages read so
-   *  far, which are the rows the list holds and a filter narrows: it has answered once its first
-   *  page is in, and a count counts those pages while **Show more** has more to read. A list
-   *  narrowed to asks lists no thread whatever the read says, so its none is the answer. */
+   *  refused with no answer before it, or is not asked yet (until the sign-in read answers), so
+   *  nothing counted over them stands for a list not read yet. A count over them is drawn only
+   *  once that read has answered. In the Dismissed view the read is the pages read so far, which
+   *  are the rows the list holds and a filter narrows: it has answered once its first page is in,
+   *  and a count counts those pages while **Show more** has more to read. A list narrowed to asks
+   *  lists no thread whatever the read says, and a sign-in that is no person is asked for none
+   *  once the sign-in read says so, so for either one none is the answer. */
   readonly answered: boolean;
   /** Whether the adopted completed read was refused, so the list says so with `retry`, staying
    *  true while a retry is in flight until a new outcome is adopted. */
@@ -186,9 +187,9 @@ function useFetchRefusal(hash: string): boolean {
  * The reader's own threads as Inbox rows: the unpaged read of their Inbox, the paged read of what
  * they have dismissed out of it, and the pointer hold over whichever is showing.
  *
- * Threads leave through explicit dismissal or the reader's own answer or reply, never through
- * reading alone. Dismissed pages keep their snapshot and cursor; near-end scrolling and Show
- * more read the next page.
+ * Threads leave through explicit dismissal or the reader's own answer, review or decline of
+ * their ask, never through reading or replying alone. Dismissed pages keep their snapshot and
+ * cursor; near-end scrolling and Show more read the next page.
  */
 export function useInboxThreadRows({
   asksOnly,
@@ -210,7 +211,8 @@ export function useInboxThreadRows({
   // The reader's own threads, in one unpaged read. The route needs the `person` scope, which a
   // signed-in browser holds, so the list only asks once the sign-in read says the principal is a
   // user; neither read is made for the view that is not showing.
-  const human = useIsHuman();
+  const principal = useQuery(whoAmIQuery()).data;
+  const human = isHuman(principal);
   const threads = useQuery({
     ...inboxThreadsQuery(),
     enabled: human && !asksOnly && show === "inbox",
@@ -265,7 +267,7 @@ export function useInboxThreadRows({
   );
   return {
     adopting: read !== adoptedRows || outcome !== shownOutcome,
-    answered: asksOnly || shownRows !== undefined,
+    answered: asksOnly || (principal !== undefined && !human) || shownRows !== undefined,
     failed: reads && shownOutcome?.refused === true,
     // The mark of the read these rows came from: the Dismissed view's is its first page's, the
     // one snapshot its cursor walks on from.
