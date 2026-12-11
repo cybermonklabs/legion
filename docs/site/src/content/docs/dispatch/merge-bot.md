@@ -29,8 +29,10 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   Names are trimmed, lowercased, unique and present in `DISPATCH_MERGE_WINDOW_REPOS`.
   An omitted repository is off. A blank setting leaves every repository off.
 - `DISPATCH_MERGE_BOT_GROUP_SIZES` accepts `owner/name=N` for each enabled repository.
-  N is a whole number from 1 through 2147483647, both included. A blank setting is valid only when
-  every repository is off. The bot takes at most N compatible ready heads in delivery-rank order.
+  N is a whole number from 1 through 2147483647, both included; stage and land require N at most
+  64, matching the staging worker. An oversized stage or land setting refuses startup without
+  echoing its value. A blank setting is valid only when every repository is off. The bot takes
+  at most N compatible ready heads in delivery-rank order.
 - `DISPATCH_MERGE_BOT_RETRY_RECORD` is off unless explicitly set to `on`.
   Off reads no flaky-test confirmation and admits no flaky-test retry. The row describes its activation
   prerequisite and the refusal for an invalid value.
