@@ -127,7 +127,7 @@ def go_test_part(name, of, args, data = None, **kwargs):
     else:
         go_test(data = data, **common)
 
-def go_vet_darwin(name, data = [], tags = []):
+def go_vet_darwin(name, data = [], tags = [], reuse_tag_cache = False):
     """The darwin vet of the Go module whose root is this package.
 
     One GOOS=darwin GOARCH=arm64 go vet for each tag set .github/scripts/go_build_tags.py reads
@@ -136,13 +136,23 @@ def go_vet_darwin(name, data = [], tags = []):
     and the module files it binds, which choose the toolchain and each module's version) and the
     trees of the other modules this one imports through go.work.
 
+    With reuse_tag_cache, go-vet.sh removes only vet's no-effect tags flag from the tool handshake.
+    Otherwise cmd/go forwards that flag and splits identical-input vet actions by configuration.
+
     Args:
       name: the target's name.
       data: the trees of the other modules the module imports.
       tags: tags beside no-sandbox and requires-network (exclusive, where a unit runs it alone).
+      reuse_tag_cache: use go-vet.sh to omit vet's forwarded no-effect tags flag, allowing Go's
+        native vet cache to reuse identical-input actions across configurations.
     """
     directory = native.package_name()
     root = "../" * (directory.count("/") + 1)
+    vet = root + ".github/scripts/go-vet.sh" if reuse_tag_cache else "go vet"
+    adapter_data = [
+        "//.github/scripts:go-vet.sh",
+        "//.github/scripts:go-vettool.sh",
+    ] if reuse_tag_cache else []
     step_test(
         name = name,
         timeout = "long",
@@ -153,13 +163,13 @@ def go_vet_darwin(name, data = [], tags = []):
             "-c",
             "flags=$$(python3 " + root + ".github/scripts/go_build_tags.py . darwin arm64); " +
             "while IFS= read -r flag; do echo \"Vetting for darwin with $$flag\"; " +
-            "GOOS=darwin GOARCH=arm64 go vet \"$$flag\" ./...; done <<< \"$$flags\"",
+            "GOOS=darwin GOARCH=arm64 " + vet + " \"$$flag\" ./...; done <<< \"$$flags\"",
         ],
         data = [
             ":tree",
             "//.github/scripts:go_build_tags.py",
             "//:go_work",
-        ] + data,
+        ] + adapter_data + data,
         directory = directory,
         tags = tags + [
             "no-sandbox",

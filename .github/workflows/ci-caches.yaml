@@ -564,7 +564,7 @@ jobs:
           GOCACHE: ${{ runner.temp }}/go-build-darwin
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-darwin-vet-working-set"
 
-      # envoy-go-build's vet, env and script, so the entry holds each tag set it vets.
+      # The same entry point as envoy-go-build keeps the native vet action identities identical.
       - name: Vet the envoy module for darwin, as envoy-go-build does
         env:
           GOCACHE: ${{ runner.temp }}/go-build-darwin
@@ -572,7 +572,7 @@ jobs:
           flags=$(python3 ../../.github/scripts/go_build_tags.py . darwin arm64)
           while IFS= read -r flag; do
             echo "Vetting for darwin with $flag"
-            GOOS=darwin GOARCH=arm64 go vet "$flag" ./...
+            GOOS=darwin GOARCH=arm64 ../../.github/scripts/go-vet.sh "$flag" ./...
           done <<< "$flags"
         working-directory: packages/envoy
 

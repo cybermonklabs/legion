@@ -1103,9 +1103,13 @@ step_test(
 
 # Job envoy-go-build: its step "Vet envoy for darwin, its tagged tests included"
 # (.github/workflows/ci-job-envoy-go-build.yaml), as the step runs it (bazel/go/defs.bzl,
-# go_vet_darwin). The unit passes the step's own GOCACHE (--test_env=GOCACHE).
+# go_vet_darwin). The adapter lets Go reuse identical-input vet actions across tag configurations.
+# The unit passes the step's own GOCACHE (--test_env=GOCACHE).
 # keep
-go_vet_darwin(name = "go_vet_darwin")
+go_vet_darwin(
+    name = "go_vet_darwin",
+    reuse_tag_cache = True,
+)
 
 # The Go server's binaries the Dispatch browser suite runs (dispatch-browser.yaml's binaries job
 # builds them for the legs, and the multiprocess and embedder jobs build the server), and the

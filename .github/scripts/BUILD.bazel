@@ -616,6 +616,19 @@ harness_test(
     ],
 )
 
+# Job test: Envoy's vet entry point, the native tool protocol, and Go's cross-tag action reuse.
+harness_test(
+    name = "go_vet_test",
+    src = "go-vet.test.sh",
+    data = [
+        "go-vet.sh",
+        "go-vettool.sh",
+        "go_build_tags.py",
+        "test-lib.sh",
+        "//bazel/go:defs.bzl",
+    ],
+)
+
 # Job test: ci-ok's verdict. A case reads every workflow of this repository, and the cases
 # of the jobs split into legs read ci-ok's classes off ci.yaml through ci-ok-classes.sh; one case
 # evaluates the verdict step's EVENT with ci_router_outputs.py --verdict-event.
@@ -1328,6 +1341,8 @@ exports_files(
         "go-cpu-runner.py",
         "go-release-notices.sh",
         "go-tagged-tests.sh",
+        "go-vet.sh",
+        "go-vettool.sh",
         "go_build_tags.py",
         "go_legs.py",
         "harness-pool.sh",
