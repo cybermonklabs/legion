@@ -323,6 +323,7 @@ go_test(
         "own_text_link_whole_find_test.go",
         "page_drop_test.go",
         "page_update_check_bench_test.go",
+        "page_update_check_collected_test.go",
         "page_update_check_test.go",
         "page_update_parking_test.go",
         "panicked_fork_test.go",
