@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -209,6 +210,9 @@ func (sites *refusalSites) logWroteNothing(logger *slog.Logger, stack *[refusalD
 		if !more {
 			break
 		}
+	}
+	if os.Getenv("LEGION_S0_AUDIT_TEE") == "1" {
+		_, _ = fmt.Fprintf(os.Stderr, "AUDIT_TEE_WARN: a read-write transaction committed without writing; stack=%q\n", text.String())
 	}
 	logger.Warn("legion: a read-write transaction committed without writing; a candidate for a read-only transaction or a read before its write",
 		"stack", text.String())

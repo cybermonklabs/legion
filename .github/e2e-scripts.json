@@ -386,6 +386,14 @@
       "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, bun (after bun install), awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/forward-count-control.sh; the CI pgvector service is the server it needs, its role creates Dispatch and each daemon database there, it builds and starts Dispatch, three daemons and its own GitHub stand-in, it runs the count program under bun, and it reaches no outside service; a run takes ten to twenty-five minutes",
       "jj": true
     },
+    {"script":"infra-8409-shard-cmd.sh","go_version_file":"packages/daemon/go.mod","apt":["tmux"],"bun":true,"omp":true,"evidence_variable":"","timeout_minutes":45,"why_hosted":"Scratch audit of daemon command tests with a planted warning control.","dispatch_only":true,"jj":true},
+    {"script":"infra-8409-shard-store.sh","go_version_file":"packages/daemon/go.mod","apt":["tmux"],"bun":true,"omp":true,"evidence_variable":"","timeout_minutes":45,"why_hosted":"Scratch audit of daemon store tests with a planted warning control.","dispatch_only":true,"jj":true},
+    {"script":"infra-8409-shard-textcheck.sh","go_version_file":"packages/daemon/go.mod","apt":["tmux"],"bun":true,"omp":true,"evidence_variable":"","timeout_minutes":45,"why_hosted":"Scratch audit of the textcheck warning control.","dispatch_only":true,"jj":true},
+    {"script":"infra-8409-shard-failures.sh","go_version_file":"packages/daemon/go.mod","apt":["tmux"],"bun":true,"omp":true,"evidence_variable":"","timeout_minutes":45,"why_hosted":"Scratch audit of the four previously failing package suites.","dispatch_only":true,"jj":true},
+    {"script":"infra-8409-shard-daemon-0.sh","go_version_file":"packages/daemon/go.mod","apt":["tmux"],"bun":true,"omp":true,"evidence_variable":"","timeout_minutes":45,"why_hosted":"Scratch audit of daemon tests, partition zero.","dispatch_only":true,"jj":true},
+    {"script":"infra-8409-shard-daemon-1.sh","go_version_file":"packages/daemon/go.mod","apt":["tmux"],"bun":true,"omp":true,"evidence_variable":"","timeout_minutes":45,"why_hosted":"Scratch audit of daemon tests, partition one.","dispatch_only":true,"jj":true},
+    {"script":"infra-8409-shard-daemon-2.sh","go_version_file":"packages/daemon/go.mod","apt":["tmux"],"bun":true,"omp":true,"evidence_variable":"","timeout_minutes":45,"why_hosted":"Scratch audit of daemon tests, partition two.","dispatch_only":true,"jj":true},
+    {"script":"infra-8409-shard-daemon-3.sh","go_version_file":"packages/daemon/go.mod","apt":["tmux"],"bun":true,"omp":true,"evidence_variable":"","timeout_minutes":45,"why_hosted":"Scratch audit of daemon tests, partition three.","dispatch_only":true,"jj":true},
     {
       "script": "stage1-skeleton.sh",
       "go_version_file": "packages/daemon/go.mod",
