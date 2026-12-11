@@ -6,7 +6,9 @@ body: |-
   Attribution move events include the actual deciding input as reason text on both affected
   issues, including why a pull request is credited to nobody. Quoted trailer literals preserve
   control characters in stored events and readable logs. Stored heads are judged again under
-  attribution rule 14.
+  attribution rule 14; a head whose commit list GitHub fails to return (an outage or a timeout)
+  keeps its issue and is read again on the next pass, and one whose commit list GitHub refuses
+  for good keeps the issue it holds.
   Browser fixture resets also clear agent-stream history, replay, responder and interrupt answers,
   so a row cannot inherit another row's conversation or answering session.
 time: 2026-12-08T21:59:55Z
