@@ -284,7 +284,7 @@ func newRolePromptRuleLive(t *testing.T) *rolePromptRuleLive {
 	r.cfg.ControllerLaunch = config.ControllerLaunchDaemon
 	r.cfg.ControllerWakeInterval = 12 * time.Hour
 	r.cfg.DispatchURL = frontProjectListing(t, r.cfg.DispatchURL, r.cfg.Project)
-	r.github = serveRoleFileGitHub(t)
+	r.github = serveRoleFileGitHub(t, r.seededRoles())
 
 	r.rt = newLocalRuntime(t, r.cfg.StateDir, r.legion, omp, r.home, r.profile)
 	r.rt.daemonURL, r.rt.envoyURL, r.rt.natsURLs = r.cfg.DaemonURL, newPaneListener(t), r.cfg.NatsURLs
@@ -347,12 +347,15 @@ func (r *rolePromptRuleLive) overrides() overrides {
 
 // seed records the tree as the daemon would hold it at the moment its roles began: a root handed
 // to Legion, in planning, holding its admission slot with its tree's lifecycle open, and its
-// children, each in its seeded role's phase on a slot of its own as a started child holds one; and
-// the seeded claims mid-launch, which this boot relaunches. Each claim but an architect's also
-// holds the task its phase's start left pending, which is the state admission's repair of a slotted
-// worker passes over (workflow.StartFor, the delivery's StillWorked); neither architect's holds
-// one: the repair weighs a root's architect claim (admit's owedEntryRoles) but never a child's. No
-// child has a planner's claim or a phases row, so that repair owes it nothing.
+// children, each in its seeded role's phase on a slot of its own as a started child holds one, the
+// reviewer's on an open pull request (ruleReviewPull) at ruleReviewHead on main, which the stand-in
+// GitHub answers too, since a reviewer's launch reads the base it reviews against from GitHub's
+// answer for its issue's recorded pull request (reviewCommits, readReviewBase); and the seeded
+// claims mid-launch, which this boot relaunches. Each claim but an architect's also holds the task
+// its phase's start left pending, which is the state admission's repair of a slotted worker passes
+// over (workflow.StartFor, the delivery's StillWorked); neither architect's holds one: the repair
+// weighs a root's architect claim (admit's owedEntryRoles) but never a child's. No child has a
+// planner's claim or a phases row, so that repair owes it nothing.
 //
 // No role prompt file is written below the state directory. Such a file is an operator's own
 // prompt, and a launch that finds one gives the pane that file and nothing else
@@ -390,6 +393,14 @@ func (r *rolePromptRuleLive) seed() {
 				DispatchStatus: "in_progress", Rank: "V" + strconv.Itoa(i), LastDispatchSeq: 1,
 			}); err != nil {
 				return err
+			}
+			if seeded.role == claim.RoleReviewer {
+				if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{
+					State: record.PullRequestOpen, Issue: seeded.issue, Repo: liveRepo, Number: ruleReviewPull, Branch: "legion/" + seeded.issue,
+					HeadSHA: ruleReviewHead, Base: "main", Failing: []string{},
+				}); err != nil {
+					return err
+				}
 			}
 		}
 		return r.admit(ctx, tx, keys...)
@@ -1107,14 +1118,36 @@ func promptShown(text string) string {
 
 // ---- the stand-ins of the daemon's GitHub and of its Dispatch board's project listing ---------------
 
+// The issues' repository as the GitHub stand-in holds it (serveRoleFileGitHub): every branch, main
+// among them, at ruleMainHead, and the pull request the seed records open for the reviewer's issue,
+// ruleReviewPull, at ruleReviewHead on main.
+const (
+	ruleMainHead   = "0000000000000000000000000000000000000001"
+	ruleReviewPull = 41
+	ruleReviewHead = "0000000000000000000000000000000000000002"
+)
+
 // serveRoleFileGitHub is GitHub's REST root as each launch reads the
 // issues' repository (liveRepo) for its role file (repositoryRoles.fetch): its default branch's
 // head at a commit of its own, and no role file at it (404), so each launch carries none, as a
-// repository with no `.legion/roles/` composes; no pull request; and a branch the workflow makes
+// repository with no `.legion/roles/` composes; the pull request of the issue of the reviewer
+// among roles, ruleReviewPull, open on its issue's branch at ruleReviewHead and on main at its
+// head, mergeable and clean, which the reviewer's launch reads the base it reviews against from
+// (readReviewBase), while the GraphQL root knows no pull request; and a branch the workflow makes
 // taken. Nothing else is answered.
-func serveRoleFileGitHub(t *testing.T) string {
+func serveRoleFileGitHub(t *testing.T, roles []ruleRole) string {
 	t.Helper()
 	repo := "/repos/" + liveRepo
+	var reviewed string
+	for _, seeded := range roles {
+		if seeded.role == claim.RoleReviewer {
+			reviewed = seeded.issue
+		}
+	}
+	if reviewed == "" {
+		t.Fatal("the proof seeds no reviewer, whose pull request the GitHub stand-in answers")
+	}
+	pull := repo + "/pulls/" + strconv.Itoa(ruleReviewPull)
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
 		path := req.URL.Path
 		switch {
@@ -1122,8 +1155,11 @@ func serveRoleFileGitHub(t *testing.T) string {
 			_, _ = io.WriteString(w, `{"data":{"repository":{"pullRequest":null}}}`)
 		case req.Method == http.MethodGet && path == repo:
 			_, _ = fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main","private":false}`, liveRepo)
+		case req.Method == http.MethodGet && path == pull:
+			_, _ = fmt.Fprintf(w, `{"number":%d,"state":"open","head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","sha":%q,"repo":{"full_name":%q}},"updated_at":"2026-10-28T00:00:00Z","mergeable":true,"mergeable_state":"clean"}`,
+				ruleReviewPull, "legion/"+reviewed, ruleReviewHead, liveRepo, ruleMainHead, liveRepo)
 		case req.Method == http.MethodGet && strings.HasPrefix(path, repo+"/git/ref/heads/"):
-			_, _ = fmt.Fprintf(w, `{"ref":%q,"object":{"sha":"0000000000000000000000000000000000000001"}}`, "refs/heads/"+strings.TrimPrefix(path, repo+"/git/ref/heads/"))
+			_, _ = fmt.Fprintf(w, `{"ref":%q,"object":{"sha":%q}}`, "refs/heads/"+strings.TrimPrefix(path, repo+"/git/ref/heads/"), ruleMainHead)
 		case req.Method == http.MethodPost && path == repo+"/git/refs":
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, `{}`)

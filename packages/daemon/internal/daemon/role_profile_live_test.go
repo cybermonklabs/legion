@@ -287,6 +287,9 @@ type roleProfileRun struct {
 	controlName     string
 	controlRequests map[string][]*roleProfileRequest
 	results         []*roleProfileResult
+	// pulls is the reviewer's issue of each pull request a leg's seed recorded open for a reviewer,
+	// by its number: the pull requests the stand-in GitHub answers (serveGitHub).
+	pulls map[int]string
 }
 
 func newRoleProfileRun(t *testing.T) *roleProfileRun {
@@ -504,10 +507,15 @@ func (r *roleProfileRun) startListener() {
 // serveGitHub is GitHub's REST root as the daemon reads it: the issues' one repository, at its
 // default branch's head, holding the files, trees and blobs of the copy of the scratch repository
 // the running leg is served (serveRepoRole, serveTree, serveBlob); each issue branch the workflow
-// creates there is taken; the GraphQL root knows no pull request; and, under kubernetes, the shared
-// leak check's tarball every pod's launcher installs (liveLeakCheckMembers). Nothing else is
-// answered, and nothing reaches github.com through it: the workspaces' clones are git's own, of
-// the public repository.
+// creates there is taken; the pull request a leg's seed recorded for each reviewer's issue (pulls),
+// open on its issue's branch at that head, on the default branch at that same head, mergeable and
+// clean, which a reviewer's launch reads the base it reviews against from (readReviewBase), while
+// every other worker's pull request stays unanswered, as GitHub's 404; the GraphQL root
+// knows no pull request; and, under kubernetes, the shared leak check's tarball every pod's
+// launcher installs (liveLeakCheckMembers). Nothing else is answered, and nothing reaches
+// github.com through it: the workspaces' clones are git's own, of the public repository, so each
+// holds that head, and a reviewer's launch, whose base and head are that one commit, fetches no
+// review object.
 func (r *roleProfileRun) serveGitHub() string {
 	t := r.t
 	repo := "/repos/" + r.repo.String()
@@ -522,6 +530,16 @@ func (r *roleProfileRun) serveGitHub() string {
 	}
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
 		path := req.URL.Path
+		// The number and the issue of the pull request a GET names, where the seed recorded it.
+		var number int
+		var key string
+		if rest, isPull := strings.CutPrefix(path, repo+"/pulls/"); isPull && req.Method == http.MethodGet {
+			if n, err := strconv.Atoi(rest); err == nil {
+				r.mu.Lock()
+				number, key = n, r.pulls[n]
+				r.mu.Unlock()
+			}
+		}
 		switch {
 		case req.Method == http.MethodPost && path == "/graphql":
 			_, _ = io.WriteString(w, `{"data":{"repository":{"pullRequest":null}}}`)
@@ -529,6 +547,9 @@ func (r *roleProfileRun) serveGitHub() string {
 			r.serveRepoRole(w, req, strings.TrimPrefix(path, repo+"/contents/.legion/roles/"))
 		case req.Method == http.MethodGet && path == repo:
 			_, _ = fmt.Fprintf(w, `{"full_name":%q,"default_branch":%q,"private":false}`, r.repo.String(), r.branch)
+		case key != "":
+			_, _ = fmt.Fprintf(w, `{"number":%d,"state":"open","head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"updated_at":"2026-10-28T00:00:00Z","mergeable":true,"mergeable_state":"clean"}`,
+				number, "legion/"+key, r.head, r.repo.String(), r.branch, r.head, r.repo.String())
 		case req.Method == http.MethodGet && strings.HasPrefix(path, repo+"/git/ref/heads/"):
 			_, _ = fmt.Fprintf(w, `{"ref":%q,"object":{"sha":%q}}`, "refs/heads/"+strings.TrimPrefix(path, repo+"/git/ref/heads/"), r.head)
 		case req.Method == http.MethodGet && strings.HasPrefix(path, repo+"/git/trees/"):
@@ -1052,10 +1073,11 @@ func (l *roleProfileLeg) claudeSettings() {
 // commit runs its hooks (seedTransact): the root in planning holding its slot, with its spec's
 // gate approved (as Dispatch shows it too), its architect started as a queued root's promotion
 // starts one and its planner as a mid-phase member's; each worker's child in its own phase on an
-// open pull request at the repository's head, holding a slot, its worker started the same way;
-// and the sub-architect's child in planning, whose architect's claim a previous daemon began
-// launching, which this boot relaunches (role_prompt_rule_live_test.go seeds one alike). No role
-// prompt file is written below the state directory, so every launch runs the composed prompts.
+// open pull request at the repository's head, which the stand-in GitHub answers for a reviewer's
+// child alone (pulls), holding a slot, its worker started the same way; and the sub-architect's
+// child in planning, whose architect's claim a previous daemon began launching, which this boot
+// relaunches (role_prompt_rule_live_test.go seeds one alike). No role prompt file is written below
+// the state directory, so every launch runs the composed prompts.
 func (l *roleProfileLeg) seed(c *roleProfileCheck) {
 	r := l.run
 	t := r.t
@@ -1122,6 +1144,14 @@ func (l *roleProfileLeg) seed(c *roleProfileCheck) {
 				HeadSHA: r.head, Base: r.branch, Failing: []string{},
 			}); err != nil {
 				return err
+			}
+			if role.role == claim.RoleReviewer {
+				r.mu.Lock()
+				if r.pulls == nil {
+					r.pulls = map[int]string{}
+				}
+				r.pulls[number] = key
+				r.mu.Unlock()
 			}
 			if err := proof.admit(ctx, tx, key); err != nil {
 				return err
