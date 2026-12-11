@@ -1,15 +1,15 @@
 # Webhook test fixtures
 
-Two fixtures are read from GitHub, each by the command below, run from this directory with an
-authenticated `gh`. Both are reads of public endpoints.
+The commands below read two fixtures from public GitHub endpoints.
+Run them from this directory with authenticated `gh` and the repository's locked dependencies installed.
+Each capture uses the pinned Biome in `node_modules/.bin/biome` to keep its output formatted for CI.
 `TestTheActionListHoldsEveryActionTheSchemaNamesForEachAppEvent` and
 `TestTheAppManifestEventsAreAmongTheAppsLiveEvents` (`../githubactions_test.go`) read them.
 
 ## `octokit-webhooks-aa80c24a-actions.json`
 
-The files of `octokit/webhooks`' schema at commit `aa80c24a3f55354465b8b1438d33dd5602956d0d`, the
-commit dispatch://INFRA-8421 pins, by event: each event's directory under
-`payload-schemas/api.github.com/` and the names of its files.
+The fixture lists files by event from `octokit/webhooks` schema commit `aa80c24a3f55354465b8b1438d33dd5602956d0d`.
+Each event's entry contains the file names in its directory under `payload-schemas/api.github.com/`.
 An event's actions are its `<action>.schema.json` files, and an event whose directory holds only
 `event.schema.json` has no action.
 Captured on 2026-12-10; the tree's `truncated` was `false`.
@@ -20,6 +20,7 @@ gh api 'repos/octokit/webhooks/git/trees/aa80c24a3f55354465b8b1438d33dd5602956d0
         | map(ltrimstr("payload-schemas/api.github.com/") | split("/"))
         | group_by(.[0]) | map({key: .[0][0], value: map(.[1])}) | from_entries' \
   | jq . > octokit-webhooks-aa80c24a-actions.json
+../../../../../node_modules/.bin/biome format --write octokit-webhooks-aa80c24a-actions.json
 ```
 
 ## `legion-envoy-app-events.json`
@@ -30,4 +31,5 @@ changes them changes that list in the same commit.
 
 ```sh
 gh api /apps/legion-envoy --jq .events | jq . > legion-envoy-app-events.json
+../../../../../node_modules/.bin/biome format --write legion-envoy-app-events.json
 ```
