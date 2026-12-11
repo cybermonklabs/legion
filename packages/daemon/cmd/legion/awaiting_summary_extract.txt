@@ -1,0 +1,28 @@
+# The `legion state` sample of docs/site/src/content/docs/legion/running-legion.md,
+# copied here verbatim through its open-production-checks line. cmd/legion's awaitingSummary
+# renders the unanswered-root summary in this passage. The surrounding lines identify the
+# guide's sample; they are not separate renderer assertions.
+#
+# The check has two halves so a guide edit does not rebuild the command's tests.
+# cmd/legion's TestTheShippedWordsNameTheWaitingLineCount renders the summary for the sample's
+# one unanswered root and finds it below. internal/textcheck's
+# TestTheAwaitingSummaryExtractIsTheGuidesWaitingLineSample holds the whole passage to the
+# guide, both as written and as rendered. A guide edit and this copy change together.
+#
+# waiting_line_block_extract.txt separately quotes the sample's waiting-line block and its
+# alternatives, which the guide keeps in another passage.
+# The format: the leading `#` lines are this header; below the blank line are the guide's
+# own bytes, indentation included.
+
+  legion WIDGETS on http://192.0.2.10:13370 — schema 12, boot 7 started 2026-10-03T09:12:40Z (first boot 2026-09-20T15:02:11Z)
+  admission: 4 issues hold a slot, cap 4, 1 waiting; 2 live trees; 9 issues
+  slots: 4 of 4 in use (0 P0): 2 working (oldest 2026-10-03T09:58Z), 0 stopped, 0 person, 0 issue, 2 idle (oldest 2026-10-03T09:30Z). Started work without a slot: 0 wait only for a slot, 0 in all. 2 holders rank below WIDGETS-15, which waits for a slot.
+  rank: priority first, read 2026-10-03T10:00:00Z
+  waiting line: 1
+    WIDGETS-15 1 of 1, starting: It has not started. It waits at P1, its own priority. It is 1st of 1 issue at P1 that has not started, in Dispatch's delivery rank.
+  blocked on Dispatch links: none
+  admission.held: 1 issue — root_awaiting_person 1
+  memory: 6 issues — 3 memory (random), 2 none (off), 1 none (random)
+  plan-length: 4 issues — 2 control (random), 2 long (random)
+  roots waiting on a person: 1, 0 answered and standing in the admission line — WIDGETS-9 waits on ask 7f3c2a10, unanswered
+  open production checks: 1; the oldest, WIDGETS-12 #42 at 4b7d2a1, worked by the tester, look 1 woken by merge at 2026-10-03T10:15:02Z, next look 2026-10-17T10:15:02Z

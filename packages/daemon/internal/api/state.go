@@ -1069,8 +1069,8 @@ type Issue struct {
 	// is how long that tree has been still at this read, in hours (contract 111). The two are one
 	// measure read at one instant (record.TreeQuiet, through projection's quietTrees), so every
 	// issue of one tree carries the same pair, including an issue in accepting, retro or merging
-	// with no slot bound by the effective review approval of its head, and a done child recorded
-	// under a live tree. What has stopped is the tree, not the issue a reader happens to hold.
+	// and a done child recorded under a live tree. What has stopped is the tree, not the issue
+	// a reader happens to hold.
 	// Both are absent together for an issue whose tree is not live — one whose tree has left
 	// the workflow, and one the workflow does not record — since there is no tree of the
 	// deployment's to measure, and both are absent from the body the route serves a caller

@@ -1361,7 +1361,7 @@ const legionIssue = z.object({
   /** When the daemon last saw anything of this issue's tree move, and how long that tree has
    * been still at this read, in hours (contract 111). The pair is the tree's and not the issue's,
    * so every issue of one tree carries the same two values — an issue in `accepting`, `retro` or
-   * `merging`, which holds no admission slot, and a done child recorded under a live tree among them. Both are
+   * `merging`, and a done child recorded under a live tree among them. Both are
    * absent together for an issue whose tree is not live and for an issue the workflow does not
    * record, and a daemon before contract 111 writes neither at all, which is why a reader takes
    * them as optional. A tree the record shows no movement for is measured from the zero time,

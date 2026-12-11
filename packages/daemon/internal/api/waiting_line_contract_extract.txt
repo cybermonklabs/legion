@@ -1,0 +1,102 @@
+# Every matching passage of the six shipped texts listed in
+# packages/daemon/internal/textcheck/waiting_line_texts_test.go, copied here verbatim.
+# One section is one window of one file: the 220 bytes on either side of a `contract <N>`
+# or a bare `below <N>` beside `waitingLine`, excluding the two neighbouring contract states.
+# This header avoids their names so the API scanner cannot skip a section because of it.
+#
+# The check has two halves so a guide or changelog edit does not rebuild the API tests.
+# internal/api's TestTheShippedTextsNameTheWaitingLinesOwnContract reads the daemon's sources
+# and this copy, holding each number to waitingLineContract, or whyAndLineFieldsContract where
+# the window names `partPlace`. internal/textcheck's
+# TestTheWaitingLineContractExtractIsEveryWindowOfTheShippedTexts recomputes every window
+# from the six source files and compares their paths, order and bytes against this copy.
+# It also requires Markdown windows to agree as written and as the rendered page shows them.
+# Neither half alone proves that a shipped description names the daemon's own boundary:
+# a corrected source with an old copy fails the text check, and a wrong number in both fails
+# the API check. A source passage and its extract change together.
+#
+# The format: a line `# <path>` opens one window of that file. Every line under it, to the
+# next recognized path marker, is that window's own bytes. A file yielding no window has no
+# section, but remains in the six-file source list so any new matching passage must be copied.
+# Window endpoints can cut a word or a line; they are byte offsets, not prose boundaries.
+# Only trailing newline bytes are removed from each window before its section is written.
+# packages/contracts/src/legion-api.ts
+s served no `gatedSteps` on an issue any step of which reads one of them. */
+  gatedSteps: z.array(legionGatedStepView).optional(),
+  slot: legionSlotView.optional(),
+  /** Where the issue stands in `admission.waiting` (contract 58): present only for an issue that
+   * list names, so every issue the line does not carry has none, and a daemon before contract 58
+   * writes none at all, which is why a reader takes it as optional. */
+  waitingLine: l
+
+# packages/contracts/src/legion-api.ts
+
+  slot: legionSlotView.optional(),
+  /** Where the issue stands in `admission.waiting` (contract 58): present only for an issue that
+   * list names, so every issue the line does not carry has none, and a daemon before contract 58
+   * writes none at all, which is why a reader takes it as optional. */
+  waitingLine: legionWaitingLineView.optional(),
+  /** The one rendered answer an issue that is not working now carries: which fact holds it, and
+ 
+
+# docs/site/src/content/docs/legion/running-legion.md
+ or rank decision is needed for that return.
+
+  The issue's `waitingOn` and any `waitingLine` reading describe the recorded wait.
+  The daemon sends no separate capacity-wait task to the architect.
+  A daemon older than contract 58 serves no `waitingLine`, so the count derived from that line reads 0.
+  Roots of another Dispatch project are not counted by this daemon.
+  The line prints `none` when no root waits.
+
+  The `open production checks` line
+
+# docs/site/src/content/docs/legion/running-legion.md
+ce`; and
+  `answeredAt` with `answeredBy` once it was answered), for an issue `admission.waiting` names
+  `waitingLine` (`place`, 1 being first in the line, and `length`, the line's length at this
+  read; a daemon below contract 58 serves none), beside which the line's own members say where
+  that place came from and what it means for the slot the issue waits for:
+  `part`, `returned` for an issue whose work came back or `starting` for one that ha
+
+# docs/site/src/content/docs/legion/running-legion.md
+dmission.held`, with `why.state: unlisted` and its `waitingOn` detail.
+  An issue at work whose worker runs, one `held`, or one outside the workflow carries no `why`.
+  A caller from a pod whose claims record a contract below 85 is
+  served every issue without `why`, and the `waitingLine` of each member of the line with its
+  `place` and its `length` alone, and no `partPlace`. Then, for a closed
+  issue whose
+  production check is open, `check`
+
+# docs/site/src/content/docs/legion/troubleshooting.md
+y.state: unlisted` and its `waitingOn` detail.
+An issue at work whose worker runs, one `held`, or one outside the workflow (`done`, `backlog`, `icebox`, `triage`) carries no `why`.
+The daemon serves
+`why` to a caller at contract 85 and above, which is where `waitingLine` gains `partPlace` and
+the rest of the line's own members; from an older daemon, or an older pod, read the list that
+follows.
+
+Check, in order:
+
+1. **The label.** The issue must ca
+
+# packages/contracts/.changes/unreleased/pr2989-Added-20261108-074056.yaml
+kind: Added
+body: 'Daemon API contract 58: each issue the state''s `admission.waiting` names carries `waitingLine`, its `place` in that line, 1 at the front, and the `length` of the line at that read. An issue the list does not name carries none, and a caller f
+
+# packages/contracts/.changes/unreleased/pr2989-Added-20261108-074056.yaml
+ue the state''s `admission.waiting` names carries `waitingLine`, its `place` in that line, 1 at the front, and the `length` of the line at that read. An issue the list does not name carries none, and a caller from a pod below 58 is served the state without the field.'
+time: 2026-11-08T07:40:56.665329166Z
+custom:
+    Issue: pr2989
+
+# packages/pi-legion/.changes/unreleased/pr2989-Changed-20261108-074108.yaml
+kind: Changed
+body: 'Declares daemon API contract 58, which adds `waitingLine` to each issue the state''s `admission.waiting` names: its place in that line and the line''s length, which `read_record` hands on. A root architect whose answered root waits for an admission sl
+
+# packages/claude-envoy/.changes/unreleased/pr2989-Changed-20261108-074111.yaml
+kind: Changed
+body: 'Declares daemon API contract 58, which adds `waitingLine` to each issue the state''s `admission.waiting` names: its place in that line and the line''s length.'
+time: 2026-11-08T07:41:11.840481462Z
+custom:
+    Issue: pr2989
+

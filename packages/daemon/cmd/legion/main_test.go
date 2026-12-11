@@ -2969,6 +2969,61 @@ func TestWaitingLineBlockPrintsEntriesAndMissingReasonStates(t *testing.T) {
 	}
 }
 
+// The guide's `legion state` sample prints `awaitingSummary` for one unanswered root, so this
+// test builds that line and checks it against `awaiting_summary_extract.txt`.
+// internal/textcheck's TestTheAwaitingSummaryExtractIsTheGuidesWaitingLineSample holds the
+// extract to the visible guide.
+func TestTheShippedWordsNameTheWaitingLineCount(t *testing.T) {
+	t.Parallel()
+	const extract = "awaiting_summary_extract.txt"
+	body, err := os.ReadFile(extract)
+	if err != nil {
+		t.Fatalf("read %s: %v", extract, err)
+	}
+	// Everything under the leading `#` header lines is the guide's own bytes, indentation included.
+	quoted := string(body)
+	for strings.HasPrefix(quoted, "#") {
+		_, quoted, _ = strings.Cut(quoted, "\n")
+	}
+	quoted = strings.TrimLeft(quoted, "\n")
+	sample := awaitingSummary(map[string]api.Issue{"WIDGETS-9": {WaitingOn: &api.WaitingOnView{Kind: "ask", Ask: "7f3c2a10"}}})
+	if !strings.Contains(quoted, sample) {
+		t.Errorf("%s does not carry %q, the line the guide's `legion state` sample prints for a "+
+			"state with one unanswered root", extract, sample)
+	}
+}
+
+// The guide's `legion state` sample prints the waiting-line header and one starting member, and
+// a later passage gives the empty and old-caller alternatives. This test renders all four lines
+// and finds them in `waiting_line_block_extract.txt`, which internal/textcheck's
+// TestTheWaitingLineBlockExtractIsTheGuidesWaitingLineBlock holds to the guide.
+func TestTheShippedWordsNameTheWaitingLineBlock(t *testing.T) {
+	t.Parallel()
+	const starting = "It has not started. It waits at P1, its own priority. It is 1st of 1 issue at P1 that has not started, in Dispatch's delivery rank."
+	waiting := []string{"WIDGETS-15"}
+	issues := map[string]api.Issue{
+		"WIDGETS-15": waitingMember("WIDGETS-15", 1, len(waiting), "starting", starting),
+	}
+	const extract = "waiting_line_block_extract.txt"
+	body, err := os.ReadFile(extract)
+	if err != nil {
+		t.Fatalf("read %s: %v", extract, err)
+	}
+	// Everything under the leading `#` header lines is the guide's own bytes, under `# <path>`.
+	quoted := string(body)
+	for strings.HasPrefix(quoted, "#") {
+		_, quoted, _ = strings.Cut(quoted, "\n")
+	}
+	// A waiting list whose issues carry no view represents a daemon below the reason contract.
+	noReasons := waitingLineLines(waiting[:1], map[string]api.Issue{})
+	printed := append(waitingLineLines(waiting, issues), append(waitingLineLines(nil, nil), noReasons...)...)
+	for _, line := range printed {
+		if !strings.Contains(quoted, line) {
+			t.Errorf("%s does not carry %q, a line the guide's waiting-line block prints", extract, line)
+		}
+	}
+}
+
 // An operator reading plain `legion state` is told, for each experiment the deployment declares,
 // how many issues hold each of its arms: one line per experiment, in the order the settings name
 // them, which is the project's file's order, and `none` after the name of an experiment no issue

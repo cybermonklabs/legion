@@ -2,8 +2,14 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -272,5 +278,227 @@ func TestMergeWaitContractIsTheContractThatAddedTheObject(t *testing.T) {
 	if mergeWaitContract > DaemonAPIVersion() {
 		t.Fatalf("mergeWaitContract = %d, above DaemonAPIVersion %d: no caller could be served the object",
 			mergeWaitContract, DaemonAPIVersion())
+	}
+}
+
+// Shipped descriptions must name the boundary the daemon actually serves: waitingLineContract
+// for place and length, or whyAndLineFieldsContract for a window naming partPlace. The daemon's
+// sources are read directly; textcheck holds the external windows in the extract to their sources.
+// Windows naming retired or stranded describe another contract and are not waiting-line windows.
+// This scan cannot cover numbers more than 220 bytes from the field; declaration comments that
+// need whole-comment coverage use contractScan.declarations, as the quiet-time scan does.
+func TestTheShippedTextsNameTheWaitingLinesOwnContract(t *testing.T) {
+	checked := scanContractTexts(t, contractScan{
+		fields:         []string{WaitingLineField},
+		without:        []string{"retired", "stranded"},
+		contract:       waitingLineContract,
+		marked:         "partPlace",
+		markedContract: whyAndLineFieldsContract,
+		files: []string{
+			"packages/daemon/cmd/legion/main.go",
+			"packages/daemon/cmd/legion/main_test.go",
+			"packages/daemon/internal/api/shaping.go",
+			"packages/daemon/internal/api/state.go",
+			"packages/daemon/internal/projection/project.go",
+			"packages/daemon/internal/projection/project_test.go",
+			// The windows of every shipped text outside packages/daemon, in their own bytes.
+			"packages/daemon/internal/api/waiting_line_contract_extract.txt",
+		},
+	}, func(name, said, near string, want int) {
+		t.Errorf("%s says `%s` of the %s, want the number %d, the contract that added what the sentence states: %q",
+			name, said, WaitingLineField, want, near)
+	})
+	if checked == 0 {
+		t.Fatalf("no shipped text names a contract beside %s; this test proves nothing", WaitingLineField)
+	}
+}
+
+// contractScan selects a field's windows and declaration comments, and the contract they state.
+type contractScan struct {
+	// A window must name at least one field and none of the neighbouring field's exclusion words.
+	fields  []string
+	without []string
+	// files are repository-relative shipped texts whose 220-byte windows are read.
+	files []string
+	// declarations have their whole comments read, including numbers beyond the windows.
+	// Each declaration must be found under a comment naming at least one contract.
+	declarations []contractDeclaration
+	contract     int
+	// A window or whole declaration comment naming marked states markedContract instead.
+	// An empty marker leaves all numbers held to contract.
+	marked         string
+	markedContract int
+}
+
+// contractDeclaration identifies the one declaring line by its prefix, ignoring indentation.
+// file is repository-relative; declarationComment reads the comment immediately above that line.
+type contractDeclaration struct{ file, declares string }
+
+// contractNumbers reads both contract <N> and below <N>, with spaces or one wrapped line between
+// word and number. The wrapped line may open with one Go, TypeScript or YAML comment marker.
+// A blank paragraph is not a wrap. textcheck independently uses this pattern for its windows.
+var contractNumbers = regexp.MustCompile(`(?:contract|below)(?:[ \t]+|[ \t]*\n[ \t]*(?:(?://|\*|#)[ \t]*)?)(\d+)`)
+
+// scanContractTexts reads the scan's files and declarations, reports each wrong number and
+// returns the number of mentions held, so callers can reject a scan that covered nothing.
+func scanContractTexts(t *testing.T, scan contractScan, wrong func(name, said, near string, want int)) int {
+	t.Helper()
+	checked, _ := scanContractTextsIn(t, scan, readContractTexts(t, scan), wrong)
+	return checked
+}
+
+// readContractTexts reads each repository-relative file once, including declaration-only files.
+func readContractTexts(t *testing.T, scan contractScan) map[string]string {
+	t.Helper()
+	root := filepath.Join("..", "..", "..", "..")
+	texts := make(map[string]string, len(scan.files)+len(scan.declarations))
+	read := func(name string) {
+		if _, done := texts[name]; done {
+			return
+		}
+		body, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		texts[name] = string(body)
+	}
+	for _, name := range scan.files {
+		read(name)
+	}
+	for _, place := range scan.declarations {
+		read(place.file)
+	}
+	return texts
+}
+
+// scanContractTextsIn applies the same scanner to disk texts and in-memory mutations. Every
+// requested file must be supplied. comments[i] is the byte span [start, end) above declaration i,
+// so a mutation changes the comment this scanner found, not one a separate parser selects.
+func scanContractTextsIn(t *testing.T, scan contractScan, texts map[string]string,
+	wrong func(name, said, near string, want int)) (checked int, comments [][2]int) {
+	t.Helper()
+	const window = 220
+	names := func(near string, words []string) bool {
+		return slices.ContainsFunc(words, func(word string) bool { return strings.Contains(near, word) })
+	}
+	textOf := func(name string) string {
+		text, handed := texts[name]
+		if !handed {
+			t.Fatalf("the scan reads %s and was handed no text of it", name)
+		}
+		return text
+	}
+	// Windows and declaration comments use the same rule for choosing between two boundaries.
+	hold := func(name, text string, at []int, near string) {
+		checked++
+		holds := scan.contract
+		if scan.marked != "" && strings.Contains(near, scan.marked) {
+			holds = scan.markedContract
+		}
+		if said := text[at[2]:at[3]]; said != strconv.Itoa(holds) {
+			wrong(name, strings.TrimSpace(text[at[0]:at[1]]), strings.TrimSpace(near), holds)
+		}
+	}
+	for _, name := range scan.files {
+		text := textOf(name)
+		for _, at := range contractNumbers.FindAllStringSubmatchIndex(text, -1) {
+			near := text[max(0, at[0]-window):min(len(text), at[1]+window)]
+			if !names(near, scan.fields) || names(near, scan.without) {
+				continue
+			}
+			hold(name, text, at, near)
+		}
+	}
+	comments = make([][2]int, 0, len(scan.declarations))
+	for _, place := range scan.declarations {
+		text := textOf(place.file)
+		start, end, err := declarationComment(text, place.declares)
+		if err != nil {
+			t.Fatalf("%s: %v", place.file, err)
+		}
+		comments = append(comments, [2]int{start, end})
+		comment := text[start:end]
+		found := contractNumbers.FindAllStringSubmatchIndex(comment, -1)
+		if len(found) == 0 {
+			t.Errorf("the comment above %s's %q names no contract: it is where the field's own contract is stated",
+				place.file, place.declares)
+		}
+		for _, at := range found {
+			hold(place.file, comment, at, comment)
+		}
+	}
+	return checked, comments
+}
+
+// declarationComment returns the byte span [start, end) of the comment lines immediately above
+// the one line beginning with declares, ignoring indentation. Missing or ambiguous declarations
+// and declarations without a comment are errors, rather than uncovered text silently passed over.
+func declarationComment(text, declares string) (start, end int, err error) {
+	lines := strings.SplitAfter(text, "\n")
+	offsets := make([]int, len(lines)+1)
+	declaration := -1
+	for i, line := range lines {
+		offsets[i+1] = offsets[i] + len(line)
+		if !strings.HasPrefix(strings.TrimSpace(line), declares) {
+			continue
+		}
+		if declaration >= 0 {
+			return 0, 0, fmt.Errorf("lines %d and %d both begin with %q: the scanner reads the comment above the one line that declares the field",
+				declaration+1, i+1, declares)
+		}
+		declaration = i
+	}
+	if declaration < 0 {
+		return 0, 0, fmt.Errorf("no line begins with %q: the scanner reads the comment above the line that declares the field", declares)
+	}
+	first := declaration
+	for first > 0 {
+		above := strings.TrimSpace(lines[first-1])
+		if !strings.HasPrefix(above, "//") && !strings.HasPrefix(above, "/*") && !strings.HasPrefix(above, "*") {
+			break
+		}
+		first--
+	}
+	if first == declaration {
+		return 0, 0, fmt.Errorf("line %d, which begins with %q, stands under no comment: that comment is where the field's contract is stated",
+			declaration+1, declares)
+	}
+	return offsets[first], offsets[declaration], nil
+}
+
+// Every supported wrap must reach the scanner's number check, not merely match its regex.
+// A paragraph break must yield neither a held number nor a rejected phrase. textcheck separately
+// proves that the external extract includes windows around wrapped numbers.
+func TestTheContractScanHoldsANumberWrappedOntoTheNextLine(t *testing.T) {
+	stale := waitingLineContract - 1
+	for _, wrapped := range []struct {
+		shape, text string
+		refused     []string
+	}{
+		{"a Markdown sentence", fmt.Sprintf("`handoff_complete` takes no `ready`), after contract\n%d's `why` and the\n`waitingLine` fields beside it\n", stale),
+			[]string{fmt.Sprintf("contract\n%d", stale)}},
+		{"a Go line comment", fmt.Sprintf("\t// The waitingLine of an issue the line names, served from contract\n\t// %d on.\n", stale),
+			[]string{fmt.Sprintf("contract\n\t// %d", stale)}},
+		{"a TypeScript block comment", fmt.Sprintf("  /** Where the issue stands in `admission.waiting` (contract\n   * %d). */\n  waitingLine: legionWaitingLineView.optional(),\n", stale),
+			[]string{fmt.Sprintf("contract\n   * %d", stale)}},
+		{"a YAML scalar", fmt.Sprintf("body: 'Adds `waitingLine`, and a caller from a pod below\n  %d is served the state without it.'\n", stale),
+			[]string{fmt.Sprintf("below\n  %d", stale)}},
+		{"a paragraph break", fmt.Sprintf("The `waitingLine` passage ends on the word contract\n\n%d opens the next paragraph.\n", stale),
+			nil},
+	} {
+		scan := contractScan{
+			fields:   []string{WaitingLineField},
+			without:  []string{"retired", "stranded"},
+			contract: waitingLineContract,
+			files:    []string{wrapped.shape},
+		}
+		var refused []string
+		checked, _ := scanContractTextsIn(t, scan, map[string]string{wrapped.shape: wrapped.text}, func(_, said, _ string, _ int) {
+			refused = append(refused, said)
+		})
+		if checked != len(wrapped.refused) || !slices.Equal(refused, wrapped.refused) {
+			t.Errorf("%s: the scanner held %d numbers and refused %q, want %d held and %q refused: %q",
+				wrapped.shape, checked, refused, len(wrapped.refused), wrapped.refused, wrapped.text)
+		}
 	}
 }
