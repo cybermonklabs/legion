@@ -209,20 +209,16 @@ live_rig_pin() {
 # its `kill -STOP`. The SIGHUP would end this shell inside its sweep, before the last line, and the
 # SIGCONT means such a process is killed running, not stopped.
 live_rig_cleanup() {
-  local status=$? swept=0
+  local status=$?
   trap '' HUP
   if [ -n "$work" ] && [ "${LEGION_E2E_RUN:-}" = "$work" ]; then
     stop_marked_processes "$work" || {
-      swept=$?
-      echo "the run's sweep of its own processes failed (stop_marked_processes exited $swept), so a process of the run may still be running" >&2
+      echo "the run's sweep of its own processes failed (stop_marked_processes exited $?), so a process of the run may still be running" >&2
+      [ "$status" -ne 0 ] || { status=1 check=process-sweep; }
     }
   fi
   if [ -n "$work" ]; then
     rm -rf -- "$work" || echo "the run could not remove its work directory $work" >&2
-  fi
-  if [ "$swept" != 0 ] && [ "$status" = 0 ]; then
-    status=1
-    check=process-sweep
   fi
   run_verdict "$status" \
     "$proof_label e2e: PASS in $((SECONDS - started))s (evidence: $evidence)" \

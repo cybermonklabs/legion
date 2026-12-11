@@ -38,6 +38,8 @@ afterEach(() => {
   }
 });
 
+const skillRig = scriptFunctions(join(root, "packages/pi-legion/scripts/skill-scenarios/rig.sh"));
+
 // The probe runs each walk in a shell with the rigs' helpers sourced and the skill-scenario rig's
 // two (run_env_pids and stop_env_processes, the sweep its exit handlers run) taken from its script,
 // each a one-line definition (stop_walked, which stop_env_processes runs, comes with the
@@ -57,7 +59,8 @@ fail() { echo "fail: $*" >&2; return 1; }
 export LEGION_E2E_RUN=$work
 . "$root/scripts/e2e/lib/rig.sh"
 . "$root/scripts/e2e/lib/leftovers.sh"
-eval "$(sed -n '/^run_env_pids() {/p; /^stop_env_processes() {/p' "$root/packages/pi-legion/scripts/skill-scenarios/rig.sh")"
+${skillRig("run_env_pids")}
+${skillRig("stop_env_processes")}
 walk() {
   local name=$1 status=0 said
   shift

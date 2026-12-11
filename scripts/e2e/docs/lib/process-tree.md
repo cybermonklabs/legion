@@ -76,7 +76,9 @@ Its earlier `teardown` check also fails when its walk returns 2 (`live_rig_lefto
   `proc_descendants` prints `PID START` for every process below PID, each parent held to its process and not to its pid: with START, the parent's start must read START before its children are read and again after each child's parent check, and each child, taken only while its parent is that pid and its start reads the same before and after the check, has its own children walked held to its start; so a stranger that took a reaped pid under a running parent, and the stranger's children, are left out.
   `kill_frozen` ends a process a caller has stopped and held to its start and its mark (`freeze_if … STOP`) with every process under it, each child through `stop_tree` held to it as the parent, without reading its own parent again: a parent that exits after the freeze cannot leave it stopped and alive.
   `kill_held` reads `PID START` lines on stdin and ends each through `freeze_if … STOP` and `kill_frozen` while it is still that process and still carries one of the NAMEs under DIR.
-  `stop_walked` is a sweep: it runs `WALK DIR`, ends with `kill_held` every process the walk printed, whatever the walk's status, and fails with 2, saying so as WHO, where the walk or `kill_held` did.
+  `stop_walked` is a sweep: it runs `WALK DIR` and ends with `kill_held` every process the walk printed, whatever the walk's status.
+  When the walk failed, it says so as WHO and fails with 2.
+  It also fails with 2 where `kill_held` did, but adds no WHO line to the reason the helpers printed.
   The run's sweep (`stop_marked_processes`) and the skill-scenario rig's `stop_env_processes` are each one call of it, so the sweep and its loop are written once
 
 - `incarnation_pid INCARNATION`
@@ -88,6 +90,8 @@ Its earlier `teardown` check also fails when its walk returns 2 (`live_rig_lefto
 
   reads PID's start and runs `CHECK… PID` before it sends anything, and sends nothing to a pid that fails either; then it stops PID, reads both again, sends SIGNAL, and thaws it after any signal but KILL and STOP.
   On a mismatch at the second read it thaws PID only when its own SIGSTOP stopped it: a process that was stopped already stays stopped.
+  If CHECK returns 2 at either check, it returns 2 without sending the requested SIGNAL.
+  When the second CHECK returns 2, it thaws PID only when its own SIGSTOP stopped it.
   A stopped process cannot end and hand its pid to another between the check and the signal
 
 - `process_args PID ARRAY`
@@ -97,7 +101,9 @@ Its earlier `teardown` check also fails when its walk returns 2 (`live_rig_lefto
 
 - `names_dir DIR NAME… PID`, `procs_naming DIR NAME…`
 
-  are whether PID's environment gives one of the NAMEs the value DIR or a path under it, and `PID START` for every process whose environment does, read from every process of the machine (one `grep` per `xargs` batch over the environments this user may read, then each match read whole), failing with 2, once it has printed every process it did name, when the walk could not read the machine: a `grep` complaint other than an unreadable or ended entry, a `grep` that failed and said nothing, no environment this user may read, or an environment of this user's it could not read of a process that may carry the run's mark (`unread_may_carry`, or `run_descendant` from a shell that is a child subreaper).
+  are whether PID's environment gives one of the NAMEs the value DIR or a path under it, and `PID START` for every process whose environment does, read from every process of the machine (one `grep` per `xargs` batch over the environments this user may read, then each match read whole).
+  `procs_naming` fails with 2, once it has printed every process it did name, when the walk could not read the machine: a `grep` complaint other than an unreadable or ended entry, a `grep` that failed and said nothing, or an environment of this user's it could not read of a process that may carry the run's mark (`unread_may_carry`, or `run_descendant` from a shell that is a child subreaper).
+  When there is no environment this user may read, it fails with 2 at once, having printed no process.
   Both refuse an empty DIR with 2: `NAME=` followed by any absolute path would match it.
   `names_dir` turns xtrace off for itself (`local -; set +x`), so a run under `bash -x` writes none of the environment's values into its transcript
 
