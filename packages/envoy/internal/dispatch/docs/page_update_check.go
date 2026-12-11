@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -202,7 +204,7 @@ func insertedMembershipCheck(fragment *crdt.YXmlFragment, judged func(crdt.Inser
 				continue
 			}
 			for _, item := range view.Inserted(parent) {
-				if item.Type != nil && view.Deleted(item.Type) {
+				if arrivesDeleted(view, parent, item) {
 					continue
 				}
 				if judged != nil {
@@ -277,6 +279,52 @@ func insertedMembershipCheck(fragment *crdt.YXmlFragment, judged func(crdt.Inser
 		}
 		return &crdt.RefusedItemsError{Items: ids, Cause: &refusal}
 	}
+}
+
+// arrivesDeleted reports whether item is deleted as the apply leaves it: such an item inserts
+// nothing, and the check refuses only what an update inserts, never a deletion. The fork applies
+// the update's delete set before the check runs. The view tells deletion for collected content
+// (crdt.ContentDeleted, always deleted), for a node by its containing item, and for a plain
+// attribute value by the element's live value for that key. It gives none for a raw content
+// child or a content wrapper set as an attribute, which no Yjs XML type writes, so those are
+// still judged (TestAPageUpdateStillJudgesDeletedItemsWithoutDeletionState).
+func arrivesDeleted(view *crdt.ApplyView, parent crdt.SharedType, item crdt.InsertedItem) bool {
+	if _, deleted := item.Content.(*crdt.ContentDeleted); deleted {
+		return true
+	}
+	if item.Type != nil {
+		return view.Deleted(item.Type)
+	}
+	element, ok := parent.(*crdt.YXmlElement)
+	if !ok || item.Key == "" {
+		return false
+	}
+	// XMLAttribute reads plain values, not content wrappers. A live wrapper must still be judged.
+	if _, wrapped := item.Content.(crdt.Content); wrapped {
+		return false
+	}
+	value, live := view.XMLAttribute(element, item.Key)
+	return !live || !sameAttributeValue(value, item.Content)
+}
+
+// sameAttributeValue reports whether a and b, two values ygo decoded for one key, are the same
+// value. A NaN is never equal to itself, and ygo decodes one as it was sent, so two NaNs are the
+// same value here; otherwise a live NaN would read as replaced, and the check would skip it. A map
+// or a slice read twice from one item is the same reference, which reflect.DeepEqual takes as
+// equal at once.
+func sameAttributeValue(a, b any) bool {
+	if reflect.DeepEqual(a, b) {
+		return true
+	}
+	switch x := a.(type) {
+	case float64:
+		y, ok := b.(float64)
+		return ok && math.IsNaN(x) && math.IsNaN(y)
+	case float32:
+		y, ok := b.(float32)
+		return ok && math.IsNaN(float64(x)) && math.IsNaN(float64(y))
+	}
+	return false
 }
 
 // checkInsertedChild judges item, a child inserted under a node of type parent at depth, and
