@@ -4396,15 +4396,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				d.afterRegistrationUnlock(body.SessionID)
 			}
 			answer, _ := registrationAnswer(ctx, body, requested, hold, released, registered)
-			fenceCtx, cancelFence := clock.WithShownTimeout(d.clk(), r.Context(), knownRecordWriteBound())
-			holds := d.known.LeaderHoldsAdmission(fenceCtx, body.SessionID, admission)
-			cancelFence()
-			if holds {
-				writeJSON(w, http.StatusOK, answer)
-				accepted = true
-				return
-			}
-			d.consumers.registrations.mark(body.SessionID)
+			writeJSON(w, http.StatusOK, answer)
+			accepted = true
+			return
 		}
 		// A registration whose admission cleared another principal was counted on the full path
 		// as that clear began (session.KnownSessions.AdmitRegistration).
