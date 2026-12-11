@@ -31,10 +31,6 @@ type Cluster struct {
 	// StartClusterWithCallout cluster reloaded with ReloadMember must keep that user in its
 	// configuration, or AwaitReady waits on it until the test's deadline.
 	readySeed string
-	// readRecords reads a running member's record of each member for statisticsHeld: nil, as every
-	// constructor leaves it, reads nats-server's own (peerRecords). A test sets it once, before it
-	// reads the cluster's readiness, to read records of its own choosing.
-	readRecords func(*natsserver.Server) (map[string]peerRecord, error)
 	// fileStoreLimit is the file store limit every member's configuration gives it, which
 	// ReloadMember keeps, or noFileStoreLimit.
 	fileStoreLimit FileStoreLimit
@@ -413,7 +409,7 @@ func (c *Cluster) awaitMeta(t testing.TB) {
 	listening := time.Now()
 	restarts := 0
 	until(t, boundOf(t), "the JetStream meta group to be ready on every running member", func() (error, bool) {
-		err := c.metaReady()
+		err := c.metaReady(peerRecords)
 		if err == nil {
 			return nil, true
 		}
@@ -625,13 +621,8 @@ func metaGroup(srv *natsserver.Server) *natsserver.RaftzGroup {
 	return nil
 }
 
-// metaReady reports why the meta group is not ready yet, or nil when it is: one running member
-// leads it, counts every running member online, every running member is current with it, and every
-// running member holds every running member's JetStream statistics. The member that leads when a
-// test later creates or raises a stream of more than one copy need not be the one read here, and
-// it places a copy only on a member whose statistics it holds (statisticsHeld says why), so the
-// leader's count alone does not make the cluster ready.
-func (c *Cluster) metaReady() error {
+// metaReady reports why the meta group is not ready yet, or nil when it is.
+func (c *Cluster) metaReady(read func(*natsserver.Server) (map[string]peerRecord, error)) error {
 	leaders, running := 0, 0
 	var online []string
 	for i, server := range c.Servers {
@@ -654,5 +645,5 @@ func (c *Cluster) metaReady() error {
 	if len(online) != running {
 		return fmt.Errorf("the meta leader counts %d members online (%v), want the %d running", len(online), online, running)
 	}
-	return c.statisticsHeld()
+	return c.statisticsHeld(read)
 }

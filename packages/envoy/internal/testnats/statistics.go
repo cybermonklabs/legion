@@ -13,7 +13,8 @@ import (
 )
 
 // statisticsHeld reports a running member that holds no JetStream statistics of a running member,
-// its own included, or holds it offline, or nil when none does. metaReady requires it, so a
+// its own included, or holds it offline, or nil when none does, reading each running member's
+// records with read: nats-server's own (peerRecords) for AwaitReady. metaReady requires it, so a
 // cluster AwaitReady returns places a stream's copies whichever member leads the meta group when a
 // later create or raise lands.
 //
@@ -28,11 +29,7 @@ import (
 // (server/jetstream_cluster.go:947-974), reads that leader's record alone, so the leader can hold
 // every member's statistics while another still lacks a peer's.
 // A meta group that elects that member can refuse a create or raise.
-func (c *Cluster) statisticsHeld() error {
-	read := c.readRecords
-	if read == nil {
-		read = peerRecords
-	}
+func (c *Cluster) statisticsHeld(read func(*natsserver.Server) (map[string]peerRecord, error)) error {
 	var running []string
 	for i, server := range c.Servers {
 		if server.running() {

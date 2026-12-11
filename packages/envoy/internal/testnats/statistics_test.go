@@ -15,15 +15,14 @@ import (
 // running member, its own included, lacks that member's JetStream statistics, so whichever member
 // leads once AwaitReady returns can place a copy on every running member. Each row is one such
 // record of the running cluster, n² of them for its n members, and withholds that record's
-// statistics from the cluster's reads (statisticsMask) until the row restores it, whatever reaches
-// the observer meanwhile. Once the meta group's Raft state is ready, metaReady must refuse naming
-// that record, and a nil fails the row at once. The row then restores the statistics, and AwaitReady
-// must return with the observer's own record of the member online and holding its statistics.
+// statistics from the reads the row passes metaReady (statisticsMask), whatever reaches the
+// observer meanwhile. Once the meta group's Raft state is ready, metaReady must refuse naming that
+// record, and a nil fails the row at once. AwaitReady, which reads the members' own records, must
+// then return with the observer's own record of the member online and holding its statistics.
 func TestTheClustersStatisticsAreHeldOnceEveryMemberHoldsEveryMembersStatistics(t *testing.T) {
 	t.Parallel()
 	cluster := StartCluster(t, 3)
 	mask := &statisticsMask{}
-	cluster.readRecords = mask.read
 	pairs := make([]recordPair, 0, len(cluster.Servers)*len(cluster.Servers))
 	for i, observer := range cluster.Servers {
 		if !observer.running() {
@@ -43,14 +42,13 @@ func TestTheClustersStatisticsAreHeldOnceEveryMemberHoldsEveryMembersStatistics(
 			want := statisticsMissing{observer: pair.observer, member: pair.member}
 			mask.withhold(pair)
 			refusal := until(t, boundOf(t), "metaReady to refuse "+pair.observer+"'s record of "+pair.member+", with its statistics withheld, or to answer nil", func() (error, bool) {
-				err := cluster.metaReady()
+				err := cluster.metaReady(mask.read)
 				return err, err == nil || err == want
 			})
 			if refusal == nil {
 				t.Fatalf("with statistics withheld from %s's record of %s, metaReady = nil, want %q", pair.observer, pair.member, want)
 			}
 
-			mask.restore()
 			cluster.AwaitReady(t)
 			srv := cluster.Servers[cluster.Member(pair.observer)].natsServer()
 			if srv == nil {
@@ -71,20 +69,18 @@ func TestTheClustersStatisticsAreHeldOnceEveryMemberHoldsEveryMembersStatistics(
 // the member, the observer's record of itself among them.
 type recordPair struct{ observer, member string }
 
-// statisticsMask is a Cluster's readRecords for a test. Each read is the member's own records,
-// read afresh (peerRecords), except that it withholds statistics from one selected record until
-// restore, whatever STATSZ the observer has had. It names the observer by its server name, not by
-// its *natsserver.Server, since AwaitReady can restart a mute member as a server of its own.
-// Before withhold it withholds nothing.
+// statisticsMask is a test's reader of each member's records for metaReady. Each read is the
+// member's own records, read afresh (peerRecords), except that it withholds statistics from the one
+// record withhold last selected, whatever STATSZ the observer has had. It names the observer by its
+// server name, not by its *natsserver.Server, since AwaitReady can restart a mute member as a
+// server of its own. Before withhold it withholds nothing.
 type statisticsMask struct {
 	withheld atomic.Pointer[recordPair]
 }
 
-// withhold withholds the statistics of pair's record from every read until restore.
+// withhold withholds the statistics of pair's record from every later read, in place of the record
+// it selected before.
 func (m *statisticsMask) withhold(pair recordPair) { m.withheld.Store(&pair) }
-
-// restore restores the members' own records for every read.
-func (m *statisticsMask) restore() { m.withheld.Store(nil) }
 
 // read is srv's records (peerRecords), with statistics withheld from the selected record when srv
 // is its observer and has a record of its member.
