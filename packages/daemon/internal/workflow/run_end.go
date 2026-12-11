@@ -100,8 +100,10 @@ func (e *Engine) OpenFact(ctx context.Context) context.Context {
 }
 
 // DispatchParentChangedInFact says the workflow saw a newer observation change its issue's
-// parent before writing it. Admission reads this after the workflow, when the stored parent and
-// sequence may already be the observation's, so that write cannot hide a synchronous pass.
+// parent, or first recorded an issue as a child of a live tree. That first recording can make
+// queued roots adoptable even when their Dispatch ancestry is unchanged. Admission reads this
+// after the workflow, when the stored parent and sequence may already be the observation's, so
+// that write cannot hide a synchronous pass.
 func DispatchParentChangedInFact(ctx context.Context) bool {
 	runs, _ := ctx.Value(factRunsKey{}).(*factRuns)
 	return runs != nil && runs.parentChanged

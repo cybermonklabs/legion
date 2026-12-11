@@ -557,7 +557,8 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// (ownNextChangeWrite) and a stale hand-over's todo (rejectStaleHandover) are consumed after
 	// they write the observed parent and sequence (keepStatus), as keepStatus or another workflow
 	// write past the sequence fence does, and admission then finds the record level with the
-	// observation.
+	// observation. The first recording of a child above counts too (recordChild): its new parent
+	// can make a queued root adoptable even when the Dispatch ancestry has not changed.
 	if !issue.Outdates(record.EventSeq, fact.Seq) {
 		previousParent := ""
 		if issue.Parent != nil {
@@ -1159,6 +1160,11 @@ func (e *Engine) recordChild(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	if err := e.enterChild(ctx, tx, root, fact, root.TreeRun(), false, resolution); err != nil {
 		return err
 	}
+	runs, err := factRunsOf(ctx)
+	if err != nil {
+		return err
+	}
+	runs.parentChanged = true
 	e.HearRepository(ctx, resolution.GitHubRepo)
 	return e.drawExperiments(ctx, tx, fact.Key)
 }

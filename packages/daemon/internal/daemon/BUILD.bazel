@@ -401,6 +401,7 @@ go_test(
         "every_claim_walk_test.go",
         "experiments_test.go",
         "fence_drop_test.go",
+        "first_child_adoption_test.go",
         "fleet_alerts_test.go",
         "foreground_test.go",
         "forget_wait_test.go",
