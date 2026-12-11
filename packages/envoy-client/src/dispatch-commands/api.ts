@@ -178,9 +178,10 @@ export const WRITE_ROUTES: readonly WriteRoute[] = [
 
 /** Each row of {@link WRITE_ROUTES} in its order, with its pattern split at `/` once, here. */
 const WRITE_ROUTE_SEGMENTS = WRITE_ROUTES.map((row) => ({ row, segments: row.pattern.split("/") }));
-const SETTING_WRITE_SEGMENTS = Object.values(DISPATCH_SETTINGS).map((entry) => {
+const SETTING_WRITE_SEGMENTS = Object.values(DISPATCH_SETTINGS).flatMap((entry) => {
+  if (!("write" in entry)) return [];
   const pattern = `/api/v1${entry.write}`;
-  return { entry, pattern, segments: pattern.split("/") };
+  return [{ entry, pattern, segments: pattern.split("/") }];
 });
 
 /** The first matching named write and any matching config setting; `{name}` matches one segment. */

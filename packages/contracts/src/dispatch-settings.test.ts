@@ -17,6 +17,8 @@ const OMITTED: Record<string, string> = {
     "Operational controller publication, not configuration; the daemon publishes its current controller.",
   "PUT /api/v1/projects/{key}/controller":
     "Operational publication or manual revocation, not a setting; non-null publication requires the project's daemon.",
+  "PUT /api/v1/projects/{key}/gated-steps":
+    "The daemon publishes its configured steps at boot; config only reads them.",
   "GET /api/v1/settings/architecture-sources":
     "Cross-project aggregate; config reads each project's sources through the project route.",
   "POST /api/v1/settings/new-issue/_test":
@@ -50,7 +52,6 @@ const V2_TWINS: Record<string, string> = {
   "GET /api/v1/settings/project-default-assignees": "GET /api/v2/projects",
   "PUT /api/v1/projects/{key}/default-repository": "PATCH /api/v2/projects/{key}",
   "PUT /api/v1/projects/{key}/default-assignee": "PATCH /api/v2/projects/{key}",
-  "PUT /api/v1/projects/{key}/gated-steps": "PATCH /api/v2/projects/{key}",
   "PUT /api/v1/projects/{key}/proven-sessions": "PATCH /api/v2/projects/{key}",
   "DELETE /api/v1/projects/{key}/proven-sessions": "PATCH /api/v2/projects/{key}",
 };
@@ -102,6 +103,7 @@ function declaredOperations(
   const declared = new Set<string>();
   for (const entry of entries) {
     declared.add(`GET /api/v1${entry.read}`);
+    if (!("write" in entry)) continue;
     declared.add(`PUT /api/v1${entry.write}`);
     if (entry.unset === "delete" || entry.unset === "source")
       declared.add(`DELETE /api/v1${entry.write}`);

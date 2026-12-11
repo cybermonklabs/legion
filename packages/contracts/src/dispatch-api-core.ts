@@ -36,11 +36,9 @@ export const DISPATCH_SETTINGS = {
   "gated-steps": {
     scope: "project",
     read: "/projects",
-    write: "/projects/{key}/gated-steps",
+    readOnlyReason: "gated-steps is read-only: the daemon publishes its configured steps at every boot.",
     shape: "json",
-    field: "steps",
     projectField: "gated_steps",
-    unset: "empty-array",
   },
   "proven-sessions": {
     scope: "project",

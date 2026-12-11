@@ -98,6 +98,7 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
       const result = await readSetting(context, setting, project);
       return { text: JSON.stringify(result, null, 2), details: { setting: name, value: result } };
     }
+    if (!("write" in setting)) throw new Error(setting.readOnlyReason);
     let method: "PUT" | "DELETE" = "PUT";
     let body: Record<string, unknown> = { actor: context.actor };
     let repo: string | undefined;
@@ -108,14 +109,12 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
     } else if (action === "unset") {
       if (setting.unset === "delete") method = "DELETE";
       else if ("resetValue" in setting) body[setting.field] = setting.resetValue;
-      else body[setting.field] = setting.unset === "empty-array" ? [] : null;
+      else body[setting.field] = null;
     } else if (setting.shape === "boolean") {
       if (value === "false") method = "DELETE";
-    } else if (setting.shape === "json" || setting.shape === "object") {
+    } else if (setting.shape === "object") {
       const parsed: unknown = JSON.parse(value as string);
-      if (setting.shape === "object") {
-        body = { ...(parsed as Record<string, unknown>), actor: context.actor };
-      } else body[setting.field] = parsed;
+      body = { ...(parsed as Record<string, unknown>), actor: context.actor };
     } else body[setting.field] = value;
     let path = route(setting.write, project, repo);
     if ("sessionQuery" in setting && (setting.sessionQuery === "always" || method === "DELETE")) {

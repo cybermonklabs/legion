@@ -1381,6 +1381,7 @@ function configProblem(value: unknown): string | undefined {
   if (action !== "set" && action !== "unset") return "Choose list, get, set or unset.";
   if ((action === "set") !== (typeof input.value === "string"))
     return "set requires a value; unset takes none.";
+  if (!("write" in entry)) return entry.readOnlyReason;
   if (action === "unset" && entry.unset === "unsupported")
     return `${name} cannot be changed that way.`;
   if (entry.shape === "source") {
@@ -1401,14 +1402,10 @@ function configProblem(value: unknown): string | undefined {
     if (typeof input.value !== "string" || !allowed.includes(input.value))
       return `Expected ${allowed.join(" or ")}.`;
   }
-  if (action === "set" && (entry.shape === "json" || entry.shape === "object")) {
+  if (action === "set" && entry.shape === "object") {
     try {
       const parsed: unknown = JSON.parse(input.value as string);
-      if (entry.shape === "json" && !Array.isArray(parsed)) return "Expected a JSON array.";
-      if (
-        entry.shape === "object" &&
-        (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
-      )
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
         return "Expected a JSON object.";
       if (
         "requiredStringFields" in entry &&
@@ -3362,6 +3359,7 @@ export const dispatchToolSpecs = [
       "Adding an architecture source imports nothing until the scheduled import or dispatch architecture-sync; " +
       "removing it also removes the components it projected. Structured values are JSON. " +
       "Delivery JSON replaces the whole record, so read the current value first; omitted optional fields are cleared. " +
+      "gated-steps is read-only: the daemon publishes its configured steps at every boot. " +
       "delivery-rank-order takes priority_first or board_rank_alone; unset restores priority_first. " +
       "new-issue takes a JSON object with string label and session; unset restores the environment defaults. " +
       "Turning proven-sessions off requires the person scope. Enable it only after the project's daemon " +

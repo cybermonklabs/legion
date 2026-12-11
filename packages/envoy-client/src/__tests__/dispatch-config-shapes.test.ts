@@ -272,10 +272,24 @@ describe("config setting shapes through the CLI", () => {
     ).toEqual(["PUT", "DELETE"]);
   });
 
-  test("round-trips the default repository, gated steps and proven sessions", async () => {
+  test("gated steps can be read but not changed by config", async () => {
+    project.gated_steps = ["spec"];
+    await expectValue("gated-steps", ["spec"]);
+    requests = [];
+    for (const args of [
+      ["set", "gated-steps", '["criteria"]', "--project", "CORE"],
+      ["unset", "gated-steps", "--project", "CORE"],
+    ]) {
+      const refused = await run(...args);
+      expect(refused.code).toBe(2);
+      expect(refused.stdout + refused.stderr).toContain("daemon publishes");
+    }
+    expect(requests).toEqual([]);
+  });
+
+  test("round-trips the default repository and proven sessions", async () => {
     for (const [setting, value, expected, cleared] of [
       ["default-repository", "acme/widgets", "acme/widgets", null],
-      ["gated-steps", '["spec"]', ["spec"], []],
       ["proven-sessions", "true", true, false],
     ] as const) {
       expect((await run("set", setting, value, "--project", "CORE")).code).toBe(0);
@@ -294,8 +308,6 @@ describe("config setting shapes through the CLI", () => {
     ).toEqual([
       { method: "PUT", path: "/api/v1/projects/CORE/default-repository", value: "acme/widgets" },
       { method: "PUT", path: "/api/v1/projects/CORE/default-repository", value: null },
-      { method: "PUT", path: "/api/v1/projects/CORE/gated-steps", value: ["spec"] },
-      { method: "PUT", path: "/api/v1/projects/CORE/gated-steps", value: [] },
       { method: "PUT", path: "/api/v1/projects/CORE/proven-sessions", value: null },
       { method: "DELETE", path: "/api/v1/projects/CORE/proven-sessions", value: null },
     ]);
