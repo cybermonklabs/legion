@@ -197,7 +197,7 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 // pass's own write where one runs, and queued on their own where none does (queueRemovals).
 //
 // A version write of a document whose latest version still owes its block index to a pass after
-// the commit indexes that version whole (dispatch://INFRA-7453's spec v18, documentIndexOwed):
+// the commit indexes that version whole (documentIndexOwed):
 // the whole plan over all of its blocks against the stored rows, which is what this write did
 // before this build's per-block index, because an owed document's stored rows are the rows of a
 // version no pass has filled the index for and a plan that derives its blocks from them derives
@@ -510,8 +510,7 @@ func (s *Service) versionTree(ctx context.Context, artifactID, markdown string, 
 // (pmdoc.BlockPointersOf), in document order, and none from a typed block repeating the id of a
 // typed block before it, which is the rule BlockPointers keeps over the tree and which
 // BlockPointersOf leaves to its caller. A pass with no tree reads them here rather than parsing
-// the whole markdown back, so the index of a version costs its own blocks and not the document
-// (dispatch://INFRA-7453, section 8).
+// the whole markdown back, so the index of a version costs its own blocks and not the document.
 //
 // A block's attributes reach it written, as the markdown carries them
 // (model.BlockAttributeValue), so a `block[]` value is read back through the one reader of that

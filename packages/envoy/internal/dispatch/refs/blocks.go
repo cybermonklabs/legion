@@ -2125,8 +2125,7 @@ type DocumentAddress struct {
 //
 // It builds nothing per block of the write: each target of the writing document is resolved by
 // reading the offsets in place, so a pointer checked on a document of ten thousand blocks costs
-// what a pointer checked on a document of a hundred costs (dispatch://INFRA-7453, section 6, the
-// CI and pointer checks).
+// what a pointer checked on a document of a hundred costs.
 func BlockTargets(
 	ctx context.Context,
 	q store.Queryer,

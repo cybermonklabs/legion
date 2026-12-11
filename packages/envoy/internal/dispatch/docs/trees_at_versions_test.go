@@ -1,7 +1,6 @@
 package docs
 
-// The trees a document's versions fold to (dispatch://INFRA-7453, section 18,
-// docs/trees_at_versions_test.go): each version of a seeded history folds to a tree whose render
+// The trees a document's versions fold to: each version of a seeded history folds to a tree whose render
 // is that version's stored markdown; after a compaction, each version below the compaction's
 // base comes back from the parse of its stored markdown; and a version whose stored markdown
 // pmdoc refuses to parse comes back refused, with no tree.
@@ -145,7 +144,7 @@ func storedTrees(t *testing.T, service *Service, artifactID string, versions []i
 	t.Helper()
 	method, held := serviceMethodForTest(service, "StoredTreesForTest")
 	if !held {
-		t.Fatalf("this tree's document service holds no StoredTreesForTest method: TreesAtVersions is the head's, and this test runs there (dispatch://INFRA-7453, section 18)")
+		t.Fatalf("this tree's document service holds no StoredTreesForTest method: TreesAtVersions is the head's, and this test runs there")
 	}
 	if want := reflect.TypeOf(func(string, []int) []byte { return nil }); method.Type() != want {
 		t.Fatalf("StoredTreesForTest is %v; this test's contract is %v", method.Type(), want)

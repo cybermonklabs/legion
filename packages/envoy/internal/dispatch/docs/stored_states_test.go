@@ -1,7 +1,7 @@
 package docs
 
-// The two readings of a document's stored state beside TreesAtVersions (docs/stored_states.go,
-// dispatch://INFRA-7453, section 18): the parse of the stored markdown of the version standing
+// The two readings of a document's stored state beside TreesAtVersions (docs/stored_states.go):
+// the parse of the stored markdown of the version standing
 // at a cursor, and the fold of the document's whole stored history at its newest stored update.
 // The diagnostic of `envoy-dispatch agent-edit-share` reads each state it cannot flag through
 // the first, and what the document holds today through the second.
@@ -192,7 +192,7 @@ func storedStatesThroughHook(t *testing.T, service *Service, name string, want r
 	t.Helper()
 	method, held := serviceMethodForTest(service, name)
 	if !held {
-		t.Fatalf("this tree's document service holds no %s method: the readings of a document's stored state beside TreesAtVersions are the head's, and this test runs there (dispatch://INFRA-7453, section 18)", name)
+		t.Fatalf("this tree's document service holds no %s method: the readings of a document's stored state beside TreesAtVersions are the head's, and this test runs there", name)
 	}
 	if method.Type() != want {
 		t.Fatalf("%s is %v; this test's contract is %v", name, method.Type(), want)

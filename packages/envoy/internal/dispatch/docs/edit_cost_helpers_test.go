@@ -11,7 +11,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
-// The helpers the edit-cost tests of this package share (dispatch://INFRA-7453): the marker a
+// The helpers the edit-cost tests of this package share: the marker a
 // test of new behaviour fails with at the base, the block-work recorder's JSON contract and its
 // reader, and the one way these tests reach what only the head has.
 //

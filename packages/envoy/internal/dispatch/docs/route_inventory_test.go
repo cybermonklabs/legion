@@ -14,7 +14,7 @@ import (
 	"testing"
 )
 
-// The route inventory (dispatch://INFRA-7453, plan section 9): which of Dispatch's handlers open
+// The route inventory: which of Dispatch's handlers open
 // two or more live operations on one document inside one ledger, and which of those later
 // operations can meet a guard once this issue's head installs one. A later text operation can
 // meet a guard; a later margin operation (ProjectMark, which writes only the marks map outside

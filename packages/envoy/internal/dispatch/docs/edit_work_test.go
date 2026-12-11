@@ -1,6 +1,6 @@
 package docs
 
-// What an agent edit touches (dispatch://INFRA-7453, section 9, edit_work_test.go): for each row
+// What an agent edit touches: for each row
 // of the tests that compare an answer with the base's, the same fixture and the same operations,
 // with the assertion that row's text makes on the recorder - the blocks it read, the blocks it
 // rendered, the whole reads and renders it made and the stored histories it loaded - as a row of
@@ -118,7 +118,7 @@ func (row editWorkRow) run(t *testing.T) {
 		if row.across {
 			work, held := readBlockWork(t, service)
 			if !held {
-				t.Fatalf("this tree's document service records no block work: the recorder is the head's (dispatch://INFRA-7453, section 4)")
+				t.Fatalf("this tree's document service records no block work: the recorder is the head's")
 			}
 			before = work
 		}
@@ -146,7 +146,7 @@ func (row editWorkRow) run(t *testing.T) {
 	}
 	work, held := readBlockWork(t, service)
 	if !held {
-		t.Fatalf("this tree's document service records no block work: the recorder is the head's, and this test runs there (dispatch://INFRA-7453, section 4)")
+		t.Fatalf("this tree's document service records no block work: the recorder is the head's, and this test runs there")
 	}
 	row.check(t, service, artifactID, before.plus(work))
 }
@@ -382,8 +382,7 @@ func editWorkTouchedBlockRows() []editWorkRow {
 	}
 }
 
-// editWorkOccurrenceRows are the read rows of TestARepeatedPhraseReadsOnlyTheChosenOccurrence
-// (the architect's decision, dispatch://INFRA-7453/comment/a80a4003-c3a2-4b48-bfca-3d9d61ff7075):
+// editWorkOccurrenceRows are the read rows of TestARepeatedPhraseReadsOnlyTheChosenOccurrence:
 // that test keeps its answer rows and its allocation row, and the blocks each of its edits read
 // are rows here.
 func editWorkOccurrenceRows() []editWorkRow {

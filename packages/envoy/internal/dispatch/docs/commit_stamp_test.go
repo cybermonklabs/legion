@@ -12,7 +12,7 @@ import (
 )
 
 // A live write's appended rows carry the time of its commit, not of its transaction's start
-// (dispatch://INFRA-7453, plan section 13): `doc_updates.created_at` is written as
+// (`doc_updates.created_at`): this column is written as
 // `clock_timestamp()` by a statement among the last of the write phase's one batch, so
 // compaction's tail rule, which folds only rows older than compactTail by that column
 // (docs/compaction.go:40-51), reads a live write's rows as young for the two minutes after the

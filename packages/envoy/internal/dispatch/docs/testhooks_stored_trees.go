@@ -7,8 +7,8 @@ import (
 	"strconv"
 )
 
-// The test hook of the stored states a document's versions stand at (dispatch://INFRA-7453, the
-// plan's section 18). `envoy-dispatch agent-edit-share` reads those states through
+// The test hook of the stored states a document's versions stand at.
+// `envoy-dispatch agent-edit-share` reads those states through
 // TreesAtVersions, and docs/trees_at_versions_test.go holds that function to the versions of a
 // seeded history through this one method, found by reflection, so no file of that test names a
 // symbol only the head has.

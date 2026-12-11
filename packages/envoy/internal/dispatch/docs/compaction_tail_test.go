@@ -11,7 +11,7 @@ import (
 )
 
 // Compaction's tail rule touches no row younger than the tail, as its comment already promises
-// (docs/compaction.go:28-31, dispatch://INFRA-7453, plan section 13). Its fold point is the
+// (docs/compaction.go:28-31). Its fold point is the
 // highest eligible version below the artifact's lowest row younger than compactTail, so a writer
 // whose transaction began earlier and whose row commits above a younger one - a block-id backfill
 // that waited on the document's lock - cannot carry the fold through those younger rows.

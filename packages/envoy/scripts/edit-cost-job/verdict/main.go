@@ -1,6 +1,5 @@
-// Command verdict judges what the edit-cost Job's runs left behind (scripts/edit-cost-job/job.sh,
-// dispatch://INFRA-7453's plan, section 10). No server code reads it, and it reads nothing of the
-// server: its inputs are the files the Job writes.
+// Command verdict judges the files the edit-cost Job writes (scripts/edit-cost-job/job.sh).
+// No server code reads it, and it reads no server state.
 //
 //	verdict outcomes --mode <baseline|acceptance> --out <dir> --base-dir <dir> --head-dir <dir>
 //	verdict bench --mode <baseline|acceptance> --out <dir>

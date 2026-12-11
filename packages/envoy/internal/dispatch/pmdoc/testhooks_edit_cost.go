@@ -13,16 +13,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// BlockPrimitivesForTest answers INFRA-7453's edit-cost probe: the value whose exported methods
+// BlockPrimitivesForTest answers the edit-cost probe: the value whose exported methods
 // are the per-block primitives an agent edit runs in place of the whole-document computations,
 // which the package's tests reach by reflection alone. The contract those methods answer, and the
 // name of each, is the doc comment of blockPrimitives in edit_cost_probe_test.go; a tree without
 // this method, the base, holds no primitive at all, and a probe without a method holds no
 // primitive of that name, which is how one test file runs against both trees.
 //
-// It is a method of *Layout, called on a zero one, and reads nothing of the layout it is called
-// on. dispatch://INFRA-7385 will move this package's test hooks under `//go:build testhooks`
-// with no-op twins, so it stands in a file of its own.
+// It is a method of *Layout, called on a zero one, and reads nothing of that layout.
 func (*Layout) BlockPrimitivesForTest() any {
 	return editCostPrimitives{}
 }

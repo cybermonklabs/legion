@@ -1,6 +1,6 @@
 package docs
 
-// The edit-cost tests of one agent edit (dispatch://INFRA-7453, section 9): what a committed edit
+// The edit-cost tests of one agent edit: what a committed edit
 // stores, what it refuses and what it leaves behind, each row's answer compared with the answer
 // this tree's own operations give on the same document, so a row that keeps a behaviour passes in
 // both trees. The rows that measure allocation live beside this file in
@@ -2161,7 +2161,7 @@ func TestTheRecorderSeesAWholeRenderOnEveryPath(t *testing.T) {
 
 // The per-block values this issue adds to the layout are weighed on the 1 MiB prose fixture, and
 // the test posts what they hold so the Job can compare them with the room's own heap bound
-// (dispatch://INFRA-7452's TestAnEditedRoomHoldsOneCopyOfItsDocument, which this issue's layout
+// (TestAnEditedRoomHoldsOneCopyOfItsDocument, which this layout
 // must leave passing). Head only: those values exist only at the head (section 3); at the base
 // this test fails naming the method the head holds. It holds a 1 MiB document, so the Job runs
 // it, never a pod shared with other work.
@@ -2304,8 +2304,7 @@ func editCostHoldsCause(work blockWork, cause string) bool {
 // first one before it, a replace at one occurrence where every paragraph holds the phrase, a
 // match spanning two blocks refused, a two-operation write with a browser's commit to an
 // unselected paragraph between its operations, and a batch of two replaces at occurrence 0 on
-// two paragraphs that each hold the text. This is a parity test: a pass in both trees (the
-// architect's decision, dispatch://INFRA-7453/comment/a80a4003-c3a2-4b48-bfca-3d9d61ff7075).
+// two paragraphs that each hold the text. This is a parity test: a pass in both trees.
 //
 // That the edit reads the chosen block alone is a row of the head-only
 // TestAgentEditsTouchOnlyTheirBlocks on these fixtures, and what one unselected match costs is

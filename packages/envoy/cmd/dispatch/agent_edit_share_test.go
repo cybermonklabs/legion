@@ -22,8 +22,8 @@ import (
 )
 
 // `envoy-dispatch agent-edit-share` measures, before this issue merges, the share of a day's
-// agent edits whose document held text that the seventh case of R1 names (dispatch://INFRA-7453,
-// the plan's section 18; Verification document v19's `c-edit-cost`). It reads `DATABASE_URL` and
+// agent edits whose document held text that the seventh case of R1 names.
+// It reads `DATABASE_URL` and
 // the access log's lines on stdin, writes nothing, and prints counts and shares, never a
 // document's text, a path, an id or a caller.
 //
@@ -67,7 +67,7 @@ import (
 //
 // The `narrowed` lines are the same agent edits read at the narrowed flag of R1's seventh case,
 // which the command posts before the diagnostic's own lines and which changes no line above
-// them and no verdict (dispatch://INFRA-7453's plan, section 19): a block holding text the
+// them and no verdict: a block holding text the
 // renderer writes as it stands is marked there only where the block's own rendering, read at
 // its place, is refused or does not read back as the block as written. Each class, reason and
 // share is the one the lines above write, read at that flag; `narrowed states` counts the
@@ -78,10 +78,9 @@ import (
 // read back can lose its writer's mark in the parse), and with the flagged states whose inline
 // html holds the start of a block of HTML that no blank line ends counted by the kind
 // CommonMark gives that start, the sum of kinds 1, 2, 3 and 5 beside them and kind 4, a
-// declaration, beside the sum (the gap in the narrowed seventh case,
-// dispatch://INFRA-7453/comment/3c870971-f4b0-4d4f-8cba-87ddd1dc6c9b: such a block reads back
+// declaration, beside the sum: such a block reads back
 // by itself and still takes the block after it, and the count is of the starts held, whether
-// or not the value closes the block it opens); `narrowed exact_class` is the two-by-two of the
+// or not the value closes the block it opens. `narrowed exact_class` is the two-by-two of the
 // stored version markdown's class against the exact narrowed class over every state of each
 // request the fold classes exactly, with the dangerous cell - an exactly classed state flagged
 // whose markdown is not - posted apart; and `narrowed current trees` is the class of every
@@ -91,8 +90,7 @@ import (
 // The `folded labels` lines are the bracket of R1's first case, two labels the parser reads as
 // one, which marks no block of the seventh case: its low share is the requests a reading
 // proved folded and its high share adds every request no reading can decide, counted by its
-// reason (the architect's decision
-// dispatch://INFRA-7453/comment/e850bf81-3860-41de-9bcd-ba734bffb207). A state the fold read
+// reason. A state the fold read
 // as a tree, and one read only as markdown the render of its own parse gives back, are
 // decided by the labels the blocks of that render define; a markdown state that render
 // changes, a state a reading refused and a request with no state at all are not. Its own
@@ -409,7 +407,7 @@ func TestAgentEditShareCountsAndSharesTheFlaggedEdits(t *testing.T) {
 
 	// The same agent edits at the narrowed flag of R1's seventh case, which the command posts
 	// beside every line above and which changes none of them and no verdict
-	// (dispatch://INFRA-7453's plan, section 19). A block the writer rule marks is marked
+	// under the narrowed rule. A block the writer rule marks is marked
 	// there only where the block's own rendering, read at its place, is refused or does not
 	// read back as the block as written:
 	//

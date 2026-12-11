@@ -25,5 +25,3 @@ body: |-
   logs one `dispatch: agent edit` line with the whole reads and renders it made and the cause of
   each, so an operator can see which edits still pay for the whole document.
 time: 2026-12-04T07:15:24Z
-custom:
-    Issue: INFRA-7453

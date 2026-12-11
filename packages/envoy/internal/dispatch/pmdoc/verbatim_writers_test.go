@@ -1,6 +1,6 @@
 package pmdoc
 
-// The writers behind P7's flag (verbatim_text.go, dispatch://INFRA-7453, section 18).
+// The writers behind P7's flag (verbatim_text.go).
 // VerbatimTextCause answers one cause for a block holding text the renderer writes as it stands;
 // VerbatimTextWriters names which writers that block holds, which the measurement's diagnostic
 // counts the flagged states of a window by (`envoy-dispatch agent-edit-share`).

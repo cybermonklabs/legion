@@ -113,8 +113,8 @@ func renderingProblem(service *Service, write *liveWrite) string {
 	}
 	if fresh == nil {
 		// The room has committed since the write's read point, so the write's state - the read
-		// point plus its own updates - is in no document to read: dispatch://INFRA-7453's
-		// later-operation step builds it from the write's stored state. Until then there is
+		// point plus its own updates - is in no document to read. The later-operation step
+		// builds it from the write's stored state. Until then there is
 		// nothing here to compare the rendering with.
 		return ""
 	}
@@ -139,7 +139,7 @@ func renderingProblem(service *Service, write *liveWrite) string {
 //
 // An agent edit's batch leaves a sparse tree: the blocks it wrote and the blocks it read are
 // nodes of its own, and every other top-level block is a stand-in holding none of its block's
-// content (dispatch://INFRA-7453, section 6). Such a tree is compared block by block - a written
+// content. Such a tree is compared block by block - a written
 // or filled block against the fresh read's block at the same index, whole and by its encoding,
 // and a stand-in by the index it stands for and the ProseMirror positions it takes against the
 // fresh block standing there. A tree holding no stand-in is compared whole, as it always was.
@@ -462,7 +462,7 @@ func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering
 			refused func(t *testing.T, err error)
 			reads   forkReads
 			// droppedRendering is a refused write whose rendering went with its change: by the
-			// abandon rule of dispatch://INFRA-7453's section 6, that is a write whose read
+			// abandon rule, that is a write whose read
 			// point held pending work the abandon's replay retries, so nothing vouches for a
 			// rendering of the state it rebuilds. These read points hold none, so every row
 			// here keeps its rendering and the version takes it.

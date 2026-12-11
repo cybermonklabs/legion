@@ -1,7 +1,7 @@
 //go:build !race
 
-// The head's own part of what an agent edit's index allocates (dispatch://INFRA-7453, section 9,
-// index_alloc_test.go): every line of that measurement which names a symbol this issue adds.
+// The head's own part of what an agent edit's index allocates: every line of
+// index_alloc_test.go's measurement which names a symbol this change adds.
 //
 // The Job copies the head's added test files onto the base tree and no production file with them
 // (scripts/edit-cost-job/job.sh, copyAdded), so a copied file that named refs.DeriveBlockIndex,
@@ -92,8 +92,7 @@ func editIndexLayoutRoomAhead(t *testing.T, f *editIndexFixture, artifactID stri
 // queued, which a transaction of its own holds none of (queueFor finds no ledger on it). The
 // pass reaches that call because it holds the version's blocks and reads nothing whole
 // (indexRenderedVersion's whole is false and the version has blocks), so this is the residual
-// indexed range scan of the document's rows a version write still runs
-// (dispatch://INFRA-7453/comment/dbb4cd79-5c6f-4233-9b7d-cf887df47a01).
+// indexed range scan of the document's rows a version write still runs.
 //
 // It runs in the pass's own transaction and before the pass, so the stream and the index after
 // it read the very same stored rows. The index then streams them again, over the permutation
@@ -118,8 +117,7 @@ func (stand editIndexAllocStand) derive(tb testing.TB, ctx context.Context, tx p
 //
 // Beside ns/op and B/op it reports scan-ms/op: the time of the stream alone (derive), the
 // indexed range scan of the document's document_blocks rows a version write still runs after
-// this issue, which the handoff and the pull request body name with its time at 10,000 blocks
-// (dispatch://INFRA-7453/comment/dbb4cd79-5c6f-4233-9b7d-cf887df47a01).
+// this change, which the handoff and the pull request body name with its time at 10,000 blocks.
 //
 // Each size's document is seeded by the first call of its sub-benchmark and kept for the later
 // ones, outside the timer (b.ResetTimer after it): the framework calls that sub-benchmark again

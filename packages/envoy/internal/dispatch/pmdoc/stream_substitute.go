@@ -6,7 +6,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
-// The substituted document of INFRA-7453 (its plan, section 6): each operation of an agent edit
+// The substituted document: each operation of an agent edit
 // locates its targets over the document as the batch then stands - the blocks the operations
 // before it touched as they left them, every other block streamed from the live document - and
 // builds no document to do it. NewSubstitutedFinder answers over that document, and the walk here

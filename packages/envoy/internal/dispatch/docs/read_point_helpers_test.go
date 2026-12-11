@@ -1,7 +1,7 @@
 package docs
 
-// The helpers the read-point tests of this package share (dispatch://INFRA-7453, section 9,
-// read_point_test.go): the fixtures those tests edit, the write of several operations they make,
+// The helpers the read-point tests of this package share: the fixtures those tests edit, the
+// write of several operations they make,
 // and the replay every row holds a committed write to - the state the room stood at when the write
 // read it, with the write's own updates applied, built by the test out of the document the row's
 // write met, so no row takes its expectation from the path it measures.
@@ -540,7 +540,7 @@ func readPointServiceOnStore(t *testing.T, markdown string, wrap func(VersionedS
 const readPointPredictedInsert = "now "
 
 // readPointParkedOnTheWrite parks in the room a browser's update that waits on the items the open
-// write's first operation is to author, as dispatch://INFRA-7452's
+// write's first operation is to author, as
 // TestAPublishThatReleasesAParkedEditIsClassifiedByItsState builds its parked edit: the room's
 // state is decoded as the write's client (buildFork, the decode a fork is built by), the
 // insertion the write's first operation is to make is made there, a browser copy takes that state

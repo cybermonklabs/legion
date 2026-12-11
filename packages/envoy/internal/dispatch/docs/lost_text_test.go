@@ -19,8 +19,8 @@ import (
 
 // A write's loss verdict - whether a concurrent change removed the text the write inserted - is
 // judged on what the write already holds and on what another process shares, and loads nothing of
-// its own where the head it is judged against is the write's own (dispatch://INFRA-7453, plan
-// section 9). Every row here asserts the answer alone: the error or its absence, the lost
+// its own where the head it is judged against is the write's own. Every row here asserts the
+// answer alone: the error or its absence, the lost
 // operations, the verdict, and whether a version was written. Each assertion these fixtures carry
 // on the recorder - the loads a row makes, the whole copies it does not make - is a row of the
 // head-only TestAgentEditsTouchOnlyTheirBlocks and no assertion of this test, so this one passes

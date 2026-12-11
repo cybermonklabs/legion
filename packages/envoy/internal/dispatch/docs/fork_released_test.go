@@ -55,7 +55,7 @@ func TestAnEditWhoseForkWentAndWhoseRoomHasCommittedIsRefusedAsUnavailable(t *te
 		if write.cold {
 			t.Fatal("the transaction forked the store, not the room its browser edits")
 		}
-		// The abandon rule of dispatch://INFRA-7453's section 6: the read point held nothing
+		// The abandon rule: the read point held nothing
 		// parked, so the replay of the write's recorded update rebuilds exactly the state its
 		// rendering describes and that rendering stands, with the update the write appended.
 		if write.tree == nil || len(write.updates) == 0 {

@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// The mentions one version's index resolves (dispatch://INFRA-7453, section 8). The whole pass
+// The mentions one version's index resolves. The whole pass
 // reads the document's text for them (refs.Reader.Mentions), which builds the code ranges and the
 // paragraph breaks of every block whether or not one holds a reference: 33 bytes a block on this
 // pod, 325 KB for a document of 10,000 blocks.

@@ -775,8 +775,7 @@ func TestIncrementalRenderGuards(t *testing.T) {
 		doc := &Node{Type: "doc", Children: []*Node{paragraph("[^b] stays text"), reference, footnoteDefinition("a", paragraph("Note."))}}
 		// Relabelled, the definition makes the first paragraph's `[^b]` a reference to escape.
 		spliceCase(t, "relabel", doc, map[int]*Node{2: footnoteDefinition("b", paragraph("Note."))}, false)
-		// The label set is the one it was, so the definition's own text splices (INFRA-7453's
-		// plan, P7).
+		// The label set is the one it was, so the definition's own text splices.
 		spliceCase(t, "definition text", doc, map[int]*Node{2: footnoteDefinition("a", paragraph("Note, longer."))}, true)
 		spliceCase(t, "definition into a paragraph's place", doc, map[int]*Node{0: &Node{Type: "blockquote", Children: []*Node{footnoteDefinition("b", paragraph("x"))}}}, false)
 		spliceCase(t, "the reference's paragraph", doc, map[int]*Node{1: &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "See [^a] and "}, {Type: "footnote_reference", Attrs: Attrs{Core: FootnoteAttrs{Label: Some("a")}}}}}}, true)
@@ -797,7 +796,7 @@ func TestIncrementalRenderGuards(t *testing.T) {
 			t.Fatalf("the second list should take the other marker: %q, %v", markdown, err)
 		}
 		// Written, the paragraph stands between the lists: the second takes `-` again, which
-		// the splice writes by rendering that list again (INFRA-7453's plan, P7).
+		// the splice writes by rendering that list again.
 		spliceCase(t, "the empty paragraph written", doc, map[int]*Node{1: paragraph("between")}, true)
 		spliceCase(t, "text in the second list", doc, map[int]*Node{2: bulletList(false, listItem(false, paragraph("two, more")))}, true)
 		spliceCase(t, "text in the first list", doc, map[int]*Node{0: bulletList(false, listItem(false, paragraph("one"), bulletList(false, listItem(false, paragraph("nested")))))}, true)
@@ -827,7 +826,7 @@ func TestIncrementalRenderGuards(t *testing.T) {
 		spliceCase(t, "spans past what is left", nearly, map[int]*Node{2: table(1000, 3, 3)}, false)
 		spliceCase(t, "spans within what is left", nearly, map[int]*Node{2: table(2, 2, 3)}, true)
 		// The budget the block's own spans held is its own again, so a table the change leaves
-		// under it splices (INFRA-7453's plan, P7).
+		// under it splices.
 		spliceCase(t, "a block that charged spans", nearly, map[int]*Node{0: table(1000, 99, 99)}, true)
 		spliceCase(t, "beside a block that charged spans", nearly, map[int]*Node{1: paragraph("text, more")}, true)
 	})

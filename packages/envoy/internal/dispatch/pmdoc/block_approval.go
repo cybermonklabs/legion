@@ -2,8 +2,8 @@ package pmdoc
 
 import "slices"
 
-// What a render records of each top-level block for the approval carry (INFRA-7453's plan,
-// section 6, `moveApprovalAsk` and `carryApproval`): which blocks hold an ask block carrying one
+// What a render records of each top-level block for the approval carry (`moveApprovalAsk` and
+// `carryApproval`): which blocks hold an ask block carrying one
 // of the attributes a carry neutralises, and the block ids of the check blocks each block holds
 // that carry a mark. The carry's edit side is its own rendering with those blocks, and no other,
 // re-rendered neutralised and spliced in (Layout.SpliceSum), so it renders no whole document and

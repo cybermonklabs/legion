@@ -1,6 +1,6 @@
 package docs
 
-// The read-point tests of a write of several operations (dispatch://INFRA-7453, section 9): what
+// The read-point tests of a write of several operations: what
 // a later operation of one write sees, what it is released for, and what the version it commits
 // holds. Every row's expectation is the test's own replay of the state the room stood at when the
 // write read it with the write's own updates applied (readPointReplayOf), never a value the path

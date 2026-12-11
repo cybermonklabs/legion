@@ -13,7 +13,7 @@ import (
 )
 
 // The scanner `envoy-dispatch agent-edit-share` reads a day's access log with
-// (dispatch://INFRA-7453, the plan's section 18) is held here to the lines a pod writes: every
+// is held here to the lines a pod writes: every
 // fixture of testdata/ was captured from production with the `gcloud logging read` command its
 // README names, and cut there before it was written, since this repository is public.
 //

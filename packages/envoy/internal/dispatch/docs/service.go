@@ -1361,7 +1361,7 @@ func socketWriteTimeout(end clock.Deadline, production time.Duration) time.Durat
 //     (Service.residentBytes);
 //   - SettlementWakeups, the wakes of the waits for a room's appends;
 //   - LiveWriteReleases, how many operations of live writes were released, by the cause each was
-//     released for (liveWriteReleaseCauses, dispatch://INFRA-7453's section 6), every cause
+//     released for (liveWriteReleaseCauses), every cause
 //     listed: a person reads from them how often each one costs a caller a 503.
 type RoomFigures struct {
 	ResidentRooms      int64             `json:"resident_rooms"`

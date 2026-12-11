@@ -12,7 +12,7 @@ import (
 // a cursor the stored history no longer folds to, and the fold of the whole stored history. The
 // diagnostic of the measure of agent edits reads both, to say what the markdown of a version
 // shows of a state it cannot flag and what the document holds today
-// (`envoy-dispatch agent-edit-share`, dispatch://INFRA-7453's plan, section 18).
+// (`envoy-dispatch agent-edit-share`).
 //
 // Each reads one document's rows in one repeatable-read, read-only transaction, as
 // TreesAtVersions does: the measurement runs as a read-only login.

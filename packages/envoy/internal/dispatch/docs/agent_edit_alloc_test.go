@@ -1,7 +1,7 @@
 //go:build !race
 
-// The edit-cost rows that measure what one agent edit allocates (dispatch://INFRA-7453, section
-// 9). The race build must not compile them: the detector's shadow memory and its instrumented
+// These edit-cost rows measure what one agent edit allocates.
+// The race build must not compile them: the detector's shadow memory and its instrumented
 // allocations change the bytes an operation reports, so the measurement would say nothing about
 // the edit, and nothing here exercises concurrency for the detector to catch
 // (docs/upload_memory_test.go gives the same reason for its own build tag).
@@ -175,8 +175,7 @@ func TestAnAgentEditReadsTheForkOnceAndTouchesOnlyItsBlocks(t *testing.T) {
 	// leave. What the bound below holds is that a footnote definition costs an edit no more than
 	// any other block does, so it compares the edit beside 1,000 definitions with the edit beside
 	// 1,000 blocks of another kind holding the same bytes, where the cost every block carries
-	// cancels and a cost the definitions carry alone does not (the architect's decision,
-	// dispatch://INFRA-7453/comment/e4f6480c-ac51-40e6-9ffa-854274dc77ee). The edit beside one
+	// cancels and a cost the definitions carry alone does not. The edit beside one
 	// definition is logged beside them, as the size the other two grew from.
 	note := strings.Repeat("the note runs to a paragraph of its own with words enough to be worth not reading. ", 200)
 	head := "Alpha paragraph holds a call [^n] the edit rewrites.\n\nBravo paragraph stands untouched.\n\n[^n]: " + note + "\n"
@@ -514,9 +513,8 @@ func editCostUndecodableState(t *testing.T, service *Service, artifactID string)
 // unselected matches and beside 10,000, at equal markdown lengths, allocates within a kibibyte
 // of the same.
 //
-// Head only (the architect's decision,
-// dispatch://INFRA-7453/comment/a80a4003-c3a2-4b48-bfca-3d9d61ff7075): the base passes this
-// bound - its quote finder's cost per match is lost in what a whole edit allocates, 8,666,624
+// Head only: the base passes this bound. Its quote finder's cost per match is lost in what a
+// whole edit allocates, 8,666,624
 // bytes beside 10 matches against 8,658,416 beside 10,000 - so no seam of the base fails it, and
 // it carries no EDITCOST-EXPECTED marker. The answers the selection gives are the both-tree
 // TestARepeatedPhraseReadsOnlyTheChosenOccurrence, and the blocks the edit reads are rows of the

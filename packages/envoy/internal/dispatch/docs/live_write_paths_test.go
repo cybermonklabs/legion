@@ -1,7 +1,7 @@
 package docs
 
-// The kinds of commit a later operation of a live write saw (dispatch://INFRA-7453, section 6,
-// "A later operation of the same write"): where the room has committed since the write's read
+// The kinds of commit a later operation of a live write saw: where the room has committed since
+// the write's read
 // point, the operation runs on the write's stored state, and the kind of each commit it saw is
 // counted apart (liveWriteStoredStatePaths). This holds the parked kind, the one no change of
 // the document shows: a browser update the room takes and parks between two operations of one

@@ -1,6 +1,6 @@
 package docs
 
-// The agent edit replay (dispatch://INFRA-7453, section 9, edit_replay_test.go): over every shape
+// The agent edit replay: over every shape
 // of pmdoc's corpus and over the shapes the plan names beside it, every edit kind that applies,
 // warm and cold, with what the edit stored and what it answered written as one JSON line per edit
 // to $AGENT_EDIT_REPLAY_OUT. The Job runs it in both trees and compares the two files

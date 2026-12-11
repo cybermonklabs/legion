@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// The allocation measures of INFRA-7453's plan, section 9: a per-block primitive allocates
+// The allocation measures: a per-block primitive allocates
 // nothing in proportion to the document, so the bytes one call allocates stay within the bounds
 // below however large the untouched blocks grow. The race build counts allocations of its own, so
 // these measures are of the ordinary build alone (`//go:build !race`).

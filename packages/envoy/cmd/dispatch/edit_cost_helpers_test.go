@@ -14,8 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
-// The helpers the edit-cost tests of this package share (dispatch://INFRA-7453, the plan's
-// section 18): the marker a test of new behaviour fails with at the base, the run of
+// The helpers the edit-cost tests of this package share: the marker a test of new behaviour
+// fails with at the base, the run of
 // `envoy-dispatch agent-edit-share` through runSubcommand over the lines it reads on stdin, and
 // the writer of one `dispatch: request` line in the form internal/dispatch/accesslog writes it.
 //

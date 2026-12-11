@@ -6,5 +6,3 @@ body: |-
   began earlier and committed its row above a younger one no longer moves the fold past that
   younger row.
 time: 2026-12-03T22:18:46Z
-custom:
-    Issue: INFRA-7453

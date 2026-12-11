@@ -77,9 +77,8 @@ type event struct {
 // marker is the line a test of new behaviour prints before the row it fails on at the base.
 const marker = "EDITCOST-EXPECTED"
 
-// outcome is what one top-level test's events ended with: the Action of its own pass, fail or
-// skip, the marker line it printed, and whether a panic crossed it. A subtest's events count
-// towards its top-level test, since a row's marker and a row's panic are the test's.
+// outcome keeps one test or subtest's own final action, marker and panic.
+// Parent and child events stay separate so an expected child failure cannot hide another's.
 type outcome struct {
 	Name     string
 	Action   string
@@ -100,14 +99,6 @@ type reading struct {
 // first column, so a test that logs the word panic is not one.
 func panicLine(output string) bool {
 	return strings.HasPrefix(output, "panic:") || strings.HasPrefix(output, "fatal error:")
-}
-
-// topLevel is the test a name belongs to: a subtest's row counts towards the test that ran it.
-func topLevel(test string) string {
-	if slash := strings.IndexByte(test, '/'); slash >= 0 {
-		return test[:slash]
-	}
-	return test
 }
 
 // readReading reads one `go test -json` file.
@@ -141,7 +132,7 @@ func readReading(path string) (*reading, error) {
 			}
 			continue
 		}
-		name := topLevel(ev.Test)
+		name := ev.Test
 		test := read.Tests[name]
 		if test == nil {
 			test = &outcome{Name: name}
@@ -149,9 +140,7 @@ func readReading(path string) (*reading, error) {
 		}
 		switch ev.Action {
 		case "pass", "fail", "skip":
-			if ev.Test == name {
-				test.Action = ev.Action
-			}
+			test.Action = ev.Action
 		case "output":
 			if at := strings.Index(ev.Output, marker); at >= 0 && test.Marker == "" {
 				test.Marker = strings.TrimSpace(ev.Output[at:])
@@ -167,8 +156,19 @@ func readReading(path string) (*reading, error) {
 	return read, nil
 }
 
-// judge holds one test's outcome to what the table expects of it, and answers what is wrong with
-// it, or the empty string where nothing is.
+// markerMatches holds the emitted row, excluding any failure detail after ": ", to Row.
+// Row may omit the check's prefix, but must name the whole row, not a different row's substring.
+func markerMatches(line, row string) bool {
+	payload, found := strings.CutPrefix(line, marker+" ")
+	if !found || row == "" {
+		return false
+	}
+	payload, _, _ = strings.Cut(payload, ": ")
+	return payload == row || strings.HasSuffix(payload, " "+row)
+}
+
+// judge holds the parent and every observed subtest to their expected outcomes.
+// Subtests names the only children allowed to fail, with their original, unsanitized row names.
 func judge(read *reading, name string, want expectation) string {
 	if read.Panicked {
 		return "the package panicked outside any test"
@@ -177,6 +177,56 @@ func judge(read *reading, name string, want expectation) string {
 	if test == nil {
 		return "the run holds no event of it: the command ran nothing by that name"
 	}
+	expected := make(map[string]string, len(want.Subtests))
+	for _, row := range want.Subtests {
+		expected[name+"/"+strings.ReplaceAll(row, " ", "_")] = name + "/" + row
+	}
+	heldMarker := test.Marker
+	for _, childName := range slices.Sorted(maps.Keys(read.Tests)) {
+		if !strings.HasPrefix(childName, name+"/") {
+			continue
+		}
+		child := read.Tests[childName]
+		row, failing := expected[childName]
+		switch {
+		case want.Pass || len(want.Subtests) > 0:
+			childWant := expectation{Pass: want.Pass || !failing, Row: row}
+			if problem := judgeOutcome(child, childWant); problem != "" {
+				return childName + ": " + problem
+			}
+		default:
+			// Other new-behaviour tests may print their named row in a subtest.
+			// Preserve each child's panic, skip and incomplete outcome even where the
+			// table names only the parent's first failing row.
+			if child.Panicked || child.Action != "pass" && child.Action != "fail" {
+				return childName + ": " + judgeOutcome(child, expectation{Pass: true})
+			}
+			if child.Action == "fail" && markerMatches(child.Marker, want.Row) {
+				heldMarker = child.Marker
+			}
+		}
+		delete(expected, childName)
+	}
+	if len(expected) > 0 {
+		return "the run holds no event of expected subtest " + slices.Sorted(maps.Keys(expected))[0]
+	}
+	if !want.Pass && len(want.Subtests) > 0 {
+		// The expected failures are the children's; the parent must fail without a
+		// panic, but need not repeat one of their markers.
+		if test.Panicked {
+			return "it panicked"
+		}
+		if test.Action != "fail" {
+			return fmt.Sprintf("its action is %q, want fail after its expected subtests", test.Action)
+		}
+		return ""
+	}
+	parent := *test
+	parent.Marker = heldMarker
+	return judgeOutcome(&parent, want)
+}
+
+func judgeOutcome(test *outcome, want expectation) string {
 	if test.Panicked {
 		return "it panicked"
 	}
@@ -196,6 +246,9 @@ func judge(read *reading, name string, want expectation) string {
 		}
 		if test.Marker == "" {
 			return fmt.Sprintf("it failed without the %s marker, so it is not the expected failure on %s", marker, want.Row)
+		}
+		if !markerMatches(test.Marker, want.Row) {
+			return fmt.Sprintf("its marker %q does not name the expected row %q", test.Marker, want.Row)
 		}
 		return ""
 	}

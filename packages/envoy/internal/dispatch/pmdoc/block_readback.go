@@ -2,7 +2,7 @@ package pmdoc
 
 import "slices"
 
-// The read-back of the touched blocks of INFRA-7453 (its plan, section 5, P8, P8b and P9): a
+// The read-back of touched blocks (P8, P8b and P9): a
 // write reads back the blocks it changed, and takes every other block's read-back from the
 // layout the render that wrote it recorded (blockRecord), so its verdict is the whole
 // read-back's and it renders no whole document.

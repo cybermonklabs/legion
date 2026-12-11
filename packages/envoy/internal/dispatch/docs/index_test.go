@@ -1,6 +1,6 @@
 package docs
 
-// What an agent edit's index writes (dispatch://INFRA-7453, section 9, index_test.go): on two
+// What an agent edit's index writes: on two
 // documents seeded alike, one whose versions its own writes indexed and one whose versions the
 // whole pass indexed (indexRenderedVersion with a whole render, which is what the block-index
 // reconciliation runs), the rows of refs, the mention excerpts, document_blocks,
@@ -637,7 +637,7 @@ func editIndexRows() []editIndexRow {
 		},
 		{
 			// A document whose latest version still owes its block index to a pass after the
-			// commit (dispatch://INFRA-7453's spec v18): the version before the edit passes the
+			// commit: the version before the edit passes the
 			// write's bound, which leaves the document owed, and the edit after it hands its own
 			// blocks to the pass that already owes the document's. Once that pass has run, the
 			// block index is a whole index of the edited version, which is what both copies
@@ -649,8 +649,7 @@ func editIndexRows() []editIndexRow {
 			custom:   editIndexOwedIndexEdit,
 		},
 		{
-			// The same document owing its index, with the write's bound admitting it (the
-			// architect's decision, dispatch://INFRA-7453/comment/3595f870-970f-4d37-aa03-dc81bfa8d697):
+			// The same document owing its index, with the write's bound admitting it:
 			// the edit's own request indexes its version whole, as a version write of an owed
 			// document did before this build's per-block index, since the stored rows of such a
 			// document are a version's no pass has filled the index for. Its copy's rows are

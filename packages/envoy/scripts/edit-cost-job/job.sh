@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# The edit-cost measurement of dispatch://INFRA-7453 (the plan's section 10): it runs this issue's
-# tests and benchmarks in two trees of cybermonklabs/legion, the pull request's base and its head,
-# and judges what they left with the verdict program beside this script.
+# The edit-cost measurement runs tests and benchmarks in the pull request's base and head trees,
+# then judges their recorded outcomes with the verdict program beside this script.
 #
 #   job.sh render <baseline|acceptance> <base sha> <head sha>   prints the Job manifest to submit
 #   job.sh run    <baseline|acceptance> <base sha> <head sha>   what the Job's container runs
@@ -10,7 +9,7 @@
 #
 #   baseline    the run of the tests-only commit before any production change. It runs the two
 #               benchmark commands and this issue's two-tree test commands, no command marked
-#               head only and none of dispatch://INFRA-7452's publish-rule rows, and it holds no
+#               head only and none of the child publish-rule rows, and it holds no
 #               bound: nothing of production has changed, so each parity test passes in both trees
 #               and each new-behaviour test fails in both on the row the verdict's table names.
 #   acceptance  every later run, the one that records the result at the head. It runs every
@@ -23,17 +22,15 @@
 # production file and a file the head only modified are not copied either, so a test helper the
 # head changed in place stays the base's at the base.
 #
-# What it reads of its environment: TAGS, the build-tag flag each `go test` carries, written out
-# whole - empty until dispatch://INFRA-7385 has merged into this branch's base, `-tags testhooks`
-# from then on (the plan's section 1); OMP_SESSION_ID, which the render mode writes into the
-# Job's session label; POD, the pod's own name, which the run mode writes each output under in
-# gs://theorem-build-io/out/legion/infra7453-<head short sha>/<pod>/, with the pod's
-# metadata-server token, as each run ends; OUT and SRC, which name the directories it writes and
-# fetches into. No token of any kind is in the Job or in this script.
+# Environment: TAGS supplies complete build-tag flags; OMP_SESSION_ID labels the submitted Job.
+# OUT_BUCKET is required by render; run uploads only when OUT_BUCKET and POD are nonempty, under
+# gs://<out-bucket>/out/legion/edit-cost-<head short sha>/<pod>/ with the pod's metadata token.
+# OUT, SRC and WORK name the output, source and work directories. FUZZTIME defaults to 10m.
+# CHILD_BASE optionally names a second 40-character SHA for the acceptance child-cost controls.
+# No token is stored in the Job or this script.
 set -euo pipefail
 
 readonly repository=https://github.com/cybermonklabs/legion
-readonly bucket=theorem-build-io
 
 usage() {
   printf 'usage: %s <render|run> <baseline|acceptance> <base sha> <head sha>\n' "$0" >&2
@@ -50,6 +47,10 @@ for sha in "$base" "$head"; do
     exit 2
   }
 done
+if [ -n "${CHILD_BASE:-}" ] && [[ ! $CHILD_BASE =~ ^[0-9a-f]{40}$ ]]; then
+  printf 'CHILD_BASE must be a 40-character hexadecimal commit SHA\n' >&2
+  exit 2
+fi
 readonly short=${head:0:12}
 
 # Each command carries its own timeout: Go's own is ten minutes, and a package of this issue's
@@ -113,12 +114,12 @@ readonly -a existing_pmdoc_files=(internal/dispatch/pmdoc/display_test.go intern
 # The tests of this issue that each two-tree command runs, in the plan's own order.
 readonly docs_new='TestAnAgentEditReadsTheForkOnceAndTouchesOnlyItsBlocks|TestAnEditsPointerCheckAllocatesInProportion|TestTheReadPointTakesItsStateVectorWithItsPosition|TestTheTailRuleTouchesNoYoungerRow|TestAGuardedEditRendersWholeAndSaysSo|TestARefusedOrRolledBackEditLeavesTheLiveRoomUnchanged|TestALaterOperationSeesTheEarlierOnes|TestALaterOperationOverABlockChangedSinceTheReadIsReleased|TestALaterStructuralOperationAfterAStructuralCommitIsReleased|TestABrowserEditOfAnotherBlockBetweenTwoOperationsLandsBesideThem|TestABrowserEditParkedBeforeTheWriteStaysOutOfItsVersion|TestAMarginOperationAfterABrowserCommitLands|TestAFreshReadFollowsAnAbandonBeforeAnyAppend|TestAReplacedRoomIsNotTheReadPoint|TestAFailedRoomRefusesTheWritesNextOperation|TestARefusalBeforeTheMutationAbandonsNothing|TestSuccessiveFormattedOperationsStoreTheBasesText|TestAConditionalTableEditReadsOnlyItsTable|TestAMixedConditionalBatchGivesTheBasesFirstError|TestTableDeletesCheckTheirAnchorsAsTheBaseDoes|TestConditionalDocumentEditDoesNotOverwriteWriterDuringTableAnchorCheck|TestAParkedBrowserEditBetweenTwoOperationsStaysOutOfTheVersion|TestALaterOperationOnTheWritesStoredStateSeesItsOwnText|TestAColdWritesLaterOperationMeetsTheGuardsOfARoomThatOpened|TestTheGrowthWeighAnswersFromTheLayout|TestADecodableStatePastTheClockThresholdIsNotCopied|TestAStoredAskAttributeIsStrippedBySplice|TestTheAskWordingDigestMatchesAsTheWordingMatch|TestAnApprovalCarriesOverAnUntouchedMarkedCheck|TestAListItemSelectorEditsWithoutAWholeRead|TestARepeatedPhraseReadsOnlyTheChosenOccurrence|TestAnEarlierOperationsReadBackRefusalStands|TestARepeatedBlockIDIsJudgedOverTheWholeDocument|TestAMoveInPlaceIsNamedWithoutReadingUntouchedBlocks|TestEveryRouteThatOpensTwoLiveOperationsIsListed|TestAWindowCommitIsMeasuredOnTheStoredPrefix|TestAnEditsIndexWritesWhatTheWholeIndexWrites|TestAnEditsIndexAllocatesInProportion|TestAColdWritesLossVerdictLoadsNothingWhenTheHeadIsItsOwn|TestTheProseFixturesMeasureAsPlanned|TestABrowserEditOfAFootnoteDefinitionBetweenTwoOperationsLandsBesideThem|TestAFirstOperationThatChangesNothingKeepsTheRoomsUnstoredText'
 readonly docs_publish='TestAWarmWritesPublishTakesItsRenderingOnlyOnItsForksState|TestAPublishThatReleasesAParkedEditIsClassifiedByItsState|TestEveryCommitIntoALiveRoomIsClassifiedOnce'
-readonly docs_head_only='TestAnEditedRoomHoldsOneCopyOfItsDocument|TestTheLayoutsAddedBytesOnTheProseFixture|TestAgentEditsRecordNoWholeWork|TestARefusedContentDocumentTakesTheWholePath|TestEveryTextContentTypeHasAFlagRow|TestTheRecorderSeesAWholeRenderOnEveryPath|TestAnAgentEditLogsItsPath|TestAgentEditsTouchOnlyTheirBlocks|TestTheReadPointClockIsTheReadPointsWhenACommitFollows|TestARepeatedPhraseAllocatesNothingPerUnselectedMatch'
+readonly docs_head_only='TestTheLayoutsAddedBytesOnTheProseFixture|TestAgentEditsRecordNoWholeWork|TestARefusedContentDocumentTakesTheWholePath|TestEveryTextContentTypeHasAFlagRow|TestTheRecorderSeesAWholeRenderOnEveryPath|TestAnAgentEditLogsItsPath|TestAgentEditsTouchOnlyTheirBlocks|TestTheReadPointClockIsTheReadPointsWhenACommitFollows|TestARepeatedPhraseAllocatesNothingPerUnselectedMatch|TestAMarginCommitOnANonIncrementalLayoutRendersNothing|TestACarryReadsNoUntouchedBlock|TestTheBlockCarryEqualsTheWholeCarry|TestAnOwedIndexIsPaidInsideTheEditsTransaction|TestAnOwedIndexAboveTheWriteBoundIsReconciled'
 readonly api_new='TestEditArtifactRollbackNeverReachesTheRoom|TestDocumentEditReadBackBoundIsCharactersNotBytes|TestDocumentEditReadBackNamesAMovedBlock|TestDocumentEditReadBackNamesEachTopLevelChange|TestAReleasedWriteAnswersServiceUnavailable'
 readonly pmdoc_new='TestTheStreamedTokenEqualsTokenJSON|TestTheRoomSpliceBesideVerbatimTextEqualsTheWholeRender|TestThePrimitivesAllocateInProportion|TestBlockReadsEqualTheWholeRead|TestTheLocatorsAnswerWhatTheWholeTreeAnswers|TestTouchedBlockParseEqualsTheWholeParse|TestPathCopyOperationsEqualTheWholeOperations|TestPathCopyOperationsShareUntouchedNodes|TestEveryEditOperationHasABlockPath|TestTheIndexedIdsAreTheRenderedOffsets|TestTheStreamedAnchorQuotesEqualFindMarks|TestSpliceEqualsTheWholeRender|TestTheSpliceDecidesAsPlanned|TestLayoutReadBackPaddingIsTheParsersCount|TestTouchedBlockReadBackVerdictEqualsTheWholeVerdict|TestTheBlocksDecideReadBackAsTheWholeDocument|TestTheBlocksMentionsEqualTheWholeScan|TestTheBlocksSinceEqualsDocumentSince|TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures|TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument|TestIncrementalRenderGuards|TestIncrementalRenderLayoutRecordsBlocksAndSize|TestIncrementalRenderCorpus|TestRefuseMisreadWriteReadsStoredSpansBackOnABudgetOfTheirOwn|TestEncodeTokenJSONIsWhatEncodingJSONMakesOfEveryDocument|TestEncodeTokenJSONEncodesEveryValueAsEncodingJSON|TestEncodeTokenJSONWritesMarksInTheOrderOfTheirEncodings|TestEncodeTokenJSONLeavesOutServerOwnedAttributes|TestEncodeTokenJSONReportsTheAttributesErrorBeforeTheMarks|TestFindQuoteDisambiguatesByOccurrenceAndNearest|TestFindQuoteStripsInlineMarkdownFromQuote|TestFindQuoteDoesNotStripLiteralMarkdownCharacters|TestFindQuoteMissNamesThreeNearestBlocksInOrder|TestFindQuoteMissWithOneBlockNamesOne|TestFindQuoteMatchesHeadingWrittenWithATXMarker|TestFindQuoteHeadingMarkerToleratesInlineMarkdownAndWhitespace|TestFindQuoteHeadingMarkerMatchesWholeTitlesOnly|TestFindQuoteReadsNoTablePaddingInAQuote|TestReadForDisplayMatchesItsFixtures'
-readonly pmdoc_head_only='TestTheReadBackRendersNoWholeDocument|TestTheFragmentParseReadsFrontMatterOnlyAtTheStart|TestEveryVerbatimWriterIsFlagged'
+readonly pmdoc_head_only='TestTheReadBackRendersNoWholeDocument|TestTheFragmentParseReadsFrontMatterOnlyAtTheStart|TestEveryVerbatimWriterIsFlagged|TestTheNarrowedVerbatimRuleIsSound|TestEveryReadingRefusalIsClassed|TestNarrowedVerbatimBlocksMarksWhatDoesNotReadBack'
 readonly cmd_new='TestAgentEditShareCountsAndSharesTheFlaggedEdits|TestAgentEditSharePrintsItsFilter|TestTheAgentEditTallyCountsEachPathAndCause|TestAgentEditShareDiagnosticCountsTheUnknownStates'
-readonly verdict_tests='TestTheVerdictReadsEachCapturedOutcome|TestTheReplayRenameIsABijectionOverMintedIds'
+readonly verdict_tests='TestTheVerdictReadsEachCapturedOutcome|TestTheReplayRenameIsABijectionOverMintedIds|TestTheVerdictRequiresTheExpectedRow|TestTheVerdictJudgesEachSubtest|TestTheReplayComparesTaskProgress'
 
 # render prints the Job manifest beside this script with its placeholders filled.
 render() {
@@ -129,6 +130,10 @@ render() {
     printf 'OMP_SESSION_ID is unset, and the Job carries the submitting session in its label\n' >&2
     exit 2
   }
+  [ -n "${OUT_BUCKET:-}" ] || {
+    printf 'OUT_BUCKET is required to render the Job artifact destination\n' >&2
+    exit 2
+  }
   while IFS= read -r line; do
     line=${line//SESSIONVALUE/$session}
     line=${line//MODEVALUE/$mode}
@@ -136,6 +141,8 @@ render() {
     line=${line//HEADVALUE/$head}
     line=${line//SHORTVALUE/$short}
     line=${line//TAGSVALUE/${TAGS:-}}
+    line=${line//BUCKETVALUE/$OUT_BUCKET}
+    line=${line//CHILDVALUE/${CHILD_BASE:-}}
     printf '%s\n' "$line"
   done < "$template"
 }
@@ -163,16 +170,15 @@ token() {
     tr ',' '\n' | grep '"access_token"' | cut -d'"' -f4
 }
 
-# put writes one file under this run's prefix in the build bucket, as each run ends. Outside a pod
-# (POD unset) it writes nothing.
+# put uploads one output only when both the destination bucket and pod name are supplied.
 put() {
-  if [ -z "${POD:-}" ]; then
+  if [ -z "${OUT_BUCKET:-}" ] || [ -z "${POD:-}" ]; then
     return 0
   fi
   local path=$1 name
   name=$(basename "$path")
   curl -fsS -X POST -H @/dev/fd/3 -H 'Content-Type: application/octet-stream' --data-binary @"$path" \
-    "https://storage.googleapis.com/upload/storage/v1/b/$bucket/o?uploadType=media&name=out/legion/infra7453-$short/$POD/$name" \
+    "https://storage.googleapis.com/upload/storage/v1/b/$OUT_BUCKET/o?uploadType=media&name=out/legion/edit-cost-$short/$POD/$name" \
     >/dev/null 3<<EOF || printf 'the upload of %s failed\n' "$path" >&2
 Authorization: Bearer $(token)
 EOF
@@ -206,8 +212,7 @@ fetch() {
 # copySkipped are the head's added test files that are NOT copied onto the base tree. Each is the
 # unit test of production code a production commit of this pull request added, and names that
 # code's own symbols, so a base tree holding it would not compile - and a base that does not
-# compile is no evidence (the plan's section 10). No command of this Job runs a test of these
-# files in either tree, and CI runs each of them at the head.
+# compile is no evidence. Head-only selectors run these files only in acceptance at the head.
 readonly -a copySkipped=(
   # BlockIDCensus and its stamp, which the base's parse does not hold (section 6).
   packages/envoy/internal/dispatch/pmdoc/block_id_census_test.go
@@ -219,6 +224,15 @@ readonly -a copySkipped=(
   packages/envoy/internal/dispatch/docs/live_write_paths_test.go
   # This issue's head-only index rows: refs.DeriveBlockIndex and the service's version index.
   packages/envoy/internal/dispatch/docs/index_alloc_head_test.go
+  packages/envoy/internal/dispatch/pmdoc/block_carry_test.go
+  packages/envoy/internal/dispatch/pmdoc/block_readback_stored_test.go
+  packages/envoy/internal/dispatch/pmdoc/reading_refusals_test.go
+  packages/envoy/internal/dispatch/pmdoc/stream_spelling_test.go
+  packages/envoy/internal/dispatch/docs/approval_carry_stream_test.go
+  packages/envoy/internal/dispatch/docs/correctness_hooks_test.go
+  packages/envoy/internal/dispatch/docs/non_incremental_test.go
+  # refs is outside copyAdded's four-package allowlist; keep its head-only seam explicit.
+  packages/envoy/internal/dispatch/refs/block_derive_test.go
 )
 
 # skipCopy answers whether copySkipped names this path.
@@ -318,7 +332,7 @@ runOne() {
       ;;
   esac
   local file="$tree-$name.json" stderr="$tree-$name.stderr" status=0 started=$SECONDS
-  local -a arguments=(-json -count=1 -run "$runPattern")
+  local -a arguments=(-p=1 -json -count=1 -run "$runPattern")
   if [ -n "$benchPattern" ]; then
     arguments+=(-bench "$benchPattern" -benchmem -benchtime=6x -count=6)
   fi
@@ -356,8 +370,10 @@ runTree() {
 
   # Each tree compiles before any run, so a base that does not compile is named as such and not
   # read as a failed test.
-  local compiled=0
-  (cd "$dir" && go test "${tags[@]}" -count=1 -run '^$' ./internal/dispatch/docs/ ./internal/dispatch/pmdoc/ ./internal/dispatch/api/ ./cmd/dispatch/) > "$OUT/$tree-compile.txt" 2>&1 || compiled=$?
+  local compiled=0 pkg
+  for pkg in ./internal/dispatch/docs/ ./internal/dispatch/pmdoc/ ./internal/dispatch/api/ ./cmd/dispatch/; do
+    (cd "$dir" && go test "${tags[@]}" -p=1 -count=1 -run '^$' "$pkg") >> "$OUT/$tree-compile.txt" 2>&1 || compiled=$?
+  done
   say "$tree compile exit=$compiled"
   put "$OUT/$tree-compile.txt"
   [ "$compiled" = 0 ] || {
@@ -371,7 +387,7 @@ runTree() {
   runEnv=("AGENT_EDIT_REPLAY_OUT=$OUT/replay-$tree.jsonl")
   runOne "$tree" docs-replay ./internal/dispatch/docs/ '^TestAgentEditsStoreTheBasesVersions$' '' base,head both -timeout "$testTimeout"
   runOne "$tree" docs-existing ./internal/dispatch/docs/ "^($existingDocs)\$" '' base,head both -timeout "$testTimeout"
-  # dispatch://INFRA-7452's publish-rule rows, which the baseline's base need not hold yet.
+  # Child publish-rule rows, which the baseline's base need not hold yet.
   runOne "$tree" docs-publish ./internal/dispatch/docs/ "^($docs_publish)\$" '' base,head acceptance -timeout "$testTimeout"
   runOne "$tree" api-new ./internal/dispatch/api/ "^($api_new)\$" '' base,head both -timeout "$testTimeout"
   runOne "$tree" api-existing ./internal/dispatch/api/ "^($existingAPI)\$" '' base,head both -timeout "$testTimeout"
@@ -384,12 +400,44 @@ runTree() {
   runOne "$tree" docs-folded-prefix ./internal/dispatch/docs/ '^TestAWindowClassWhosePrefixWasFoldedStandsAsObserved$' '' base,head both -timeout "$testTimeout"
   runOne "$tree" docs-trees-at-versions ./internal/dispatch/docs/ '^TestTreesAtVersionsRenderEachVersionsMarkdown$' '' head acceptance -timeout "$testTimeout"
   runOne "$tree" pmdoc-head-only ./internal/dispatch/pmdoc/ "^($pmdoc_head_only)\$" '' head acceptance -timeout "$testTimeout"
-  # Section 19's diagnostic, which marks what the narrowed verbatim rule would not read back.
-  runOne "$tree" pmdoc-narrowed-diagnostic ./internal/dispatch/pmdoc/ '^TestNarrowedVerbatimBlocksMarksWhatDoesNotReadBack$' '' head acceptance -timeout "$testTimeout"
   runOne "$tree" api-commit-error ./internal/dispatch/api/ '^TestACommitErrorAnswersAServerError$' '' base,head both -timeout "$testTimeout"
   runOne "$tree" cmd-agent-edit-share ./cmd/dispatch/ "^($cmd_new)\$" '' base,head both -timeout "$testTimeout"
   runOne "$tree" accesslog-agent-edits ./internal/dispatch/accesslog/agentedits/ '^TestAgentEditShareReadsTheAccessLogLines$' '' head acceptance -timeout "$testTimeout"
   runOne "$tree" verdict ./scripts/edit-cost-job/verdict/ "^($verdict_tests)\$" '' head acceptance -timeout "$testTimeout"
+  if [ "$mode" = acceptance ] && [ "$tree" = head ]; then
+    runEnv=("ROOM_HEAP_TREE=$head" "GODEBUG=${GODEBUG:+$GODEBUG,}checkfinalizers=1")
+    runOne head c-one-copy ./internal/dispatch/docs/ '^TestAnEditedRoomHoldsOneCopyOfItsDocument$' '' head acceptance -timeout "$testTimeout"
+    runOne head c-cached-render ./internal/dispatch/docs/ '^(TestAResidentRoomRendersOncePerVersion|TestAResidentBuildACommitOvertakesLeavesTheRoomNoEntry|TestAResidentReadAfterACommitTakesNoRenderingOfTheVersionBefore|TestAResidentReadAfterTwoUndrainedCommitsAnswersTheSecond|TestConcurrentFirstReadsOfOneVersionShareOneBuild|TestBlockPathVisitsInProportionToItsPath)$' '' head acceptance -timeout "$testTimeout"
+    runOne head c-linear-walk-items ./internal/dispatch/pmdoc/ '^TestReplacingEveryOtherBlockKeepsTheKeptBlocksItems$' '' head acceptance -timeout "$testTimeout"
+    local status=0
+    (cd "$dir" && go test "${tags[@]}" -p=1 -run '^$' -fuzz '^FuzzParseBlocksDetectsEveryRefusal$' -fuzztime "${FUZZTIME:-10m}" ./internal/dispatch/pmdoc/) > "$OUT/head-pmdoc-fuzz.txt" 2>&1 || status=$?
+    say "head pmdoc-fuzz exit=$status"
+    put "$OUT/head-pmdoc-fuzz.txt"
+    [ "$status" = 0 ] || extraFailed=1
+  fi
+}
+
+# The child benchmark has ten samples, not the edit benchmark verdict's six. Keep its evidence
+# separate. Historical docs overlays belong to dedicated remote control runs, not this runner.
+runChildLinear() {
+  local tree=$1 dir="$SRC/$1/packages/envoy" status=0
+  (
+    cd "$dir"
+    go test "${tags[@]}" -p=1 -count=1 -json -run '^$' -bench '^BenchmarkUpdateReplacingEveryOtherBlock$' -benchmem -benchtime=50x -count=10 ./internal/dispatch/pmdoc/
+  ) > "$OUT/$tree-c-linear-walk.json" 2>&1 || status=$?
+  say "$tree c-linear-walk exit=$status"
+  put "$OUT/$tree-c-linear-walk.json"
+  [ "$status" = 0 ] || extraFailed=1
+  if [ "$tree" = child-base ]; then
+    status=0
+    (
+      cd "$dir"
+      go test "${tags[@]}" -p=1 -count=1 -json -run '^TestReplacingEveryOtherBlockKeepsTheKeptBlocksItems$' ./internal/dispatch/pmdoc/
+    ) > "$OUT/child-base-c-linear-walk-items.json" 2>&1 || status=$?
+    say "child-base c-linear-walk-items exit=$status"
+    put "$OUT/child-base-c-linear-walk-items.json"
+    [ "$status" = 0 ] || extraFailed=1
+  fi
 }
 
 say "edit-cost $mode: base $base, head $head, tags '${TAGS:-}'"
@@ -398,11 +446,18 @@ say "$(uname -m), $(nproc) processors"
 fetch "$head" "$SRC/head"
 fetch "$base" "$SRC/base"
 copyAdded
+if [ "$mode" = acceptance ] && [ -n "${CHILD_BASE:-}" ]; then
+  fetch "$CHILD_BASE" "$SRC/child-base"
+  # This compatible test file is the only overlay the linear-walk check needs.
+  cp "$SRC/head/packages/envoy/internal/dispatch/pmdoc/scattered_replace_bench_test.go" \
+    "$SRC/child-base/packages/envoy/internal/dispatch/pmdoc/scattered_replace_bench_test.go"
+fi
 put "$OUT/added.txt"
 if [ -f "$OUT/copied.txt" ]; then put "$OUT/copied.txt"; fi
 if [ -f "$OUT/skipped.txt" ]; then put "$OUT/skipped.txt"; fi
 
-export GOFLAGS=${GOFLAGS:-}
+export GOGC=20 GOMAXPROCS=1
+export GOFLAGS="${GOFLAGS:-} -p=1"
 say "go $(cd "$SRC/head/packages/envoy" && go version)"
 
 # Postgres answers on the sidecar before any test asks it. Postgres binds its port once it is
@@ -424,14 +479,19 @@ done
 say "postgres answered after ${answered}s"
 sleep 2
 
+extraFailed=0
 runTree base
 runTree head
+if [ "$mode" = acceptance ]; then
+  runChildLinear head
+  if [ -n "${CHILD_BASE:-}" ]; then runChildLinear child-base; fi
+fi
 
 # The verdicts. Each runs whatever the one before it found, so one Job posts every answer, and the
 # Job fails where any of them did.
 verdict="$WORK/verdict"
-(cd "$SRC/head/packages/envoy" && go build -o "$verdict" ./scripts/edit-cost-job/verdict)
-failed=0
+(cd "$SRC/head/packages/envoy" && go build -p=1 -o "$verdict" ./scripts/edit-cost-job/verdict)
+failed=$extraFailed
 judge() {
   local name=$1
   shift

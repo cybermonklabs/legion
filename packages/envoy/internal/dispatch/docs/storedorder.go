@@ -714,8 +714,7 @@ type StoredTree struct {
 	// folded from the stored updates, which reads no version's markdown. A reader that renders
 	// the state's own parse again and compares the two needs the bytes the version holds, which
 	// no render of the tree gives back: another renderer version may have spelled the same tree
-	// otherwise (the narrowed-share diagnostic of `envoy-dispatch agent-edit-share`,
-	// dispatch://INFRA-7453's plan, section 19).
+	// otherwise (the narrowed-share diagnostic of `envoy-dispatch agent-edit-share`).
 	Markdown string
 	// OtherRenderer says a renderer version other than this build's, or none, stamped that
 	// markdown (renderer_version, pmdoc.OtherRenderer), so its spelling of a node may differ
@@ -735,7 +734,7 @@ type StoredTree struct {
 // The error is a failure to read the document; what the stored history itself breaks is in the
 // states, so one document the fold refuses does not stop a caller reading the next. The measure
 // of agent edits reads every state a request could have seen this way (`envoy-dispatch
-// agent-edit-share`, dispatch://INFRA-7453's plan, section 18).
+// agent-edit-share`).
 func TreesAtVersions(ctx context.Context, db StoredOrderDB, artifactID string, cursors []int64) ([]StoredTree, error) {
 	trees := make([]StoredTree, len(cursors))
 	for at, cursor := range cursors {

@@ -11,8 +11,7 @@ import (
 )
 
 // A window class whose stored prefix a compaction folded before its measure stands as its room's
-// observer recorded it (dispatch://INFRA-7453, spec v17 R3's last sentence; Verification document
-// v21's c-same-answers). The head measures every provisional class on a fork it rebuilds from the
+// observer recorded it. The head measures every provisional class on a fork it rebuilds from the
 // stored rows, and a compaction that folds the prefix between the write's batch and its publish
 // leaves it nothing to rebuild from: the class is then stored as the room's own update observer
 // recorded it - the base's own answer for a shadow with no document left (measure's released

@@ -14,7 +14,7 @@ import (
 )
 
 // Every commit a room makes inside a live write's window is stored with the class a measure of it
-// on the write's stored prefix gives (dispatch://INFRA-7453, plan section 7). The base measures
+// on the write's stored prefix gives. The base measures
 // each on the frozen fork the write left its room; the head rebuilds that prefix from the stored
 // rows for each measure and drops it after. Either way the answer is the same, so every row here
 // passes in both trees.

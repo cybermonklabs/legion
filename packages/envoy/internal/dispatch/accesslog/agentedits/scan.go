@@ -1,6 +1,5 @@
 // Package agentedits reads the lines of Dispatch's access log that the agent edit measurement
-// counts (dispatch://INFRA-7453, the plan's section 18; Verification document v19's
-// `c-edit-cost`). `envoy-dispatch agent-edit-share` reads a day's lines of the serving pods on
+// counts (`c-edit-cost`). `envoy-dispatch agent-edit-share` reads a day's lines of the serving pods on
 // stdin, one line per entry, and this package is what it reads each of them with.
 //
 // A line is Go's slog text form, the form the pods write: `key=value` fields separated by

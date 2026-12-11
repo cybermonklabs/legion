@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// The sparse document an agent edit's batch runs on (dispatch://INFRA-7453, section 6). An edit
+// The sparse document an agent edit's batch runs on. An edit
 // used to read the whole document into a tree inside its speculation, run its operations on that
 // tree and write the whole of it back. The head reads only the top-level blocks its operations
 // touch: the batch starts from a document whose children are stand-ins (pmdoc.StandIn), nodes

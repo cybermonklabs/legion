@@ -556,7 +556,7 @@ func (r *roomRendering) moveGeneration() {
 }
 
 // liveWriteRegistration is what the rooms of a document have committed since an open live write's
-// read point (dispatch://INFRA-7453, section 6, S6). The write makes it when it takes the
+// read point. The write makes it when it takes the
 // document's writer slot and holds it until it ends (openLiveWrite), so the record outlives any
 // one room instance; the room the write reads holds it from its read point (Service.warmPoint,
 // Service.coldFork), a room that loads or replaces that instance while the write is open holds
@@ -597,10 +597,8 @@ type liveWriteRegistration struct {
 	// unknown marks a registration a failed note left incomplete, where nothing can say what the
 	// commit touched: every later operation of the write is released.
 	unknown bool
-	// parked, changedFragment and marginOnly count the commits by what each did, the three kinds
-	// the plan names (dispatch://INFRA-7453's plan, section 6, "A later operation of the same
-	// write"): one that left work parked, one that changed the fragment, and one that changed
-	// only the margin.
+	// parked, changedFragment and marginOnly count commits by what each did: left work parked,
+	// changed the fragment, or changed only the margin.
 	//
 	// Parking takes precedence: a commit can change the margin and park at once
 	// (interleaved_peers_test.go), and what sends a later operation down the stored-state path

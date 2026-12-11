@@ -1,6 +1,6 @@
 //go:build !race
 
-// What an agent edit's index allocates (dispatch://INFRA-7453, section 9, index_alloc_test.go).
+// What an agent edit's index allocates.
 // The race build must not compile this: the detector's shadow memory and its instrumented
 // allocations change the bytes an operation reports, so the measurement would say nothing about
 // the index pass, and nothing here exercises concurrency for the detector to catch

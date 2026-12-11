@@ -9,7 +9,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
-// The block-id census of INFRA-7453's plan, section 6: the stamp and the repeated-id check of a
+// The block-id census: the stamp and the repeated-id check of a
 // sparse document answer what the whole document's answer, with the ids of the blocks no edit read
 // taken from one streamed pass. The tests below drive both over every corpus document and over the
 // rows that are hard: an id two blocks carry, a nested block with no id, an id PostgreSQL cannot

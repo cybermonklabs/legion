@@ -22,7 +22,7 @@ import (
 
 // `envoy-dispatch agent-edit-share --tally` reads the `dispatch: agent edit` lines of the serving
 // pods on stdin, keeps of each only its `path` and its `whole_causes`, and prints what
-// `c-production` counts (dispatch://INFRA-7453, the plan's section 18 and section 15's H13): the
+// `c-production` counts: the
 // agent edits, the edits by `path`, the edits by each cause of a whole render - an edit whose
 // line names two causes counted once under each - and the share with the cause `verbatim text`,
 // whose denominator counts each edit once. It opens no database and prints nothing else:

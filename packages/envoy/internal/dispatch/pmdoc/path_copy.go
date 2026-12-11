@@ -2,7 +2,7 @@ package pmdoc
 
 import "slices"
 
-// The path copy of INFRA-7453 (its plan, section 5, P5): an operation on a document copies the
+// The path copy: an operation on a document copies the
 // nodes on the path to the node it changes and shares every other node with the document it was
 // given, in place of a copy of the whole tree (cloneNode), and validates the top-level blocks it
 // changed rather than the whole document. The document it was given is left as it was: every

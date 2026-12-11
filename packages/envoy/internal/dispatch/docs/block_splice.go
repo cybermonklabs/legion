@@ -4,8 +4,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// The write's rendering by splice (dispatch://INFRA-7453, section 6, the `writtenRendering` row,
-// P7). An agent edit used to render the whole document for every operation: once to weigh what it
+// The write's rendering by splice (`writtenRendering`). An agent edit used to render the whole
+// document for every operation: once to weigh what it
 // left, once more for the read-back it answers with. The head renders the blocks the batch
 // changed into the rendering the write already holds - the read point's for its first operation,
 // and the one the operation before it left for each later one - through
@@ -26,8 +26,7 @@ const wholeCauseNoRendering = "no rendering"
 
 // wholeCauseAbandonReplay marks the whole render an operation makes where an abandon's replay
 // dropped the rendering the write held: the read point held pending work, which that replay
-// retries, so nothing vouches for a rendering of the state it rebuilt (liveWrite.abandoned,
-// dispatch://INFRA-7453, section 6, the abandon boundary).
+// retries, so nothing vouches for a rendering of the state it rebuilt (liveWrite.abandoned).
 const wholeCauseAbandonReplay = "abandon replay"
 
 // wholeCauseIDRepair marks the whole render an operation makes where its block-id repair stamped

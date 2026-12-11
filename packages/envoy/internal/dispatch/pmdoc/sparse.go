@@ -6,7 +6,7 @@ import (
 	"math"
 )
 
-// The sparse document of INFRA-7453 (its plan, section 6): an agent edit reads only the top-level
+// The sparse document: an agent edit reads only the top-level
 // blocks its operations touch, and runs those operations on a document whose other top-level
 // blocks are stand-ins - nodes holding none of their block's content that occupy exactly its
 // ProseMirror positions. Every position of a sparse document is then a position of the live

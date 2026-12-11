@@ -1,37 +1,35 @@
-# dispatch://INFRA-7453: the edit-cost measurement of the plan's section 10, copied in shape from
-# dispatch://INFRA-6302/artifact/measurement-job-md. It runs this issue's tests and benchmarks in
-# the pull request's base tree and in its head tree, beside CI's Postgres with CI's own settings,
-# and judges what they left with scripts/edit-cost-job/verdict.
+# The edit-cost measurement runs the pull request's tests and benchmarks in its base and head
+# trees, beside Postgres with CI's settings, and judges their recorded outcomes.
 #
 # The container runs scripts/edit-cost-job/job.sh of the head tree, which fetches each tree from
 # the public repository by SHA (no credential), copies the head's added test files and fixtures
 # onto the base tree, runs the mode's commands in both trees and writes each output, as each run
-# ends, to gs://theorem-build-io/out/legion/infra7453-SHORTVALUE/<pod>/ with the pod's own
+# ends, to gs://<out-bucket>/out/legion/edit-cost-SHORTVALUE/<pod>/ with the pod's own
 # metadata-server token. No token of any kind is in this Job or in its namespace.
 #
 # The placeholders this template carries, which `job.sh render <mode> <base> <head>` fills:
 # SESSIONVALUE (the submitting session's OMP_SESSION_ID), MODEVALUE (baseline or acceptance),
 # BASEVALUE and HEADVALUE (the two 40-character SHAs), SHORTVALUE (the head's first twelve
-# characters) and TAGSVALUE (the build tags each `go test` takes, empty unless TAGS is set).
+# characters), TAGSVALUE (complete build-tag flags), BUCKETVALUE (required OUT_BUCKET) and
+# CHILDVALUE (optional CHILD_BASE for acceptance child-cost controls).
 #
-#   OMP_SESSION_ID=$OMP_SESSION_ID packages/envoy/scripts/edit-cost-job/job.sh render \
+#   OMP_SESSION_ID=$OMP_SESSION_ID OUT_BUCKET=<out-bucket> packages/envoy/scripts/edit-cost-job/job.sh render \
 #     acceptance <base sha> <head sha> > /tmp/edit-cost.yaml
 #   KUBECONFIG=$TMPDIR/multikueue-kubeconfig kubectl -n builds create --dry-run=server -f /tmp/edit-cost.yaml
 #   KUBECONFIG=$TMPDIR/multikueue-kubeconfig kubectl -n builds create -f /tmp/edit-cost.yaml
 #
 # The Job is created on the MultiKueue manager, never on a worker cluster, and the manager's
-# build-queue writes its queue label (agent-infra legion/references/heavy-work.md, "Run a Job in
-# builds").
+# build-queue writes its queue label; see the deployment repository's heavy-work page.
 apiVersion: batch/v1
 kind: Job
 metadata:
-  generateName: legion-infra7453-edit-cost-
+  generateName: legion-edit-cost-
   namespace: builds
   labels:
-    owner: legion-infra-7453
+    owner: legion-edit-cost
     theorem.dev/omp-session: &omp-session "SESSIONVALUE"
   annotations:
-    theorem.dev/omp-session-title: &omp-session-title "INFRA-7453: the agent edit cost measurement, MODEVALUE"
+    theorem.dev/omp-session-title: &omp-session-title "edit-cost measurement, MODEVALUE"
     # one pod of 6 vCPU and 20 GiB for up to 10 h, on demand: about 60 vCPU-h and 200 GiB-h.
     theorem.dev/cost-usd: "3.40"
     theorem.dev/expected-cpu-hours: "60"
@@ -44,7 +42,7 @@ spec:
   template:
     metadata:
       labels:
-        theorem.dev/kind: legion-infra7453-edit-cost
+        theorem.dev/kind: legion-edit-cost
         theorem.dev/omp-session: *omp-session
         theorem.dev/cpu-qos: "guaranteed" # a timed run: build-cpu-burst would lower the CPU request below the limit
         theorem.dev/restartable: "true"
@@ -114,6 +112,8 @@ spec:
             - { name: BASE, value: "BASEVALUE" }
             - { name: HEAD, value: "HEADVALUE" }
             - { name: TAGS, value: "TAGSVALUE" }
+            - { name: OUT_BUCKET, value: "BUCKETVALUE" }
+            - { name: CHILD_BASE, value: "CHILDVALUE" }
             - { name: POD, valueFrom: { fieldRef: { fieldPath: metadata.name } } }
             - { name: HOME, value: /tmp/home }
             - { name: GOCACHE, value: /tmp/go-build }

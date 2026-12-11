@@ -10,7 +10,7 @@ import (
 // liveWalk walks the nodes of a live Yjs tree in the order a read builds them, inside the
 // transaction that holds the document, without building any of them: it calls the hooks it was
 // given as it reaches each node and allocates nothing per node, so a pass over a document costs
-// nothing in proportion to it. The per-block primitives of dispatch://INFRA-7453 share it - the
+// nothing in proportion to it. The per-block primitives share it - the
 // streamed token, the anchor quotes and the locators - so a text's runs are segmented in one
 // place.
 //

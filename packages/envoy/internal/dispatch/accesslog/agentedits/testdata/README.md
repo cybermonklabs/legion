@@ -32,13 +32,13 @@ fixtures, not stored here.
 with the same filter):
 
 ```
-gcloud logging read 'resource.type="k8s_container" AND resource.labels.namespace_name="dispatch" AND resource.labels.container_name="envoy-dispatch" AND textPayload:"msg=\"dispatch: request\" method=POST route=" AND textPayload:"/edits path=" AND timestamp>="2026-11-30T04:59:00Z" AND timestamp<"2026-11-30T05:00:00Z"' --project=theorem-agent-infra --limit=5 --format='value(textPayload)'
+gcloud logging read 'resource.type="k8s_container" AND resource.labels.namespace_name="dispatch" AND resource.labels.container_name="envoy-dispatch" AND textPayload:"msg=\"dispatch: request\" method=POST route=" AND textPayload:"/edits path=" AND timestamp>="2026-11-30T04:59:00Z" AND timestamp<"2026-11-30T05:00:00Z"' --project=<gcp-project> --limit=5 --format='value(textPayload)'
 ```
 
 `edit-slug-route-200.txt`, the issue slug route, whose window held one line:
 
 ```
-gcloud logging read 'resource.type="k8s_container" AND resource.labels.namespace_name="dispatch" AND resource.labels.container_name="envoy-dispatch" AND textPayload:"msg=\"dispatch: request\" method=POST route=/api/v1/issues/{key}/artifacts/{slug}/edits" AND timestamp>="2026-11-30T04:00:00Z" AND timestamp<"2026-12-01T04:00:00Z"' --project=theorem-agent-infra --limit=2 --format='value(textPayload)'
+gcloud logging read 'resource.type="k8s_container" AND resource.labels.namespace_name="dispatch" AND resource.labels.container_name="envoy-dispatch" AND textPayload:"msg=\"dispatch: request\" method=POST route=/api/v1/issues/{key}/artifacts/{slug}/edits" AND timestamp>="2026-11-30T04:00:00Z" AND timestamp<"2026-12-01T04:00:00Z"' --project=<gcp-project> --limit=2 --format='value(textPayload)'
 ```
 
 `edit-not-200.txt`, an edit line whose status is not 200, the third line of this capture, which
@@ -46,31 +46,31 @@ is also a line of a caller kind that is not `session`, with a quoted empty `call
 `credential` field at all:
 
 ```
-gcloud logging read 'resource.type="k8s_container" AND resource.labels.namespace_name="dispatch" AND resource.labels.container_name="envoy-dispatch" AND textPayload:"msg=\"dispatch: request\" method=POST route=" AND textPayload:"/edits path=" AND NOT textPayload:"status=200" AND timestamp>="2026-11-30T04:00:00Z" AND timestamp<"2026-12-01T04:00:00Z"' --project=theorem-agent-infra --limit=3 --format='value(textPayload)'
+gcloud logging read 'resource.type="k8s_container" AND resource.labels.namespace_name="dispatch" AND resource.labels.container_name="envoy-dispatch" AND textPayload:"msg=\"dispatch: request\" method=POST route=" AND textPayload:"/edits path=" AND NOT textPayload:"status=200" AND timestamp>="2026-11-30T04:00:00Z" AND timestamp<"2026-12-01T04:00:00Z"' --project=<gcp-project> --limit=3 --format='value(textPayload)'
 ```
 
 `edit-quoted-user-agent.txt`, an edit line whose `user_agent` the log quoted, whose placeholder
 holds the spaces and the escaped quote a quoted value can carry:
 
 ```
-gcloud logging read 'resource.type="k8s_container" AND resource.labels.namespace_name="dispatch" AND resource.labels.container_name="envoy-dispatch" AND textPayload:"msg=\"dispatch: request\" method=POST route=" AND textPayload:"/edits path=" AND textPayload:"status=200" AND textPayload:"user_agent=\"dispatch/" AND timestamp>="2026-11-30T04:00:00Z" AND timestamp<"2026-12-01T04:00:00Z"' --project=theorem-agent-infra --limit=1 --format='value(textPayload)'
+gcloud logging read 'resource.type="k8s_container" AND resource.labels.namespace_name="dispatch" AND resource.labels.container_name="envoy-dispatch" AND textPayload:"msg=\"dispatch: request\" method=POST route=" AND textPayload:"/edits path=" AND textPayload:"status=200" AND textPayload:"user_agent=\"dispatch/" AND timestamp>="2026-11-30T04:00:00Z" AND timestamp<"2026-12-01T04:00:00Z"' --project=<gcp-project> --limit=1 --format='value(textPayload)'
 ```
 
 `other-route-post.txt`, a `POST` of a route that is no edit route:
 
 ```
-gcloud logging read 'resource.type="k8s_container" AND resource.labels.namespace_name="dispatch" AND resource.labels.container_name="envoy-dispatch" AND textPayload:"msg=\"dispatch: request\" method=POST route=/api/v1/issues/{key}/comments" AND timestamp>="2026-11-30T04:00:00Z" AND timestamp<"2026-12-01T04:00:00Z"' --project=theorem-agent-infra --limit=2 --format='value(textPayload)'
+gcloud logging read 'resource.type="k8s_container" AND resource.labels.namespace_name="dispatch" AND resource.labels.container_name="envoy-dispatch" AND textPayload:"msg=\"dispatch: request\" method=POST route=/api/v1/issues/{key}/comments" AND timestamp>="2026-11-30T04:00:00Z" AND timestamp<"2026-12-01T04:00:00Z"' --project=<gcp-project> --limit=2 --format='value(textPayload)'
 ```
 
 `write-put.txt`, a write that is no edit, which the measurement keeps only the `elapsed_ms` of,
 and which the filter above selects none of, since that one selects `POST` lines:
 
 ```
-gcloud logging read 'resource.type="k8s_container" AND resource.labels.namespace_name="dispatch" AND resource.labels.container_name="envoy-dispatch" AND (textPayload:"msg=\"dispatch: request\" method=PUT route=" OR textPayload:"msg=\"dispatch: request\" method=DELETE route=") AND timestamp>="2026-11-30T04:00:00Z" AND timestamp<"2026-11-30T05:00:00Z"' --project=theorem-agent-infra --limit=1 --format='value(textPayload)'
+gcloud logging read 'resource.type="k8s_container" AND resource.labels.namespace_name="dispatch" AND resource.labels.container_name="envoy-dispatch" AND (textPayload:"msg=\"dispatch: request\" method=PUT route=" OR textPayload:"msg=\"dispatch: request\" method=DELETE route=") AND timestamp>="2026-11-30T04:00:00Z" AND timestamp<"2026-11-30T05:00:00Z"' --project=<gcp-project> --limit=1 --format='value(textPayload)'
 ```
 
 `other-message.txt`, a line of another message, which the filter above selects none of either:
 
 ```
-gcloud logging read 'resource.type="k8s_container" AND resource.labels.namespace_name="dispatch" AND resource.labels.container_name="envoy-dispatch" AND NOT textPayload:"msg=\"dispatch: request\"" AND timestamp>="2026-11-30T04:59:00Z" AND timestamp<"2026-11-30T05:00:00Z"' --project=theorem-agent-infra --limit=1 --format='value(textPayload)'
+gcloud logging read 'resource.type="k8s_container" AND resource.labels.namespace_name="dispatch" AND resource.labels.container_name="envoy-dispatch" AND NOT textPayload:"msg=\"dispatch: request\"" AND timestamp>="2026-11-30T04:59:00Z" AND timestamp<"2026-11-30T05:00:00Z"' --project=<gcp-project> --limit=1 --format='value(textPayload)'
 ```

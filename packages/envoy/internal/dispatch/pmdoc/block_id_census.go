@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// The block-id census of INFRA-7453 (its plan, section 6): a write stamps the document it stores
+// The block-id census: a write stamps the document it stores
 // (EnsureBlockIDsCount) and refuses a write that would name one id twice (RepeatedBlockID), and
 // both read every block id of the document. An agent edit reads only the blocks it touches, so it
 // takes the ids of the blocks it did not read from one streamed pass over the live document

@@ -2,8 +2,8 @@ package text
 
 import "strings"
 
-// The code context a reading of a body stands in at chosen offsets (dispatch://INFRA-7453,
-// section 8). A reader that scans one block of a rendered document rather than the whole of it
+// The code context a reading of a body stands in at chosen offsets.
+// A reader that scans one block of a rendered document rather than the whole of it
 // must stand where a reading of the whole document stands where that block begins, or it reads a
 // reference written inside a fenced code block as prose. What a reading carries across a
 // rendered document's top-level block boundary is a fenced code block opened at the top level:

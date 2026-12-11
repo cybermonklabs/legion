@@ -2,7 +2,7 @@ package pmdoc
 
 import "sync/atomic"
 
-// The count of the whole documents this package renders (dispatch://INFRA-7453, section 4). An
+// The count of the whole documents this package renders. An
 // agent's edit is meant to render the blocks it changed and no whole document, and what says
 // whether it did is a count taken where every such render passes, inside this package: a render
 // the document service does not make itself - the read-back's own renders of the documents it

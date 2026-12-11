@@ -1,7 +1,7 @@
 package docs
 
 // The rows read_point_test.go's own tests run that need a fixture of their own
-// (dispatch://INFRA-7453, section 9): the two cold cases that count a catch-up
+// include the two cold cases that count a catch-up
 // (TestAColdWritesLaterOperationMeetsTheGuardsOfARoomThatOpened, plan line 298 and the Departures,
 // line 636) and the three rows of a write whose operation abandoned
 // (TestAFreshReadFollowsAnAbandonBeforeAnyAppend, plan line 308). Each is written as a row

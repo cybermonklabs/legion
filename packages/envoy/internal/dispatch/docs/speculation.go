@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// One live operation is one speculation (dispatch://INFRA-7453, section 6). A write to a live
+// One live operation is one speculation. A write to a live
 // document used to run on a fork of the room: a whole copy of the document, made at the write's
 // read point and kept until the transaction ended. The copy is gone. Each operation runs its
 // change inside crdt.Doc.Speculate on the document the write reads - the room's own document for
@@ -97,8 +97,7 @@ func (s *Service) releasedSinceReadPoint(write *liveWrite, doc *crdt.Doc) error 
 
 // operationDocument is the document this operation, or a read joined to the write's transaction,
 // runs on: the room's own document while no commit at all has landed since the write's read
-// point, and the write's stored state otherwise (dispatch://INFRA-7453, section 6, "A later
-// operation of the same write"). Once an operation has taken the stored state every later one
+// point, and the write's stored state otherwise. Once an operation has taken the stored state every later one
 // takes it too: the write's state is there and nowhere else. A cold write stands on its private
 // document, which no room commits into, until an abandon sends it to its stored state too.
 //
@@ -279,8 +278,7 @@ func (s *Service) readPointRoomUpdates(write *liveWrite) [][]byte {
 // made on, in the order the write recorded them: the ones before replayed, its last abandon
 // rebuild, with the default apply, which retries the pending work as the base's rebuildFork
 // replayed them, and the rest with the parked work left as it was (crdt.WithoutPendingRetry), as
-// the rebuilt fork's later local operations left it (dispatch://INFRA-7453, section 6, the
-// abandon boundary). A write no operation of which abandoned has the boundary at 0, so every one
+// the rebuilt fork's later local operations left it. A write no operation of which abandoned has the boundary at 0, so every one
 // of its updates is applied as the base's fork held them. The write's own stored state
 // (writeStoredState) and the shadow's rebuild of that same state (roomShadow.rebuilt) both apply
 // them here, so the two cannot read one state two ways.
@@ -310,8 +308,8 @@ func (s *Service) endWriteRegistration(write *liveWrite) {
 	}
 }
 
-// The causes a later operation of a live write is released for (dispatch://INFRA-7453, section
-// 6): each release is logged with its cause and counted apart (Service.releaseLiveOperation,
+// The causes a later operation of a live write is released for: each release is logged with its
+// cause and counted apart (Service.releaseLiveOperation,
 // liveWriteCounts), so a person can see how often each one costs a caller a 503.
 const (
 	// releaseTargetBlock: a commit of the room since the read point changed a top-level block
@@ -346,7 +344,7 @@ var liveWriteReleaseCauses = [...]string{
 
 // liveWriteCounts is what the later operations of live writes did: one counter for each kind of
 // commit a write saw before it took its stored state, and one for each cause a later operation
-// was released for (dispatch://INFRA-7453, section 6).
+// was released for.
 type liveWriteCounts struct {
 	// storedStateParked, storedStateChangedFragment and storedStateMarginOnly count the writes
 	// that took their stored state, by the kinds of commit each had seen (the plan's three): one
@@ -637,9 +635,6 @@ func treeInTransaction(txn *crdt.Transaction) (pmdoc.ValidDocument, error) {
 // run once its speculative mutation has made its change and before anything else reads what the
 // speculation left, which is where a test raises a panic the operation must answer
 // (TestARefusedOrRolledBackEditLeavesTheLiveRoomUnchanged). A nil function takes the hook off.
-//
-// dispatch://INFRA-7385 will move this package's test hooks under `//go:build testhooks` with
-// no-op twins.
 func (s *Service) SetAfterSpeculativeMutationForTest(run func()) {
 	s.afterSpeculativeMutation.Store(&run)
 }
@@ -731,9 +726,6 @@ func rewriteInTransaction(txn *crdt.Transaction, edit func(live *pmdoc.Node) boo
 // to artifactID has left: the document its operations ran on with its updates applied
 // (writeStateDocument). It is nil outside a write and where the write's document is gone. The
 // lost-text tests take it where the base takes the write's fork.
-//
-// dispatch://INFRA-7385 will move this package's test hooks under `//go:build testhooks` with
-// no-op twins.
 func (s *Service) WriteStateForTest(ctx context.Context, artifactID string) *crdt.Doc {
 	write := joinedLiveWrite(ctx, artifactID)
 	if write == nil {

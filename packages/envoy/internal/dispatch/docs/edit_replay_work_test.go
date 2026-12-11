@@ -1,7 +1,7 @@
 package docs
 
-// The work the replay's block replacements record (dispatch://INFRA-7453, section 9,
-// edit_replay_work_test.go): the replay's own rows assert the version, the token and the
+// The work the replay's block replacements record: the replay's own rows assert the version,
+// the token and the
 // read-back, which both trees answer alike; this file asserts what the head's recorder counted
 // for those same edits, which is the head's alone.
 //
@@ -61,7 +61,7 @@ func (row replayWorkRow) run(t *testing.T, cold bool) {
 	}
 	work, held := readBlockWork(t, service)
 	if !held {
-		t.Fatalf("this tree's document service records no block work: the recorder is the head's, and this test runs there (dispatch://INFRA-7453, section 4)")
+		t.Fatalf("this tree's document service records no block work: the recorder is the head's, and this test runs there")
 	}
 	for _, whole := range work.Whole {
 		t.Errorf("the block replacement of %s read or rendered the document whole at %s (cause %q), want neither", row.name, whole.Site, whole.Cause)

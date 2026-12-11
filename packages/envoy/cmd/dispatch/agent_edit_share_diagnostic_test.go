@@ -16,12 +16,8 @@ import (
 )
 
 // The rule `envoy-dispatch agent-edit-share` classifies a state by, and the diagnostic it
-// prints after every line of its own. The architect asked for both once the first run came back
-// `inconclusive` with 12,787 of 13,224 agent edits counted `unknown_state`
-// (dispatch://INFRA-7453/comment/018bb0cd-0044-4da7-a9cf-ca9ae2cdb7f1,
-// dispatch://INFRA-7453/comment/da07355f-7dfb-4fb9-9519-b82106c91f72 and
-// dispatch://INFRA-7453/comment/32bbf57d-18d5-4d2f-9355-078d1eb7b1b3, whose words Verification
-// document v30 holds).
+// prints after every line of its own. The diagnostic distinguishes unknown states from
+// states whose stored markdown permits a classification.
 //
 // The rule: a state the command reads only as its stored version's markdown is classified by
 // the layout's flag on that markdown's parse; a state with no stored markdown at its cursor -
@@ -70,8 +66,8 @@ import (
 //
 // The same fixture holds the `narrowed` and `folded labels` lines, which the command posts
 // before the diagnostic's own and which change none of them and no verdict
-// (dispatch://INFRA-7453's plan, section 19; the lines themselves are listed in
-// agent_edit_share_test.go): the same reading at the narrowed flag of R1's seventh case, where
+// (the lines themselves are listed in agent_edit_share_test.go): the same reading at the
+// narrowed flag of R1's seventh case, where
 // a block holding text the renderer writes as it stands is marked only where the block's own
 // rendering, read at its place, is refused or does not read back as the block as written. Each
 // branch of the rule below has its narrowed row beside it, since the narrowed table reads the
@@ -247,9 +243,7 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 	//
 	//   - `folded-exact` and `folded-markdown` are one shape, two footnote definitions whose
 	//     labels differ and that the parser reads as one, read once as the tree the fold gives
-	//     and once as the markdown of a version alone, which answer folded alike (the
-	//     architect's decision
-	//     dispatch://INFRA-7453/comment/e850bf81-3860-41de-9bcd-ba734bffb207);
+	//     and once as the markdown of a version alone, which answer folded alike;
 	//   - `markdown-only-added` is read only as markdown the round-trip class flags, since the
 	//     parse trims the leading space of its code block's language;
 	//   - `markdown-only-span-html` is read only as markdown whose re-rendered parse changes a
@@ -263,7 +257,7 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 	//   - `html-block-start` holds an inline html `<pre>` tag alone in its paragraph, which
 	//     the renderer writes at the start of a line: a block of HTML of kind 1, which no
 	//     blank line ends, so the block reads back by itself and still takes the block after
-	//     it (dispatch://INFRA-7453/comment/3c870971-f4b0-4d4f-8cba-87ddd1dc6c9b).
+	//     it.
 	folded := func(block *pmdoc.Node) *pmdoc.Node {
 		return editCostDoc(editCostParagraph(editCostText("Two spellings of one label.")),
 			editCostFootnoteDefinition("note", "The first."),
@@ -341,9 +335,8 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 		"agent-edit-share: current trees documents=17 flagged=9 not_flagged=6 no_state=0 refused=2 flagged_edits=9 share=0.53")
 
 	// The same seventeen edits at the narrowed flag of R1's seventh case, which the command
-	// posts before the diagnostic's own lines and which changes none of them and no verdict
-	// (dispatch://INFRA-7453's plan, section 19). Of the fixture's shapes, `flagged`'s code
-	// block, whose language is `~note`, reads back under the backtick fence the renderer
+	// posts before the diagnostic's own lines and which changes none of them and no verdict.
+	// Of the fixture's shapes, `flagged`'s code block, whose language is `~note`, reads back under the backtick fence the renderer
 	// chooses, and `added`'s, whose language is " ~note", the writer rule never marked; so of
 	// the eight documents the fold classes exactly, only `front`, `firstFront`, `refused` and
 	// `spanHTML` are flagged here - a later front-matter node, a first one the parser does not
@@ -368,8 +361,7 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 	// The folded-label bracket decides every state it reads: no tree, and no markdown that
 	// the render of its parse gives back, spells two labels the parser reads as one, so its
 	// low share is zero and the two requests it cannot decide are the ones holding a state a
-	// reading refused (the architect's decision
-	// dispatch://INFRA-7453/comment/e850bf81-3860-41de-9bcd-ba734bffb207).
+	// reading refused.
 	for _, want := range []string{
 		"agent-edit-share: narrowed agent edits=17 flagged=4 not_flagged=4 uncertain=9",
 		"agent-edit-share: narrowed uncertain states_differ=0 unknown_state=9 no_state=0 caller_kind=0 non_200=0 reference=0",
@@ -537,8 +529,7 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 
 	// The folded-label bracket's own rows, each a day of nine edits of a document whose every
 	// state the fold reads and whose labels hold no fold, beside the one document the row is
-	// about (the architect's decision
-	// dispatch://INFRA-7453/comment/e850bf81-3860-41de-9bcd-ba734bffb207).
+	// about.
 	//
 	// The first two are one shape read two ways: the tree the fold gives, whose blocks' own
 	// parses define two labels the parser reads as one, and the markdown of a version alone,
@@ -607,8 +598,7 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 	// renderer writes at the start of its paragraph's line opens a block of kind 1, which runs
 	// to a `</pre>` of its own and takes the paragraph after it, so the block can read back by
 	// itself and still change how the next one reads. The command counts such a state by its
-	// kind, and the kinds the sum holds apart from kind 4
-	// (dispatch://INFRA-7453/comment/3c870971-f4b0-4d4f-8cba-87ddd1dc6c9b).
+	// kind, and the kinds the sum holds apart from kind 4.
 	run("a day holding a flagged state whose inline html opens a block of HTML outliving a blank line",
 		append(plainEdits(), line("html-block-start")), 0,
 		"agent-edit-share: narrowed states flagged inline_html block_start kind_1=1 kind_2=0 kind_3=0 kind_5=0 sum=1 kind_4=0")

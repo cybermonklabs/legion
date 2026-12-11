@@ -12,8 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The clock sample of a live write's commit (dispatch://INFRA-7453, the plan's sections 6 and
-// 13). A live write's appended rows are stamped with clock_timestamp() by the last statement of
+// The clock sample of a live write's commit. A live write's appended rows are stamped with
+// clock_timestamp() by the last statement of
 // the write phase's one batch (Ledger.stampAppendedRows), so they are as young as the commit and
 // not as young as the transaction's start. What says the stamp is read there, and not at the
 // rows' insert before the batch's other statements, is a clock read taken on the same batch

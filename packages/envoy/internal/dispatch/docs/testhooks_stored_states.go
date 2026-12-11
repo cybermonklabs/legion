@@ -7,7 +7,7 @@ import (
 )
 
 // The test hooks of the two readings of a document's stored state beside TreesAtVersions
-// (stored_states.go, dispatch://INFRA-7453, the plan's section 18): the parse of the stored
+// (stored_states.go): the parse of the stored
 // version markdown at a cursor, and the fold of the whole stored history. The diagnostic of
 // `envoy-dispatch agent-edit-share` reads a document through both, and
 // docs/stored_states_test.go holds them to a seeded history through these two methods, found by

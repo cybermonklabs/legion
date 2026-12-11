@@ -7,8 +7,8 @@ import (
 	"testing"
 )
 
-// The code context CodeAtOffsets answers at an offset is the one CodeRanges reads there
-// (dispatch://INFRA-7453, section 8): a reader that scans one block of a rendered document
+// The code context CodeAtOffsets answers at an offset is the one CodeRanges reads there:
+// a reader that scans one block of a rendered document
 // starting from that context stands where a reading of the whole document stands, so a
 // reference written inside a fenced code block is in code for both.
 //

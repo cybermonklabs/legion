@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The derived read of a document's block index (dispatch://INFRA-7453, section 8). A pass over
+// The derived read of a document's block index. A pass over
 // one version's blocks compares each of them with the row the index holds for it
 // (BlockIndexing.planBlockTexts), and the whole read of those rows builds a map of every one of
 // them (ReadBlockIndex, storedBlocks), which costs a version write what the document holds rather
@@ -32,8 +32,7 @@ import (
 // and decodes a row whole only where the comparison found a difference.
 //
 // The stored rows are the one source of truth: no pass keeps a cache of the sums it read, and
-// every pass, warm or cold, streams them
-// (dispatch://INFRA-7453/comment/dbb4cd79-5c6f-4233-9b7d-cf887df47a01).
+// every pass, warm or cold, streams them.
 
 // DeriveBlockIndex is what a pass over the blocks of one version of document artifactID needs of
 // the document's block index, read through q in the read phase of the write that plans the
