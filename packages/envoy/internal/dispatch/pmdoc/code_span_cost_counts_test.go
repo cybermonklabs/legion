@@ -3,7 +3,6 @@ package pmdoc
 import (
 	"crypto/sha256"
 	"encoding/json"
-	"fmt"
 	"os"
 	"testing"
 )
@@ -71,6 +70,6 @@ func TestCodeSpanBudgetManyWritingsInContainers(t *testing.T) {
 		if place == "top" && (!r.codeWork.spent || r.codeWork.limit.kind != "writings" || r.codeWork.writings < 2) {
 			t.Fatalf("chain did not reach W after writing its run again: %+v", r.codeWork)
 		}
-		t.Log(fmt.Sprintf("%s writings=%d writing_units=%d bound=%s", place, r.codeWork.writings, r.codeWork.writingUnits, r.codeWork.limit.kind))
+		t.Logf("%s writings=%d writing_units=%d bound=%s", place, r.codeWork.writings, r.codeWork.writingUnits, r.codeWork.limit.kind)
 	}
 }
