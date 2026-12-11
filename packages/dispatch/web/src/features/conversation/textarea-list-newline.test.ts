@@ -2603,10 +2603,8 @@ for (const [before, after, items, typed] of [
 // stands, in a bullet, a numbered item, a quote, among other items, in a sublist whose item goes
 // on past a blank line, and before `[]`, which opens no link where no definition names `x`, so
 // GFM and the editor read `[x][]` as words. `[X]` asks for no task: the editor splits the words
-// there, and so does the key, as it does after a box alone that is an item's words, the new item's
-// empty first line before the later paragraph, which `Zed` typed joins: difference (3). GFM reads
-// the editor's items after the key (`items`) and after `Zed` typed at the caret (`typed`). `|`
-// marks the caret, before the key and after it.
+// there, and so does the key. GFM reads the editor's items after the key (`items`) and after `Zed`
+// typed at the caret (`typed`). `|` marks the caret, before the key and after it.
 for (const [before, after, items, typed] of [
   ["- [x]|Zed", "- [x] |Zed", [["Zed", null, 1, true]], [["ZedZed", null, 1, true]]],
   ["- [ ]|Zed", "- [ ] |Zed", [["Zed", null, 1, false]], [["ZedZed", null, 1, false]]],
@@ -2649,18 +2647,6 @@ for (const [before, after, items, typed] of [
     [
       ["[X]", null, 1, null],
       ["ZedZed", null, 1, null],
-    ],
-  ],
-  [
-    "- [X] |\n\n  more",
-    "- [X] \n\n- |\n  more",
-    [
-      ["[X]", null, 1, null],
-      ["more", null, 1, null],
-    ],
-    [
-      ["[X]", null, 1, null],
-      ["Zed\nmore", null, 1, null],
     ],
   ],
 ] as const) {

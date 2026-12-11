@@ -602,10 +602,7 @@ function continuationEscape(
  *  On the item's own line, a caret before its words stands at their start (`itemPlace`). Where
  *  that line holds none of the item's words, a task's box aside, and the item's first paragraph
  *  opens on a later line (`openingWords`), every caret on it stands at the start of that
- *  paragraph, where the editor's caret enters the item, and the key acts as it does there. A
- *  task's box alone on the marker line of an item that holds more is the item's words, as GFM and
- *  the editor read it, where no words go on from it on the next line (`boxWords`): the item is no
- *  empty item then, and a caret before the box or in it stands where it is, as in any words. On a
+ *  paragraph, where the editor's caret enters the item, and the key acts as it does there. On a
  *  later line of one of its paragraphs, lazy or indented, a line that only looks like a marker
  *  included, and on the first line of its first paragraph where its marker line holds nothing
  *  after the marker (`continuedLine`), the caret stands in that paragraph's words, as the Proof
@@ -652,51 +649,9 @@ function newlineItem(text: string, caret: number) {
   if (located === undefined) return undefined;
   const opening = openingWords(text, located.found.item, located.head, located.original);
   if (opening !== undefined) return newlineItem(text, opening);
+  const offset = itemPlace(text, located.head, caret);
   const paragraph = located.found.item.children[0];
-  const { head } = located;
-  if (boxWords(head, located.found.item, located.original)) {
-    const words = head.at + head.token.length + head.padding.length;
-    const offset = Math.max(caret, words);
-    return {
-      ...located,
-      head: { ...head, empty: false },
-      offset,
-      paragraph,
-      start: caretLine,
-      tables,
-    };
-  }
-  const offset = itemPlace(text, head, caret);
   return { ...located, offset, paragraph, start: caretLine, tables };
-}
-
-/** Whether the marker line whose marker `head` reads holds a task's box alone, and `item`, the
- *  item that marker marks, holds more: GFM reads such a box as the item's words, as the editor
- *  does, where it reads no words after it on the next line (`openingWords`), and only an empty
- *  task, an item that holds nothing beyond its marker line, is the box's own empty item.
- *  `original` maps an offset of the source `item` was parsed from onto `text`. */
-function boxWords(head: ListMarker, item: Item, original: (offset: number) => number): boolean {
-  const end = item.position?.end.offset;
-  const words = head.at + head.token.length + head.padding.length;
-  return head.empty && words < head.end && end !== undefined && original(end) > head.end;
-}
-
-/** The newline key with the caret right after a task's box, `[ ]` or `[x]`, that is the item's
- *  words, at the start of them, whose `]` ends at `boxEnd`, or in the blanks after a box alone on
- *  its line up to the line's end at `lineEnd`: the editor's Enter there makes the item the task the
- *  box asks for, with the words after the box as its own, rather than split it (`taskFromBox` in
- *  the Proof editor). GFM reads a task's words after the one blank that follows its box, so where
- *  words follow right after the box, as in `[x]Zed`, the key puts in that space, and the caret goes
- *  after it, before the words, where the editor's caret stands. A box alone stays, as the box
- *  writes an empty task: Markdown cannot write a task whose first paragraph is empty before the
- *  item's later blocks. Where its one blank ends the line, words typed after that blank make the
- *  item that task, so the key changes nothing and the caret stays; where none or more blanks follow
- *  it, the key leaves one space there, and the caret goes after it. */
-function boxTaskEdit(text: string, boxEnd: number, lineEnd: number, caret: number): NewlineEdit {
-  // The blanks after the box, up to its words or the line's end.
-  const blanks = text.slice(boxEnd, lineEnd).search(/[^ \t]|$/);
-  if (blanks === 1) return { caret, end: caret, start: caret, text: "" };
-  return { caret: boxEnd + 1, end: boxEnd + blanks, start: boxEnd, text: " " };
 }
 
 /** Where the GFM table among the blocks `nodes`, read through their lists, items and quotes, that
@@ -813,13 +768,16 @@ function rowsOutsideTables(
  *  the link (`endWordsAt`). A caret in the closing delimiter of a mark that goes on past the line,
  *  as a link whose title or destination does, stands after the mark (`splitMarks`), on the line
  *  it ends on: the split is on that line, so the mark stays whole in the item. On a blank marker
- *  line, nothing after the marker, of an item that holds more but no words on a later line, the
- *  line keeps its empty item and the new item takes all the item holds. A task's box alone on the
- *  marker line of such an item is its words, as GFM and the editor read it (`newlineItem`): before
- *  its `]` the key splits it as words, and right after it, where the editor's Enter makes the item
- *  the task the box asks for, the box stays, with the one blank after it that GFM reads before a
- *  task's words (`boxTaskEdit`). So does a box that words follow right after, as in `[x]Zed`,
- *  which GFM reads as words too: right after it the key puts that blank in.
+ *  line, nothing after the marker but maybe a task's box, of an item that holds more but no words
+ *  on a later line, the line keeps a plain empty item, as at the start of the marker line's words
+ *  where the box stood alone, and the new item takes the box as it is: the editor holds a box alone
+ *  on its marker line as an empty task, whose Enter leaves the item empty and makes a new task of
+ *  what it held. Where blank lines and then a paragraph follow that box, the editor's new task
+ *  holds that paragraph after an empty first one, which the server writes with no box and as the
+ *  item's words: there the new item takes the paragraph on its own marker line, the box and the
+ *  blank lines gone, with the caret before its words (`boxParagraph`). Right after a task's box
+ *  that words follow, as in `[x]Zed`, which GFM reads as words, the editor's Enter makes the item
+ *  the task the box asks for, so the key puts in the space after which GFM reads a task's words.
  *  The lines the item reads lazily right after its marker line,
  *  which can fall out of the list after a new marker line with no words, move to the item's
  *  content column inside its quotes (`shiftLaterLines`). Where the next number is wider, or
@@ -879,22 +837,21 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
   const end = original(itemEnd);
   if (head.empty && end <= head.end) return emptyItemEdit(text, start, caret, located, head);
   const words = head.at + head.token.length + head.padding.length;
-  // A task's box that GFM reads as the item's words, at their start: alone on a marker line that
-  // reads as no empty item (`newlineItem`), or with words right after it, as in `[x]Zed`, as plain
-  // text, where the paragraph opens with a text node that starts with it: a box that opens a link,
-  // as in `[x](a)`, is the link's words. Right after `[ ]` or `[x]`, the editor's Enter makes the
-  // item the task the box asks for (`boxTaskEdit`); `[X]` asks for none there, so the key splits
-  // the words, as anywhere else.
+  // A task's box, `[ ]` or `[x]`, with words right after it, as in `[x]Zed`, as plain text: the
+  // paragraph opens with a text node that starts with it, while a box that opens a link, as in
+  // `[x](a)`, is the link's words. GFM reads it as words, and right after it the editor's Enter
+  // makes the item the task the box asks for, with the words after the box as its own, rather than
+  // split it (`taskFromBox` in the Proof editor), so the key puts in the space after which GFM
+  // reads a task's words, and the caret goes after it, where the editor's caret stands. `[X]` asks
+  // for none there, so the key splits the words, as anywhere else.
   const firstNode = nodes[0];
-  const wordBox =
-    !head.empty &&
+  const asksTask =
     firstNode?.type === "text" &&
     firstNode.position !== undefined &&
     original(firstNode.position.start.offset) === words &&
-    /^\[[ xX]\](?:[ \t]*$|[^ \t])/.test(text.slice(words, head.end));
-  const asksTask = wordBox && text[words + 1] !== "X";
-  if (asksTask && offset >= words + 3 && /^[ \t]*$/.test(text.slice(words + 3, offset))) {
-    return boxTaskEdit(text, words + 3, head.end, caret);
+    /^\[[ x]\][^ \t]/.test(text.slice(words, head.end));
+  if (asksTask && offset === words + 3) {
+    return { caret: words + 4, end: words + 3, start: words + 3, text: " " };
   }
   // Where the item's lines hold a `|`, the lines of the new item's words can read as a table's
   // rows after the key where they read as none before it (`rows`). Only such an item can hold a
@@ -911,14 +868,15 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     nodes,
     unitEdge(text, nodes, offset, lineEndAt(text, offset))
   );
-  // The caret stands on a marker line that holds nothing after the marker, of an item that holds
-  // more, but no words that open on a later line: where it holds such words, the caret stands at
-  // their start (`newlineItem`), and the split is in them, as anywhere else in an item's words.
+  // The caret stands on a marker line that holds nothing after the marker but maybe a task's box,
+  // of an item that holds more, but no words that open on a later line: where it holds such words,
+  // the caret stands at their start (`newlineItem`), and the split is in them, as anywhere else in
+  // an item's words.
   const blankMarkerLine = head.empty && place <= head.end;
-  // A task's box, which GFM reads with words after it on its line, or alone on its marker line
-  // with words that open on the next line. It gives a new item an empty box, but where it goes on
-  // with the words (`movesBox`). A box that is the item's words is none (`wordBox`).
-  const box = (head.empty ? /^\[[ xX]\]([ \t]*)/ : /^\[[ xX]\]([ \t]+)(?=[^ \t])/).exec(
+  // A task's box. With words after it, it gives a new item an empty box, one whose words start on
+  // a later line too; alone on a blank marker line, it goes on to the new item, and the line left
+  // is a plain empty item (`emptied`).
+  const box = (head.empty ? /^\[[ xX]\]([ \t]*)/ : /^\[[ xX]\]([ \t]+)/).exec(
     text.slice(words, head.end)
   );
   const emptyBox = box === null ? "" : `[ ]${box[1] || " "}`;
@@ -950,15 +908,15 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
   const goesOn = paragraphEnd > lineEnd;
   const breakEnd = goesOn ? lineEnd : undefined;
   // Where the split leaves the marker line nothing after its marker that it held before: at the
-  // start of its words, where it holds no box, a box alone that is the item's words included, and
-  // where a task's box alone on it goes on to the new item before words that open on the next line
-  // (`movesBox`). The line left is then a plain empty item with no box, as the editor stores the
-  // item it leaves, where GFM would read a box alone as the item's words. Such a line cannot
-  // interrupt a paragraph it opens right after (`lineParagraph`), nor can a line of markers it
-  // ends, so a blank line goes before it there (`followsParagraph`); where it ends with three or
-  // more markers of one bullet, which CommonMark reads as a thematic break, the list takes the
-  // other bullet on that line, on the new marker and on each later item (`otherBullet`).
-  const emptied = box === null ? !atEnd && place <= boxEnd : movesBox;
+  // start of its words, where it holds no box, and where a task's box alone on it goes on to the
+  // new item, on a blank marker line and before words that open on the next line (`movesBox`).
+  // The line left is then a plain empty item with no box, as the editor stores the item it leaves,
+  // where GFM would read a box alone as the item's words. Such a line cannot interrupt a paragraph
+  // it opens right after (`lineParagraph`), nor can a line of markers it ends, so a blank line goes
+  // before it there (`followsParagraph`); where it ends with three or more markers of one bullet,
+  // which CommonMark reads as a thematic break, the list takes the other bullet on that line, on
+  // the new marker and on each later item (`otherBullet`).
+  const emptied = box === null ? !atEnd && place <= boxEnd : blankMarkerLine || movesBox;
   const bullet = emptied ? otherBullet(text, start, head) : undefined;
   if (bullet !== undefined) token = bullet;
   const blank =
@@ -1067,12 +1025,27 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
       edits.splice(leading, 0, { end: escapeAt, start: escapeAt, text: "\\" });
       closed += 1;
     }
-    // On a blank marker line the new item's marker line goes right after the line's marker, and
-    // the line left stays an empty item, as the editor's Enter in an item's empty first paragraph
-    // moves all the item holds to the new item.
+    // A blank marker line's own box, if any, goes on to the new item's line, after its marker, and
+    // the line left is a plain empty item (`emptied`), as the editor's Enter in a task's empty
+    // first paragraph moves the item's box and all it holds to the new item and leaves an empty
+    // item.
     const { place: split, sublist } = blankMarkerLine
       ? { place: words, sublist: undefined }
       : newItemPlace(text, head, end, found.quotes, lineEnd);
+    // Where blank lines and then a paragraph follow that box, the editor's new task holds the
+    // paragraph after an empty first one, which the server writes as the item's words, with no box
+    // and no blank line: the new marker line takes the paragraph's first line, in place of the box,
+    // the blank lines and that line's quotes and indent, and the caret ends before its words.
+    const following = found.item.children[1];
+    const followingStart =
+      following?.type === "paragraph" ? following.position?.start.offset : undefined;
+    const boxParagraph =
+      blankMarkerLine &&
+      box !== null &&
+      followingStart !== undefined &&
+      text.slice(lineEnd + 1, original(followingStart)).includes("\n")
+        ? original(followingStart)
+        : undefined;
     // Before a sublist whose first item cannot interrupt a paragraph (`newItemPlace`), and which
     // CommonMark reads as the item's list after its words (`sublistAt`), the new marker takes that
     // item's marker on its line, in place of the line break, the blank lines and that line's
@@ -1091,7 +1064,17 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
         ? undefined
         : sublistAt(found.item, sublist.at, original);
     const listEnd = list?.position?.end.offset;
-    if (sublist !== undefined && list !== undefined && listEnd !== undefined) {
+    if (boxParagraph !== undefined) {
+      edits.push({ end: boxParagraph, start: split, text: newMarker });
+      const firstLine = text.slice(boxParagraph, lineEndAt(text, boxParagraph));
+      const wordsEscape = blockSyntaxEscape(firstLine, `${token}${padding}`);
+      if (wordsEscape !== undefined) {
+        const at = boxParagraph + wordsEscape;
+        escapes.push({ end: at, start: at, text: "\\" });
+      }
+      joinedEnd = lineEndAt(text, boxParagraph);
+      lineCaret = split + blank.length + newMarker.length;
+    } else if (sublist !== undefined && list !== undefined && listEnd !== undefined) {
       const line = `\n${lead}${token}${" ".repeat(width - token.length)}`;
       edits.push({ end: sublist.at, start: split, text: line });
       // The new item's content column, where each item of the sublist goes.
@@ -1116,10 +1099,11 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
       // The caret ends right before the inner marker, at the start of the new item's words.
       lineCaret = split + closed + line.length;
     } else {
-      const line = `${newMarker}${emptyBox}`;
+      const line = blankMarkerLine ? newMarker : `${newMarker}${emptyBox}`;
       edits.push({ end: split, start: split, text: line });
-      // The caret ends at the end of the new marker line, after its empty box, if any.
-      lineCaret = split + blank.length + closed + line.length;
+      // The caret ends at the end of the new marker line, after the box a blank marker line
+      // passes on.
+      lineCaret = (blankMarkerLine ? head.end : split) + blank.length + closed + line.length;
       // Where the paragraph the key splits goes on past the split's line (`goesOn`), the line
       // after it opens the new item's content (`continuationEscape`): not after a task's new box,
       // which the paragraph goes on after, nor where a split mark opens again before its words.

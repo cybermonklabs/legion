@@ -3,8 +3,7 @@
  * blocks after it kept out, on the last item of a sublist it moves the item out, with the parent's
  * later blocks and their code, in the middle of a sublist it leaves a paragraph of the parent, and
  * on a blank marker line of an item that holds more it splits the item, at the start of its words
- * where they open on the next line. A task's box alone on such a line is the item's words: the key
- * splits them before the box's end, and right after it makes the task the box asks for.
+ * where they open on the next line.
  */
 
 import { expect, test } from "bun:test";
@@ -875,13 +874,11 @@ function movedItems(moved: string) {
 // an empty item. That new item's first paragraph is empty, which Markdown cannot write before a
 // later block, so the newline key writes it as the server stores it: the new marker and the
 // sublist's first marker on a line of their own, as in `- - ` and `3. 1. `, in place of the blank
-// lines, and the blocks on the lines after it, each moved only by the leading spaces it needs to
-// keep the place CommonMark gave it: as far from the new item's content column as it stood from
-// the parent's, or at that column where the empty inner item would take it in. So it does with a
-// blank line before the blocks or none, before a paragraph, a fence or a list, in a quote, under a
-// task, where the new item gets no box, and in a sublist deeper down. Where indented code could
-// keep its place only by more than its leading spaces, the key changes nothing, in the rows below.
-// The caret ends in the moved item. GFM reads the
+// lines, and the blocks on the lines after it, each as far from the new item's content column as
+// it stood from the parent's, or at that column where the empty inner item would take it in. So
+// it does with a blank line before the blocks or none, before a paragraph or a list, in a quote,
+// under a task, where the new item gets no box, and in a sublist deeper down. Indented code there
+// is in the rows below. The caret ends in the moved item. GFM reads the
 // editor's items after the key (`items`) and once `Zed` is typed at the caret (`typed`), and the
 // moved item's list holds the new item with the empty item and the blocks (`blocks`). `|` marks
 // the caret after the key.
@@ -1528,131 +1525,67 @@ for (const [before, after, caret, items] of [
   });
 }
 
-// A task's box alone on such a line is the item's words where no words go on from it on the next
-// line: GFM reads `[x]` there as words before the blank line, as the editor does. So the newline
-// key before the box's `]`, at the line's start, in its marker, at the box's start or in the box,
-// splits the item there, as in any words and as the editor's Enter does: the line left keeps the
-// words before the caret, a plain empty item at the box's start, and the new item takes the rest
-// of the box and the later paragraph, with the caret before them, where `Zed` typed joins them.
-// GFM reads the editor's items and words after the key and once `Zed` is typed. `|` marks the
-// caret after the key.
-for (const [at, after, left, right] of [
-  [25, "- [ ] Zero\n  - [ ] Alpha\n  - \n  - |[x] \n\n    more\n- [x] Bravo", "", "[x]"],
-  [28, "- [ ] Zero\n  - [ ] Alpha\n  - \n  - |[x] \n\n    more\n- [x] Bravo", "", "[x]"],
-  [29, "- [ ] Zero\n  - [ ] Alpha\n  - \n  - |[x] \n\n    more\n- [x] Bravo", "", "[x]"],
-  [30, "- [ ] Zero\n  - [ ] Alpha\n  - [\n  - |x] \n\n    more\n- [x] Bravo", "[", "x]"],
-  [31, "- [ ] Zero\n  - [ ] Alpha\n  - [x\n  - |] \n\n    more\n- [x] Bravo", "[x", "]"],
+// A task's box alone on such a line is an empty task, as the editor holds it, which has one place,
+// where a caret anywhere on the line stands. The editor's Enter there leaves the item empty, with
+// no box, and makes a new task of what the item held, which keeps an empty first paragraph and gets
+// the caret there. So the line left is a plain empty item, and the new item takes the box and the
+// item's later blocks, a quote, a sublist, fenced code or a heading right under the box line, with
+// the caret after the box, where `Zed` typed is the checked task's words before them, as in the
+// editor. The server writes that new item with no box, as `- > q`: Markdown cannot write an empty
+// first paragraph before a later block, and the box writes the empty task as `- [x] `: difference
+// (1). GFM reads the editor's items after the key and once `Zed` is typed. `|` marks the caret
+// after the key.
+for (const [later, laterItems] of [
+  ["    > q", []],
+  ["    - [ ] kid", [["kid", 3, false]]],
+  ["    ```\n    x\n    ```", []],
+  ["    # h", []],
 ] as const) {
-  test(`the newline key before the end of a task's box that is an item's words splits them: at ${at}`, () => {
+  const before = `- [ ] Zero\n  - [ ] Alpha\n  - [x] \n${later}\n- [x] Bravo`;
+  const items = (task: string, checked: boolean | null): readonly GfmItem[] => [
+    ["Zero", null, 1, false],
+    ["Alpha", "Zero", 2, false],
+    ["", "Zero", 2, null],
+    [task, "Zero", 2, checked],
+    ...laterItems.map(([words, depth, box]): GfmItem => [words, task, depth, box]),
+    ["Bravo", null, 1, true],
+  ];
+  for (const at of [25, 28, 29, 30, 33]) {
+    test(`the newline key on a task's box alone on its marker line moves the box and the later blocks to the new item: ${JSON.stringify(later)} at ${at}`, () => {
+      const after = `- [ ] Zero\n  - [ ] Alpha\n  - \n  - [x] |\n${later}\n- [x] Bravo`;
+      const caret = after.indexOf("|");
+      const text = after.replace("|", "");
+      expect(pressNewline(before, at)).toEqual({ caret, text });
+      expect(gfmItems(text)).toEqual(items("[x]", null));
+      expect(gfmItems(typeZed(text, caret))).toEqual(items("Zed", true));
+    });
+  }
+}
+
+// Where blank lines and then a paragraph follow the box, the editor's new task holds that paragraph
+// after its empty first one, and the server writes it as the item's words, with no box and no blank
+// line: `- more`. So the new item takes the paragraph on its own marker line, the box and the blank
+// lines gone, wherever the caret stands on the box's line, and the caret ends before its words,
+// where the editor's caret stands before them. GFM reads the editor's items after the key; `Zed`
+// typed at the caret joins the paragraph's words, where the editor keeps it a paragraph of its own
+// before them: difference (3). `|` marks the caret after the key.
+for (const at of [25, 28, 29, 30, 33]) {
+  test(`the newline key on a task's box alone on its marker line before a blank line takes the later paragraph to the new item's line: at ${at}`, () => {
     const before = "- [ ] Zero\n  - [ ] Alpha\n  - [x] \n\n    more\n- [x] Bravo";
+    const after = "- [ ] Zero\n  - [ ] Alpha\n  - \n  - |more\n- [x] Bravo";
     const caret = after.indexOf("|");
     const text = after.replace("|", "");
     expect(pressNewline(before, at)).toEqual({ caret, text });
     const items = (words: string): readonly GfmItem[] => [
       ["Zero", null, 1, false],
       ["Alpha", "Zero", 2, false],
-      [left, "Zero", 2, null],
+      ["", "Zero", 2, null],
       [words, "Zero", 2, null],
       ["Bravo", null, 1, true],
     ];
-    expect(gfmItems(text)).toEqual(items(right));
-    expect(itemRuns(text)).toEqual(plainRuns(items(right)));
-    const zed = typeZed(text, caret);
-    expect(gfmItems(zed)).toEqual(items(`Zed${right}`));
-    expect(itemRuns(zed)).toEqual(plainRuns(items(`Zed${right}`)));
-    const kept = left === "" ? [] : [left];
-    expect(listBlocks(zed, `Zed${right}`)).toEqual([["Alpha"], kept, [`Zed${right}`, "more"]]);
-  });
-}
-
-// Right after that box's `]`, or in the blanks after it, the editor's Enter makes the item the
-// task the box asks for, checked for `[x]`, rather than split it: the box goes from the item's
-// words to its box, and its first paragraph, which held only the box, is left empty before the
-// later blocks. Markdown cannot write a task whose first paragraph is empty before a later block,
-// so where one blank follows the box, after which GFM reads a task's words, the key changes
-// nothing: the text and the caret stay, in a sublist, in a numbered list, in a quote, before a
-// sublist and before code. `Zed` typed there, after that blank, makes the item the task the
-// editor holds, with its words and the later blocks (`typed`, `blocks`). `|` marks the caret.
-for (const [marked, typed, blocks] of [
-  [
-    "- [ ] Zero\n  - [ ] Alpha\n  - [x] |\n\n    more\n- [x] Bravo",
-    [
-      ["Zero", null, 1, false],
-      ["Alpha", "Zero", 2, false],
-      ["Zed", "Zero", 2, true],
-      ["Bravo", null, 1, true],
-    ],
-    [["Alpha"], ["Zed", "more"]],
-  ],
-  ["1. [x] |\n\n   more", [["Zed", null, 1, true]], [["Zed", "more"]]],
-  ["> - [x] |\n>\n>   more", [["Zed", null, 1, true]], [["Zed", "more"]]],
-  [
-    "- [x] |\n  - b",
-    [
-      ["Zed", null, 1, true],
-      ["b", "Zed", 2, null],
-    ],
-    [["Zed", "list"]],
-  ],
-  [
-    "- a\n- [x] |\n\n      code",
-    [
-      ["a", null, 1, null],
-      ["Zed", null, 1, true],
-    ],
-    [["a"], ["Zed", "code"]],
-  ],
-] as const) {
-  test(`the newline key after a task's box that is an item's words and a blank changes nothing: ${JSON.stringify(marked)}`, () => {
-    const caret = marked.indexOf("|");
-    const text = marked.replace("|", "");
-    expect(pressNewline(text, caret)).toEqual({ caret, text });
-    const zed = typeZed(text, caret);
-    expect(gfmItems(zed)).toEqual(typed);
-    expect(listBlocks(zed, "Zed")).toEqual(blocks);
-  });
-}
-
-// So it is with the caret right after the `]`, before the blank: the key changes nothing there
-// either, and the caret stays where the person put it.
-test("the newline key right after a task's box that is an item's words, before a blank, changes nothing", () => {
-  const text = "- [ ] Zero\n  - [ ] Alpha\n  - [x] \n\n    more\n- [x] Bravo";
-  const caret = text.indexOf("[x]") + 3;
-  expect(pressNewline(text, caret)).toEqual({ caret, text });
-});
-
-// Where no blank or more than one follows the box, the key leaves one space there, after which GFM
-// reads the words typed as the task's, and the caret ends after it: GFM reads the box as the item's
-// words, as before the key, and `Zed` typed at the caret makes the item the task the editor holds,
-// with its words and the later blocks (`typed`, `blocks`), in a sublist, at the first level, in a
-// quote, after three spaces and after a space and a tab. `|` marks the caret, before the key and
-// after it.
-for (const [before, after, typed, blocks] of [
-  [
-    "- [ ] Zero\n  - [ ] Alpha\n  - [x]|\n\n    more\n- [x] Bravo",
-    "- [ ] Zero\n  - [ ] Alpha\n  - [x] |\n\n    more\n- [x] Bravo",
-    [
-      ["Zero", null, 1, false],
-      ["Alpha", "Zero", 2, false],
-      ["Zed", "Zero", 2, true],
-      ["Bravo", null, 1, true],
-    ],
-    [["Alpha"], ["Zed", "more"]],
-  ],
-  ["- [x]|\n\n  more", "- [x] |\n\n  more", [["Zed", null, 1, true]], [["Zed", "more"]]],
-  ["> - [ ]|\n>\n>   more", "> - [ ] |\n>\n>   more", [["Zed", null, 1, false]], [["Zed", "more"]]],
-  ["- [ ]   |\n\n  more", "- [ ] |\n\n  more", [["Zed", null, 1, false]], [["Zed", "more"]]],
-  ["- [ ] \t|\n\n  more", "- [ ] |\n\n  more", [["Zed", null, 1, false]], [["Zed", "more"]]],
-] as const) {
-  test(`the newline key after a task's box that is an item's words leaves one space after it: ${JSON.stringify(before)}`, () => {
-    const source = before.replace("|", "");
-    const caret = after.indexOf("|");
-    const text = after.replace("|", "");
-    expect(pressNewline(source, before.indexOf("|"))).toEqual({ caret, text });
-    expect(gfmItems(text)).toEqual(gfmItems(source));
-    const zed = typeZed(text, caret);
-    expect(gfmItems(zed)).toEqual(typed);
-    expect(listBlocks(zed, "Zed")).toEqual(blocks);
+    expect(gfmItems(text)).toEqual(items("more"));
+    expect(itemRuns(text)).toEqual(plainRuns(items("more")));
+    expect(gfmItems(typeZed(text, caret))).toEqual(items("Zedmore"));
   });
 }
 
