@@ -4,5 +4,10 @@ go_library(
     name = "hookstest",
     srcs = ["fixtures.go"],
     importpath = "github.com/sjawhar/envoy/cmd/intake-hooks/internal/hookstest",
-    visibility = ["//packages/envoy/cmd/intake-hooks:__subpackages__"],
+    # packages/envoy's go_tree_srcs, the list bazel/tree-aggregates.sh writes, holds the sources
+    # of every go_library of that directory's tree, this one among them.
+    visibility = [
+        "//packages/envoy:__pkg__",  # keep
+        "//packages/envoy/cmd/intake-hooks:__subpackages__",
+    ],
 )

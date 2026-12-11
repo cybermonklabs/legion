@@ -7,7 +7,7 @@ import (
 	"go/ast"
 	"go/constant"
 	"go/parser"
-	"go/token"
+	gotoken "go/token"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -32,7 +32,7 @@ func intakeDrainLimit(t *testing.T, program string) time.Duration {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") || strings.HasSuffix(entry.Name(), "_test.go") {
 			continue
 		}
-		file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(dir, entry.Name()), nil, 0)
+		file, err := parser.ParseFile(gotoken.NewFileSet(), filepath.Join(dir, entry.Name()), nil, 0)
 		require.NoError(t, err, "parse %s", entry.Name())
 		timeName := ""
 		for _, spec := range file.Imports {
@@ -47,7 +47,7 @@ func intakeDrainLimit(t *testing.T, program string) time.Duration {
 		}
 		for _, decl := range file.Decls {
 			group, ok := decl.(*ast.GenDecl)
-			if !ok || group.Tok != token.CONST {
+			if !ok || group.Tok != gotoken.CONST {
 				continue
 			}
 			for _, spec := range group.Specs {
@@ -74,11 +74,18 @@ func intakeDurationConstant(t *testing.T, expr ast.Expr, timeName string) consta
 	t.Helper()
 	switch expr := expr.(type) {
 	case *ast.BasicLit:
+		require.True(t, expr.Kind == gotoken.INT, "DrainLimit holds the %s literal %s, which this test does not evaluate", expr.Kind, expr.Value)
 		return constant.MakeFromLiteral(expr.Value, expr.Kind, 0)
 	case *ast.ParenExpr:
 		return intakeDurationConstant(t, expr.X, timeName)
 	case *ast.BinaryExpr:
-		return constant.BinaryOp(intakeDurationConstant(t, expr.X, timeName), expr.Op, intakeDurationConstant(t, expr.Y, timeName))
+		// Every operand is an integer, and Go divides integers by truncating toward zero: that is
+		// go/constant's QUO_ASSIGN, where its QUO is the exact rational quotient.
+		op := expr.Op
+		if op == gotoken.QUO {
+			op = gotoken.QUO_ASSIGN
+		}
+		return constant.BinaryOp(intakeDurationConstant(t, expr.X, timeName), op, intakeDurationConstant(t, expr.Y, timeName))
 	case *ast.SelectorExpr:
 		qualifier, ok := expr.X.(*ast.Ident)
 		require.True(t, ok && timeName != "" && qualifier.Name == timeName, "DrainLimit names a unit of package time")
