@@ -1,0 +1,94 @@
+package pmdoc
+
+// The Go half of the probe. It is kept as a .txt file so that no Go build of this repository
+// reads it and Gazelle writes no rule for it; run-writers.sh and run-readers.sh copy it into a
+// scratch copy as packages/envoy/internal/dispatch/pmdoc/zz_touching_marks_probe_test.go and run
+// it from <copy>/packages/envoy:
+//   PROBE_TREES=<trees.json> PROBE_OUT=<out.json> GOWORK=off \
+//     go test -count=1 -run '^TestTouchingMarksProbeRender$' ./internal/dispatch/pmdoc/
+//   PROBE_IN=<markdowns.json> PROBE_OUT=<out.json> GOWORK=off \
+//     go test -count=1 -run '^TestTouchingMarksProbeParse$' ./internal/dispatch/pmdoc/
+// FromJSON is fixtures_test.go's, so this file must sit in the package's test build.
+
+import (
+	"encoding/json"
+	"os"
+	"testing"
+)
+
+// TestTouchingMarksProbeRender writes {name, md, err} for each tree of $PROBE_TREES: Render of
+// the tree's document.
+func TestTouchingMarksProbeRender(t *testing.T) {
+	raw, err := os.ReadFile(os.Getenv("PROBE_TREES"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var trees []struct {
+		Name string          `json:"name"`
+		Doc  json.RawMessage `json:"doc"`
+	}
+	if err := json.Unmarshal(raw, &trees); err != nil {
+		t.Fatal(err)
+	}
+	type out struct {
+		Name string `json:"name"`
+		Md   string `json:"md"`
+		Err  string `json:"err,omitempty"`
+	}
+	res := make([]out, len(trees))
+	for i, tr := range trees {
+		res[i].Name = tr.Name
+		doc, err := FromJSON(tr.Doc)
+		if err != nil {
+			res[i].Err = "fromjson: " + err.Error()
+			continue
+		}
+		md, err := Render(doc)
+		if err != nil {
+			res[i].Err = "render: " + err.Error()
+			continue
+		}
+		res[i].Md = md
+	}
+	b, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("PROBE_OUT"), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestTouchingMarksProbeParse writes Parse of each Markdown of $PROBE_IN (a JSON array of
+// strings, null where a writer wrote none, which reads as "") as a document's JSON, or {err}.
+func TestTouchingMarksProbeParse(t *testing.T) {
+	raw, err := os.ReadFile(os.Getenv("PROBE_IN"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mds []string
+	if err := json.Unmarshal(raw, &mds); err != nil {
+		t.Fatal(err)
+	}
+	res := make([]json.RawMessage, len(mds))
+	for i, md := range mds {
+		doc, err := Parse(md)
+		if err != nil {
+			res[i], _ = json.Marshal(map[string]string{"err": err.Error()})
+			continue
+		}
+		b, err := doc.JSON()
+		if err != nil {
+			res[i], _ = json.Marshal(map[string]string{"err": err.Error()})
+			continue
+		}
+		res[i] = b
+	}
+	b, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("PROBE_OUT"), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
