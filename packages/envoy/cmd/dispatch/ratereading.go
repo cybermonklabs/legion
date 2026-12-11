@@ -54,9 +54,11 @@ const rateReadingCaller = "rate_reading"
 // installation, a read GitHub did not answer or answered with no counter, GET /rate_limit refused,
 // or a counter that reset before the own-call snapshot. The error holds at most 1,024 bytes
 // (githubrate.ErrorLimit): a longer one is cut at a whole character and ends with the length it
-// was cut from. A pass logs as many lines as the list held. A list that fails or holds no
-// installation logs one line with its error, which names no installation and carries no
-// permissions.
+// was cut from. An answered nonempty list logs one line per installation. If the list fails,
+// refusedList logs one error line per remembered installation, retaining its owner, permissions
+// and installation count, with before_reset from its known resets. An answered empty list, or a
+// failed list with no remembered installation, logs one error line naming no installation and
+// carrying no permissions.
 //
 // core_own and graphql_own are this process's own calls on that counter since its last reset, by
 // caller kind. The process's three GitHub clients that call with an installation token count on
