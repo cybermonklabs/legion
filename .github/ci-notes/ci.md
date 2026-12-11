@@ -4479,8 +4479,9 @@ The same `check-intake-receiver-image.sh IMAGE` command must reject the changed 
 Tool failures, a wrong entrypoint, a failed normal check, or a different rejecting exit fail the target.
 The listener is not executed.
 The target removes only its own containers, images and scratch directory on success or failure.
-The `bazel-bep-intake-images-intake-images-1` artifact keeps separate `normal/checker.log` and `control/checker.log` files and their exact `checker.exit` values.
-Its test outputs also keep `control/files.txt`, both image descriptions, and the canonical listener's target, path and SHA-256.
+The `bazel-bep-intake-images-amd64-1` (amd64) and `bazel-bep-intake-images-arm64-1` (arm64) artifacts each keep separate `normal/checker.log` and `control/checker.log` files and their exact `checker.exit` values.
+Each native architecture has its own unit because bazel-test uses one artifact name per job, unit and leg.
+Each artifact's test outputs also keep `control/files.txt`, both image descriptions, and the canonical listener's target, path and SHA-256.
 Run `bazel test --config=ci --test_env=INTAKE_RECEIVER_IMAGE=legion-intake-receiver:local //packages/envoy:intake_receiver_image` on a native Docker runner.
 This target requires Docker and does not run in an issue pod.
 Its result is a dependency of `ci-ok`.

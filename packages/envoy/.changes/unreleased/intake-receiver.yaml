@@ -10,4 +10,5 @@ body: |-
   bad_request, with its body token in refusal logs. Supplied-ID receipt bytes and storage caps
   remain unchanged.
   Native image checks also reject a disposable receiver image containing the actual Bazel-built
-  listener, retaining separate normal and negative-control evidence without publishing either image.
+  listener, retaining normal and negative-control evidence separately for each native architecture
+  without publishing either image.

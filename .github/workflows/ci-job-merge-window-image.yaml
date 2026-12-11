@@ -68,22 +68,14 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  intake-images:
+  intake-images-amd64:
     if: inputs.job == 'intake-images'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
       JOB_TIMEOUT_MINUTES: 15
       INTAKE_RECEIVER_IMAGE: legion-intake-receiver:${{ github.sha }}
-      BAZEL_UNIT: intake-images/intake-images
+      BAZEL_UNIT: intake-images/amd64
       BAZEL_TARGETS: >-
         //packages/envoy:intake_receiver_image
         //.github/ci/jobs:intake-images_steps
@@ -104,7 +96,45 @@ jobs:
           workflow: ${{ job.workflow_file_path }}
           job: intake-images
           changes: ${{ inputs.ci-ok-changes }}
-          unit: intake-images
+          unit: amd64
+          flags: --test_env=INTAKE_RECEIVER_IMAGE
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: intake-images
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
+  intake-images-arm64:
+    if: inputs.job == 'intake-images'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      JOB_TIMEOUT_MINUTES: 15
+      INTAKE_RECEIVER_IMAGE: legion-intake-receiver:${{ github.sha }}
+      BAZEL_UNIT: intake-images/arm64
+      BAZEL_TARGETS: >-
+        //packages/envoy:intake_receiver_image
+        //.github/ci/jobs:intake-images_steps
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: intake-images
+      # why: .github/ci-notes/ci.md#the-intake-receivers-image
+      # The target checks the normal image before adding the canonical Bazel listener to a
+      # disposable image. bazel-test keeps both checker logs, the altered file list and exits.
+      - name: Check the receiver image and actual-listener image control
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: intake-images
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: arm64
           flags: --test_env=INTAKE_RECEIVER_IMAGE
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
