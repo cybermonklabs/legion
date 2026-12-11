@@ -9,10 +9,12 @@ export interface CheckRun {
 export interface AttemptJob { createdAt:string; startedAt:string | null; completedAt:string | null; status:string }
 export interface WorkflowAttempt {
   id:string;
+  runStartedAt:string | null;
+  status:string | null;
   jobs:readonly AttemptJob[] | null;
   readAt:string;
-  from?:string | null;
-  to?:string | null;
+  previousEnd?:string | null;
+  rerunRequestedAt?:string | null;
 }
 export interface CommitStatus { context:string; state:string; createdAt:string }
 export interface CIHead {
@@ -69,16 +71,27 @@ export function ciIntervals(head:CIHead):CIInterval[] {
 
   if (head.attempts === null) add(start,time(head.readAt),'unknown','attempt not recorded',0);
   else for (const attempt of head.attempts) {
-    if (attempt.jobs === null) {
-      add(attempt.from ? time(attempt.from) : start,attempt.to ? time(attempt.to) : time(attempt.readAt),'unknown','attempt not recorded',0);
+    const readAt=time(attempt.readAt);
+    if (attempt.runStartedAt === null || attempt.status === null || attempt.jobs === null) {
+      add(attempt.previousEnd ? time(attempt.previousEnd) : start,readAt,'unknown','attempt not recorded',0);
       continue;
     }
-    if (!attempt.jobs.length) continue;
-    const from=Math.min(...attempt.jobs.map(job => time(job.createdAt)));
-    const unfinished=attempt.jobs.some(job => job.status.toUpperCase() !== 'COMPLETED');
-    if (unfinished) add(from,time(attempt.readAt),'pending','Actions attempt pending',2);
-    else if (attempt.jobs.some(job => job.completedAt === null)) add(from,time(attempt.readAt),'unknown','attempt completion unreadable',0);
-    else add(from,Math.max(...attempt.jobs.map(job => time(job.completedAt!))),'pending','Actions attempt pending',2);
+    const from=time(attempt.runStartedAt);
+    if (from > readAt) throw new Error('attempt started after it was read');
+    if (attempt.rerunRequestedAt) {
+      const requested=time(attempt.rerunRequestedAt);
+      if (from-requested > 60_000) add(requested,from,'unknown','rerun start uncertain',0);
+    }
+    if (attempt.status.toUpperCase() !== 'COMPLETED') {
+      add(from,readAt,'pending','Actions attempt pending',2);
+      continue;
+    }
+    const current=attempt.jobs.filter(job => job.completedAt === null || time(job.completedAt) >= from);
+    if (!current.length || current.some(job => job.status.toUpperCase() !== 'COMPLETED' || job.completedAt === null)) {
+      add(from,readAt,'unknown','attempt completion unreadable',0);
+      continue;
+    }
+    add(from,Math.max(...current.map(job => time(job.completedAt!))),'pending','Actions attempt pending',2);
   }
 
   if (head.statuses === null) add(start,end,'unknown','status history unreadable',0);
