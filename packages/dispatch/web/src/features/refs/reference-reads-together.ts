@@ -63,10 +63,13 @@ import {
  * whatever else that request holds: a reader waits on its answer, so holding it would hold the
  * page for ever, and a page whose every read fits one request then sends the reads its answers
  * make in one more. A refresh of a query that already holds data - an event's, the one after a
- * gap in the feed - is no read of a wave: no reader waits on it to draw, so it goes at the next
- * flush once the page has let its first wave go, whatever holds, in a request of the refreshes
- * alone where the rest of that request is held. A page that unmounts sends whatever it still
- * holds, so no query waits on a page that is gone.
+ * gap in the feed - is no read of a wave: no reader waits on it to draw, so it goes once the page
+ * has let its first wave go, whatever holds, in a request of the refreshes alone where the rest of
+ * that request is held. It flushes in a microtask at the end of the synchronous turn that asked
+ * it, not on a later task, so every refresh one event batch makes (`refreshQueries` in
+ * `api/query-refresh.ts`) shares one request, which leaves in the same task as that batch's other
+ * refreshes rather than after whatever tasks were queued before it, a render's among them. A page
+ * that unmounts sends whatever it still holds, so no query waits on a page that is gone.
  */
 
 /** What a read of several records answers, as the client reads `GET /api/v1/reference-reads`. */
@@ -179,6 +182,8 @@ export class ReadsTogether {
   /** Views still mounting their first wave, including the page's loading view (`pause`). */
   #pauses = 0;
   #timer: ReturnType<typeof setTimeout> | undefined;
+  /** Whether a refresh's flush is queued as a microtask (`#scheduleRefresh`). */
+  #refreshScheduled = false;
 
   constructor(readSeveral: ReadSeveral = (reads) => api.getReferenceReads(reads)) {
     this.#readSeveral = readSeveral;
@@ -189,8 +194,10 @@ export class ReadsTogether {
    *  hold the page's reads until it answers (a question map, a block's graph read), so it leads
    *  the next request and goes whatever holds. `refresh` says the read fetches a query that
    *  already holds data - an event's refresh, the refresh after a gap in the feed - which no
-   *  reader waits on to draw: it goes at the next flush, whatever holds, though never before the
-   *  page has let its first wave go. */
+   *  reader waits on to draw: it goes whatever holds, though never before the page has let its
+   *  first wave go, and flushes in a microtask at the end of the synchronous turn that asked it,
+   *  so the refreshes one event batch makes (`refreshQueries`) share one request, sent in that
+   *  same task. */
   read(path: string, enables = false, refresh = false): Promise<unknown> {
     const { promise, reject, resolve } = Promise.withResolvers<unknown>();
     const pending = this.#pending.get(path);
@@ -206,7 +213,11 @@ export class ReadsTogether {
       pending.refresh ||= refresh;
       pending.waiting.push({ reject, resolve });
     }
-    this.#schedule();
+    if (refresh) {
+      this.#scheduleRefresh();
+    } else {
+      this.#schedule();
+    }
     return promise;
   }
 
@@ -262,6 +273,18 @@ export class ReadsTogether {
       this.#timer = undefined;
       this.#flush();
     }, 0);
+  }
+
+  /** Flushes in a microtask, once for every refresh asked in the same synchronous turn, so an
+   *  event batch's refreshes go in one request from the task that asked them. A page not yet
+   *  open, or paused, sends nothing then; `open` and the pause's release each schedule a flush. */
+  #scheduleRefresh(): void {
+    if (this.#refreshScheduled) return;
+    this.#refreshScheduled = true;
+    queueMicrotask(() => {
+      this.#refreshScheduled = false;
+      this.#flush();
+    });
   }
 
   #flush(): void {
@@ -372,7 +395,7 @@ export function PageReadTogether({
 
 /** Keeps the page's opening reads together while a loading view can still mount a document or
  *  the margin's open-ask cards. An error or empty view passes false, and unmounting releases its
- *  pause. Layout effects run before reads subscribe, and each flush runs on a later task, so
+ *  pause. Layout effects run before reads subscribe, and no flush runs before the commit ends, so
  *  replacing a loading view hands the pause over without sending the reads in between. */
 export function usePageReadsPending(pending: boolean): void {
   const together = useContext(PageReadsTogetherContext);

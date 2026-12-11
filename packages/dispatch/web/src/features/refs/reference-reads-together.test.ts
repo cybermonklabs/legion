@@ -280,6 +280,35 @@ test("a refresh of a read that holds data goes while a reader holds, and the wav
   expect(reads.sent).toEqual([[comment(2)], [comment(1)]]);
 });
 
+// The refreshes one event batch makes (`refreshQueries`) are asked in one synchronous turn, the
+// turn in which the batch's refreshes of other queries fetch. They go in one request at the end of
+// that turn, in a microtask, so they leave ahead of a task queued before them rather than behind
+// it, and the read of the wave asked beside them goes on waiting for the reader's hold. The task
+// is a real zero-delay timer, since what the row claims is the order of the event loop's turns.
+// The row first waits out the flush `open` queued: a read asked before it fires joins it, and it
+// fires ahead of the row's own timer.
+test("refreshes asked in one turn go in one request ahead of a task queued before them", async () => {
+  const reads = answeringEach();
+  const together = new ReadsTogether(reads.readSeveral);
+  together.open();
+  await afterTheLoadersTurn();
+  const release = together.hold();
+  const { promise: sentByTheTask, resolve } = Promise.withResolvers<string[][]>();
+  setTimeout(() => resolve([...reads.sent]), 0);
+  const wave = together.read(comment(1));
+  const refreshed = [
+    together.read(comment(2), false, true),
+    together.read(comment(3), false, true),
+  ];
+  expect(await sentByTheTask).toEqual([[comment(2), comment(3)]]);
+  expect(await Promise.all(refreshed)).toEqual([{ read: comment(2) }, { read: comment(3) }]);
+  await afterTheLoadersTurn();
+  expect(reads.sent).toEqual([[comment(2), comment(3)]]);
+  release();
+  expect(await wave).toEqual({ read: comment(1) });
+  expect(reads.sent).toEqual([[comment(2), comment(3)], [comment(1)]]);
+});
+
 // A full request goes at once, whatever holds: only the page's last request waits.
 test("a full request of records goes at once while a reader holds", async () => {
   const sent: string[][] = [];
