@@ -3509,10 +3509,10 @@ describe("B3", () => {
       subOwners: [
         {
           issue: "INFRA-6580",
-          task: "audit",
+          task: "mark-audit",
           role: "architect",
           session: "0d6f1c2e-3b4a-4c5d-8e6f-000000006580",
-          dir: "sub-owners/INFRA-6580/audit",
+          dir: "sub-owners/INFRA-6580/mark-audit",
           writesFrom: 3,
           exit: "0",
         },
@@ -3531,10 +3531,10 @@ describe("B3", () => {
     };
     const judged = plansIn("judge-input-role-step.md");
     expect(judged).toContain(own.trim());
-    for (const absent of ["MARK-OTHER", "INFRA-6580", "INFRA-6582", "task audit"])
+    for (const absent of ["MARK-OTHER", "INFRA-6580", "INFRA-6582", "mark-audit"])
       expect(judged).not.toContain(absent);
     const panelled = plansIn("judge-input.md");
-    for (const present of [own.trim(), other.trim(), "INFRA-6582", "task audit"])
+    for (const present of [own.trim(), other.trim(), "INFRA-6582", "mark-audit"])
       expect(panelled).toContain(present);
   });
 });

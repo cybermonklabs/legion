@@ -417,7 +417,7 @@ const UNREADABLE: readonly {
     args: (file) => ["--roles", file],
   },
   {
-    what: "a --roles file that holds no role list",
+    what: "a --roles file whose role has a type no step has",
     option: "--roles",
     text: JSON.stringify([
       { name: "security-reviewer", type: "audit", promptFile: "/roles/security-reviewer.md" },
@@ -436,8 +436,7 @@ const UNREADABLE: readonly {
 
 // Catches: a file of the command line that the stand-in cannot read or decode thrown out of it
 // (exit 1, a stack trace) in place of the refusal every such file gets: exit 2, naming the option
-// and the file, before it listens. A --roles file that is missing, holds malformed JSON or holds
-// no role list, and a missing boot token file, were thrown.
+// and the file, before it listens.
 for (const row of UNREADABLE)
   test(`${row.what} is refused with exit 2 before the stand-in listens, naming "${row.option}" and the file`, () => {
     const dir = freshDir();

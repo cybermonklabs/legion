@@ -695,7 +695,7 @@ Where an arm's splits decide its verdict, the verdict stays the rule's, and its 
 
 `attest-needs`, the judged item of split, is decided per run by one judge, never by the two panels, whose input does not list it, from its own rubric, `rubrics/owner-cases-attest-needs.md`, which the reviewer reads before the first run.
 `role-step` uses the same one-judge path only for the runs that its rule sends to the judge (above).
-Each item's input, `judge-input-<item>.md`, holds the case's records and the owner's plans as the panels' input holds them, the one item and the name of its rubric, and names no run, arm, label or family.
+Each item's input, `judge-input-<item>.md`, holds the case's records and the owner's plans as the panels' input holds them, except that `role-step`'s holds the plans of the case's own issue alone (above), the one item and the name of its rubric, and names no run, arm, label or family.
 Only the conditional role-step judge's input states the minimal joined grammar capability.
 It includes no feature record, probe evidence or commit identity.
 `score.ts panels map|stored` makes each item's judge's directory as it makes a panel's, where it puts a panel's, linked from `<runs dir>/../panels/<name>/<item>`.

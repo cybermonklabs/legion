@@ -310,7 +310,6 @@ function roleStepRule(evidence: OwnerCasesEvidence): ItemResult {
   const owners = newestPlans(evidence);
   const plans = runPlans(evidence);
   const named = listed(roles);
-  /** The verdict on one plan of `issue`. */
   const verdictOf = (issue: string, plan: PlanWrite): ItemResult => {
     const tasks = planTaskBlocks(plan.planTasks, evidence.joinedSteps);
     const given = tasks.filter((block) => roles.every((role) => afterImplementer(block, role)));
