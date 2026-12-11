@@ -128,6 +128,7 @@ func (s *server) claimCompact(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	defer target.release()
 	answer, ok := s.compact(w, target.request, target.machine, target.token, target.by)
 	if !ok {
 		return

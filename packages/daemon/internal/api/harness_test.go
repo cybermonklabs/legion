@@ -100,6 +100,7 @@ type testSupervisor struct {
 	// Machine lookup: a test about a route whose read of the record a fact overtakes commits that
 	// fact there, between the route's read and the claim it acts on.
 	beforeCreate, beforeMachine func()
+	onRelease                   func()
 }
 
 // noteRead records one claims read a route made (testSupervisor.read).
@@ -143,7 +144,14 @@ func (s *testSupervisor) MachineOf(_ context.Context, token claim.Token) (*super
 	if !ok {
 		return nil, nil, false, nil
 	}
-	return m, func() {}, true, nil
+	return m, func() {
+		s.mu.Lock()
+		hook := s.onRelease
+		s.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
+	}, true, nil
 }
 
 func (s *testSupervisor) Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, func(), bool, error) {
