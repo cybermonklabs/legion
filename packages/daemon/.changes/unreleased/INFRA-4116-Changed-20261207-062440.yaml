@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  The store keeps no list of the outbox's kinds: store migration `20261207062440_drop_outbox_kinds`
+  drops the foreign key `outbox_kind_fkey` and the table `outbox_kinds` it refers to, and keeps
+  every queued row. The constants of `record.OutboxKind` are the one list of the kinds, so a new
+  kind needs no migration. A rollback to a release before this one runs the migration's way back,
+  the last paragraph of its header, before the ways back of `20261204085751_cap_prompt` and
+  `20261203030347_outbox_kinds`: it creates the table again with the forty-four kinds it held and
+  adds the foreign key again.
+  Each migration keeps its way back only in its header, and the rollback guide prints the needed
+  ways back in reverse application order. The check-look, followed-topic, plan-needs and
+  step-variant procedures each have one executable SQL file shared by operators and database tests.
+time: 2026-12-07T06:24:40Z
+custom:
+    Issue: INFRA-4116
