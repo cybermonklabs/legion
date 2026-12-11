@@ -208,6 +208,7 @@ export function holdLocalCompositionStep(
     },
     count(transactions, before, after) {
       if (finished) return;
+      const held = latest;
       if (!remapped && transactions.some(isTheDocumentsOwn)) {
         // A collaborator's whole-document replacement maps the held events away. On a scratch
         // state, retain their history through only the changed range. Hooks have already run on
@@ -245,8 +246,11 @@ export function holdLocalCompositionStep(
       const host = hostWrite();
       // Update ownership only for applied writes; another plugin can refuse a filtered write.
       if (transactions.some(addsToHistory)) hostLast = host !== null;
-      const from = undoDepth(before);
-      const to = undoDepth(after);
+      // Once remapped, events are counted on the scratch history, which the rebuild undoes: the
+      // live one groups apart an edit adjacent to the last one, since the collaborator's
+      // whole-document replacement left it no last edited range, where the scratch one joins it.
+      const from = undoDepth(remapped ? held : before);
+      const to = undoDepth(remapped ? latest : after);
       if (to === from) {
         const root = transactions.find((tr) => tr.getMeta("appendedTransaction") === undefined);
         if (root === undefined || !addsToHistory(root)) return;
