@@ -33,6 +33,7 @@ func ProofIndexEntries(store *Store) int {
 	return store.index.live
 }
 func ProofAfterDecode(store *Store, fn func(uint64, uint64)) { store.afterDecode = fn }
+func ProofRefreshReads(store *Store, limit int)              { store.refreshReads = limit }
 func ProofCheckRecord(r Record, key string) error            { return checkRecord(r.Delivery, key) }
 func ProofMarkRefreshed(timer *Timer, now time.Time) {
 	timer.lastScan = [2]time.Time{now, now}

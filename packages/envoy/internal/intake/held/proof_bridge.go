@@ -19,6 +19,7 @@ import (
 type ProofBridge struct{}
 
 func (ProofBridge) AfterDecode(s *Store, fn func(uint64, uint64)) { s.afterDecode = fn }
+func (ProofBridge) RefreshReads(s *Store, limit int)              { s.refreshReads = limit }
 
 func (ProofBridge) Refresh(ctx context.Context, s *Store) error {
 	var errs [2]error

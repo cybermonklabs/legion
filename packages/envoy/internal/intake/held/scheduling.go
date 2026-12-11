@@ -126,6 +126,9 @@ func (s *Store) prepare(ctx context.Context, c claim, clk clock.Clock) (storedRe
 			return storedRecord{}, false, nil
 		}
 		s.index.erase(c.id)
+		// Advance the even shard epoch on every accepted absence so a paused
+		// read that began before this tombstone cannot reinsert a deleted record.
+		s.epoch[c.id.shard()] += 2
 		return storedRecord{}, false, nil
 	}
 	if h, live := s.index.find(c.id); live && s.index.entry(h).revision > r.revision {

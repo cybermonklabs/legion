@@ -41,13 +41,16 @@ func (s *Store) readable(key string) (identity, bool) {
 }
 
 const (
-	MaxBackoff         = time.Hour
-	LeaseName          = "held"
-	LeaseTerm          = time.Minute
-	HeldMetric         = "envoy_intake_held_deliveries"
-	RetryLagMetric     = "envoy_intake_held_retry_lag_seconds"
-	RetryLateLine      = "held retry late"
-	RetryLateThreshold = time.Minute
+	MaxBackoff = time.Hour
+	// RefreshReadsPerRoute bounds the concurrent leader reads a route's refresh
+	// scan keeps in flight at one time.
+	RefreshReadsPerRoute = 16
+	LeaseName            = "held"
+	LeaseTerm            = time.Minute
+	HeldMetric           = "envoy_intake_held_deliveries"
+	RetryLagMetric       = "envoy_intake_held_retry_lag_seconds"
+	RetryLateLine        = "held retry late"
+	RetryLateThreshold   = time.Minute
 
 	ReasonRefused        = "refused"
 	ReasonPublishDenied  = "publish_denied"
@@ -131,9 +134,17 @@ type Store struct {
 	owner, serial uint64
 	claims        [2][ConcurrentTriesPerRoute]claim
 	wake          [2]chan struct{}
-	// Test support assigns this before a scan. Only sizes reach the hook,
-	// never payloads or population snapshots; production leaves it nil.
-	afterDecode func(encoded, materialized uint64)
+	// Test support assigns these before a scan. Only sizes reach afterDecode,
+	// never payloads or population snapshots; production leaves both zero/nil.
+	refreshReads int
+	afterDecode  func(encoded, materialized uint64)
+}
+
+func (s *Store) refreshReadLimit() int {
+	if s.refreshReads > 0 {
+		return s.refreshReads
+	}
+	return RefreshReadsPerRoute
 }
 
 // OpenOption configures a held store before any reader starts.
@@ -422,6 +433,11 @@ func (s *Store) List(ctx context.Context) ([]Record, error) {
 	return public, nil
 }
 
+type refreshKey struct {
+	key string
+	id  identity
+}
+
 // refreshRoute updates slots in place. Bounded shard epochs reject stale local
 // reads without retaining deleted identities. EVERY failed/cancelled exit
 // discards this route's unverifiable hints; retry data stays in KV. Fixed claims
@@ -450,49 +466,97 @@ func (s *Store) refreshRoute(ctx context.Context, route uint8) (err error) {
 	if err != nil {
 		return err
 	}
-	err = s.kv.VisitStoredKeys(ctx, string(routeName(route))+".>", state.LastSeq, func(key string) error {
+	scanCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	keys := make(chan refreshKey)
+	var (
+		errMu    sync.Mutex
+		firstErr error
+	)
+	recordErr := func(e error) {
+		if e == nil {
+			return
+		}
+		errMu.Lock()
+		if firstErr == nil {
+			firstErr = e
+		}
+		errMu.Unlock()
+		cancel()
+	}
+	var workers sync.WaitGroup
+	for range s.refreshReadLimit() {
+		workers.Go(func() {
+			for item := range keys {
+				if scanCtx.Err() != nil {
+					return
+				}
+				shard := item.id.shard()
+				s.mu.Lock()
+				epoch := s.epoch[shard]
+				var revision uint64
+				if h, live := s.index.find(item.id); live {
+					revision = s.index.entry(h).revision
+				}
+				s.mu.Unlock()
+				r, readErr := s.read(scanCtx, item.key)
+				if readErr != nil && !errors.Is(readErr, nats.ErrKeyNotFound) {
+					recordErr(readErr)
+					return
+				}
+				if err := scanCtx.Err(); err != nil {
+					recordErr(err)
+					return
+				}
+				s.mu.Lock()
+				changed := false
+				if epoch == s.epoch[shard] && epoch%2 == 0 {
+					if readErr == nil {
+						changed = s.index.put(s.entry(r))
+					} else if h, live := s.index.find(item.id); live && s.index.entry(h).revision > revision {
+						// Preparation can observe a successor without a local write
+						// changing the shard epoch. The older absence cannot erase it.
+						s.index.entry(h).seen = scan
+					} else {
+						changed = s.index.erase(item.id)
+						// Advance the even shard epoch on every accepted absence so a
+						// paused read that began before this tombstone cannot reinsert
+						// a deleted record.
+						s.epoch[shard] += 2
+					}
+				} else if h, ok := s.index.find(item.id); ok {
+					// Preserve a racing local writer's existing hint, but never
+					// resurrect a missing one. The writer or next scan supplies it.
+					s.index.entry(h).seen = scan
+				}
+				s.mu.Unlock()
+				if changed {
+					s.notify(route)
+				}
+			}
+		})
+	}
+	visitErr := s.kv.VisitStoredKeys(scanCtx, string(routeName(route))+".>", state.LastSeq, func(key string) error {
 		id, valid := s.readable(key)
 		if !valid {
 			return nil
 		}
-		s.mu.Lock()
-		epoch := s.epoch[id.shard()]
-		var revision uint64
-		if h, live := s.index.find(id); live {
-			revision = s.index.entry(h).revision
+		select {
+		case keys <- refreshKey{key: key, id: id}:
+			return nil
+		case <-scanCtx.Done():
+			return scanCtx.Err()
 		}
-		s.mu.Unlock()
-		r, readErr := s.read(ctx, key)
-		if readErr != nil && !errors.Is(readErr, nats.ErrKeyNotFound) {
-			return readErr
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		s.mu.Lock()
-		changed := false
-		if epoch == s.epoch[id.shard()] && epoch%2 == 0 {
-			if readErr == nil {
-				changed = s.index.put(s.entry(r))
-			} else if h, live := s.index.find(id); live && s.index.entry(h).revision > revision {
-				// Preparation can observe a successor without a local write
-				// changing the shard epoch. The older absence cannot erase it.
-				s.index.entry(h).seen = scan
-			} else {
-				changed = s.index.erase(id)
-			}
-		} else if h, ok := s.index.find(id); ok {
-			// Preserve a racing local writer's existing hint, but never
-			// resurrect a missing one. The writer or next scan supplies it.
-			s.index.entry(h).seen = scan
-		}
-		s.mu.Unlock()
-		if changed {
-			s.notify(route)
-		}
-		return nil
 	})
-	if err != nil {
+	if visitErr != nil {
+		recordErr(visitErr)
+	}
+	close(keys)
+	workers.Wait()
+	if firstErr != nil {
+		return firstErr
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	// Reconcile one shard per lock acquisition. Backshift deletion keeps the

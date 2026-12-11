@@ -9,7 +9,9 @@ import (
 	"reflect"
 	"testing"
 	"time"
+	"unsafe"
 
+	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 )
 
@@ -40,6 +42,69 @@ func TestCompactMemoryDerivationIncludesEachAllocationOnce(t *testing.T) {
 			if got := allocationRound(row.bytes, row.pointers); got != row.want {
 				t.Errorf("round %d bytes (pointers %t) = %d, want %d", row.bytes, row.pointers, got, row.want)
 			}
+		}
+	})
+	t.Run("direct Store.refreshRoute charges fixed pool state and every concurrent-read term", func(t *testing.T) {
+		const (
+			listed       = 1000
+			encoded      = 2048
+			materialized = 4096
+		)
+		terms := refreshRouteTerms(listed, encoded, materialized)
+		byName := make(map[string]uint64, len(terms))
+		var sum uint64
+		for _, term := range terms {
+			if term.Bytes == 0 {
+				t.Errorf("refresh term %q charged zero bytes", term.Name)
+			}
+			byName[term.Name] = term.Bytes
+			sum += term.Bytes
+		}
+		required := []string{
+			"stored-key page walk",
+			"refresh pool fixed state: closures, WaitGroup, child context, unbuffered channel and first-error",
+			"concurrent raw base64 JSON replies",
+			"concurrent decoded gob bytes",
+			"concurrent materialized records",
+			"concurrent leader reply and header structs",
+			"concurrent NATS client request bookkeeping",
+			"concurrent receipt identity representations",
+			"refresh worker goroutine stacks",
+			"failed-scan late replies",
+		}
+		for _, name := range required {
+			if byName[name] == 0 {
+				t.Errorf("missing or zero refresh memory term %q", name)
+			}
+		}
+		if got, want := byName["concurrent decoded gob bytes"], uint64(RefreshReadsPerRoute)*allocationRound(encoded, false); got != want {
+			t.Errorf("concurrent decoded gob bytes = %d, want %d", got, want)
+		}
+		if got, want := byName["concurrent materialized records"], uint64(RefreshReadsPerRoute)*materialized; got != want {
+			t.Errorf("concurrent materialized records = %d, want %d", got, want)
+		}
+		if got, want := byName["refresh worker goroutine stacks"], uint64(RefreshReadsPerRoute)*refreshWorkerStackBytes; got != want {
+			t.Errorf("refresh worker goroutine stacks = %d, want %d", got, want)
+		}
+		minRespChans := uint64(RefreshReadsPerRoute) * (allocationRound(uint64(unsafe.Sizeof(channelLayout{})), true) +
+			allocationRound(nats.RequestChanLen*uint64(unsafe.Sizeof((*nats.Msg)(nil))), true))
+		if got := byName["concurrent NATS client request bookkeeping"]; got <= minRespChans {
+			t.Errorf("NATS request bookkeeping %d must cover %d response channels of cap %d plus inbox strings and respMap", got, RefreshReadsPerRoute, nats.RequestChanLen)
+		}
+		minLate := uint64(RefreshReadsPerRoute) * allocationRound((encoded*4+2)/3+4096, false)
+		if got := byName["failed-scan late replies"]; got <= minLate {
+			t.Errorf("failed-scan late replies %d must exceed %d raw reply buffers", got, minLate)
+		}
+		// Direct Store.refreshRoute path (includeTimer=false) must charge both
+		// routes' fixed pool state and concurrent-read terms.
+		without := DeriveIndexMemory(nil, [2]int{}, false)
+		if got, want := without.RefreshBound(listed, encoded, materialized)-without.Retained(), 2*sum; got != want {
+			t.Fatalf("direct refresh bound delta = %d, want 2 * route terms (%d)", got, want)
+		}
+		// Scaling check: +delta materialized per read adds 2*RefreshReadsPerRoute*delta.
+		const delta uint64 = 1024
+		if got, want := without.RefreshBound(listed, encoded, materialized+delta)-without.RefreshBound(listed, encoded, materialized), 2*uint64(RefreshReadsPerRoute)*delta; got != want {
+			t.Fatalf("materialized delta scaled by %d, want %d (2 * RefreshReadsPerRoute * delta)", got, want)
 		}
 	})
 }

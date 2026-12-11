@@ -5,8 +5,10 @@ package held
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -310,4 +312,592 @@ func TestStaleNotFoundPreservesNewerHeldScheduling(t *testing.T) {
 			testwait.Receive(t, "the next due attempt actually published", published)
 		})
 	}
+
+	for _, row := range []string{
+		"refresh read released after prepare absence",
+		"prepare read released after refresh absence",
+		"out-of-order refresh completions",
+		"pending local retry racing late refresh",
+		"completed local retry racing late refresh",
+		"pending local remove racing late refresh",
+		"completed local remove racing late refresh",
+	} {
+		t.Run(row, func(t *testing.T) {
+			rig := intaketest.NewRig(t)
+			client := bustest.HeldClient(t, rig.URL, bus.WithStreamMessageReads(),
+				bus.WithEnvironment(func(string) (string, bool) { return "", false }))
+			kv, err := bus.OpenKeyValue(t.Context(), client.Connection(), client.JS(), bus.IntakeHeldBucket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			clk := clocktest.New(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+			d := intaketest.Delivery(delivery.GitHub, "fence-"+row, nil)
+			key := Key(intaketest.Identity(t, d.Route, d.SenderID, d.Digest))
+			id, _ := identify(key)
+			barrier := &heldOperationBarrier{
+				KeyValue:      kv.Legacy(),
+				kv:            kv,
+				key:           key,
+				putPaused:     make(chan struct{}),
+				releasePut:    make(chan struct{}),
+				updatePaused:  make(chan struct{}),
+				releaseUpdate: make(chan struct{}),
+				deletePaused:  make(chan struct{}),
+				releaseDelete: make(chan struct{}),
+			}
+			store, err := Open(bus.NewKeyValue(barrier, kv.WatchHandle(), kv.Streams()), clk)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if written, err := store.Hold(t.Context(), d, ReasonRefused); err != nil || !written {
+				t.Fatalf("initial hold: written=%v, %v", written, err)
+			}
+			original, err := store.read(t.Context(), key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			releasePut := sync.OnceFunc(func() { close(barrier.releasePut) })
+			releaseUpdate := sync.OnceFunc(func() { close(barrier.releaseUpdate) })
+			releaseDelete := sync.OnceFunc(func() { close(barrier.releaseDelete) })
+			var tasks sync.WaitGroup
+			defer func() {
+				cancel()
+				releasePut()
+				releaseUpdate()
+				releaseDelete()
+				testwait.Returns(t, "all fence interleavings joined", tasks.Wait)
+			}()
+
+			assertHint := func(revision uint64, due time.Time, state uint8, wantReason string) {
+				t.Helper()
+				store.mu.Lock()
+				h, live := store.index.find(id)
+				var got indexEntry
+				if live {
+					got = *store.index.entry(h)
+				}
+				store.mu.Unlock()
+				if !live || got.revision != revision || got.due != exact(due) || got.state != state || (got.position != 0) != (state == queued) || got.reason != reasonClass(wantReason) {
+					t.Fatalf("hint mismatch: live=%v revision=%d state=%d reason=%d due=%v position=%d; want revision=%d state=%d reason=%d due=%v",
+						live, got.revision, got.state, got.reason, got.due.time(), got.position, revision, state, reasonClass(wantReason), due)
+				}
+			}
+			assertAbsent := func() {
+				t.Helper()
+				store.mu.Lock()
+				h, live := store.index.find(id)
+				var got indexEntry
+				if live {
+					got = *store.index.entry(h)
+				}
+				total := store.index.live
+				store.mu.Unlock()
+				if live || total != 0 {
+					t.Fatalf("deleted/pending key must stay absent: live=%v total=%d revision=%d state=%d due=%v",
+						live, total, got.revision, got.state, got.due.time())
+				}
+			}
+			newTimer := func() (*Timer, chan delivery.Delivery) {
+				t.Helper()
+				stateKV, err := bus.OpenKeyValue(ctx, client.Connection(), client.JS(), bus.IntakeStateBucket)
+				if err != nil {
+					t.Fatal(err)
+				}
+				l, err := lease.New(lease.Config{State: stateKV.Legacy(), Name: LeaseName, Holder: t.Name(), Term: LeaseTerm, Clock: clk})
+				if err != nil {
+					t.Fatal(err)
+				}
+				published := make(chan delivery.Delivery, 4)
+				timer, err := NewTimer(TimerConfig{
+					Store:  store,
+					Lease:  l,
+					Clock:  clk,
+					Logger: slog.New(slog.NewJSONHandler(io.Discard, nil)),
+					Publish: func(_ context.Context, d delivery.Delivery) error {
+						published <- d
+						return bus.ErrRefused
+					},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				ProofMarkRefreshed(timer, clk.Now())
+				return timer, published
+			}
+			assertDueBoundary := func(timer *Timer, published chan delivery.Delivery, due time.Time) {
+				t.Helper()
+				clk.Set(due.Add(-time.Nanosecond))
+				ProofMarkRefreshed(timer, clk.Now())
+				if report, err := timer.Pass(ctx); err != nil || report.Tried != 0 {
+					t.Fatalf("record fired before its due time (%v): %+v, %v", due, report, err)
+				}
+				clk.Set(due)
+				ProofMarkRefreshed(timer, clk.Now())
+				if report, err := timer.Pass(ctx); err != nil || report.Tried != 1 {
+					t.Fatalf("record did not fire at its due time (%v): %+v, %v", due, report, err)
+				}
+				if got := testwait.Receive(t, "due publication", published); got.SenderID != d.SenderID {
+					t.Fatalf("published wrong delivery %q, want %q", got.SenderID, d.SenderID)
+				}
+			}
+
+			switch row {
+			case "refresh read released after prepare absence":
+				clk.Advance(Backoff(0) + time.Nanosecond)
+				barrier.pauseFirstPut.Store(true)
+				refreshDone := make(chan error, 1)
+				tasks.Go(func() { refreshDone <- store.refreshRoute(ctx, id.route) })
+				testwait.Receive(t, "refresh paused after reading put", barrier.putPaused)
+				// A peer deletes the durable key without touching this store's local write epoch.
+				if err := kv.DeleteExact(key, original.revision); err != nil {
+					t.Fatal(err)
+				}
+				owner, err := store.beginOwner()
+				if err != nil {
+					t.Fatal(err)
+				}
+				c, ok := store.claimNext(owner, id.route, clk.Now())
+				if !ok {
+					t.Fatal("original hint was not claimable")
+				}
+				_, ready, err := store.prepare(ctx, c, clk)
+				if err != nil || ready {
+					t.Fatalf("prepare on deleted key: ready=%v, err=%v", ready, err)
+				}
+				store.releaseClaim(c)
+				assertAbsent()
+				releasePut()
+				if err := testwait.Receive(t, "paused refresh completed", refreshDone); err != nil {
+					t.Fatal(err)
+				}
+				assertAbsent()
+				if _, ok := store.claimNext(owner, id.route, clk.Now()); ok {
+					t.Fatal("deleted key became claimable after stale refresh resumed")
+				}
+				store.endOwner(owner)
+				timer, published := newTimer()
+				if report, err := timer.Pass(ctx); err != nil || report.Tried != 0 {
+					t.Fatalf("deleted key was tried after stale refresh resumed: %+v, %v", report, err)
+				}
+				if waiting := timer.Waiting(d.Route); len(waiting) != 0 {
+					t.Fatalf("deleted key remained waiting: %v", waiting)
+				}
+				select {
+				case got := <-published:
+					t.Fatalf("deleted key published %q", got.SenderID)
+				default:
+				}
+
+			case "prepare read released after refresh absence":
+				clk.Advance(Backoff(0) + time.Nanosecond)
+				owner, err := store.beginOwner()
+				if err != nil {
+					t.Fatal(err)
+				}
+				c, ok := store.claimNext(owner, id.route, clk.Now())
+				if !ok {
+					t.Fatal("original hint was not claimable")
+				}
+				barrier.pauseFirstPut.Store(true)
+				type prepResult struct {
+					ready bool
+					err   error
+				}
+				prepDone := make(chan prepResult, 1)
+				tasks.Go(func() {
+					_, ready, err := store.prepare(ctx, c, clk)
+					prepDone <- prepResult{ready: ready, err: err}
+				})
+				testwait.Receive(t, "prepare paused after reading put", barrier.putPaused)
+				if err := kv.DeleteExact(key, original.revision); err != nil {
+					t.Fatal(err)
+				}
+				if err := store.refreshRoute(ctx, id.route); err != nil {
+					t.Fatal(err)
+				}
+				assertAbsent()
+				releasePut()
+				res := testwait.Receive(t, "paused prepare completed", prepDone)
+				if res.err != nil {
+					t.Fatal(res.err)
+				}
+				if res.ready {
+					t.Fatal("stale prepare started publication after refresh observed absence")
+				}
+				store.releaseClaim(c)
+				assertAbsent()
+				if _, ok := store.claimNext(owner, id.route, clk.Now()); ok {
+					t.Fatal("deleted key became claimable after stale prepare resumed")
+				}
+				store.endOwner(owner)
+				timer, published := newTimer()
+				if report, err := timer.Pass(ctx); err != nil || report.Tried != 0 {
+					t.Fatalf("deleted key was tried after stale prepare resumed: %+v, %v", report, err)
+				}
+				if waiting := timer.Waiting(d.Route); len(waiting) != 0 {
+					t.Fatalf("deleted key remained waiting: %v", waiting)
+				}
+				select {
+				case got := <-published:
+					t.Fatalf("deleted key published %q", got.SenderID)
+				default:
+				}
+
+			case "out-of-order refresh completions":
+				barrier.pauseFirstPut.Store(true)
+				refreshDone := make(chan error, 1)
+				tasks.Go(func() { refreshDone <- store.refreshRoute(ctx, id.route) })
+				testwait.Receive(t, "older refresh read paused after put", barrier.putPaused)
+				// A peer replaces the key with a newer revision, different reason, and
+				// later due time without touching this store's local write epoch.
+				if err := kv.DeleteExact(key, original.revision); err != nil {
+					t.Fatal(err)
+				}
+				peer, err := Open(kv, clk)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if written, err := peer.Hold(ctx, d, ReasonPublishDenied); err != nil || !written {
+					t.Fatalf("peer successor: written=%v, %v", written, err)
+				}
+				receipt := intaketest.Identity(t, d.Route, d.SenderID, d.Digest)
+				newerDue := original.NextTry.Add(5 * time.Second)
+				if err := peer.SetNextTry(ctx, receipt, newerDue); err != nil {
+					t.Fatal(err)
+				}
+				newer, err := peer.read(ctx, key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// Merge the newer revision first via prepare (at original.NextTry + 1ns,
+				// so original is due, newer is NOT due, and epoch stays unchanged).
+				clk.Set(original.NextTry.Add(time.Nanosecond))
+				owner, err := store.beginOwner()
+				if err != nil {
+					t.Fatal(err)
+				}
+				c, ok := store.claimNext(owner, id.route, clk.Now())
+				if !ok {
+					t.Fatal("original hint was not claimable")
+				}
+				_, ready, err := store.prepare(ctx, c, clk)
+				if err != nil || ready {
+					t.Fatalf("prepare of newer non-due record: ready=%v, err=%v", ready, err)
+				}
+				store.releaseClaim(c)
+				store.endOwner(owner)
+				assertHint(newer.revision, newer.NextTry, queued, ReasonPublishDenied)
+				// Now release the older refresh completion (original revision).
+				releasePut()
+				if err := testwait.Receive(t, "older refresh completion reconciled", refreshDone); err != nil {
+					t.Fatal(err)
+				}
+				assertHint(newer.revision, newer.NextTry, queued, ReasonPublishDenied)
+				timer, published := newTimer()
+				assertDueBoundary(timer, published, newer.NextTry)
+
+			case "pending local retry racing late refresh":
+				// Discard the index via a cancelled refresh so the slot is absent
+				// while the durable record still exists at original.revision.
+				cancelled, stopCancelled := context.WithCancel(ctx)
+				stopCancelled()
+				if err := store.refreshRoute(cancelled, id.route); !errors.Is(err, context.Canceled) {
+					t.Fatalf("cancelled refresh: %v", err)
+				}
+				assertAbsent()
+				clk.Set(original.NextTry.Add(time.Nanosecond))
+				barrier.pauseUpdate.Store(true)
+				retryDone := make(chan error, 1)
+				tasks.Go(func() { retryDone <- store.retry(ctx, original) })
+				testwait.Receive(t, "local retry paused inside beginWrite/Update", barrier.updatePaused)
+				// While local retry is pending (odd shard epoch), refresh reads the old
+				// durable revision and must NOT insert it into the index.
+				if err := store.refreshRoute(ctx, id.route); err != nil {
+					t.Fatal(err)
+				}
+				assertAbsent()
+				timer, published := newTimer()
+				if report, err := timer.Pass(ctx); err != nil || report.Tried != 0 {
+					t.Fatalf("stale record fired while local retry was pending: %+v, %v", report, err)
+				}
+				releaseUpdate()
+				if err := testwait.Receive(t, "local retry finished", retryDone); err != nil {
+					t.Fatal(err)
+				}
+				retried, err := store.read(ctx, key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertHint(retried.revision, retried.NextTry, queued, ReasonRefused)
+				assertDueBoundary(timer, published, retried.NextTry)
+
+			case "completed local retry racing late refresh":
+				barrier.pauseFirstPut.Store(true)
+				refreshDone := make(chan error, 1)
+				tasks.Go(func() { refreshDone <- store.refreshRoute(ctx, id.route) })
+				testwait.Receive(t, "refresh paused after reading original put", barrier.putPaused)
+				clk.Set(original.NextTry.Add(time.Nanosecond))
+				if err := store.retry(ctx, original); err != nil {
+					t.Fatal(err)
+				}
+				retried, err := store.read(ctx, key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertHint(retried.revision, retried.NextTry, queued, ReasonRefused)
+				releasePut()
+				if err := testwait.Receive(t, "late refresh completed after local retry", refreshDone); err != nil {
+					t.Fatal(err)
+				}
+				assertHint(retried.revision, retried.NextTry, queued, ReasonRefused)
+				timer, published := newTimer()
+				assertDueBoundary(timer, published, retried.NextTry)
+
+			case "pending local remove racing late refresh":
+				clk.Advance(Backoff(0) + time.Nanosecond)
+				barrier.pauseDelete.Store(true)
+				removeDone := make(chan error, 1)
+				tasks.Go(func() { removeDone <- store.remove(ctx, key, original.revision) })
+				testwait.Receive(t, "local remove paused inside beginWrite/Delete", barrier.deletePaused)
+				// Start refresh while local remove is pending (odd shard epoch). Refresh
+				// still reads the durable put before Delete hits NATS, then pauses.
+				barrier.pauseFirstPut.Store(true)
+				refreshDone := make(chan error, 1)
+				tasks.Go(func() { refreshDone <- store.refreshRoute(ctx, id.route) })
+				testwait.Receive(t, "refresh paused after reading put during pending remove", barrier.putPaused)
+				releaseDelete()
+				if err := testwait.Receive(t, "local remove completed", removeDone); err != nil {
+					t.Fatal(err)
+				}
+				assertAbsent()
+				releasePut()
+				if err := testwait.Receive(t, "late refresh completed after pending remove", refreshDone); err != nil {
+					t.Fatal(err)
+				}
+				assertAbsent()
+				timer, published := newTimer()
+				if report, err := timer.Pass(ctx); err != nil || report.Tried != 0 {
+					t.Fatalf("removed record fired after late refresh: %+v, %v", report, err)
+				}
+				select {
+				case got := <-published:
+					t.Fatalf("removed record published %q", got.SenderID)
+				default:
+				}
+
+			case "completed local remove racing late refresh":
+				clk.Advance(Backoff(0) + time.Nanosecond)
+				barrier.pauseFirstPut.Store(true)
+				refreshDone := make(chan error, 1)
+				tasks.Go(func() { refreshDone <- store.refreshRoute(ctx, id.route) })
+				testwait.Receive(t, "refresh paused after reading original put", barrier.putPaused)
+				if err := store.remove(ctx, key, original.revision); err != nil {
+					t.Fatal(err)
+				}
+				assertAbsent()
+				releasePut()
+				if err := testwait.Receive(t, "late refresh completed after local remove", refreshDone); err != nil {
+					t.Fatal(err)
+				}
+				assertAbsent()
+				timer, published := newTimer()
+				if report, err := timer.Pass(ctx); err != nil || report.Tried != 0 {
+					t.Fatalf("removed record fired after late refresh: %+v, %v", report, err)
+				}
+				select {
+				case got := <-published:
+					t.Fatalf("removed record published %q", got.SenderID)
+				default:
+				}
+			}
+		})
+	}
+}
+
+type heldOperationBarrier struct {
+	nats.KeyValue
+	kv            bus.KeyValue
+	key           string
+	pauseFirstPut atomic.Bool
+	pausedPut     atomic.Bool
+	putPaused     chan struct{}
+	releasePut    chan struct{}
+
+	pauseUpdate   atomic.Bool
+	pausedUpdate  atomic.Bool
+	updatePaused  chan struct{}
+	releaseUpdate chan struct{}
+
+	pauseDelete   atomic.Bool
+	pausedDelete  atomic.Bool
+	deletePaused  chan struct{}
+	releaseDelete chan struct{}
+}
+
+func (b *heldOperationBarrier) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
+	entry, err := b.kv.NewestFromLeader(ctx, key)
+	if key == b.key && err == nil && entry.Operation() == nats.KeyValuePut && b.pauseFirstPut.Load() && b.pausedPut.CompareAndSwap(false, true) {
+		close(b.putPaused)
+		select {
+		case <-b.releasePut:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return entry, err
+}
+
+func (b *heldOperationBarrier) Update(key string, value []byte, last uint64) (uint64, error) {
+	if key == b.key && b.pauseUpdate.Load() && b.pausedUpdate.CompareAndSwap(false, true) {
+		close(b.updatePaused)
+		<-b.releaseUpdate
+	}
+	return b.KeyValue.Update(key, value, last)
+}
+
+func (b *heldOperationBarrier) Delete(key string, opts ...nats.DeleteOpt) error {
+	if key == b.key && b.pauseDelete.Load() && b.pausedDelete.CompareAndSwap(false, true) {
+		close(b.deletePaused)
+		<-b.releaseDelete
+	}
+	return b.KeyValue.Delete(key, opts...)
+}
+
+type heldConcurrencyBarrier struct {
+	nats.KeyValue
+	kv           bus.KeyValue
+	want         int64
+	active       atomic.Int64
+	peak         atomic.Int64
+	reachedOnce  sync.Once
+	reachedLimit chan struct{}
+	release      chan struct{}
+}
+
+func (b *heldConcurrencyBarrier) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
+	entry, err := b.kv.NewestFromLeader(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	cur := b.active.Add(1)
+	defer b.active.Add(-1)
+	for {
+		prev := b.peak.Load()
+		if cur <= prev || b.peak.CompareAndSwap(prev, cur) {
+			break
+		}
+	}
+	if cur >= b.want {
+		b.reachedOnce.Do(func() { close(b.reachedLimit) })
+	}
+	select {
+	case <-b.release:
+		return entry, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestRefreshPoolBoundsInFlightReadsAndGoroutines(t *testing.T) {
+	rig := intaketest.NewRig(t)
+	client := bustest.HeldClient(t, rig.URL, bus.WithStreamMessageReads(),
+		bus.WithEnvironment(func(string) (string, bool) { return "", false }))
+	kv, err := bus.OpenKeyValue(t.Context(), client.Connection(), client.JS(), bus.IntakeHeldBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clk := clocktest.New(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	populate, err := Open(kv, clk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 8 * RefreshReadsPerRoute
+	for i := range n {
+		d := intaketest.Delivery(delivery.GitHub, fmt.Sprintf("bounded-handoff-%04d", i), nil)
+		if written, err := populate.Hold(t.Context(), d, ReasonRefused); err != nil || !written {
+			t.Fatalf("hold %d: written=%v, %v", i, written, err)
+		}
+	}
+
+	runCase := func(t *testing.T, limit int, override bool) {
+		t.Helper()
+		barrier := &heldConcurrencyBarrier{
+			KeyValue:     kv.Legacy(),
+			kv:           kv,
+			want:         int64(limit),
+			reachedLimit: make(chan struct{}),
+			release:      make(chan struct{}),
+		}
+		store, err := Open(bus.NewKeyValue(barrier, kv.WatchHandle(), kv.Streams()), clk)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if override {
+			ProofRefreshReads(store, limit)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		release := sync.OnceFunc(func() { close(barrier.release) })
+		done := make(chan error, 1)
+		joined := false
+		defer func() {
+			cancel()
+			release()
+			if !joined {
+				<-done
+			}
+		}()
+		runtime.GC()
+		beforeGoroutines := runtime.NumGoroutine()
+		go func() { done <- store.refreshRoute(ctx, routeNumber(delivery.GitHub)) }()
+		waitTimer := time.NewTimer(5 * time.Second)
+		defer waitTimer.Stop()
+		select {
+		case <-barrier.reachedLimit:
+		case err := <-done:
+			joined = true
+			t.Fatalf("refresh finished early (%v) with peak in-flight reads %d, want %d", err, barrier.peak.Load(), limit)
+		case <-waitTimer.C:
+			t.Fatalf("in-flight reads reached %d (peak %d), want %d (RefreshReadsPerRoute=%d)",
+				barrier.active.Load(), barrier.peak.Load(), limit, RefreshReadsPerRoute)
+		}
+		// Hold the barrier briefly to catch any unbounded producer or per-key goroutine growth.
+		time.Sleep(20 * time.Millisecond)
+		if got := barrier.active.Load(); got != int64(limit) {
+			t.Fatalf("active in-flight reads while blocked = %d, want %d", got, limit)
+		}
+		if got := barrier.peak.Load(); got != int64(limit) {
+			t.Fatalf("peak in-flight reads while blocked = %d, want %d", got, limit)
+		}
+		addedGoroutines := runtime.NumGoroutine() - beforeGoroutines
+		if maxAllowed := limit + 16; addedGoroutines > maxAllowed || addedGoroutines >= n {
+			t.Fatalf("refresh added %d goroutines for %d keys at limit %d (max allowed %d)", addedGoroutines, n, limit, maxAllowed)
+		}
+		release()
+		err = testwait.Receive(t, "bounded refresh completed", done)
+		joined = true
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := barrier.peak.Load(); got != int64(limit) {
+			t.Fatalf("peak in-flight reads over full scan = %d, want %d", got, limit)
+		}
+		if got := barrier.active.Load(); got != 0 {
+			t.Fatalf("in-flight reads remained active after scan returned: %d", got)
+		}
+		if got := ProofIndexEntries(store); got != n {
+			t.Fatalf("indexed %d entries, want %d", got, n)
+		}
+	}
+
+	t.Run("default RefreshReadsPerRoute limit", func(t *testing.T) {
+		runCase(t, RefreshReadsPerRoute, false)
+	})
+	t.Run("test-only override seam", func(t *testing.T) {
+		custom := max(RefreshReadsPerRoute/4, 2)
+		if custom == RefreshReadsPerRoute {
+			custom = 1
+		}
+		runCase(t, custom, true)
+	})
 }

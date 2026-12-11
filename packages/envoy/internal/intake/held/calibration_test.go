@@ -16,6 +16,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -408,7 +410,10 @@ func measureHeldCalibration(ctx context.Context, role string) (calibrationRead, 
 		}
 	}
 	// Every decode of the measured refresh overlaps the existing ONE index.
+	var decodeMu sync.Mutex
 	held.ProofAfterDecode(store, func(encoded, materialized uint64) {
+		decodeMu.Lock()
+		defer decodeMu.Unlock()
 		layout := held.ProofLayout(store, timer)
 		live := postGCHeap() - read.Baseline
 		bound := int64(layout.RefreshBound(count, encoded, materialized))
@@ -456,12 +461,48 @@ func measureFailedScanChurn(ctx context.Context, client *bus.Client, store *held
 			}
 		}
 		// The external lease holder removes 999 of THIS round's 1000 keys
-		// while an actual decode is paused, then the real scan is cancelled.
-		// The remaining durable record proves recovery after cache discard;
-		// it is removed too before the round's zero-live measurement.
+		// while RefreshReadsPerRoute workers have returned and decoded records,
+		// then the real scan is cancelled. The remaining durable record proves
+		// recovery after cache discard; it is removed too before the round's
+		// zero-live measurement.
 		scan, cancel := context.WithCancel(ctx)
-		var removalErr error
+		wantDecoded := min(held.RefreshReadsPerRoute, 500)
+		var (
+			inHook     atomic.Int64
+			arrived    atomic.Int64
+			allArrived = make(chan struct{})
+			release    = make(chan struct{})
+			removeOnce sync.Once
+			removalErr error
+		)
 		held.ProofAfterDecode(store, func(uint64, uint64) {
+			inHook.Add(1)
+			defer inHook.Add(-1)
+			n := arrived.Add(1)
+			if n == int64(wantDecoded) {
+				close(allArrived)
+			}
+			if n <= int64(wantDecoded) {
+				<-release
+			}
+		})
+		refreshDone := make(chan error, 1)
+		go func() { refreshDone <- held.ProofRefresh(scan, store) }()
+		select {
+		case <-allArrived:
+		case err := <-refreshDone:
+			close(release)
+			cancel()
+			held.ProofAfterDecode(store, nil)
+			return read, fmt.Errorf("round %d: refresh ended before %d workers decoded (%d arrived): %w", round, wantDecoded, arrived.Load(), err)
+		case <-ctx.Done():
+			close(release)
+			cancel()
+			<-refreshDone
+			held.ProofAfterDecode(store, nil)
+			return read, ctx.Err()
+		}
+		removeOnce.Do(func() {
 			answer, err := proofRequest(ctx, client.Connection(), proofCommand{Operation: "remove", Shape: "minimal", Round: round, Count: 1000, KeepFirst: true})
 			removalErr = err
 			if err == nil && answer.Count != 1 {
@@ -469,14 +510,30 @@ func measureFailedScanChurn(ctx context.Context, client *bus.Client, store *held
 			}
 			cancel()
 		})
-		err := held.ProofRefresh(scan, store)
+		waitEarly := time.NewTimer(5 * time.Millisecond)
+		select {
+		case earlyErr := <-refreshDone:
+			waitEarly.Stop()
+			close(release)
+			held.ProofAfterDecode(store, nil)
+			return read, fmt.Errorf("round %d: failed refresh returned (%v) while %d decoded workers had not joined", round, earlyErr, inHook.Load())
+		case <-waitEarly.C:
+		}
+		close(release)
+		err := <-refreshDone
 		cancel()
 		held.ProofAfterDecode(store, nil)
+		if remaining := inHook.Load(); remaining != 0 {
+			return read, fmt.Errorf("round %d: %d workers remained active after failed refresh returned", round, remaining)
+		}
 		if removalErr != nil {
 			return read, removalErr
 		}
 		if !errors.Is(err, context.Canceled) {
 			return read, fmt.Errorf("round %d: scan did not abort after peer removal: %w", round, err)
+		}
+		if entries := held.ProofIndexEntries(store); entries != 0 {
+			return read, fmt.Errorf("round %d: failed scan left %d entries after join and discard", round, entries)
 		}
 		if err := proveDurableRecovery(ctx, client, store, round); err != nil {
 			return read, err

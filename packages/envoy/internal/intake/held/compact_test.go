@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/gob"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -12,9 +13,11 @@ import (
 	"os/exec"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
@@ -22,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/lease"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const comparisonBytesPerRecord = 32
@@ -111,6 +115,200 @@ func TestTheHeldIndexBoundsFailedScanChurn(t *testing.T) {
 		}
 	}
 	t.Logf("failed-scan churn: %+v", r)
+	exerciseAbandonedScanIsolation(t, server)
+}
+
+type failNthLeaderRead struct {
+	nats.KeyValue
+	kv       bus.KeyValue
+	failOn   int64
+	err      error
+	reads    atomic.Int64
+	failGate <-chan struct{}
+}
+
+func (b *failNthLeaderRead) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
+	if b.failOn > 0 && b.reads.Add(1) == b.failOn {
+		if b.failGate != nil {
+			select {
+			case <-b.failGate:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return nil, b.err
+	}
+	return b.kv.NewestFromLeader(ctx, key)
+}
+
+func exerciseAbandonedScanIsolation(t *testing.T, server *heldServer) {
+	for _, mode := range []string{"cancelled while decoded workers outstanding", "worker error while decoded workers outstanding"} {
+		t.Run(mode, func(t *testing.T) {
+			server.control(t, proofCommand{Operation: "fill", Shape: "minimal", Count: 0})
+			client, kv := proofClient(t, server.URL)
+			base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			clk := clocktest.New(base)
+			peer, err := held.Open(kv, clk)
+			if err != nil {
+				t.Fatal(err)
+			}
+			survivor := intaketest.Delivery(delivery.GitHub, "abandoned-survivor", nil)
+			survivorKey := held.Key(intaketest.Identity(t, survivor.Route, survivor.SenderID, survivor.Digest))
+			if written, err := peer.Hold(t.Context(), survivor, held.ReasonRefused); err != nil || !written {
+				t.Fatalf("hold survivor: written=%v, %v", written, err)
+			}
+			abandonedCount := 2 * held.RefreshReadsPerRoute
+			abandonedKeys := make([]string, 0, abandonedCount)
+			for i := range abandonedCount {
+				d := intaketest.Delivery(delivery.GitHub, fmt.Sprintf("abandoned-%s-%04d", mode, i), nil)
+				key := held.Key(intaketest.Identity(t, d.Route, d.SenderID, d.Digest))
+				if written, err := peer.Hold(t.Context(), d, held.ReasonRefused); err != nil || !written {
+					t.Fatalf("hold abandoned %d: written=%v, %v", i, written, err)
+				}
+				abandonedKeys = append(abandonedKeys, key)
+			}
+
+			errInjected := errors.New("injected refresh leader read failure")
+			failGate := make(chan struct{})
+			wantDecoded := held.RefreshReadsPerRoute
+			wrappedKV := kv
+			if mode == "worker error while decoded workers outstanding" {
+				wantDecoded = max(held.RefreshReadsPerRoute-1, 1)
+				wrapper := &failNthLeaderRead{
+					KeyValue: kv.Legacy(),
+					kv:       kv,
+					failOn:   int64(wantDecoded + 1),
+					err:      errInjected,
+					failGate: failGate,
+				}
+				wrappedKV = bus.NewKeyValue(wrapper, kv.WatchHandle(), kv.Streams())
+			}
+			store, err := held.Open(wrappedKV, clk)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state, err := bus.OpenKeyValue(t.Context(), client.Connection(), client.JS(), bus.IntakeStateBucket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			l, err := lease.New(lease.Config{State: state.Legacy(), Name: held.LeaseName + "." + bus.SenderToken(t.Name()), Holder: t.Name(), Term: held.LeaseTerm, Clock: clk})
+			if err != nil {
+				t.Fatal(err)
+			}
+			timer, err := held.NewTimer(held.TimerConfig{
+				Store:   store,
+				Lease:   l,
+				Clock:   clk,
+				Logger:  slog.New(slog.NewJSONHandler(io.Discard, nil)),
+				Publish: func(context.Context, delivery.Delivery) error { return bus.ErrRefused },
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var (
+				inHook     atomic.Int64
+				arrived    atomic.Int64
+				allArrived = make(chan struct{})
+				release    = make(chan struct{})
+			)
+			releaseWorkers := sync.OnceFunc(func() { close(release) })
+			openFailGate := sync.OnceFunc(func() { close(failGate) })
+			held.ProofAfterDecode(store, func(uint64, uint64) {
+				inHook.Add(1)
+				defer inHook.Add(-1)
+				n := arrived.Add(1)
+				if n == int64(wantDecoded) {
+					close(allArrived)
+				}
+				if n <= int64(wantDecoded) {
+					<-release
+				}
+			})
+			scanCtx, cancelScan := context.WithCancel(t.Context())
+			refreshDone := make(chan error, 1)
+			defer func() {
+				cancelScan()
+				openFailGate()
+				releaseWorkers()
+				held.ProofAfterDecode(store, nil)
+			}()
+			go func() { refreshDone <- held.ProofRefresh(scanCtx, store) }()
+			testwait.Receive(t, "decoded refresh workers paused", allArrived)
+			// Peer deletes all abandoned keys while decoded workers hold them.
+			for _, key := range abandonedKeys {
+				entry, err := kv.GetFromLeader(t.Context(), key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := kv.DeleteExact(key, entry.Revision()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "cancelled while decoded workers outstanding" {
+				cancelScan()
+			} else {
+				openFailGate()
+			}
+			// The failed refresh must NOT return before every decoded worker joins.
+			earlyTimer := time.NewTimer(20 * time.Millisecond)
+			select {
+			case earlyErr := <-refreshDone:
+				earlyTimer.Stop()
+				t.Fatalf("failed refresh returned (%v) before %d decoded workers joined", earlyErr, inHook.Load())
+			case <-earlyTimer.C:
+			}
+			releaseWorkers()
+			err = testwait.Receive(t, "failed refresh joined all workers and returned", refreshDone)
+			held.ProofAfterDecode(store, nil)
+			if remaining := inHook.Load(); remaining != 0 {
+				t.Fatalf("%d workers still inside afterDecode after refresh returned", remaining)
+			}
+			if mode == "cancelled while decoded workers outstanding" {
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("cancelled scan returned %v, want context.Canceled", err)
+				}
+			} else if !errors.Is(err, errInjected) {
+				t.Fatalf("errored scan returned %v, want %v", err, errInjected)
+			}
+			if entries := held.ProofIndexEntries(store); entries != 0 {
+				t.Fatalf("abandoned scan left %d entries in index after join and discard", entries)
+			}
+
+			// Run a following successful scan (with a clean store handle if we injected an error).
+			if err := held.ProofRefresh(t.Context(), store); err != nil {
+				t.Fatalf("following scan failed: %v", err)
+			}
+			if entries := held.ProofIndexEntries(store); entries != 1 {
+				t.Fatalf("following scan indexed %d entries, want only the 1 survivor", entries)
+			}
+			// Confirm via Waiting that the sole indexed key is the survivor, not an abandoned record.
+			clk.Advance(held.Backoff(0) + time.Nanosecond)
+			held.ProofMarkRefreshed(timer, clk.Now())
+			published := make(chan string, 4)
+			checkTimer, err := held.NewTimer(held.TimerConfig{
+				Store:  store,
+				Lease:  l,
+				Clock:  clk,
+				Logger: slog.New(slog.NewJSONHandler(io.Discard, nil)),
+				Publish: func(_ context.Context, d delivery.Delivery) error {
+					published <- d.SenderID
+					return nil
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			held.ProofMarkRefreshed(checkTimer, clk.Now())
+			report, err := checkTimer.Pass(t.Context())
+			if err != nil || report.Tried != 1 || report.Published != 1 {
+				t.Fatalf("following scan pass: report=%+v, err=%v (want 1 survivor tried & published)", report, err)
+			}
+			if got := testwait.Receive(t, "survivor published", published); got != survivor.SenderID {
+				t.Fatalf("following scan scheduled %q (survivor key %s), want %q", got, survivorKey, survivor.SenderID)
+			}
+		})
+	}
 }
 
 func abs64(n int64) int64 {
