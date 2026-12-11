@@ -2,9 +2,9 @@
 -- the whole-request record as their only authorization path. The request/page id
 -- is never replaced by the aggregate id.
 --
--- Each foreign key and named check that this statement and request_secrets' below
--- add is validated as it is added. ADD COLUMN already takes ACCESS EXCLUSIVE on the
--- table, each existing row passes, since its new columns are null (decision_mode is
+-- Each foreign key and named check added by this statement and the request_secrets
+-- statement below is validated as it is added. ADD COLUMN already takes ACCESS EXCLUSIVE
+-- on the table. Each existing row passes, since its new columns are null (decision_mode is
 -- 'legacy'), and the backfill below is held to every one as it writes. The broker
 -- applies its whole migration set in one transaction, under its lock bounds and
 -- five-minute statement_timeout, so NOT VALID followed by VALIDATE would release no

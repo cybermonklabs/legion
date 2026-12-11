@@ -15,7 +15,8 @@
 # branch, the one a Legion pod takes). `jq` is real: the stack reads the stands' JSON report
 # with it, and a fake would prove nothing about that reading.
 #
-# It asserts, one PASS line each: that the run's work directory, and dev-broker.sh's own, are
+# It asserts, one PASS line each: that a caller's readonly log preserves valid banner decoding
+# and unsafe-export refusal; that the run's work directory, and dev-broker.sh's own, are
 # under TMPDIR; that it builds no binary of its own, running the dev-airlock-stands that
 # dev-broker.sh built instead; that two broker processes are started, each with the
 # whole BROKER_AIRLOCK_* block and both on one database; that every broker is given the model

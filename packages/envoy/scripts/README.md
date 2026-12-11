@@ -174,7 +174,7 @@ The bundle still contains all six names when that control override is set.
 DEV_BROKER_BINARIES=/absolute/path/to/binaries DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" bash packages/envoy/scripts/dev-airlock.sh --one-broker
 ```
 
-`lib/rig-banner.sh` reads this script's banner, and `dev-stack.sh`'s and `dev-airlock.sh`'s, from the banner's own block of the log alone, once its last line is written, and refuses a log that holds the banner's first line twice.
+`lib/rig-banner.sh` reads `dev-broker.sh`'s, `dev-stack.sh`'s and `dev-airlock.sh`'s banners from the banner's own block of the log alone, once its last line is written, and refuses a log that holds the banner's first line twice.
 `approve-check.sh` reads its `dev-stack.sh` banner through that reader but leaves `PATH` unchanged.
 A refused banner stops that check with an `UNKNOWN` step: exit 3, or exit 1 if an earlier step failed.
 
@@ -268,6 +268,7 @@ options reaching the brokers, the enrolment written beside the session key, the 
 the usage error, and the cleanup stopping everything it started — with no real Postgres, no network
 and no Go build; CI runs it in the `envoy-go-checks` job
 (`.github/workflows/ci-job-envoy-go-checks.yaml`).
+It also checks that a caller's readonly `log` does not prevent valid banner decoding or unsafe-export refusal.
 
 `dev-airlock-lease.test.sh` proves the renewer works on the real stack: it starts
 the stack with one broker and `BROKER_LEASE_SECONDS=91`, the shortest lease the
