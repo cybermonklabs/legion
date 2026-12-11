@@ -8,7 +8,11 @@ import type { Signal } from "./table";
  *  passes a `let` or `var`, or a binding element of one: the file can write such a name again,
  *  so where it is read it may hold something other than what the chain reaches. */
 export type Origin = { module: string; name: string; mutable?: true };
-type WrittenFunction = ts.FunctionDeclaration | ts.FunctionExpression | ts.ArrowFunction;
+type WrittenFunction =
+  | ts.FunctionDeclaration
+  | ts.FunctionExpression
+  | ts.ArrowFunction
+  | ts.MethodDeclaration;
 export interface ModuleContext {
   sources: Map<string, ts.SourceFile>;
   canonical: Set<string>;
@@ -243,27 +247,47 @@ export function moduleIdentity({ sources, canonical }: ModuleContext): ModuleIde
     }
     return undefined;
   };
-  /** A written function behind a lexical name or a resolved export. This reuses `origin` for
-   *  imports and barrels, and follows only immutable aliases, not calls or object fields. */
-  const functionOf = (
-    input: ts.Node | undefined,
-    seen = new Set<ts.Node>()
-  ): WrittenFunction | undefined => {
+  /** A written declaration or immutable initializer behind a lexical name or resolved export.
+   *  Member reads select only object-literal methods and static class methods, never instances,
+   *  fields, calls or writes. Imports and barrels use written origins, not import types. */
+  const written = (input: ts.Node | undefined, seen: Set<ts.Node>): ts.Node | undefined => {
     if (!input || seen.has(input)) return undefined;
     seen.add(input);
     const inner = unwrapped(input);
-    if (inner !== input) return functionOf(inner, seen);
+    if (inner !== input) return written(inner, seen);
     if (
       ts.isFunctionDeclaration(inner) ||
       ts.isFunctionExpression(inner) ||
-      ts.isArrowFunction(inner)
+      ts.isArrowFunction(inner) ||
+      ts.isObjectLiteralExpression(inner) ||
+      ts.isClassDeclaration(inner) ||
+      ts.isClassExpression(inner)
     )
       return inner;
     if (
       (ts.isPropertyAccessExpression(inner) || ts.isElementAccessExpression(inner)) &&
       origin(inner.expression)?.name !== "*"
-    )
+    ) {
+      const name = fieldOf(inner);
+      const container = written(inner.expression, seen);
+      if (!name || !container) return undefined;
+      if (ts.isObjectLiteralExpression(container))
+        return container.properties.find(
+          (member) =>
+            ts.isMethodDeclaration(member) &&
+            fieldOf(member.name) === name &&
+            member.body !== undefined
+        );
+      if (ts.isClassDeclaration(container) || ts.isClassExpression(container))
+        return container.members.find(
+          (member) =>
+            ts.isMethodDeclaration(member) &&
+            fieldOf(member.name) === name &&
+            member.body !== undefined &&
+            (ts.getCombinedModifierFlags(member) & ts.ModifierFlags.Static) !== 0
+        );
       return undefined;
+    }
     const binding = origin(inner);
     if (binding?.mutable) return undefined;
     let symbol: ts.Symbol | undefined;
@@ -275,19 +299,34 @@ export function moduleIdentity({ sources, canonical }: ModuleContext): ModuleIde
             ?.exports?.get(ts.escapeLeadingUnderscores(binding.name))
         : undefined;
     } else if (ts.isIdentifier(inner)) symbol = symbolAt(checker, inner);
-    // Overload signatures have no returns; prefer the declaration with a written body.
+    // Overload signatures have no body; prefer the declaration with a written body.
     const declaration =
       symbol?.declarations?.find(
         (item) => ts.isFunctionDeclaration(item) && item.body !== undefined
       ) ?? symbol?.declarations?.[0];
     if (!declaration) return undefined;
-    if (ts.isFunctionDeclaration(declaration)) return declaration;
+    if (ts.isFunctionDeclaration(declaration) || ts.isClassDeclaration(declaration))
+      return declaration;
     if (ts.isVariableDeclaration(declaration) && !writable(declaration))
-      return functionOf(declaration.initializer, seen);
+      return written(declaration.initializer, seen);
     if (ts.isExportSpecifier(declaration) && !declaration.parent.parent.moduleSpecifier)
-      return functionOf(declaration.propertyName ?? declaration.name, seen);
-    if (ts.isExportAssignment(declaration)) return functionOf(declaration.expression, seen);
+      return written(declaration.propertyName ?? declaration.name, seen);
+    if (ts.isExportAssignment(declaration)) return written(declaration.expression, seen);
     return undefined;
+  };
+  /** The selected written function or method, with no interpretation of its parameters or runs. */
+  const functionOf = (
+    input: ts.Node | undefined,
+    seen = new Set<ts.Node>()
+  ): WrittenFunction | undefined => {
+    const value = written(input, seen);
+    return value &&
+      (ts.isFunctionDeclaration(value) ||
+        ts.isFunctionExpression(value) ||
+        ts.isArrowFunction(value) ||
+        ts.isMethodDeclaration(value))
+      ? value
+      : undefined;
   };
   return { checker, origin, functionOf };
 }

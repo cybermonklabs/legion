@@ -81,20 +81,24 @@
  *  initializer, an export, a literal a name holds (`in a literal in the initializer of box`),
  *  an exported `const` whose references are all accepted (`in the exported const todoWord`),
  *  and so on.
- *  In a declared view's inventory members held to the status part, an imported helper is also a
- *  source where its written returns can carry status words. This includes entry and member files,
- *  but not view files outside that inventory. The lexical origin resolver finds the function
- *  through imports, barrels and immutable aliases. Only synchronous non-generator functions are
- *  read: explicit return expressions and arrow bodies, without entering nested functions.
- *  Returned words calls are followed through templates, concatenation, conditional and logical
- *  branches, local simple `const` initializers and further lexical helper calls. A recursive
- *  route stops at a repeated function or const. No call arguments or parameters are substituted.
+ *  In a declared view's inventory members held to the status part, a helper is also a source
+ *  where its selected written body uses status words outside the accepted positions above,
+ *  even if it returns plain text. This includes entry and member files, but not view files
+ *  outside that inventory. The lexical origin resolver follows imports, barrels and immutable
+ *  aliases to functions, methods of const object literals and static methods of classes.
+ *  A body in a declared-view inventory member held to this part is judged by that file's own
+ *  source walk, not expanded again at callers. Inventory membership outside declared views
+ *  does not stop expansion.
+ *  Only synchronous non-generator bodies outside the part's own files are read, without entering
+ *  nested functions or classes. Further lexical helper calls select their own bodies. Unselected
+ *  sibling methods are not read. A recursive route stops at a repeated function. No call arguments
+ *  or parameters are substituted, and no returns, writes, state or instances are interpreted.
  *  Each helper reference uses the same positions above. Its call is not thereby a known scalar
- *  for positions 4 and 5: another return could hold a function or object.
- *  Outside declared views, words another module's helper returns remain a documented limit.
+ *  for positions 4 and 5: its body could return a function or object.
+ *  Outside declared views, another module's helper bodies remain a documented limit.
  *  Otherwise each source is judged where it stands, without following parameters, runs, fields,
- *  writes, state or classes. A value outside the accepted positions is a hit even where it would
- *  never be drawn (a field beside the field drawn, an argument of a function that drops it).
+ *  writes, state or instances. A value outside the accepted positions is a hit even where it
+ *  would never be drawn (a field beside the field drawn, an argument of a function that drops it).
  *  A hit names the source's position, not a later drawing. A words function read at a key the
  *  resolver cannot name (`model[key]`) is invisible. This is no complete analysis of JavaScript.
  *  view-draws-frame refuses intrinsic overflow-auto/overflow-y-auto and ViewportAnchor in a

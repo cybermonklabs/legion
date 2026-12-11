@@ -1,18 +1,9 @@
 /** Status-word positions: each source of a part's words must stand where the rules accept it,
  *  and a hit names where a source stands otherwise. */
 import ts from "typescript";
-import { type ModuleIdentity, named, type Origin, symbolAt } from "./module-identity";
+import { type ModuleIdentity, moduleKey, named, type Origin, symbolAt } from "./module-identity";
 import type { FaultSink } from "./reporting";
-import {
-  fieldOf,
-  intrinsic,
-  normal,
-  primitive,
-  reference,
-  returned,
-  unwrapped,
-  walk,
-} from "./syntax";
+import { fieldOf, intrinsic, normal, primitive, reference, unwrapped, walk } from "./syntax";
 import type { Part, Signal } from "./table";
 
 export interface StatusWordContext {
@@ -330,9 +321,9 @@ export function statusWordRules({
         return undefined;
       return origin(node);
     };
-    /** A direct words reference, or an imported helper's returned words when the view rule asks.
-     *  The may-return summary never makes a helper call `plain` or `resolved`: another return
-     *  could hold a function or object, including one handed beside a choice-label callback. */
+    /** A direct words reference, or a helper with an unaccepted body source when the view rule
+     *  asks. A helper call is not thereby `plain` or `resolved`: its body may return a function
+     *  or object, including one handed beside a choice-label callback. */
     const wordSource = (node: ts.Node, followHelpers = false): boolean => {
       const binding = sourceBinding(node);
       return (
@@ -340,43 +331,41 @@ export function statusWordRules({
       );
     };
     const helpersWithWords = new Set<ts.FunctionLikeDeclaration>();
-    /** Whether a written, synchronous non-generator helper can return words. Only explicit
-     *  return expressions and arrow bodies are read, through calls, local consts, templates,
-     *  concatenation and choice branches. No arguments are substituted or statements executed.
-     *  Only positive summaries are cached: a cycle can hide a return on the current route. */
+    /** Whether a written, synchronous non-generator helper's body has a words source outside
+     *  the accepted positions. Read the selected body and further lexical helper calls, without
+     *  entering nested functions or classes or interpreting parameters, writes or state. Only
+     *  positive answers are cached: a cycle can hide a source on the current route. */
     const helperWords = (node: ts.Node, seen = new Set<ts.Node>()): boolean => {
       const fn = functionOf(node);
       if (
-        !fn ||
+        !fn?.body ||
         fn.asteriskToken ||
         (ts.getCombinedModifierFlags(fn) & ts.ModifierFlags.Async) !== 0 ||
         seen.has(fn)
       )
         return false;
+      const file = fn.getSourceFile().fileName;
+      // Canonical definitions own their words; view members are judged at their own sources.
+      if (
+        owner.get(moduleKey(file)) === part ||
+        (allViewFiles.has(file) && memberParts.get(file)?.includes(part))
+      )
+        return false;
       if (helpersWithWords.has(fn)) return true;
       seen.add(fn);
-      const carries = (value: ts.Expression): boolean => {
-        const inner = unwrapped(value);
-        if (ts.isCallExpression(inner))
-          return wordSource(unwrapped(inner.expression)) || helperWords(inner.expression, seen);
-        if (ts.isTemplateExpression(inner))
-          return inner.templateSpans.some((span) => carries(span.expression));
-        if (ts.isBinaryExpression(inner))
-          return (
-            (inner.operatorToken.kind === ts.SyntaxKind.PlusToken ||
-              choiceOperators.has(inner.operatorToken.kind)) &&
-            (carries(inner.left) || carries(inner.right))
-          );
-        if (ts.isConditionalExpression(inner))
-          return carries(inner.whenTrue) || carries(inner.whenFalse);
-        const declaration = ts.isIdentifier(inner) ? constOf(inner) : undefined;
-        if (!declaration?.initializer || seen.has(declaration)) return false;
-        seen.add(declaration);
-        const answer = carries(declaration.initializer);
-        seen.delete(declaration);
-        return answer;
+      const readsWords = (child: ts.Node): boolean | undefined => {
+        if (ts.isFunctionLike(child) || ts.isClassDeclaration(child) || ts.isClassExpression(child))
+          return undefined;
+        if (wordSource(child) && !functionAccepted(child, new Set())) return true;
+        if (
+          ts.isCallExpression(child) &&
+          helperWords(child.expression, seen) &&
+          !valueAccepted(child, new Set())
+        )
+          return true;
+        return ts.forEachChild(child, readsWords);
       };
-      const answer = returned(fn).some(carries);
+      const answer = readsWords(fn.body) === true;
       seen.delete(fn);
       if (answer) helpersWithWords.add(fn);
       return answer;

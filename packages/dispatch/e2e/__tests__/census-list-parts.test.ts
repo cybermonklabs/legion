@@ -159,6 +159,10 @@ function fixture(ledger = false): Fixture {
       `import { statusLabel } from "./board-model";\nexport function announceMove(key, status, position, count) {\nreturn status === "done" ? \`\${key} → \${statusLabel(status)}, closed\` : \`\${key} → \${statusLabel(status)}, position \${position} of \${count}\`;\n}\n`;
     files["features/project/IssueBoard.tsx"] +=
       '\nimport { announceMove } from "./board-keys";\nexport function BoardAnnouncements({key, target, position, column, setAnnouncement, announcement}) {\nconst placed = () => { setAnnouncement(announceMove(key, target.status, position + 1, column.length)); };\nreturn <p aria-label="Board announcements" aria-live="polite" className="sr-only" role="status">{announcement}</p>;\n}\n';
+    files["features/issue/parent-status/ParentStatusDialog.tsx"] =
+      'import { statusText } from "../../project/board-model";\nexport function ParentStatusDialog({question}) { return <span>{statusText(question.status)}</span>; }\n';
+    files["features/project/IssueBoard.tsx"] +=
+      '\nimport { ParentStatusDialog } from "../issue/parent-status/ParentStatusDialog";\nexport const BoardQuestion = ({question}) => <ParentStatusDialog question={question} />;\n';
     files["features/inbox/Inbox.tsx"] +=
       `\nimport { ListFrame } from "../../components/list/ListFrame";\nimport { ShortRowFrame } from "../../components/list/InboxRowFrame";\nexport const Inbox = () => <ListFrame box={${INBOX_FRAME_BOX}}><ShortRowFrame/></ListFrame>;\n`;
     files["components/list/status.tsx"] +=
@@ -3792,6 +3796,41 @@ for (const [name, helper, call, refused] of [
     rowLimit("short")
   );
 
+// Only the selected written method is read, not a sibling that makes status words.
+for (const [name, helper, call, taken] of [
+  [
+    "plain text from the selected method of an exported object with a status-words sibling passes",
+    'export const h = { words(status: string) { return statusLabel(status as never); }, plain() { return "plain"; } };',
+    "h.plain()",
+    "h",
+  ],
+  [
+    "plain text from the selected static method of an exported class with a status-words sibling passes",
+    'export class H { static words(status: string) { return statusLabel(status as never); } static plain() { return "plain"; } }',
+    "H.plain()",
+    "H",
+  ],
+] as const)
+  test(
+    name,
+    async () => {
+      const built = fixture();
+      const board = "features/project/IssueBoard.tsx";
+      built.table.inventory = [{ file: board, parts: ["status"] }];
+      built.files["features/project/words.ts"] =
+        `import { statusLabel } from "./board-model";\n${helper}\n`;
+      const others = viewOf(built.table, "board").expected.filter((part) => part !== "status");
+      built.files[board] =
+        imports(built.table, board, others) +
+        `import { StatusPill } from "../../components/list/status";\nimport { ${taken} } from "./words";\n` +
+        `export const ColumnHead = ({ column }) => <header><StatusPill>{column.status}</StatusPill><span>{${call}}</span></header>;\n`;
+      const result = await census(treeOf(built));
+      expect(result.hits, result.output).toEqual([]);
+      expect(result.code, result.output).toBe(0);
+    },
+    rowLimit("short")
+  );
+
 // A view takes a part through `require(...)` only where `require` is the runtime's; a function of
 // the file named `require` loads nothing, so the view still misses the part.
 for (const [name, declaration, refused] of [
@@ -4455,6 +4494,22 @@ test(
       ),
     ]);
     expect(result.output).toContain(`count exceptions used: ${built.table.exceptions.length}`);
+  },
+  rowLimit("short")
+);
+
+test(
+  "the parent-status dialog exception does not permit the same component under another local import name",
+  async () => {
+    const built = fixture(true);
+    const file = "features/project/IssueBoard.tsx";
+    built.files[file] +=
+      '\nimport { ParentStatusDialog as MoveConfirmation } from "../issue/parent-status/ParentStatusDialog";\nexport const OtherQuestion = ({question}) => <MoveConfirmation question={question} />;\n';
+    const result = await census(treeOf(built));
+    expect(result.code, result.output).toBe(1);
+    expect(result.hits, result.output).toEqual([
+      expect.stringMatching(/^hit features\/project\/IssueBoard\.tsx:\d+: outside-the-set status:/),
+    ]);
   },
   rowLimit("short")
 );
