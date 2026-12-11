@@ -9,6 +9,8 @@ body: |-
   Every other version reads its dollars as text, whether or not the reading build creates math.
   An actual math-creating release must raise its renderer version above 100.
   Each comparison of a stored version reads both sides by their own grammar, so replacing a formula with the same bytes as text writes a new version, sends the edit notice, carries no approval or Keep, and moves the block's changed version, while literal dollars respelled for the other grammar still read as the same text everywhere but the block index, which dates such a block at the new version.
+  Decision text checksums retain the raw SHA-256 for base-grammar and dollar-free words, and separate dollar-bearing words by their rendering grammar, so keeping literal dollars never keeps equal bytes as a formula.
+  Stored-text edit checks read both the previous and the new rendering in their writer's grammar, preserving old mismatches without excusing new ones beside existing formulas.
   Settlement counts a change of writing grammar as content even when rendered bytes match.
   A failed token encoding or an unchanged whole-text upload retains the renderer stamp, so losing a token never makes a later rebuild drop formulas.
   Deferred block dating, retained windows, decisions, task counts and spec extraction read each stored version in its own grammar.

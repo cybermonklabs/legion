@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -725,14 +726,12 @@ func TestMathStoredOrderReadsEachVersionInItsGrammar(t *testing.T) {
 	}
 }
 
-// A Keep of a decisions section matches the section by its sum where the version it names and the
-// section as it is written now read its text alike: they are of one grammar, or the text holds no
-// `$` (pmdoc.ReadsApart); otherwise the conversion reads that version by its stamp. Formula y
-// replaced with the same bytes as text leaves the Keep unmatched on every pair of builds, so the
-// decision holds alice's kept_by and no kept_text_sum, and waits for review. Text spelled in either
-// grammar keeps matching, and the decision holds a kept_text_sum, as it does for a section that
-// holds no `$` and calls a footnote, which a read by the version's stamp leaves unmatched
-// (pmdoc.FragmentReadsAs).
+// A Keep sums the section in the grammar the keeper read, not the grammar of the version it
+// names. A formula replaced with equal bytes as text, or literal dollars kept on a reading build
+// of a creating build's stamped version and then replaced with a formula, leaves no matching
+// kept_text_sum. The decision retains alice's kept_by and waits for review. Unchanged formulas,
+// literal dollars respelled for another grammar and a dollar-free section calling a footnote
+// retain their Keeps.
 func TestMathDecisionKeepReadsTheKeptVersionInItsGrammar(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -751,16 +750,19 @@ func TestMathDecisionKeepReadsTheKeptVersionInItsGrammar(t *testing.T) {
 		kept, now      func() []*pmdoc.Node
 		keptMath, sums bool
 		// after is the markdown the section holds after that paragraph.
-		after string
+		after              string
+		keepOnReadingBuild bool
 	}{
-		{"formula y replaced with the same bytes as text", inlineFormula, textRun("Pay $y$ now."), true, false, ""},
-		{"literal dollars in either grammar's spelling", textRun("Pay $x$ now."), nil, false, true, ""},
+		{"formula y replaced with the same bytes as text", inlineFormula, textRun("Pay $y$ now."), true, false, "", false},
+		{"text kept on the reading build replaced with formula y", textRun("Pay $y$ now."), inlineFormula, false, false, "", true},
+		{"formula y kept as a formula", inlineFormula, nil, true, true, "", false},
+		{"literal dollars in either grammar's spelling", textRun("Pay $x$ now."), nil, false, true, "", false},
 		{"a dollar-free section that calls a footnote", textRun("Pay now."), nil, false, true,
-			"\nSee the memo.[^1]\n\n[^1]: The memo prices the rollout.\n"},
+			"\nSee the memo.[^1]\n\n[^1]: The memo prices the rollout.\n", false},
 	} {
 		for _, writer := range mathBuilds {
 			for _, reader := range mathBuilds {
-				t.Run(row.name+"/kept on the "+writer.name+", converted on the "+reader.name, func(t *testing.T) {
+				t.Run(row.name+"/written on the "+writer.name+", converted on the "+reader.name, func(t *testing.T) {
 					ctx := context.Background()
 					issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
 					decisions := issue.document("decisions-md", "decisions.md", false, "decisions",
@@ -776,12 +778,17 @@ func TestMathDecisionKeepReadsTheKeptVersionInItsGrammar(t *testing.T) {
 						}
 						editLiveTree(t, issue.service, decisions, sectionHolding(row.kept))
 					}()
-					var section HeadingDecision
 					func() {
 						if writer.creating {
 							defer pmdoc.CreateStagedForTest()()
 						}
 						snapshotAndCommitVersion(t, issue.service, decisions, alice)
+					}()
+					var section HeadingDecision
+					func() {
+						if writer.creating && !row.keepOnReadingBuild {
+							defer pmdoc.CreateStagedForTest()()
+						}
 						var found bool
 						var err error
 						if section, found, err = issue.service.DecisionHeading(ctx, issue.database.Pool, decisions, heading); err != nil || !found {
@@ -789,7 +796,16 @@ func TestMathDecisionKeepReadsTheKeptVersionInItsGrammar(t *testing.T) {
 						}
 					}()
 					kept := latestVersionNumber(t, issue.service, decisions)
-					if stored := versionMarkdown(t, issue.database, decisions, kept); !strings.Contains(stored, section.Text) {
+					if stored := versionMarkdown(t, issue.database, decisions, kept); row.keepOnReadingBuild && writer.creating {
+						var stamp *int
+						if err := issue.database.Pool.QueryRow(ctx, `
+							select renderer_version from artifact_versions where artifact_id = $1 and number = $2
+						`, decisions, kept).Scan(&stamp); err != nil || !pmdoc.StampReadsMath(stamp) ||
+							!strings.Contains(stored, `Pay \$y\$ now.`) || !strings.Contains(section.Text, "Pay $y$ now.") {
+							t.Fatalf("the reading build kept %q of version %d holding %q stamped %v (%v); want literal dollars read in the base grammar from a math-stamped version",
+								section.Text, kept, stored, stamp, err)
+						}
+					} else if !strings.Contains(stored, section.Text) {
 						t.Fatalf("version %d %q holds no kept section text %q", kept, stored, section.Text)
 					}
 					if _, err := issue.database.Pool.Exec(ctx, `
@@ -801,13 +817,18 @@ func TestMathDecisionKeepReadsTheKeptVersionInItsGrammar(t *testing.T) {
 					leaveTheWritersBuild(t, issue.service, decisions)
 					onMathBuild(t, reader.creating)
 					if row.now != nil {
-						editLiveTree(t, issue.service, decisions, sectionHolding(row.now))
+						func() {
+							if row.keepOnReadingBuild {
+								defer pmdoc.CreateStagedForTest()()
+							}
+							editLiveTree(t, issue.service, decisions, sectionHolding(row.now))
+						}()
 						snapshotAndCommitVersion(t, issue.service, decisions, alice)
 					}
 					if now, found, err := issue.service.DecisionHeading(ctx, issue.database.Pool, decisions, heading); err != nil || !found {
 						t.Fatalf("the heading %s reads no section now (%v)", heading, err)
-					} else if !row.sums && !reader.creating && now.TextSHA256 != section.TextSHA256 {
-						t.Fatalf("the section now %q sums otherwise than the kept %q: the row needs identical bytes", now.Text, section.Text)
+					} else if !row.sums && (row.keepOnReadingBuild || !reader.creating) && now.Text != section.Text {
+						t.Fatalf("the section now %q differs from kept text %q; this row needs identical bytes", now.Text, section.Text)
 					}
 					if result := issue.run(true); result.Decisions != 1 || !result.Retired {
 						t.Fatalf("the conversion did %+v, want the section a decision and the document retired", result)
@@ -823,6 +844,14 @@ func TestMathDecisionKeepReadsTheKeptVersionInItsGrammar(t *testing.T) {
 					keptSum, err := graphstore.History(ctx, issue.database.Pool, refs.BlockNodeKind, address, refs.ValueKeptTextSum)
 					if want := map[bool]int{true: 1, false: 0}[row.sums]; err != nil || len(keptSum) != want {
 						t.Errorf("the decision %s holds the kept_text_sum values %+v (%v), want %d", address, keptSum, err, want)
+					}
+					read, err := decisionread.Decisions(ctx, issue.database.Pool, alice,
+						[]decisionread.Node{{Kind: refs.BlockNodeKind, ID: address}})
+					if err != nil || len(read) != 1 {
+						t.Fatalf("read the converted decision: %+v, %v", read, err)
+					}
+					if read[0].WaitingReview == row.sums || row.sums && (read[0].Kept == nil || read[0].Kept.TextSHA256 != read[0].TextSHA256) {
+						t.Errorf("the converted decision reads %+v, want matching Keep %t", read[0], row.sums)
 					}
 				})
 			}

@@ -16,10 +16,10 @@ import (
 // goes with the decisions step.
 
 // decisionCut is one decision as a document's markdown holds it: the text the release before's
-// Decisions read showed for it, that text's sum (decisionread.TextSum), where its heading's line
-// starts in the markdown, and whether it stands alone (decisionCuts). A Keep holds the sum of the
-// text that read showed the person who kept the decision, so the cut must be exactly that read's
-// text.
+// Decisions read showed for it, that text's sum in the grammar the cut reads the markdown in
+// (decisionread.TextSum), where its heading's line starts in the markdown, and whether it stands
+// alone (decisionCuts). A Keep holds the sum of the text that read showed the person who kept the
+// decision, so the cut must be exactly that read's text.
 //
 // kept for one release: decisions-step
 type decisionCut struct {
@@ -112,10 +112,10 @@ type sectionKey struct {
 // alone as it stands.
 //
 // A document the parser refuses gives no cuts, and read false: a version the conversion could not
-// read, whose Keep it carries by its sum alone. The markdown is read in the math grammar where
-// readMath says so, the grammar its version's renderer version stamp names (pmdoc.StampReadsMath)
-// or the one this build writes its rendering in (pmdoc.WritesMath), never by what this build
-// creates.
+// read, whose Keep it carries by its sum alone. The markdown is read, and each cut's text summed
+// (decisionread.TextSum), in the math grammar where readMath says so, the grammar its version's
+// renderer version stamp names (pmdoc.StampReadsMath) or the one this build writes its rendering
+// in (pmdoc.WritesMath), never by what this build creates.
 //
 // kept for one release: decisions-step
 func decisionCuts(markdown string, readMath bool) (cuts map[sectionKey]decisionCut, read bool) {
@@ -186,7 +186,7 @@ func decisionCuts(markdown string, readMath bool) (cuts map[sectionKey]decisionC
 		text := markdown[open.start:end]
 		cuts[open.key] = decisionCut{
 			text:  text,
-			sum:   decisionread.TextSum(text),
+			sum:   decisionread.TextSum(text, readMath),
 			start: open.start,
 			alone: open.within == -1 || end <= typed[open.within].End,
 		}

@@ -879,14 +879,16 @@ func (r *issueRestore) stepCasesFor(document string) decisionStepCases {
 // heading's address to the decision it became or the ask block it restates (R8), or, for a section
 // that cites an answered ask a person removed, to that ask's own node; and for each decision whose
 // section a person kept, the Keep on its node - a kept_by tuple, and a kept_text_sum value where
-// the Keep's sum is the section's as it stands (F3) - with the decision_keeps row that projects
-// it, as Keep writes one. A section a restore alone took out writes its moved_to too. For each
-// answered ask the restore declined (removalOf, nodeRemoval), it appends one removed_by from the
-// ask's node to the person who removed its block, with that person's node, under the event that
-// recorded the person's version and at its time, so the finder leaves a returning ask out from
-// then on; for a move it declined, that is the removal its node holds, which the append restates
-// under its own event and so leaves as it stands. It appends nothing for an ask of roomRemovals:
-// the version of the decisions document that the pass wrote states it (writeDecisionsDocument).
+// the Keep's sum is the section's as it stands (F3), the decision's own words summed in the
+// grammar their render wrote, as the Decisions read sums them - with the decision_keeps row that
+// projects it, as Keep writes one. A section a restore alone took out writes its moved_to too.
+// For each answered ask the restore declined (removalOf, nodeRemoval), it appends one removed_by
+// from the ask's node to the person who removed its block, with that person's node, under the
+// event that recorded the person's version and at its time, so the finder leaves a returning ask
+// out from then on; for a move it declined, that is the removal its node holds, which the append
+// restates under its own event and so leaves as it stands. It appends nothing for an ask of
+// roomRemovals: the version of the decisions document that the pass wrote states it
+// (writeDecisionsDocument).
 //
 // kept for one release: decisions-step
 func (r *issueRestore) writeFacts(ctx context.Context, cause int64) error {
@@ -947,7 +949,11 @@ func (r *issueRestore) writeFacts(ctx context.Context, cause int64) error {
 			if err != nil {
 				return err
 			}
-			sum := decisionread.TextSum(words)
+			// DecisionWords renders only TypedContent, excluding closing readings. Its grammar
+			// follows that content, not the converted document's renderer stamp.
+			content, _ := pmdoc.TypedContent(converted.decision)
+			math := !pmdoc.ReadsAlikeInEitherGrammar(words) && pmdoc.WritesMath(&pmdoc.Node{Type: "doc", Children: content})
+			sum := decisionread.TextSum(words, math)
 			login := model.CanonicalLogin(converted.keep.keptBy)
 			keeper := converted.keep.keeper
 			person(login, r.at, cause)

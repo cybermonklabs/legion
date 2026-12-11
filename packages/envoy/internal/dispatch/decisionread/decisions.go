@@ -1,14 +1,15 @@
 // Package decisionread answers a decision node of the store in displaymodel.Decision's shape. A
 // decision is one node: an agent's is a
 // `decision` block node, and a person's is the answered ask's own `ask` node. This package is the
-// one reader of what every read of a decision answers about it - its words, their text sum, the
-// spec nodes it shaped with each link's `stale` and `changed_since_tie`, its review state, and the
-// version it last changed in - so the reads that answer a decision answer the same values:
+// one reader of what every read of a decision answers about it - its words, their text sum in the
+// grammar their render wrote (TextSum), the spec nodes it shaped with each link's `stale` and
+// `changed_since_tie`, its review state, and the version it last changed in - so the reads that
+// answer a decision answer the same values:
 //
 //   - the Decisions read's `entries` (api's getIssueDecisions), which takes each member below from
 //     here and adds what only an entry carries;
 //   - the Keep (api's keepDecision), which compares the posted `text_sha256` with TextSum of the
-//     words this package reads, so a Keep holds the sum the read served;
+//     words this package reads and their grammar, so a Keep holds the sum the read served;
 //   - the Decisions read's old `decisions` member once it answers from the store;
 //   - the tree read a later change adds, which calls Decisions for each decision node it draws.
 //
@@ -23,6 +24,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"strings"
 	"time"
@@ -42,14 +44,29 @@ import (
 // {graphstore.KindAsk, "<ask id>"}.
 type Node struct{ Kind, ID string }
 
-// TextSum is a decision's text sum: the sha256, in hex, of its words. A Keep records it as the
-// node's kept_text_sum and posts it back as `text_sha256`, and an agent's decision waits for review
-// until a Keep's sum is its sum as it stands. It is the one sum of a decision's text: this
-// package's reads, the Keep and the tree read a later change adds all call it.
-func TextSum(text string) string {
-	sum := sha256.Sum256([]byte(text))
-	return hex.EncodeToString(sum[:])
+// TextSum is the decision equality checksum used by this package's reads, Keep, docs' heading
+// sections and converted Keeps. math names the grammar the render of text used.
+// A Keep records the checksum as kept_text_sum and posts it back as text_sha256; the decision
+// waits for review unless its current checksum matches the Keep.
+//
+// The effective grammar is pmdoc.GrammarOf(text, math). Base-grammar words and dollar-free words
+// retain sha256(text), so existing base Keeps remain valid. Dollar-bearing words in the math
+// grammar instead hash mathTextSumDomain followed by text: equal bytes read as text and as a
+// formula must not share a Keep. Both checksums are 64 hex digits, served by readers and posted
+// back unchanged by clients.
+func TextSum(text string, math bool) string {
+	hash := sha256.New()
+	if pmdoc.GrammarOf(text, math) {
+		_, _ = io.WriteString(hash, mathTextSumDomain)
+	}
+	_, _ = io.WriteString(hash, text)
+	var sum [sha256.Size]byte
+	return hex.EncodeToString(hash.Sum(sum[:0]))
 }
+
+// mathTextSumDomain opens what TextSum hashes for words the math grammar wrote that hold a `$`, so
+// their sum is another than the sum of the same bytes in the base grammar.
+const mathTextSumDomain = "math\x00"
 
 // Decisions answers each of nodes the store holds as a decision, in displaymodel.Decision's shape and in
 // the order of nodes, reading for the person or session who: every statement binds the
@@ -66,14 +83,15 @@ func TextSum(text string) string {
 //
 // Each decision answers:
 //
-//   - Text, its words, and TextSHA256, their sum (TextSum). An agent's words are the decision's
-//     own (refs.DecisionWords), read off the block's text as the block index recorded it last
-//     (document_block_texts), so a reading it closes with is none of them. A decision whose
-//     document owes its block index is read off the document's newest version, whose markdown
-//     holds it as it stands (walker.changed). TextMath is the grammar the render of those words
-//     wrote (renderedWords), which a reader draws them in. A person's words are the ask's
-//     question, from its row, authored text with no TextMath: the answer is the ask node's, and
-//     no other field restates it.
+//   - Text, its words, and TextSHA256, their sum in the grammar TextMath names (TextSum). An
+//     agent's words are the decision's own (refs.DecisionWords), read off the block's text as the
+//     block index recorded it last (document_block_texts), so a reading it closes with is none of
+//     them. A decision whose document owes its block index is read off the document's newest
+//     version, whose markdown holds it as it stands (walker.changed). TextMath is the grammar the
+//     render of those words wrote (renderedWords), which a reader draws them in and their sum
+//     holds, so the same bytes kept as text do not stay kept as a formula. A person's words are
+//     the ask's question, from its row, authored text with no TextMath, summed in the base
+//     grammar: the answer is the ask node's, and no other field restates it.
 //   - Kind, `person` for an ask and `agent` for a `decision` block, the node's shape whoever
 //     decided it; Heading, the ask's question or the decision's first paragraph; Ref, the node's
 //     own address; Asks, the ask an agent's decision settles (from_ask) or the ask itself; Unsure,
@@ -578,7 +596,7 @@ func (node heldNode) decision(ctx context.Context, versions *walker, facts []fac
 		decision.ChangedVersion, decision.ChangedAt = changed.version, changed.at
 		basis.words, basis.held = changed.words, changed.block != nil
 	}
-	decision.TextSHA256 = TextSum(decision.Text)
+	decision.TextSHA256 = TextSum(decision.Text, decision.TextMath)
 	var kept, decider *fact
 	keptSum, keptSumHeld := "", false
 	for index, held := range facts {

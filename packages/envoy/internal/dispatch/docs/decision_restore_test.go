@@ -833,13 +833,13 @@ func TestTheConversionCarriesAKeepOfASectionAnotherRendererVersionSpelled(t *tes
 				t.Fatalf("store version %d in another spelling of its loose list: %v", number, err)
 			}
 			kept := strings.Replace(section.Text, list, respelledList, 1)
-			if decisionread.TextSum(kept) == section.TextSHA256 {
+			if decisionread.TextSum(kept, false) == section.TextSHA256 {
 				t.Fatalf("the kept text %q sums as the section does now: the Keep must hold another sum", kept)
 			}
 			if _, err := issue.database.Pool.Exec(ctx, `
 				insert into decision_keeps (artifact_id, block_id, text_sha256, changed_version, kept_by)
 				values ($1::uuid, $2, $3, $4, 'alice')
-			`, decisions, heading, decisionread.TextSum(kept), number); err != nil {
+			`, decisions, heading, decisionread.TextSum(kept, false), number); err != nil {
 				t.Fatalf("write alice's Keep of %s: %v", heading, err)
 			}
 

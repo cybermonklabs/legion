@@ -513,3 +513,66 @@ func TestAnEditsTableCellsTakeTheAlignmentTheirMarkdownReadsBackWith(t *testing.
 		t.Errorf("excused %+v, want only the old alignment %+v", verdict.Excused, want)
 	}
 }
+
+// The base reading of the display formula's list-shaped source changes the block count. It
+// must not hide the old cell-alignment mismatch from the previous read or invent new mismatches
+// in the after read. Both sides use their writer's grammar, not this build's input grammar.
+func TestStoredReadBackUsesEachRenderingGrammarOnANonCreatingBuild(t *testing.T) {
+	// Not parallel: the expected input grammar is the process-wide non-creating one.
+	before, err := ParseRendered("$$\n- y\n$$\n\n| h |\n| :- |\n| old |\n| kept |\n\n- [ ] Done\n\nPay $y$ now.\n\nBody.\n", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	EnsureBlockIDs(before)
+	cell := before.Children[1].Children[2].Children[0]
+	attrs := cell.Attrs.Core.(TableCellAttrs)
+	attrs.Alignment = Some("center")
+	cell.Attrs.Core = attrs
+	previous, previousMath, err := RenderWritingMath(before)
+	if err != nil || !previousMath {
+		t.Fatalf("the previous rendering is %q in math %t (%v)", previous, previousMath, err)
+	}
+	after := cloneNode(before)
+	after.Children[4].Children = []*Node{{Type: "text", Text: "Changed."}}
+	markdown, afterMath, err := RenderWritingMath(after)
+	if err != nil || !afterMath {
+		t.Fatalf("the after rendering is %q in math %t (%v)", markdown, afterMath, err)
+	}
+	for _, row := range []struct {
+		name                    string
+		previousMath, afterMath bool
+		refused                 bool
+	}{
+		{"both writer grammars", previousMath, afterMath, false},
+		{"previous in the input grammar", false, afterMath, true},
+		{"after in the input grammar", previousMath, false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			verdict, err := RefuseMisreadStored(before, previous, row.previousMath, after, markdown, row.afterMath)
+			if err != nil || (verdict.Refusal != nil) != row.refused {
+				t.Fatalf("stored-text verdict=%+v error=%v, want refusal %t", verdict, err, row.refused)
+			}
+			if !row.refused && !slices.Equal(verdict.Excused, []StoredMisread{{Block: cell.ID(), Kind: "table_cell alignment"}}) {
+				t.Fatalf("the accepted edit excused %+v, want only the old cell alignment", verdict.Excused)
+			}
+		})
+	}
+	t.Run("a new misread", func(t *testing.T) {
+		damaged := cloneNode(after)
+		item := damaged.Children[2].Children[0]
+		item.Children[0].Children = nil
+		markdown, math, err := RenderWritingMath(damaged)
+		if err != nil {
+			t.Fatal(err)
+		}
+		verdict, err := RefuseMisreadStored(before, previous, previousMath, damaged, markdown, math)
+		if err != nil || verdict.Refusal == nil || verdict.Block != item.ID() {
+			t.Fatalf("the new task mismatch gave %+v, %v, want refusal of %s", verdict, err, item.ID())
+		}
+	})
+	t.Run("a math-holding block read alone", func(t *testing.T) {
+		if back := ReadBackBlock(before.Children[0]); back.Read != nil || back.Shape != nil {
+			t.Fatalf("the formula's block read back as %+v, want its own shape", back)
+		}
+	})
+}

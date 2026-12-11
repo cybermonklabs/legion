@@ -406,8 +406,8 @@ func TestDecisionReadUsesEachStoredVersionsGrammar(t *testing.T) {
 	}
 }
 
-// Equal word bytes in two render grammars do not move a decision's change back to the text
-// version. The dollar-free control still dates through the grammar change.
+// Equal word bytes in two render grammars change a decision's checksum and do not move its
+// changed version back to the text version. Dollar-free words retain both their checksum and date.
 func TestDecisionReadDatesEqualWordBytesByTheirRenderGrammar(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -418,6 +418,12 @@ func TestDecisionReadDatesEqualWordBytesByTheirRenderGrammar(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := latestVersionNumber(t, issue.service, issue.spec)
+	refKey := issue.refKey(issue.spec)
+	nodes := []decisionread.Node{{Kind: refs.BlockNodeKind, ID: refKey + "#d1"}, {Kind: refs.BlockNodeKind, ID: refKey + "#d2"}}
+	earlier, err := decisionread.Decisions(ctx, issue.database.Pool, model.Actor{Kind: "user", ID: "alice"}, nodes)
+	if err != nil || len(earlier) != 2 {
+		t.Fatalf("read the base-grammar decisions: %+v, %v", earlier, err)
+	}
 	var latest int
 	if err := issue.database.Pool.QueryRow(ctx, `
 		insert into artifact_versions (artifact_id, number, markdown, renderer_version, authors)
@@ -427,15 +433,17 @@ func TestDecisionReadDatesEqualWordBytesByTheirRenderGrammar(t *testing.T) {
 	`, issue.spec).Scan(&latest); err != nil {
 		t.Fatal(err)
 	}
-	refKey := issue.refKey(issue.spec)
-	read, err := decisionread.Decisions(ctx, issue.database.Pool, model.Actor{Kind: "user", ID: "alice"},
-		[]decisionread.Node{{Kind: refs.BlockNodeKind, ID: refKey + "#d1"}, {Kind: refs.BlockNodeKind, ID: refKey + "#d2"}})
+	read, err := decisionread.Decisions(ctx, issue.database.Pool, model.Actor{Kind: "user", ID: "alice"}, nodes)
 	if err != nil || len(read) != 2 {
 		t.Fatalf("read the decisions across the grammar change: %+v, %v", read, err)
 	}
 	for index, want := range []int{latest, before} {
 		if read[index].ChangedVersion != want {
 			t.Errorf("decision %s changed in version %d, want %d", read[index].BlockID, read[index].ChangedVersion, want)
+		}
+		if read[index].Text != earlier[index].Text || (read[index].TextSHA256 == earlier[index].TextSHA256) != (index == 1) {
+			t.Errorf("decision %s changed words or kept the wrong checksum: before %q summed %s, after %q summed %s",
+				read[index].BlockID, earlier[index].Text, earlier[index].TextSHA256, read[index].Text, read[index].TextSHA256)
 		}
 	}
 }

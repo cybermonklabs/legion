@@ -252,7 +252,7 @@ func TestTheOldDecisionsMembersAnswerFromTheStore(t *testing.T) {
 					when, decision.Ref, asJSON(t, decision.Links), spec.address("r1"))
 			}
 		}
-		if !agent.WaitingReview || person.WaitingReview || agent.TextSHA256 != decisionread.TextSum(agent.Text) {
+		if !agent.WaitingReview || person.WaitingReview || agent.TextSHA256 != decisionread.TextSum(agent.Text, agent.TextMath) {
 			t.Errorf("%s the decision waits %t and the answered ask %t, want true and false, and the decision's sum is its words'",
 				when, agent.WaitingReview, person.WaitingReview)
 		}
@@ -407,9 +407,9 @@ func TestAHeadingOfAStandingDecisionsDocumentIsKeptUntilItIsRetired(t *testing.T
 		}
 		return count
 	}
-	sum := decisionread.TextSum("## Transport\n\nHTTP it is.")
+	sum := decisionread.TextSum("## Transport\n\nHTTP it is.", false)
 
-	changed := dispatchRequest(t, handler, http.MethodPost, keepPath(transport), map[string]any{"text_sha256": decisionread.TextSum("## Transport\n\nHTTP/2 it is.")}, "alice")
+	changed := dispatchRequest(t, handler, http.MethodPost, keepPath(transport), map[string]any{"text_sha256": decisionread.TextSum("## Transport\n\nHTTP/2 it is.", false)}, "alice")
 	if changed.Code != http.StatusConflict || !strings.Contains(changed.Body.String(), "DECISION_CHANGED") || keeps() != 0 {
 		t.Fatalf("a Keep of words the section does not hold: status=%d body=%s, %d Keeps; want 409 DECISION_CHANGED and none written",
 			changed.Code, changed.Body.String(), keeps())

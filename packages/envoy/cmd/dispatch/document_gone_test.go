@@ -289,7 +289,7 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 
 	// A person keeps a heading of the document, as the release before keeps it.
 	linkedHeadingID, linkedSection := headingSection(t, held, decisions, linkedHeading, linkedBody)
-	if kept := keepAnswer(t, held, decisions, linkedHeadingID, decisionread.TextSum(linkedSection)); kept.status != http.StatusOK {
+	if kept := keepAnswer(t, held, decisions, linkedHeadingID, decisionread.TextSum(linkedSection, false)); kept.status != http.StatusOK {
 		t.Fatalf("a Keep of the heading %q answered %s, want 200", linkedHeading, kept)
 	}
 	var keeps int
@@ -417,14 +417,14 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 					*entry.KeptTextSum, entry.TextSHA256)
 			}
 			t.Logf("the decision node of the kept section carries %s's Keep at kept_text_sum %s, its own text sum (the heading was kept at %s)",
-				*entry.KeptBy, *entry.KeptTextSum, decisionread.TextSum(linkedSection))
+				*entry.KeptBy, *entry.KeptTextSum, decisionread.TextSum(linkedSection, false))
 			keptNodeBlock, keptNodeDocument, keptNodeSum = entry.Document.BlockID, entry.Document.ArtifactID, entry.TextSHA256
 		}
 	}
 	if agentEntries != 2 || keptNodeBlock == "" {
 		t.Fatalf("after the conversion the Decisions read answers %d decision nodes and the kept one at %q, want the two sections as nodes", agentEntries, keptNodeBlock)
 	}
-	if retiredKeep := keepAnswer(t, current, decisions, linkedHeadingID, decisionread.TextSum(linkedSection)); retiredKeep.status != http.StatusNotFound || retiredKeep.code() != "TARGET_NOT_FOUND" {
+	if retiredKeep := keepAnswer(t, current, decisions, linkedHeadingID, decisionread.TextSum(linkedSection, false)); retiredKeep.status != http.StatusNotFound || retiredKeep.code() != "TARGET_NOT_FOUND" {
 		t.Fatalf("a Keep on a heading of the retired document answered %s, want 404 TARGET_NOT_FOUND", retiredKeep)
 	}
 	if nodeKeep := keepAnswer(t, current, keptNodeDocument, keptNodeBlock, keptNodeSum); nodeKeep.status != http.StatusOK {

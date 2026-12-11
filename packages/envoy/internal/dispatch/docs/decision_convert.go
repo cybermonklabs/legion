@@ -685,18 +685,19 @@ func (r *issueRestore) sectionAuthors(ctx context.Context, sections []decisionSe
 // sectionKeeps is each standing Keep a person recorded on a heading of the decisions document
 // (decision_keeps, which Keep writes for such a heading until the document is retired, F3), by
 // heading block id, with whether the sum it recorded is the section's text sum as it stands: the
-// sum the release before's Decisions read served, over the section's markdown from its heading to
-// its last block (decisionread.TextSum), which the Keep posts back. A sum names bytes, and the
-// same bytes holding a `$` can be two texts in the two grammars (`$y$` is a formula in one and text
-// in the other), so a sum matches by itself only where the version the Keep names (changed_version,
-// whose renderer version stamp is read beside the Keep: pmdoc.StampReadsMath) and the grammar this
-// build writes the document in (pmdoc.WritesMath) do not read the section's text apart
-// (pmdoc.ReadsApart): where they are one grammar, or the text holds no `$`. A Keep recorded before
-// a renderer change sums the section in its renderer's spelling, so a Keep whose sum is not the
-// section's as it stands, or whose version's grammar reads the text apart, matches too where the
-// version it names holds that text in another renderer version's or grammar's spelling
-// (keptAcrossRenderers). Each carries the actor of the newest decision.kept the issue holds for its
-// heading, the event Keep appended in the transaction that wrote the row (sectionKeep.keeper).
+// sum DecisionHeading serves, over the section's markdown from its heading to its last block in
+// the grammar this build writes the document in (decisionread.TextSum of that text and
+// pmdoc.WritesMath), which the Keep posts back. The sum holds the grammar the reader's rendering
+// wrote the kept words in, so the same bytes holding a `$` read in the two grammars (`$y$` is a
+// formula in one and text in the other) are two sums, and a sum matches by itself. The renderer
+// version stamp of the version the Keep names (changed_version) is not that grammar: a build that
+// creates no math renders the text dollars of a version a math renderer stamped in the base
+// grammar, and a Keep of `$y$` read so must not match formula y written in the same bytes. A Keep
+// recorded before a renderer change sums the section in its renderer's spelling, so a Keep whose
+// sum is not the section's as it stands matches too where the version it names holds that text in
+// another renderer version's or grammar's spelling (keptAcrossRenderers). Each carries the actor
+// of the newest decision.kept the issue holds for its heading, the event Keep appended in the
+// transaction that wrote the row (sectionKeep.keeper).
 //
 // kept for one release: decisions-step
 func (r *issueRestore) sectionKeeps(ctx context.Context, tree *pmdoc.Node, sections []decisionSection) (map[string]*sectionKeep, error) {
@@ -759,7 +760,7 @@ func (r *issueRestore) sectionKeeps(ctx context.Context, tree *pmdoc.Node, secti
 			continue
 		}
 		text, found := sectionText(markdown, ranges, section.blockIDs())
-		matches := found && decisionread.TextSum(text) == keep.sum && !pmdoc.ReadsApart(text, pmdoc.StampReadsMath(keep.stamp), math)
+		matches := found && decisionread.TextSum(text, math) == keep.sum
 		converted := &sectionKeep{keptBy: keep.keptBy, keeper: keep.keeper, keptAt: keep.keptAt, matches: matches}
 		keeps[section.headingID()] = converted
 		if found && !matches {
@@ -774,12 +775,12 @@ func (r *issueRestore) sectionKeeps(ctx context.Context, tree *pmdoc.Node, secti
 	return keeps, nil
 }
 
-// keptElsewhere is a Keep of a section whose recorded sum is not the section's as it stands, or
-// names a version whose grammar reads the section's text apart from this build's
-// (pmdoc.ReadsApart): the Keep the conversion carries (keep), where the section's heading starts
-// in this build's rendering of the document, the section's text there, and the sum and version the
-// Keep recorded (decision_keeps.text_sha256 and changed_version), with that version's renderer
-// version stamp (nil for none, and for a version the document no longer has).
+// keptElsewhere is a Keep of a section whose recorded sum is not the section's as it stands, in
+// the grammar this build writes the document in (decisionread.TextSum): the Keep the conversion
+// carries (keep), where the section's heading starts in this build's rendering of the document,
+// the section's text there, and the sum and version the Keep recorded (decision_keeps.text_sha256
+// and changed_version), with that version's renderer version stamp (nil for none, and for a
+// version the document no longer has).
 //
 // kept for one release: decisions-step
 type keptElsewhere struct {
@@ -801,10 +802,11 @@ type keptElsewhere struct {
 // leaves the same bytes another text. Such a Keep matches where another renderer version stored the
 // version it names, or none stamped it (pmdoc.OtherRenderer), or that version is of the other
 // grammar than markdown (pmdoc.StampReadsMath against math), that version's text of the section
-// (decisionCuts by its stamp, named by its sectionKey) has the Keep's sum, which makes it the text
-// the Keep agreed with, that text stood alone there and the section's text stands alone now
-// (decisionCut.alone), and this build reads that text as the section's text now, both alone, each
-// in its own grammar (pmdoc.FragmentReadsAs). markdown is this build's rendering of the document,
+// (decisionCuts by its stamp, named by its sectionKey) has the Keep's sum, read in that version's
+// grammar (decisionread.TextSum), which makes it the text the Keep agreed with, that text stood
+// alone there and the section's text stands alone now (decisionCut.alone), and this build reads
+// that text as the section's text now, both alone, each in its own grammar
+// (pmdoc.FragmentReadsAs). markdown is this build's rendering of the document,
 // written in the math grammar where math says so, which the section's key and whether it stands
 // alone now are read from by the same cut; a section that has no cut there matches by its sum
 // alone. A version the parser refuses, one that holds no such text - the heading changed since, or

@@ -166,6 +166,75 @@ func TestAnEditBesideABlockThatAlreadyReadsBackOtherwiseIsStoredAndLogsTheBlock(
 	}
 }
 
+// The formula's list-shaped source makes an input-grammar read misalign the following table.
+// Its old cell-alignment mismatch must still be excused, while a newly emptied task is refused.
+// Replacing a plain block with another held display formula also reads that block back alone.
+func TestAnEditBesideExistingMathUsesBothStoredReadGrammars(t *testing.T) {
+	// Not parallel: seedHoldingMath temporarily enables process-wide staged creation.
+	for _, conditional := range []bool{false, true} {
+		t.Run(fmt.Sprintf("conditional=%t", conditional), func(t *testing.T) {
+			const markdown = "$$\n- y\n$$\n\n| h |\n| :- |\n| old |\n| kept |\n\n- [ ] Done\n\nPay $y$ now.\n\nBody.\n"
+			service, artifactID := seedHoldingMath(t, markdown)
+			snapshotAndCommitVersion(t, service, artifactID, model.Actor{Kind: "user", ID: "alice"})
+			editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+				cell := tree.Children[1].Children[2].Children[0]
+				attrs := cell.Attrs.Core.(pmdoc.TableCellAttrs)
+				attrs.Alignment = pmdoc.Some("center")
+				cell.Attrs.Core = attrs
+				return tree
+			})
+			precondition := func() *model.EditPrecondition {
+				if conditional {
+					return liveDocumentToken(t, service, artifactID)
+				}
+				return nil
+			}
+			before, storedBefore := documentText(t, service, artifactID), latestVersionMarkdown(t, service, artifactID)
+			_, err := joinedApplyOps(service, artifactID,
+				[]model.EditOp{{Op: "replace", Find: "Done", With: ""}}, editingSession, precondition())
+			var invalid *ErrInvalidOp
+			if !errors.As(err, &invalid) || invalid.Field != "with" ||
+				!strings.Contains(err.Error(), "a task item reads back as a plain list item") {
+				t.Fatalf("the new misread returned %v, want the emptied task refused", err)
+			}
+			if now := documentText(t, service, artifactID); now != before {
+				t.Fatalf("the refused edit changed the document from %q to %q", before, now)
+			}
+			if now := latestVersionMarkdown(t, service, artifactID); now != storedBefore {
+				t.Fatalf("the refused edit changed stored bytes from %q to %q", storedBefore, now)
+			}
+			outcome, err := joinedApplyOps(service, artifactID,
+				[]model.EditOp{{Op: "replace", Find: "Body.", With: "Changed."}}, editingSession, precondition())
+			if err != nil || !outcome.Changed {
+				t.Fatalf("the edit beside existing math and the old misread returned %+v, %v, want it stored", outcome, err)
+			}
+			want := strings.Replace(before, "Body.", "Changed.", 1)
+			if now := documentText(t, service, artifactID); now != want {
+				t.Fatalf("the accepted edit wrote %q, want %q", now, want)
+			}
+			cell := liveTree(t, service, artifactID).Children[1].Children[2].Children[0]
+			if alignment := cell.Attrs.Core.(pmdoc.TableCellAttrs).Alignment.Value(); alignment != "center" {
+				t.Fatalf("the untouched cell's alignment became %q, want its old center alignment", alignment)
+			}
+			// The document holds math_block already. This writes no new element kind, but
+			// checks the new block's own read-back on the non-creating build.
+			outcome, err = joinedApplyOps(service, artifactID,
+				[]model.EditOp{{Op: "replace", Find: "Changed.", With: "$$\nz\n$$"}}, editingSession, precondition())
+			if err != nil || !outcome.Changed {
+				t.Fatalf("replacing the plain paragraph with a held display formula returned %+v, %v", outcome, err)
+			}
+			want = strings.Replace(want, "Changed.", "$$\nz\n$$", 1)
+			if now := documentText(t, service, artifactID); now != want {
+				t.Fatalf("the formula replacement wrote %q, want %q", now, want)
+			}
+			snapshotAndCommitVersion(t, service, artifactID, model.Actor{Kind: "user", ID: "alice"})
+			if now := latestVersionMarkdown(t, service, artifactID); now != want {
+				t.Fatalf("the successful edits stored %q, want %q", now, want)
+			}
+		})
+	}
+}
+
 // A text the parser refuses still tells which of its blocks already read back otherwise: the old
 // differences outside its refused blocks are read with those blocks set aside. So deleting an old
 // block-HTML paragraph, the only refused block or one of two, beside an item whose spread a

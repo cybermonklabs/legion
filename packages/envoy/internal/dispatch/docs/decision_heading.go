@@ -5,14 +5,16 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // HeadingDecision is a section of an issue's decisions document, read on its heading block for
 // a Keep. Text is the section's markdown, from its heading
-// to its last block. TextSHA256 is the sum of that text (decisionread.TextSum): the sum the
-// release before's Decisions read served, and the sum the conversion compares a Keep with
+// to its last block. TextSHA256 is the sum of that text in the grammar this build's rendering of
+// the document wrote it in (decisionread.TextSum): the sum the release before's Decisions read
+// served for words in the base grammar, and the sum the conversion compares a Keep with
 // (issueRestore.sectionKeeps). ChangedVersion is the greatest version the block index recorded
 // for one of the section's blocks, as that read gave it. DecisionHeading alone answers it.
 //
@@ -69,9 +71,12 @@ func (s *Service) DecisionHeading(ctx context.Context, q store.Queryer, artifact
 	if !found {
 		return HeadingDecision{}, false, nil
 	}
+	// Only text holding a `$` reads apart in the two grammars, so only its sum needs the walk that
+	// tells which grammar the rendering was written in.
+	math := !pmdoc.ReadsAlikeInEitherGrammar(text) && pmdoc.WritesMath(tree)
 	return HeadingDecision{
 		Text:           text,
-		TextSHA256:     decisionread.TextSum(text),
+		TextSHA256:     decisionread.TextSum(text, math),
 		ChangedVersion: sectionChangedVersion(changes, ids),
 	}, true, nil
 }
