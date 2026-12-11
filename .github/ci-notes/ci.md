@@ -2686,10 +2686,11 @@ Each job of dispatch-browser.yaml carries its own limit.
 
 The same rule as the docs job's: a caller that declares no `permissions:` hands the
 called workflow the default GITHUB_TOKEN permissions rather than this file's block, so
-dispatch-browser and dispatch-browser-pr each declare the same three.
+dispatch-browser and dispatch-browser-pr each declare the same four, the `bazel-cache` block.
 `contents: read` is every job of dispatch-browser.yaml's checkout; `actions: read` is the
-merge job's `gh api .../actions/runs/<id>/jobs` read of this run's jobs, and `checks: write`
-that job's last step, the ci-ok report.
+merge job's `gh api .../actions/runs/<id>/jobs` read of this run's jobs, `checks: write`
+that job's last step, the ci-ok report, and `id-token: write` the Bazel jobs' sign-in to the
+remote cache's role (.github/ci-notes/ci-caches.md#the-remote-cache).
 
 ## What the lane input reads
 

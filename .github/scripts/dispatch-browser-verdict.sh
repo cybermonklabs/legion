@@ -18,10 +18,11 @@
 # on, by job name.
 #
 # The dashboard result is read apart, and `success` is the only one it admits, an empty argument
-# included. The jobs that run rows serve what that job built, and it carries no `if:`, so it runs
-# in every call of this workflow and on every lane: a `skipped` there is a producer that did not
-# run, which leaves every one of those jobs skipped as well, and the six results below read a
-# lane that ran nothing exactly as they read a lane whose jobs the lane's own `if:` held back.
+# included. The jobs that run rows serve what that job built, and its `if:` admits every unit
+# whose job needs that build, so it runs in every call in which this script runs: a `skipped`
+# there is a producer that did not run, which leaves every one of those jobs skipped as well,
+# and the six results below read a lane that ran nothing exactly as they read a lane whose jobs
+# the lane's own `if:` held back.
 # The alone, two-process and visual jobs skip on the lanes that do not run them; modelled jobs
 # also skip when their Bazel unit was not selected.
 #
