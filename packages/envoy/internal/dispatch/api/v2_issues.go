@@ -181,7 +181,8 @@ var issueListText = fmt.Sprintf("status=, repeatable, keeps the issues standing 
 	"{tasks, children}, tasks and children each null when it has none. limit 1 to %d (default %d) and "+
 	"offset; total counting every issue the filters match. "+
 	"Without status, or with only blank status values, every status matches. "+
-	"A malformed or repeated limit or offset is 400 INVALID_QUERY. Invalid priority values are 400 INVALID_PRIORITY. "+
+	"A malformed or repeated limit, or one outside those bounds, is 400 INVALID_LIMIT, and a malformed, repeated or "+
+	"negative offset is 400 INVALID_OFFSET. Invalid priority values are 400 INVALID_PRIORITY. "+
 	"An unknown or non-live advances ID matches nothing. A blank advances value is 400 INVALID_ADVANCES. "+
 	"Use advances=none with in_progress, testing, needs_review and retro for the full first priorities fault list. "+
 	"Use advances=any&own=true with backlog and icebox for the full second list. "+
