@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { openStore } from '../store';
 import { GithubRestBudgetError } from './github-rest';
+import { ciIntervals } from './settlement';
 import { readStatusHistory, cachedStatusHistory } from './github-status';
 
 test('reads every linked status page in chronological order with the repository selected', async () => {
@@ -107,4 +108,17 @@ test('a latest GraphQL context mismatch is an unreadable refresh', async () => {
 test('preserves a shared REST budget stop for the caller', async () => {
   const error=new GithubRestBudgetError('example',4999,'2026-12-11T03:00:00Z');
   await expect(readStatusHistory('example/app','abc',async () => {throw error;})).rejects.toBe(error);
+});
+
+test('a new pending status on a current head reopens CI', async () => {
+  const db=openStore(':memory:');
+  let reads=0;
+  const execute=async () => ({headers:{},body:++reads === 1 ? [{context:'ci',state:'success',created_at:'2026-12-10T01:00:00Z'}] : [{context:'ci',state:'pending',created_at:'2026-12-10T02:00:00Z'},{context:'ci',state:'success',created_at:'2026-12-10T01:00:00Z'}]});
+  const first=await cachedStatusHistory(db,'example/app','abc',true,execute);
+  const second=await cachedStatusHistory(db,'example/app','abc',true,execute);
+  const head={pushedAt:'2026-12-10T00:00:00Z',nextPushAt:null,clockEnd:'2026-12-10T03:00:00Z',readAt:'2026-12-10T03:00:00Z',runs:[],attempts:[]};
+  const convert=(rows:typeof first.statuses) => rows?.map(row => ({context:row.context,state:row.state,createdAt:row.created_at})) ?? null;
+  expect(ciIntervals({...head,statuses:convert(first.statuses)})).toEqual([]);
+  expect(ciIntervals({...head,statuses:convert(second.statuses)})).toEqual([{from:'2026-12-10T02:00:00.000Z',to:'2026-12-10T03:00:00.000Z',state:'pending',reason:'commit status pending'}]);
+  db.close();
 });
