@@ -161,10 +161,10 @@ func jsonLine(line []phase.Phase) []any {
 }
 
 // The conflict rule's line at a phase entry, which reads no merge-state answer, no rules, no green
-// contexts and no reviewer, leaves each of them out, and so does it every value the record and
-// the walk hold none of: the task of a walk with no task id, the hold, the base, the checked head,
-// the conflict state and the place. The lists the rule reads are written [] where empty, the bools
-// false, and an empty answer is "none".
+// contexts and no reviewer, leaves each of them out, and so does it every value the scope, the
+// record and the walk hold none of: the task of a scope that names none, the hold, the base, the
+// checked head, the conflict state and the place. The lists the rule reads are written [] where
+// empty, the bools false, and an empty answer is "none".
 func TestAConflictRuleLineAtAPhaseEntryLeavesOutWhatTheEntryDidNotRead(t *testing.T) {
 	t.Parallel()
 	line := renderedAs(t, ConflictRuleLine, conflictRuleAttrs(conflictRuleInputs{site: conflictSitePhaseEntry,
@@ -196,7 +196,7 @@ func TestAConflictRuleLineAtAMergeStateReadNamesEveryInputAsAnObject(t *testing.
 		MergeForward: &record.MergeForward{Head: headOne, Base: "main", Phase: phase.Reviewing, Why: record.ConflictRequiresCurrent,
 			AskedAt: asked, SentLaunch: 3},
 		StateReadAt: stated}
-	line := renderedAs(t, ConflictRuleLine, conflictRuleAttrs(conflictRuleInputs{site: conflictSiteMergeStateRead,
+	line := renderedAs(t, ConflictRuleLine, conflictRuleAttrs(conflictRuleInputs{site: conflictSiteMergeStateRead, task: "a",
 		issue: record.Issue{Key: "LEGION-208", Tree: "LEGION-1", Project: "LEGION", Phase: phase.Held, Generation: 2,
 			Hold: &record.Hold{From: phase.Testing, Reason: record.HoldForChildren}},
 		walk: Walk{Task: "a", Line: []phase.Phase{phase.Implementing, phase.Testing, phase.Reviewing},
@@ -283,7 +283,7 @@ func TestAPhaseEntryConflictLineNamesOnlyWhatTheWriteFound(t *testing.T) {
 // names the phase it left, the merger's entry the move's start raised, at the moment the move took,
 // and the conflict the record holds, while the merge forward is asked only after it, by the entry's
 // own evaluation (site phase-entry), which reads no answer, no rules, no green and no reviewer. The
-// run has no plan rows, so the line names no task and no place.
+// run has no plan rows, so neither line names a task, and the phase entry's names no place.
 func TestAMoveIntoMergingLogsItsConflictStateAtTheMoveLinesMoment(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Retro, "retro", settledGreen("lint"))
@@ -308,7 +308,7 @@ func TestAMoveIntoMergingLogsItsConflictStateAtTheMoveLinesMoment(t *testing.T) 
 		"read":  map[string]any{"head": conflictHead, "base": "main"},
 		"rules": map[string]any{"required": []any{"ci"}, "strict": false}, "green": []any{"lint"}, "conflictingHead": conflictHead,
 		"headChecks": "concluded", "checkedHead": conflictHead, "treeLingers": false, "why": "none"})
-	confirmed.wantMissing(t, "reviewer")
+	confirmed.wantMissing(t, "reviewer", "task")
 
 	logged.Reset()
 	completing := logging(2 * time.Minute)
@@ -341,7 +341,7 @@ func TestAMoveIntoMergingLogsItsConflictStateAtTheMoveLinesMoment(t *testing.T) 
 	}
 	rules[0].wantValues(t, map[string]any{"site": "phase-entry", "phase": "merging", "head": conflictHead, "base": "main",
 		"conflictingHead": conflictHead, "why": "merge-next"})
-	rules[0].wantMissing(t, "read", "rules", "green", "reviewer")
+	rules[0].wantMissing(t, "read", "rules", "green", "reviewer", "task")
 }
 
 // In reviewing the rule reads the reviewer's row, so the confirming read's line names it, an

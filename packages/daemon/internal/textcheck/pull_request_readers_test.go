@@ -121,6 +121,8 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestParentWaitsHoldsEveryPhaseStart"},
 	{file: "internal/workflow/cutover_merger_repair.go", fn: "Engine.cutoverStoppedMerger"}: {reads: []string{"MergePullRequestRow"}, class: theMerge, part: "P4",
 		test: "TestTheMergeOfAnIssueIsItsMergingTasksPullRequest"},
+	{file: "internal/workflow/decision_lines.go", fn: "Engine.logPhaseEntry"}: {reads: []string{"TaskPullRequestRows"}, class: eachTask, part: "the conflict decision lines",
+		test: "TestAnEnteredTaskWithNoPullRequestNamesNoneWhileAnotherTaskHasOne"},
 	{file: "internal/workflow/effects.go", fn: "phaseFinishedBy"}: {reads: []string{"MergePullRequestRow"}, class: theMerge, part: "P4",
 		test: "TestTheMergeOfAnIssueIsItsMergingTasksPullRequest"},
 	{file: "internal/workflow/effects.go", fn: "Engine.restart"}: {reads: []string{"scopePullRequestRow"}, class: itsScope, part: "INFRA-5910",

@@ -99,8 +99,12 @@ type reviewerView struct {
 type conflictRuleInputs struct {
 	site  string
 	issue record.Issue
-	walk  Walk
-	pr    *record.PullRequest
+	// task is the task whose pull request the evaluation read, as its scope names it
+	// (TaskScope.pullRequestTask): "" for a run with no plan rows, whose walk is today's line with
+	// no task of a plan, so the line names no task, as PhaseEntryConflictLine names none there.
+	task string
+	walk Walk
+	pr   *record.PullRequest
 	// read is the merge-state answer the evaluation read, nil at a phase entry, which reads none.
 	read *mergeStateAnswer
 	// rules is the base's rules passed to the rule, nil where none were.
@@ -117,12 +121,13 @@ type conflictRuleInputs struct {
 
 // conflictRuleAttrs is the attributes of ConflictRuleLine for in, in the line's order. The groups
 // it shares with PhaseEntryConflictLine (phaseEntryConflictAttrs) are written by one function
-// each, so the two lines name those values alike.
+// each, so the two lines name those values alike, and the task is the scope's task of the pull
+// request (in.task), not the walk's id, which names the task default for a run with no plan rows.
 func conflictRuleAttrs(in conflictRuleInputs) []any {
 	pr := in.pr
 	attrs := make([]any, 0, 30)
 	attrs = append(attrs, slog.String("site", in.site))
-	attrs = issueAttrs(attrs, in.issue, in.walk.Task)
+	attrs = issueAttrs(attrs, in.issue, in.task)
 	attrs = append(attrs, slog.String("phase", string(in.issue.Phase)))
 	attrs = holdAttrs(attrs, in.issue)
 	attrs = pullRequestAttrs(attrs, pr)
@@ -204,7 +209,7 @@ func phaseEntryConflictAttrs(in phaseEntryInputs, entered enteredEntry) []any {
 }
 
 // issueAttrs appends the issue's group of both lines: its project, key, tree and generation, and
-// the task, which a walk with no task id leaves out.
+// the task, left out where task is "", as it is for a run with no plan rows.
 func issueAttrs(attrs []any, issue record.Issue, task string) []any {
 	attrs = append(attrs, slog.String("project", issue.Project), slog.String("issue", issue.Key), slog.String("tree", issue.Tree),
 		slog.Uint64("generation", issue.Generation))

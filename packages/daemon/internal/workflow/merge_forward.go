@@ -177,7 +177,8 @@ func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, s TaskScope
 		// With no rules the decision never answers required-check-not-green, so the ask names no
 		// check.
 		why := classify.ConflictNeedsMerge(issue, w.Line, pr, nil, nil, nil)
-		if err := e.logConflictRule(ctx, tx, conflictRuleInputs{site: conflictSitePhaseEntry, issue: issue, walk: w, pr: pr, why: why}); err != nil {
+		if err := e.logConflictRule(ctx, tx, conflictRuleInputs{site: conflictSitePhaseEntry, issue: issue, task: s.pullRequestTask(), walk: w, pr: pr,
+			why: why}); err != nil {
 			return err
 		}
 		if why != "" {
