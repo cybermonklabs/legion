@@ -469,8 +469,9 @@ const checkTaskLead = "Production check of "
 // or graph records its fail at the merge commit where Dispatch names no deploy of its program, or
 // one that does not hold the merge: Dispatch then reads the check as not known (no_deploy,
 // deploy_not_merged), and the report carries the fail. It says nothing of a closed issue. Each
-// sentence the task writes itself holds at most 25 words and no semicolon: the bound does not hold
-// for what it quotes verbatim, the issue's title, a wake's detail or a failed read's diagnostic.
+// sentence the task writes itself holds at most 25 words and no semicolon: the bound does not
+// hold for what it quotes verbatim, the issue's title, a wake's detail or a failed read's
+// diagnostic.
 //
 // target is the merge production must carry and the after_merge result basis; "" keeps the
 // recorded merge. default_branch results still use the recorded merge. The production check's
