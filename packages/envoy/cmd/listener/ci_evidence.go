@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/webhook"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -40,6 +42,24 @@ type ciWebhookStore struct {
 	// bucket is not ready.
 	loop     *cistore.RevisionLoop
 	stopLoop context.CancelFunc
+}
+
+// registerCILegacyGuardGauges exposes the revision loop's durable guard counts only while its
+// watcher can serve them. The start publishes the loop after opening the evidence bucket.
+func registerCILegacyGuardGauges(met *metrics.Registry, loop *atomic.Pointer[cistore.RevisionLoop]) {
+	register := func(name, help string, value func(cistore.LegacyGuardStats) int64) {
+		met.NewOptionalGaugeFunc(name, help, func() (int64, bool) {
+			l := loop.Load()
+			if l == nil {
+				return 0, false
+			}
+			stats, ok := l.LegacyGuardStats()
+			return value(stats), ok
+		})
+	}
+	register("envoy_ci_legacy_guard_heads", "Heads waiting for a read to clear a legacy CI guard", func(s cistore.LegacyGuardStats) int64 { return s.Heads })
+	register("envoy_ci_legacy_guard_oldest_age_seconds", "Whole seconds since the oldest actionable legacy CI guard began, or zero when none remain", func(s cistore.LegacyGuardStats) int64 { return s.OldestAgeSeconds })
+	register("envoy_ci_legacy_guard_unreadable_heads", "Unreadable heads whose legacy CI guards remain until evidence expiry", func(s cistore.LegacyGuardStats) int64 { return s.UnreadableHeads })
 }
 
 // openCIWebhookStore opens the CI state store on client's connection and the evidence bucket on

@@ -226,46 +226,47 @@ func (seg *segmentCounts) noteMost(sending bool, owed uint8) {
 	}
 }
 
-// indexedValue is what the index reads of a value of a head's state: its kind and its ledger.
+// indexedValue is the ledger and guard telemetry the index reads without retaining evidence.
 type indexedValue struct {
-	Kind   string     `json:"kind"`
-	Ledger headLedger `json:"ledger"`
+	Kind                  string     `json:"kind"`
+	Ledger                headLedger `json:"ledger"`
+	LegacyGuardAt         int64      `json:"legacy_guard_at"`
+	LegacyGuardUnreadable bool       `json:"legacy_guard_unreadable"`
 }
 
 // decodeIndexed reads data, a value of a head's source key where source is set, else of its sending
 // key: the ledger of the transition that wrote it (a source series' own, or the sending state's it
 // carries where that is the later transition, each decompressed, inflateSource), or the receipt
 // where it is a series' expiry receipt.
-func decodeIndexed(source bool, data []byte) (headLedger, *expiredReceipt, error) {
+func decodeIndexed(source bool, data []byte) (indexedValue, *expiredReceipt, error) {
 	var sending []byte
 	if source {
 		var err error
 		if data, sending, _, err = inflateSource(data); err != nil {
-			return headLedger{}, nil, err
+			return indexedValue{}, nil, err
 		}
 	}
 	var value indexedValue
 	if err := json.Unmarshal(data, &value); err != nil {
-		return headLedger{}, nil, err
+		return indexedValue{}, nil, err
 	}
 	if source && value.Kind == receiptKind {
 		var receipt expiredReceipt
 		if err := json.Unmarshal(data, &receipt); err != nil {
-			return headLedger{}, nil, err
+			return indexedValue{}, nil, err
 		}
-		return headLedger{}, &receipt, nil
+		return indexedValue{}, &receipt, nil
 	}
-	own := value.Ledger
 	if sending != nil {
 		var sent indexedValue
 		if err := json.Unmarshal(sending, &sent); err != nil {
-			return headLedger{}, nil, err
+			return indexedValue{}, nil, err
 		}
-		if sent.Ledger.Series == own.Series && sent.Ledger.Transition > own.Transition {
-			own = sent.Ledger
+		if sent.Ledger.Series == value.Ledger.Series && sent.Ledger.Transition > value.Ledger.Transition {
+			value.Ledger = sent.Ledger
 		}
 	}
-	return own, nil, nil
+	return value, nil, nil
 }
 
 // applyHeadLocked takes one delivered value of a head's state into the index and the accounting. A
@@ -287,7 +288,7 @@ func (l *RevisionLoop) applyHeadLocked(entry kvwatch.Entry, key string, source b
 		}
 		return
 	}
-	own, receipt, err := decodeIndexed(source, entry.Value)
+	value, receipt, err := decodeIndexed(source, entry.Value)
 	if err != nil {
 		l.log.Warn("ci revisions index passed over a value", "key", entry.Key, "revision", entry.Revision, "error", err.Error())
 		return
@@ -296,6 +297,7 @@ func (l *RevisionLoop) applyHeadLocked(entry kvwatch.Entry, key string, source b
 		l.applyReceiptLocked(entry, row, head, receipt)
 		return
 	}
+	own := value.Ledger
 	if row == nil {
 		row = &revisionRow{head: head, read: l.read}
 		l.rows[key] = row
@@ -315,6 +317,9 @@ func (l *RevisionLoop) applyHeadLocked(entry kvwatch.Entry, key string, source b
 	}
 	if newest {
 		l.applyLedgerLocked(entry, row, own)
+	}
+	if source {
+		row.legacyGuardAt, row.legacyGuardUnreadable = value.LegacyGuardAt, value.LegacyGuardUnreadable
 	}
 	l.settleLocked(key, row)
 }
@@ -341,6 +346,7 @@ func (l *RevisionLoop) applyLedgerLocked(entry kvwatch.Entry, row *revisionRow, 
 		}
 		repo.owed -= int64(row.count)
 		row.series, row.seriesRev, row.transition, row.counts, row.count, row.expired = own.Series, entry.Revision, 0, ledgerCounts{}, 0, false
+		row.legacyGuardAt, row.legacyGuardUnreadable = 0, false
 	} else if own.Transition <= row.transition {
 		return
 	}
@@ -419,6 +425,7 @@ func (l *RevisionLoop) applyReceiptLocked(entry kvwatch.Entry, row *revisionRow,
 	repo.owed -= int64(row.count)
 	row.transition, row.counts, row.count, row.owed = receipt.Ledger.Transition, countsOf(receipt.Ledger), 0, [2]owedRange{}
 	row.expired, row.deadline, row.backstop = true, 0, 0
+	row.legacyGuardAt, row.legacyGuardUnreadable = 0, false
 	row.segment = l.acct.segment
 }
 

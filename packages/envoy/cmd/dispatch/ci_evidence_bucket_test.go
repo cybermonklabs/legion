@@ -119,6 +119,32 @@ func TestDispatchsCIWriterTakesTheEvidenceBucketOnceItIsMade(t *testing.T) {
 	}
 }
 
+func TestDispatchLogsItsFirstCleanEvidenceBucketBindOnce(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	client := dispatchEvidenceClient(t, uri)
+	streams, err := jetstream.New(client.Conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := cistore.EvidenceBucketConfig()
+	config.Replicas, config.MaxBytes = 1, 64<<20
+	if _, err := streams.CreateKeyValue(testwait.Context(t), config); err != nil {
+		t.Fatal(err)
+	}
+	logs := &logtest.Buffer{}
+	evidence := &ciEvidenceBucket{client: client, log: slog.New(slog.NewJSONHandler(logs, nil))}
+	for range 2 {
+		if !evidence.bind(time.Now()).Opened() {
+			t.Fatal("the clean evidence bucket did not bind")
+		}
+	}
+	lines := logs.Lines("dispatch: CI evidence bucket ready")
+	if strings.Count(lines, "\n") != 1 || !strings.Contains(lines, `"msg":"dispatch: CI evidence bucket ready"`) || !strings.Contains(lines, `"level":"INFO"`) {
+		t.Fatalf("two clean binds logged %q, want exactly one INFO startup line", lines)
+	}
+}
+
 func TestDispatchsEvidenceConnectionUsesItsPrivateReplyPrefix(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)

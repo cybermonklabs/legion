@@ -1511,8 +1511,10 @@ func main() {
 	// The CI summary loop runs only beside the GitHub webhook route (Phase 6b2), so only a listener
 	// that mounts it carries the gauge the loop sets.
 	var ciLegacyHeld *metrics.Gauge
+	var ciRevisionLoop atomic.Pointer[cistore.RevisionLoop]
 	if webhookCfg.GitHub != nil {
 		ciLegacyHeld = met.NewGauge("envoy_ci_legacy_records_held", "CI records a head-gated listener left unsettled that the summary loop's last pass held back")
+		registerCILegacyGuardGauges(met, &ciRevisionLoop)
 	}
 	registerListGauges(met, &v1Deps)
 
@@ -1661,6 +1663,9 @@ func main() {
 		logger.Info("CI store not opened: no GitHub webhook route, so this listener records and settles no checks")
 	}
 	ciStore := ci.ciStore()
+	if ci != nil {
+		ciRevisionLoop.Store(ci.loop)
+	}
 	// The one publisher every envelope goes out through: the webhook routes' deliveries and the CI
 	// summary loop's settlements alike, so a renamed repository's subscribers of the former name
 	// hear both. It is built here, over the open client, because it publishes through it, and it

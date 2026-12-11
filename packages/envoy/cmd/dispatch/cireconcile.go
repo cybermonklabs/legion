@@ -181,8 +181,8 @@ func (startup *startupState) ciEvidenceClient() (*bus.Client, error) {
 // once for each connection the client holds while it is ready. One that is not ready is looked up
 // again at the first bind ciEvidenceRetry after the lookup that found it so, and one whose lookup
 // failed for another reason, a request left unanswered say, at the next bind. Each refusal is
-// logged at WARN where its reason differs from the last one logged, and the bucket found ready
-// again at INFO, through log, the server's default logger when nil.
+// logged at WARN where its reason differs from the last one logged. The first successful bind and
+// recovery after a refusal are logged at INFO, through log, the server's default logger when nil.
 type ciEvidenceBucket struct {
 	client *bus.Client
 	log    *slog.Logger
@@ -194,6 +194,7 @@ type ciEvidenceBucket struct {
 	// logged, empty while the bucket is ready or before the first lookup.
 	retryAt time.Time
 	refused string
+	ready   bool
 }
 
 // bind is the bucket on the dedicated client's current connection at now, or an unopened handle
@@ -220,6 +221,10 @@ func (e *ciEvidenceBucket) bind(now time.Time) bus.KeyValue {
 		log = slog.Default()
 	}
 	if err == nil {
+		if !e.ready {
+			log.Info("dispatch: CI evidence bucket ready")
+			e.ready = true
+		}
 		if e.refused != "" {
 			log.Info("dispatch: CI evidence bucket ready: the CI writer answers the read requests of the contract again")
 		}

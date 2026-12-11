@@ -130,6 +130,7 @@ go_test(
         "caller_record_test.go",
         "chunked_left_out_test.go",
         "ci_evidence_test.go",
+        "ci_legacy_guard_metrics_test.go",
         "ci_verify_test.go",
         "claim_wiring_test.go",
         "conditional_role_claim_test.go",

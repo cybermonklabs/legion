@@ -1,6 +1,7 @@
 package cistore
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,6 +33,7 @@ type guardRig struct {
 	logger *logging.Logger
 	logs   *logtest.Buffer
 	reads  int
+	loop   *RevisionLoop
 }
 
 func newGuardRig(t *testing.T) *guardRig {
@@ -40,6 +42,33 @@ func newGuardRig(t *testing.T) *guardRig {
 	g.store.logger = logging.NewWithWriter("test", g.logs)
 	g.writer.store.logger = g.store.logger
 	return g
+}
+
+// assertGuardStats reads a servable watcher caught up with the bucket, not a handler's memory.
+func (g *guardRig) assertGuardStats(t *testing.T, want LegacyGuardStats) {
+	t.Helper()
+	if g.loop == nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		loop, err := StartRevisionLoop(ctx, g.store, RevisionLoopConfig{Clock: g.fake})
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		g.loop = loop
+		t.Cleanup(func() {
+			cancel()
+			testwait.Receive(t, "the guard statistics loop to stop", loop.Done())
+		})
+	}
+	if err := g.loop.watcher.WaitComplete(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	if progress, err := g.loop.watcher.WaitCaughtUp(testwait.Context(t), segmentCatchUp); err != nil || !progress.CaughtUp {
+		t.Fatalf("the guard watcher did not catch up: %+v, %v", progress, err)
+	}
+	if got, ok := g.loop.LegacyGuardStats(); !ok || got != want {
+		t.Fatalf("legacy guard statistics = %+v, servable %t; want %+v", got, ok, want)
+	}
 }
 
 // failedAndLate is the captured run 3001 (capturedEvidenceRun) completed failure, the conclusion
@@ -561,6 +590,7 @@ func TestALegacyWriteAfterEvidenceExpiryCannotResolveAnUnresolvedRun(t *testing.
 			t.Fatalf("a record of this build with no marker guarded %+v at %d", value.Guards, value.LegacyGuardAt)
 		}
 		g.assertSeeded(t, 0, failed, "", "")
+		g.assertGuardStats(t, LegacyGuardStats{})
 	})
 
 	t.Run("(h) a write of the build before beside active evidence takes no guard", func(t *testing.T) {
@@ -577,6 +607,7 @@ func TestALegacyWriteAfterEvidenceExpiryCannotResolveAnUnresolvedRun(t *testing.
 			t.Fatalf("a record the build before wrote beside active evidence guarded %+v at %d", value.Guards, value.LegacyGuardAt)
 		}
 		g.assertSeeded(t, 0, failed, "", "")
+		g.assertGuardStats(t, LegacyGuardStats{})
 	})
 }
 
@@ -601,6 +632,7 @@ func guardedByPass(t *testing.T) (*guardRig, contracts.CIObservation, evidenceVa
 	liveGuard(t, value, o)
 	assertActionable(t, value)
 	g.discharge(t, o)
+	g.assertGuardStats(t, LegacyGuardStats{Heads: 1})
 	return g, o, value
 }
 
@@ -621,6 +653,7 @@ func testGuardAnswers(t *testing.T) {
 		}
 		assertEvidenceAsk(t, g.store, o, false)
 		g.settleNothing(t, o, "the pass over the unreadable head")
+		g.assertGuardStats(t, LegacyGuardStats{UnreadableHeads: 1})
 
 		// A qualifying answer holding the run clears the guard and the unreadable mark, and the next
 		// named write settles the run at a generation past the build before's.
@@ -631,6 +664,7 @@ func testGuardAnswers(t *testing.T) {
 			t.Fatalf("the qualifying answer left guard %+v, unreadable %t, at %d; want it covered at %d and the head unguarded",
 				guard, cleared.LegacyGuardUnreadable, cleared.LegacyGuardAt, after.Seq)
 		}
+		g.assertGuardStats(t, LegacyGuardStats{})
 		observeEvidence(t, g.store, o)
 		settled := onlySettlement(t, g.settle(t, o), "the named write after the qualifying answer")
 		if run := runOf(t, settled, o.CheckName); run.ID != o.CheckRunID || run.Conclusion != "success" || settled.Generation <= legacy.Generation {
@@ -648,6 +682,7 @@ func testGuardAnswers(t *testing.T) {
 			t.Fatalf("the series-creating answer guarded at %d, unreadable %t; want the guard at its own %d, actionable", guard.Seq, value.LegacyGuardUnreadable, value.Seq)
 		}
 		assertActionable(t, value)
+		g.assertGuardStats(t, LegacyGuardStats{Heads: 1})
 		assertEvidenceAsk(t, g.store, o, true)
 		g.assertSeeded(t, 1, o, value.Series, guardByLegacyRecord)
 		listed := listedAsk(t, g.writer, head)
@@ -659,6 +694,7 @@ func testGuardAnswers(t *testing.T) {
 		}
 		doneAsking(t, g.writer, head, listed)
 		assertEvidenceAsk(t, g.store, o, false)
+		g.assertGuardStats(t, LegacyGuardStats{UnreadableHeads: 1})
 	})
 
 	for _, answer := range []struct {
@@ -682,6 +718,7 @@ func testGuardAnswers(t *testing.T) {
 			}
 			assertEvidenceAsk(t, g.store, o, true)
 			assertActionable(t, after)
+			g.assertGuardStats(t, LegacyGuardStats{Heads: 1})
 		})
 
 		t.Run("a series-creating "+answer.name, func(t *testing.T) {
@@ -693,6 +730,7 @@ func testGuardAnswers(t *testing.T) {
 			}
 			assertEvidenceAsk(t, g.store, o, true)
 			assertActionable(t, value)
+			g.assertGuardStats(t, LegacyGuardStats{Heads: 1})
 			g.assertSeeded(t, 1, o, value.Series, guardByLegacyRecord)
 		})
 
@@ -703,6 +741,7 @@ func testGuardAnswers(t *testing.T) {
 			if guard := after.Guards[int64(o.CheckRunID)]; guard.live() || guard.Covered != value.Seq || after.LegacyGuardAt != 0 || after.LegacyGuardUnreadable {
 				t.Fatalf("the qualifying answer left guard %+v at %d, want it covered at %d and the head unguarded", guard, after.LegacyGuardAt, value.Seq)
 			}
+			g.assertGuardStats(t, LegacyGuardStats{})
 			legacy := g.record(t, o)
 			observeEvidence(t, g.store, o)
 			settled := onlySettlement(t, g.settle(t, o), "the named write after the qualifying answer")
@@ -725,6 +764,7 @@ func testGuardAnswers(t *testing.T) {
 			t.Fatalf("the answer omitting the run left guard %+v asking %q, want the guard live and the head owing a read for it", guard, after.AskReason)
 		}
 		assertActionable(t, after)
+		g.assertGuardStats(t, LegacyGuardStats{Heads: 1})
 		if revision, asked := askedAt(t, g.store, head); asked || revision != listed {
 			t.Fatalf("the answer omitting the run left a request at %d (asked %t), want none past the delete at %d", revision, asked, listed)
 		}
