@@ -18,10 +18,11 @@ Where a Go job also uploads `go-test-events-<job id>` (such as `envoy-go`'s CPU 
 Without `-v`, a package that passes prints only its `ok` line, so the job's log names no test and gives no test a time;
 `test.log`, `test.xml`, and `*.jsonl` events name each test, its result, and its elapsed seconds.
 
-For sandboxed service tests, `.github/actions/bazel-test` hashes the calling workflow file, which each caller passes as its `job.workflow_file_path` through the required `workflow` input, plus `.github/ci-images.yaml` and `.github/ci-tools.yaml` into `LEGION_TEST_RUNTIME_ID`.
+`.github/actions/bazel-test` hashes the calling workflow file, which each caller passes as its `job.workflow_file_path` through the required `workflow` input, plus `.github/ci-images.yaml` and `.github/ci-tools.yaml` into `LEGION_TEST_RUNTIME_ID`.
 The action refuses a missing or empty workflow file.
-`.bazelrc` passes that identity through `--test_env`, so a service image or tool pin change invalidates cached results even when its connection address stays the same.
+`.bazelrc` passes that identity through `--test_env` in the ci configuration, so it is an input of every test action that configuration runs, and a service image or tool pin change invalidates cached results even when its connection address stays the same.
 An edit to another workflow does not change this job's runtime identity; an edit to either central pin file changes every caller's identity.
+The identity only invalidates results: it does not make the result of a test of a server the job starts eligible for reuse, and `.github/ci-notes/ci-caches.md`, "Test-result inputs and execution evidence", says which tests carry `external` for that reason and when one may become eligible.
 
 To read one Bazel leg's logs or one job's `go-test-events` artifact:
 

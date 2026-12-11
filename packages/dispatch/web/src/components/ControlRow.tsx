@@ -11,23 +11,19 @@ import {
 
 import { focusOnDocument } from "../features/shell/roving";
 import { observeStrip } from "../hooks/observe-strip";
+import { useLeavingWatch } from "../hooks/useFocusHandOff";
 import { borderDefault, borderTransparent, card } from "../theme/shell-classes";
 import { AnchoredPanel } from "./AnchoredPanel";
 import { BarAction, type BarActionProps } from "./BarAction";
 import { barButton, FUNNEL_GLYPH, INFO_GLYPH, SLIDERS_GLYPH } from "./bar-look";
 import { Chip } from "./Chip";
 import { ColumnsMenu, type ColumnsMenuProps } from "./ColumnsMenu";
-import {
-  CONTROL,
-  type ControlSize,
-  controlIn,
-  controlSidePadding,
-  NARROW_BELOW,
-} from "./control-names";
+import { CONTROL, type ControlSize, controlIn, controlSidePadding } from "./control-names";
 import { DisplayMenu, type DisplayMenuProps } from "./DisplayMenu";
 import { type FilterChip, filterChips } from "./filter-chips";
 import { ARM_ON_PRESS, landWhole, useFocusPlace } from "./focus-place";
 import { MoreMenu } from "./MoreMenu";
+import { useNarrowBar } from "./narrow-bar";
 import { PANEL_FRAME, PanelTrigger } from "./PanelTrigger";
 import { SEARCH_HINT_ROOM, SearchBox, type SearchBoxProps } from "./SearchBox";
 import { SegmentedControl, type SegmentedControlProps } from "./SegmentedControl";
@@ -165,11 +161,9 @@ function chipsThatFit(keys: readonly string[], line: LineLayout, probe: boolean)
   return count;
 }
 
-/** A removal a click has started, which hands the keyboard focus on once it has committed:
- *  `from` is what was clicked - a chip, or **Clear filters** - and `index` is that chip's place
- *  among all the row's chips, the line's first and then the panel's, or -1 for **Clear
- *  filters**, whose focus goes to the row's filter trigger. `panelPlace` is its place among the
- *  panel's chips, for a chip clicked in the panel, else null. */
+/** The chip box or **Clear filters** a click starts watching, with its place among all chips
+ *  and, where clicked there, among the panel's chips. The doc of `components/focus-place.ts`
+ *  states the hand-off rule. */
 interface HandOff {
   readonly from: Element;
   readonly index: number;
@@ -256,29 +250,18 @@ function PanelChips({
   );
 }
 
-/** Whether the bar's laid-out width is below 640 px. A bar with no layout (as in a test DOM)
- *  is not narrow. */
-function useNarrowBar(ref: RefObject<HTMLElement | null>): boolean {
-  const [narrow, setNarrow] = useState(false);
-  useLayoutEffect(() => {
-    const bar = ref.current;
-    if (bar === null) return;
-    const read = () => {
-      const { width } = bar.getBoundingClientRect();
-      setNarrow(width > 0 && width < NARROW_BELOW);
-    };
-    read();
-    if (typeof ResizeObserver === "undefined") return;
-    const sizes = new ResizeObserver(read);
-    sizes.observe(bar);
-    return () => sizes.disconnect();
-  }, [ref]);
-  return narrow;
-}
-
 /** Whether `action` stands in **More** at every width: kept there by the page, or a check item. */
 function keptInMore(action: BarActionProps): boolean {
   return action.more === true || action.checked !== undefined;
+}
+
+/** Forgets a bar control when blur moves focus, but keeps it when only the window blurs.
+ *  React suppresses commit-time blur, so ControlRow rechecks removed controls after each commit
+ *  (see `components/focus-place.ts`). */
+function forgetOnBlur(noted: RefObject<Element | null>, event: FocusEvent): void {
+  if (event.target !== noted.current) return;
+  if (event.relatedTarget === null && document.activeElement === event.target) return;
+  noted.current = null;
 }
 
 const NO_ACTIONS: readonly BarActionProps[] = [];
@@ -445,30 +428,11 @@ export interface ControlRowProps<TData = unknown> {
  * chip, and Escape, or Tab or Shift+Tab past its last or first chip, close it and hand the focus
  * back to `+N more`.
  *
- * A chip or **Clear filters** that is taken off hands the keyboard focus on rather than drop it
- * onto the page, where a keyboard reader would start again from the page's first link for each
- * chip. A chip taken off - by Enter, Space or Delete, or by a pointer, under the same rule - hands
- * it to the chip now at its place, else to the chip before it, else to the row's filter trigger
- * (`data-control="panel-trigger"`, or the search box in a row with no trigger; on a phone, with
- * the panel that holds the trigger shut, the bar's control that opens it, `phone`), and **Clear
- * filters** hands it to the trigger. A chip's place is among all the row's chips, the line's
- * first and then the panel's, so a chip that moved into the line in its place takes it. A chip
- * taken off in the panel while the panel stays hands it to the panel's chip now at its place, else
- * to the one before it, since the panel is where the reader is. The panel's last chip taken off
- * closes the panel, and the focus goes by the line's rule: to the chip now at its place, else to
- * the last chip of the line. Delete presses a chip's own control alone - the child of the strip
- * or of the panel's list itself, or a `Chip` - and never another control drawn in its chip's box,
- * such as a chip's link. The hand-off waits for the removal to commit, whatever holds the focus
- * meanwhile (a pointer's click in Safari focuses no button, so the focus stays on the body), and
- * then moves the focus only if it is on the page's body, so a reader who moved it elsewhere while
- * the chip was going keeps it there. It lands the control through `landWhole`: with no scroll of
- * the engine's own, and shown whole at its nearest edge whether the reader can see a part of it
- * or none, at once and again once the commit is done, since the Inbox list's anchor puts this row
- * back where the commit found it after the hand-off has run (`ViewportAnchor`'s `keepPressedRow`).
- * A chip taken off in the trigger's panel hands it to the panel's chip now at its place, else to
- * the one before it, as the line's chips do: the panel's list of chips is a focus place of its own
- * (`PanelChips`). Its last chip takes the list with it, and `PanelTrigger` then hands the focus on
- * inside the panel, to its first field.
+ * The chips' hand-off watches each click with `useLeavingWatch` and lands the chip now at its
+ * place, else the one before it, else the filter trigger (or the search box with no trigger);
+ * **Clear filters** lands the trigger, under the rule in the doc of `components/focus-place.ts`.
+ * A chip removed in `+N more`'s panel stays among that panel's chips while it stands, and each
+ * landing uses `landWhole`; the trigger panel's chips have their own place (`PanelChips`).
  *
  * Any other focused control the reader's own press takes out of a slot while the bar stays hands
  * the focus on too (`useFocusPlace`): to the control now at its place in that slot, else to the
@@ -484,14 +448,24 @@ export interface ControlRowProps<TData = unknown> {
  * (`armOnPress`), a press in a panel the bar opens included, which React hands up through the bar,
  * and an item of **More** arms it on **More** itself, as the menu shuts and puts the reader back
  * there (`MoreMenu`). A control a live update or a refetch takes away, with nothing armed, leaves
- * the focus on the page with no scroll. An action of the line that holds the focus when the bar
+ * the focus on the page with no scroll. An action of the line that holds the focus as the bar
  * narrows past 640 px, and so moves into **More**, hands the focus to **More**'s trigger, where
- * that action now is, whatever narrowed the bar: the focus follows the action and lands on no
- * other control. **Clear filters**' own rule, the trigger, comes first wherever it sits. A control
- * of a dialog, a panel or a selection bar a page draws in a slot is that region's and none of the
- * bar's, so the bar hands its focus nowhere, and never to a control of the bar outside that
- * region. In a selection bar, the bar's own hand-off (`SelectionBar`) answers a loss the reader
- * caused.
+ * that action now is, where that narrowing was this tab's reader's own act (`useNarrowBar`): a
+ * window resized, a device turned, or a press or a key of theirs in this tab, such as the key
+ * that folds a column beside the bar (`armBarFor`), or where a page's landing that answers their
+ * own act put the focus on the action as the bar first laid out narrow (`armBarFor` too). The
+ * focus follows the action and lands on no other control. So does an open display menu that
+ * moves into **More** (`narrowDisplayInMore`) while the focus is on its trigger or in its panel.
+ * A sidebar another tab stores, or a live update, narrows the bar at the same viewport, and the
+ * focus stays on the body with nothing scrolled; the module doc of `components/focus-place.ts`
+ * states the rule. Neither moves a focus that is elsewhere as the bar narrows: one the reader
+ * moved off the bar stays where they put it, and one a live update left on the body stays there,
+ * whether the update took away the control outside the bar that held it or the action itself
+ * while the bar kept its width.
+ * **Clear filters**' own rule, the trigger, comes first wherever it sits. A control of a dialog, a
+ * panel or a selection bar a page draws in a slot is that region's and none of the bar's, so the
+ * bar hands its focus nowhere, and never to a control of the bar outside that region. In a
+ * selection bar, the bar's own hand-off (`SelectionBar`) answers a loss the reader caused.
  */
 export function ControlRow<TData = unknown>({
   actions = NO_ACTIONS,
@@ -510,7 +484,7 @@ export function ControlRow<TData = unknown>({
   trigger,
 }: ControlRowProps<TData>): ReactNode {
   const rowRef = useRef<HTMLDivElement>(null);
-  const handOff = useRef<HandOff | null>(null);
+  const handOff = useLeavingWatch<HandOff>();
   // The box the chips and `+N more` share. The bar draws it in every layout except the phone
   // head, so a ref holds it while that line stands and a bar taken away sets no state as it goes.
   const boxRef = useRef<HTMLDivElement>(null);
@@ -518,11 +492,16 @@ export function ControlRow<TData = unknown>({
   const panelRef = useRef<HTMLDivElement>(null);
   const [layout, setLayout] = useState<LineLayout | null>(null);
   const [open, setOpen] = useState(false);
-  // The action of the bar's line that holds the focus, noted as it takes it, for the hand-off to
-  // **More** when the bar narrows and the action moves there.
+  // The action of the bar's line that holds the focus, noted as it takes the focus and forgotten
+  // as the focus leaves it (`forgetOnBlur`), for the hand-off to **More** when the bar narrows and
+  // the action moves there. The hand-off follows an action the focus is on as the bar narrows; a
+  // focus the reader moved off the bar, or one a live update left on the body, is not moved.
   const focusedAction = useRef<Element | null>(null);
+  // The display menu's control that holds the focus, its trigger or one in its panel, noted and
+  // forgotten as the action is, for the same hand-off where the menu moves into **More**.
+  const focusedDisplay = useRef<Element | null>(null);
 
-  const narrowBar = useNarrowBar(rowRef);
+  const [narrowBar, narrowedByReader] = useNarrowBar(rowRef);
   const inPhone = phone !== undefined;
   const narrowControls = !inPhone && narrowBar;
 
@@ -599,16 +578,12 @@ export function ControlRow<TData = unknown>({
     if (box === null) return;
     return observeStrip(box, () => measure.current(), { childList: true });
   }, [inPhone]);
-  // After every commit of the row: a removal a click started hands the focus on once it has
-  // committed.
+  // A watched click whose chip has left lands its replacement after the commit; the doc of
+  // `components/focus-place.ts` states the hand-off rule.
   useLayoutEffect(() => {
-    const pending = handOff.current;
-    if (pending === null) return;
-    // What was clicked is still in the page: its removal commits later, whatever holds the
-    // focus meanwhile.
-    if (pending.from.isConnected) return;
-    handOff.current = null;
-    // Gone: a reader who has moved the focus elsewhere meanwhile keeps it there.
+    const pending = handOff.held();
+    if (pending === undefined || pending.from.isConnected) return;
+    handOff.take();
     if (!focusOnDocument()) return;
     const root = rowRef.current;
     if (root === null) return;
@@ -624,31 +599,38 @@ export function ControlRow<TData = unknown>({
     const next = chip === undefined ? triggerNow() : focusableOf(chip);
     if (next !== null) landWhole(next);
   });
-  // An action of the line that held the focus as the bar narrowed has moved into **More**: the
-  // focus goes to **More**'s trigger, where the action now is. It runs before the slots' hand-off
-  // below, which then finds the focus placed.
+  // Follows a reader-owned narrowing to More, forgetting actions lost before that narrowing.
+  // Checks every commit before the slots' hand-off and forgets displaced focus on blur
+  // (`forgetOnBlur`, see `components/focus-place.ts`).
+  const wasNarrow = useRef(narrowBar);
   useLayoutEffect(() => {
+    const narrowed = narrowBar && !wasNarrow.current;
+    wasNarrow.current = narrowBar;
     const held = focusedAction.current;
     if (held === null || held.isConnected) return;
     focusedAction.current = null;
-    if (!narrowBar || !focusOnDocument() || rowRef.current === null) return;
+    if (!narrowed || !narrowedByReader.current || !focusOnDocument() || rowRef.current === null) {
+      return;
+    }
     controlIn(rowRef.current, CONTROL.moreMenu)?.focus();
-  }, [narrowBar]);
-  // An open display menu whose trigger moves into **More** as the bar narrows closes with it -
-  // its panel hung off a trigger that is gone, and opened again it would stand over **More**
-  // unasked - and the focus it held goes to **More**'s trigger, where the menu now is, as an
-  // action's does above.
+  });
+  // Closes a display menu moved into More and returns its focus only for a reader-owned narrowing.
+  // Blur and every commit discard stale focus claims before a later narrowing
+  // (see `components/focus-place.ts`).
   const displayWasInMore = useRef(displayInMore);
   useLayoutEffect(() => {
-    if (displayWasInMore.current === displayInMore) return;
+    const moved = displayInMore && !displayWasInMore.current;
     displayWasInMore.current = displayInMore;
+    const held = focusedDisplay.current;
+    const taken = held !== null && !held.isConnected;
+    if (taken) focusedDisplay.current = null;
     const menu = displayNow.current;
-    if (!displayInMore || menu === undefined || !menu.open) return;
+    if (!moved || menu === undefined || !menu.open) return;
     menu.onOpenChange(false);
-    if (focusOnDocument() && rowRef.current !== null) {
+    if (taken && narrowedByReader.current && focusOnDocument() && rowRef.current !== null) {
       controlIn(rowRef.current, CONTROL.moreMenu)?.focus();
     }
-  }, [displayInMore]);
+  });
   // A focused control a commit takes out of a slot hands the focus on too. Its check runs after
   // the chips' hand-off above, so that one's rule for Clear filters wins. On a
   // phone the first line's slots stand in the panel, which is the row's own line.
@@ -664,6 +646,12 @@ export function ControlRow<TData = unknown>({
     const target = event.target;
     focusedAction.current =
       target instanceof Element && target.closest("[data-bar-actions]") !== null ? target : null;
+  };
+  // A blur forgets the action, or the display menu's control, that it takes the focus from: a
+  // focus the reader moves off it is moved by no hand-off to **More**.
+  const onBlur = (event: FocusEvent<HTMLDivElement>) => {
+    forgetOnBlur(focusedAction, event);
+    forgetOnBlur(focusedDisplay, event);
   };
 
   // The chips, in the bar's empty space: the box takes the room the rest of the line leaves,
@@ -687,7 +675,9 @@ export function ControlRow<TData = unknown>({
         data-chip-strip=""
         onClickCapture={(event) => {
           const held = chipHolding(event.currentTarget, event.target);
-          if (held !== null) handOff.current = { ...held, panelPlace: null };
+          if (held !== null) {
+            handOff.start({ ...held, panelPlace: null }, (into) => held.from.contains(into));
+          }
         }}
         onKeyDown={deleteChip}
       >
@@ -721,11 +711,10 @@ export function ControlRow<TData = unknown>({
             onClickCapture={(event) => {
               const held = chipHolding(event.currentTarget, event.target);
               if (held === null) return;
-              handOff.current = {
-                from: held.from,
-                index: shown + held.index,
-                panelPlace: held.index,
-              };
+              handOff.start(
+                { from: held.from, index: shown + held.index, panelPlace: held.index },
+                (into) => held.from.contains(into)
+              );
             }}
             onKeyDown={deleteChip}
             ref={panelRef}
@@ -786,13 +775,14 @@ export function ControlRow<TData = unknown>({
           )}
         </PanelTrigger>
         {clearShown ? (
-          // **Clear filters**: a × button beside the trigger, which hands the focus to the
-          // trigger once its press has committed.
+          // **Clear filters** watches its click through the commit and lands the trigger; the
+          // doc of `components/focus-place.ts` states the hand-off rule.
           <button
             aria-label="Clear filters"
             className={barButton(size, tinted ? "tint" : "quiet", true, "rounded-r-lg")}
             onClick={(event) => {
-              handOff.current = { from: event.currentTarget, index: -1, panelPlace: null };
+              const from = event.currentTarget;
+              handOff.start({ from, index: -1, panelPlace: null }, (into) => from.contains(into));
               clear();
             }}
             title="Clear filters"
@@ -832,15 +822,26 @@ export function ControlRow<TData = unknown>({
       <ColumnsMenu {...columns} appearance={{ kind: "bar", look: {} }} key="columns" size={size} />
     );
   }
-  // The display menu, in its own place, or below 640 px as **More**'s first item.
+  // The display menu, in its own place, or below 640 px as **More**'s first item. In its own place
+  // it stands in a box of its own (`contents`), which hears the focus of its trigger and of its
+  // panel - React hands the panel's up through the box from the body the panel is portalled to -
+  // and notes it for the hand-off to **More** (`focusedDisplay`).
   if (display !== undefined && !displayInMore) {
     end.push(
-      <DisplayMenu
-        {...display}
-        appearance={{ kind: "bar", look: { icon: narrowControls ? SLIDERS_GLYPH : undefined } }}
+      // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of the display menu took the focus, for the hand-off to **More** as the bar narrows, so the box needs no role of its own.
+      <span
+        className="contents"
         key="display"
-        size={size}
-      />
+        onFocus={(event) => {
+          focusedDisplay.current = event.target;
+        }}
+      >
+        <DisplayMenu
+          {...display}
+          appearance={{ kind: "bar", look: { icon: narrowControls ? SLIDERS_GLYPH : undefined } }}
+          size={size}
+        />
+      </span>
     );
   }
   if (inMore.length > 0 || displayInMore) {
@@ -887,11 +888,12 @@ export function ControlRow<TData = unknown>({
     : "flex min-w-0 flex-nowrap items-center gap-2";
 
   return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of a slot took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the bar (`armOnPress`), so the bar needs no role of its own.
+    // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus and blur handlers only note which control of a slot holds the focus, for the hand-off when a commit takes that control away (`useFocusPlace`) and for the one to **More** as the bar narrows, and the capture handlers only arm that hand-off at a press inside the bar (`armOnPress`), so the bar needs no role of its own.
     <div
       className={className === undefined ? own : `${own} ${className}`}
       data-control={CONTROL.controlRow}
       {...ARM_ON_PRESS}
+      onBlur={onBlur}
       onFocus={onFocus}
       ref={rowRef}
     >

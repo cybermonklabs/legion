@@ -79,6 +79,7 @@ go_test(
         "give_back_panic_test.go",
         "google_scopes_test.go",
         "grant_chain_log_test.go",
+        "grant_list_relationships_test.go",
         "grant_readers_test.go",
         "grantlog_test.go",
         "grants_visibility_test.go",
@@ -171,6 +172,9 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":requests"],
+    # Its tests use the Postgres server BROKER_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
+    tags = ["external"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/cipher/enroll",
