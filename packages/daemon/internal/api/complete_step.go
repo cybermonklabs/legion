@@ -73,12 +73,11 @@ func present[T any](value *T) string {
 // that run's work runs as (Run.Phase); the pull request of that run's task (pr, nil while none is
 // recorded); and the retro after a close the record holds open (retro, nil for none), whose run is
 // the one that owes it, at that run's generation, never the issue's current one, or, on an issue
-// out of the workflow that holds none open, its newest retro after a close where that retro's own
-// report ended it (record.RetroEndReport). valid says whether run is the open run of the owner's
-// own step that runs now (record.OwnerStepRuns over the task's own standing): the generation's run
-// of the task named, open, the owner's claim as the architect, and, for a retro after a close, a
-// retro whose agent is the owner. The run of a retro its report ended is valid open or ended: the
-// first report was recorded, and the same report sent again is its same event (retroReport).
+// out of the workflow that holds none open, its newest retro after a close. valid says whether run
+// is the run of the owner's own step (record.OwnerStepRuns over the task's own standing): the
+// generation's run of the task named, open, the owner's claim as the architect, and, for a retro
+// after a close, a retro whose agent is the owner. An ended after-close retro retains its run so
+// retroReport can answer its replay or explain why it ended.
 type ownerPlace struct {
 	issue          record.Issue
 	treeGeneration uint64
@@ -87,6 +86,7 @@ type ownerPlace struct {
 	role           claim.Role
 	phase          phase.Phase
 	run            record.Run
+	current        *record.Run
 	pr             *record.PullRequest
 	retro          *record.RunRetro
 	legacy         bool
@@ -96,15 +96,13 @@ type ownerPlace struct {
 // readOwnerPlace reads where the owner's report of the place named, of task, finds key
 // (ownerPlace), in one snapshot, nil for an issue the daemon does not record. A retro after a close
 // is read on the run that owes it, at that run's generation, even after a newer plan or generation
-// came (record.Store.RetroStepRun): the open one, else, on an issue out of the workflow, the newest
-// one, where its own report ended it, so that the same report sent again finds the retro it ended.
-// Every other place is read on the newest run of the place under task at the issue's generation
-// (record.Store.LatestRun), with the plan rows of that generation. A retro its report ended is
-// read only out of the workflow: an issue back in it reports the retro beside its merge, at its
-// own generation.
+// came (record.Store.RetroStepRun): the open one, else the newest one on an issue out of the
+// workflow. retroReport distinguishes an already recorded report from another end. Every other
+// place uses the newest run of the named place at the issue's generation (record.Store.LatestRun)
+// and that generation's plan rows.
 func (s *server) readOwnerPlace(ctx context.Context, key, task string, named record.TaskPlace) (*ownerPlace, error) {
 	var at *ownerPlace
-	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
+	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) (err error) {
 		issue, err := s.records.Issue(ctx, tx, key)
 		if err != nil || issue == nil {
 			return err
@@ -115,6 +113,23 @@ func (s *server) readOwnerPlace(ctx context.Context, key, task string, named rec
 		}
 		place := &ownerPlace{issue: *issue, treeGeneration: root.TreeRun()}
 		at = place
+		// Refused reports read only the owner's stored run for the remedy. Valid reports keep
+		// their existing reads, including the retro path's no-plan/no-pull-request boundary.
+		defer func() {
+			if err != nil || place.valid {
+				return
+			}
+			owner, readErr := record.OwnerClaim(*issue)
+			if readErr != nil {
+				err = readErr
+				return
+			}
+			current, found, readErr := s.records.RunOfClaim(ctx, tx, key, issue.Generation, owner)
+			err = readErr
+			if found && current.Mark == record.RunOpen {
+				place.current = &current
+			}
+		}()
 		generation := issue.Generation
 		if named.Kind == record.PlaceRetro {
 			if place.retro, err = s.records.OpenRetroOfIssue(ctx, tx, key); err != nil {
@@ -125,9 +140,7 @@ func (s *server) readOwnerPlace(ctx context.Context, key, task string, named rec
 				if err != nil {
 					return err
 				}
-				if newest != nil && newest.EndedAt != nil && newest.EndedBy == record.RetroEndReport {
-					place.retro = newest
-				}
+				place.retro = newest
 			}
 			if place.retro != nil {
 				generation = place.retro.Generation
@@ -150,8 +163,8 @@ func (s *server) readOwnerPlace(ctx context.Context, key, task string, named rec
 		if err != nil {
 			return err
 		}
-		reported := place.retro != nil && place.retro.EndedAt != nil
-		place.valid = run.Ref.Generation() == generation && (run.Mark == record.RunOpen || reported) &&
+		ended := place.retro != nil && place.retro.EndedAt != nil
+		place.valid = run.Ref.Generation() == generation && (run.Mark == record.RunOpen || ended) &&
 			run.Role == claim.RoleArchitect && run.Claim == owner
 		// completeStep refuses a place that is not valid, and answers an owner's retro (retroReport)
 		// from the retro and its run alone, so neither reads the plan or the pull request.
@@ -215,8 +228,9 @@ func (s *server) readOwnerPlace(ctx context.Context, key, task string, named rec
 // close whose own report ended it (readOwnerPlace), which is not refused OWNER_STEP_NOT_RUNNING
 // although the retro ended: the first report was recorded, and the same report sent again, as a
 // plugin sends it again when the answer to it was lost, is the same event of the issue and the run
-// (retroReport), answered HANDOFF_ALREADY_RECORDED with nothing recorded. Every
-// other report is held to the rules of a worker's completion of the same place: what it carries
+// (retroReport), answered HANDOFF_ALREADY_RECORDED with nothing recorded.
+// A retro ended by bound, todo or return reaches RETRO_NOT_OPEN, whose message names that end.
+// Every other report is held to a worker's completion rules for the same place: what it carries
 // (stepReportRefusal), its returnTo, which names a step before this one, the form of its rating,
 // its handoff record where the run's phase ends with one its role writes, read under the owner's
 // session, and, for the implementer's step, the pull request the implementer's completion reads
@@ -280,8 +294,12 @@ func (s *server) completeStep(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !at.valid || at.run.Ref.Starts() != *req.Run {
-		s.writeFailure(w, r, http.StatusConflict, "OWNER_STEP_NOT_RUNNING", fmt.Sprintf(
-			"step %d of task %s of %s at run %d is not your open step; nothing was recorded", *req.Step, req.Task, req.Issue, *req.Run))
+		current := at.current
+		if at.valid && at.run.Mark == record.RunOpen {
+			current = &at.run
+		}
+		s.writeFailure(w, r, http.StatusConflict, "OWNER_STEP_NOT_RUNNING",
+			record.OwnerRunNotRunning(req.Issue, req.Task, *req.Step, *req.Run, current))
 		return
 	}
 	machine, running := s.supervisor.Machine(owner)
@@ -323,7 +341,6 @@ func (s *server) completeStep(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_RECORD_MISMATCH", "this step ends with no handoff record; nothing was recorded")
 		return
 	}
-	id := ownerReportFactID(at.issue, at.treeGeneration, req, named, at.role, backed)
 	entry := record.StepEntry{Place: at.run.Ref.Place(), Starts: at.run.Ref.Starts()}
 	task := req.Task
 	if at.legacy {
@@ -350,10 +367,11 @@ func (s *server) completeStep(w http.ResponseWriter, r *http.Request) {
 			fact := intake.BackwardMove{Issue: req.Issue, Task: task, Requester: claim.RoleArchitect, By: owner,
 				Generation: at.issue.Generation, Entry: entry, ReturnTo: target, To: plan.RunsAs(at.steps[target-1].Role),
 				Commit: req.Commit, Reason: req.Summary}
-			s.applyFact(w, r, id, fact, CompleteStepResponse{})
+			s.applyFact(w, r, requestFactID("steps/complete"), fact, CompleteStepResponse{})
 			return
 		}
 	}
+	id := ownerReportFactID(at.issue, at.treeGeneration, req, named, at.role, backed)
 	var opened *intake.PullRequestOpened
 	unread := false
 	if at.role == claim.RoleImplementer && at.phase == phase.Implementing {

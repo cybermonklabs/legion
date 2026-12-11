@@ -95,9 +95,9 @@ func TestAMessageToTheOwnersStepReachesTheOwnerWhateverItsRowNames(t *testing.T)
 	}
 }
 
-// The landing of a merge forward that lands at the owner's acceptance asks no review of anyone
-// (cybermonklabs/legion#6192: a forward merge after the reviewer's approval needs none), and its
-// messages reach the owner, the claim the acceptance step's run works under, whatever the reviewer's
+// The landing of a merge forward at the owner's acceptance asks no review:
+// a forward merge after the reviewer's approval needs none. Its messages reach the owner,
+// the claim the acceptance step's run works under, whatever the reviewer's
 // and acceptance's phases rows name: the rows can name another architect, which does not do the
 // step. LEGION-209, a child of `implementer reviewer acceptance:owner`, walks path R: at the
 // reviewer's step the reviewer reports at the conflicting head with no decision and GitHub's read
@@ -147,6 +147,62 @@ func TestTheLandingOfAMergeAtTheOwnersAcceptanceReachesTheOwnerWhateverItsRowNam
 				t.Fatalf("the landing sent %+v, want %+v", landing, want)
 			}
 			assertOwnerStepsAtLanding(t, pool, "LEGION-209", forwardHead, true)
+		})
+	}
+}
+
+// Path R keeps the owner's ask owed at acceptance. Only that asked agent waits. An architect
+// above it retains both direct acceptance acts, including the route's read-only sign-off judge.
+func TestAnArchitectAboveMayAcceptOrReturnWhileTheOwnersMergeForwardIsOpen(t *testing.T) {
+	t.Parallel()
+	for _, signoff := range []bool{true, false} {
+		name := "request_backward_move"
+		if signoff {
+			name = "sign_off"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			const key = "LEGION-209"
+			owner, above := subArchitect(t, key), architectOf(t)
+			reviewer := claim.Token(treeRoleToken(t, key, claim.RoleReviewer))
+			pool := childAtConflictHead(t, phase.Reviewing, 2,
+				[]string{"implementer:owner", "reviewer", "acceptance:owner"},
+				[]claim.Token{owner, reviewer, owner}, owner)
+			engine := returnEngine()
+			reviewedAtTheConflict(t, pool, engine, key, 2)
+			approvesTheConflictingHead(t, pool, engine, key, 2, phase.Accepting)
+			pr := recordedPR(t, pool, key)
+			if !pr.MergeForwardOpen() || pr.MergeForward.Agent != owner || pr.MergeForward.Own ||
+				pr.MergeForward.Phase != phase.Reviewing {
+				t.Fatalf("Path R did not retain the owner's ask: %+v", pr)
+			}
+			run := stepRunOf(t, pool, key, 3)
+			if signoff {
+				fact := rootsSignOff(t, pool, engine, key)
+				fact.Direct, fact.Commit = true, conflictHead
+				if fact.By != above {
+					t.Fatalf("ancestor fact names %s, want %s", fact.By, above)
+				}
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					refusal, _, err := engine.SignOffRefusal(t.Context(), tx, fact)
+					if refusal != nil {
+						t.Fatalf("ancestor sign-off preflight refused: %+v", refusal)
+					}
+					return err
+				})
+				mustTake(t, "ancestor's direct sign-off", applyFacts(t, pool, engine)("ancestor-signs", fact))
+			} else {
+				fact := rootsMoveBack(t, pool, engine, key, phase.Implementing, "The widget still lacks its empty state.")
+				fact.Direct, fact.Commit, fact.ReturnTo = true, conflictHead, 1
+				if fact.By != above {
+					t.Fatalf("ancestor fact names %s, want %s", fact.By, above)
+				}
+				mustTake(t, "ancestor's direct return", applyFacts(t, pool, engine)("ancestor-returns", fact))
+				assertWalksAt(t, pool, engine, key, phase.Implementing, stepPlace(1))
+			}
+			if got := stepRunOf(t, pool, key, 3); got.Ref != run.Ref || got.Mark != record.RunEnded {
+				t.Fatalf("ancestor act did not end the acceptance's actual run: %+v", got)
+			}
 		})
 	}
 }

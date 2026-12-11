@@ -17,8 +17,8 @@ import (
 // unheld, in the phase of that place on the task's line (PhaseAt). A run with no plan rows walks
 // the default steps, whose one step of the owner's is its acceptance: the report names that step
 // while the issue stands, unheld, in accepting. The route complete_step and the workflow's check of
-// the report under the fact's lock both read it, so the two judge by one rule and say one sentence;
-// each fences the actual stored run of the step and its kept worker apart.
+// the report under the fact's lock share this eligibility rule. Each separately fences the actual
+// stored run and supplies its current-run diagnostic through OwnerRunNotRunning.
 func OwnerStepRuns(issue Issue, task string, stored bool, state TaskState, reported int, place TaskPlace, steps []PlanStep) (string, bool) {
 	named := ReportedPlace(reported)
 	if issue.Hold == nil {
@@ -32,6 +32,17 @@ func OwnerStepRuns(issue Issue, task string, stored bool, state TaskState, repor
 		}
 	}
 	return fmt.Sprintf("the reported step %d of task %s of %s is not your running step; nothing was recorded", reported, task, issue.Key), false
+}
+
+// OwnerRunNotRunning identifies the rejected report and, when supplied, the owner's actual open
+// run from the caller's snapshot. It grants no authority and changes no selection.
+func OwnerRunNotRunning(issue, task string, step int, starts int64, current *Run) string {
+	message := fmt.Sprintf("step %d of task %s of %s at run %d is not your open step.", step, task, issue, starts)
+	if current != nil {
+		message += fmt.Sprintf(" Your open run is step %d of task %s at run %d, generation %d.",
+			current.Ref.Position(), current.Ref.Task(), current.Ref.Starts(), current.Ref.Generation())
+	}
+	return message + " Nothing was recorded."
 }
 
 // ReturnTarget is the step, from 1, that the failed step at position of a task on steps returns

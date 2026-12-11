@@ -1,0 +1,23 @@
+kind: Fixed
+body: |-
+  An owner waiting on its own merge-forward ask cannot sign off before that merge ends.
+  Sign-off refuses known wait and reviewed-commit failures before Dispatch sees acceptance
+  or status writes, then checks again when the fact applies. An architect above the owner
+  retains its direct sign-off and backward move at the owner's acceptance.
+  A failed acceptance report corrected after a refused reason applies as a new request.
+  Stale owner reports identify the actual open run when one exists. An after-close retro
+  ended by bound, todo or return names that end instead of reporting only a missing step.
+
+  Restart recovery reads an owner's implementation handoff from that run's kept work role,
+  task and branch. SQL row selection counts both the stored architect role and the work role,
+  as the Go reader does. First-phase prediction batches plans in force and reads each tree
+  once, without changing first-plan or admission-slot precedence. Newly queued merge-forward
+  messages include the pull request's actual repository, as resends and landings do.
+
+  Daemon API entry 20261211075210 (stored-run-completion) versions immutable completion
+  selection by the claim's stored run, generation and task. The independent retro-report
+  descriptor and whole-field narrowing for older readers remain unchanged.
+  The merged completion-phase entry 20261207105549 retains its original meaning.
+time: 2026-12-11T07:52:10Z
+custom:
+  Issue: INFRA-4382

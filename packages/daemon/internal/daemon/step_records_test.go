@@ -358,10 +358,8 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 		t.Fatalf("the tester's row the earlier release moved into testing is %+v, want its last round's handoff cleared and its entry raised at %s, the rest of %+v kept",
 			got, earlierStart, testerRow)
 	}
-	// The plan's way back drops columns this release's read of a phases row names, so it runs
-	// once the reads above are done. The earlier header chain already removed plan roles before
-	// the plan tables their foreign key names. The earlier release's writes name neither these
-	// columns nor the plan's tables, so the store is the same as had the plan's way back run first.
+	// The remaining plan rollback drops its tables after the header chain has removed plan roles.
+	// The explicit old-release reads and writes above use neither table.
 	r.rollBackOwnersPlans()
 	var left *string
 	if err := r.st.Pool().QueryRow(context.Background(), `select to_regclass('plan_tasks')::text`).Scan(&left); err != nil || left != nil {
@@ -440,25 +438,32 @@ func (r *stepRecordsRig) exec(statement string, args ...any) {
 	}
 }
 
-// phaseOf is the phases row of role on the walk's issue, as the store holds it.
+// phaseOf reads the simulated old release's row after the header chain removed reviewed_heads.
+// Its explicit projection retains every field the handoff-clear and entry-preservation proof reads.
 func (r *stepRecordsRig) phaseOf(role claim.Role) record.PhaseRow {
 	r.t.Helper()
-	ctx := context.Background()
-	var rows []record.PhaseRow
-	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		rows, err = r.records.Phases(ctx, tx, r.key)
-		return err
-	}); err != nil {
-		r.t.Fatalf("read the phases of %s: %v", r.key, err)
+	var row record.PhaseRow
+	var decision []byte
+	var raised *time.Time
+	err := r.st.Pool().QueryRow(context.Background(), `select issue, role, claim, handoff_commit,
+		handoff_record, handoff_version, verdict, summary, decision, completed_at, last_handoff,
+		rounds, pass, entry, entry_raised_at from phases where issue = $1 and role = $2`,
+		r.key, string(role)).Scan(&row.Issue, &row.Role, &row.Claim, &row.HandoffCommit,
+		&row.HandoffRecord, &row.HandoffVersion, &row.Verdict, &row.Summary, &decision, &row.CompletedAt,
+		&row.LastHandoff, &row.Rounds, &row.Pass, &row.Entry, &raised)
+	if err != nil {
+		r.t.Fatalf("read the old-release phases row of %s's %s: %v", r.key, role, err)
 	}
-	for _, row := range rows {
-		if row.Role == role {
-			return row
+	if len(decision) > 0 {
+		if err := json.Unmarshal(decision, &row.Decision); err != nil {
+			r.t.Fatalf("read the old-release decision of %s's %s: %v", r.key, role, err)
 		}
 	}
-	r.t.Fatalf("%s has no phases row of %s", r.key, role)
-	return record.PhaseRow{}
+	if raised != nil {
+		row.EntryRaisedAt = raised.UTC()
+	}
+	row.CompletedAt = row.CompletedAt.UTC()
+	return row
 }
 
 // rollBackStepRecords runs the way back the roll forward's migration carries in its header

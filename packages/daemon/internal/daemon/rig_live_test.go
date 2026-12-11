@@ -49,6 +49,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -603,7 +604,7 @@ func (r *rig) lastSeen(session string) int64 {
 // roleHolder is the session the listener names as the holder of token's role, and that holder's
 // state (GET /v1/roles/<token>, read as the daemon reads it: notify.HTTPPublisher.RoleHolder).
 func (r *rig) roleHolder(token claim.Token) (holder, state string, err error) {
-	return notify.New(r.listenerURL, r.listenerToken).RoleHolder(context.Background(), string(token))
+	return notify.New(r.listenerURL, r.listenerToken, dispatch.DaemonSession(r.cfg.Project)).RoleHolder(context.Background(), string(token))
 }
 
 // storedFor is every message the listener's stream holds for session, on either form of its agent

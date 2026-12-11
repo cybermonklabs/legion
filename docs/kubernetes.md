@@ -2996,6 +2996,10 @@ That pod is kept in memory only, so after a restart the first sweep can end such
 the sweep after that try opens the round again.
 That round's reasons carry no breaking mark, so it asks each role to push and replaces the pod only where the read of the workspace finds nothing that origin does not hold;
 where the read finds such work or fails, the round keeps the pod.
+An owner's act can also wait on a draining kind: `credential_check`.
+When the live launcher of its slot cannot answer that check, the act waits and the daemon records the named pod.
+`ownerCheckDrift` opens that pod's ordinary update round, whose workspace read still protects unpushed work.
+No pod-specific wait is recorded where the runtime names no live pod.
 A decline of the pod on record — that keep, the idle release's own decline, or a left pod's close, which write the issue's one row
 — holds the round back only where its read came after the oldest start or claim that waits on the pod began to wait;
 a decline read before every such wait began opens the round, whose own read keeps the pod again or replaces it (`podKeepStands`, `waitBegan`).
@@ -8527,11 +8531,16 @@ The template carries one more record, `legion.dev/settings-overlays`, the `PI_CO
 a pod made before that record existed opens no round for lacking it, and a change of those entries alone is no drift.
 
 Each reason the sweep reads is of one kind, and each kind is declared once, as one that drains or one that breaks, with its reason beside the declaration (`DriftDeclarations`, `packages/daemon/internal/runtime/drift.go`).
-A kind drains where the pod's roles can keep working under it, since the old pod keeps what it was made with: the image, the reservation, the operator's volumes and mounts, the disk size, the sandbox, a role's overlays (a role started in the kept pod is told the entries the pod was made with that it holds), the leak check digest the pod records (a role started in the kept pod is told that digest), a GitHub owner the daemon newly serves and the pod lacks, every drift of the exchange identity under which no launch into the pod is refused (`exchange_identity_served`), and the roles the pod was built with where the deployment has defined a role since (`roles`: every role the pod was built with keeps working in it).
+A kind drains where the pod's roles can keep working under it, since the old pod keeps what it was made with: the image, the reservation, the operator's volumes and mounts, the disk size, the sandbox, a role's overlays (a role started in the kept pod is told the entries the pod was made with that it holds), the leak check digest the pod records (a role started in the kept pod is told that digest), a GitHub owner the daemon newly serves and the pod lacks, every drift of the exchange identity under which no launch into the pod is refused (`exchange_identity_served`), a live credential check that the pod's launcher cannot answer (`credential_check`), and the roles the pod was built with where the deployment has defined a role since (`roles`: every role the pod was built with keeps working in it).
 A kind breaks where a role can lose a credential or a store it writes, or cannot work at all: the ServiceAccount, the secrets broker's enrollment, the exchange identity where a launch into the pod is refused until its round replaces it (`exchange_identity`), the session store, the two gh layouts from before contract 152 (a repository directory in the gh volume, and a Secret projection with no pairs file), and the repository the pod was built from where the issue's record has moved to another (`repository`, which the daemon decides itself).
 A recorded shape that cannot be read breaks, and so does a pod below the floor ([Contract discipline](#contract-discipline)); a kind no declaration names breaks too.
-One kind that drains is also declared as one a start waits on (`StartWaits`): `roles`, since a role the pod was built without cannot start in it, and its start waits on its row (`roleWaitsForItsPod`) and a launch of it with no row writes nothing and waits, charged nothing, with the pod named on its claim (`runtime.AwaitsPodUpdate`).
-The daemon adds a reason of that kind for each such start itself, where the runtime still says the issue's pod lacks the role (`waitingStartDrift`), as it adds `repository`.
+Two kinds that drain are also declared as waits (`StartWaits`): `roles` and `credential_check`.
+A role the pod was built without waits on its start row (`roleWaitsForItsPod`).
+A launch with no row waits without charge and names the pod (`runtime.AwaitsPodUpdate`).
+A start on its task's own branch also waits under `roles` where the pod lacks task-branch adoption.
+An owner's act waits on `credential_check` when its live slot launcher cannot answer the credential check.
+That wait is recorded only for the live pod the runtime names (`ownerCheckDrift`).
+The daemon adds each waiting cause itself, as it adds `repository`.
 A pod whose drift holds only kinds that drain and that no start waits on opens no round, whatever its age and however many daemon restarts pass, and no key bounds that age:
 it keeps working on its old image and settings until one of the other ends above, its idle release above all, and the issue's next pod is built from the configuration then ([Idle release](#idle-release)).
 A pod with a kind that breaks, or that a start waits on, opens a round at once, under the two limits below, and the round's reasons, and the log line that opens it, name every kind the pod has drifted on, the kinds that drain among them.
@@ -11123,12 +11132,15 @@ each issue's pod (every role of it alike) and the image probe's.
   (beside the block's other volumes and mounts).
 
 - **An arm's `plan`: how the issues drawn into it are done.**
-  `owner`'s issues take the plan their owner gives with `register_plan`, and `default`'s issues run the project's `default_steps`.
-  Legion takes from the owner of a `default` issue only a version that changes nothing but the text of its running task `default`.
-  Once the daemon records an issue drawn into `default`, every other `register_plan` and every `stop_task` of its owner are answered `409 PLAN_NOT_TAKEN`.
+  `owner` takes its owner's `register_plan`, and `default` runs the project's `default_steps`.
+  `owner-alone` runs one task `default` on `implementer:owner`. Its own architect does the step and its retro.
+  Legion's merger handles its pull request, with the retro beside it.
+  Both no-plan groups accept only a version changing the text of their running task `default`.
+  Once the daemon records an issue in either group, every other `register_plan` and every `stop_task` answers `409 PLAN_NOT_TAKEN`.
   A plan its owner gave before is passed over at the issue's first step and told in a `plan-not-taken` notice.
-  An experiment that names `plan` in one arm names it in every arm and is `unit: issue`, and at most one experiment of a project sets it;
-  the loader refuses an arm that names none beside one that does, such an experiment at `unit: tree`, a second experiment of the project that sets it, a word other than those two, and `owner-alone`, the owner doing the whole issue itself in one step, which this release does not carry out.
+  An experiment naming `plan` in one arm must name it in every arm and use `unit: issue`.
+  At most one experiment of a project sets it. `experiments.memory` cannot.
+  The loader refuses missing plan words beside named ones, `unit: tree`, a second such experiment, and any other plan word.
   The draw records the arm's `plan` beside the arm, and the issue keeps it for its whole life, whatever the file says later.
 
 - **Which arm each model call ran in.**

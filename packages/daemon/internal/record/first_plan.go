@@ -2,6 +2,7 @@ package record
 
 import (
 	"context"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -63,13 +64,13 @@ type FirstPlanRow struct {
 
 // ReadFirstPhases is the phase the first step of each of issues will start in, for each admitted
 // issue in the workflow whose tree's design gate is open (gates): the phase of the first step of the
-// first task with no needs of its first plan (ReadFirstPlan's rule, firstPlanRole), else of the
+// first task with no needs of its first plan (ReadFirstPlan's rule), else of the
 // steps Legion writes for its group (first.Defaults), and the retro for steps with none. One read of
 // the assignments supplies the same persisted group the first step's settlement reads, so the
 // prediction and the start agree. The plan rows of every such issue at its own generation are read
-// at once (Store.FirstPlanRows), and the per-issue reads of who gave a plan (GivenByOwner) and of
-// the newest plan an owner gave (OwnersNewestPlan) are made only for an issue those rows do not
-// decide. The zero first reads nothing and predicts nothing.
+// at once (Store.FirstPlanRows). One further statement reads first steps of plans in force for
+// undecided issues (Store.FirstPlansInForce), and ownership reuses one read of each tree's members.
+// The zero first reads nothing and predicts nothing.
 func ReadFirstPhases(ctx context.Context, tx pgx.Tx, store Store, issues []Issue, gates map[string]TreeGate, first FirstSteps) (map[string]phase.Phase, error) {
 	if first.Defaults == nil {
 		return nil, nil
@@ -93,14 +94,66 @@ func ReadFirstPhases(ctx context.Context, tx pgx.Tx, store Store, issues []Issue
 	if err != nil {
 		return nil, err
 	}
-	phases := make(map[string]phase.Phase, len(starting))
+	trees := make(map[string][]Issue)
+	owned := func(version PlanVersion, issue Issue) (bool, error) {
+		return givenByOwnerIn(version, issue, func() ([]Issue, error) {
+			members, read := trees[issue.Tree]
+			if !read {
+				var err error
+				members, err = store.TreeIssues(ctx, tx, issue.Tree)
+				if err != nil {
+					return nil, err
+				}
+				trees[issue.Tree] = members
+			}
+			return members, nil
+		})
+	}
+	selected := make(map[string]string, len(starting))
+	var pending []Issue
+	var pendingKeys []string
 	for _, issue := range starting {
 		row, planned := rows[issue.Key]
-		role, err := firstPlanRole(ctx, store, tx, issue, row, planned, first.TakesNoPlan(groups[issue.Key]))
+		noPlan := first.TakesNoPlan(groups[issue.Key])
+		if planned {
+			take := row.Version.Source != PlanSourceOwner
+			if !take && !noPlan {
+				take, err = owned(row.Version, issue)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if take {
+				selected[issue.Key] = row.FirstRole
+				continue
+			}
+		}
+		if !noPlan && !OnNextChange(issue) {
+			pending = append(pending, issue)
+			pendingKeys = append(pendingKeys, issue.Key)
+		}
+	}
+	if len(pending) > 0 {
+		given, err := store.FirstPlansInForce(ctx, tx, pendingKeys)
 		if err != nil {
 			return nil, err
 		}
-		if role != "" {
+		for _, issue := range pending {
+			for _, row := range slices.Backward(given[issue.Key]) {
+				take, err := owned(row.Version, issue)
+				if err != nil {
+					return nil, err
+				}
+				if take {
+					selected[issue.Key] = row.FirstRole
+					break
+				}
+			}
+		}
+	}
+	phases := make(map[string]phase.Phase, len(starting))
+	for _, issue := range starting {
+		if role := selected[issue.Key]; role != "" {
 			phases[issue.Key] = plan.RunsAs(role)
 			continue
 		}
@@ -111,34 +164,6 @@ func ReadFirstPhases(ctx context.Context, tx pgx.Tx, store Store, issues []Issue
 		phases[issue.Key] = at
 	}
 	return phases, nil
-}
-
-// firstPlanRole is the role of the first step of the first task with no needs of issue's first
-// plan (ReadFirstPlan), "" where it has none or none of its tasks is such, decided in
-// ReadFirstPlan's order: from row, issue's plan rows at its own generation (planned where it has
-// any), where Legion wrote them or, for a group that takes a plan, its own owner gave them
-// (GivenByOwner); else none for a group that takes no plan or a next change; else from the newest
-// plan its owner gave (OwnersNewestPlan).
-func firstPlanRole(ctx context.Context, store Store, tx pgx.Tx, issue Issue, row FirstPlanRow, planned, takesNoPlan bool) (string, error) {
-	if planned {
-		if row.Version.Source != PlanSourceOwner {
-			return row.FirstRole, nil
-		}
-		if !takesNoPlan {
-			owned, err := GivenByOwner(ctx, store, tx, row.Version, issue)
-			if err != nil || owned {
-				return row.FirstRole, err
-			}
-		}
-	}
-	if takesNoPlan || OnNextChange(issue) {
-		return "", nil
-	}
-	stored, err := OwnersNewestPlan(ctx, store, tx, issue)
-	if err != nil || stored == nil {
-		return "", err
-	}
-	return stored.FirstRole(), nil
 }
 
 // FirstRole is the role of the first step of the plan's first task with no needs and a step, in

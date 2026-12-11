@@ -6,8 +6,11 @@ body: |-
     starts its `owner-step` notice names (`task`, `run`), each required, with what that step's
     completion carries, its `commit` spelled as a head (`legionReviewedCommit`, which the daemon
     holds to with `400 INVALID_COMMIT`). The daemon answers the same report sent again once it
-    took it `409 HANDOFF_ALREADY_RECORDED` where its run stays open, and
-    `409 OWNER_STEP_NOT_RUNNING` where the report ended its run.
+    took it `409 HANDOFF_ALREADY_RECORDED` where its run stays open or its after-close retro's
+    own report ended it. Another ended step answers `409 OWNER_STEP_NOT_RUNNING`.
+    An owner's outstanding merge-forward ask can refuse the report with
+    `409 OWNER_STEP_WAITS_FOR_MERGE_FORWARD`. An invalid acceptance return is `BACKWARD_REFUSED`.
+    An after-close retro ended by bound, todo or return is `RETRO_NOT_OPEN`, naming that end.
 time: 2026-11-29T12:24:02Z
 custom:
     Issue: INFRA-4382

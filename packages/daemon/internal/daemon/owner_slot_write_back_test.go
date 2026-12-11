@@ -31,8 +31,8 @@ func outboxRowStands(t *testing.T, r *ownerHoldRig, id int64) bool {
 // attempt's failure finishes the row, with one line that says the slot was not written back
 // (slotWriteBackDroppedLine), and the notice is published.
 //
-// The control: the write-back that retried every failure still stood after its last attempt, and
-// held the notice.
+// The control retries every failure without an attempt bound. The row remains after its last
+// allowed attempt and still holds the notice.
 func TestAWriteBackThatAlwaysFailsHoldsLaterNoticesForItsAttemptsAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -102,8 +102,8 @@ func TestAWriteBackCutOffByAStopOnItsLastAttemptRunsAgain(t *testing.T) {
 // of the type testing, which acts as the review App, the owner's own, the row writes the slot back
 // once, and the notice is published.
 //
-// The control: the write-back that read a failed read as another App finished with no write and let
-// the notice publish.
+// The control treats a failed App read as another App. It finishes without writing the slot and
+// lets the notice publish.
 func TestAWriteBackRetriesAReadOfItsRolesAppThatFailed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -80,13 +80,13 @@ func TestNewWithTransportPresentsWhatItsTransportSets(t *testing.T) {
 	}
 
 	t.Run("through the transport", func(t *testing.T) {
-		got := calls(t, NewWithTransport(listener.URL, presentingTransport{authorization: presented}))
+		got := calls(t, NewWithTransport(listener.URL, testDaemonSession, presentingTransport{authorization: presented}))
 		if !maps.Equal(got, want(presented)) {
 			t.Fatalf("the listener saw %v, want every call carrying %q and nothing else", got, presented)
 		}
 	})
 	t.Run("control: the bearer", func(t *testing.T) {
-		got := calls(t, New(listener.URL, "envoy-token"))
+		got := calls(t, New(listener.URL, "envoy-token", testDaemonSession))
 		if !maps.Equal(got, want("Bearer envoy-token")) {
 			t.Fatalf("the listener saw %v, want every call carrying the bearer", got)
 		}
@@ -101,7 +101,7 @@ func TestNewWithTransportPresentsWhatItsTransportSets(t *testing.T) {
 			http.Redirect(w, r, elsewhere.URL+r.URL.Path, http.StatusTemporaryRedirect)
 		}))
 		t.Cleanup(redirecting.Close)
-		if _, err := NewWithTransport(redirecting.URL, presentingTransport{authorization: presented}).Publish(context.Background(),
+		if _, err := NewWithTransport(redirecting.URL, testDaemonSession, presentingTransport{authorization: presented}).Publish(context.Background(),
 			RoleTopicPrefix+"legion-example-architect", "a notice", map[string]any{}, "dedupe-2"); err == nil {
 			t.Fatal("a publish the listener answered 307 succeeded, want the 307 read as the listener's refusal")
 		}

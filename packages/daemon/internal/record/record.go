@@ -4604,6 +4604,9 @@ type Store interface {
 	// entry. It is what the prediction of where each issue's first step starts reads first
 	// (ReadFirstPhases).
 	FirstPlanRows(ctx context.Context, tx pgx.Tx, issues []Issue) (map[string]FirstPlanRow, error)
+	// FirstPlansInForce batches PlansInForce's versions and each one's first runnable task's
+	// first role (FirstPlanRow), in give-time and generation order, without judging their givers.
+	FirstPlansInForce(ctx context.Context, tx pgx.Tx, keys []string) (map[string][]FirstPlanRow, error)
 	// AddPlanGiver adds giver, at at, to the givers of version of the plan of issue at generation
 	// (PlanVersion.EarlierGivers), and answers whether it changed the row: it changes nothing where
 	// the version names that giver already.

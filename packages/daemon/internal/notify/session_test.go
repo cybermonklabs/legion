@@ -25,7 +25,7 @@ func TestDeleteSessionAsksTheSessionRouteWithTheBearerTheMomentAndTheInstance(t 
 	defer server.Close()
 	goneAt := time.Now()
 
-	stopped, err := New(server.URL+"/", "envoy-bearer").DeleteSession(context.Background(), "ses_implementer",
+	stopped, err := New(server.URL+"/", "envoy-bearer", testDaemonSession).DeleteSession(context.Background(), "ses_implementer",
 		DeleteConditions{ClientInstanceID: "pi/omp 1+1", NotRegisteredAfter: goneAt})
 	if err != nil {
 		t.Fatalf("DeleteSession: %v", err)
@@ -56,7 +56,7 @@ func TestDeleteSessionLeavesOutAnInstanceTheEntryDoesNotName(t *testing.T) {
 	defer server.Close()
 	goneAt := time.Now()
 
-	if _, err := New(server.URL, "").DeleteSession(context.Background(), "ses_old_client",
+	if _, err := New(server.URL, "", testDaemonSession).DeleteSession(context.Background(), "ses_old_client",
 		DeleteConditions{NotRegisteredAfter: goneAt}); err != nil {
 		t.Fatalf("DeleteSession: %v", err)
 	}
@@ -76,7 +76,7 @@ func TestDeleteSessionReportsARegistrationTheListenerKept(t *testing.T) {
 	}))
 	defer server.Close()
 
-	stopped, err := New(server.URL, "").DeleteSession(context.Background(), "ses_relaunched",
+	stopped, err := New(server.URL, "", testDaemonSession).DeleteSession(context.Background(), "ses_relaunched",
 		DeleteConditions{ClientInstanceID: "inst_dead", NotRegisteredAfter: time.Now()})
 	if err != nil {
 		t.Fatalf("DeleteSession: %v", err)
@@ -110,7 +110,7 @@ func TestDeleteSessionTellsAnAlreadyGoneSessionFromARefusal(t *testing.T) {
 			}))
 			defer server.Close()
 
-			stopped, err := New(server.URL, "").DeleteSession(context.Background(), "ses_implementer",
+			stopped, err := New(server.URL, "", testDaemonSession).DeleteSession(context.Background(), "ses_implementer",
 				DeleteConditions{ClientInstanceID: "inst_dead", NotRegisteredAfter: time.Now()})
 			switch {
 			case tc.wantErr == "" && err != nil:
@@ -141,7 +141,7 @@ func TestReadSessionRegistrationAsksTheRegistryForTheEntrysInstance(t *testing.T
 	}))
 	defer server.Close()
 
-	registration, err := New(server.URL, "envoy-bearer").ReadSessionRegistration(context.Background(), "ses/dead")
+	registration, err := New(server.URL, "envoy-bearer", testDaemonSession).ReadSessionRegistration(context.Background(), "ses/dead")
 	if err != nil {
 		t.Fatalf("ReadSessionRegistration: %v", err)
 	}
@@ -167,7 +167,7 @@ func TestReadSessionRegistrationReadsA404AsNoRegistration(t *testing.T) {
 	}))
 	defer server.Close()
 
-	registration, err := New(server.URL, "").ReadSessionRegistration(context.Background(), "ses_gone")
+	registration, err := New(server.URL, "", testDaemonSession).ReadSessionRegistration(context.Background(), "ses_gone")
 	if err != nil {
 		t.Fatalf("ReadSessionRegistration = %v, want a registry holding none taken as no failure", err)
 	}
@@ -202,7 +202,7 @@ func TestReadSessionRegistrationReadsAnEntryPastTheRefusalBodyLimit(t *testing.T
 	}))
 	defer server.Close()
 
-	registration, err := New(server.URL, "").ReadSessionRegistration(context.Background(), "ses_busy")
+	registration, err := New(server.URL, "", testDaemonSession).ReadSessionRegistration(context.Background(), "ses_busy")
 	if err != nil {
 		t.Fatalf("ReadSessionRegistration of a %d-byte entry: %v", len(entry), err)
 	}
@@ -234,7 +234,7 @@ func TestReadSessionRegistrationTellsARefusalFromAnEntry(t *testing.T) {
 			}))
 			defer server.Close()
 
-			registration, err := New(server.URL, "").ReadSessionRegistration(context.Background(), "ses_implementer")
+			registration, err := New(server.URL, "", testDaemonSession).ReadSessionRegistration(context.Background(), "ses_implementer")
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("ReadSessionRegistration = %+v, %v, want a failure naming %q", registration, err, tc.wantErr)
 			}

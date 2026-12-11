@@ -2,19 +2,28 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 // loopHook is a second hook firing on the move back firedHook fired on, as two hooks of the
@@ -206,6 +215,142 @@ func TestAHookPromptNoSessionHeldForAnHourEndsWithAMessageOnTheIssue(t *testing.
 		"the hour after the hook fired passed and no session of the implementer took it", firedHook.Prompt,
 		"No session of the implementer received", "will not send")
 	requireDueAt(t, held[0], ended.Add(time.Hour), "the message")
+}
+
+// A publisher configured to identify ordinary notices must not identify its kept hook prompt.
+// The current listener would then accept a keep and send expiry to the daemon's unread agent
+// inbox. Its senderless refusal instead leaves the prompt in the bounded outbox flow, which
+// preserves the default reviewer's words on the issue and tells the architect where to read them.
+func TestASenderIdentifiedPublisherPreservesAHooksBoundedUndeliveredReport(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const issue = "LEGION-208"
+	daemonSession := dispatch.DaemonSession("LEGION")
+	topic := notify.RoleTopicPrefix + string(mustClaimToken(t, issue, claim.RoleReviewer))
+	architect := architectTopic(t, issue)
+	var mu sync.Mutex
+	var requests []listenerwire.PublishRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request listenerwire.PublishRequest
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/publish" {
+			t.Errorf("listener request = %s %s, want a publish", r.Method, r.URL.Path)
+			http.Error(w, "expected a publish", http.StatusBadRequest)
+			return
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("decode publish: %v", err)
+			http.Error(w, "invalid publish", http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		requests = append(requests, request)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if request.Topic == topic {
+			// Model the existing listener distinction, not an unconditional no-holder mock.
+			if request.Keep != nil && *request.Keep && request.SourceSession != "" {
+				w.WriteHeader(http.StatusAccepted)
+				_, _ = w.Write([]byte(`{"kept":true,"kept_reason":"unclaimed"}`))
+				return
+			}
+			writeUnclaimed(w, "no live session holds the reviewer's role")
+			return
+		}
+		if request.Topic != architect {
+			t.Errorf("published to %s, want the reviewer or architect", request.Topic)
+			http.Error(w, "unexpected topic", http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write([]byte(`{"holder":"ses_architect","holder_state":"live"}`))
+	}))
+	t.Cleanup(server.Close)
+	seen := func() []listenerwire.PublishRequest {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]listenerwire.PublishRequest(nil), requests...)
+	}
+	runner, _, pool := hookRunner(t, notify.New(server.URL, "", daemonSession))
+	posted := &outboxDispatch{}
+	runner.dispatch = posted
+	defaultHook := config.DefaultHooks()[0]
+	prompt := firedHook
+	prompt.Hook, prompt.Role, prompt.Count, prompt.Prompt = defaultHook.Name, claim.RoleReviewer, defaultHook.Every, defaultHook.Prompt
+	prompt.Counts = map[string]int{"reviewing-implementing": defaultHook.Every}
+	made := time.Now().UTC().Truncate(time.Second).Add(time.Minute)
+	row := mustOutboxRow(t, issue, prompt, made)
+	row.CreatedAt = made
+	enqueueOutbox(t, pool, runner.records, row)
+	row.ID = noticeRowID(t, pool)
+	runAt := func(at time.Time) {
+		t.Helper()
+		runner.now = func() time.Time { return at }
+		if err := runner.RunOnce(ctx); err != nil {
+			t.Fatalf("drain at %s: %v", at, err)
+		}
+	}
+	runAt(made)
+	if rowsOf(t, pool, record.OutboxKindHookPrompt) != 1 || len(seen()) != 1 ||
+		len(issueMessages(t, pool)) != 0 || len(noticeReasons(t, pool, string(record.HookPromptUndeliveredNotice))) != 0 {
+		t.Fatal("the senderless keep refusal must retain the hook without reporting failure inside its hour")
+	}
+	runner.now = func() time.Time { return made.Add(keptRoleMessageHoldBound - time.Nanosecond) }
+	if err := runner.execute(ctx, row); !errors.Is(err, wait.ErrWaiting) || !errors.Is(err, notify.ErrNoHolder) || permanentRefusal(row, err) {
+		t.Fatalf("the prompt just inside its hour = %v, want the bounded no-holder wait", err)
+	}
+	runner.now = func() time.Time { return made.Add(keptRoleMessageHoldBound) }
+	if err := runner.execute(ctx, row); !errors.Is(err, errKeptRoleMessagePastItsHour) || !permanentRefusal(row, err) {
+		t.Fatalf("the prompt at its exact hour = %v, want its terminal undelivered report", err)
+	}
+	ended := made.Add(keptRoleMessageHoldBound)
+	runAt(ended)
+	held := heldMessages(t, pool)
+	reasons := noticeReasons(t, pool, string(record.HookPromptUndeliveredNotice))
+	if rowsOf(t, pool, record.OutboxKindHookPrompt) != 0 || len(held) != 1 || len(reasons) != 1 {
+		t.Fatalf("after the hour: messages %+v, architect notices %q; want one of each and no hook row", held, reasons)
+	}
+	requireSays(t, held[0].body, prompt.Prompt, "Legion hook "+prompt.Hook,
+		"the reviewer of "+issue, "the hour after the hook fired passed", "No session of the reviewer received", "will not send")
+	requireDueAt(t, held[0], ended.Add(hookPromptMessageWindow), "the hook's fallback message")
+	requireSays(t, reasons[0], prompt.Hook, "to the reviewer of "+issue,
+		"A message on "+issue+" names it with its words", "Give the words to the reviewer another way")
+	runAt(ended.Add(time.Second))
+	encodedPrompt, err := json.Marshal(prompt.Message(issue))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hooks, notices int
+	for _, request := range seen() {
+		if request.Handoff == nil || *request.Handoff {
+			t.Fatalf("publish handoff = %v, want explicit false", request.Handoff)
+		}
+		if request.Topic == topic {
+			hooks++
+			if request.Keep == nil || !*request.Keep || request.Source != "" || request.SourceSession != "" ||
+				request.DedupeKey != record.OutboxKey(row.ID) || request.Message != prompt.Message(issue) ||
+				request.Payload == nil || *request.Payload != string(encodedPrompt) {
+				t.Fatalf("kept hook changed its senderless envelope, words or row key: %+v", request)
+			}
+			continue
+		}
+		notices++
+		if request.Keep == nil || *request.Keep || request.Source != "agent" || request.SourceSession != daemonSession || request.Payload == nil {
+			t.Fatalf("ordinary architect notice lost its configured sender or keep:false: %+v", request)
+		}
+		var notice record.Notice
+		if err := json.Unmarshal([]byte(*request.Payload), &notice); err != nil || notice.Kind != record.HookPromptUndeliveredNotice || notice.Reason != reasons[0] {
+			t.Fatalf("the architect was told %+v (%v), want the actual hook-undelivered notice %q", notice, err, reasons[0])
+		}
+	}
+	if hooks != 2 || notices != 1 || rowsOf(t, pool, record.OutboxKindNotice) != 0 {
+		t.Fatalf("published %d hook attempts and %d architect notices, want two refused keeps and one delivered notice", hooks, notices)
+	}
+	runAt(ended.Add(hookPromptMessageWindow))
+	if len(posted.messages) != 1 || !strings.HasPrefix(posted.messages[0], held[0].body) || len(heldMessages(t, pool)) != 0 {
+		t.Fatalf("posted messages = %q, want the original hook's complete fallback message %q once", posted.messages, held[0].body)
+	}
+	if len(seen()) != hooks+notices {
+		t.Fatal("the ended hook or its architect notice was published again")
+	}
 }
 
 // A role whose claim failed or was retired has no session coming back for it, so its prompt ends

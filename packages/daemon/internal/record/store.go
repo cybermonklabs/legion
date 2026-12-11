@@ -803,8 +803,8 @@ func (s *Postgres) UnnamedIssues(ctx context.Context, tx pgx.Tx, project string)
 // completion cannot inherit an earlier attempt's dated report. completed_at is non-null: $2 is
 // Go's zero time, its existing unknown-time value. An unknown completion or start keeps its
 // existing meaning; starts and generation clears empty old handoffs.
-// The run's stored role and branch decide which worker and pull request the read concerns. It
-// reads no pull request: the method keeps a listed run whose issue's task pull requests on the
+// The run's immutable work role and branch decide which worker and pull request the read concerns.
+// It reads no pull request: the method keeps a listed run whose issue's task pull requests on the
 // run's branch (Store.TaskPullRequestRowsOf) hold none that lets its implementation move
 // (LetsImplementationMove), so a linked pull request, and one of another repository, holds no
 // completion back. StandingOfTask applies the issue's own waits to the task after the rows are
@@ -813,15 +813,15 @@ var handedOffSQL = builtSQL("select issue.*, " + planTaskColumns +
 	", run.kind, run.place, run.starts, run.branch, f.handoff_commit, steps.positions, steps.roles, steps.types, steps.keys, steps.agents" +
 	" from (select " + string(issueColumns) + " from issues where project = $1 and github_repo <> '') issue" +
 	" join plan_tasks on plan_tasks.issue = issue.key and plan_tasks.generation = issue.generation" +
-	" join lateral (select r.kind, r.place, r.starts, r.role, r.branch, r.started_at from step_starts r" +
+	" join lateral (select r.kind, r.place, r.starts, r.role, r.record, r.branch, r.started_at from step_starts r" +
 	" where r.issue = plan_tasks.issue and r.generation = plan_tasks.generation and r.task = plan_tasks.task" +
 	" and r.kind = plan_tasks.running_kind and r.place = plan_tasks.position order by r.starts desc limit 1) run on true" +
-	" join phases f on f.issue = plan_tasks.issue and f.role = " + pods.RunRoleSQL("run") +
+	" join phases f on f.issue = plan_tasks.issue and f.role = " + pods.WorkRoleSQL("run") +
 	" and f.step_task = plan_tasks.task and f.step_place = run.place" +
 	" join lateral (select " + planStepArrays + " from plan_steps s where s.issue = plan_tasks.issue" +
 	" and s.generation = plan_tasks.generation and s.task = plan_tasks.task) steps on true" +
 	" where plan_tasks.state = '" + string(TaskRunning) + "' and plan_tasks.running_kind = '" + PlaceStep + "'" +
-	" and plan_tasks.step_wait = '" + string(StepWaitNone) + "' and " + pods.RunRoleSQL("run") + " = '" + string(claim.RoleImplementer) + "'" +
+	" and plan_tasks.step_wait = '" + string(StepWaitNone) + "' and f.role = '" + string(claim.RoleImplementer) + "'" +
 	" and f.handoff_commit <> '' and (f.completed_at = $2 or run.started_at is null or f.completed_at >= run.started_at)" +
 	" order by issue.key, plan_tasks.task")
 
@@ -1519,11 +1519,12 @@ var ErrIssueUnreadable = errors.New("the stored issue record is unreadable")
 const phaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, conflict_rounds, backward_moves, cap_told, verdict, summary, last_handoff, decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, reviewed_head, step_task, step_place, reviewed_heads`
 
 // rowRunEntry is the highest entry the runs of the step of the phases row alias names raised:
-// the runs its role works (pods.RunRoleSQL, Run.Role) at its task and place, the retro of the
+// the runs that work its role (Run.WorksRole) at its task and place, the retro of the
 // implementer's row of place 0 and the merge of the merger's, and 0 where none raised one or the
 // row is of no step, whose task no run is of.
 func rowRunEntry(alias string) string {
-	return `coalesce((select max(run.entry) from step_starts run where run.issue = ` + alias + `.issue and ` + pods.RunRoleSQL("run") + ` = ` + alias + `.role
+	return `coalesce((select max(run.entry) from step_starts run where run.issue = ` + alias + `.issue
+		and (run.role = ` + alias + `.role or (run.role = 'architect' and run.record->>'role' = ` + alias + `.role))
 		and run.task = ` + alias + `.step_task and run.place = ` + alias + `.step_place
 		and run.kind = case when ` + alias + `.step_place > 0 then '` + PlaceStep + `' when ` + alias + `.role = '` + string(claim.RoleMerger) + `' then '` + PlaceMerge + `' else '` + PlaceRetro + `' end), 0)`
 }

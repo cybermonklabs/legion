@@ -92,7 +92,10 @@ func testOwnerRunIdentities(t *testing.T) {
 				t.Fatalf("replacement run = %+v, want task b's first run", current)
 			}
 			owner := newLiveClaim(t, h, key, claim.RoleArchitect)
-			refused(t, completeStep(h, ownerReportBody(t, owner, old, map[string]any{"verdict": verdict, "commit": headSHA})), 409, "OWNER_STEP_NOT_RUNNING")
+			message := refused(t, completeStep(h, ownerReportBody(t, owner, old, map[string]any{"verdict": verdict, "commit": headSHA})), 409, "OWNER_STEP_NOT_RUNNING")
+			if !strings.Contains(message, "Your open run is step 2 of task b at run 1") {
+				t.Fatalf("replaced-task refusal omits its actual open task/run: %q", message)
+			}
 			noOwnerFact(t, facts)
 			if got := ownerRunAt(t, h, key, "b", 2); got.Ref != current.Ref || got.Mark != record.RunOpen {
 				t.Fatalf("old task report changed replacement: %+v", got)
@@ -160,5 +163,35 @@ func TestACorrectedOwnersReportIsAReportOfItsOwn(t *testing.T) {
 	refused(t, completeStep(h, body(pushedSHA)), 409, "HANDOFF_NOT_NEW")
 	if got := ownerRunAt(t, h, "LEGION-208", "a", 1); got.Ref != run.Ref || got.Mark != record.RunOpen {
 		t.Fatalf("corrected report changed a refused run: %+v", got)
+	}
+}
+
+func TestACorrectedOwnersAcceptanceFailAppliesAfterItsReasonWasRefused(t *testing.T) {
+	h, _, _ := newEntryHarness(t)
+	const key = "LEGION-208"
+	seedIssueAt(t, h, key, phase.Admitted)
+	seedOwnerPlan(t, h, key, "implementer acceptance:owner", record.ReportedPlace(2))
+	owner := newLiveClaim(t, h, key, claim.RoleArchitect)
+	run := ownerRunAt(t, h, key, "a", 2)
+	body := ownerReportBody(t, owner, run, map[string]any{
+		"verdict": "fail", "commit": headSHA,
+		"summary": "The plan is wrong.\n\n:::ask{urgency=\"med\"}\nWhich table should the plan name?\n\n- users: the old one\n- accounts: the new one\n:::",
+	})
+	before := outboxRowsOf(t, h, key)
+	refused(t, completeStep(h, body), http.StatusConflict, "BACKWARD_REASON_DECISION_BLOCK")
+	if got := ownerRunAt(t, h, key, "a", 2); got.Ref != run.Ref || got.Mark != record.RunOpen {
+		t.Fatalf("refused reason changed the acceptance run: %+v", got)
+	}
+	if got := outboxRowsOf(t, h, key); got != before {
+		t.Fatalf("refused reason queued %d rows, want none", got-before)
+	}
+	body["summary"] = "Use the accounts table. The implementation still reads users."
+	taken(t, "corrected acceptance fail", completeStep(h, body))
+	assertIssuePhase(t, h, phase.Implementing)
+	if got := ownerRunAt(t, h, key, "a", 2); got.Ref != run.Ref || got.Mark != record.RunEnded {
+		t.Fatalf("corrected reason did not end the acceptance run: %+v", got)
+	}
+	if got := ownerRunAt(t, h, key, "a", 1); got.Mark != record.RunOpen || got.Ref.Generation() != run.Ref.Generation() || got.Ref.Task() != run.Ref.Task() {
+		t.Fatalf("corrected reason did not start the task's implementation: %+v", got)
 	}
 }

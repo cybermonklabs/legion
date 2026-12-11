@@ -218,9 +218,27 @@ func TestTheGroupOwnerAloneRunsOneStepOfItsOwner(t *testing.T) {
 			if run.Mark != record.RunOpen || run.Claim != owner || run.Kept.Role != string(claim.RoleImplementer) {
 				t.Fatalf("owner's stored act = %+v", run)
 			}
-			app, err := appauth.AppRoleFor(claim.Role(run.Kept.Role), nil, appauth.Planned{})
-			if err != nil || app != appauth.Implement {
-				t.Fatalf("App of the actual work = %s, %v", app, err)
+			var acting claim.Role
+			var acts bool
+			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				issue, err := engine.store.Issue(ctx, tx, root.Key)
+				if err != nil {
+					return err
+				}
+				stored, err := engine.store.Plan(ctx, tx, root.Key, run.Ref.Generation())
+				if err != nil {
+					return err
+				}
+				retro, err := engine.store.OpenRetroOfIssue(ctx, tx, root.Key)
+				if err != nil {
+					return err
+				}
+				acting, acts = record.OwnerActOfRun(*issue, owner, run, stored, retro)
+				return nil
+			})
+			app, err := appauth.AppRoleFor(acting, nil, appauth.Planned{})
+			if !acts || acting != claim.RoleImplementer || err != nil || app != appauth.Implement {
+				t.Fatalf("production selector acts %t as %s with App %s, %v, want implementer and implement App for %+v", acts, acting, app, err, run.Ref)
 			}
 		}
 		firstStep(t, pool, engine, root.Key)

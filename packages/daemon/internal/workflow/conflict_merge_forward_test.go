@@ -73,11 +73,33 @@ func seedConflictIssueOn(t *testing.T, at phase.Phase, status string, pr record.
 		return pool
 	}
 	raised := firstConflictRead.Add(-time.Hour)
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer})
-	seedStandingEntry(t, pool, "LEGION-208", claim.RoleImplementer, record.RunEntry{Entry: 1}, raised)
-	if worker := record.TodaysRole(at); worker != "" && worker != claim.RoleImplementer && worker != claim.RoleArchitect {
-		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: worker})
-		seedStandingEntry(t, pool, "LEGION-208", worker, record.RunEntry{Entry: 1}, raised)
+	var roles []claim.Role
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		ctx, records := t.Context(), record.NewStore()
+		issue, err := records.Issue(ctx, tx, "LEGION-208")
+		if err != nil {
+			return err
+		}
+		stored, err := records.Plan(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return err
+		}
+		for _, role := range []claim.Role{claim.RoleImplementer, record.TodaysRole(at)} {
+			if role == "" || role == claim.RoleArchitect || slices.Contains(roles, role) {
+				continue
+			}
+			for _, steps := range stored.Steps {
+				if slices.ContainsFunc(steps, func(step record.PlanStep) bool { return step.Role == string(role) }) {
+					roles = append(roles, role)
+					break
+				}
+			}
+		}
+		return nil
+	})
+	for _, role := range roles {
+		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: role})
+		seedStandingEntry(t, pool, "LEGION-208", role, record.RunEntry{Entry: 1}, raised)
 	}
 	return pool
 }
@@ -369,7 +391,7 @@ func TestAKeyedAgentAskedToMergeIsAskedAgainAtItsNextLaunchAndNeverHeld(t *testi
 	implementer := seededClaim(t, claim.RoleImplementer)
 	coversHold := coveringTheHold(implementerAsked(phase.Testing, why))
 	testerLanded := record.MergeForwardMessage{Role: claim.RoleTester, Step: record.MergeForwardLanded, Head: conflictHead, Landed: forwardHead,
-		Base: "main", Phase: phase.Testing, PullRequest: 42, Why: why}
+		Base: "main", Phase: phase.Testing, Repo: "sjawhar/legion", PullRequest: 42, Why: why}
 	for _, tc := range []struct {
 		name  string
 		steps []string
@@ -1817,7 +1839,7 @@ func TestNoGateAfterTheSignOff(t *testing.T) {
 		asked := len(mergeForwardMessages(t, pool))
 		landsForward(t, pool, readsAfter(5*time.Minute), "LEGION-208")
 		want := []record.MergeForwardMessage{{Role: claim.RoleAcceptance, Claim: architectOf(t),
-			Step: record.MergeForwardLanded, Head: conflictHead, Landed: forwardHead, Base: "main", Phase: phase.Accepting, PullRequest: 42,
+			Step: record.MergeForwardLanded, Head: conflictHead, Landed: forwardHead, Base: "main", Phase: phase.Accepting, Repo: "sjawhar/legion", PullRequest: 42,
 			Why: record.ConflictCheckNotGreen}}
 		got := mergeForwardMessages(t, pool)[asked:]
 		if !reflect.DeepEqual(got, want) {

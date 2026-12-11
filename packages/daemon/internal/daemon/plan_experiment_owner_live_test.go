@@ -16,12 +16,14 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 const (
@@ -70,6 +72,7 @@ func (l *experimentLive) ownerAlone() {
 	if at := l.r.record(issue.Key).Phase; at != phase.Merging {
 		l.t.Fatalf("after rated retro %s stands in %s, want merging", issue.Key, at)
 	}
+	l.ownerApp(issue.Key, claim.RoleArchitect, appauth.Review)
 	const counted = "planning: 4 issues — 2 a (on), 1 b (on), 1 c (on)"
 	if state := l.legionState(); !slices.Contains(strings.Split(state, "\n"), counted) {
 		l.t.Fatalf("third boot did not preserve a/b and draw c: %s", state)
@@ -92,7 +95,22 @@ func (l *experimentLive) givenToItsOwner(key string, place record.StepPlace, at 
 	if err := givenToTheOwner(key, work, l.r.architectToken(key), at); err != nil {
 		l.t.Fatal(err)
 	}
+	l.ownerApp(key, claim.RoleImplementer, appauth.Implement)
 	l.note("%s %+v runs under its owner's actual stored run %+v with no queued or launched implementer", key, place, work.run.Ref)
+}
+
+func (l *experimentLive) ownerApp(key string, wantRole claim.Role, wantApp appauth.AppRole) {
+	l.t.Helper()
+	owner := l.r.architectToken(key)
+	role, err := runtime.SlotRole(l.t.Context(), ownerActsAs(l.r.pool, record.NewStore()), owner, claim.RoleArchitect)
+	if err != nil {
+		l.t.Fatalf("read the production slot role of %s: %v", owner, err)
+	}
+	app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
+	if err != nil || role != wantRole || app != wantApp {
+		l.t.Fatalf("%s selects role %s and App %s, %v, want %s and %s", owner, role, app, err, wantRole, wantApp)
+	}
+	l.note("%s production slot selector uses role %s and App %s", key, role, app)
 }
 
 func (l *experimentLive) writeHandoff(key string) handoffWritten {
@@ -153,7 +171,7 @@ func (p *openPull) listing(request *http.Request) (string, bool) {
 		return "", false
 	}
 	repository := parts[0] + "/" + parts[1]
-	return fmt.Sprintf(`[{"number":%d,"state":"open","html_url":"https://github.com/%s/pull/%d","head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"},"updated_at":%q}]`, p.number, repository, p.number, p.branch, p.head, repository, p.at.Format(time.RFC3339)), true
+	return fmt.Sprintf(`[{"number":%d,"state":"open","html_url":"https://github.com/%s/pull/%d","head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}},"updated_at":%q}]`, p.number, repository, p.number, p.branch, p.head, repository, repository, p.at.Format(time.RFC3339)), true
 }
 func experimentGitHub(t *testing.T, opened *openPull) string {
 	t.Helper()

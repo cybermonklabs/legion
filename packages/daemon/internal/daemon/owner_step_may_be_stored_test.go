@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -117,7 +118,7 @@ func TestAnOwnerStepTheListenerMayHaveStoredIsRetriedUnderItsKey(t *testing.T) {
 	}
 	server := httptest.NewServer(listener)
 	t.Cleanup(server.Close)
-	publisher := notify.New(server.URL, "")
+	publisher := notify.New(server.URL, "", dispatch.DaemonSession("LEGION"))
 
 	told := func() record.OwnerTold {
 		t.Helper()

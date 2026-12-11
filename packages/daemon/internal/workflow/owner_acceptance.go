@@ -236,9 +236,9 @@ func (e *Engine) tellOwedAfterCatchUp(ctx context.Context, tx pgx.Tx, issue reco
 	return e.tellOwedStep(ctx, tx, issue, owed, path)
 }
 
-// ownerToldAgainLine keeps the production reader's existing literal. The issue,
-// task, kind, place and run fields distinguish every kind of owner step.
-const ownerToldAgainLine = "workflow: the owner of an acceptance that no turn heard is told it again"
+// ownerToldAgainLine is tellOwedStep's log line, documented in the site's troubleshooting guide.
+// The issue, task, kind, place and run fields identify the particular owner step or retro.
+const ownerToldAgainLine = "workflow: the owner of a step or retro that no turn heard is told it again"
 
 // tellOwedStep tells the owner of issue again the step or retro owed names, with the task a resumed
 // agent of the step is told (owedTask), through the one writer of the notice (tellOwner), and logs
@@ -266,7 +266,7 @@ const (
 	ownerBackstopLine = "wake: the backstop of an owner's released pod tells it nothing yet; its silence is not past its bound, and the backstop is armed again at its end"
 )
 
-// OwnerSilentSince is the moment the owner of run's acceptance has been silent since: the latest
+// OwnerSilentSince is when the owner of run's step or retro became silent: the latest
 // of lastStep, the owner's last step, the start of the run, and the end of the run's last
 // owner-step, told or not (record.Run.NoticeEndedAt). So the owner had the bound to answer
 // the run's own notice, and a notice that reached no turn opens a silence of its own. It is the
@@ -336,15 +336,14 @@ func (e *Engine) ownerSilent(ctx context.Context, tx pgx.Tx, fact intake.WorkerS
 }
 
 // ownerBackstopFired acts on the fire of the backstop of released, the owner's claim, which the
-// release of the owner's pod armed at its acceptance (the daemon's armBackstops), or which the
+// release of the owner's pod armed during an owner step or retro (the daemon's armBackstops), or the
 // first wake tick after the boot armed for an owner the release before released with none
 // (the daemon's armMissedOwnerBackstops). issue is released's issue.
 //
-// It acts only where the acceptance is owed (owedOwnersStep): an acceptance that ended, or one
-// whose owner-step still waits to go, which wakes the owner itself when the outbox delivers it,
-// has nothing for the backstop to do, and an owner woken for nothing would hold its pod open. An
-// owed acceptance is told by the silence rule the periodic pass reads (OwnerSilentSince,
-// OwnerSilentPast),
+// It acts only where a step or retro is owed (owedOwnersStep). Work that ended or whose owner-step
+// is still queued needs no backstop: that notice wakes the owner when delivered. Waking an owner
+// for nothing would keep its pod open. Owed work uses the same silence rule as the periodic pass
+// (OwnerSilentSince, OwnerSilentPast),
 // on the owner's claim as the store holds it whole (record.Store.RoleRun: the released claim the
 // pod tables read carries no report and no step): where the owner's last report names a next
 // reminder still to come, nothing is told and the backstop is armed again at that reminder; where
@@ -360,7 +359,7 @@ func (e *Engine) ownerBackstopFired(ctx context.Context, tx pgx.Tx, issue *recor
 		return err
 	}
 	if !ok {
-		e.logOnCommit(ctx, "wake: the backstop of an owner's released pod finds no acceptance owed to it; it wakes no one",
+		e.logOnCommit(ctx, "wake: the backstop of an owner's released pod finds no step or retro owed to it; it wakes no one",
 			"issue", issue.Key, "role", released.Role)
 		return nil
 	}
@@ -484,7 +483,7 @@ func (e *Engine) restartFailedOwnerOf(ctx context.Context, tx pgx.Tx, issue reco
 	if err := e.enqueue(ctx, tx, issue.Key, childArchitectStart(issue)); err != nil {
 		return ownerLeft, err
 	}
-	e.logOnCommit(ctx, "workflow: the owner of an acceptance whose claim failed starts again", "issue", issue.Key, "tree", issue.Tree)
+	e.logOnCommit(ctx, "workflow: the owner whose claim failed during its step or retro starts again", "issue", issue.Key, "tree", issue.Tree)
 	return ownerRestarted, nil
 }
 

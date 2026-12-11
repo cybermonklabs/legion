@@ -45,6 +45,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -340,7 +341,7 @@ func (l *rigDaemonLive) awaitMomentRole() {
 	if err != nil {
 		l.t.Fatal(err)
 	}
-	envoy := notify.New(l.req.EnvoyURL, strings.TrimSpace(string(token)))
+	envoy := notify.New(l.req.EnvoyURL, strings.TrimSpace(string(token)), dispatch.DaemonSession(l.cfg.Project))
 	testwait.WithinPolling(l.t, stepRecordsWait, 200*time.Millisecond, "Envoy to list the real pane as the live holder of "+string(l.moment), func() bool {
 		holder, state, err := envoy.RoleHolder(l.t.Context(), string(l.moment))
 		return err == nil && holder == l.session && state == notify.StateLive

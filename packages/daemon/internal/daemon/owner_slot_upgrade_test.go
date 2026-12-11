@@ -29,8 +29,8 @@ import (
 // the slot and no write. The owner's sign-off takes LEGION-208 to its retro, LEGION-210's retro
 // goes on, back to implementing, and no slot_credential row is queued.
 //
-// The control: the owner-step executor that holds a step of the owner's own App on
-// runtime.ErrAwaitsPodUpdate holds the acceptance's notice for the pod's update round.
+// The control holds an own-App step on runtime.ErrAwaitsPodUpdate. It holds the acceptance's
+// notice for an update round although the slot already holds its launch App.
 func TestAnUpgradeToTheOwnersSlotAppGoesOn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

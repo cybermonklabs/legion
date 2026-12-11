@@ -460,9 +460,11 @@ export function legionToolDescription(host: {
     "the daemon accepts a completion only from the role working the issue's current phase, " +
     "or a role's first completion of the phase it left, which it records and which moves nothing, " +
     "and the checking role's report that gives `check_opened_at` and `look_id`, or the report of the retro Legion runs after the close or beside the merge, which only the retro's agent makes) reports this phase complete: `summary` (two sentences for the " +
-    "architect), `verdict` pass|fail on a phase completion from the tester and from a step of a role of the deployment or of the issue's plan, " +
-    "each of which gives one (the daemon refuses a verdict from any other role there: only a tester, a role of the deployment or a role of the issue's plan reports a verdict) " +
-    "and pass|pending|fail on a production check report (pending: production does not carry the merge " +
+    "architect), `verdict` pass|fail on a phase completion from the tester, a fresh agent of acceptance, " +
+    "a reviewer with no pull request on record, and a step of a role of the deployment or of the issue's plan. " +
+    "Each gives a verdict. A reviewer with a pull request reports no verdict: its GitHub review decides that step. " +
+    "The owner's own steps report through complete_step, not handoff_complete. " +
+    "A production check report gives pass|pending|fail (pending: production does not carry the merge " +
     "yet, or carries it with a requirement only the deploy can show still unobserved. On the check's last look, pending closes the check as not run). " +
     "A fail of the tester or of such a role may name `return_to`, the place of a step of the task its issue runs, 1 for its first: the step the task goes back " +
     "to; without it, the task goes back to the first implementation step before the step that failed, and stops where there is none. Only a completion with the verdict " +

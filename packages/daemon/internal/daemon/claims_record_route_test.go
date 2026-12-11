@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -16,7 +15,6 @@ import (
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -115,14 +113,21 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 			if _, err := seedIssueAt(ctx, tx, records, root, phase.Admitted); err != nil {
 				return err
 			}
-			if _, err := records.OpenTreeLifecycle(ctx, tx, "legion", key, treelifecycle.AuthorityWorkflow); err != nil {
+			approved := 1
+			if err := records.PutGate(ctx, tx, record.DesignGate{
+				Issue: key, Step: record.DesignStepSpec, ArtifactID: "artifact-" + key,
+				LatestVersion: 1, ApprovedVersion: &approved,
+				ApprovedMark: record.EventMark{Seq: 7, At: observedAt.Add(-time.Hour)}, EverOpened: true,
+			}); err != nil {
 				return err
 			}
 			return records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: key, Project: "LEGION", Seq: 1,
 				Status: record.Carry("todo"), Parent: record.Carry(""), Blockers: record.Carry([]string{})})
 		})
-		// This supported default starts with the owner's acceptance and takes no slot there.
-		// The existing holders fill the cap, so omitting Record's predictor changes its why.
+		// An open, ever-opened design gate satisfies ReadFirstPhases and keeps the root out of
+		// QueuedRoot; without an open tree lifecycle, firstPhaseStartsNow keeps it out of Waiting.
+		// HeldList therefore judges KeepsSlot over the predicted first phase: at_work for the
+		// acceptance-first default, versus unclassified when Record omits FirstSteps.
 		src.firstSteps = workflow.FirstStepsOf([]stepplan.Step{{Role: "acceptance", Key: "owner"}, {Role: "implementer"}})
 		src.admissionCap = 1
 		state := snapshot(func(ctx context.Context, tx pgx.Tx) (api.State, error) {
@@ -135,12 +140,25 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 		})
 		inState, stateFound := state.Issues[key]
 		inRecord, recordFound := one.Issues[key]
-		if !stateFound || !recordFound || inState.Phase != phase.Admitted || inState.Why == nil {
-			t.Fatalf("the acceptance-first root is absent or not waiting at its first step: state %+v (%t), record %+v (%t)",
-				inState, stateFound, inRecord, recordFound)
+		if !stateFound || !recordFound || inState.Phase != phase.Admitted || inState.Why == nil ||
+			inState.Why.State != api.WhyUnlisted || inState.Slot != nil ||
+			slices.Contains(state.Admission.Waiting, key) ||
+			!slices.ContainsFunc(state.Admission.Held, func(held api.HeldIssue) bool {
+				return held.Issue == key && held.Reason == record.HeldAtWork
+			}) {
+			t.Fatalf("acceptance-first premise is not admitted, slotless and unlisted under at_work: issue %+v, admission %+v",
+				inState, state.Admission)
 		}
-		if !reflect.DeepEqual(inRecord.Why, inState.Why) {
-			t.Fatalf("the acceptance-first root's record why is %+v, want its state why %+v", inRecord.Why, inState.Why)
+		got, err := json.Marshal(inRecord)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := json.Marshal(inState)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != string(want) {
+			t.Fatalf("the acceptance-first root's complete record is %s, want its complete state entry %s", got, want)
 		}
 	})
 }

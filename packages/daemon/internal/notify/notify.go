@@ -188,13 +188,17 @@ type Publisher interface {
 type HTTPPublisher struct {
 	baseURL string
 	token   string
+	session string
 	client  *http.Client
 }
 
-// New creates a publisher for one Envoy listener. token is the listener's bearer
-// (`envoy_token_file`), sent on every publish; "" sends none, for a listener that requires none.
-func New(baseURL, token string) *HTTPPublisher {
-	return &HTTPPublisher{baseURL: strings.TrimRight(baseURL, "/"), token: token, client: &http.Client{Timeout: requestTimeout}}
+// New creates a publisher for one listener. Ordinary Publish identifies the configured daemon;
+// PublishKept deliberately names no sender session, so the existing bounded outbox flow keeps
+// custody when the listener refuses a senderless keep.
+// token is the envoy_token_file bearer. An empty token sends none, for an unauthenticated listener.
+// daemonSession is dispatch.DaemonSession of the deployment's project, never the notice's issue.
+func New(baseURL, token, daemonSession string) *HTTPPublisher {
+	return &HTTPPublisher{baseURL: strings.TrimRight(baseURL, "/"), token: token, session: daemonSession, client: &http.Client{Timeout: requestTimeout}}
 }
 
 // NewWithTransport creates a publisher for one Envoy listener whose every request goes through
@@ -204,8 +208,9 @@ func New(baseURL, token string) *HTTPPublisher {
 // its own. It follows no redirect: a 3xx is the listener's answer, read as every other answer that
 // is not the route's is, so the token and a proof of it are sent to the listener's URL and to no
 // URL a redirect names.
-func NewWithTransport(baseURL string, transport http.RoundTripper) *HTTPPublisher {
-	return &HTTPPublisher{baseURL: strings.TrimRight(baseURL, "/"), client: &http.Client{
+// daemonSession is the same configured identity New uses for ordinary Publish.
+func NewWithTransport(baseURL, daemonSession string, transport http.RoundTripper) *HTTPPublisher {
+	return &HTTPPublisher{baseURL: strings.TrimRight(baseURL, "/"), session: daemonSession, client: &http.Client{
 		Timeout: requestTimeout, Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
@@ -236,11 +241,12 @@ func (p *HTTPPublisher) Publish(ctx context.Context, topic, message string, payl
 //     — the claim a released role leaves standing until the listener's reaper frees it — keeping
 //     nothing, as it answers keep: false: ErrHolderUnresponsive for a holder_state of
 //     unresponsive, and ErrNoHolder for any other state, gone among them.
-//   - 404 unclaimed or holder_lapsed is also what a listener that keeps nothing for a publish
-//     naming no source session answers a role no live session holds, since no notice of an expired
-//     copy could reach the sender; this publisher names none, so against such a listener this is
-//     the answer for every role with no live holder, read as above (ErrNoHolder or
-//     ErrHolderUnresponsive), and the caller is the message's keeper.
+//   - 404 unclaimed or holder_lapsed means that the listener kept nothing. PublishKept names no
+//     source or source_session, preserving its existing senderless envelope: the daemon does not
+//     consume the configured daemon session's agent inbox, so naming it here would delegate expiry
+//     to an unread dead letter and bypass the outbox's bounded hook-prompt failure report.
+//     Current listeners refuse senderless keeps by default; older listeners and the existing
+//     compatibility setting may still keep them. The caller keeps its row on a refusal.
 //   - Every other answer is the error Publish makes of it.
 //
 // A repeat of the same dedupe key while its copy is still on the lane inside its hour is answered
@@ -274,11 +280,16 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 		return published{}, fmt.Errorf("encode notice payload for %s: %w", topic, err)
 	}
 	payloadText := string(encoded)
-	body, err := json.Marshal(listenerwire.PublishRequest{
-		MessageBody: listenerwire.MessageBody{Message: message, Payload: &payloadText, DedupeKey: dedupeKey, Handoff: new(false)},
-		Topic:       topic,
-		Keep:        &keep,
-	})
+	envelope := listenerwire.PublishRequest{
+		MessageBody: listenerwire.MessageBody{
+			Message: message, Payload: &payloadText, DedupeKey: dedupeKey, Handoff: new(false)},
+		Topic: topic,
+		Keep:  &keep,
+	}
+	if !keep {
+		envelope.Source, envelope.SourceSession = "agent", p.session
+	}
+	body, err := json.Marshal(envelope)
 	if err != nil {
 		return published{}, fmt.Errorf("encode notice for %s: %w", topic, err)
 	}

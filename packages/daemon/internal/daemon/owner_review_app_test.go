@@ -32,7 +32,7 @@ import (
 // the walk at done.
 //
 // The control is a mutation of the release's code, run by hand: the owner's slot left on the review
-// App while it does `implementer:owner` (record.OwnersPlaceActsAs answering no act at a step, the
+// App while it does `implementer:owner` (record.OwnerActOfRun answering no act at a step, the
 // rule both the slot's lookup and the outbox's credential check read). The pull request is then
 // the review App's own, the fake GitHub refuses the reviewer's approval of it (422), nothing
 // reaches the daemon, and the issue stays at reviewing: the test fails there. A mutation of

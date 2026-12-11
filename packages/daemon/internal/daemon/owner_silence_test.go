@@ -67,8 +67,8 @@ func beginOwnersStep(t *testing.T, pool *store.Pool, records record.Store, key s
 // runs are the store's own (workflowRuntime.openRuns), so the fact's id names the run's actual
 // place and count of starts.
 //
-// The control: the sweep before the owner's silence skipped every architect's claim and minted
-// the tester's fact alone.
+// The control skips every architect's claim in the silence sweep. It mints only the tester's
+// fact, leaving the owner's open run without a silence fact.
 func TestTheSweepMintsAnOwnersSilenceOverAnOpenRunPastTheBound(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)

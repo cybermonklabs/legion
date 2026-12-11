@@ -24,15 +24,15 @@ import (
 // where the merge is its agent's own work (MergeForward.Own). While the ask is open the owner's
 // slot holds the implement App; ending the waiting step would record its review and move the task
 // on as the App that authored the pull request. The owner's complete_step, sign_off and
-// request_backward_move all read this rule. An ask of another agent holds no end of the owner's
-// step by this rule.
-func ownerStepWaitRefusal(s TaskScope, pr *record.PullRequest) *intake.Refusal {
+// request_backward_move all read this rule. Only by, the agent actually asked for the merge, waits.
+// An architect above the owner retains its direct acceptance acts.
+func ownerStepWaitRefusal(s TaskScope, pr *record.PullRequest, by claim.Token) *intake.Refusal {
 	if !ownerOfStep(s) || pr == nil || !pr.MergeForwardOpen() {
 		return nil
 	}
 	owner, err := record.OwnerClaim(s.issue)
 	m := pr.MergeForward
-	if err == nil && m.Agent == owner && !m.Own && record.MergeForwardOwedAt(*m, s.issue, s.standsAt()) && s.walk.Place.Kind != record.PlaceRetro {
+	if err == nil && by == m.Agent && m.Agent == owner && !m.Own && record.MergeForwardOwedAt(*m, s.issue, s.standsAt()) && s.walk.Place.Kind != record.PlaceRetro {
 		return refused("OWNER_STEP_WAITS_FOR_MERGE_FORWARD", "your step waits while your slot acts for the open forward merge; finish the merge and report after Legion tells the step again; nothing was recorded").Refusal
 	}
 	return nil
@@ -52,11 +52,11 @@ func ownerStepWaitRefusal(s TaskScope, pr *record.PullRequest) *intake.Refusal {
 // step's HandoffCommit on the same task, never an explicit caller's evidence. Where the caller's
 // recorded contract requires a commit (required), a landing or no such earlier commit refuses the
 // call OWNER_COMMIT_REQUIRED, naming the landed head where there is one: only the caller knows
-// which head it read. An older caller is taken as before; after a landing its omitted commit
-// records the pull request's current head. The sign-off (signOff, after every hold of the
-// acceptance) and both direct moves read this before recording the review.
-func (e *Engine) reviewedCommit(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, commit string, direct, required bool) (string, *intake.Refusal, error) {
-	if refusal := ownerStepWaitRefusal(s, pr); refusal != nil {
+// which head it read. A caller whose contract permits omission records the pull request's current
+// head after a landing. The sign-off (signOff, after every hold of the acceptance) and both direct
+// moves read this before recording the review.
+func (e *Engine) reviewedCommit(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, by claim.Token, commit string, direct, required bool) (string, *intake.Refusal, error) {
+	if refusal := ownerStepWaitRefusal(s, pr, by); refusal != nil {
 		return "", refusal, nil
 	}
 	step, found := record.StepAt(s.walk.Steps, s.walk.Place)

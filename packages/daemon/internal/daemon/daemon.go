@@ -1418,6 +1418,8 @@ type listenerCredential struct {
 	bearer string
 	// transport, when set, presents the daemon's own broker token on each request in its place.
 	transport http.RoundTripper
+	// session is the configured daemon identity for ordinary bearer and broker publishes.
+	session string
 }
 
 // listenerCredentialOf is cfg's listener credential: the bearer envoyToken, which envoy_token_file
@@ -1449,13 +1451,13 @@ type listenerCredential struct {
 // (tradeBrokerCredential).
 func listenerCredentialOf(ctx context.Context, cfg config.Config, envoyToken string, brokerClient *cipherclient.Client, log *slog.Logger) (listenerCredential, error) {
 	if !cfg.ListenerPresentsBrokerToken() {
-		return listenerCredential{bearer: envoyToken}, nil
+		return listenerCredential{bearer: envoyToken, session: dispatch.DaemonSession(cfg.Project)}, nil
 	}
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
 		return listenerCredential{}, err
 	}
-	credential := listenerCredential{transport: cipherclient.NewTokenTransport(brokerClient, http.DefaultTransport)}
+	credential := listenerCredential{transport: cipherclient.NewTokenTransport(brokerClient, http.DefaultTransport), session: dispatch.DaemonSession(cfg.Project)}
 	lookup := credential.publisher(cfg.EnvoyURL).RoleHolder
 	err = bootprobe.Run(ctx, "Envoy listener role lookup under the daemon's broker token", readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
 		_, _, err := lookup(ctx, string(claim.ControllerToken(project)))
@@ -1503,9 +1505,9 @@ func listenerUnanswered(err error) bool {
 // publisher is the daemon's client of the Envoy listener at envoyURL, presenting c.
 func (c listenerCredential) publisher(envoyURL string) *notify.HTTPPublisher {
 	if c.transport != nil {
-		return notify.NewWithTransport(envoyURL, c.transport)
+		return notify.NewWithTransport(envoyURL, c.session, c.transport)
 	}
-	return notify.New(envoyURL, c.bearer)
+	return notify.New(envoyURL, c.bearer, c.session)
 }
 
 // renewBrokerCredential renews the daemon's broker token off the request path until ctx ends, so a

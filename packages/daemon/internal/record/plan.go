@@ -137,8 +137,14 @@ func (v PlanVersion) Givers() []claim.Token {
 // PlansOfOwners), so the workflow, which hands its own store, judges a give of a plan and the first
 // step of a run by the one tree the routes read too.
 func GivenByOwner(ctx context.Context, store Store, tx pgx.Tx, version PlanVersion, issue Issue) (bool, error) {
+	return givenByOwnerIn(version, issue, func() ([]Issue, error) { return store.TreeIssues(ctx, tx, issue.Tree) })
+}
+
+// givenByOwnerIn applies GivenByOwner with the lazy tree read architectOfTree needs only for a
+// non-root architect. A batched reader can share that read across issues of the same tree.
+func givenByOwnerIn(version PlanVersion, issue Issue, members func() ([]Issue, error)) (bool, error) {
 	for _, giver := range version.Givers() {
-		owner, err := ArchitectOfTree(ctx, store, tx, giver, issue)
+		owner, err := architectOfTree(giver, issue, members)
 		if err != nil || owner {
 			return owner, err
 		}
@@ -978,6 +984,13 @@ func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation
 	return plan, nil
 }
 
+// firstPlanRoleColumn selects the first step of the first task with no needs on plan version v.
+// Both first-plan batch queries use the same task and place ordering as StoredPlan.FirstRole.
+const firstPlanRoleColumn = `coalesce((select s.role from plan_tasks t
+	join plan_steps s on s.issue = t.issue and s.generation = t.generation and s.task = t.task
+	where t.issue = v.issue and t.generation = v.generation and cardinality(t.needs) = 0
+	order by t.task, s.position limit 1), '')`
+
 // FirstPlanRows is, for each of issues whose own generation holds plan rows, the newest version of
 // that generation's plan, as Plan reads it, and the role of the first step of the first task with no
 // needs and a step, in Plan's order of tasks and of their steps (FirstPlanRow), by issue key, in one
@@ -988,10 +1001,7 @@ func (s *Postgres) FirstPlanRows(ctx context.Context, tx pgx.Tx, issues []Issue)
 	for i, issue := range issues {
 		keys[i], generations[i] = issue.Key, int64(issue.Generation)
 	}
-	rows, err := tx.Query(ctx, `select v.*, coalesce((select s.role from plan_tasks t
-			join plan_steps s on s.issue = t.issue and s.generation = t.generation and s.task = t.task
-			where t.issue = v.issue and t.generation = v.generation and cardinality(t.needs) = 0
-			order by t.task, s.position limit 1), '')
+	rows, err := tx.Query(ctx, `select v.*, `+firstPlanRoleColumn+`
 		from unnest($1::text[], $2::bigint[]) as wanted(key, gen)
 		cross join lateral (select `+planVersionColumns+` from issue_plans
 			where issue = wanted.key and generation = wanted.gen order by version desc limit 1) v`, keys, generations)
@@ -1009,6 +1019,32 @@ func (s *Postgres) FirstPlanRows(ctx context.Context, tx pgx.Tx, issues []Issue)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the first plan rows of %d issues: %w", len(issues), err)
+	}
+	return found, nil
+}
+
+// FirstPlansInForce reads the first-step projection of every plan in force for keys in one
+// statement. Like PlansInForce, it keeps only each generation's newest version when that version
+// is owner-given, ordered by give time and generation. ReadFirstPhases judges the givers.
+func (s *Postgres) FirstPlansInForce(ctx context.Context, tx pgx.Tx, keys []string) (map[string][]FirstPlanRow, error) {
+	rows, err := tx.Query(ctx, `select v.*, `+firstPlanRoleColumn+`
+		from (select distinct on (issue, generation) `+planVersionColumns+` from issue_plans
+			where issue = any($1) order by issue, generation, version desc) v
+		where v.source = 'owner' order by v.issue, v.given_at, v.generation`, keys)
+	if err != nil {
+		return nil, fmt.Errorf("read the first plans in force of %d issues: %w", len(keys), err)
+	}
+	defer rows.Close()
+	found := make(map[string][]FirstPlanRow, len(keys))
+	for rows.Next() {
+		var row FirstPlanRow
+		if row.Version, err = scanPlanVersion(rows, &row.FirstRole); err != nil {
+			return nil, fmt.Errorf("read the first plans in force of %d issues: %w", len(keys), err)
+		}
+		found[row.Version.Issue] = append(found[row.Version.Issue], row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the first plans in force of %d issues: %w", len(keys), err)
 	}
 	return found, nil
 }

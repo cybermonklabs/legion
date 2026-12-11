@@ -216,8 +216,9 @@ func capturedFixtureProblems(dir, id string) []string {
 
 // capturedRequestProblems is every way the request saved with the fixture of id is not a captured
 // role publish request: POST /v1/messages/publish with the bearer and a JSON body naming a role's
-// topic, keep: false and handoff: false, and no source_session, whose bytes (body, as
-// publishfixture.Read gives them: the inline body compacted, or the bytes of the gzipped file) are
+// topic, keep:false and handoff:false. Historical captures name no sender. Current captures
+// carry source:agent and the configured capture daemon's source_session. Their bytes (body, as
+// publishfixture.Read gives them: inline compacted JSON, or the bytes of the gzipped file) are
 // the ones body_sha256 names. A body that body_gzip names is <id>.request.json.gz, and the fixture
 // holds no inline body beside it.
 func capturedRequestProblems(id string, request publishfixture.Request, body []byte) []string {
@@ -253,8 +254,10 @@ func capturedRequestProblems(id string, request publishfixture.Request, body []b
 	if sent["keep"] != false || sent["handoff"] != false {
 		fail("carries keep %v and handoff %v, not false and false", sent["keep"], sent["handoff"])
 	}
-	if _, named := sent["source_session"]; named {
-		fail("names a source_session")
+	if sent["source_session"] != nil || sent["source"] != nil {
+		if sent["source"] != "agent" || sent["source_session"] != testDaemonSession {
+			fail("names sender %v/%v, want agent/%s", sent["source"], sent["source_session"], testDaemonSession)
+		}
 	}
 	return problems
 }

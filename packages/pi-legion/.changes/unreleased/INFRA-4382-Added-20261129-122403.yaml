@@ -16,8 +16,10 @@ body: |-
     `plan_rating`, `plan_reason` or `return_to` that `handoff_complete` would refuse, are refused by
     name before anything is read or sent. What the report reads is captured once, at the call,
     before any read of the daemon, so a report retried while the daemon restarts sends the same run
-    and commit, and a repeat of a report the daemon took changes nothing (`OWNER_STEP_NOT_RUNNING`,
-    or `HANDOFF_ALREADY_RECORDED` where the run stays open).
+    and commit. A replay changes nothing: `HANDOFF_ALREADY_RECORDED` while the run stays open or
+    after its after-close retro was reported, and `OWNER_STEP_NOT_RUNNING` for another ended step.
+    Only a structured card whose sender is the daemon supplies a task/run. A newer card from
+    another session cannot hide that notice. Explicit task/run arguments still take precedence.
 time: 2026-11-29T12:24:03Z
 custom:
     Issue: INFRA-4382

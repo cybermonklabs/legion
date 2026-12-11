@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -73,7 +74,7 @@ func TestConflictMessageToAStoppedSessionWaitsForALiveHolder(t *testing.T) {
 				asked = &record.MergeForward{Head: "sha-1", Base: "main", Role: role, Phase: at,
 					Why: record.ConflictMergeNext, AskedAt: time.Now()}
 			}
-			runner, sup, pool, _ := mergeForwardRunnerAt(t, notify.New(server.URL, ""), at, status, record.PullRequestOpen, asked)
+			runner, sup, pool, _ := mergeForwardRunnerAt(t, notify.New(server.URL, "", dispatch.DaemonSession("LEGION")), at, status, record.PullRequestOpen, asked)
 			engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger())
 			token := launchedClaim(t, sup, key, key, role)
 			machine, ok := sup.Machine(token)

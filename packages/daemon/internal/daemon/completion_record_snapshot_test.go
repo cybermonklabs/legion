@@ -56,7 +56,7 @@ func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
 	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-300", Issue: key,
 		Role: claim.RoleArchitect, Generation: 1, State: supervise.StateRetired, ServingGeneration: 1, ServedEntry: 2}
 	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if err := records.PutIssue(ctx, tx, observedIssue(key, "LEGION-300", "LEGION-300", "testing", phase.Testing)); err != nil {
+		if err := records.PutStanding(ctx, tx, observedIssue(key, "LEGION-300", "LEGION-300", "testing", phase.Testing), record.PhaseCopy{Phase: phase.Testing}); err != nil {
 			return err
 		}
 		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-completion-snapshot",
@@ -106,7 +106,7 @@ func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
 			return err
 		}
 		issue.Phase = phase.Merging
-		if err := records.PutIssue(ctx, tx, *issue); err != nil {
+		if err := records.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: phase.Merging}); err != nil {
 			return err
 		}
 		c.Role = claim.RoleImplementer

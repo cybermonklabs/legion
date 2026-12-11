@@ -157,7 +157,13 @@ func (r SlotRule) KeepsSlot(issue Issue) bool {
 // NeedsSlot says it under the daemon's own rule: its tree is live, its root does not linger, and
 // it keeps a slot where it stands (KeepsSlot), including any required binding.
 func (r SlotRule) NeedsSlot(issue, root Issue, live bool) bool {
-	return live && !root.Lingers() && r.KeepsSlot(issue)
+	return r.NeedsSlotAt(issue, root, live, StandsAt(issue))
+}
+
+// NeedsSlotAt is NeedsSlot with the phase a first-step prediction supplies instead of the
+// standing copy. It keeps the issue's workflow, binding and held-parent conditions unchanged.
+func (r SlotRule) NeedsSlotAt(issue, root Issue, live bool, at phase.Phase) bool {
+	return live && !root.Lingers() && InWorkflow(issue) && r.KeepsSlotAt(issue, at)
 }
 
 // InSlotlessPhase is r's phase half read the other way round over the working phases: issue

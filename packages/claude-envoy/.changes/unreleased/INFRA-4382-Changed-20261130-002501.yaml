@@ -5,6 +5,8 @@ body: |-
     completion with none is refused before any request. The tool captures what its report reads
     once, at the call, before any read of the daemon, and a retried attempt renews only its grant,
     as the Oh My Pi plugin does.
+    Tool help also describes verdicts from fresh acceptance and from a reviewer with no pull
+    request record. Owner steps use complete_step instead of handoff_complete.
 time: 2026-11-30T00:25:01Z
 custom:
     Issue: INFRA-4382

@@ -1,16 +1,16 @@
 kind: Added
 body: |-
   A project's experiment can decide how each new issue is done: each variant may name `plan`
-  (`projects.<KEY>.experiments.<name>.variants[].plan`), `owner`, where the issue's owning
-  architect gives its plan as before, or `default`, where the issue runs the project's default
-  steps. Such an experiment must draw for each issue (`unit: issue`), every one of its variants
-  must name `plan`, only one experiment of a project may set it, and `experiments.memory` may
-  not; `owner-alone` is refused, since this release does not carry it out yet. Name the key only
-  once every daemon that reads the file runs this release, since an earlier one refuses the whole
-  file.
+  (`projects.<KEY>.experiments.<name>.variants[].plan`): `owner` takes its owning architect's
+  plan, `default` runs the project's default steps, and `owner-alone` runs one task `default`
+  on `implementer:owner`. Its own architect does the step and its retro.
+  Such an experiment must draw for each issue (`unit: issue`), every variant must name `plan`,
+  only one experiment of a project may set it, and `experiments.memory` may not.
+  Name the key only once every daemon reading the file supports its plan words.
+  An earlier loader refuses `owner-alone`.
 
   Each draw records the `plan` of the arm it drew, and the issue keeps that group for its whole
-  run. On an issue of the group `default`, the owner's `register_plan` and `stop_task` answer
+  run. On an issue of either no-plan group, `default` or `owner-alone`, the owner's `register_plan` and `stop_task` answer
   `409 PLAN_NOT_TAKEN` and record nothing, so the same call sent again gets the same answer; a
   plan given before the draw is passed over at the issue's first step, and the owner gets one
   `plan-not-taken` notice. The state and the issue record serve each assignment's `plan`; the

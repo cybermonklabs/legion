@@ -212,7 +212,7 @@ working copy and no bookmark reaches, such as a side head, is not kept.
 | `reviewing` | reviewer | Reviews each open pull request of the issue and submits on each an approval of its head, or changes requested. | review App |
 | `step` | the role of the deployment the step names | Runs each step of a role the deployment defines (`roles` in `legion.yaml`, below). Its agent does what its `prompt_file` asks, writes no handoff, and reports `pass` or `fail` with the commit its workspace stands on. The issue's Dispatch status is `in_progress`. | the App its `github_app` names, the review App by default |
 | `accepting` | the architect | Where the issue's plan has the step `acceptance:owner`: reads each check of the issue's Verification document with its latest result, the tester's handoff and the reviewer's approval of the head where those steps come before the acceptance, and accepts the issue (on to the task's next step, or, where the acceptance is its last step, to the merge and the retro, which start together) or sends it back to an earlier step of its task. The acceptance is the step of the issue's own architect, never of an architect above it: the daemon tells that architect the acceptance as an `owner-step` notice at the move into `accepting`, and tells it again when no turn of it heard the step (see [An acceptance waits and its architect says nothing](/legion/legion/troubleshooting/#an-acceptance-waits-and-its-architect-says-nothing)). The daemon refuses the acceptance while an issue beneath it is still in the workflow and not in `verifying`, and an open child moves it to `awaiting_children`. No worker holds this phase; the issue's Dispatch status stays `needs_review`. | review App |
-| `retro` | implementer | Writes down what the work taught, as one comment on the issue, and brings up to date whatever the repository's instructions require the pull request description to say about the paths it changes. It commits nothing, moves no work back and holds neither the merge nor the close: the pass of the task's last step gives it to the implementer as a task with no phase, beside the merger's start, and where the task has no acceptance step it reports a requirement it finds unmet as a defect. Only an issue whose run started before the retro moved beside the merge stands in this phase, before its merge. | implement App |
+| `retro` | the task's last implementation agent, or its owner when there is none | Writes what the work taught as one issue comment and updates what the repository requires in the pull request description. It reports the plan's rating. It commits nothing and moves no work back. With a pull request, it runs beside the merger without holding the merge or close. Without a pull request, its end completes the task with no merge or production check. A task with no acceptance reports unmet requirements as defects. An owner-keyed implementation gives its retro to the issue's own architect. A run on the older sequential line still enters this phase before merging. | the agent's App, with the implementation App for an owner doing implementation work |
 | `merging` | merger | Reads each pull request of the issue and merges it itself (a linked one only where an approval stands at its head), at the head it read and under a message it writes, which GitHub completes under the base branch's own rules. The merge closes nothing by itself: once the daemon reads the last one, the issue moves to `verifying`. | implement App |
 | `verifying` | none | The issue's pull request has merged, and its close waits ([the close](#the-close)): for each check of its Verification document to pass, for its production check, for each issue beneath it, for a defect or for a next change. It holds no admission slot, and its Dispatch status is `testing`. A retro beside the merge that still runs goes on while the issue verifies, and the close does not wait for it. | none |
 
@@ -237,20 +237,21 @@ GitHub enforces the base branch's required checks at the merge.
 The table is the line of the **default steps**.
 Each architect of a tree, the root's or a sub-architect's, owns each issue that stands in that tree.
 The owner can give an issue a **plan** that picks its steps and their order.
-Its task names some of `planner implementer tester reviewer acceptance:owner` and of the roles the deployment defines,
-each named once, in the order the owner names them,
-with `implementer` among them and before each `tester`, `reviewer` and `acceptance:owner` step,
-since each of those reads the pull request the implementer opens,
-and after each other step of the type implementation,
-since Legion's retro is done by the implementer,
-where `acceptance:owner` is the architect's own acceptance in `accepting`.
-The task can also name roles its plan defines, each once and in that same order.
+Its task names steps in the owner's order, each role once.
+It may name Legion's `planner implementer tester reviewer acceptance`, roles of the deployment,
+and roles its plan defines.
+No implementation step is required, and a reader may precede one.
+`acceptance:owner` is the issue's own architect's acceptance.
+Unkeyed `acceptance` instead runs as a fresh agent and ends by its verdict.
+That fresh agent requires the coordinated canonical prompt composition.
 The plan defines each of its roles in a `plan_role` block such as `:::plan_role{#prober type="testing" model="<a listed model>"}`, whose text is the role's prompt.
 Dispatch writes such a block from its block schema version 16 on and refuses one before that; Legion reads and runs each role a stored plan's blocks define.
 A step of such a role runs in the phase `step`: its agent does what the block's prompt asks, writes no handoff, and reports `pass` or `fail` with the commit it read, the issue's Dispatch status is `in_progress`, and the agent acts on GitHub as the implement App for the type implementation and as the review App for any other.
-Any other step may carry a key after its role, as in `planner:a implementer:a tester reviewer`.
+Each step may carry a key after its role, as in `planner:a implementer:a tester reviewer`.
 This records that one agent works those steps.
 A key holds lowercase letters, digits and hyphens, starts with a letter and holds at most 32 bytes.
+A reader can use a key even when its task has no implementation step.
+The reserved key `owner` gives the step to the issue's own architect.
 The owner gives a tester or reviewer that reads the work a key no implementation step holds.
 An agent passes no work it wrote.
 The owner keeps that rule, which Legion does not check.
@@ -288,15 +289,16 @@ its earlier owner gave: at its first step Legion deletes that plan, logs
 `workflow: a plan of an earlier owner is not taken`, and tells the issue's architect once, in a
 `plan-not-taken` notice, which version it did not take and which plan the step runs instead, the
 new owner's or the default steps.
-An issue that a project's experiment drew into a group whose issues run the project's default
-steps (an arm's `plan: default`) runs the task `default`.
+An experiment's no-plan groups both run one task `default`.
+The group `default` uses the project's default steps.
+The group `owner-alone` uses one step `implementer:owner`, whose owner also does its retro.
 Its owner can give a version that changes nothing but the text of that running task, which Legion
 takes as for any issue.
 Once the daemon records the issue, every other `register_plan` of its owner and every `stop_task`
 are answered `409 PLAN_NOT_TAKEN`, naming the group.
 A plan its owner or an earlier owner gave before the issue's first step is deleted at that step.
 Each version it deletes is logged as
-`workflow: a plan is not taken: the issue's group runs the project's default steps`.
+`workflow: a plan is not taken: the issue's group takes no owner's plan`.
 It is not logged as an earlier owner's plan.
 The step tells them in one `plan-not-taken` notice, which names each version and the group and
 offers no `register_plan`.
@@ -758,7 +760,7 @@ Legion uses GitHub's own review mechanisms rather than labels:
   The cap's message names both numbers, the rounds counted and the conflict rounds left out.
 - Each move back is counted by its kind, as the pair `<from>-<to>` of the phase it leaves
   and the phase it goes to — `testing-implementing`, `reviewing-implementing`, `merging-implementing`,
-  or any other of the 41 moves back a task's line can make, such as `testing-reviewing` on a
+  or any other of the 44 moves back a task's line can make, such as `testing-reviewing` on a
   task whose reviewer step comes before its tester step, `step-implementing` from a role of the
   deployment or of the issue's plan back to the implementer, or `step-step` between two such
   roles —

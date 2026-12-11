@@ -190,3 +190,57 @@ func TestTheFirstPhasesReadDecidesEachIssueByReadFirstPlansRule(t *testing.T) {
 		})
 	}
 }
+
+// Admission reads the usual no-current-plan case in a bounded number of statements. Each issue
+// rejects a newer former owner's plan and takes the same current sub-owner's earlier plan.
+// The tree and plans are read once for the batch, not once per issue or giver.
+func TestFirstPhasesBatchesPlansAndReadsEachTreeOnce(t *testing.T) {
+	t.Parallel()
+	st, records := migratedStore(t), NewStore()
+	root, member := issueFixture(planIssue), issueFixture("LEGION-300")
+	member.Tree = root.Tree
+	var issues []Issue
+	for _, key := range []string{"LEGION-211", "LEGION-212", "LEGION-213", "LEGION-214", "LEGION-215", "LEGION-216"} {
+		issue := issueFixture(key)
+		issue.Tree, issue.Phase = root.Tree, phase.Admitted
+		issues = append(issues, issue)
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		ctx := t.Context()
+		must(t, records.PutIssue(ctx, tx, root))
+		must(t, records.PutIssue(ctx, tx, member))
+		for _, issue := range issues {
+			must(t, records.PutIssue(ctx, tx, issue))
+			for _, given := range []struct {
+				generation uint64
+				giver      claim.Token
+			}{{0, otherOwner}, {1, "legion-legion-legion-400-architect"}} {
+				version, tasks, steps := ownersPlan(issue.Key, given.generation, 1, given.giver, planGivenAt.Add(time.Duration(given.generation)*time.Hour))
+				tasks = append(tasks, PlanTask{Issue: issue.Key, Generation: given.generation, Task: "b",
+					PlanVersion: 1, BlockText: "Review the widget.", State: TaskWaiting})
+				steps = append(steps, PlanStep{Issue: issue.Key, Generation: given.generation, Task: "b", Position: 1, Role: "reviewer", Type: "review"})
+				putPlan(t, tx, version, tasks, steps)
+			}
+		}
+		approved := 1
+		gates := map[string]TreeGate{root.Tree: {Rows: map[DesignStep]DesignGate{DesignStepSpec: {LatestVersion: 1, ApprovedVersion: &approved}}}}
+		first := FirstSteps{
+			Defaults:    func([]Assignment) []plan.Step { return []plan.Step{{Role: "tester"}} },
+			TakesNoPlan: func([]Assignment) bool { return false },
+		}
+		counting := &queryCountingTx{Tx: tx}
+		got, err := ReadFirstPhases(ctx, counting, records, issues, gates, first)
+		must(t, err)
+		if counting.statements != 4 || len(got) != len(issues) {
+			t.Fatalf("first phases = %v in %d statements, want %d phases in four: assignments, own rows, plans in force and one tree", got, counting.statements, len(issues))
+		}
+		for _, issue := range issues {
+			chosen, err := ReadFirstPlan(ctx, records, tx, issue, false)
+			must(t, err)
+			if chosen == nil || chosen.Version.Generation != 0 || chosen.FirstRole() != "reviewer" ||
+				got[issue.Key] != phase.Reviewing || got[issue.Key] != plan.RunsAs(chosen.FirstRole()) {
+				t.Fatalf("%s first phase = %s with scalar plan %+v, want its current sub-owner's generation-0 plan, first runnable task b's review", issue.Key, got[issue.Key], chosen)
+			}
+		}
+	})
+}

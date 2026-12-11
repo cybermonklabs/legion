@@ -220,10 +220,10 @@ func assertOwnerStepsAtLanding(t *testing.T, pool *pgxpool.Pool, key, landed str
 	}
 }
 
-// The landing of a merge forward in accepting asks no review of the merge (cybermonklabs/legion#6192,
-// a forward merge after the reviewer's approval needs none) and tells the worker of the step the issue
-// stands at that the merge landed, in one plain landing whose Covers is empty, since only a review
-// covers a landing and nothing writes a review; a worker whose claim pushed the merge is sent no
+// A merge forward landing in accepting asks for no further review: the reviewer's approval
+// already decided that step. It tells the current step's worker that the merge landed,
+// in one plain landing whose Covers is empty, since only a review covers a landing and nothing
+// writes a review. A worker whose claim pushed the merge is sent no
 // landing (mergeForwardLanded). Apart from the merge-forward messages, the owner whose acceptance
 // the issue stands at and waits when the merge lands is told that acceptance again, in exactly one
 // owner-step naming the landed head, whoever pushed the merge (ownerMergeWritten); where the
@@ -299,7 +299,7 @@ func TestAMergeThatLandsPastReviewSendsOneLandingAndNoReview(t *testing.T) {
 // acceptance: the record the release before wrote, which the test leaves with no agent and no role
 // (standsAtStep). On `implementer:x reviewer acceptance:x` in accepting, the keyed agent x
 // implemented and accepts, and the record names no agent: the landing sends nothing, since no
-// review is asked of the merge (cybermonklabs/legion#6192) and x pushed it. No acceptance is the
+// review is asked after the reviewer's approval, and x pushed it. No acceptance is the
 // owner's, so no owner-step is told.
 //
 // The controls: `implementer reviewer acceptance:x`, whose implementation step is a fresh

@@ -3,7 +3,11 @@
 Each fixture here is one answer of the Envoy listener's `POST /v1/messages/publish` to a role
 publish request, saved beside the request that drew it. The requests carry
 `Authorization: Bearer`, a role topic (`notifications.role.<token>`), `message`, `payload`,
-`dedupe_key`, `keep: false` and `handoff: false`, and no `source_session`.
+`dedupe_key`, `keep: false` and `handoff: false`.
+Historical captures name no sender.
+Ordinary `Publish` adds `source: agent` and `source_session: legion-daemon:ACME`, from the capture's configured project.
+`PublishKept` retains its senderless envelope: identifying the daemon there would send kept-copy expiry to an inbox it does not consume, bypassing its bounded hook-prompt reporting.
+The `200-holder` capture also feeds the plugin's rendered-card consumer regression in `packages/pi-legion/src/tools.test.ts`.
 
 The fixtures come from live listeners: every answer the listener at
 `1917c68c619e8ead89046ff83011df4e392d5810` gives that request, and the `receipt_timeout` 504 of
@@ -17,8 +21,9 @@ Each is the answer as the listener gave it, saved by the capture program
 every answer has its fixture, captured from the listener the list names, and no fixture names
 another answer. `TestPublishSendsTheCapturedRequest` (`../../publish_request_test.go`) publishes
 each fixture's topic, message, payload and dedupe key through `notify.HTTPPublisher.Publish` and
-checks that the request it sends holds every key of the saved request, each with the same bytes,
-and no other. `TestPublishAnswersTheHolderTheListenerForwardedTo`
+checks every original request field, plus the two sender fields the current publisher adds.
+No other field may change or appear.
+`TestPublishAnswersTheHolderTheListenerForwardedTo`
 (`../../publish_request_test.go`) replays each fixture's response through a stand-in listener to
 check how `notify.HTTPPublisher.Publish` reads every answer.
 

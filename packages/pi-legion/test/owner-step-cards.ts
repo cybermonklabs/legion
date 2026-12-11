@@ -18,6 +18,7 @@ export function ownerStepEntry(
     JSON.stringify({
       event_id: `owner-step-${task}-${place}-${starts}`,
       source: "agent",
+      source_session: "legion-daemon:OMP",
       source_event_id: `agent.owner-step-${task}-${place}-${starts}`,
       topic: "notifications.role.legion-omp-legion-208-architect",
       dedupe_key: `outbox:${starts}`,

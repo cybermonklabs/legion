@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -599,6 +601,9 @@ type refusedIntake struct {
 	consumers *intake.Consumers
 	js        jetstream.JetStream
 	fake      *drainFake
+	feed      *dispatchtest.Feed
+	rig       *refusedRig
+	nextEvent int64
 }
 
 func (r *refusedRig) newIntake(js jetstream.JetStream) *refusedIntake {
@@ -609,15 +614,52 @@ func (r *refusedRig) newIntake(js jetstream.JetStream) *refusedIntake {
 	}
 	testnats.CreateStream(r.t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
 	fake := &drainFake{}
-	consumers, err := intake.OpenConsumers(ctx, drainJetStream{js, fake}, r.st.Pool(), intake.ConsumerSpec{Project: rollBack, Repositories: []ghrepo.Repository{ghrepo.MustParse(refusedRepo)}, AckWait: time.Hour, Logger: slog.New(slog.DiscardHandler)})
+	feed := &dispatchtest.Feed{}
+	consumers, err := intake.OpenConsumers(ctx, drainJetStream{js, fake}, r.st.Pool(), intake.ConsumerSpec{
+		Project: rollBack, Repositories: []ghrepo.Repository{ghrepo.MustParse(refusedRepo)}, AckWait: time.Hour,
+		Logger: slog.New(slog.DiscardHandler), ReadDispatchEvent: feed.Read,
+		// This drain fixture publishes issue events only. An unexpected project read must fail.
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(r.t, "the refused-task drain fixture"),
+	})
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	return &refusedIntake{consumers, js, fake}
+	return &refusedIntake{consumers: consumers, js: js, fake: fake, feed: feed, rig: r}
 }
 func (in *refusedIntake) publish(t *testing.T, key, kind string) {
 	t.Helper()
-	if _, err := in.js.Publish(t.Context(), "notifications.dispatch.issue."+key+"."+kind, []byte(`{}`)); err != nil {
+	in.nextEvent++
+	id := in.nextEvent
+	issue := in.rig.dispatch[key]
+	if issue == nil {
+		t.Fatalf("the Dispatch fixture holds no issue %s", key)
+	}
+	labels := []string{}
+	if issue.label {
+		labels = append(labels, dispatch.LegionLabel)
+	}
+	event, err := json.Marshal(map[string]any{
+		"id": id, "issue_key": key, "project": rollBack, "seq": in.rig.seq[key] + 1, "type": kind,
+		"actor": map[string]string{"kind": "user", "id": "operator"}, "notify": true,
+		"created_at": givenBase.Format(time.RFC3339),
+		"payload": map[string]any{"key": key, "status": issue.status, "title": key, "parent": issue.parent,
+			"rank": "U", "labels": labels, "blocked_by": []string{}, "resolved_repo": refusedRepo, "claim": nil},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The read-back source stores the event before its delivery, as Dispatch does.
+	in.feed.Store(key, id, event)
+	subject, eventID := "notifications.dispatch.issue."+key+"."+kind, fmt.Sprintf("dispatch-%d", id)
+	envelope, err := json.Marshal(map[string]any{
+		"event_id": eventID, "source": "dispatch", "source_event_id": eventID, "topic": subject,
+		"dedupe_key": eventID, "issued_at": givenBase.UnixMilli(), "payload_summary": kind + " on " + key,
+		"payload": string(event), "trace_id": eventID + "-trace",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := in.js.Publish(t.Context(), subject, envelope); err != nil {
 		t.Fatal(err)
 	}
 }

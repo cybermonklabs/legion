@@ -5,20 +5,17 @@ import "github.com/sjawhar/legion/daemon/internal/phase"
 // 20261207105549 completion-phase: `GET /legion/v1/issues/{key}/record?claim=<token>` adds optional
 // completion metadata for a stored claim of that issue in this daemon's project, including retired
 // claims. The stored role, project and issue identify the claim, never its token's role suffix.
-// The claim, issue, phases rows, plan, the run that claim runs or last ran at the issue's
-// generation (record.Store.RunOfClaim) and NewestRetroAfterClose share the record's repeatable-read
-// snapshot (recordState); completionStanding owns those reads for both routes. The completion
-// route reads the same inputs in its own snapshot and recomputes the selection. GET and POST agree
-// for the same stored state, not across a state change between requests. One rule,
-// selectCompletion, supplies both selections:
+// The claim, issue, phases rows, plan and NewestRetroAfterClose share the record's repeatable-read
+// snapshot (recordState); completionStanding owns the retro read for both routes. The completion
+// route reads those inputs in its own snapshot and recomputes the selection. GET and POST agree for
+// the same stored state, not across a state change between requests. One rule, selectCompletion,
+// supplies both selections:
 //
-//   - completionPhase is the phase of the stored run the claim runs, or last ran, at the issue's
-//     generation (record.Run.Phase, the phase of that run's stored place and role). An architect
-//     claim that runs no such run, as at admitted, reads the phase its task stands in, the one
-//     standing fallback. Any other claim that runs no such run, and a claim whose completion is of
-//     no task of the plan, reads none: no phase is guessed from the role, the task or the issue.
-//     completionStanding scopes a plan to the task of that run, else the task that merges. No plan
-//     retains the issue's standing.
+//   - completionPhase is phase.Of(role, scopedIssue.Phase), falling back to scopedIssue.Phase when
+//     phase.Of names none, including the architect's fallback. completionStanding scopes a plan of
+//     several tasks to the running agent's task, else the latest phases row's task, else the task
+//     that merges. A plan of one task or no plan retains the issue's standing. The completion route
+//     uses its authorized grant.Role. Record metadata uses the stored claim's role.
 //   - completionRetroReport is true exactly when servedRetroRun identifies a no-phase retro for
 //     this claim: its served marker, or the retained turn's generation, entry and agent on an open
 //     retro. Without a served marker, that retained-turn fallback becomes false when the retro
@@ -33,8 +30,7 @@ import "github.com/sjawhar/legion/daemon/internal/phase"
 // Unknown, foreign, no-issue and invalid-role claims add neither field, as do unclaimed records
 // and every issue of the global state. A missing durable issue adds neither field. A valid claim
 // of no task of its plan has no completionPhase, but still reads the retro-report descriptor.
-// No request body changes. The `legion` tool's handoff_complete reads both fields
-// (packages/pi-shared/src/legion-phase-ops.ts, packages/pi-shared/src/handoff-record.ts).
+// No request body changes, and no pane reads these fields.
 //
 // Older strict readers receive neither key: this entry's issue band (withoutCompletionMetadata)
 // removes both fields, following the caller's stated contract, else the existing pod placement.

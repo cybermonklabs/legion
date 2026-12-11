@@ -977,7 +977,11 @@ func (f LineFacts) KeepsSlot(issue Issue) bool {
 // and it keeps a slot where it stands (KeepsSlot). The release (admit's releaseSlots) and the
 // line (Waiting) both ask it, so no pass offers a slot to an issue the release would free.
 func (f LineFacts) NeedsSlot(issue, root Issue, live bool) bool {
-	return live && !root.Lingers() && f.KeepsSlot(issue)
+	at, starts := f.FirstPhases[issue.Key]
+	if !starts {
+		at = StandsAt(issue)
+	}
+	return f.Rule.NeedsSlotAt(issue, root, live, at)
 }
 
 // InSlotlessPhase is the complement of KeepsSlot over the working phases

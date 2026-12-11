@@ -580,7 +580,7 @@ test("a handoff report the pane refuses posts nothing and mints nothing", async 
       {
         daemon: client,
         claim: () => implementer,
-        handoffReport: async () => {
+        handoffReport: async () => async () => {
           throw new Error(
             "LEGION-208 has no implement handoff in Dispatch: write it with `dispatch handoff-write --issue LEGION-208 --phase implement --body-file <file>`, then complete again",
           )
@@ -590,9 +590,9 @@ test("a handoff report the pane refuses posts nothing and mints nothing", async 
       { op: "handoff_complete", summary: "Done." },
     ),
   ).rejects.toThrow("LEGION-208 has no implement handoff in Dispatch")
-  // The pane captures what its report reads at the call, before any daemon request, so a capture
-  // that refuses reaches the daemon with nothing.
-  expect(requests.map(({ path }) => path)).toEqual([])
+  // Capture succeeds. The reporter refuses only after the daemon supplies the stored record.
+  // No report is posted and no grant is minted.
+  expect(requests.map(({ path }) => path)).toEqual(["/legion/v1/issues/LEGION-208/record"])
 })
 
 test("the MCP request's cancellation ends a handoff_complete waiting out a daemon restart", async () => {

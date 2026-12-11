@@ -141,7 +141,7 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 		}
 	}
 	pr.MergeForward = next
-	template := record.MergeForwardMessage{Head: next.Head, Base: next.Base, Phase: at, PullRequest: pr.Number, Why: why, Checks: checks}
+	template := record.MergeForwardMessage{Head: next.Head, Base: next.Base, Phase: at, Repo: pr.Repo, PullRequest: pr.Number, Why: why, Checks: checks}
 	messages, err := e.addressMergeForward(ctx, tx, issue.Project, template, sends, runs)
 	if err != nil {
 		return err

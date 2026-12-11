@@ -245,7 +245,10 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 			owner := newLiveClaim(t, h, key, claim.RoleArchitect)
 			old := ownerRunAt(t, h, key, "a", 2)
 			current := restartOwnerRun(t, h, old, 0)
-			refused(t, completeStep(h, ownerReportBody(t, owner, old, map[string]any{"commit": headSHA, "verdict": verdict})), 409, "OWNER_STEP_NOT_RUNNING")
+			message := refused(t, completeStep(h, ownerReportBody(t, owner, old, map[string]any{"commit": headSHA, "verdict": verdict})), 409, "OWNER_STEP_NOT_RUNNING")
+			if !strings.Contains(message, fmt.Sprintf("Your open run is step 2 of task a at run %d", current.Ref.Starts())) {
+				t.Fatalf("stale report refusal omits its actual replacement run: %q", message)
+			}
 			noOwnerFact(t, facts)
 			if got := ownerRunAt(t, h, key, "a", 2); got.Ref != current.Ref || got.Mark != record.RunOpen {
 				t.Fatalf("delayed report changed run: %+v", got)

@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/jackc/pgx/v5"
 
@@ -29,7 +28,7 @@ func (e *Engine) ownerReportRefusal(ctx context.Context, tx pgx.Tx, s TaskScope,
 	}
 	step, own := ownersStep(s)
 	if !own || s.run != fact.OwnerRun || fact.OwnerRun.Task() != s.taskID {
-		return ownerRunNotRunning(fact), nil
+		return e.ownerRunNotRunning(ctx, tx, s, fact)
 	}
 	run, found, err := e.store.Run(ctx, tx, fact.OwnerRun)
 	if err != nil {
@@ -37,16 +36,24 @@ func (e *Engine) ownerReportRefusal(ctx context.Context, tx pgx.Tx, s TaskScope,
 	}
 	if !found || run.Mark != record.RunOpen || run.Claim != owner || run.Role != claim.RoleArchitect ||
 		fact.Role != claim.Role(run.Kept.Role) || run.Ref.Place() != step.place {
-		return ownerRunNotRunning(fact), nil
+		return e.ownerRunNotRunning(ctx, tx, s, fact)
 	}
 	return nil, nil
 }
 
-// ownerRunNotRunning is the refusal OWNER_STEP_NOT_RUNNING of fact, whose run is not the open step
-// of the owner's that it names, which records nothing.
-func ownerRunNotRunning(fact intake.HandoffComplete) *intake.Refusal {
-	return refused("OWNER_STEP_NOT_RUNNING", fmt.Sprintf(
-		"the reported run of task %s of %s is not your open step; nothing was recorded", fact.Task, fact.Issue)).Refusal
+// ownerRunNotRunning supplies the actual open run for the refusal's remedy, from the same
+// transaction as the report fence, without inferring work from a phase or a role.
+func (e *Engine) ownerRunNotRunning(ctx context.Context, tx pgx.Tx, s TaskScope, fact intake.HandoffComplete) (*intake.Refusal, error) {
+	run, found, err := e.store.RunOfClaim(ctx, tx, s.issue.Key, s.issue.Generation, fact.Claim)
+	if err != nil {
+		return nil, err
+	}
+	var current *record.Run
+	if found && run.Mark == record.RunOpen {
+		current = &run
+	}
+	return refused("OWNER_STEP_NOT_RUNNING", record.OwnerRunNotRunning(fact.Issue, fact.Task,
+		fact.OwnerRun.Position(), fact.OwnerRun.Starts(), current)).Refusal, nil
 }
 
 // ownerReport says whether fact is a report of a step of the owner's: one the route complete_step

@@ -44,11 +44,10 @@ func TestListedUsesOnlyTheSafeModelList(t *testing.T) {
 // What no release carries out, as this release checks it: a step that names a role neither the
 // deployment nor the plan defines is refused, naming the step, its task and the role. Validate
 // refuses no plan for a step that it lacks, so each plan of Legion's own roles passes it whatever
-// steps it leaves out; a task with no implementer step, and a tester, reviewer or acceptance step
-// with no implementer before it, are what this release does not carry out yet, and Supported
-// refuses them. The control is in the second half: a validator that also required a reviewer
-// step would refuse `implementer tester`, and one that required a tester would refuse
-// `implementer reviewer`.
+// steps it leaves out, including a task with no implementation step or with a reader before one.
+// Supported judges only the remaining staged plan shapes. The control is in the second half:
+// a validator that required a reviewer would refuse `implementer tester`, and one that required
+// a tester would refuse `implementer reviewer`.
 func TestValidateRefusesARoleThatNobodyDefines(t *testing.T) {
 	d := Deployment{Roles: BuiltinRoles()}
 	r := Validate(oneTask("a", "implementer prober"), d)
@@ -221,8 +220,9 @@ func TestSupportedRefusesWhatThisReleaseDoesNotCarryOut(t *testing.T) {
 			want: []Refusal{{Task: "f", Reason: "task f names owner." + yet}}},
 		{name: "a part of a task", plan: withTask(Task{ID: "f1", PartOf: "f", Steps: implementer}),
 			want: []Refusal{{Task: "f1", Reason: "task f1 is a part of task f." + yet}}},
-		{name: "two causes in one task", plan: oneTask("a", "reviewer implementer reviewer"), want: []Refusal{
-			{Task: "a", Reason: "task a names the role reviewer at steps 1 and 3." + yet},
+		{name: "two causes in one task", plan: withTask(Task{ID: "a", Owner: "architect", PartOf: "parent", Steps: implementer}), want: []Refusal{
+			{Task: "a", Reason: "task a names owner." + yet},
+			{Task: "a", Reason: "task a is a part of task parent." + yet},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

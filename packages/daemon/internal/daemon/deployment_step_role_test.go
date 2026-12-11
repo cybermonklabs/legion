@@ -175,8 +175,8 @@ func TestTheReleaseOfAPodAtTheOwnersStepArmsTheOwnersBackstop(t *testing.T) {
 // task stop or by an escalation, where the step stays running under the hold — the released owner
 // gets no backstop; the same plan unheld at step 1 arms the owner's.
 //
-// The control: the release that judged the owner's step by the running steps alone armed the
-// owner's backstop of the held issue.
+// The control judges owner work from running steps alone. It arms the held issue's owner
+// backstop even though no owner work can run.
 func TestTheReleaseOfAHeldIssuesPodArmsNoBackstopOfTheOwner(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"

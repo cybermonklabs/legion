@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -82,5 +83,59 @@ func TestTheRowNowOrderPicksRoleRowNowsRowInTheDatabase(t *testing.T) {
 				language, got)
 		}
 		t.Logf("the database's collation is %s; in %s the order would put first another row than RoleRowNow's %+v", collation, language, want)
+	})
+}
+
+// Both the stored architect role and its kept implementation role work an owner run. A SQL
+// coalesce of those roles loses the architect's entry even though Go's WorksRole retains it.
+func TestTheRowNowOrderCountsTheOwnersStoredAndWorkedRoles(t *testing.T) {
+	t.Parallel()
+	records := NewStore()
+	issue := issueFixture("LEGION-1")
+	owner, err := OwnerClaim(issue)
+	must(t, err)
+	inTx(t, migratedStore(t), func(tx pgx.Tx) {
+		ctx := t.Context()
+		must(t, records.PutIssue(ctx, tx, issue))
+		version := PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1,
+			Source: PlanSourceOwner, GivenBy: owner, GivenAt: planGivenAt}
+		tasks := []PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskWaiting}}
+		steps := []PlanStep{
+			{Issue: issue.Key, Generation: issue.Generation, Task: "a", Position: 1, Role: "implementer", Type: "implementation", AgentKey: "owner"},
+			{Issue: issue.Key, Generation: issue.Generation, Task: "a", Position: 2, Role: "implementer", Type: "implementation", AgentKey: "owner"},
+		}
+		putPlan(t, tx, version, tasks, steps)
+		stored := readPlan(t, tx, issue.Key, issue.Generation)
+		for i, position := range []int{2, 1} {
+			run, err := records.StartRun(ctx, tx, stored.Tasks[0].ID, TaskPlace{Kind: PlaceStep, Position: position},
+				RunStart{Claim: owner, StartedAt: planGivenAt, Entry: RunEntry{Entry: int64(i + 2)},
+					Record: func(ref StepRef) StepRecord {
+						return StepRecord{ID: uuid.NewString(), Task: "a", Kind: PlaceStep, Step: position,
+							Role: "implementer", Type: "implementation", Agent: string(owner), Generation: ref.Generation()}
+					}})
+			must(t, err)
+			if run.Role != claim.RoleArchitect || run.Kept.Role != "implementer" {
+				t.Fatalf("stored owner run = %+v", run)
+			}
+			_, _, err = records.EndRun(ctx, tx, run.Ref, "")
+			must(t, err)
+		}
+		runs, err := records.EntryRuns(ctx, tx, []string{issue.Key})
+		must(t, err)
+		for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer} {
+			rows := []PhaseRow{
+				{Issue: issue.Key, Role: role, StepTask: "a", StepPlace: 1},
+				{Issue: issue.Key, Role: role, StepTask: "a", StepPlace: 2},
+			}
+			want := RoleRowNow(rows, runs, issue.Key, role)
+			var got int
+			must(t, tx.QueryRow(ctx, `select r.step_place from
+				(values ($1::text, $2::text, 0::bigint, 'a'::text, 1), ($1, $2, 0, 'a', 2))
+				as r(issue, role, entry, step_task, step_place) order by `+rowNowOrder("r")+` limit 1`,
+				issue.Key, string(role)).Scan(&got))
+			if want.StepPlace != 1 || got != want.StepPlace {
+				t.Fatalf("%s row now is Go step %d and SQL step %d, want the stored owner's highest entry at step 1", role, want.StepPlace, got)
+			}
+		}
 	})
 }

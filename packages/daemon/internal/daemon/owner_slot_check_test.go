@@ -241,8 +241,8 @@ type declineRuntime struct {
 // start, the daemon cannot tell the architect its act, and the pod was made before its launchers
 // answered a credential check. The next sweep under the same decline tells nothing more.
 //
-// The control: words that name every waiting role as one that cannot start (the notice before the
-// owner's act was told apart) say "architect of LEGION-1 cannot start" and say nothing of its act.
+// The control describes every wait as a start wait. It says "architect of LEGION-1 cannot start"
+// and names no owner act.
 func TestADeclineThatHoldsBackTheRoundTellsTheOwnersActThatWaitsOnTheCheck(t *testing.T) {
 	t.Parallel()
 	s, owner, told := ownerActWaitWalk(t, map[claim.Role]string{claim.RoleImplementer: "pod-1"})
@@ -285,8 +285,8 @@ func TestADeclineThatHoldsBackTheRoundTellsTheOwnersActThatWaitsOnTheCheck(t *te
 // notice says the daemon cannot tell the architect its act, that only the update round lets the
 // daemon tell it, and names the limit, and says nothing of a start: the owner's claim runs.
 //
-// The control: the limit's words that named every waiting role as one that cannot start said
-// "architect of LEGION-1 cannot start" and "lets architect start".
+// The control describes every wait as a start wait. It says "architect of LEGION-1 cannot start"
+// and "lets architect start", instead of describing the held act.
 func TestALimitThatHoldsBackTheRoundTellsTheOwnersActThatWaitsOnTheCheck(t *testing.T) {
 	t.Parallel()
 	s, owner, told := ownerActWaitWalk(t, nil)

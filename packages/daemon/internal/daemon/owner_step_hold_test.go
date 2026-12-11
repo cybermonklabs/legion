@@ -192,8 +192,8 @@ func staleUnread(t *testing.T, logged, of string) {
 // once the slot's gh files hold the implement App, the App of the owner's implementer step, which
 // the retro is done as; the same notice once the retro ended is not.
 //
-// The control: the hold that judged the App alone published the retro's notice after the retro
-// ended (the architect's App is what the slot holds wherever the owner does no step).
+// The control is a hold that judges only the App. It publishes the retro's notice after the retro
+// ends, because the slot then holds the architect's own App.
 func TestAStaleOwnerStepIsNotDelivered(t *testing.T) {
 	t.Parallel()
 	retro := record.NoticeStep{Task: "a", Kind: record.PlaceRetro, Place: 0, Starts: 1}
@@ -229,8 +229,8 @@ func TestAStaleOwnerStepIsNotDelivered(t *testing.T) {
 // and the reviewer's phase-finished queued after it is published too, held behind nothing. A step
 // whose App the slot does not hold, the owner's `implementer:owner`, still waits for the slot.
 //
-// The control: the hold that asked the slot of every owner-step held the acceptance's notice on
-// the pod's update round, and the phase-finished behind it.
+// The control asks for a slot write for every owner-step. It holds the acceptance's notice on
+// the pod's update round, together with the phase-finished notice behind it.
 func TestAnOwnersStepWhoseAppTheSlotHoldsWaitsForNothing(t *testing.T) {
 	t.Parallel()
 	t.Run("the acceptance of the default steps", func(t *testing.T) {
@@ -273,8 +273,8 @@ func TestAnOwnersStepWhoseAppTheSlotHoldsWaitsForNothing(t *testing.T) {
 // architect, and published nothing, with no write of the slot; once the files hold the review App
 // it is published.
 //
-// The control: the hold that told a step of the owner's own App without asking the slot published
-// the acceptance while the owner's gh still acted as the implement App.
+// The control publishes an own-App step without checking the slot. It publishes the acceptance
+// while the owner's gh still acts as the implement App.
 func TestAnOwnersStepOfItsOwnAppWaitsForTheSlotToHoldIt(t *testing.T) {
 	t.Parallel()
 	r := newOwnerHoldRig(t, phase.Accepting, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, "implementer:owner", "acceptance:owner")
@@ -311,8 +311,8 @@ func TestAnOwnersStepOfItsOwnAppWaitsForTheSlotToHoldIt(t *testing.T) {
 // its architect, asking the slot nothing; once the woken launch has come up, the next attempt
 // waits on the slot, which does not hold the review App yet; once it holds it, the row publishes.
 //
-// The control: the slot asked before the wake held the row on the slot at every attempt, and the
-// released architect was never woken.
+// The control asks the slot before waking its owner. Every attempt waits on the slot,
+// so the released architect never wakes.
 func TestAnOwnerStepToAReleasedOwnerWakesItBeforeItWaitsForTheSlot(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -365,8 +365,8 @@ func TestAnOwnerStepToAReleasedOwnerWakesItBeforeItWaitsForTheSlot(t *testing.T)
 // `implementer:owner reviewer implementer:owner`), the row writes nothing: that step's owner-step
 // writes its App, so the slot is written once at that end too.
 //
-// The control: the write-back that waited for nothing let the notice publish before the write,
-// and wrote the slot for step 3's App, which step 3's owner-step wrote again.
+// The control lets the notice publish before its write-back. It then writes step 3's App,
+// which step 3's owner-step must write again.
 func TestTheNextNoticeToTheOwnerWaitsForItsSlotWrittenBack(t *testing.T) {
 	t.Parallel()
 	t.Run("the notice after the write-back", func(t *testing.T) {

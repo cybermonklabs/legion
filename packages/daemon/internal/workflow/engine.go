@@ -1626,7 +1626,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	current := reported == at && s.stepIsOf(fact.Role)
 	if owner {
 		reported, ref, current = at, fact.OwnerRun, true
-		if refusal := ownerStepWaitRefusal(s, pr); refusal != nil {
+		if refusal := ownerStepWaitRefusal(s, pr, fact.Claim); refusal != nil {
 			return intake.Result{Refusal: refusal, Unspent: true}, nil
 		}
 	}
@@ -3607,7 +3607,7 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 		(fact.Requester == claim.RoleAcceptance || fact.Requester == claim.RoleReviewer && pr == nil)
 	if ownerOfStep(s) || verdictReview {
 		var refusal *intake.Refusal
-		commit, refusal, err = e.reviewedCommit(ctx, tx, s, pr, fact.Commit, fact.Direct, fact.CommitRequired)
+		commit, refusal, err = e.reviewedCommit(ctx, tx, s, pr, fact.By, fact.Commit, fact.Direct, fact.CommitRequired)
 		if err != nil || refusal != nil {
 			return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
 		}
@@ -4016,7 +4016,7 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	if err != nil {
 		return intake.Result{}, err
 	}
-	commit, refusal, err := e.reviewedCommit(ctx, tx, s, pr, fact.Commit, fact.Direct, fact.CommitRequired)
+	commit, refusal, err := e.reviewedCommit(ctx, tx, s, pr, fact.By, fact.Commit, fact.Direct, fact.CommitRequired)
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
 	}
@@ -4088,13 +4088,11 @@ func (e *Engine) oweSlot(ctx context.Context, tx pgx.Tx, issue *record.Issue, bi
 // moves it. accepts says whether the sign-off accepts the issue (signOffAccepts): only such a
 // sign-off writes retro in Dispatch ahead of its fact, and one its plan moves to a later step writes
 // nothing ahead, since its transition's status row writes that step's status. An issue the daemon
-// does not record is refused nothing and answers accepts, for the fact's handler to decide. The
-// owner's rules of the commit its review step read (reviewedCommit: the wait for a merge
-// forward asked of it, a replaced head, a commit the caller must name) are not judged here: signOff
-// judges them after every hold, and the route asks the fact only once Dispatch took the status
-// write, so each refusal of the write that Dispatch makes (api's acceptStatus: ISSUE_CHANGED,
-// SIGNOFF_CHILD_OPEN) answers before them, and the route writes the status back over a sign-off
-// they refuse.
+// does not record is refused nothing and answers accepts, for the fact's handler to decide.
+// The judgement also reads reviewedCommit: the caller's wait for an outstanding merge forward,
+// a replaced head, and a commit the caller must name. Known refusals therefore precede Dispatch's
+// acceptance and status writes. signOff reads these rules again under the fact's lock, since the
+// run or pull request may change after this read-only snapshot.
 func (e *Engine) SignOffRefusal(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (refusal *intake.Refusal, accepts bool, err error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -4110,6 +4108,9 @@ func (e *Engine) SignOffRefusal(ctx context.Context, tx pgx.Tx, fact intake.Sign
 	pr, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil {
 		return nil, false, err
+	}
+	if _, refusal, err := e.reviewedCommit(ctx, tx, s, pr, fact.By, fact.Commit, fact.Direct, fact.CommitRequired); err != nil || refusal != nil {
+		return refusal, false, err
 	}
 	return nil, signOffAccepts(s, pr), nil
 }

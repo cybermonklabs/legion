@@ -14,10 +14,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// defaultTask is the id of the one task of an issue whose owner gives no plan, or whose
-// experiment's group takes none (plan.DefaultTask): the task of the project's default steps, and
-// of today's steps of a run with no plan rows (record.TodaysSteps), under which the steps of each are
-// recorded.
+// defaultTask is the id of the one task of an issue whose owner gives no plan or whose experiment
+// group takes no plan (plan.DefaultTask). The default group runs the project's default steps.
+// The owner-alone group runs implementer:owner. A run with no plan rows uses today's steps
+// (record.TodaysSteps).
 const defaultTask = plan.DefaultTask
 
 // StepAgent is what the daemon reads of a step's agent where it writes the step's end, the one
@@ -505,20 +505,15 @@ func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, s TaskScope, step
 	return agent, raised.UTC(), err
 }
 
-// startAgent is the agent a start of the step s's task stands in at names: for accepting, the
-// owner of the acceptance, the issue's own architect (record.OwnerClaim), nobody ("") for a merge
-// GitHub has already made, where no merger starts and no run is started (startNamedStep, which
-// writes its record whole: recordMadeMerge), and otherwise the claim the step at s's task's place
-// runs on, of the role of that step (placeClaim, record.StepRunClaim), never another task's at the
-// same phase.
+// startAgent is the claim a start of the step or retro on s works under: the issue's own architect
+// for owner work (record.OwnerClaim), nobody for a merge GitHub already made, and otherwise the
+// place's agent (placeClaim, record.StepRunClaim). It never borrows another task's claim.
 //
-// The owner is the issue's own architect whether its claim holds its role or not: the acceptance
-// is that architect's step, the owner-step that tells it goes to that architect alone and waits
-// for its claim (the daemon's noticeArchitect), and the claim's failure at the acceptance starts
-// it again at once (restartFailedOwner). So the record of a child's acceptance never names an
-// architect above the child, which keeps sign_off and request_backward_move on the child in
-// accepting all the same. It is the one place both a start of accepting and the boot's open of a
-// run of accepting no start counted (upgradedStart) read.
+// Owner work belongs to the issue's own architect whether that claim holds its role or not.
+// Each owner-step notice waits for that claim, and a failure during owner work restarts it
+// (restartFailedOwner). A child's start never names an architect above it. An architect above
+// retains sign_off and request_backward_move at the child's acceptance. Both counted starts and
+// the boot's uncounted starts use this function.
 func (e *Engine) startAgent(ctx context.Context, tx pgx.Tx, s TaskScope, at phase.Phase) (claim.Token, error) {
 	issue := s.issue
 	if s.walk.endingRole(at) == claim.RoleArchitect {

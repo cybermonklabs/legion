@@ -21,9 +21,8 @@ import (
 // gives under "Rolling back the release whose owner does a step of any role".
 const ownerStepsOfAnyRoleExtract = "owner_steps_way_back_extract.txt"
 
-// readBefore is row's payload as the prior release's reader decodes it: a merge-forward message by
-// its fields' names, which reads a cover this release no longer writes (the review's cover of the
-// landed, which record.DecodeOutboxPayload refuses), and every other row by this release's decode.
+// readBefore decodes the row's payload for the explicit prior-release checks below.
+// Every seeded payload is made by the current real producer, never by fabricated legacy JSON.
 func readBefore(t *testing.T, row record.OutboxRow) record.OutboxPayload {
 	t.Helper()
 	if row.Kind != record.OutboxKindMergeForward {
@@ -36,26 +35,6 @@ func readBefore(t *testing.T, row record.OutboxRow) record.OutboxPayload {
 	return message
 }
 
-// queuedAs is payload queued on issue at at: as this release queues it (record.NewOutboxRow), or,
-// for a review that covers the landed, which no writer of this release makes and its
-// NewOutboxRow refuses, as an earlier release queued it, its JSON alone. The way back strips the
-// cover from such a row as it strips every cover.
-func queuedAs(t *testing.T, issue string, payload record.OutboxPayload, at time.Time) record.OutboxRow {
-	t.Helper()
-	if message, ok := payload.(record.MergeForwardMessage); ok && message.Step == record.MergeForwardReview && message.Covers == record.MergeForwardLanded {
-		encoded, err := json.Marshal(message)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return record.OutboxRow{Kind: record.OutboxKindMergeForward, Issue: issue, Payload: encoded, NextAt: at}
-	}
-	row, err := record.NewOutboxRow(issue, payload, at)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return row
-}
-
 // This is the prior release's strict reader, not a claim that its binary ran.
 func refusedBeforeOwnerStepsOfAnyRole(t *testing.T, row record.OutboxRow) string {
 	t.Helper()
@@ -65,7 +44,21 @@ func refusedBeforeOwnerStepsOfAnyRole(t *testing.T, row record.OutboxRow) string
 			return fmt.Sprintf("unknown supervise operation %q", value.Op)
 		}
 	case record.Notice:
-		if !slices.Contains([]record.NoticeKind{"phase-finished", "worker-died", "worker-stalled", "worker-silent", "worker-background-stalled", "held", "pr-blocked", "pr-merged", "pr-closed-unmerged", "pull-request-missing", "message-refused", "design-approved", "design-changes-requested", "carried-gate-opened", "basis-ended", "basis-changes-requested", "resting-root", "child-closed", "child-status", "children-first", "awaiting-children", "child-release-stalled", "child-not-recorded", "catch-up", "checks-red", "review-stuck", "status-reasserted", record.VolumeNearFullNotice, "session-lost", "session-forgotten", "session-store-fault", "merge-holds-changed", record.ProviderErrorsNotice, record.ClaimWriteRefusedNotice, "task-stopped", "plan-not-taken", "retro-held", record.WorkspaceKeptNotice, record.WorkspaceTakenNotice, record.HookPromptUndeliveredNotice, record.OwnerStepNotice}, value.Kind) {
+		if !slices.Contains([]record.NoticeKind{
+			"phase-finished", "worker-died", "worker-stalled", "worker-silent", record.WorkerBackgroundStalledNotice, "held",
+			"pr-blocked", "pr-merged", record.PRMergedIntoBaseNotice, "pr-closed-unmerged", "pull-request-missing", "message-refused",
+			"design-approved", "design-changes-requested", "carried-gate-opened",
+			"basis-ended", "basis-changes-requested", "resting-root",
+			"child-closed", "child-status", "children-first", "awaiting-children", "child-release-stalled", "child-not-recorded",
+			"catch-up", "checks-red", "review-stuck", "status-reasserted", record.VolumeNearFullNotice,
+			"session-lost", "session-forgotten", "session-store-fault", record.ProviderErrorsNotice,
+			record.ClaimWriteRefusedNotice, "task-stopped", "plan-not-taken", "retro-held",
+			"pr-closed-others-open", "pr-holds-close", "pr-link-refused", "next-change-workspace",
+			"close-waits", "check-failed", "check-unknown", "defect-reported", "next-change", "close-wait-no-result",
+			"close-wait-standing", "checks-unapproved", "next-change-count",
+			record.WorkspaceKeptNotice, record.WorkspaceTakenNotice, record.WorkspaceNoReaderNotice,
+			record.HookPromptUndeliveredNotice, record.BranchRefusedNotice, record.OwnerStepNotice, record.BaseMergedNotice,
+		}, value.Kind) {
 			return fmt.Sprintf("unknown notice kind %q", value.Kind)
 		}
 	case record.ControllerNotice:
@@ -80,7 +73,7 @@ func refusedBeforeOwnerStepsOfAnyRole(t *testing.T, row record.OutboxRow) string
 			t.Fatal(err)
 		}
 		for key := range fields {
-			if !slices.Contains([]string{"role", "claim", "step", "head", "landed", "base", "phase", "pullRequest", "why", "sentLaunch", "worker", "oneAgent"}, key) {
+			if !slices.Contains([]string{"role", "claim", "step", "head", "landed", "base", "phase", "repo", "pullRequest", "why", "checks", "sentLaunch"}, key) {
 				return fmt.Sprintf("unknown field %q", key)
 			}
 		}
@@ -121,7 +114,6 @@ func TestTheOwnerDoesAStepWayBackLeavesItsProjectOnlyRowsTheReleaseBeforeReads(t
 			{"phase finished", record.Notice{Kind: "phase-finished", Role: claim.RoleImplementer, Phase: phase.Implementing}, keep},
 			{"suspend", record.SuperviseRequest{Op: "suspend", Tree: key, Role: claim.RoleImplementer, Generation: 1}, keep},
 			{"merge forward lost", record.Notice{Kind: record.MergeForwardLostNotice, Role: claim.RoleImplementer, Phase: phase.Testing, Reason: "the ask did not reach its agent"}, drop},
-			{"review covers landed", record.MergeForwardMessage{Role: claim.RoleReviewer, Claim: token(claim.RoleReviewer), Step: record.MergeForwardReview, Head: "c0de", Landed: "d00d", Base: "main", Phase: phase.Testing, PullRequest: 42, Covers: record.MergeForwardLanded}, strip},
 			{"owner ask covers hold", record.MergeForwardMessage{Role: claim.RoleImplementer, Claim: token(claim.RoleArchitect), Step: record.MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Reviewing, PullRequest: 42, Why: record.ConflictCheckNotGreen, Covers: record.MergeForwardHold}, strip},
 			{"uncovered ask", record.MergeForwardMessage{Role: claim.RoleImplementer, Claim: token(claim.RoleImplementer), Step: record.MergeForwardAsk, Head: "beef", Base: "main", Phase: phase.Testing, PullRequest: 42, Why: record.ConflictCheckNotGreen}, keep},
 			{"acceptance landed", record.MergeForwardMessage{Role: claim.RoleAcceptance, Claim: token(claim.RoleArchitect), Step: record.MergeForwardLanded, Head: "c0de", Landed: "d00d", Base: "main", Phase: phase.Accepting, PullRequest: 42}, drop},
@@ -146,7 +138,10 @@ func TestTheOwnerDoesAStepWayBackLeavesItsProjectOnlyRowsTheReleaseBeforeReads(t
 			var rows []stored
 			for _, project := range []string{"LEGION", "OTHER"} {
 				for _, q := range rowsOf(project) {
-					row := queuedAs(t, project+"-208", q.payload, at)
+					row, err := record.NewOutboxRow(project+"-208", q.payload, at)
+					if err != nil {
+						t.Fatal(err)
+					}
 					if refused := refusedBeforeOwnerStepsOfAnyRole(t, row); (refused != "") != (q.action != keep) {
 						t.Fatalf("prior reader of %s = %q", q.name, refused)
 					}
@@ -185,7 +180,10 @@ func TestTheOwnerDoesAStepWayBackLeavesItsProjectOnlyRowsTheReleaseBeforeReads(t
 					message.Covers = ""
 					want = message
 				}
-				before := queuedAs(t, row.Issue, want, at)
+				before, err := record.NewOutboxRow(row.Issue, want, at)
+				if err != nil {
+					t.Fatal(err)
+				}
 				if !reflect.DeepEqual(readBefore(t, row), readBefore(t, before)) {
 					t.Errorf("%s of %s changed payload to %s, want %+v", q.name, q.project, payload, want)
 				}

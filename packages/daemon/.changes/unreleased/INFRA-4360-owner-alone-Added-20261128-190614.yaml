@@ -10,7 +10,7 @@ body: |-
   version that changes nothing but the text of the running task `default`, answers every other
   `register_plan` and every `stop_task` with `409 PLAN_NOT_TAKEN`, naming the group, and passes
   over a plan given before the first step, told in one `plan-not-taken` notice. The log line is
-  `workflow: a plan is not taken: the issue's group sets how it is done`. The loader refuses any
+  `workflow: a plan is not taken: the issue's group takes no owner's plan`. The loader refuses any
   other plan word naming it and the three allowed words, including safe diagnostics for a
   hyphenated typo.
 

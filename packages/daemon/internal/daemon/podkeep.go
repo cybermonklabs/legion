@@ -32,10 +32,10 @@ import (
 // the round is over a drift the pod's roles can keep working under, or the read
 // protects an unused post-pause disk even over breaking drift (read.allHeads).
 // The roles can keep working under the drift of a round the project's controller asked for, and
-// of a round the walk opened only for a start or a claim of a role the pod was built without, or
-// for a start on a task's own branch where the pod lacks task-branch adoption (runtime.DriftRoles,
-// a kind that drains and that a start waits on): every role the pod was built with keeps working
-// in it, and only the start or the claim that waits cannot start until the pod is replaced.
+// of a round opened for a waiting start or claim whose pod lacks its role or task-branch adoption
+// (runtime.DriftRoles), or for an owner's act whose slot launcher cannot answer a credential check
+// (runtime.DriftCredentialCheck). These kinds drain: existing roles keep working. The waiting
+// start or act needs a replacement, whose workspace read can still keep unpushed work.
 // A kept volume that the next pod mounts is no exception: R7 keeps the pod since a replacement
 // would stop the turn that runs at the bound and its subagents although the volume keeps the files.
 // Except for an unused post-pause disk, a round over breaking drift replaces
@@ -294,16 +294,13 @@ func (w podWaiter) key() podWaitKey {
 	return podWaitKey{role: w.role, slot: w.slot, branch: w.branch, credential: w.credential}
 }
 
-// waitingRoles is each wait on pod, issue's pod, for its update round because the pod lacks its
-// claim's slot, its role or the task branch it runs on (startPodLack): each start of waiting, then
-// each claim of group whose launch waits on the pod for that cause (awaitingPodClaims), each role,
-// slot and branch once (podWaitKey), with what the pod lacks of it. It reads through the rule
-// waitBegan reads through waitReasons (startPodLack). A claim is named with the slot and the lack
-// awaitingPodClaims read of it, and the pod is not read of it again: a pod replaced between two
-// reads would leave a claim the first took with no lack to name. A launch that waits on the pod
-// for another cause, a pod with no exchange identity or a reviewer's pod below the contract floor,
-// is no wait here: every notice the walk words from these waits says what the pod was made without
-// or before (podMadeList).
+// waitingRoles lists each wait on issue's pod for an update round: starts, claims whose launches
+// lack their slot, role or task branch (startPodLack, awaitingPodClaims), and owner acts whose
+// slot launchers cannot answer credential checks (ownerCheckWaits). Each slot, role and branch
+// occurs once, and a credential wait is distinct from a start's wait (podWaitKey).
+// Launch waits retain the lack their first read recorded. A second pod read could describe a
+// replacement instead of the pod they await. A launch waiting for another cause, such as an
+// exchange identity or a contract floor, is excluded. podMadeList names each included cause.
 func (s *supervision) waitingRoles(issue, pod string, group []supervise.Claim, waiting []record.WaitingStart, plans podPlanRoles) []podWaiter {
 	var waiters []podWaiter
 	named := func(key podWaitKey) bool {

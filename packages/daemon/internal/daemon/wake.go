@@ -92,9 +92,8 @@ func (w *workflowRuntime) listenerLive(ctx context.Context) bool {
 // tickWakes fires the backstops that came due and warns about the resumes that are stuck, on the
 // daemon's own period (wakeTick). It runs only where release runs: with no idle period and no
 // store there is no released pod to wake and no resume to measure. Its first tick after the boot
-// also arms the backstop of each owner that a release before released at its acceptance with none
-// (armMissedOwnerBackstops). The repair of the owners' acceptances runs at the boot, where release
-// runs and where it does not (runBooted).
+// also arms any released owner whose open step or retro has no backstop (armMissedOwnerBackstops).
+// The boot repairs the owner's runs whether idle release is enabled or not (runBooted).
 func (w *workflowRuntime) tickWakes(ctx context.Context) {
 	if w.idlePeriod <= 0 || w.idleStore == nil {
 		return
@@ -128,26 +127,24 @@ func (w *workflowRuntime) wakeTick(ctx context.Context, now time.Time, first boo
 	w.warnStuckResumes(ctx, now)
 }
 
-// armMissedOwnerBackstops arms, due at now, the backstop of each owner of an acceptance whose
-// claim a release released with none (store.Store.ReleasedOwnersWithNoBackstop): the release
-// before this one armed no backstop for an architect, so such an owner has nothing that wakes it,
-// and an operator need not act for it. The same tick fires each one, and its fire tells the owner
-// its acceptance and wakes it where the owner is silent, or arms it again where the owner is not
-// silent yet (workflow's ownerBackstopFired). A failed read or arm is logged, and the owner's
-// catch-up at its next launch still tells it.
+// armMissedOwnerBackstops arms, due now, each released owner whose claim has no backstop
+// (store.Store.ReleasedOwnersWithNoBackstop). The fire tells any owed owner step or retro and
+// wakes a silent owner, or arms the backstop again until that silence reaches its bound
+// (workflow's ownerBackstopFired). A failed read or arm is logged. The next launch's catch-up
+// still tells the owner its work.
 func (w *workflowRuntime) armMissedOwnerBackstops(ctx context.Context, now time.Time) {
 	owners, err := w.idleStore.ReleasedOwnersWithNoBackstop(ctx, w.projectID)
 	if err != nil {
-		w.log.Warn("wake: could not read the released owners of an acceptance with no backstop; none is armed now", "error", err)
+		w.log.Warn("wake: could not read released owners with no backstop; none is armed now", "error", err)
 		return
 	}
 	for _, issue := range owners {
 		if err := w.idleStore.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: w.projectID, Issue: issue, Role: claim.RoleArchitect,
 			ArmedAt: now, DueAt: now}); err != nil {
-			w.log.Warn("wake: could not arm the backstop of a released owner of an acceptance", "issue", issue, "error", err)
+			w.log.Warn("wake: could not arm a released owner's backstop", "issue", issue, "error", err)
 			continue
 		}
-		w.log.Info("wake: the boot arms the backstop of a released owner of an acceptance that a release before armed none for",
+		w.log.Info("wake: the tick arms a released owner's missing backstop for any owed step or retro",
 			"issue", issue, "role", claim.RoleArchitect, "due", now.Format(time.RFC3339))
 	}
 }
@@ -836,8 +833,8 @@ func ownerWorksPlaceTx(ctx context.Context, tx pgx.Tx, records record.Store, iss
 	return ownerHoldsOpenRetroTx(ctx, tx, records, issue.Key, owner)
 }
 
-// ownerHoldsOpenRetroTx says whether the open retro after the close of issue key
-// (record.Store.OpenRetroOfIssue), read in tx, is owner's: owner is its agent.
+// ownerHoldsOpenRetroTx says whether issue key's open retro, after its close or beside its merge
+// (record.Store.OpenRetroOfIssue), is owed to owner.
 func ownerHoldsOpenRetroTx(ctx context.Context, tx pgx.Tx, records record.Store, key string, owner claim.Token) (bool, error) {
 	open, err := records.OpenRetroOfIssue(ctx, tx, key)
 	return err == nil && open != nil && open.Agent == owner, err

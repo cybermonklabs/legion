@@ -17,7 +17,7 @@ func TestThePublishersErrorsHoldNoTailOfThePassword(t *testing.T) {
 		"an ASCII tail":            "madeuptail0123.invalid",
 		"a tail that is not ASCII": "madeuptail0123\u00f6rd.invalid",
 	} {
-		publisher := New("http://"+passwordAt+tail, "envoy-token")
+		publisher := New("http://"+passwordAt+tail, "envoy-token", testDaemonSession)
 		ctx := context.Background()
 		_, _, lookupErr := publisher.RoleHolder(ctx, "implementer")
 		_, readErr := publisher.ReadSessionRegistration(ctx, "ses_x")

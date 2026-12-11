@@ -6,6 +6,8 @@ body: |-
     `commit` it names. What a completion's report reads is captured once, at the call, before any
     read of the daemon, and a retried attempt renews only its grant, so a working copy or a handoff
     record that moves between attempts does not change what the report carries.
+    Tool help also describes verdicts from fresh acceptance and from a reviewer with no pull
+    request record. Owner steps use complete_step instead of handoff_complete.
 time: 2026-11-30T00:25:00Z
 custom:
     Issue: INFRA-4382

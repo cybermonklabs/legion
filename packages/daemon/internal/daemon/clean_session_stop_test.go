@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -200,7 +201,7 @@ func TestCleanSessionStopNamesTheEntrysInstanceAndTheProbesMoment(t *testing.T) 
 	listener := &listenerRecorder{held: storedRegistration{clientInstanceID: "inst_dead", lastSeen: time.Now().Add(-time.Second)}}
 	server := listener.server(t)
 	var logged bytes.Buffer
-	stop := sessionStop{sessions: notify.New(server.URL, "envoy-token"), log: bufferedLogger(&logged)}
+	stop := sessionStop{sessions: notify.New(server.URL, "envoy-token", dispatch.DaemonSession("LEGION")), log: bufferedLogger(&logged)}
 	goneAt := time.Now()
 
 	stop.send("ses_dead", goneAt)
@@ -239,7 +240,7 @@ func TestCleanSessionStopReportsARelaunchsRegistrationTheListenerKept(t *testing
 	}
 	server := listener.server(t)
 	var logged bytes.Buffer
-	stop := sessionStop{sessions: notify.New(server.URL, "envoy-token"), log: bufferedLogger(&logged)}
+	stop := sessionStop{sessions: notify.New(server.URL, "envoy-token", dispatch.DaemonSession("LEGION")), log: bufferedLogger(&logged)}
 
 	stop.send("ses_relaunched", time.Now())
 
@@ -269,7 +270,7 @@ func TestCleanSessionStopKeepsARelaunchThatRegisteredBeforeItsRead(t *testing.T)
 	listener := &listenerRecorder{held: storedRegistration{clientInstanceID: "inst_relaunched", lastSeen: goneAt.Add(2 * time.Second)}}
 	server := listener.server(t)
 	var logged bytes.Buffer
-	stop := sessionStop{sessions: notify.New(server.URL, "envoy-token"), log: bufferedLogger(&logged)}
+	stop := sessionStop{sessions: notify.New(server.URL, "envoy-token", dispatch.DaemonSession("LEGION")), log: bufferedLogger(&logged)}
 
 	stop.send("ses_released", goneAt)
 
@@ -308,7 +309,7 @@ func TestCleanSessionStopKeptLineCarriesTheListenersOwnReason(t *testing.T) {
 	}
 	server := listener.server(t)
 	var logged bytes.Buffer
-	stop := sessionStop{sessions: notify.New(server.URL, "envoy-token"), log: bufferedLogger(&logged)}
+	stop := sessionStop{sessions: notify.New(server.URL, "envoy-token", dispatch.DaemonSession("LEGION")), log: bufferedLogger(&logged)}
 
 	stop.send("ses_relaunched", time.Now())
 
@@ -330,7 +331,7 @@ func TestCleanSessionStopDeletesOnTheMomentAloneWhenTheEntryNamesNoInstance(t *t
 	listener := &listenerRecorder{held: storedRegistration{lastSeen: time.Now().Add(-time.Second)}}
 	server := listener.server(t)
 	var logged bytes.Buffer
-	stop := sessionStop{sessions: notify.New(server.URL, "envoy-token"), log: bufferedLogger(&logged)}
+	stop := sessionStop{sessions: notify.New(server.URL, "envoy-token", dispatch.DaemonSession("LEGION")), log: bufferedLogger(&logged)}
 	goneAt := time.Now()
 
 	stop.send("ses_old_client", goneAt)
@@ -358,7 +359,7 @@ func TestCleanSessionStopSendsNoDeleteWhenTheListenerHoldsNoRegistration(t *test
 	listener := &listenerRecorder{held: storedRegistration{absent: true}}
 	server := listener.server(t)
 	var logged bytes.Buffer
-	stop := sessionStop{sessions: notify.New(server.URL, "envoy-token"), log: bufferedLogger(&logged)}
+	stop := sessionStop{sessions: notify.New(server.URL, "envoy-token", dispatch.DaemonSession("LEGION")), log: bufferedLogger(&logged)}
 
 	stop.send("ses_already_gone", time.Now())
 
@@ -379,7 +380,7 @@ func TestCleanSessionStopSendsNoDeleteWhenTheListenerRefusesTheRead(t *testing.T
 	listener := &listenerRecorder{readStatus: http.StatusInternalServerError}
 	server := listener.server(t)
 	var logged bytes.Buffer
-	stop := sessionStop{sessions: notify.New(server.URL, "envoy-token"), log: bufferedLogger(&logged)}
+	stop := sessionStop{sessions: notify.New(server.URL, "envoy-token", dispatch.DaemonSession("LEGION")), log: bufferedLogger(&logged)}
 
 	stop.send("ses_dead", time.Now())
 
@@ -403,7 +404,7 @@ func TestCleanSessionStopEndsAtItsOwnBudgetWhenTheListenerNeverAnswers(t *testin
 	listener := &listenerRecorder{heldRead: make(chan struct{}), arrived: make(chan struct{})}
 	server := listener.server(t)
 	var logged bytes.Buffer
-	stop := sessionStop{sessions: notify.New(server.URL, ""), log: bufferedLogger(&logged), budget: budget}
+	stop := sessionStop{sessions: notify.New(server.URL, "", dispatch.DaemonSession("LEGION")), log: bufferedLogger(&logged), budget: budget}
 
 	began := time.Now()
 	stop.send("ses_hung", time.Now())

@@ -46,7 +46,7 @@ func stepOf(task string, position int) StepPlace {
 // that start's settle ends the run the issue stood in. recordtest.SeedEntry seeds one entry where
 // the issue's one task stands; this starts one at the step a test names, so a test can hand a role
 // runs of several steps whose entries order them.
-func startEntryRun(t *testing.T, tx pgx.Tx, issue Issue, place StepPlace, token claim.Token, entry int64, at time.Time) Run {
+func startEntryRun(t *testing.T, tx pgx.Tx, issue Issue, place StepPlace, token claim.Token, entry int64, at time.Time, work ...claim.Role) Run {
 	t.Helper()
 	ctx := context.Background()
 	records := NewStore()
@@ -56,8 +56,12 @@ func startEntryRun(t *testing.T, tx pgx.Tx, issue Issue, place StepPlace, token 
 		_, err := endTestRun(ctx, tx, run.Ref)
 		must(t, err)
 	}
+	keptRole := ""
+	if len(work) > 0 {
+		keptRole = string(work[0])
+	}
 	run, err := startTestRun(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, place.Task).ID,
-		place.TaskPlace(), token, "", RunEntry{Entry: entry}, at)
+		place.TaskPlace(), token, keptRole, RunEntry{Entry: entry}, at)
 	must(t, err)
 	return run
 }
@@ -447,10 +451,12 @@ func TestHandedOffUsesTheStoredTaskRunAndBranchForEveryPlanShape(t *testing.T) {
 		name, task string
 		defaults   bool
 		many       bool
+		owner      bool
 	}{
 		{name: "one task", task: "a"},
 		{name: "upgraded default task", task: "default", defaults: true},
 		{name: "several tasks", task: "b", many: true},
+		{name: "the owner's implementation", task: "a", owner: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -476,6 +482,9 @@ func TestHandedOffUsesTheStoredTaskRunAndBranchForEveryPlanShape(t *testing.T) {
 						steps = append(steps,
 							PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: id, Position: 1, Role: "implementer", Type: "implementation"},
 							PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: id, Position: 2, Role: "reviewer", Type: "review"})
+						if tc.owner {
+							steps[len(steps)-2].AgentKey = "owner"
+						}
 					}
 					putPlan(t, tx, PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1,
 						ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: at}, tasks, steps)
@@ -488,9 +497,16 @@ func TestHandedOffUsesTheStoredTaskRunAndBranchForEveryPlanShape(t *testing.T) {
 				}
 				issue = seedAt(t, tx, issue, phase.Implementing)
 				task := taskOf(t, tx, issue.Key, issue.Generation, tc.task)
-				token, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
+				role := claim.RoleImplementer
+				if tc.owner {
+					role = claim.RoleArchitect
+				}
+				token, err := claim.NewToken("legion", issue.Key, role)
 				must(t, err)
-				run := startEntryRun(t, tx, issue, stepOf(tc.task, position), token, 1, at)
+				run := startEntryRun(t, tx, issue, stepOf(tc.task, position), token, 1, at, claim.RoleImplementer)
+				if run.Role != role || run.Kept.Role != string(claim.RoleImplementer) {
+					t.Fatalf("stored implementation run = %+v, want worker %s and kept implementer", run, role)
+				}
 				own := PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: token,
 					StepTask: tc.task, StepPlace: position, HandoffCommit: "own-head", CompletedAt: at.Add(time.Minute)}
 				must(t, records.PutPhase(ctx, tx, own))
@@ -536,7 +552,7 @@ func TestHandedOffUsesTheStoredTaskRunAndBranchForEveryPlanShape(t *testing.T) {
 				must(t, records.SetStepWait(ctx, tx, issue.Key, issue.Generation, tc.task, StepWaitAgent, &at))
 				listed("authoritative agent wait", nil, "")
 				must(t, records.SetStepWait(ctx, tx, issue.Key, issue.Generation, tc.task, StepWaitNone, nil))
-				run = startEntryRun(t, tx, issue, stepOf(tc.task, position), token, 2, at.Add(2*time.Minute))
+				run = startEntryRun(t, tx, issue, stepOf(tc.task, position), token, 2, at.Add(2*time.Minute), claim.RoleImplementer)
 				listed("newer attempt has no completion of its own", nil, "")
 				own.HandoffCommit, own.CompletedAt = "second-head", at.Add(3*time.Minute)
 				must(t, records.PutPhase(ctx, tx, own))
@@ -564,7 +580,7 @@ func TestHandedOffUsesTheStoredTaskRunAndBranchForEveryPlanShape(t *testing.T) {
 				must(t, records.MoveTask(ctx, tx, task.ID, TaskPlace{Kind: PlaceStep, Position: position}, TaskRunning))
 				issue = seedAt(t, tx, issue, phase.Implementing)
 				listed("new generation before its first stored run", nil, "")
-				run = startEntryRun(t, tx, issue, stepOf(tc.task, position), token, 3, at.Add(10*time.Minute))
+				run = startEntryRun(t, tx, issue, stepOf(tc.task, position), token, 3, at.Add(10*time.Minute), claim.RoleImplementer)
 				listed("old generation's dated completion", nil, "")
 				own.HandoffCommit, own.CompletedAt = "current-generation-head", at.Add(11*time.Minute)
 				must(t, records.PutPhase(ctx, tx, own))

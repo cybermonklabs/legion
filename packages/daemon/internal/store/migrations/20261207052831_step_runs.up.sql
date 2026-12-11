@@ -258,9 +258,9 @@
 --
 -- The way back drops what 20261208192307_owner_steps adds, step_starts.passed_with_pull_request
 -- and the last-pass pointer of plan_tasks with its check, and deletes that migration's version,
--- so the roll forward runs it again after this one: that migration writes the body of
--- step_run_role that gives the owner's steps and retros to the architect, and this way back drops
--- the function, which this migration then writes again without that rule.
+-- so the roll forward runs it again after this one. This migration already gives owner-keyed steps
+-- to the architect; owner_steps changes the retro branch of step_run_role. The way back drops
+-- that function, so the later migration must run again to restore its plan-aware retro rule.
 --
 -- begin;
 -- do $$ begin

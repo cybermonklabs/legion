@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
+const testDaemonSession = "legion-daemon:ACME"
+
 // The state topic is the subject the contract builds for a project token (legionStateSubject,
 // packages/contracts/src/subject.ts), byte for byte: every row of the shared fixture that the
 // contract's own test and Envoy's Go test run for that builder is held here too, so the daemon
@@ -83,7 +85,7 @@ func TestHTTPPublisherTellsARefusalOfTheMessageItselfApart(t *testing.T) {
 			}))
 			defer server.Close()
 
-			_, err := New(server.URL, "").Publish(context.Background(), StateTopic("demo"), "DEMO state 1-1", map[string]string{"project": "DEMO"}, "legion-outbox:9")
+			_, err := New(server.URL, "", testDaemonSession).Publish(context.Background(), StateTopic("demo"), "DEMO state 1-1", map[string]string{"project": "DEMO"}, "legion-outbox:9")
 			if err == nil || !strings.Contains(err.Error(), tc.body) {
 				t.Fatalf("publish error = %v, want the listener's answer %s", err, tc.body)
 			}
@@ -121,6 +123,12 @@ func TestHTTPPublisherSendsPayloadAndOutboxDedupeKey(t *testing.T) {
 		if body.Topic != "notifications.legion.LEGION.LEGION-208" || body.Message != "worker-died on LEGION-208" || body.DedupeKey != "legion-outbox:42" {
 			t.Fatalf("publish body = %#v", body)
 		}
+		if body.Source != "agent" || body.SourceSession != testDaemonSession {
+			t.Fatalf("notice sender = %q/%q, want agent/%s", body.Source, body.SourceSession, testDaemonSession)
+		}
+		if body.Handoff == nil || *body.Handoff {
+			t.Fatalf("publish handoff = %v, want explicit false", body.Handoff)
+		}
 		if body.Keep == nil || *body.Keep {
 			t.Fatalf("publish keep = %v, want false: the daemon keeps its own notice queue", body.Keep)
 		}
@@ -138,7 +146,7 @@ func TestHTTPPublisherSendsPayloadAndOutboxDedupeKey(t *testing.T) {
 	}))
 	defer server.Close()
 
-	if _, err := New(server.URL, "envoy-bearer").Publish(context.Background(), "notifications.legion.LEGION.LEGION-208", "worker-died on LEGION-208", map[string]string{"kind": "worker-died"}, "legion-outbox:42"); err != nil {
+	if _, err := New(server.URL, "envoy-bearer", testDaemonSession).Publish(context.Background(), "notifications.legion.LEGION.LEGION-208", "worker-died on LEGION-208", map[string]string{"kind": "worker-died"}, "legion-outbox:42"); err != nil {
 		t.Fatalf("publish: %v", err)
 	}
 }
@@ -172,7 +180,7 @@ func TestHTTPPublisherAnswersTheHolderTheListenerStoredTheMessageFor(t *testing.
 			}))
 			defer server.Close()
 
-			holder, err := New(server.URL, "").Publish(context.Background(), "notifications.role.legion-demo-tester", "hold on DEMO-1", map[string]string{"step": "hold"}, "legion-outbox:9")
+			holder, err := New(server.URL, "", testDaemonSession).Publish(context.Background(), "notifications.role.legion-demo-tester", "hold on DEMO-1", map[string]string{"step": "hold"}, "legion-outbox:9")
 			if err != nil || holder != tc.holder {
 				t.Fatalf("publish answered by %q = holder %q, %v; want holder %q and no error", tc.body, holder, err, tc.holder)
 			}
@@ -190,7 +198,7 @@ func TestHTTPPublisherRefusalNamesTheListenerError(t *testing.T) {
 	}))
 	defer server.Close()
 
-	_, err := New(server.URL, "").Publish(context.Background(), "notifications.legion.LEGION.LEGION-208", "pr-blocked on LEGION-208", map[string]string{"kind": "pr-blocked"}, "legion-outbox:7")
+	_, err := New(server.URL, "", testDaemonSession).Publish(context.Background(), "notifications.legion.LEGION.LEGION-208", "pr-blocked on LEGION-208", map[string]string{"kind": "pr-blocked"}, "legion-outbox:7")
 	if err == nil || !strings.Contains(err.Error(), "nats: no response from stream") {
 		t.Fatalf("publish error = %v, want the listener's error body", err)
 	}
@@ -221,7 +229,7 @@ func TestHTTPPublisherTellsANoHolderRefusalFromAnyOther(t *testing.T) {
 			}))
 			defer server.Close()
 
-			_, err := New(server.URL, "").Publish(context.Background(), "notifications.role.legion-demo-controller", "held on DEMO-1", map[string]string{"kind": "held"}, "legion-outbox:9")
+			_, err := New(server.URL, "", testDaemonSession).Publish(context.Background(), "notifications.role.legion-demo-controller", "held on DEMO-1", map[string]string{"kind": "held"}, "legion-outbox:9")
 			if err == nil || !strings.Contains(err.Error(), tc.body) {
 				t.Fatalf("publish error = %v, want the listener's refusal %s", err, tc.body)
 			}
@@ -235,11 +243,10 @@ func TestHTTPPublisherTellsANoHolderRefusalFromAnyOther(t *testing.T) {
 // A kept publish asks the listener to keep a role message no live session holds the role for
 // (keep: true), and the listener's answers are told apart by status alone: 200, a live holder
 // took it; 202 kept, for a claim whose holder is not live (holder_lapsed) or a role nobody claims
-// (unclaimed), the listener of cybermonklabs/legion#4079 keeping the copy on the role's kept lane
-// for an hour; and the 404 holder_lapsed a listener before #4079 answers a claim whose holder is
-// not live, keeping nothing, which is ErrNoHolder for a holder that is gone and
-// ErrHolderUnresponsive for one that is unresponsive. A 202's body is not read, so the envelope a
-// kept answer carries, however long, changes nothing.
+// (unclaimed), which older listeners or the senderless-keep compatibility setting permit; and
+// 404 when the listener keeps nothing, as current listeners answer a senderless keep by default.
+// A lapsed holder that is gone is ErrNoHolder, and one that is unresponsive is
+// ErrHolderUnresponsive. A 202's body is not read, so its envelope, however long, changes nothing.
 func TestHTTPPublisherPublishKeptTellsAKeptMessageFromADeliveredOne(t *testing.T) {
 	long := strings.Repeat("x", refusalBodyLimit+1)
 	for _, tc := range []struct {
@@ -267,10 +274,13 @@ func TestHTTPPublisherPublishKeptTellsAKeptMessageFromADeliveredOne(t *testing.T
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var body struct {
-					Topic     string `json:"topic"`
-					Message   string `json:"message"`
-					DedupeKey string `json:"dedupe_key"`
-					Keep      *bool  `json:"keep"`
+					Topic         string `json:"topic"`
+					Message       string `json:"message"`
+					DedupeKey     string `json:"dedupe_key"`
+					Keep          *bool  `json:"keep"`
+					Source        string `json:"source"`
+					SourceSession string `json:"source_session"`
+					Handoff       *bool  `json:"handoff"`
 				}
 				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 					w.WriteHeader(http.StatusBadRequest)
@@ -282,13 +292,16 @@ func TestHTTPPublisherPublishKeptTellsAKeptMessageFromADeliveredOne(t *testing.T
 				if body.Keep == nil || !*body.Keep {
 					t.Errorf("kept publish keep = %v, want true: the listener is to keep the message for the role's next holder", body.Keep)
 				}
+				if body.Source != "" || body.SourceSession != "" || body.Handoff == nil || *body.Handoff {
+					t.Errorf("kept publish sender/handoff = %q/%q/%v, want no sender and handoff:false", body.Source, body.SourceSession, body.Handoff)
+				}
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(tc.status)
 				_, _ = w.Write([]byte(tc.body))
 			}))
 			defer server.Close()
 
-			kept, err := New(server.URL, "").PublishKept(context.Background(), "notifications.role.legion-demo-implementer",
+			kept, err := New(server.URL, "", testDaemonSession).PublishKept(context.Background(), "notifications.role.legion-demo-implementer",
 				"the end of DEMO-1's testing phase", "the end of DEMO-1's testing phase", "legion-outbox:11")
 			if kept != tc.kept {
 				t.Fatalf("kept publish kept = %t with %v, want %t", kept, err, tc.kept)
@@ -334,7 +347,7 @@ func TestHTTPPublisherTellsAnUnresponsiveHolderFromNoHolder(t *testing.T) {
 			}))
 			defer server.Close()
 
-			_, err := New(server.URL, "").Publish(context.Background(), "notifications.role.legion-demo-controller", "held on DEMO-1", map[string]string{"kind": "held"}, "legion-outbox:9")
+			_, err := New(server.URL, "", testDaemonSession).Publish(context.Background(), "notifications.role.legion-demo-controller", "held on DEMO-1", map[string]string{"kind": "held"}, "legion-outbox:9")
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("publish error = %v, want %v", err, tc.want)
 			}
@@ -387,7 +400,7 @@ func TestHTTPPublisherTellsTheConfirmedSendAnswersApart(t *testing.T) {
 			}))
 			defer server.Close()
 
-			_, err := New(server.URL, "").Publish(context.Background(), "notifications.role.legion-demo-architect", "held on DEMO-1", map[string]string{"kind": "held"}, "legion-outbox:9")
+			_, err := New(server.URL, "", testDaemonSession).Publish(context.Background(), "notifications.role.legion-demo-architect", "held on DEMO-1", map[string]string{"kind": "held"}, "legion-outbox:9")
 			if err == nil || !strings.Contains(err.Error(), tc.body) {
 				t.Fatalf("publish error = %v, want the listener's answer %s", err, tc.body)
 			}
@@ -447,7 +460,7 @@ func TestEveryPublishOfTheDaemonOptsOutOfTheHandOff(t *testing.T) {
 			}))
 			defer server.Close()
 
-			if err := tc.publish(New(server.URL, "")); err != nil {
+			if err := tc.publish(New(server.URL, "", testDaemonSession)); err != nil {
 				t.Fatalf("%s: %v", tc.name, err)
 			}
 			if len(bodies) != 1 {
@@ -457,6 +470,15 @@ func TestEveryPublishOfTheDaemonOptsOutOfTheHandOff(t *testing.T) {
 			if !ok || string(handoff) != "false" {
 				t.Fatalf("%s sent handoff %q (present %t), want false: the listener hands a body without it to a stopped agent's daemon, and its 200 reads as told",
 					tc.name, handoff, ok)
+			}
+			source, namesSource := bodies[0]["source"]
+			session, namesSession := bodies[0]["source_session"]
+			if tc.name == "Publish" {
+				if string(source) != `"agent"` || string(session) != `"`+testDaemonSession+`"` {
+					t.Fatalf("ordinary publish sender = %s/%s, want agent/%s", source, session, testDaemonSession)
+				}
+			} else if namesSource || namesSession {
+				t.Fatalf("kept publish names sender %s/%s: its existing senderless custody must not change", source, session)
 			}
 		})
 	}

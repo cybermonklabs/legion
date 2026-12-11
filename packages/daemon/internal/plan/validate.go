@@ -804,6 +804,7 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 // task that no task needs or merges, and, for each task, needs, owner, parts and a role named at
 // two steps. Plan role blocks are taken, and so are a key on a step of any role, acceptance with no
 // key, a task with no implementer step and steps in any order.
+// Deployment is intentionally ignored: Validate resolves role definitions and model eligibility.
 func Supported(p Plan, _ Deployment) []Refusal {
 	var found reasons
 	if len(p.Tasks) > 1 {

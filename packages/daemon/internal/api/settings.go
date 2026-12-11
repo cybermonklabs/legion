@@ -423,8 +423,9 @@ type ProjectSettings struct {
 	// DefaultSteps is `default_steps` as the file writes it, each step one word (`planner`, or
 	// `acceptance:owner`): the steps a task runs when its plan block names neither steps nor a
 	// sub-owner, and the steps of the one task of an issue whose owner gives no plan or whose
-	// experiment's group takes none. It is what the project runs by default
-	// (config.Project.RunsByDefault), so a project that names none shows today's line up to the
+	// experiment's group is default. The owner-alone group instead runs implementer:owner.
+	// These are what the project runs by default (config.Project.RunsByDefault), so a project
+	// that names none shows today's line up to the
 	// owner's acceptance rather than no step.
 	DefaultSteps []string `json:"default_steps"`
 	// Deploys is `projects.<KEY>.deploys`, reported while the loader still accepts the key and

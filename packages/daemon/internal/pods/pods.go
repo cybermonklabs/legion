@@ -326,13 +326,20 @@ func stepRoleSQL(key, generation, roleFilter string) string {
 // step of one role can run a step of another. It is the empty string for a run no plan step named
 // when migration 20261207052831 filled it.
 //
-// Every reader of that role embeds this text: the record's run reads (record.Run.Role), its
-// rowRunEntry entry read, the run phase and standing reads (RunPhase, stepStandsSQL), the step role
-// of an issue (StepRoleSQL and ObservedStepRoleSQL), and the store's idle view of its open-run workers
-// (store's runWorkers, IdleView.Runs). It lives here because store and record cannot import each
-// other, and both import this package.
+// Readers of that stored role embed this text: the record's run reads (record.Run.Role), the step
+// role of an issue (StepRoleSQL and ObservedStepRoleSQL), and the store's idle view of its open-run
+// workers (store's runWorkers, IdleView.Runs). WorkRoleSQL reads the role of the work instead;
+// record's rowRunEntry matches both roles, as Run.WorksRole does. These expressions live here
+// because store and record cannot import each other, and both import this package.
 func RunRoleSQL(row string) string {
 	return row + `.role`
+}
+
+// WorkRoleSQL is the run's immutable work role (record.Run.WorkRole): an architect-stored run's
+// nonempty kept role, else its stored role. It is not Run.WorksRole's match of both roles.
+func WorkRoleSQL(row string) string {
+	role := RunRoleSQL(row)
+	return `case when ` + role + ` = 'architect' then coalesce(nullif(` + row + `.record->>'role', ''), ` + role + `) else ` + role + ` end`
 }
 
 // RunPhase is the phase of a run's stored kind and role, independent of later plan changes.
@@ -374,8 +381,7 @@ var stepRolePhasesSQL = builtSQL(func() string {
 // the queued plan task's, where an empty name keeps legacy starts claim-scoped).
 func StepStandsSQL(issue, generation, token, current, taskMatches string) string {
 	runPhase := `case r.kind when 'retro' then 'retro' when 'merge' then 'merging'
-		when 'step' then case case when ` + RunRoleSQL("r") + ` = 'architect'
-			then coalesce(nullif(r.record->>'role', ''), 'architect') else ` + RunRoleSQL("r") + ` end` + string(stepRolePhasesSQL) + ` else null end`
+		when 'step' then case ` + WorkRoleSQL("r") + string(stepRolePhasesSQL) + ` else null end`
 	return `exists (select 1 from step_starts r where r.issue = ` + issue + ` and r.generation = ` + generation + `
 		and r.claim = ` + token + ` and r.run = 'open' and (` + runPhase + `) = ` + current + taskMatches + `
 		and not exists (select 1 from plan_tasks t where t.issue = r.issue and t.generation = r.generation

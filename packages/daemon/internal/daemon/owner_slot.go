@@ -124,10 +124,10 @@ func (r *outbox) ownerSlotAs(ctx context.Context, row record.OutboxRow, owner cl
 // credential check, holds nothing for the owner's own App, which the slot of a pod built before the
 // slot's write held from its launch. For an App of another role it holds the row the same way as a
 // wait, and records the wait on the live pod the runtime names for the owner's slot at that ask
-// (supervisor.slotChecks, waitPod), and none where the runtime names no pod: no launcher of that
-// pod will ever answer, and the row holds the pod from its idle release, so the update-round walk
-// opens that pod's round for the wait (ownerCheckDrift, runtime.DriftCredentialCheck), and the act
-// is told once the pod that replaces it answers the check. Every other answer of the check ends the
+// (supervisor.slotChecks, waitPod). A named live pod is held from idle release, and the update
+// walk opens its round for the wait (ownerCheckDrift, runtime.DriftCredentialCheck).
+// Where the runtime names no pod, the row still waits, but no pod-specific wait is recorded.
+// A replacement launcher can answer the check and release the act. Every other check answer ends the
 // wait it records.
 func (r *outbox) slotHoldsApp(ctx context.Context, row record.OutboxRow, owner claim.Token, role, slot claim.Role, what string) error {
 	slots, ok := r.supervisor.deps.Runtime.(runtime.SlotCredentials)
@@ -220,7 +220,7 @@ const slotWriteBackAttempts = 10
 
 // slotWriteBackDroppedLine is the line of a slot_credential row that finished with its slot not
 // written back, its last attempt failed (slotWriteBackDropped, permanentRefusal).
-const slotWriteBackDroppedLine = "outbox write-back of an owner's slot dropped after its last attempt; later notices no longer wait for it"
+const slotWriteBackDroppedLine = "outbox write-back of an owner's slot dropped after its last attempt; later notices no longer wait for it; the slot keeps the act's App until a refresh, the owner's next act or a launch"
 
 // slotWriteBackDropped is the failure of the last attempt of a slot_credential row
 // (slotWriteBackAttempts), which permanentRefusal reads as one no retry repairs. It wraps nothing,

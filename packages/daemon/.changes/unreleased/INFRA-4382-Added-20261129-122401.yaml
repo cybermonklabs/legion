@@ -8,7 +8,10 @@ body: |-
     for the step's run that is open now (`409 OWNER_STEP_NOT_RUNNING`), and changes nothing
     otherwise. A `commit` that is not 40 lower-case hexadecimal characters, as GitHub spells a
     head, answers `400 INVALID_COMMIT`, and the same report sent again once the daemon took it,
-    where its run stays open, answers `409 HANDOFF_ALREADY_RECORDED`; neither records anything.
+    where its run stays open or its after-close retro's own report ended it, answers
+    `409 HANDOFF_ALREADY_RECORDED`. Another ended step answers `OWNER_STEP_NOT_RUNNING`.
+    An after-close retro ended by bound, todo or return answers `RETRO_NOT_OPEN`, naming that end.
+    None of these refusals records anything.
     The owner's acceptance passes as its sign-off and fails as a move back, for an issue
     with plan rows and one with none (step 5 of the default steps). A review step the owner does
     ends by its report's verdict: no review on GitHub settles it, and its fail counts no review
@@ -16,6 +19,9 @@ body: |-
     (`Last reviewed commit:`). An architect above the issue can no longer move back a step of the
     owner's that is not an acceptance (`BACKWARD_REFUSED`); it keeps `sign_off` and
     `request_backward_move` in accepting, and `stop_task` where the issue's experiment takes a plan.
+    Its outstanding owner merge-forward ask can refuse the report with
+    `409 OWNER_STEP_WAITS_FOR_MERGE_FORWARD`. Acceptance returns retain `BACKWARD_REFUSED` and
+    the backward-reason refusals.
 time: 2026-11-29T12:24:01Z
 custom:
     Issue: INFRA-4382

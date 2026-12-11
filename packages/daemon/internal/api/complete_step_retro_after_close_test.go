@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -112,5 +113,53 @@ func TestTheOwnersRetroAfterACloseIsReportedWithCompleteStep(t *testing.T) {
 	}
 	if ended(); !endedAt.Equal(reportedAt) {
 		t.Fatalf("the report sent again moved the retro's end from %s to %s, want it as the report ended it", reportedAt, endedAt)
+	}
+}
+
+func TestAnOwnersEndedAfterCloseRetroNamesWhyItEnded(t *testing.T) {
+	t.Parallel()
+	for _, cause := range []record.RetroEndCause{record.RetroEndBound, record.RetroEndTodo, record.RetroEndReturn} {
+		t.Run(string(cause), func(t *testing.T) {
+			t.Parallel()
+			const key = "LEGION-208"
+			h, _, facts := workflowHarness(t)
+			seedIssueAt(t, h, key, phase.Admitted)
+			seedOwnerPlan(t, h, key, "tester", record.ReportedPlace(0))
+			owner := newLiveClaim(t, h, key, claim.RoleArchitect)
+			run := ownerRunAt(t, h, key, "a", 0)
+			generation := closeWithOwnersRetro(t, h, key, owner.token)
+			if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				records := record.NewStore()
+				retro, err := records.NewestRetroAfterClose(ctx, tx, key)
+				if err != nil {
+					return err
+				}
+				at := *retro.OpenedAt
+				if cause == record.RetroEndBound {
+					at = *retro.BoundAt
+				}
+				if _, _, err := records.EndRetroAfterClose(ctx, tx, key, generation, at, record.RetroOutcomeStopped, cause); err != nil {
+					return err
+				}
+				_, _, err = records.EndRun(ctx, tx, run.Ref, "")
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			retro := runRetroRow(t, h, key, generation)
+			before := outboxRowsOf(t, h, key)
+			message := refused(t, completeStep(h, ownerReportBody(t, owner, run,
+				map[string]any{"planRating": 4, "planReason": "The steps fit."})), http.StatusConflict, "RETRO_NOT_OPEN")
+			if !strings.Contains(message, retro.EndedHow()) {
+				t.Fatalf("refusal %q does not name the stored end %q", message, retro.EndedHow())
+			}
+			noOwnerFact(t, facts)
+			if got := outboxRowsOf(t, h, key); got != before {
+				t.Fatalf("ended retro report queued %d rows, want none", got-before)
+			}
+			if got := runRetroRow(t, h, key, generation); got.EndedBy != cause || got.Outcome != retro.Outcome || !got.EndedAt.Equal(*retro.EndedAt) {
+				t.Fatalf("refused report changed the ended retro: %+v", got)
+			}
+		})
 	}
 }

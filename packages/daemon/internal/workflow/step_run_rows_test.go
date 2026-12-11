@@ -227,12 +227,12 @@ func storeBeforeTheStepRuns(t *testing.T) (*store.Store, *pgxpool.Pool, int) {
 
 // migrateOverTheReleaseBefore runs the deploy's migrate over the database storeBeforeTheStepRuns
 // leaves, and fails unless it applies exactly these migrations, named here rather than read from
-// the embedded set: the step runs and the step commits, followed by the owner's steps, the
-// production-close notice and the legacy reviewer runs. A migration added after them changes
-// this list on purpose.
+// the embedded set: step runs, obsolete outbox kinds, step commits, owner's steps,
+// production-close notice and legacy reviewer runs, in that order. A migration added after them
+// changes this list on purpose.
 func migrateOverTheReleaseBefore(t *testing.T, st *store.Store) {
 	t.Helper()
-	want := []string{"20261207052831_step_runs.up.sql", "20261208143936_step_commits.up.sql",
+	want := []string{"20261207052831_step_runs.up.sql", "20261207062440_drop_outbox_kinds.up.sql", "20261208143936_step_commits.up.sql",
 		"20261208192307_owner_steps.up.sql", "20261209121943_production_close_notice.up.sql",
 		"20261210084214_legacy_reviewer_runs.up.sql"}
 	all, err := migrations.All()

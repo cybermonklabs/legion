@@ -1,5 +1,7 @@
 import { readInboundCard } from "@legion/envoy-client/inbound-card";
 
+const DAEMON_SENDER = /^legion-daemon:[^\s()]+(?: \([\s\S]*\))?$/;
+
 export interface ToldOwnerStep {
   readonly task: string;
   readonly run: number;
@@ -42,6 +44,7 @@ export function newestOwnerStep(
     const text = cardText(Reflect.get(entry, "content"));
     if (!text.includes("owner-step")) continue;
     const card = readInboundCard(text);
+    if (card?.from === undefined || !DAEMON_SENDER.test(card.from)) continue;
     const message = card?.structured;
     if (message?.kind !== "owner-step" || card?.summary !== `owner-step on ${issue}`) continue;
     const named = message.ownerStep;

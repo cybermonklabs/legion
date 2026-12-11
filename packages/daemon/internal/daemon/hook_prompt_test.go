@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -268,7 +269,7 @@ func maybeStoredRow(t *testing.T, wrap func(outboxNotices) outboxNotices) string
 	listener := &storingListener{stored: map[string]bool{}}
 	server := httptest.NewServer(listener)
 	t.Cleanup(server.Close)
-	runner, _, pool := hookRunner(t, wrap(notify.New(server.URL, "")))
+	runner, _, pool := hookRunner(t, wrap(notify.New(server.URL, "", dispatch.DaemonSession("LEGION"))))
 	hookRowMadeAt(t, runner, pool, firedHook, time.Now().Add(-time.Minute))
 	id := noticeRowID(t, pool)
 

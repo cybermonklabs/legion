@@ -13,6 +13,13 @@ body: |-
     `worker_boot_timeout_seconds` remains. Rollback follows
     docs/rollbacks/sections/rolling-back-the-release-whose-owner-does-a-step-of-any-role.md,
     including project-local removal of queued `slot_credential` rows.
+    Owner notices identify their actual configured daemon in the Envoy envelope as source
+    `agent` and source_session `legion-daemon:<PROJECT>`, for both bearer and broker publishers.
+    Readers check that sender before using a structured owner's task/run notice.
+    Ordinary Publish sends those sender fields with keep:false and handoff:false. PublishKept
+    retains its senderless envelope and existing keep/handoff/dedupe behavior: naming the daemon
+    there would send a kept copy's expiry to an inbox the daemon does not consume, bypassing
+    the bounded hook-prompt report on the issue and to its architect.
 time: 2026-11-29T16:23:21Z
 custom:
     Issue: INFRA-4382
