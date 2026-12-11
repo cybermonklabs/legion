@@ -328,7 +328,7 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 				var original record.OutboxRow
 				if unreadable {
 					row := mustOutboxRow(t, child, record.SuperviseRequest{Op: "start", Tree: root, Role: claim.RoleImplementer,
-						Phase: phase.Implementing, Generation: 1, Task: "resume the implementer"}, time.Now())
+						Phase: phase.Implementing, Generation: 1, NeedsSlot: true, Task: "resume the implementer"}, time.Now())
 					var fields map[string]json.RawMessage
 					if err := json.Unmarshal(row.Payload, &fields); err != nil {
 						t.Fatal(err)
