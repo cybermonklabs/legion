@@ -1,0 +1,176 @@
+/** @stack real two readers share one document's live room: one types while the other's page times
+ *  every callback of the margin's placement work */
+// The block-place timing's timed rows, run by the dispatch-browser-timing driver alone:
+// job-browser.sh copies this file into the measured checkout's packages/dispatch/e2e/ and runs it
+// there, so its imports are that directory's. It is not a row of the browser suite and asserts no
+// bound: analyze.mjs reads each row's `OBS timed.<mode>` line.
+// Each row opens the 1804-block document of `selection-in-view-cost.e2e.ts` and
+// `block-places.e2e.ts` in two readers, holds a caret or Mod+A in one, and times, for each of the
+// twenty characters the other types, every placement callback the page runs, both card-stack
+// passes included on a timed dashboard (time-card-stack.cjs).
+import { createIssue, createProject } from "./api";
+import { bigDocument, LAST, TYPED } from "./big-document";
+import { documentEditor, openSpec, placeCaret } from "./editor";
+import { frameAndTask } from "./focus";
+import { expect, type Page, test } from "./test";
+import { asUser } from "./users";
+
+/** Times, with `performance.now`, every callback of the margin's placement work as the page runs
+ *  it, whichever build: a ResizeObserver or MutationObserver callback whose source calls
+ *  `.changed()` (block-places.ts's size and DOM watchers, whose size callback runs `publish`, and
+ *  with it the card stacks' report pass), and an animation-frame callback whose source calls
+ *  `.settle()` (block-places.ts's frame) or `withdrawPlacements` (the older frame, which reads
+ *  every block). Minifying keeps property names, so the source text names them in either build.
+ *  While one runs, `__testerTimedDepth` is above zero, so a card-stack pass that a timed dashboard
+ *  records inside it (`__testerCardWork`, time-card-stack.cjs) is marked nested and counted once. */
+function timePlacementWork(): void {
+  type Timed = { kind: string; ms: number };
+  const times: Timed[] = [];
+  const w = window as unknown as { placementWork: Timed[]; __testerTimedDepth?: number };
+  w.placementWork = times;
+  const wrap = <F extends (...args: never[]) => unknown>(kind: string, callback: F): F =>
+    ((...args: never[]) => {
+      w.__testerTimedDepth = (w.__testerTimedDepth ?? 0) + 1;
+      const start = performance.now();
+      try {
+        return callback(...args);
+      } finally {
+        times.push({ kind, ms: performance.now() - start });
+        w.__testerTimedDepth = (w.__testerTimedDepth ?? 1) - 1;
+      }
+    }) as F;
+  const OriginalResize = window.ResizeObserver;
+  window.ResizeObserver = class extends OriginalResize {
+    constructor(callback: ResizeObserverCallback) {
+      super(String(callback).includes(".changed()") ? wrap("resize", callback) : callback);
+    }
+  };
+  const OriginalMutation = window.MutationObserver;
+  window.MutationObserver = class extends OriginalMutation {
+    constructor(callback: MutationCallback) {
+      super(String(callback).includes(".changed()") ? wrap("mutation", callback) : callback);
+    }
+  };
+  const frame = window.requestAnimationFrame.bind(window);
+  window.requestAnimationFrame = (callback: FrameRequestCallback) => {
+    const text = String(callback);
+    if (text.includes(".settle()")) return frame(wrap("frame-settle", callback));
+    if (text.includes("withdrawPlacements")) return frame(wrap("frame-read", callback));
+    return frame(callback);
+  };
+}
+
+type Work = { kind: string; ms: number; nested?: boolean };
+type PerChar = { total: number; kinds: Record<string, number>; nestedCard: Record<string, number> };
+
+/** Every timed callback so far: the observers and frames, then each card-stack pass of a timed
+ *  build, its kind prefixed `card-`. */
+function readWork(page: Page): Promise<{ placement: Work[]; card: Work[] }> {
+  return page.evaluate(() => {
+    const w = window as unknown as {
+      placementWork: Work[];
+      __testerCardWork?: Work[];
+    };
+    return { placement: w.placementWork.slice(), card: (w.__testerCardWork ?? []).slice() };
+  });
+}
+
+/** One remote character's placement work: the timed callbacks, plus each card-stack pass that ran
+ *  outside them, which nothing else counted. A nested pass is already inside a callback's time,
+ *  and is listed apart, by kind, so the report shows what the two card-stack passes cost. */
+function charWork(placement: Work[], card: Work[]): PerChar {
+  const kinds: Record<string, number> = {};
+  const nestedCard: Record<string, number> = {};
+  let total = 0;
+  for (const item of placement) {
+    kinds[item.kind] = (kinds[item.kind] ?? 0) + item.ms;
+    total += item.ms;
+  }
+  for (const item of card) {
+    const kind = `card-${item.kind}`;
+    if (item.nested) {
+      nestedCard[kind] = (nestedCard[kind] ?? 0) + item.ms;
+    } else {
+      kinds[kind] = (kinds[kind] ?? 0) + item.ms;
+      total += item.ms;
+    }
+  }
+  return { total, kinds, nestedCard };
+}
+
+async function settleFrames(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    for (let frame = 0; frame < 30; frame += 1) {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      requestAnimationFrame(() => setTimeout(resolve, 0));
+      await promise;
+    }
+  });
+}
+
+/** Types TYPED one character at a time in `other`, waits for each to reach `page` and settle,
+ *  and answers each character's placement work. */
+async function timeCharacters(
+  page: Page,
+  other: Page,
+  expected: (typed: string) => string
+): Promise<PerChar[]> {
+  const editor = documentEditor(page);
+  const perChar: PerChar[] = [];
+  let typed = "";
+  for (const character of TYPED) {
+    const before = await readWork(page);
+    await other.keyboard.type(character);
+    typed += character;
+    await expect(editor).toContainText(expected(typed), { timeout: 60_000 });
+    await frameAndTask(page);
+    await frameAndTask(page);
+    await frameAndTask(page);
+    const after = await readWork(page);
+    perChar.push(
+      charWork(after.placement.slice(before.placement.length), after.card.slice(before.card.length))
+    );
+  }
+  return perChar;
+}
+
+function summary(perChar: PerChar[]) {
+  const totals = perChar.map((c) => c.total).sort((a, b) => a - b);
+  const median = (totals[9] + totals[10]) / 2;
+  return {
+    medianMs: median,
+    maxMs: totals.at(-1),
+    meanMs: totals.reduce((a, b) => a + b, 0) / totals.length,
+    perChar,
+  };
+}
+
+for (const mode of ["caret", "select-all"] as const) {
+  // SLOW(>=2s): two readers open a 1804-block document; twenty remote characters, each timed.
+  test(`timed ${mode}`, async ({ browser, page }) => {
+    test.setTimeout(240_000);
+    await page.addInitScript(timePlacementWork);
+    await createProject({ key: "CORE", name: "CORE" });
+    const issue = await createIssue({ project: "CORE", spec: bigDocument(), title: "Timed" });
+    const editor = documentEditor(page);
+    const bob = await asUser(browser, "bob");
+    try {
+      const other = await bob.newPage();
+      await Promise.all([openSpec(page, issue.key, LAST), openSpec(other, issue.key, LAST)]);
+      await placeCaret(other, "after", LAST);
+      await placeCaret(page, "after", "Intro paragraph");
+      if (mode === "select-all") await page.keyboard.press("ControlOrMeta+a");
+      await expect(editor).toBeFocused();
+      await settleFrames(page);
+      const perChar = await timeCharacters(page, other, (typed) => `${LAST}${typed}`);
+      console.log(`OBS timed.${mode} ${JSON.stringify(summary(perChar))}`);
+      expect(
+        perChar.every((c) => c.total > 0),
+        "each character's placement work was timed"
+      ).toBe(true);
+    } finally {
+      await bob.close();
+    }
+  });
+}

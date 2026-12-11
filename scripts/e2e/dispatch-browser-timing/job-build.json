@@ -1,0 +1,56 @@
+{
+  "apiVersion": "batch/v1",
+  "kind": "Job",
+  "metadata": { "labels": {}, "annotations": {} },
+  "spec": {
+    "backoffLimit": 1,
+    "activeDeadlineSeconds": 3600,
+    "ttlSecondsAfterFinished": 86400,
+    "podFailurePolicy": {
+      "rules": [
+        { "action": "Count", "onPodConditions": [{ "status": "True", "type": "DisruptionTarget" }] }
+      ]
+    },
+    "template": {
+      "metadata": { "labels": {}, "annotations": {} },
+      "spec": {
+        "activeDeadlineSeconds": 3600,
+        "automountServiceAccountToken": false,
+        "restartPolicy": "Never",
+        "securityContext": {
+          "fsGroup": 1000,
+          "runAsGroup": 1000,
+          "runAsNonRoot": true,
+          "runAsUser": 1000,
+          "seccompProfile": { "type": "RuntimeDefault" }
+        },
+        "containers": [
+          {
+            "name": "build",
+            "image": "mirror.gcr.io/library/node@sha256:d862bb5d082c5ae0210ac07e8c0344cb8cf7bef6d78e9b8c50c179da923108ea",
+            "command": ["/bin/bash", "-c"],
+            "args": [],
+            "env": [
+              { "name": "POD_NAME", "valueFrom": { "fieldRef": { "fieldPath": "metadata.name" } } },
+              { "name": "HOME", "value": "/work/home" },
+              { "name": "TMPDIR", "value": "/work/tmp" },
+              { "name": "BUN_INSTALL_CACHE_DIR", "value": "/work/bun-cache" },
+              { "name": "GOTOOLCHAIN", "value": "local" },
+              { "name": "GOPROXY", "value": "https://proxy.golang.org|direct" }
+            ],
+            "resources": {
+              "requests": { "cpu": "7200m", "memory": "16Gi", "ephemeral-storage": "20Gi" },
+              "limits": { "cpu": "10", "memory": "16Gi", "ephemeral-storage": "20Gi" }
+            },
+            "securityContext": {
+              "allowPrivilegeEscalation": false,
+              "capabilities": { "drop": ["ALL", "NET_RAW"] }
+            },
+            "volumeMounts": [{ "mountPath": "/work", "name": "work" }]
+          }
+        ],
+        "volumes": [{ "name": "work", "emptyDir": { "sizeLimit": "19Gi" } }]
+      }
+    }
+  }
+}
