@@ -1,0 +1,46 @@
+{
+  "origin": "http://localhost:27950",
+  "options": {
+    "publicKey": {
+      "attestation": "none",
+      "authenticatorSelection": {
+        "residentKey": "required",
+        "userVerification": "required"
+      },
+      "challenge": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "pubKeyCredParams": [
+        {
+          "alg": -7,
+          "type": "public-key"
+        }
+      ],
+      "rp": {
+        "id": "localhost",
+        "name": "Passkey fixture"
+      },
+      "timeout": 300000,
+      "user": {
+        "displayName": "Passkey fixture",
+        "id": "cGFzc2tleS1maXh0dXJlLXVzZXI",
+        "name": "fixture@example.com"
+      }
+    }
+  },
+  "answer": {
+    "authenticatorAttachment": "platform",
+    "clientExtensionResults": {},
+    "id": "cjBleN0dLFnrSchON_nfvNdImqFooW_dv4scYEmyi4c",
+    "rawId": "cjBleN0dLFnrSchON_nfvNdImqFooW_dv4scYEmyi4c",
+    "response": {
+      "attestationObject": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVikSZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2NFAAAAAQECAwQFBgcIAQIDBAUGBwgAIHIwZXjdHSxZ60nITjf537zXSJqhaKFv3b-LHGBJsouHpQECAyYgASFYIJdt_TtfxnmrzeTzn8vPD419W4snq1vol9QieG97a75_Ilgg5oNhm_EsKsfAvQo3pPh-sE9KFRh14O4o4RHzAlGNG2M",
+      "authenticatorData": "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2NFAAAAAQECAwQFBgcIAQIDBAUGBwgAIHIwZXjdHSxZ60nITjf537zXSJqhaKFv3b-LHGBJsouHpQECAyYgASFYIJdt_TtfxnmrzeTzn8vPD419W4snq1vol9QieG97a75_Ilgg5oNhm_EsKsfAvQo3pPh-sE9KFRh14O4o4RHzAlGNG2M",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiQUFFQ0F3UUZCZ2NJQ1FvTERBME9EeEFSRWhNVUZSWVhHQmthR3h3ZEhoOCIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3Q6Mjc5NTAiLCJjcm9zc09yaWdpbiI6ZmFsc2UsIm90aGVyX2tleXNfY2FuX2JlX2FkZGVkX2hlcmUiOiJkbyBub3QgY29tcGFyZSBjbGllbnREYXRhSlNPTiBhZ2FpbnN0IGEgdGVtcGxhdGUuIFNlZSBodHRwczovL2dvby5nbC95YWJQZXgifQ",
+      "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEl239O1_GeavN5POfy88PjX1biyerW-iX1CJ4b3trvn_mg2Gb8Swqx8C9Cjek-H6wT0oVGHXg7ijhEfMCUY0bYw",
+      "publicKeyAlgorithm": -7,
+      "transports": [
+        "internal"
+      ]
+    },
+    "type": "public-key"
+  }
+}
