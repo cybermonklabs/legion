@@ -227,11 +227,16 @@ func replyQuoteRefusal(code apicode.Code, field string, block, quote *string, oc
 // (pmdoc.QuoteFinder.FindPlain), and keeps on the block the quote with the occurrence the reply
 // stores with it: the one sent, or 0 for a quote the text holds once. A block of a comment's or a
 // message's body is a piece of that body, so a U+FEFF its text starts with is read as text
-// (itemBodyBlock); a part of an ask is read as the whole text it is. A quote
-// the text does not hold, or an occurrence past its last match, is 404 TARGET_NOT_FOUND, and a
-// quote it holds more than once with no occurrence 409 TARGET_AMBIGUOUS, as a document anchor's
-// quote is answered (handler_errors.go), but with no candidates: a position inside the tree of one
-// block means nothing to the reply's writer. A refused quote leaves the block as it was.
+// (itemBodyBlock); a part of an ask is read as the whole text it is. A quote the text does not
+// hold, or an occurrence past its last match, is 404 TARGET_NOT_FOUND, and a quote it holds more
+// than once with no occurrence 409 TARGET_AMBIGUOUS, as a document anchor's quote is answered
+// (handler_errors.go), but with no candidates: a position inside the tree of one block means
+// nothing to the reply's writer. A refused quote leaves the block as it was.
+//
+// The quote is matched as sent, against plain text that holds a carriage return where the block's
+// markdown spelled one as &#13;, and kept with line feeds alone (pmdoc.LineFeeds), as every text
+// a write stores is: every reply's row, answer and event take the quote from here, and nothing
+// matches a stored quote against the block again.
 func (block *namedBlock) setQuote(text string, quote *string, occurrence *int) error {
 	if itemBodyBlock(block.kind) {
 		text = pmdoc.PieceMarkdown(text)
@@ -244,11 +249,11 @@ func (block *namedBlock) setQuote(text string, quote *string, occurrence *int) e
 	var ambiguous *pmdoc.ErrTargetAmbiguous
 	var missing *pmdoc.ErrQuoteNotFound
 	switch {
-	case err == nil && occurrence == nil:
-		block.quote, block.occurrence = quote, new(0)
-		return nil
 	case err == nil:
-		block.quote, block.occurrence = quote, occurrence
+		if occurrence == nil {
+			occurrence = new(0)
+		}
+		block.quote, block.occurrence = lineFeedsOf(quote), occurrence
 		return nil
 	case errors.As(err, &ambiguous):
 		return errorf(apicode.TargetAmbiguous,

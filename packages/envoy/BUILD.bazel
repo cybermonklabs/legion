@@ -13,6 +13,7 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/cmd/cipherd:__pkg__",
+        "//packages/envoy/infra/aws:__pkg__",
         "//packages/envoy/internal/cipher/config:__pkg__",
         "//packages/envoy/internal/smoke:__pkg__",
     ],
@@ -329,7 +330,6 @@ filegroup(
         "//packages/envoy/internal/dispatch/textversions/textversionstest:all_files",
         "//packages/envoy/internal/dispatch/workflowstore:all_files",
         "//packages/envoy/internal/dispatch/writingcheck/plainwords:all_files",
-        "//packages/envoy/internal/docnumbers:all_files",
         "//packages/envoy/internal/dpopproof:all_files",
         "//packages/envoy/internal/dpopproof/dpopprooftest:all_files",
         "//packages/envoy/internal/envconf:all_files",
@@ -380,6 +380,7 @@ filegroup(
         "//packages/envoy/internal/shellword:all_files",
         "//packages/envoy/internal/smoke:all_files",
         "//packages/envoy/internal/smoke/systemroots:all_files",
+        "//packages/envoy/internal/sockettest:all_files",
         "//packages/envoy/internal/stacktest:all_files",
         "//packages/envoy/internal/store:all_files",
         "//packages/envoy/internal/testbaseline:all_files",
@@ -726,7 +727,6 @@ filegroup(
         "//packages/envoy/internal/dispatch/textversions/textversionstest:context_files",
         "//packages/envoy/internal/dispatch/workflowstore:context_files",
         "//packages/envoy/internal/dispatch/writingcheck/plainwords:context_files",
-        "//packages/envoy/internal/docnumbers:context_files",
         "//packages/envoy/internal/dpopproof:context_files",
         "//packages/envoy/internal/dpopproof/dpopprooftest:context_files",
         "//packages/envoy/internal/envconf:context_files",
@@ -777,6 +777,7 @@ filegroup(
         "//packages/envoy/internal/shellword:context_files",
         "//packages/envoy/internal/smoke:context_files",
         "//packages/envoy/internal/smoke/systemroots:context_files",
+        "//packages/envoy/internal/sockettest:context_files",
         "//packages/envoy/internal/stacktest:context_files",
         "//packages/envoy/internal/store:context_files",
         "//packages/envoy/internal/testbaseline:context_files",
@@ -1345,9 +1346,10 @@ go_srcs(
     deps = ["//packages/envoy/cmd/merge-window"],
 )
 
-# What packages/pi-legion/scripts/skill-scenarios/rig.sh builds: the listener, the connections
-# reader, loopbackhost, through packages/envoy/scripts/lib/nats-host.sh, and, through
-# packages/dispatch/e2e/run-server.sh, the Dispatch server.
+# What packages/pi-legion's skill-scenario scripts build: rig.sh's listener, connections reader,
+# loopbackhost, through packages/envoy/scripts/lib/nats-host.sh, and, through
+# packages/dispatch/e2e/run-server.sh, Dispatch server; dispatch-blocks.ts's overlaid parser, whose
+# imports are in cmd/dispatch's transitive source closure.
 # keep
 go_srcs(
     name = "pi_legion_go_srcs",
@@ -1622,7 +1624,6 @@ go_srcs(
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/dispatch/writingcheck/plainwords",
-        "//packages/envoy/internal/docnumbers",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/dpopproof/dpopprooftest",
         "//packages/envoy/internal/envconf",
@@ -1671,6 +1672,7 @@ go_srcs(
         "//packages/envoy/internal/shapetest",
         "//packages/envoy/internal/shellword",
         "//packages/envoy/internal/smoke/systemroots",
+        "//packages/envoy/internal/sockettest",
         "//packages/envoy/internal/stacktest",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testbaseline",
@@ -1994,7 +1996,6 @@ filegroup(
         "//packages/envoy/internal/dispatch/textversions/textversionstest:go_files",
         "//packages/envoy/internal/dispatch/workflowstore:go_files",
         "//packages/envoy/internal/dispatch/writingcheck/plainwords:go_files",
-        "//packages/envoy/internal/docnumbers:go_files",
         "//packages/envoy/internal/dpopproof:go_files",
         "//packages/envoy/internal/dpopproof/dpopprooftest:go_files",
         "//packages/envoy/internal/envconf:go_files",
@@ -2045,6 +2046,7 @@ filegroup(
         "//packages/envoy/internal/shellword:go_files",
         "//packages/envoy/internal/smoke:go_files",
         "//packages/envoy/internal/smoke/systemroots:go_files",
+        "//packages/envoy/internal/sockettest:go_files",
         "//packages/envoy/internal/stacktest:go_files",
         "//packages/envoy/internal/store:go_files",
         "//packages/envoy/internal/testbaseline:go_files",

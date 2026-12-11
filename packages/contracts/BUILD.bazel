@@ -170,6 +170,7 @@ filegroup(
     srcs = [
         "fixtures/capability-redaction.json",
         "fixtures/capability-redaction-plugin-report.json",
+        "fixtures/whole-plan-refusals.json",
     ],
     visibility = ["//packages/pi-legion:__pkg__"],
 )
@@ -309,6 +310,17 @@ exports_files(
 # keep
 exports_files(
     [
+        "fixtures/whole-plan-refusals.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/plan:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
         "fixtures/dispatch-public-url.json",
     ],
     visibility = [
@@ -320,12 +332,10 @@ exports_files(
 # keep
 exports_files(
     [
-        ".changes/unreleased/pr2989-Added-20261108-074056.yaml",
         "src/legion-api.ts",
     ],
     visibility = [
         "//packages/daemon/internal/api:__pkg__",
-        "//packages/daemon/internal/textcheck:__pkg__",
     ],
 )
 

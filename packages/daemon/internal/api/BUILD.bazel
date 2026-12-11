@@ -39,6 +39,7 @@ go_library(
         "contract_20261130013039_reviewer-own-clone.go",
         "contract_20261130093045_owner-acts-task.go",
         "contract_20261130235917_verifying.go",
+        "contract_20261201103851_review-shared-workspace.go",
         "contract_20261201105125_retro-beside-merge.go",
         "contract_20261201150105_start-waits-for-pod.go",
         "contract_20261202015637_task-branch-adoption.go",
@@ -57,6 +58,7 @@ go_library(
         "contract_20261205113131_operator-claims-page.go",
         "contract_20261205161145_production-checks.go",
         "contract_20261206024004_workspace-merged-heads.go",
+        "contract_20261206033633_working-holder-times.go",
         "contract_20261206051627_launch-due-and-failure-hour.go",
         "contract_20261207043452_workspace-release-confirmation.go",
         "contract_20261207092854_plan-stored-file.go",
@@ -460,17 +462,6 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "waiting_line_contract_extract.txt",
-    ],
-    visibility = [
-        "//packages/daemon/internal/textcheck:__pkg__",
     ],
 )
 
