@@ -590,10 +590,13 @@ func (o *omp) received(t *testing.T) []shimwire.Frame {
 	return frames
 }
 
-// fakeClock is a clocktest.Fake beside an ordered record of the shim's waits. Taking and
-// firing a wait advances the fake to its deadline, including any command budget due by then.
+// fakeClock is a clocktest.Fake beside an ordered record of the shim's waits. Taking a wait
+// marks it as taken without advancing fake time. Elapsing it advances the fake as needed to
+// reach its deadline and fires every deadline due by then, including any command budget.
 type fakeClock struct {
 	*clocktest.Fake
+	// mu prevents a fake advance between After's Now read and timer arm, so the recorded
+	// deadline matches the armed one.
 	mu sync.Mutex
 	// waits is every wait the shim asked for, and taken how many the test has taken.
 	waits    []clockWait
@@ -1400,7 +1403,8 @@ func TestTheWaitForTheWarmUpIsBoundedByTheStopGrace(t *testing.T) {
 	p.open(t)
 
 	p.send(t, shimwire.Shutdown{})
-	// The kill timer is taken and never fired: the fake agent exits on its SIGTERM.
+	// The fake agent exits on SIGTERM. Taking the kill timer does not advance fake time.
+	// Elapsing the warm-up drain also makes the kill deadline due because the two deadlines are equal.
 	clock.next(t, grace)
 	clock.next(t, shim.MinWarmUpDrain).elapse()
 	if code := sh.wait(t); code != 128+int(syscall.SIGTERM) {
@@ -1664,7 +1668,7 @@ func TestAdoptWorkingCopyRunsTheSharedMetaeditAndAnswersTheDaemon(t *testing.T) 
 
 			p.send(t, tc.request)
 			if tc.mode == "hang" {
-				// Spend the unchanged budget only after jj records its invocation, its last
+				// Spend the budget only after jj records its invocation, its last
 				// act before hanging: the deadline ends a running jj, not one still starting.
 				testwait.Until(t, "the hanging jj to record how it was run", func() (string, bool) {
 					invocation, err := os.ReadFile(record)

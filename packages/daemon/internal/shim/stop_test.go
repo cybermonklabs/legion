@@ -14,11 +14,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// commandBudget is the budget shared by this package's requests. It ends a minute past the moment
-// every wait of the test gives up (testwait.Remaining), so no command is ended by its budget while
-// the test waits: a jj that records SIGTERM was signalled by the stop, and a shim that returns did
-// not wait out the budget. A jj the stop did not reach still ends on its own within its minute of
-// sleeps (hangingJJ), so it does not outlive the test binary for long.
+// commandBudget supplies the request budgets that commandBudgetMillis converts and the
+// inherited-pipe drain bound that useCommandBudget sets (procgroup.WaitDelayBound). Its value
+// is a minute longer than the real wait guards allow (testwait.Remaining) and exceeds the fake
+// stop spans these tests elapse. With an injected fake clock, request deadlines expire when
+// fake time reaches them, not as wall time passes.
 func commandBudget(t *testing.T) time.Duration { return testwait.Remaining(t) + time.Minute }
 
 func commandBudgetMillis(t *testing.T) int { return int(commandBudget(t).Milliseconds()) }
