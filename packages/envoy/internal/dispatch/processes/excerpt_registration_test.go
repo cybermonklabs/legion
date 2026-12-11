@@ -1,12 +1,16 @@
 package processes
 
-//ci:reads packages/envoy/scripts/excerpt-writes.sh TestExcerptWritesRegistrationCheckScript runs bash ../../../scripts/excerpt-writes.sh --registration-check against fresh head, both upgraded-from-main (8684184e, 8e961beb), pre-owed and original-owed-migration test databases
+//ci:reads packages/envoy/scripts/excerpt-writes.sh TestExcerptWritesRegistrationCheckScript runs bash ../../../scripts/excerpt-writes.sh --registration-check against fresh head, both upgraded-from-main (8684184e, 8e961beb), pre-owed and original-owed-migration test databases, and TestExcerptWritesRegistrationCheckRefusesUnreachableDatabase against a socket directory no server listens in
 
 import (
 	"context"
 	"errors"
+	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testtmp"
 )
 
 // registrationSchemaCase is one database shape the registration tests run on: a fresh head
@@ -28,6 +33,30 @@ type registrationSchemaCase struct {
 	keywordColumn bool
 	open          func(t *testing.T) *store.Store
 }
+
+// upgradedSharedPrefixTemplate is this build's migrations from empty through 20261202061244, the
+// schema both upgraded-from-main templates copy, built once per test binary for both.
+var upgradedSharedPrefixTemplate = storetest.Built{
+	Key:   processestest.SharedPrefix20261202061244Key,
+	From:  storetest.Template1,
+	Build: processestest.MigrateThrough20261202061244,
+}
+
+// upgradedFromMain8684184eTemplate and upgradedFromMain8e961bebTemplate are the two
+// upgraded-from-main databases, each a copy of the shared prefix that its Finish brings on. The
+// package's TestMain makes both before the tests (storetest.MainEagerBuilt).
+var (
+	upgradedFromMain8684184eTemplate = storetest.Built{
+		Key:   processestest.UpgradedFromMain8684184eKey,
+		From:  &upgradedSharedPrefixTemplate,
+		Build: processestest.FinishUpgradedFromMain8684184e,
+	}
+	upgradedFromMain8e961bebTemplate = storetest.Built{
+		Key:   processestest.UpgradedFromMain8e961bebKey,
+		From:  &upgradedSharedPrefixTemplate,
+		Build: processestest.FinishUpgradedFromMain8e961beb,
+	}
+)
 
 func registrationSchemaCases() []registrationSchemaCase {
 	return []registrationSchemaCase{
@@ -44,7 +73,7 @@ func registrationSchemaCases() []registrationSchemaCase {
 			upgraded: true,
 			open: func(t *testing.T) *store.Store {
 				t.Helper()
-				return storetest.OpenFrom(t, processestest.UpgradedFromMain8684184eKey, processestest.MigrateUpgradedFromMain8684184e)
+				return storetest.OpenBuilt(t, upgradedFromMain8684184eTemplate)
 			},
 		},
 		{
@@ -53,7 +82,7 @@ func registrationSchemaCases() []registrationSchemaCase {
 			keywordColumn: true,
 			open: func(t *testing.T) *store.Store {
 				t.Helper()
-				return storetest.OpenFrom(t, processestest.UpgradedFromMain8e961bebKey, processestest.MigrateUpgradedFromMain8e961beb)
+				return storetest.OpenBuilt(t, upgradedFromMain8e961bebTemplate)
 			},
 		},
 	}
@@ -61,17 +90,67 @@ func registrationSchemaCases() []registrationSchemaCase {
 
 // assertSchemaInvariants checks which old columns exist, the original identities where their text
 // ran, the carry's identity, and main's unchanged column values without backfilled registrations.
+// The fixture is unchanged here, before registrations or transitions begin, so these reads share
+// one batch.
 func assertSchemaInvariants(t *testing.T, database *store.Store, sc registrationSchemaCase) {
 	t.Helper()
-	for column, want := range map[string]bool{
-		"excerpts_owed_by_document": sc.upgraded,
-		"keyword_spec_vectors":      sc.keywordColumn,
-	} {
-		if got := processestest.HasColumn(t, database, column); got != want {
-			t.Fatalf("server_processes.%s present = %t, want %t", column, got, want)
+	columns := []struct {
+		name string
+		want bool
+	}{
+		{"excerpts_owed_by_document", sc.upgraded},
+		{"keyword_spec_vectors", sc.keywordColumn},
+	}
+	const recordedMigrationSQL = `select coalesce(name, ''), coalesce(checksum, ''), coalesce(applied_checksum, '') from schema_migrations where version = $1`
+	batch := &pgx.Batch{}
+	for _, column := range columns {
+		batch.Queue(`
+			select exists (
+				select 1 from information_schema.columns
+				where table_schema = current_schema()
+					and table_name = 'server_processes'
+					and column_name = $1
+			)`, column.name)
+	}
+	batch.Queue(recordedMigrationSQL, processestest.CarryMigrationVersion)
+	if sc.upgraded {
+		batch.Queue(recordedMigrationSQL, processestest.OriginalExcerptMigrationVersion)
+		if sc.keywordColumn {
+			batch.Queue(recordedMigrationSQL, processestest.OriginalKeywordMigrationVersion)
+		}
+		// Inspect old values through the row's JSON so this check also runs where the keyword
+		// column does not exist. No serving reader uses either old column.
+		batch.Queue(`
+			select (to_jsonb(p)->>'excerpts_owed_by_document')::boolean,
+				(to_jsonb(p)->>'keyword_spec_vectors')::integer
+			from server_processes p where instance = $1`,
+			processestest.MainProcessID)
+		batch.Queue(`select exists (select 1 from server_process_excerpts_owed_by_document where instance = $1)`,
+			processestest.MainProcessID)
+		batch.Queue(`
+			select exists (select from server_process_keyword_spec_vectors where instance = $1),
+				coalesce((select keyword_spec_vectors from server_process_keyword_spec_vectors where instance = $1), 0)`,
+			processestest.MainProcessID)
+	}
+	results := database.Pool.SendBatch(context.Background(), batch)
+	defer func() {
+		if err := results.Close(); err != nil {
+			t.Errorf("close schema invariant reads: %v", err)
+		}
+	}()
+	for _, column := range columns {
+		var got bool
+		if err := results.QueryRow().Scan(&got); err != nil {
+			t.Fatalf("check server_processes.%s column: %v", column.name, err)
+		}
+		if got != column.want {
+			t.Fatalf("server_processes.%s present = %t, want %t", column.name, got, column.want)
 		}
 	}
-	carryName, _, _ := processestest.RecordedMigration(t, database, processestest.CarryMigrationVersion)
+	var carryName, carryChecksum, carryApplied string
+	if err := results.QueryRow().Scan(&carryName, &carryChecksum, &carryApplied); err != nil {
+		t.Fatalf("read schema_migrations row for %d: %v", processestest.CarryMigrationVersion, err)
+	}
 	if carryName != processestest.CarryMigrationName {
 		t.Fatalf("carry migration recorded as %q, want %s", carryName, processestest.CarryMigrationName)
 	}
@@ -80,7 +159,10 @@ func assertSchemaInvariants(t *testing.T, database *store.Store, sc registration
 	}
 	requireOriginal := func(version int, wantName, wantChecksum string) {
 		t.Helper()
-		name, checksum, applied := processestest.RecordedMigration(t, database, version)
+		var name, checksum, applied string
+		if err := results.QueryRow().Scan(&name, &checksum, &applied); err != nil {
+			t.Fatalf("read schema_migrations row for %d: %v", version, err)
+		}
 		if name != wantName || checksum != wantChecksum || applied != wantChecksum {
 			t.Fatalf("recorded %d = (%q, %q, %q), want (%q, %q, %q)",
 				version, name, checksum, applied, wantName, wantChecksum, wantChecksum)
@@ -90,15 +172,9 @@ func assertSchemaInvariants(t *testing.T, database *store.Store, sc registration
 	if sc.keywordColumn {
 		requireOriginal(processestest.OriginalKeywordMigrationVersion, processestest.OriginalKeywordMigrationName, processestest.OriginalKeywordMigrationChecksum)
 	}
-	// Inspect old values through the row's JSON so this check also runs where the keyword column
-	// does not exist. No serving reader uses either old column.
 	var oldExcerpt *bool
 	var oldKeyword *int
-	if err := database.Pool.QueryRow(context.Background(), `
-		select (to_jsonb(p)->>'excerpts_owed_by_document')::boolean,
-			(to_jsonb(p)->>'keyword_spec_vectors')::integer
-		from server_processes p where instance = $1`,
-		processestest.MainProcessID).Scan(&oldExcerpt, &oldKeyword); err != nil {
+	if err := results.QueryRow().Scan(&oldExcerpt, &oldKeyword); err != nil {
 		t.Fatalf("read main process %s's old column values: %v", processestest.MainProcessID, err)
 	}
 	if oldExcerpt == nil || !*oldExcerpt {
@@ -107,10 +183,19 @@ func assertSchemaInvariants(t *testing.T, database *store.Store, sc registration
 	if sc.keywordColumn && (oldKeyword == nil || *oldKeyword != 1) {
 		t.Fatalf("main process %s keyword_spec_vectors = %v, want 1", processestest.MainProcessID, oldKeyword)
 	}
-	if processestest.ExcerptRegistrationExists(t, database, processestest.MainProcessID) {
+	var excerptExists bool
+	if err := results.QueryRow().Scan(&excerptExists); err != nil {
+		t.Fatalf("check server_process_excerpts_owed_by_document row for %s: %v", processestest.MainProcessID, err)
+	}
+	if excerptExists {
 		t.Fatalf("carry backfilled excerpt registration for main process %s, want empty", processestest.MainProcessID)
 	}
-	if exists, _ := processestest.KeywordRegistration(t, database, processestest.MainProcessID); exists {
+	var keywordExists bool
+	var keywordVectors int
+	if err := results.QueryRow().Scan(&keywordExists, &keywordVectors); err != nil {
+		t.Fatalf("read server_process_keyword_spec_vectors row for %s: %v", processestest.MainProcessID, err)
+	}
+	if keywordExists {
 		t.Fatalf("carry backfilled keyword registration for main process %s, want empty", processestest.MainProcessID)
 	}
 }
@@ -334,31 +419,33 @@ func TestRegistrationRollbackKeepsAllFourRowsAndCommitWritesOrDeletesAll(t *test
 	}
 }
 
+// runRegistrationCheck runs scripts/excerpt-writes.sh --registration-check on databaseURL and
+// answers the script's exit code and its output, standard error included.
+func runRegistrationCheck(t *testing.T, databaseURL string) (int, string) {
+	t.Helper()
+	script := filepath.Join("..", "..", "..", "scripts", "excerpt-writes.sh")
+	cmd := exec.CommandContext(context.Background(), "bash", script, "--registration-check", databaseURL)
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		return 0, string(out)
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("run %s --registration-check: %v\n%s", script, err, out)
+	}
+	return exitErr.ExitCode(), string(out)
+}
+
 // TestExcerptWritesRegistrationCheckScript runs scripts/excerpt-writes.sh --registration-check
 // against fresh head, both upgraded main schemas with their pre-upgrade process, and base
 // schemas that predate the registration table (skip).
 func TestExcerptWritesRegistrationCheckScript(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	script := filepath.Join("..", "..", "..", "scripts", "excerpt-writes.sh")
-
-	runCheck := func(t *testing.T, database *store.Store) (int, string) {
-		t.Helper()
-		cmd := exec.CommandContext(ctx, "bash", script, "--registration-check", database.Pool.Config().ConnString())
-		out, err := cmd.CombinedOutput()
-		if err == nil {
-			return 0, string(out)
-		}
-		var exitErr *exec.ExitError
-		if !errors.As(err, &exitErr) {
-			t.Fatalf("run %s --registration-check: %v\n%s", script, err, out)
-		}
-		return exitErr.ExitCode(), string(out)
-	}
 
 	requireScript := func(t *testing.T, database *store.Store, what string, wantExit int) {
 		t.Helper()
-		code, out := runCheck(t, database)
+		code, out := runRegistrationCheck(t, database.Pool.Config().ConnString())
 		t.Logf("%s:\n%s", what, out)
 		if code != wantExit {
 			t.Fatalf("%s: exit code = %d, want %d; output:\n%s", what, code, wantExit, out)
@@ -414,6 +501,62 @@ func TestExcerptWritesRegistrationCheckScript(t *testing.T) {
 		}
 		requireScript(t, database, "base build with original owed migration", 0)
 	})
+}
+
+// TestExcerptWritesRegistrationCheckRefusesUnreachableDatabase runs scripts/excerpt-writes.sh
+// --registration-check with psql on a socket directory that does not exist, so psql reaches no
+// server and exits 2: the check refuses with exit 1 and its diagnostic after psql's own error,
+// and says neither that it passed nor that it skipped.
+//
+// It opens no database, but it skips where its neighbours' storetest.Open does, when no test
+// database is set: neither DISPATCH_TEST_DATABASE_URL nor the variable
+// DISPATCH_TEST_DATABASE_URL_FROM names is set. A run without a test database need not have psql,
+// and without psql the script exits with "psql is required" before the check runs.
+func TestExcerptWritesRegistrationCheckRefusesUnreachableDatabase(t *testing.T) {
+	t.Parallel()
+	if from := os.Getenv(storetest.DatabaseURLFromEnv); os.Getenv(storetest.DatabaseURLEnv) == "" && (from == "" || os.Getenv(from) == "") {
+		t.Skip(storetest.DatabaseURLEnv + " must be set to run Postgres-backed Dispatch tests")
+	}
+	socketDir := filepath.Join(testtmp.Dir(t, "no-server/.s.PGSQL.5432"), "no-server")
+	code, out := runRegistrationCheck(t, "postgres:///postgres?host="+url.QueryEscape(socketDir))
+	t.Logf("unreachable database:\n%s", out)
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1; output:\n%s", code, out)
+	}
+	const refusal = "excerpt-writes: to_regclass('public.server_process_excerpts_owed_by_document') answered ''"
+	if !slices.Contains(strings.Split(out, "\n"), refusal) {
+		t.Fatalf("output holds no line %q; output:\n%s", refusal, out)
+	}
+	// psql's own error names the socket it tried, which is under socketDir.
+	if !strings.Contains(out, socketDir) {
+		t.Fatalf("output names no socket under %s, so psql's own error is missing; output:\n%s", socketDir, out)
+	}
+	for _, line := range []string{"excerpt-writes: registration check passed", "excerpt-writes: registration check skipped"} {
+		if strings.Contains(out, line) {
+			t.Fatalf("output holds %q; output:\n%s", line, out)
+		}
+	}
+}
+
+func TestExcerptWritesRegistrationCheckPreservesCountFailureExitStatus(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(context.Background(), `
+		alter table server_processes rename column heartbeat_at to unavailable_heartbeat`); err != nil {
+		t.Fatalf("make the registration count fail: %v", err)
+	}
+	code, out := runRegistrationCheck(t, database.Pool.Config().ConnString())
+	if code != 1 {
+		t.Fatalf("registration count error: exit code = %d, want 1; output:\n%s", code, out)
+	}
+	if !strings.Contains(out, "heartbeat_at") || !strings.Contains(out, "does not exist") {
+		t.Fatalf("missing SQL error for the registration count; output:\n%s", out)
+	}
+	for _, claim := range []string{"registration check passed", "registration check skipped"} {
+		if strings.Contains(out, claim) {
+			t.Fatalf("failed count claims %q; output:\n%s", claim, out)
+		}
+	}
 }
 
 // processestest holds MainProcessSigningKey's fingerprint as a value, since the module-order rule

@@ -4,11 +4,101 @@ export function closestMatching(node: Element | null, selector: string): HTMLEle
 }
 
 /** Whether focus has fallen to the document, where a control that is disabled or leaves the page
- *  drops it. That is the only focus a page takes back on the reader's behalf: anywhere else, the
- *  reader put it there. */
+ *  drops it. It says only that the control holding the focus went, not who took it: the reader's
+ *  own act, or a live update that took away a control the reader had moved to. A hand-on that
+ *  answers an act of the reader's tells the two apart with `watchFocusLeaving`. */
 export function focusOnDocument(): boolean {
   const focused = document.activeElement;
   return focused === null || focused === document.body;
+}
+
+/** Whether nothing holds the focus that `place` is to keep from it: it is on nothing, on the page
+ *  itself, or on an element that holds `place`, where no move of the reader's away from `place`
+ *  put it. The app focuses its main element at each page change but the first (`app.tsx`), so a
+ *  page opened by a link starts with the focus there. And Safari's pointer press of a control
+ *  inside `place` can put it on such an element: WebKit's press focuses the first element, from
+ *  the pressed one up, that takes a mouse focus. On macOS and iOS a button takes none unless it
+ *  has a `tabindex` of its own; an element with a `tabindex` takes one, and so does the root of an
+ *  editable area. Where none does, the press takes the focus to the body. `e2e/safari-press.ts`
+ *  makes this press for the e2e suite. */
+export function focusIsLoose(place: Element | null): boolean {
+  return focusOnDocument() || (place !== null && document.activeElement?.contains(place) === true);
+}
+
+let focusingPageMain: HTMLElement | null = null;
+
+/** AppShell's page-change hand-off, distinguished from another focus on main;
+ * see the module doc of `components/focus-place.ts`. */
+export function focusPageMain(main: HTMLElement | null): void {
+  if (main === null) return;
+  const previous = focusingPageMain;
+  focusingPageMain = main;
+  try {
+    main.focus();
+  } finally {
+    focusingPageMain = previous;
+  }
+}
+
+/** Whether AppShell is synchronously placing its page-change focus on this exact element. */
+export function isPageMainFocus(element: Node): boolean {
+  return element === focusingPageMain;
+}
+
+/**
+ * Watches whether the reader moves the focus out of a place: from the call on, the first focus
+ * that lands on a node `stays` does not accept, or the first pointer press on one, calls `moved`
+ * once and ends the watch. `stays` is told which of the two it reads: `"focus"` for a focus that
+ * lands (`focusin`), `"press"` for a pointer press (`pointerdown`). A focus that lands on an
+ * element holding the node the latest press that `stays` accepted landed on, or on the page
+ * itself, is that press's own while the press lasts, from its `pointerdown` to its `mouseup`, its
+ * `pointercancel` or the next `pointerdown`, and ends nothing: Safari's pointer press can leave
+ * the focus on an element that holds the node pressed, or on the body (`focusIsLoose`). That focus
+ * moves at the press's `mousedown`, and on iOS a tap sends its mouse events only after its
+ * `pointerup`, so the press lasts to its `mouseup`. A focus that comes to such an element with no
+ * such press, as a skip link moves it to the main element, ends the watch. Answers what ends the
+ * watch without calling `moved`. A removal or a disable that drops the focus to the body sends
+ * neither event, so it ends no watch; `useLeavingWatch` (`hooks/useFocusHandOff.ts`) says why a
+ * hand-on that answers an act of the reader's watches the focus from the act on.
+ */
+export function watchFocusLeaving(
+  stays: (into: Node, by: "focus" | "press") => boolean,
+  moved: () => void
+): () => void {
+  const watch = new AbortController();
+  // The node the latest press `stays` accepted landed on, while that press lasts.
+  let pressed: Node | null = null;
+  const leave = () => {
+    watch.abort();
+    moved();
+  };
+  const options = { capture: true, signal: watch.signal };
+  document.addEventListener(
+    "focusin",
+    (event) => {
+      const into = event.target;
+      if (!(into instanceof Node) || stays(into, "focus")) return;
+      if (pressed === null || !into.contains(pressed)) leave();
+    },
+    options
+  );
+  document.addEventListener(
+    "pointerdown",
+    (event) => {
+      const into = event.target;
+      pressed = null;
+      if (!(into instanceof Node)) return;
+      if (stays(into, "press")) pressed = into;
+      else leave();
+    },
+    options
+  );
+  const pressEnds = () => {
+    pressed = null;
+  };
+  document.addEventListener("mouseup", pressEnds, options);
+  document.addEventListener("pointercancel", pressEnds, options);
+  return () => watch.abort();
 }
 
 /**

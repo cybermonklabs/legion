@@ -16,15 +16,17 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The lines of a process's own log the row below reads, as the binary writes them.
 const (
 	// registeredLine is joinRegistry's, once the process's row is written.
 	registeredLine = `msg="dispatch: registered this server process"`
+	// embeddingQueueLaunchLine is startEmbeddingQueue's synchronous log on the boot goroutine.
+	embeddingQueueLaunchLine = `msg="dispatch: starting embedding queue"`
 	// coveragePassLine is the embedding queue's coverage pass (embedqueue.Cover), which
 	// embedqueue.Run starts each time the process takes the queue's hold, and which names the
 	// identity the process looked up as active (activeIdentity) and how many other identities'
@@ -36,13 +38,6 @@ const (
 	// (embedqueue.HoldName), which only a process whose identity is the active one takes.
 	queueHoldLine = `msg="dispatch embedqueue: took the hold"`
 )
-
-// passesHold is the longest the row below holds both processes in their registration, once both
-// wait there, for a coverage pass of a build whose queue starts before registering: such a
-// queue starts before the boot reaches the registry at all, and its pass is a few statements and
-// one call to a fake on loopback, so it has logged by then or within this. A build that starts
-// its queue after registering logs no pass in the hold, which then runs until releaseBy.
-const passesHold = 5 * time.Second
 
 // seededEmbeddedAt is when every seeded vector says it was embedded: long before the row runs,
 // so a vector the row's processes dropped and embedded again is told from the one seeded.
@@ -64,26 +59,31 @@ const retiredIdentity = "azure:retired.example/embed-v-4-0"
 // keys they do not share holds a deploy's processes (processes.Register's wait): a server_processes
 // row of a key neither holds, carrying no embedder identity, written in one statement with its row
 // of server_process_search_upkeep as this build's admission writes them, so its row does not hold
-// the fleet gate off, stamped an hour ahead so it stays live without a heartbeat. Each process logs
-// that it waits on that peer, and the test holds them both there until one has run a coverage pass
-// or releaseBy has passed, then deletes the peer's rows, as its own deregistration does, and both
-// register. So a build whose queue starts before registering looks, and drops, while neither
-// process is live; this one's queue cannot look before its process's row is live.
+// the fleet gate off, stamped an hour ahead so it stays live without a heartbeat. Once both
+// processes have logged that they wait on that peer, the test deletes the peer's rows, as its own
+// deregistration does, and both register. Each process logs its queue launch synchronously on the
+// boot goroutine, so an early launch is detected even if its queue goroutine does not run until
+// after registration.
 //
 // The database holds three vectors of each process's identity, windows of no comment, which no
 // step of the coverage pass but the identity steps touches, and embedder_active records an
 // identity neither process carries. Then:
-//   - one process took the queue's hold and ran its coverage pass after it registered, which is
-//     the order serve has (startup_http.go);
+//   - each process launched its queue after it registered, which is the order serve has
+//     (startup_http.go);
+//   - one process took the queue's hold and ran its coverage pass after it registered;
 //   - the identity its pass names active is its own, and every seeded vector of it is the one
 //     seeded: no process dropped the vectors of the identity found active. The holder drops the
 //     other identity's vectors as its pass exists to, so those are not read;
 //   - embedder_active records the identity the pass names active;
 //   - the other process, whose identity is not active, ran no pass and took no hold.
 func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVectors(t *testing.T) {
-	// Not parallel: it holds a step to a wall-clock bound load could break: it deletes the peer's row by
-	// releaseBy, before each process's give-up try processes.LiveWindow and one
-	// processes.HeartbeatInterval after its first refusal, and a process that gives up never registers.
+	// Not parallel: both refusals must be observed and the peer deleted before either process
+	// gives up admission, processes.LiveWindow and one processes.HeartbeatInterval after its
+	// first refusal, on the wall clock.
+	//
+	// Both processes run at once, so the test reserves both slots before its first start, and
+	// neither start sets requireRunsAlone's marker in the environment cmdtest.Build's memo key holds.
+	dispatchSlots.reserve(t, 2)
 	database := storetest.Open(t)
 	fake := startAzureEmbeddingsFake(t)
 	ctx := context.Background()
@@ -116,27 +116,10 @@ func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVec
 	}
 	names := []string{"A", "B"}
 
-	// Both wait on the peer. Each tries again every HeartbeatInterval and gives up at the try
-	// LiveWindow and one HeartbeatInterval after its first refusal (its line's time). The row
-	// deletes the peer's row at releaseBy, or once a pass has logged, which is before the
-	// earlier refusal's give-up try, so a try after the delete admits each.
-	var releaseBy time.Time
+	// The synchronous queue-launch lines show an early launch even if neither queue goroutine
+	// runs here.
 	for _, name := range names {
-		process := named[name]
-		process.waitForLog(t, 2*time.Minute, registryRefusalLine)
-		refused, err := time.Parse(time.RFC3339Nano, logAttributes(process.logLines(registryRefusalLine)[0])["time"])
-		if err != nil {
-			t.Fatalf("read when %s was first refused: %v", name, err)
-		}
-		if last := refused.Add(processes.LiveWindow - processes.HeartbeatInterval); releaseBy.IsZero() || last.Before(releaseBy) {
-			releaseBy = last
-		}
-	}
-	if held := time.Now().Add(passesHold); held.Before(releaseBy) {
-		releaseBy = held
-	}
-	for time.Now().Before(releaseBy) && !named["A"].logged(coveragePassLine) && !named["B"].logged(coveragePassLine) {
-		time.Sleep(50 * time.Millisecond)
+		named[name].awaitLog(t, registryRefusalLine)
 	}
 	if _, err := database.Pool.Exec(ctx, `
 		with gone as (
@@ -148,22 +131,33 @@ func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVec
 	}
 
 	for _, name := range names {
-		named[name].waitForLog(t, 30*time.Second, registeredLine)
+		process := named[name]
+		process.awaitLog(t, registeredLine)
+		process.awaitLog(t, embeddingQueueLaunchLine)
+		output := process.Output.String()
+		if strings.Index(output, embeddingQueueLaunchLine) < strings.Index(output, registeredLine) {
+			t.Errorf("%s launched its embedding queue before it registered, while no live row carried its identity:\n%s",
+				name, output)
+		}
 	}
 	// The queue's hold goes to the process whose identity is active once the search upkeep worker
 	// has turned the fleet gate on, and that process's coverage pass runs under it.
 	var holder string
-	for deadline := time.Now().Add(time.Minute); holder == ""; time.Sleep(50 * time.Millisecond) {
+	both := outputs{{"A", named["A"]}, {"B", named["B"]}}
+	testwait.Until(t, "the active identity's process to run a coverage pass under the queue's hold", func() (outputs, bool) {
 		for _, name := range names {
-			if holder == "" && named[name].logged(coveragePassLine) {
+			if named[name].logged(coveragePassLine) {
 				holder = name
+				return both, true
+			}
+			select {
+			case <-named[name].Exited:
+				t.Fatalf("%s exited before either process ran a coverage pass:\n%s", name, both)
+			default:
 			}
 		}
-		if holder == "" && time.Now().After(deadline) {
-			t.Fatalf("neither process ran a coverage pass within a minute of registering:\nA:\n%s\nB:\n%s",
-				named["A"].Output.String(), named["B"].Output.String())
-		}
-	}
+		return both, false
+	})
 	other := "A"
 	if holder == "A" {
 		other = "B"

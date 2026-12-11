@@ -161,8 +161,7 @@ func (state *startupState) serve() {
 	exitAfterIntakes, embedder := state.exitAfterIntakes, state.embedder
 	dashboardBuild, signingKey := state.dashboardBuild, state.signingKey
 	registryPruneLeases := state.leases.registryPrune
-	upkeepLeases, embeddingLeases := state.leases.upkeep, state.leases.embeddingQueue
-	upkeepWake, embeddingsWake := state.wakes.upkeep, state.wakes.embeddings
+	upkeepLeases, upkeepWake := state.leases.upkeep, state.wakes.upkeep
 	documentService, appCtx := state.documentService, state.appCtx
 	registered, ciInstance := &state.registered, state.ciInstance
 	serving, background := state.serving, state.background
@@ -244,16 +243,6 @@ func (state *startupState) serve() {
 	// The CI reconcile loop started before this, so it has been reading the holder and finding
 	// nothing; from here each of its passes records its counts under this process's row.
 	ciInstance.set(registration.ID)
-	// The registry admitted this process, so it serves: the keyword fill and the coverage counts
-	// loops, whose goroutines prepareServer started, begin, and search upkeep starts. Search
-	// upkeep's and the embedding queue's releases of their holds as the process stops are bounded
-	// like the keyword fill's (boot.SearchFillReleaseTimeout), which only a test process shortens.
-	close(serving)
-	upkeepStopped := make(chan struct{})
-	go func() {
-		defer close(upkeepStopped)
-		upkeep.Run(ctx, upkeep.Config{Leases: upkeepLeases, Wake: upkeepWake, ReleaseTimeout: boot.SearchFillReleaseTimeout})
-	}()
 	// The embedding queue starts only now, with this process's row live, and never before: it
 	// embeds and drops only while its embedder's identity is the active one, which every process
 	// decides from the live registry rows and, when no live row carries an identity, takes as its
@@ -266,23 +255,16 @@ func (state *startupState) serve() {
 	// admission is missed: the rows those writes made pending stay so until the holder's scan
 	// takes them, and a notification that arrived meanwhile waits in the wake's buffer of one
 	// (pglisten.Hub.Wake).
-	//
-	// embedqueue.Run no-ops when its own Deps.Embedder is nil, so serve always starts it here: the
-	// server's embedding queue keeps coverage itself, so a later deploy that gives meaning search a
-	// place to embed needs no other wiring change and no person-run step to cover existing content.
-	// Deps.Paced wraps the embedder in the queue's pace (embed.RateLimitedEmbedder's own doc
-	// comment has the AIMD mechanism and the headroom this leaves), which a canary that meets an
-	// outage backs off. A nil embedder (meaning search off) stays nil rather than becoming a
-	// non-nil wrapper around nothing, which embedqueue.Run's own nil check depends on.
-	embeddingStopped := make(chan struct{})
+	embeddingStopped := state.startEmbeddingQueue()
+	// The registry admitted this process, so it serves: the keyword fill and the coverage counts
+	// loops, whose goroutines prepareServer started, begin, and search upkeep starts. Search
+	// upkeep's and the embedding queue's releases of their holds as the process stops are bounded
+	// like the keyword fill's (boot.SearchFillReleaseTimeout), which only a test process shortens.
+	close(serving)
+	upkeepStopped := make(chan struct{})
 	go func() {
-		defer close(embeddingStopped)
-		// Only background calls share the queue's pace; API query embeddings use the
-		// same client unwrapped so a background throttle does not delay searches.
-		embedqueue.Run(ctx, embedqueue.Deps{
-			Store: database, Embedder: embedder, Leases: embeddingLeases,
-			Wake: embeddingsWake, ReleaseTimeout: boot.SearchFillReleaseTimeout,
-		}.Paced())
+		defer close(upkeepStopped)
+		upkeep.Run(ctx, upkeep.Config{Leases: upkeepLeases, Wake: upkeepWake, ReleaseTimeout: boot.SearchFillReleaseTimeout})
 	}()
 	// The importer's flights outlive the ticker's context, so they are closed inside the
 	// background wait: shutdown runs it before waitUntilIdle and pool.Close, and a sync still
@@ -308,6 +290,33 @@ func (state *startupState) serve() {
 		slog.Error("dispatch: serve", "error", err)
 		os.Exit(1)
 	}
+}
+
+// startEmbeddingQueue logs a configured embedder's launch on the boot goroutine, so its order
+// against registration does not depend on when the queue goroutine runs.
+//
+// embedqueue.Run no-ops when its own Deps.Embedder is nil, so startEmbeddingQueue always starts
+// it: the server's embedding queue keeps coverage itself, so a later deploy that gives meaning
+// search a place to embed needs no other wiring change and no person-run step to cover existing
+// content. Deps.Paced wraps the embedder in the queue's pace and bounds each model call
+// (embed.RateLimitedEmbedder and embed.Bounded), while API query embeddings use the same client
+// unwrapped so a background throttle does not delay searches. A canary that meets an outage backs
+// the pace off. A nil embedder (meaning search off) stays nil rather than becoming a non-nil
+// wrapper around nothing, which embedqueue.Run's own nil check depends on.
+// The returned channel closes once the queue stops and releases its hold, before the pool closes.
+func (state *startupState) startEmbeddingQueue() <-chan struct{} {
+	if state.embedder != nil {
+		slog.Info("dispatch: starting embedding queue")
+	}
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		embedqueue.Run(state.ctx, embedqueue.Deps{
+			Store: state.database, Embedder: state.embedder, Leases: state.leases.embeddingQueue,
+			Wake: state.wakes.embeddings, ReleaseTimeout: state.boot.SearchFillReleaseTimeout,
+		}.Paced())
+	}()
+	return stopped
 }
 
 const (
