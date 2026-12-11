@@ -32,8 +32,8 @@ name: Docs site
 # `ci-ok-changes` and no secret, so the report step skips, no cache sign-in runs, and the
 # checkout is the whole of what it asks the token for.
 #
-# On a pull request a change here runs the docs job whole (bazel/bazel-select.sh's plan runs whole
-# each job whose own workflow changed); a merge group that changes it runs every job whole.
+# A pull request or a merge group that changes this file runs the docs job whole
+# (bazel/bazel-select.sh's plan runs whole each job whose own workflow changed).
 on:
   workflow_call:
     # why: .github/ci-notes/ci-caches.md#the-remote-cache

@@ -9,8 +9,9 @@
 # live_rig_proof LABEL SLUG PATTERN EVIDENCE [EXPECT [MODEL]] runs five checks, each printing
 # `== <check>`, what it observed and `ok <check> (<s>s)`. The first that fails prints
 # `FAIL <check>: <why>` and ends the run non-zero: exit 2 for an input of the caller's, exit 1 for
-# every other failure. The one exception is proof, whose failure is printed and kept while teardown
-# still runs, so a driver that failed is read for the processes it left too; the run then exits 1.
+# every other failure. A failed proof is printed and kept while teardown still runs, so a driver
+# that failed is read for the processes it left too; the run then exits 1. A failed final process
+# sweep also makes an otherwise successful run fail, at process-sweep.
 #
 #   prerequisites   go, git, bun, awk and python3; LEGION_TEST_PG_DSN, the PostgreSQL the daemon
 #                   migrates and runs on, on a loopback host, which nothing here starts or prints
@@ -68,6 +69,7 @@
 # execs after carries the run's mark: the driver, and through it the listener, the nats-server and
 # every pane (run_marks, lib/process-tree.sh). teardown reads the processes by that mark, and the
 # EXIT trap ends every one still alive (stop_marked_processes) before it removes the work directory.
+# A failed final sweep is no clean teardown: it makes an otherwise successful run fail.
 #
 # SLUG names the run's files: the work directory legion-e2e-SLUG.<pid>.* under TMPDIR (or /tmp),
 # which holds the run's own git repository and the two trees checked out of it, the listener
@@ -197,6 +199,8 @@ live_rig_pin() {
 # live-daemon-proof.sh sources: PASS only for a run that reached run_end, live_rig_proof's last
 # statement, so a run a signal ended reads FAIL. It first ends every process of the run still
 # alive, a driver a signal stopped among them, and only for a run that marked its processes.
+# A failed sweep is diagnosed before the remaining cleanup runs, then makes a status-0 run fail
+# at process-sweep; an existing non-zero status is kept.
 # It ignores SIGHUP before that sweep, and nothing restores it, since the run is exiting. A run
 # that leads a session of its own, as an agent's bash tool starts it, has an orphaned process
 # group, which holds this shell, the driver, and the nats-server, listener and scratch Dispatch
@@ -210,7 +214,10 @@ live_rig_cleanup() {
   local status=$?
   trap '' HUP
   if [ -n "$work" ] && [ "${LEGION_E2E_RUN:-}" = "$work" ]; then
-    stop_marked_processes "$work" || true
+    stop_marked_processes "$work" || {
+      echo "the run's sweep of its own processes failed (stop_marked_processes exited $?), so a process of the run may still be running" >&2
+      [ "$status" -ne 0 ] || { status=1 check=process-sweep; }
+    }
   fi
   if [ -n "$work" ]; then
     rm -rf -- "$work" || echo "the run could not remove its work directory $work" >&2

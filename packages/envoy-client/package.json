@@ -34,6 +34,10 @@
     "./tool-input-errors": null,
     "./typed-block-opener": null,
     "./write-outcome": null,
+    "./test/approval-readers": {
+      "types": "./test/approval-readers.ts",
+      "bun": "./test/approval-readers.ts"
+    },
     "./test/envoy-stack": {
       "types": "./test/envoy-stack.ts",
       "bun": "./test/envoy-stack.ts"

@@ -20,9 +20,9 @@ _PACK_DATA = _PACKAGE + [
     "//skills:tree",
 ]
 
-# What the tests read outside the package: the pack's inputs, the
-# test helpers of pi-shared and envoy-client, contracts' fixtures, the script the prepack test
-# packs with, and the daemon's prompts.
+# Inputs shared by the package's tests and typecheck: the pack's inputs, the test helpers of
+# pi-shared and envoy-client, contracts' fixtures, the script the prepack test packs with, and
+# the daemon's prompts.
 _TEST_DATA = _PACK_DATA + [
     "//packages/contracts:reads_pi_envoy",
     "//packages/daemon/internal/prompts:markdown",
@@ -38,11 +38,15 @@ _TEST_DATA = _PACK_DATA + [
 # NATS service (LEGION_TEST_NATS_URL, which --config=ci passes). The Docker row talks to the
 # runner's Docker daemon, so the target runs outside the sandbox, as every target that uses Docker
 # does. The public script generates the document its route-answer helpers read.
+# The retention regression's real role takeover preflight checks bin/envoy-channel.ts for
+# readability; the fixture exits at trap installation without running the server.
 bun_test(
     name = "bun_test",
     timeout = "long",
     srcs = glob(["**/*.test.ts"]),
-    data = _TEST_DATA,
+    data = _TEST_DATA + [
+        "//packages/claude-envoy:bin/envoy-channel.ts",
+    ],
     env = {"LEGION_E2E": "1"},
     tags = [
         "no-sandbox",
