@@ -3,9 +3,11 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -31,7 +33,15 @@ var _ = declareRow(func(s *server) routeRow {
 			"selections it holds sends no side question. The side question is a frame from Dispatch whose message id is "+
 			"the definition's id, with no message row and no event; its answer comes within 60 s to POST "+
 			"/api/v1/messages/{id}/reply and GET /definitions/{id} reads it in agent {state: none, waiting, answered or "+
-			"unanswered, session?, question?, answer?, answered_at?, until?}. The definition changes nothing in the record, "+
+			"unanswered, session?, question?, answer?, answered_at?, until?}. The definition's transaction records "+
+			"the side question as owed in question_owed (migration 20261208152428_definition_question_owed). "+
+			"If a process stops before sending, the delivery sweep sends the owed question once under the "+
+			"definition's key, while the answer's wait lasts and once the question is older than the listener call's "+
+			fmt.Sprintf("%d-second window. ", wholeDurationUnits(dispatchenvoy.CallWindow, time.Second))+
+			"A successful send's settlement, by Define or the sweep, clears the owed mark and keeps the writer "+
+			"and question. A sent question reads unanswered once that wait has passed with no answer. The first delivery "+
+			"sweep pass after the wait clears a side question still owed with no answer, so the definition "+
+			"then reads agent.state none. The definition changes nothing in the record, "+
 			"appends no event, is kept for the caller alone, and is recorded as the caller's question about those words (GET "+
 			"/words). It needs the person scope; with no model group for Rewrite and Define (DISPATCH_REWRITE_DEFINE_MODEL_*) "+
 			"it is 503 DEFINE_NO_MODEL. A Dispatch-Test-Model header is 400 TEST_MODEL_REFUSED but on a server with its test "+

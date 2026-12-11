@@ -35,6 +35,8 @@
 -- whose first step passes the plan over, or until the issue leaves the workflow, which ends the
 -- run. Rolling forward again also costs the window the other way: an issue that release drew
 -- while it ran reads '' afterwards and runs as with no experiment.
+--
+-- It carries no way back: the database needs nothing taken off.
 alter table experiment_assignments
     add column plan text not null default ''
         check (plan in ('', 'owner', 'default', 'owner-alone'));

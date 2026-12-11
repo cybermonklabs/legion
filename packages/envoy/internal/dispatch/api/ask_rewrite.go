@@ -193,7 +193,7 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id str
 		return askRewriteAnswer{}, project, true, err
 	}
 	s.publish(ctx, event)
-	s.detached.goDetached(func() { s.runAskRewrite(s.postContext(), run) })
+	s.goDetached(func() { s.runAskRewrite(s.postContext(), run) })
 	return accepted(), project, true, nil
 }
 
@@ -386,7 +386,7 @@ func modelFailure(failed *reviewer.ModelError) string {
 // thread. It answers the answer, the zero Answer where none came, and the question's message id,
 // "" where none was sent.
 func (s *server) askRewriteSideQuestion(ctx context.Context, run askRewriteRun, subject reviewer.Subject) (reviewer.Answer, string) {
-	deadline := time.Now().Add(sideQuestionWait)
+	deadline := s.clock().Now().Add(sideQuestionWait)
 	if !s.sideQuestionSession(ctx, subject.Writer, false) {
 		return reviewer.Answer{}, ""
 	}
@@ -438,14 +438,12 @@ func (s *server) awaitSideAnswer(ctx context.Context, id, session string, deadli
 		case failed:
 			return ""
 		}
-		wait := time.Until(deadline)
+		wait := deadline.Sub(s.clock().Now())
 		if wait <= 0 {
 			return ""
 		}
-		select {
-		case <-ctx.Done():
+		if err := s.clock().Sleep(ctx, min(wait, sideQuestionPoll)); err != nil {
 			return ""
-		case <-time.After(min(wait, sideQuestionPoll)):
 		}
 	}
 }

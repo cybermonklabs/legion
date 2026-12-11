@@ -10,10 +10,13 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"golang.org/x/text/language"
+	"golang.org/x/text/message"
 )
 
 // routeAuth names who may call a route. It describes the check the handler performs; the
@@ -418,6 +421,52 @@ func declareRoute(route routeDecl) routeDecl {
 	return route
 }
 
+var routeDescriptionNumbers = message.NewPrinter(language.English)
+
+// wholeDurationUnits refuses a duration that would be truncated in a route description.
+func wholeDurationUnits(d, unit time.Duration) int {
+	if d%unit != 0 {
+		panic(fmt.Sprintf("route description: %s is not a whole number of %s units", d, unit))
+	}
+	return int(d / unit)
+}
+
+// countInWords spells out a small count and pluralizes a regular unit.
+func countInWords(n int, unit string) string {
+	if n != 1 {
+		unit += "s"
+	}
+	return countWord(n) + " " + unit
+}
+
+// countWord spells out a small count.
+func countWord(n int) string {
+	words := [...]string{"zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen"}
+	if n >= 0 && n < len(words) {
+		return words[n]
+	}
+	return strconv.Itoa(n)
+}
+
+// intervalInWords omits "one" after "every" or "the last."
+func intervalInWords(n int, unit string) string {
+	if n == 1 {
+		return unit
+	}
+	return countInWords(n, unit)
+}
+
+func countAsFrequency(n int) string {
+	switch n {
+	case 1:
+		return "once"
+	case 2:
+		return "twice"
+	default:
+		return countInWords(n, "time")
+	}
+}
+
 // rowRegistry is the constructor of every routeRow a /api/v2 row file declares, in the order the
 // files were initialized. routeRows reads
 // it.
@@ -611,11 +660,12 @@ const blockIndexOwedResolved = "the document and that version, but for a decisio
 // referenceBlockIndexOwedDescription is blockIndexOwedDescription as both reference reads state it
 // (GET /api/v1/references and GET /api/v2/references), with the decisions and readings they refuse
 // that the other rows answer - one the owed version does not hold, whose node an earlier version's
-// typed-node pass left standing (blockWithText) - and the text and the last change they answer of
-// a block that answers.
+// typed-node pass left standing (blockWithText) - the text and the last change they answer of
+// a block that answers, and such a block that a moved_to reaches (movedBlockNode).
 func referenceBlockIndexOwedDescription() string {
 	return blockIndexOwedDescription("An unpinned reference to a block", blockIndexOwedResolved) +
-		". A decision or a reading the owed version does not hold is that 409 as well, though its node stands: a write that runs no typed-node pass, an older build's among them, leaves the nodes an earlier version stated. A decision or a reading that answers carries its text as the owed version holds it and the last change the index records for it when it indexes that version, but for one whose text only another renderer version's respelling moved, whose last change answers the owed version while the index is owed."
+		". A decision or a reading the owed version does not hold is that 409 as well, though its node stands: a write that runs no typed-node pass, an older build's among them, leaves the nodes an earlier version stated. A decision or a reading that answers carries its text as the owed version holds it and the last change the index records for it when it indexes that version, but for one whose text only another renderer version's respelling moved, whose last change answers the owed version while the index is owed. " +
+		"Such a decision or reading that a moved_to reaches answers the same."
 }
 
 // threadPageDescription is what each of the three issue thread lists says of its page

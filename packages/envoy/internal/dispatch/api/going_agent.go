@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -141,11 +142,11 @@ type AgentListener struct {
 	// agent that made it still waits, so the calls of an agent that died count until they end.
 	slots chan struct{}
 	// calls counts the calls running, which Close waits for.
-	calls backgroundWork
+	calls duty.Work
 	// keys holds each call key while a try of it runs, so a second try waits for the first.
 	keys goingCallKeys
 	// serving counts the connections being answered.
-	serving backgroundWork
+	serving duty.Work
 
 	mu        sync.Mutex
 	instances map[string]bool
@@ -254,9 +255,9 @@ func (s *server) newAgentListener(dir string, made bool) (*AgentListener, error)
 
 // start answers the agent's connections until Close.
 func (a *AgentListener) start() {
-	a.serving.start()
+	a.serving.Begin(1)
 	go func() {
-		defer a.serving.done()
+		defer a.serving.Done()
 		a.accept()
 	}()
 }
@@ -320,7 +321,7 @@ func (a *AgentListener) Close(c clock.Clock, by time.Time) {
 	a.Stop()
 	ran := make(chan struct{})
 	go func() {
-		a.calls.wait()
+		a.calls.Wait()
 		close(ran)
 	}()
 	timer := c.NewTimer(by.Sub(c.Now()))
@@ -336,7 +337,7 @@ func (a *AgentListener) Close(c clock.Clock, by time.Time) {
 		_ = conn.Close()
 	}
 	a.mu.Unlock()
-	a.serving.wait()
+	a.serving.Wait()
 	if a.made {
 		_ = os.RemoveAll(a.dir)
 	} else {
@@ -357,9 +358,9 @@ func (a *AgentListener) accept() {
 		a.mu.Lock()
 		a.conns[conn] = struct{}{}
 		a.mu.Unlock()
-		a.serving.start()
+		a.serving.Begin(1)
 		go func() {
-			defer a.serving.done()
+			defer a.serving.Done()
 			defer func() {
 				a.mu.Lock()
 				delete(a.conns, conn)

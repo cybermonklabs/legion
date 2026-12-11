@@ -131,7 +131,7 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeCallFailed, "the agent stopped waiting for a slot")
 	}
 	done := make(chan goingCallResult, 1)
-	a.calls.goDetached(func() {
+	a.calls.Go(func() {
 		defer func() { <-a.slots }()
 		running, cancel := context.WithTimeout(context.WithoutCancel(a.s.lifetime), a.callTime)
 		defer cancel()

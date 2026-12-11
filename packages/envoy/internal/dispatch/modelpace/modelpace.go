@@ -23,6 +23,8 @@ import (
 	"time"
 
 	"golang.org/x/time/rate"
+
+	envoyclock "github.com/sjawhar/envoy/internal/clock"
 )
 
 // ErrPastDeadline is a call the pacer cannot serve inside the time its context has left, or
@@ -64,8 +66,8 @@ type Config struct {
 	ExternalReservations map[Deployment]int
 	// Now replaces time.Now.
 	Now func() time.Time
-	// Sleep waits d, or until ctx is done, which it answers with ctx's error; nil waits on a
-	// timer. A test replaces it, with Now, to drive the pacer on a clock of its own.
+	// Sleep waits d, or until ctx is done, which it answers with ctx's error; nil uses the
+	// real clock's Sleep. A test replaces it, with Now, to drive the pacer on a clock of its own.
 	Sleep func(ctx context.Context, d time.Duration) error
 }
 
@@ -113,7 +115,7 @@ func New(cfg Config) *Pacer {
 		p.now = time.Now
 	}
 	if p.sleep == nil {
-		p.sleep = sleep
+		p.sleep = envoyclock.Real().Sleep
 	}
 	return p
 }
@@ -275,16 +277,4 @@ func limit(tokensPerMinute int) rate.Limit {
 		return rate.Inf
 	}
 	return rate.Limit(float64(tokensPerMinute) / 60)
-}
-
-// sleep waits d on a timer, or until ctx is done.
-func sleep(ctx context.Context, d time.Duration) error {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
 }

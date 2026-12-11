@@ -314,7 +314,7 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	// Taken here, in the order the POSTs land, so the newest question of a person is the one in
 	// flight whichever detached run starts first (going_quick.go).
 	turn := s.quick.take(goingQuickPerson(actor))
-	s.detached.goDetached(func() { s.startGoingRun(answering, origin, request, start, turn) })
+	s.goDetached(func() { s.startGoingRun(answering, origin, request, start, turn) })
 	// The answer is a copy the run does not read, so shaping it races nothing. It reads the words
 	// where they stand, as a write's own answer does, before the write stores their tree behind its
 	// commit, so for a caller that asked for the tree the store finds that reading in the process's
@@ -750,6 +750,8 @@ func (s *server) streamGoingFrames(w http.ResponseWriter, r *http.Request, hold 
 	}
 	ctx, done := s.clock().WithDeadline(r.Context(), until)
 	defer done()
+	// The stream ends with the server's lifetime too, so a shutdown waits for no open stream.
+	defer context.AfterFunc(s.lifetime, done)()
 	polls := cmp.Or[clock.Clock](s.deps.GoingStreamPollClock, clock.Real())
 	for {
 		frames, state, err := s.readGoingStream(ctx, id, read)
@@ -813,12 +815,8 @@ func (s *server) streamGoingFrames(w http.ResponseWriter, r *http.Request, hold 
 			// between this reader's last read and its ending, and they belong to the stream
 			// before the frame that ends it.
 		default:
-			select {
-			case <-ctx.Done():
+			if polls.Sleep(ctx, goingStreamPoll) != nil {
 				return
-			case <-s.lifetime.Done():
-				return
-			case <-polls.After(goingStreamPoll):
 			}
 		}
 	}

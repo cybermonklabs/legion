@@ -1,15 +1,8 @@
 {
   "get": {
-    "description": "Live sessions with roles, capabilities, open asks, and last activity, from Dispatch's copy of the Envoy listener's session list, at most 5 s old, newest seen first. last_activity is the time of the session's newest event, and last_activity_issue and last_activity_type say where it is: that event's issue (absent for a document on no issue) and its type, both absent for a session with no event. ?limit= answers that many of the newest seen alone, reading the open asks and last activity of those alone (400 INVALID_QUERY for anything but a whole number of 1 or more); without it every session is listed. The command bar's roster read (read_roster) sends limit=50, so a run's read of a roster of any size loads no more rows than it answers. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+    "description": "Live sessions with roles, capabilities, open asks, and last activity, from Dispatch's shared copy of the Envoy listener's session list, at most 5 s old. The response includes live and unresponsive Envoy sessions. Each row has session_id, title, dir, machine_id, roles, capabilities, and last_seen. Rows sort by latest heartbeat first, then by session_id. If the listener's session list is still refilling, the route returns 503 ENVOY_REFILLING. Retry-After is the listener's value, or 5 seconds if it did not send one. If the listener is unreachable, the route returns 503 ENVOY_UNAVAILABLE. Dispatch can reuse the refusal for up to 5 seconds without calling the listener again. Neither refusal is an empty list. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
     "operationId": "getApiV1Agents",
     "parameters": [
-      {
-        "name": "limit",
-        "in": "query",
-        "schema": {
-          "type": "integer"
-        }
-      },
       {
         "name": "session",
         "in": "query",
