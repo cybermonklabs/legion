@@ -2,20 +2,26 @@ package admit
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
+	"reflect"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -80,14 +86,15 @@ func TestAGitHubFactThatWritesNoRecordRunsNoAdmissionPass(t *testing.T) {
 	}
 }
 
-// A fact whose transaction writes an issue record runs the pass, and that pass promotes the
+// A fact whose transaction writes an issue record runs one pass, and that pass promotes the
 // waiting line: a push to the branch a recorded pull request names, which the workflow records on
 // that pull request's record as a push waiting for its head to arrive, admits the root waiting
-// for the free slot.
-func TestAFactThatWritesAnIssueRecordRunsAdmissionAndPromotesTheLine(t *testing.T) {
+// for the free slot. Refreshing the promoted root by key keeps the original whole-project
+// read bound explicit, including any independently committed rank answers.
+func TestAFactThatWritesAnIssueRecordRunsOnePassThatPromotesTheLine(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	admission := newAdmission(t, 2, nil)
+	admission, reads := passCounted(t, 2)
 	seedSlottedInPhase(t, pool, testProject, "LEGION-PR", "A", phase.Implementing, nil)
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := record.NewStore().PutPullRequest(context.Background(), tx, record.PullRequest{State: record.PullRequestOpen,
@@ -105,6 +112,9 @@ func TestAFactThatWritesAnIssueRecordRunsAdmissionAndPromotesTheLine(t *testing.
 
 	if !pushRecorded(t, pool, "LEGION-PR", "2222222") {
 		t.Fatal("the pull request's record holds no push to 2222222, want the push the workflow writes into it")
+	}
+	if reads.live != 1 {
+		t.Fatalf("the push read the project's live records %d times, want 1: one pass", reads.live)
 	}
 	assertSlots(t, pool, []record.Slot{
 		{Issue: "LEGION-PR", Index: 0, AdmittedAt: fixedNow},
@@ -154,7 +164,7 @@ func TestADispatchPositionAtAHeldRootsTargetRunsThePassThatReleasesIt(t *testing
 func TestACompletionThatWritesItsPhaseRowAloneRunsThePass(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	admission := newAdmission(t, 2, nil)
+	admission, reads := passCounted(t, 2)
 	seedSlottedInPhase(t, pool, testProject, "LEGION-208", "A", phase.Testing, nil)
 	seedWaiting(t, pool, "LEGION-ROOT", "B")
 	tick(t, pool, quiet(t, 0), "rank")
@@ -164,6 +174,9 @@ func TestACompletionThatWritesItsPhaseRowAloneRunsThePass(t *testing.T) {
 
 	if got := issue(t, pool, "LEGION-208"); got.Phase != phase.Testing {
 		t.Fatalf("LEGION-208 stands in %s after the tester's handoff, want testing: the completion records its row and moves nothing", got.Phase)
+	}
+	if reads.live != 1 {
+		t.Fatalf("the completion read the project's live records %d times, want 1: one pass", reads.live)
 	}
 	assertSlots(t, pool, []record.Slot{
 		{Issue: "LEGION-208", Index: 0, AdmittedAt: fixedNow},
@@ -204,4 +217,423 @@ func pushRecorded(t *testing.T, pool *pgxpool.Pool, issue, sha string) bool {
 		t.Fatalf("read the pushes of %s's pull request: %v", issue, err)
 	}
 	return recorded
+}
+
+// freshPass reads the reference snapshot through the real store, not the counted admission
+// wrapper. Comparing it inside the same transaction detects stale permits, handouts, slots,
+// derived issue fields and line facts without charging the oracle to the pass's read budget.
+func freshPass(t *testing.T, ctx context.Context, tx pgx.Tx, a *Admission) *passJudgement {
+	t.Helper()
+	records := record.NewStore()
+	issues, err := records.LiveIssues(ctx, tx, a.project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slots, err := records.Slots(ctx, tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts, err := a.lineFacts(ctx, tx, issues)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, judgedFacts, line, dropped, err := blockers.JudgeLine(ctx, tx, a.store, a.project,
+		issues, record.OwnSlots(issues, slots), facts, nil, a.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &passJudgement{passRead: passRead{issues: issues, slots: slots, facts: facts},
+		judged: true, rows: rows, judgedFacts: judgedFacts, line: line, dropped: dropped}
+}
+
+func assertFreshPass(t *testing.T, ctx context.Context, tx pgx.Tx, a *Admission, got *passJudgement) {
+	t.Helper()
+	want := freshPass(t, ctx, tx, a)
+	// LineFacts has private, lazily filled parent-chain memoization. Compare every exported
+	// input and judgement field, not whether the two readers filled those private maps alike.
+	factsOf := func(j *passJudgement) []byte {
+		t.Helper()
+		encoded, err := json.Marshal(struct{ Read, Judged record.LineFacts }{j.facts, j.judgedFacts})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return encoded
+	}
+	if !reflect.DeepEqual(got.issues, want.issues) || !reflect.DeepEqual(got.slots, want.slots) ||
+		!reflect.DeepEqual(factsOf(got), factsOf(want)) {
+		t.Fatalf("the pass retained a stale snapshot:\nissues: %+v\nwant: %+v\nslots: %+v\nwant: %+v\nfacts: %+v\nwant: %+v",
+			got.issues, want.issues, got.slots, want.slots, got.facts, want.facts)
+	}
+	if actual, expected := got.admission(a.cap).Block, want.admission(a.cap).Block; !reflect.DeepEqual(actual, expected) {
+		t.Fatalf("the pass serves %+v, want the fresh block %+v", actual, expected)
+	}
+	if actual, expected := rankAskOf(a.project, got), rankAskOf(a.project, want); !reflect.DeepEqual(actual, expected) {
+		t.Fatalf("the pass asks for %+v, want the fresh rank inputs %+v", actual, expected)
+	}
+}
+
+// Each transaction reads the project once, including a matched answer's validation and
+// ensuing promotion. The original aggregate assertions above and in admission_block_test.go
+// remain separate: independent answer commits must not be hidden inside this measurement.
+func TestAdmissionFactReadBudgetsWithAndWithoutPublication(t *testing.T) {
+	t.Parallel()
+	for _, publishing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("publishing=%t", publishing), func(t *testing.T) {
+			pool := migratedPool(t)
+			a, reads := passCounted(t, 1)
+			if publishing {
+				reads.Store = publishingStore()
+			}
+			firstAdmissionProject(t, pool, testProject)
+			seedWaiting(t, pool, rankFirst, "A")
+			registerController(t, pool)
+			apply := func(id string, fact intake.Fact) {
+				t.Helper()
+				beforeReads, beforeEvents := reads.live, len(admissionEvents(t, pool))
+				if result, err := intake.ApplyFact(t.Context(), pool, "pass-budget", id, fact,
+					Handlers(reads, testProject, a.engine, a)...); err != nil || result.Refusal != nil {
+					t.Fatalf("apply %s: %+v, %v", id, result, err)
+				}
+				if got := reads.live - beforeReads; got != 1 {
+					t.Fatalf("%s read the project %d times, want one same-transaction snapshot", id, got)
+				}
+				wantEvents := 0
+				if publishing {
+					wantEvents = 1
+				}
+				if got := len(admissionEvents(t, pool)) - beforeEvents; got != wantEvents {
+					t.Fatalf("%s published %d admission events, want %d", id, got, wantEvents)
+				}
+			}
+
+			apply("unread", intake.ControllerTick{})
+			assertSlots(t, pool, nil)
+			ask := rankAsk(t, a)
+			answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
+			apply("promotion", intake.RankDecisionRead{Ask: ask, Answer: &answer})
+			assertSlots(t, pool, []record.Slot{{Issue: rankFirst, Index: 0, AdmittedAt: fixedNow}})
+
+			// The promotion changed both the line and its holders. Its replacement ask must
+			// describe that committed snapshot, not the line the accepted answer promoted.
+			finalAsk := rankAsk(t, a)
+			if len(finalAsk.Starting) != 0 || len(finalAsk.Returned) != 0 || len(finalAsk.Waiting) != 0 ||
+				!slices.Equal(finalAsk.Holding, []string{rankFirst}) {
+				t.Fatalf("post-promotion ask = %+v, want only %s holding", finalAsk, rankFirst)
+			}
+			finalAnswer := buildTestRank(t, pool, a, finalAsk, record.PriorityFirst)
+			apply("final-rank", intake.RankDecisionRead{Ask: finalAsk, Answer: &finalAnswer})
+			if next, ok := a.TakeRankAsk(); ok {
+				t.Fatalf("the stable final answer caused another read: %+v", next)
+			}
+			if accepted, _ := a.RankDecision(); accepted != finalAsk.ID {
+				t.Fatalf("accepted rank = %d, want final answer %d", accepted, finalAsk.ID)
+			}
+			if publishing {
+				events := admissionEvents(t, pool)
+				last := events[len(events)-1].Admission
+				if want := servedBlock(t, pool, a); !sameServedBlock(t, decodedBlock(t, last), want) {
+					t.Fatalf("final publication = %s, want served block %v", last, want)
+				}
+			}
+		})
+	}
+}
+
+func TestPromotionRefreshMatchesTheFinalSnapshot(t *testing.T) {
+	t.Parallel()
+	const root = "LEGION-100"
+	for _, kind := range []record.LineKind{record.LineReturning, record.LineWaitingOnIssue, record.LineAnswered, record.LineQueuedRoot} {
+		t.Run(fmt.Sprint(kind), func(t *testing.T) {
+			pool := migratedPool(t)
+			a, reads := passCounted(t, 1)
+			reads.Store = publishingStore()
+			firstAdmissionProject(t, pool, testProject)
+			switch kind {
+			case record.LineQueuedRoot:
+				seedWaiting(t, pool, root, "A")
+			case record.LineAnswered:
+				waiting := quietRootRecord(root, "A", phase.AwaitingPerson)
+				waiting.Awaiting = &record.Awaiting{Ask: "question", Since: record.EventMark{Seq: 1, At: fixedNow},
+					AnsweredAt: new(fixedNow), AnsweredBy: record.AnsweredByAsk}
+				putIssue(t, pool, waiting)
+				seedLifecycle(t, pool, root)
+			default:
+				putIssue(t, pool, quietRootRecord(root, "A", phase.Implementing))
+				seedLifecycle(t, pool, root)
+				if kind == record.LineReturning {
+					oweStart(t, pool, root, root, phase.Implementing)
+				} else {
+					inTx(t, pool, func(tx pgx.Tx) {
+						if _, err := tx.Exec(t.Context(), `update issues set released_for_wait_at = $1 where key = $2`, fixedNow, root); err != nil {
+							t.Fatal(err)
+						}
+					})
+				}
+			}
+			seedFixtureRank(t, pool, a)
+			reads.live = 0
+			if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+				if err := intake.SerializeFacts(ctx, tx); err != nil {
+					return err
+				}
+				ctx = record.WithIssueWrites(ctx)
+				handlers := Handlers(reads, testProject, a.engine, a)
+				ctx, settle := intake.OpenSettlers(ctx, handlers...)
+				// Establish the fixture's real line kind before running its consumer.
+				before := freshPass(t, ctx, tx, a)
+				if len(before.line) != 1 || before.line[0].Kind != kind {
+					t.Fatalf("fixture line = %+v, want one %v", before.line, kind)
+				}
+				if _, err := intake.ApplyHandlers(ctx, tx, intake.ControllerTick{}, handlers); err != nil {
+					return err
+				}
+				if err := settle(ctx, tx); err != nil {
+					return err
+				}
+				final, err := a.finalJudgement(ctx, tx)
+				if err != nil {
+					return err
+				}
+				assertFreshPass(t, ctx, tx, a, final)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if reads.live != 1 {
+				t.Fatalf("%v promotion read the project %d times, want one read and a keyed refresh", kind, reads.live)
+			}
+			assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
+			if got := issue(t, pool, root); got.RunPermit == nil {
+				t.Fatal("the promoted snapshot has no run permit")
+			}
+		})
+	}
+}
+
+func TestAdmissionOutputsKeepOnlyAStandingJudgement(t *testing.T) {
+	t.Parallel()
+	const root = "LEGION-100"
+	for _, startAt := range []string{"none", "before the notice", "after the notice"} {
+		t.Run(startAt, func(t *testing.T) {
+			pool := migratedPool(t)
+			a, reads := passCounted(t, 1)
+			reads.Store = publishingStore()
+			firstAdmissionProject(t, pool, testProject)
+			putIssue(t, pool, quietRootRecord(root, "A", phase.Implementing))
+			seedLifecycle(t, pool, root)
+			registerController(t, pool)
+			if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+				if err := intake.SerializeFacts(ctx, tx); err != nil {
+					return err
+				}
+				ctx = record.WithIssueWrites(ctx)
+				if _, err := a.finalJudgement(ctx, tx); err != nil {
+					return err
+				}
+				start := func() error {
+					return workflow.StartOrOwe(ctx, tx, a.store, root, record.SuperviseRequest{Op: "start", Tree: root,
+						Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, Task: "Continue the implementation.", Entry: 1}, fixedNow)
+				}
+				if startAt == "before the notice" {
+					if err := start(); err != nil {
+						return err
+					}
+				}
+				if queued, err := a.wakePassController(ctx, tx, record.ControllerNotice{Kind: record.TickNotice}, a.project, fixedNow); err != nil || !queued {
+					t.Fatalf("queue the controller notice = %t, %v", queued, err)
+				}
+				if startAt == "after the notice" {
+					if err := start(); err != nil {
+						return err
+					}
+				}
+				final, err := a.finalJudgement(ctx, tx)
+				if err != nil {
+					return err
+				}
+				returned := rankAskOf(a.project, final).Returned
+				if startAt == "none" && len(returned) != 0 || startAt != "none" && !slices.Equal(returned, []string{root}) {
+					t.Fatalf("the rank ask's returned issues = %v after a start %s", returned, startAt)
+				}
+				if err := a.queueAdmissionBlock(ctx, tx, func() (*passJudgement, error) { return final, nil }); err != nil {
+					return err
+				}
+				final, err = a.finalJudgement(ctx, tx)
+				if err != nil {
+					return err
+				}
+				assertFreshPass(t, ctx, tx, a, final)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			wantReads := 1
+			if startAt != "none" {
+				wantReads = 2
+			}
+			if reads.live != wantReads {
+				t.Fatalf("read the project %d times, want %d: output adds none; a start invalidates the read", reads.live, wantReads)
+			}
+			if got := len(admissionEvents(t, pool)); got != 1 {
+				t.Fatalf("published %d admission events, want one final block", got)
+			}
+		})
+	}
+}
+
+func TestPromotionRefreshFallsBackOutsideItsProvenScope(t *testing.T) {
+	t.Parallel()
+	const root = "LEGION-100"
+	for _, boundary := range []string{"first phase", "queued root with a member", "queued root past admitted", "slot wait mark"} {
+		t.Run(boundary, func(t *testing.T) {
+			pool := migratedPool(t)
+			a, reads := passCounted(t, 3)
+			firstAdmissionProject(t, pool, testProject)
+			expectedKind := record.LineQueuedRoot
+			switch boundary {
+			case "first phase":
+				seedSlotted(t, pool, root, "A")
+				seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: "artifact-root", LatestVersion: 1, ApprovedVersion: new(1)})
+				expectedKind = record.LineFirstPhase
+			case "queued root past admitted":
+				carriedRoot(t, pool, root, phase.Accepting, "A")
+			default:
+				seedWaiting(t, pool, root, "A")
+			}
+			if boundary == "queued root with a member" {
+				capMember(t, pool, root, "LEGION-101", phase.Admitted, "todo", "B")
+			}
+			if boundary == "slot wait mark" {
+				// This root's architect is writing its unopened design gate. MainRule keeps
+				// its slot through the link wait, which markSlotWaits must date before promotion.
+				seedSlottedInPhase(t, pool, testProject, "LEGION-102", "B", phase.Admitted, nil)
+				seedMirror(t, pool, "LEGION-102", "in_progress", "LEGION-199")
+				seedMirror(t, pool, "LEGION-199", "in_progress")
+			}
+			seedFixtureRank(t, pool, a)
+			reads.live = 0
+			if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+				if err := intake.SerializeFacts(ctx, tx); err != nil {
+					return err
+				}
+				ctx = record.WithIssueWrites(ctx)
+				handlers := Handlers(reads, testProject, a.engine, a)
+				ctx, settle := intake.OpenSettlers(ctx, handlers...)
+				before := freshPass(t, ctx, tx, a)
+				if !slices.ContainsFunc(before.line, func(entry record.LineEntry) bool {
+					return entry.Issue.Key == root && entry.Kind == expectedKind
+				}) {
+					t.Fatalf("fixture line = %+v, want %s as %v", before.line, root, expectedKind)
+				}
+				if _, err := intake.ApplyHandlers(ctx, tx, intake.ControllerTick{}, handlers); err != nil {
+					return err
+				}
+				if err := settle(ctx, tx); err != nil {
+					return err
+				}
+				final, err := a.finalJudgement(ctx, tx)
+				if err != nil {
+					return err
+				}
+				assertFreshPass(t, ctx, tx, a, final)
+				if boundary == "slot wait mark" {
+					found := false
+					for _, slot := range final.slots {
+						found = found || slot.Issue == "LEGION-102" && slot.WaitsSince != nil
+					}
+					if !found {
+						t.Fatal("the pre-loop holder's slot wait was not marked; the fallback premise is missing")
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if reads.live != 2 {
+				t.Fatalf("%s read the project %d times, want the initial snapshot and one full refresh", boundary, reads.live)
+			}
+			if !holdsSlot(t, pool, root) {
+				t.Fatal("the fallback prevented the root's promotion")
+			}
+			if boundary == "first phase" && issue(t, pool, root).Phase == phase.Admitted {
+				t.Fatal("the first phase never started")
+			}
+		})
+	}
+}
+
+// uncountedPassStore models Postgres with transaction write counts unavailable. All reads and
+// writes still use the real store, so freshness and the conservative full-read fallback remain
+// observable rather than being answered by the fixture.
+type uncountedPassStore struct{ record.Store }
+
+func (s uncountedPassStore) JudgedWrites(context.Context, pgx.Tx) (int64, bool, error) {
+	return 0, false, nil
+}
+
+func TestPromotionRefreshRejectsAnIncompleteSnapshot(t *testing.T) {
+	t.Parallel()
+	const root = "LEGION-100"
+	for _, boundary := range []string{"untrusted", "uncounted snapshot", "counts unavailable", "new issue", "missing issue", "done issue", "unknown key"} {
+		t.Run(boundary, func(t *testing.T) {
+			pool := migratedPool(t)
+			a, reads := passCounted(t, 1)
+			seedWaiting(t, pool, root, "A")
+			if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+				if err := intake.SerializeFacts(ctx, tx); err != nil {
+					return err
+				}
+				ctx = record.WithIssueWrites(ctx)
+				before, err := a.finalJudgement(ctx, tx)
+				if err != nil {
+					return err
+				}
+				read, keys, trusted := before.passRead, []string{root}, true
+				// A handout changes an issue column without IssuesWritten naming it.
+				if err := a.store.StartHandout(ctx, tx, root); err != nil {
+					return err
+				}
+				switch boundary {
+				case "untrusted":
+					trusted = false
+				case "uncounted snapshot":
+					read.counted = false
+				case "counts unavailable":
+					reads.Store = uncountedPassStore{Store: reads.Store}
+				case "new issue":
+					created := quietRootRecord("LEGION-101", "B", phase.Admitted)
+					if err := a.store.PutIssue(ctx, tx, created); err != nil {
+						return err
+					}
+				case "missing issue":
+					if _, err := tx.Exec(ctx, `delete from issues where key = $1`, root); err != nil {
+						return err
+					}
+				case "done issue":
+					done := before.issues[0]
+					done.Phase, done.Status = phase.Done, "done"
+					if err := a.store.PutIssue(ctx, tx, done); err != nil {
+						return err
+					}
+				case "unknown key":
+					keys = append(keys, "LEGION-199")
+				}
+				refreshed, err := a.refreshPromoted(ctx, tx, read, keys, trusted)
+				if err != nil {
+					return err
+				}
+				final, err := a.judge(ctx, tx, refreshed)
+				if err != nil {
+					return err
+				}
+				assertFreshPass(t, ctx, tx, a, final)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if reads.live != 2 {
+				t.Fatalf("%s read the project %d times, want the initial read and conservative full refresh", boundary, reads.live)
+			}
+		})
+	}
 }

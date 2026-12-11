@@ -2,10 +2,13 @@ package admit
 
 import (
 	"context"
+	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/blockers"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -38,13 +41,16 @@ type passJudgement struct {
 	dropped     []record.HeldIssue
 }
 
-// readPass is reread with the transaction's count of the rows a judgement reads taken first
-// (record.Store.JudgedWrites), and it is what every pass reads its records through, so the pass's
-// end can tell whether that read still stands (finalJudgement).
+// readPass reuses the last read only while its transaction and write count still stand.
+// Otherwise it takes reread with the count first, so a later write invalidates the snapshot.
+// A rank-only write may retain the read without retaining its judgement (putRankState).
 func (a *Admission) readPass(ctx context.Context, tx pgx.Tx) (passRead, error) {
 	writes, counted, err := a.store.JudgedWrites(ctx, tx)
 	if err != nil {
 		return passRead{}, err
+	}
+	if last := a.last; last != nil && last.tx == tx && last.counted && counted && last.writes == writes {
+		return last.passRead, nil
 	}
 	issues, slots, facts, err := a.reread(ctx, tx)
 	if err != nil {
@@ -117,6 +123,97 @@ func (a *Admission) lastStands(ctx context.Context, tx pgx.Tx) (bool, error) {
 	}
 	writes, counted, err := a.store.JudgedWrites(ctx, tx)
 	return err == nil && counted && writes == last.writes, err
+}
+
+// rebaseOutput keeps a standing judgement across a write of output alone. Its caller checks
+// lastStands immediately before that write; starts and other judgement inputs must never use it.
+// Only serialized admission passes call this, not TellController's independent transaction.
+func (a *Admission) rebaseOutput(ctx context.Context, tx pgx.Tx, stood bool) error {
+	if !stood {
+		return nil
+	}
+	writes, counted, err := a.store.JudgedWrites(ctx, tx)
+	if err != nil {
+		return err
+	}
+	a.last.writes, a.last.counted = writes, counted
+	return nil
+}
+
+// promotionRefreshSafe limits keyed refreshes to promotions whose issue-column writes are
+// confined to the candidate and IssuesWritten. First-phase starts and member returns can also
+// change plan-derived records outside that set, so they still need the full project read.
+func promotionRefreshSafe(treeSizes map[string]int, candidate record.LineEntry) bool {
+	switch candidate.Kind {
+	case record.LineReturning, record.LineWaitingOnIssue:
+		return true
+	case record.LineAnswered, record.LineQueuedRoot:
+		// An answered root is always written back at admitted before its architect resumes;
+		// a queued root instead retains the phase it brought into this promotion.
+		if candidate.Kind == record.LineQueuedRoot && candidate.Issue.Phase != phase.Admitted {
+			return false
+		}
+		return treeSizes[candidate.Issue.Tree] == 1
+	default:
+		return false
+	}
+}
+
+// refreshPromoted refreshes a round's proven write set, never an arbitrary stale snapshot.
+// trusted means the counted read still stood immediately before the round and every promotion
+// passed promotionRefreshSafe. Slots and line facts are always read afresh; IssuesOf also reads
+// permit, handout, hold and running-plan columns that IssuesWritten alone cannot account for.
+func (a *Admission) refreshPromoted(ctx context.Context, tx pgx.Tx, read passRead, keys []string, trusted bool) (passRead, error) {
+	if !trusted || !read.counted || read.tx != tx {
+		return a.readPass(ctx, tx)
+	}
+	writes, counted, err := a.store.JudgedWrites(ctx, tx)
+	if err != nil {
+		return passRead{}, err
+	}
+	if !counted {
+		return a.readPass(ctx, tx)
+	}
+	positions := make(map[string]int, len(read.issues))
+	for i := range read.issues {
+		positions[read.issues[i].Key] = i
+	}
+	for _, key := range record.IssuesWritten(ctx) {
+		if !slices.Contains(keys, key) {
+			keys = append(keys, key)
+		}
+	}
+	for _, key := range keys {
+		if _, known := positions[key]; !known {
+			return a.readPass(ctx, tx)
+		}
+	}
+	refreshed, err := a.store.IssuesOf(ctx, tx, a.project, keys)
+	if err != nil {
+		return passRead{}, fmt.Errorf("refresh promoted admission issues: %w", err)
+	}
+	if len(refreshed) != len(keys) {
+		return a.readPass(ctx, tx)
+	}
+	for _, issue := range refreshed {
+		if _, known := positions[issue.Key]; !known || issue.Phase == phase.Done {
+			return a.readPass(ctx, tx)
+		}
+	}
+	// The previous judgement may still refer to its read; do not change that snapshot in place.
+	issues := slices.Clone(read.issues)
+	for _, issue := range refreshed {
+		issues[positions[issue.Key]] = issue
+	}
+	slots, err := a.store.Slots(ctx, tx)
+	if err != nil {
+		return passRead{}, fmt.Errorf("list admission slots: %w", err)
+	}
+	facts, err := a.lineFacts(ctx, tx, issues)
+	if err != nil {
+		return passRead{}, err
+	}
+	return passRead{tx: tx, writes: writes, counted: counted, issues: issues, slots: slots, facts: facts}, nil
 }
 
 // admission is the admission judgement of j under cap (blockers.AdmissionOf): the block and its

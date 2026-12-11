@@ -148,16 +148,13 @@ func sameServedBlock(t *testing.T, got, want map[string]any) bool {
 // An admission pass ends with the project's admission block, judged afresh after every write of
 // its fact, and writes the block's state event where the block moved and nowhere else.
 // The event and the state route give the same block.
-// A fact and the reader's answers each write a block only when it changes, so every event a
-// change queues carries a block other than the one before it, and the last is the block the state
-// serves. How many separate transactions the fact and its rank answers commit is the rank
-// reader's concern, not the block's, so the cases read what each change moved rather than count
-// those transactions.
+// A fact and each independently committed rank answer write a block only when it changes.
+// The cases bound the complete sequence as well as checking every distinct payload.
 func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 	t.Parallel()
 	// changed checks the events the change queued against the state its last transaction
 	// committed, and answers the last block they carry.
-	changed := func(t *testing.T, pool *pgxpool.Pool, admission *Admission, change func()) record.AdmissionBlock {
+	changed := func(t *testing.T, pool *pgxpool.Pool, admission *Admission, events int, change func()) record.AdmissionBlock {
 		t.Helper()
 		before := admissionEvents(t, pool)
 		if len(before) == 0 {
@@ -165,8 +162,8 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 		}
 		change()
 		after := admissionEvents(t, pool)
-		if len(after) == len(before) {
-			t.Fatal("the change wrote no admission event, want the block it moved")
+		if len(after) != len(before)+events {
+			t.Fatalf("the change wrote %d admission events, want %d", len(after)-len(before), events)
 		}
 		for i := len(before); i < len(after); i++ {
 			if reflect.DeepEqual(decodedBlock(t, after[i].Admission), decodedBlock(t, after[i-1].Admission)) {
@@ -204,7 +201,7 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 		seedBootUnread(t, pool)
 		applySweep(t, pool, admission, "sweep")
 
-		block := changed(t, pool, admission, func() { tick(t, pool, admission, "tick") })
+		block := changed(t, pool, admission, 1, func() { tick(t, pool, admission, "tick") })
 		assertSlots(t, pool, []record.Slot{{Issue: first, Index: 0, AdmittedAt: fixedNow}})
 		if !reflect.DeepEqual(block.Active, []string{first}) || len(block.Waiting) != 0 {
 			t.Fatalf("the last block's active = %v and waiting = %v, want %s moved from the line to the slot", block.Active, block.Waiting, first)
@@ -223,7 +220,7 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 		applySweep(t, pool, admission, "sweep")
 		assertWaiting(t, pool, []string{first, second})
 
-		block := changed(t, pool, admission, func() {
+		block := changed(t, pool, admission, 1, func() {
 			applyMirrored(t, pool, admission, "rank", intake.DispatchIssue{Key: second, ResolvedRepo: "acme/widgets",
 				Seq: 2, Type: "issue.updated", Status: "todo", Title: second, Rank: "0", HandedOver: handed}, engineStub{})
 		})
@@ -242,7 +239,7 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 		seedMirror(t, pool, blocker, "in_progress")
 		applySweep(t, pool, admission, "sweep")
 
-		block := changed(t, pool, admission, func() {
+		block := changed(t, pool, admission, 2, func() {
 			applyMirrored(t, pool, admission, "link", intake.DispatchIssue{Key: first, ResolvedRepo: "acme/widgets",
 				Seq: 2, Type: "issue.updated", Status: "todo", Title: first, Rank: "A", HandedOver: handed,
 				Blockers: []string{blocker}}, engineStub{})
@@ -262,8 +259,8 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 		// line it orders: the running root holds the slot and the other waits.
 		reconcile(t, pool, admission, nil)
 		events := admissionEvents(t, pool)
-		if len(events) == 0 {
-			t.Fatal("boot and its read wrote no admission event, want the blocks they judged")
+		if len(events) != 2 {
+			t.Fatalf("boot and its read wrote %d admission events, want two", len(events))
 		}
 		for i := 1; i < len(events); i++ {
 			if reflect.DeepEqual(decodedBlock(t, events[i].Admission), decodedBlock(t, events[i-1].Admission)) {
@@ -299,22 +296,24 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 
 // A fact that writes no record judges no admission block, though the state events are on: a push
 // to a branch no issue records runs no pass (the pass rule, Apply), and the block rule (Apply)
-// judges no block for it either, so the push queues no state_admission row and moves nothing. A
-// root waits in the line with a slot free and no pass has written the first block, so a judgement
-// would queue that first block; the tick after the push, which judges the block whatever it wrote,
-// publishes the root waiting with no rank read yet and ends on the block its promotion leaves. So
-// a push, most of what GitHub sends, pays no judgement of the whole project under the lock every
-// fact takes.
+// judges no block for it either, so the push reads no live records and queues no state_admission
+// row. A root waits in the line with a slot free and no pass has written the first block, so a
+// judgement would read the project and queue that first block. The tick after the push publishes
+// the unread line and the block its promotion leaves.
 func TestAFactThatWritesNoRecordJudgesNoAdmissionBlock(t *testing.T) {
 	t.Parallel()
 	const root, unrecorded = "LEGION-101", "LEGION-102"
 	pool := migratedPool(t)
-	admission := publishingAdmission(t, 1)
+	admission, reads := passCounted(t, 1)
+	reads.Store = publishingStore()
 	seedWaiting(t, pool, root, "A")
 
 	applyAsTheDaemon(t, pool, admission, "github", "push", intake.Push{Repo: "acme/widgets", Branch: "legion/" + unrecorded,
 		Before: "1111111", After: "2222222", Pusher: "someone", Sender: "someone"}, admission.engine)
 
+	if reads.live != 0 {
+		t.Errorf("the push read the project's live records %d times, want 0: a fact that writes no record judges no block", reads.live)
+	}
 	before := admissionEvents(t, pool)
 	if len(before) != 0 {
 		t.Errorf("the push queued %d admission events, want none: a fact that writes no record judges no block", len(before))
@@ -323,8 +322,8 @@ func TestAFactThatWritesNoRecordJudgesNoAdmissionBlock(t *testing.T) {
 
 	tick(t, pool, admission, "tick")
 	after := admissionEvents(t, pool)
-	if len(after) == len(before) {
-		t.Fatal("the tick and its rank answers queued no admission event, want the first block and the block the promotion leaves")
+	if len(after) != len(before)+2 {
+		t.Fatalf("the tick and its rank answers queued %d admission events, want two: one unread and one granting the slot", len(after)-len(before))
 	}
 	for i := len(before) + 1; i < len(after); i++ {
 		if reflect.DeepEqual(decodedBlock(t, after[i].Admission), decodedBlock(t, after[i-1].Admission)) {
@@ -362,13 +361,13 @@ func TestTheBlockAPassPublishesIsTheBlockTheStateServesAfterIt(t *testing.T) {
 	const run, first, blocker = "LEGION-100", "LEGION-101", "LEGION-199"
 	// published applies the tick and its answers, checks that each event they queued carries a
 	// block other than the one before it, and compares the final block with the state.
-	published := func(t *testing.T, pool *pgxpool.Pool, admission *Admission, active []string) {
+	published := func(t *testing.T, pool *pgxpool.Pool, admission *Admission, active []string, writes int) {
 		t.Helper()
 		before := len(admissionEvents(t, pool))
 		tick(t, pool, admission, "tick")
 		events := admissionEvents(t, pool)
-		if len(events) == before {
-			t.Fatal("the tick and its answers wrote no admission event, want the block the pass moved")
+		if len(events) != before+writes {
+			t.Fatalf("the tick and its answers wrote %d admission events, want %d", len(events)-before, writes)
 		}
 		for i := max(before, 1); i < len(events); i++ {
 			if reflect.DeepEqual(decodedBlock(t, events[i].Admission), decodedBlock(t, events[i-1].Admission)) {
@@ -395,7 +394,7 @@ func TestTheBlockAPassPublishesIsTheBlockTheStateServesAfterIt(t *testing.T) {
 		seedMirror(t, pool, first, "todo")
 		seedBootUnread(t, pool)
 		applySweep(t, pool, admission, "sweep")
-		published(t, pool, admission, []string{first})
+		published(t, pool, admission, []string{first}, 1)
 		assertSlots(t, pool, []record.Slot{{Issue: first, Index: 0, AdmittedAt: fixedNow}})
 	})
 
@@ -408,7 +407,10 @@ func TestTheBlockAPassPublishesIsTheBlockTheStateServesAfterIt(t *testing.T) {
 		seedMirror(t, pool, run, "in_progress", blocker)
 		seedMirror(t, pool, blocker, "in_progress")
 		applySweep(t, pool, admission, "sweep")
-		published(t, pool, admission, []string{})
+		if events := admissionEvents(t, pool); len(events) != 1 {
+			t.Fatalf("the sweep wrote %d admission events, want the first block", len(events))
+		}
+		published(t, pool, admission, []string{}, 2)
 		assertSlots(t, pool, nil)
 	})
 }

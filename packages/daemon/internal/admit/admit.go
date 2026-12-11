@@ -394,7 +394,14 @@ func (a *Admission) queueAdmissionBlock(ctx context.Context, tx pgx.Tx, final fu
 	if err != nil {
 		return err
 	}
+	stood, err := a.lastStands(ctx, tx)
+	if err != nil {
+		return err
+	}
 	if _, err := a.store.QueueAdmissionBlock(ctx, tx, a.project, judged.admission(a.cap).Block); err != nil {
+		return err
+	}
+	if err := a.rebaseOutput(ctx, tx, stood); err != nil {
 		return err
 	}
 	if a.lingerWake != nil {
@@ -438,7 +445,7 @@ func (a *Admission) tickWake(ctx context.Context, tx pgx.Tx, final func() (*pass
 		reading := *read.slots
 		store.OnCommit(ctx, func() { a.log.Info("admission: slots reading", "slots", reading) })
 	}
-	_, err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.TickNotice, Held: read.held,
+	_, err = a.wakePassController(ctx, tx, record.ControllerNotice{Kind: record.TickNotice, Held: read.held,
 		Blocked: read.blocked, Silent: read.silent, Slots: read.slots}, a.project, a.now())
 	return err
 }
@@ -627,7 +634,7 @@ func (a *Admission) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		if err != nil || !a.slotFree(judged) {
 			return released, nil, err
 		}
-		_, err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.TodoNotice}, observation.Key, a.now().Add(todoWakeDelay))
+		_, err = a.wakePassController(ctx, tx, record.ControllerNotice{Kind: record.TodoNotice}, observation.Key, a.now().Add(todoWakeDelay))
 		return released, nil, err
 	}
 	a.mu.Lock()
@@ -757,7 +764,7 @@ func (a *Admission) wakeForFreeSlot(ctx context.Context, tx pgx.Tx, released []s
 	if err != nil || !a.slotFree(judged) {
 		return err
 	}
-	_, err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.SlotFreeNotice}, released[0], a.now())
+	_, err = a.wakePassController(ctx, tx, record.ControllerNotice{Kind: record.SlotFreeNotice}, released[0], a.now())
 	return err
 }
 
@@ -856,6 +863,21 @@ func (a *Admission) wakeController(ctx context.Context, tx pgx.Tx, notice record
 		return false, err
 	}
 	return true, nil
+}
+
+// wakePassController is wakeController for serialized admission work. A controller notice is
+// output, not an owed start, so it keeps a judgement that stood before the enqueue. The exported
+// TellController also runs outside the fact lock and must not inspect or change a.last.
+func (a *Admission) wakePassController(ctx context.Context, tx pgx.Tx, notice record.ControllerNotice, issue string, dueAt time.Time) (bool, error) {
+	stood, err := a.lastStands(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+	queued, err := a.wakeController(ctx, tx, notice, issue, dueAt)
+	if err != nil {
+		return false, err
+	}
+	return queued, a.rebaseOutput(ctx, tx, stood)
 }
 
 // TellController queues notice on issue in the caller's transaction, for a caller outside any
@@ -3220,6 +3242,18 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	waits.stop(heldNew)
 	admitted := 0
 	for {
+		// Only a read that still stands before this round can be refreshed by its proven
+		// promotion keys. Earlier slot-wait marks or repairs require the full read instead.
+		refreshable, err := a.lastStands(ctx, tx)
+		if err != nil {
+			return admitted, released, err
+		}
+		roundRead := read
+		if refreshable {
+			roundRead = a.last.passRead
+		}
+		var promoted []string
+		var treeSizes map[string]int
 		// The holders as the ceiling counts them (record.HoldersOf, record.SlotRule.CapCounted):
 		// the project's slot rows, each holder once whatever its level, which grow with each grant.
 		held := record.HoldersOf(issues, slots)
@@ -3303,6 +3337,15 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					continue
 				}
 			}
+			if refreshable && treeSizes == nil && (candidate.Kind == record.LineAnswered || candidate.Kind == record.LineQueuedRoot) {
+				// Build membership cardinalities only once in a round, and only when a root
+				// reaches promotion. Each root's refresh-scope check then costs one lookup.
+				treeSizes = make(map[string]int)
+				for i := range issues {
+					treeSizes[issues[i].Tree]++
+				}
+			}
+			refreshable = refreshable && promotionRefreshSafe(treeSizes, candidate)
 			if candidate.Kind == record.LineQueuedRoot {
 				// Claims, tree lifecycles and the runtime key a tree by the normalized project
 				// token, not the Dispatch project key the issue record carries.
@@ -3508,6 +3551,14 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				}
 			}
 			admitted++
+			promoted = append(promoted, issue.Key)
+		}
+		if len(promoted) != 0 {
+			read, err = a.refreshPromoted(ctx, tx, roundRead, promoted, refreshable)
+			if err != nil {
+				return admitted, released, err
+			}
+			a.last = &passJudgement{passRead: read}
 		}
 		// A resume, or a tree opened above whose design gate already stands open, releases
 		// members of its own tree that stood at admitted on the snapshot this round read and

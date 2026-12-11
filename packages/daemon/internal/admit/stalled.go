@@ -353,7 +353,7 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 		measure := quiet[root.Key]
 		notice := record.ControllerNotice{Kind: record.TreeStalledNotice,
 			Reason: stalledTreeReason(root.Key, measure, members[root.Key], requests, stoppedSteps)}
-		told, err := a.wakeController(ctx, tx, notice, root.Key, a.now())
+		told, err := a.wakePassController(ctx, tx, notice, root.Key, a.now())
 		if err != nil {
 			return fmt.Errorf("tell the controller that the tree of %s has stopped: %w", root.Key, err)
 		}
