@@ -203,7 +203,7 @@ start_server() {
 nats_pid=""
 start_nats() {
   local name=$1 log=$work/nats-$1.log
-  "$work/bin/natsd" -envoy-stream -js -p "$nats_port" -m "$nats_monitor_port" -sd "$work/nats-$name" >"$log" 2>&1 &
+  "$work/bin/natsd" -a 127.0.0.1 -envoy-stream -js -p "$nats_port" -m "$nats_monitor_port" -sd "$work/nats-$name" >"$log" 2>&1 &
   nats_pid=$!
   pids+=("$nats_pid")
   local started=$SECONDS
