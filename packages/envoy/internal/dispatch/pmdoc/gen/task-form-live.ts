@@ -6,10 +6,10 @@
 // each such hard break by one space and joining texts with the same marks. Every other field is
 // exact. testdata/task-form-live-main.json keeps that raw capture unchanged.
 //
-// The current live-policy tree is derived through withNullAlignmentsAsNone: a table cell or
-// header whose alignment is null holds "none"; explicit left/center/right and every other field
-// stay exact. The live editor adopted this policy in https://github.com/cybermonklabs/legion/pull/8501
-// (48cd1b3b8b52de45347581d332d277f31ba66537); the headless engine still reads null.
+// The current live-policy tree is derived through withNullAlignmentsAsNone, the rule that
+// liveTableCellSchemas implements in packages/proof-editor/src/table-cell-alignment.ts:
+// a table cell or header whose alignment is null holds "none"; explicit left/center/right and
+// every other field stay exact. The headless engine's pm_json keeps null.
 //
 // A fixture whose reading this repository has not changed takes MAIN's raw tree before that
 // derivation. A fixture whose reading the head corrects (CORRECTED) takes the head's live tree,

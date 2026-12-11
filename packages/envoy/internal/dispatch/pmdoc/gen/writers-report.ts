@@ -1,11 +1,11 @@
 // writers-report.ts - the report compare-writers.ts writes with --report <file>.
 //
 // With --report <file>, compare-writers.ts also writes to that file one JSON document of every
-// writing it compared: `base` and `head`, the paths of the two checkouts, and `fixtures`, the path
-// --fixtures names or the list of both default fixture paths; then `entries`, for each entry, for
-// each writer in compare-writers.ts's order (go, headless, live), its whole document and then each
-// of its blocks. An entry holds the entry's name (`fixture`), the `writer`, the unit (`block`: the
-// block's index, or "whole"), each side's writing (`base`, `head`: the Markdown written,
+// writing it compared: `base` and `head`, the paths of the two checkouts, and `fixtures`, an array
+// of fixture paths (one with --fixtures, both default paths otherwise); then `entries`, for each
+// entry, for each writer in compare-writers.ts's order (go, headless, live), its whole document and
+// then each of its blocks. An entry holds the entry's name (`fixture`), the `writer`, the unit
+// (`block`: the block's index, or "whole"), each side's writing (`base`, `head`: the Markdown written,
 // `markdown`, or the writer's refusal, `refused`, with that text's length in UTF-8 bytes,
 // `utf8_length`, and its SHA-256 in hex, `sha256`) and the `verdict`: `equal`, `refused at both`
 // (the same refusal at base and head), or `differs` with its `class`. An entry that differs and
@@ -42,7 +42,7 @@ export function writeReport(
   reportPath: string,
   run: {
     checkouts: { base: string; head: string };
-    fixtures: string | string[];
+    fixtures: string[];
     units: Unit[];
     writers: Writer[];
     renderings: Record<Writer, { base: Rendering[]; head: Rendering[] }>;

@@ -111,13 +111,8 @@ for (const file of readdirSync(taskFormNear)
 }
 const nextTaskFormNear = `${JSON.stringify(nearFixtures, null, 2)}\n`;
 
-// The task form's live-policy trees and the changes each plain-text paste makes to them
-// (packages/proof-editor/tests/live-paste.ts). Raw MAIN readings in task-form-live-main.json stay
-// unchanged and retain their soft-break-only tie to pm_json. For current live and paste trees,
-// withNullAlignmentsAsNone changes only a table cell/header's null alignment to "none", keeping
-// explicit left/center/right. This is the live editor's policy from
-// https://github.com/cybermonklabs/legion/pull/8501 (48cd1b3b8b52de45347581d332d277f31ba66537).
-// The head reads CORRECTED fixtures; they tie to pm_json with the same alignment rule applied.
+// Record the task form's live trees and each plain-text paste's changes with tests/live-paste.ts.
+// The header of task-form-live.ts states the live policies and raw-capture tie.
 const testdata = join(here, "..", "testdata");
 const taskFormLiveOut = join(testdata, "task-form-live.json");
 const taskFormPasteOut = join(testdata, "task-form-paste.json");

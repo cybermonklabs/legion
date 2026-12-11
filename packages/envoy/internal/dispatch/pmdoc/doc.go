@@ -121,22 +121,8 @@
 //
 // For each fixture of the task form - each corpus file whose name opens with
 // task- and each file of testdata/task-form-near/ - gen.ts also records
-// testdata/task-form-live.json: the fixture read under the live editor's
-// soft-break and table-alignment policies. A soft break is a hard break drawn
-// as a space (hardbreak{isInline: true}) where pm_json holds a space. Each raw
-// pinned-main tree must equal pm_json after only replacing those hard breaks
-// by spaces and joining adjacent texts with the same marks. A fixture whose
-// reading the head corrects takes the head's live tree; it must equal pm_json
-// under that soft-break conversion and the alignment rule below. A fixture
-// the live editor refuses keeps main's refusal (gen/task-form-live.ts).
-//
-// The live editor's rule from https://github.com/cybermonklabs/legion/pull/8501
-// (48cd1b3b8b52de45347581d332d277f31ba66537) stores "none" for a table cell or
-// header whose alignment is null; explicit left/center/right and every other
-// field stay exact. gen.ts applies the editor's own withNullAlignmentsAsNone
-// to derive both current live and paste expectations from the raw trees.
-// CORRECTED trees already hold that live policy, so their tie applies the
-// same rule to pm_json. The headless engine's pm_json keeps null.
+// testdata/task-form-live.json beside pm_json.
+// The header of gen/task-form-live.ts states the live policies and raw-capture tie.
 //
 // testdata/task-form-live-main.json keeps the raw pinned-main captures
 // unchanged, each beside the SHA-256 of the text it read. gen.ts refuses a

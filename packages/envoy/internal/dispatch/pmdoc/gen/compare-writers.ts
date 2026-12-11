@@ -93,8 +93,8 @@
 // other, it then lists each such block and exits 1. Otherwise its last lines list each entry and
 // block whose writing changed as span-content, and it exits 0.
 //
-// With --report <file>, it also writes to that file one JSON document of every writing it
-// compared, which writers-report.ts describes.
+// With --report <file>, it also writes one JSON document of every writing it compared, including
+// the array of fixture paths (one with --fixtures, both defaults otherwise); see writers-report.ts.
 import {
   copyFileSync,
   existsSync,
@@ -804,7 +804,7 @@ for (const writer of writers) {
 if (values.report !== undefined) {
   writeReport(resolve(values.report), {
     checkouts,
-    fixtures: values.fixtures ? fixturePaths[0] : fixturePaths,
+    fixtures: fixturePaths,
     units,
     writers,
     renderings,
