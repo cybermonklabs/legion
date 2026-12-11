@@ -29,17 +29,20 @@ func TestCurlRequestHookSeesActualAnswersAndTransportFailures(t *testing.T) {
 		{name: "cancel before answer", cancel: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			bin, started := t.TempDir(), filepath.Join(t.TempDir(), "started")
+			markers := t.TempDir()
+			bin, started, ready := t.TempDir(), filepath.Join(markers, "started"), filepath.Join(markers, "ready")
 			body := "cat >/dev/null\n" + row.output
 			if row.cancel {
-				body += "echo ran > " + shQuote(started) + "\nexec sleep 30\n"
+				// Flush the counted start line before creating the marker cancelsOnceWritten polls,
+				// so cancellation cannot kill the shell between O_CREAT on started and echo writing it.
+				body += "echo ran > " + shQuote(started) + "\n: > " + shQuote(ready) + "\nexec sleep 30\n"
 			} else {
 				body = "echo ran > " + shQuote(started) + "\n" + body
 			}
 			writeProgram(t, bin, "curl", body)
 			ctx := bound(t)
 			if row.cancel {
-				ctx = cancelsOnceWritten(t, started)
+				ctx = cancelsOnceWritten(t, ready)
 			}
 			before, finished := 0, 0
 			var observed CurlResponse
