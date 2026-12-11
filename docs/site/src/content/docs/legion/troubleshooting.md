@@ -2892,7 +2892,7 @@ tells nothing: that completion decides the issue.
   A pass whose transaction rolled back writes no line.
 - **`admission: the owed pass failed; the pass stays owed`** (a warning with `error` and `failures`).
   The daemon could not apply its owed admission pass: `error` says why, and `failures` counts the owed pass's failures in a row.
-  The pass stays owed, and the daemon applies it again once the rest after the failure has passed.
+  The pass stays owed, and the daemon applies it again once the rest after the failure has passed, which counts the time the failed apply took as it counts a committed pass's `duration`.
   While `failures` grows no owed pass commits, and an issue that a fact made ready waits for the pass of a fact that keeps its own, such as the controller tick's, which pays what is owed.
 - **A head got no `CI settled` message.** The Envoy listener and the daemon each write a line
   that says where the settlement stopped. Each line names the head and the generation, and the

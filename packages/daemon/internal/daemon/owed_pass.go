@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -10,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	clocks "github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // owedPassRest is the floor of the rest the owed admission pass keeps after the last pass of any
@@ -59,9 +61,10 @@ type owedPassTimer struct {
 	// duration is read from them, and its start names the pass (cycle).
 	last  admit.PassReport
 	ended time.Time
-	// cycle is the starts of the passes of the rest's cycle, each counted once (Passed): the first
-	// pass that began once the last rest had run out, then every pass reported since that began
-	// after it, before the next rest ran out. sum is their summed duration (rest).
+	// cycle is the starts of the passes of the rest's cycle, each counted once (count): the first
+	// pass that began once the last rest had run out, then every pass that began after it, before
+	// the next rest ran out, the committed passes reported (Passed) and the timed passes whose apply
+	// failed (failedApply) alike. sum is their summed duration (rest).
 	cycle []time.Time
 	sum   time.Duration
 	// moved wakes the loop to read the counts again, one wake waiting at most.
@@ -81,30 +84,48 @@ func (o *owedPassTimer) Owe(owed uint64) {
 }
 
 // Passed is a committed pass's report: it paid the owed count it read when it began, and the rest
-// runs from its end where it began after every pass reported before it. It counts the pass once in
-// the rest's cycle, by its start on the timer's clock (its report's arrival less its duration): a
-// pass that began once the rest had run out opens a new cycle with its own duration alone, and one
-// that began before adds its duration to the cycle's. A pass the cycle counted already adds
-// nothing: the late hook of a commit whose outcome was unknown reports its pass again after an
-// owed pass bounded that pass's end (admit's bounded). Nor does a pass that began before the
-// cycle's first, which the cycle does not hold.
+// runs from its end where it began after every pass reported before it. It counts the pass in the
+// rest's cycle by its start on the timer's clock, its report's arrival less its duration (count).
 func (o *owedPassTimer) Passed(report admit.PassReport) {
 	now := o.clock.Now()
 	took := report.Ended.Sub(report.Began)
 	o.mu.Lock()
 	o.paid = max(o.paid, report.Paid)
-	switch {
-	case len(o.cycle) > 0 && (report.Began.Before(o.cycle[0]) || slices.Contains(o.cycle, report.Began)):
-	case !now.Add(-took).Before(o.ended.Add(o.rest())):
-		o.cycle, o.sum = append(o.cycle[:0], report.Began), took
-	default:
-		o.cycle, o.sum = append(o.cycle, report.Began), o.sum+took
-	}
+	o.count(report.Began, now.Add(-took), took)
 	if !report.Began.Before(o.last.Began) {
 		o.last, o.ended = report, now
 	}
 	o.mu.Unlock()
 	o.wake()
+}
+
+// failedApply counts the timed pass whose apply began at began and failed at failed, both on the
+// timer's clock, in the rest's cycle as Passed counts a committed pass (count), so the rest after
+// the failure is twice the cycle's work, that pass's among it, where that is above the floor
+// (wakeForOwedPasses). It pays nothing, and it is neither the last pass nor its end: the next
+// owed pass names the last committed pass's start as its Since, which admission's stale check
+// reads (admit's applyOwedPass).
+func (o *owedPassTimer) failedApply(began, failed time.Time) {
+	o.mu.Lock()
+	o.count(began, began, failed.Sub(began))
+	o.mu.Unlock()
+}
+
+// count counts one pass once in the rest's cycle: began names it (its report's start, or a failed
+// apply's start), start is when it began on the timer's clock, and took is its duration. A pass
+// that began once the rest from the last pass's end had run out opens a new cycle with its own
+// duration alone, and one that began before adds its duration to the cycle's. A pass the cycle
+// counted already adds nothing: the late hook of a commit whose outcome was unknown reports its
+// pass again after an owed pass bounded that pass's end (admit's bounded). Nor does a pass that
+// began before the cycle's first, which the cycle does not hold. The caller holds the mutex.
+func (o *owedPassTimer) count(began, start time.Time, took time.Duration) {
+	switch {
+	case len(o.cycle) > 0 && (began.Before(o.cycle[0]) || slices.Contains(o.cycle, began)):
+	case !start.Before(o.ended.Add(o.rest())):
+		o.cycle, o.sum = append(o.cycle[:0], began), took
+	default:
+		o.cycle, o.sum = append(o.cycle, began), o.sum+took
+	}
 }
 
 // rest is the rest after the last pass: twice the summed duration of the cycle's passes, and never
@@ -170,11 +191,18 @@ func (d owedPassDue) eventID(project, boot string) string {
 // can take its turn, so the counts the loop reads after an apply hold every pass before it.
 //
 // An apply that fails leaves the pass owed: the loop writes one warning with the error and the count
-// of failures in a row, and applies again once the rest after the failure has passed. An apply that
-// is answered, a duplicate included, is not made again under the same event id: a duplicate is a
-// fact whose commit's outcome was unknown, whose pass pays the count once its hooks run late, and a
-// fact that ran no pass moved nothing its event id is keyed on, so the loop waits for an owe or a
-// report that does.
+// of failures in a row, counts the failed pass in the rest's cycle by the time from just before its
+// apply to the apply's return, as a committed pass counts (owedPassTimer.failedApply), and applies
+// again once the rest from the failure has passed, twice the cycle's work, the failed pass's among
+// it, and never less than the floor. The failed pass pays nothing and moves neither the pass the
+// rest runs from nor that pass's end. An apply whose commit's outcome the store could not say
+// (store.ErrCommitOutcomeUnknown) is not counted there: that pass reports itself through Passed
+// once it settles, by its own late hook or by the next owed pass's bound of its end (admit's
+// bounded), so counting it at the failure too would count it twice. An apply that is answered, a
+// duplicate included, is not made again under the same event id: a duplicate is a fact whose
+// commit's outcome was unknown, whose pass pays the count once its hooks run late, and a fact that
+// ran no pass moved nothing its event id is keyed on, so the loop waits for an owe or a report
+// that does.
 func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
 	o := w.owedPasses
 	// A runtime openWorkflow did not build, a test's, registered no timer: no pass reports to it.
@@ -212,12 +240,19 @@ func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
 				if !at.After(o.clock.Now()) {
 					timer.Stop()
 					armed = time.Time{}
+					began := o.clock.Now()
 					if _, err := apply(ctx, eventID, intake.OwedPass{Since: due.since}); err != nil {
 						if ctx.Err() != nil {
 							return
 						}
 						failures++
 						failed = o.clock.Now()
+						// A pass whose commit's outcome is unknown reports itself through Passed
+						// once it settles (admit's passed or bounded): counted here too, it would
+						// count twice.
+						if !errors.Is(err, store.ErrCommitOutcomeUnknown) {
+							o.failedApply(began, failed)
+						}
 						w.log.Warn("admission: the owed pass failed; the pass stays owed", "error", err, "failures", failures)
 					} else {
 						answered, failures = eventID, 0

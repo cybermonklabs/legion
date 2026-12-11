@@ -586,6 +586,64 @@ func TestTheOwedPassTimer(t *testing.T) {
 		next := r.appliedAt("the owed pass 4 s after the tick's end, twice the cycle's 2 s", listed.Ended.Add(4*time.Second), listed)
 		wantEventID(t, next, "boot-a", 2, listed.Ended)
 	})
+
+	t.Run("19: an owed pass whose apply takes 3 s and fails is applied again 6 s after the failure, twice its work, not after the 2 s floor", func(t *testing.T) {
+		t.Parallel()
+		r := newOwedPassRig(t, "boot-a")
+		last := r.passed(tick, 0, 0)
+		r.clock.Advance(time.Hour)
+		r.answerWith(func(n int, apply owedPassApply) (intake.Result, error) {
+			if n == 1 {
+				// The pass works for 3 s, and then its fact fails: its transaction rolls back, so
+				// nothing reports the pass.
+				r.clock.Advance(3 * time.Second)
+				return intake.Result{}, fmt.Errorf("the database refused apply %d", n)
+			}
+			return r.ran(apply)
+		})
+		r.owe(1)
+		failed := r.next("the apply that takes 3 s and fails")
+		retryAt := failed.at.Add(3 * time.Second).Add(6 * time.Second)
+		r.quiet()
+		if armed := r.clock.Armed(); len(armed) != 1 || !armed[0].Equal(retryAt) {
+			t.Fatalf("after the failed apply the timer is armed for %v, want %s alone: 6 s after the failure, twice the failed pass's 3 s, not the 2 s floor",
+				armed, retryAt.Format(time.RFC3339Nano))
+		}
+		// The failed pass paid nothing and is not the pass the rest runs from: the apply after it
+		// names the tick's start as its Since, under the event id of the tick's end.
+		retry := r.appliedAt("the apply 6 s after the failure", retryAt, last)
+		wantEventID(t, failed, "boot-a", 1, owedPassStart)
+		wantEventID(t, retry, "boot-a", 1, owedPassStart)
+	})
+
+	t.Run("20: an owed pass whose apply takes 3 s and fails with its commit's outcome unknown adds nothing to the rest, since that pass reports itself once it settles", func(t *testing.T) {
+		t.Parallel()
+		r := newOwedPassRig(t, "boot-a")
+		last := r.passed(tick, 0, 0)
+		r.clock.Advance(time.Hour)
+		r.answerWith(func(n int, apply owedPassApply) (intake.Result, error) {
+			if n == 1 {
+				// The pass works for 3 s, and the store cannot say whether its fact committed: its
+				// own late hook or the next owed pass's bound of its end reports it through Passed
+				// once it settles (admit's passed, bounded).
+				r.clock.Advance(3 * time.Second)
+				return intake.Result{}, fmt.Errorf("apply %d: %w", n, store.ErrCommitOutcomeUnknown)
+			}
+			return r.ran(apply)
+		})
+		r.owe(1)
+		failed := r.next("the apply that takes 3 s and fails with its commit's outcome unknown")
+		// The cycle held the tick's 0 s before the failure, so the rest stays the 2 s floor.
+		retryAt := failed.at.Add(3 * time.Second).Add(owedPassRest)
+		r.quiet()
+		if armed := r.clock.Armed(); len(armed) != 1 || !armed[0].Equal(retryAt) {
+			t.Fatalf("after the apply whose commit's outcome is unknown the timer is armed for %v, want %s alone: the 2 s floor after the failure, the rest the cycle held before it, since that pass reports itself once it settles",
+				armed, retryAt.Format(time.RFC3339Nano))
+		}
+		retry := r.appliedAt("the apply 2 s after the failure", retryAt, last)
+		wantEventID(t, failed, "boot-a", 1, owedPassStart)
+		wantEventID(t, retry, "boot-a", 1, owedPassStart)
+	})
 }
 
 // The owed pass on the daemon's own handlers, its timer running at the production rest: a Dispatch
