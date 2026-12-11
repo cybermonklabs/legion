@@ -193,7 +193,7 @@ async function expectPinnedFacesLoaded(page: Page): Promise<void> {
 const ROOT_FACE = { family: "Inter", weight: 400 } as const;
 
 /** Fails unless the page's current document draws its text in the pinned faces: a layout
- *  reading's check (`measureSettledPage`), made once the page has settled, when the text it
+ *  reading's check (`checkLayout`), made once the page has settled, when the text it
  *  measures has drawn. It waits for `document.fonts.ready`, then fails on:
  *  - no layout sheet in the document;
  *  - a pinned face with no `FontFace` in the document, as when the sheet never reached the page;
