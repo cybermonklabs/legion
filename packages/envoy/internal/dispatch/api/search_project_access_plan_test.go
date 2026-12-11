@@ -328,7 +328,7 @@ type planCorpusNode struct {
 // statement without the tests reads it, provided it does not read more of it. Written as a coalesce
 // or a case, an access test is priced as passing half the rows, which can make the planner trade
 // owner reads by primary key for whole reads of issues, artifacts and embeddings.
-// A failing check writes the EXPLAIN JSON plans it compared to TEST_UNDECLARED_OUTPUTS_DIR when set.
+// A failing statement check writes every EXPLAIN JSON plan it read to TEST_UNDECLARED_OUTPUTS_DIR when set.
 //
 // bob, who may not read VAULT, pays for nothing but the rows he may read: each statement reads, for
 // him, no more than a quarter more shared buffers, beside 64, than a reader of every project reads
@@ -377,38 +377,43 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 			}
 			without := strings.ReplaceAll(statement.sql, searchAccessTestMarker+"(", searchAccessTestMarker+"(true or ")
 			bob, readable := forBob[statement.name], narrowed[statement.name]
-			for _, requests := range []*store.Store{nil, f.served.deps.Store} {
+			var plans [2][2][4][]byte
+			for roleIndex, requests := range []*store.Store{nil, f.served.deps.Store} {
 				role := "owner"
 				if requests != nil {
 					role = "request"
 				}
-				for _, mode := range []string{"generic", "custom"} {
+				for modeIndex, mode := range []string{"generic", "custom"} {
 					with := readPlanCorpusStatement(t, connection, requests, viewer, statement.name, statement, statement.sql, mode)
 					bare := readPlanCorpusStatement(t, connection, requests, viewer, statement.name+" without its access tests", statement, without, mode)
 					restrictedReads := readPlanCorpusStatement(t, connection, requests, restricted, statement.name+" for bob", bob, bob.sql, mode)
 					readableReads := readPlanCorpusStatement(t, connection, requests, viewer, statement.name+" narrowed to bob's projects", readable, readable.sql, mode)
+					plans[roleIndex][modeIndex] = [4][]byte{with.plan, bare.plan, restrictedReads.plan, readableReads.plan}
 					label := role + " " + mode
 					for _, table := range planCorpusGrowingTables {
 						if with.table[table] > bare.table[table]*5/4+64 {
 							t.Errorf("%s, %s plan: reads %d shared buffers of %s (%d scans of it whole), and %d (%d) without its access tests",
 								statement.name, label, with.table[table], table, with.whole[table], bare.table[table], bare.whole[table])
-							with.writePlan(t, statement.name, role, mode, "with-access")
-							bare.writePlan(t, statement.name, role, mode, "without-access")
 						}
 					}
 					if with.buffers > bare.buffers*5/4+64 {
 						t.Errorf("%s, %s plan: reads %d shared buffers, and %d without its access tests", statement.name, label, with.buffers, bare.buffers)
-						with.writePlan(t, statement.name, role, mode, "with-access")
-						bare.writePlan(t, statement.name, role, mode, "without-access")
 					}
 					if restrictedReads.buffers > readableReads.buffers*5/4+64 {
 						t.Errorf("%s, %s plan: reads %d shared buffers for bob, and %d for the reader of every project narrowed to bob's projects",
 							statement.name, label, restrictedReads.buffers, readableReads.buffers)
-						restrictedReads.writePlan(t, statement.name, role, mode, "bob")
-						readableReads.writePlan(t, statement.name, role, mode, "narrowed")
 					}
 					t.Logf("%s, %s plan: %d shared buffers, %d without its access tests, %d for bob, %d narrowed to bob's projects; whole scans %v, %v without",
 						statement.name, label, with.buffers, bare.buffers, restrictedReads.buffers, readableReads.buffers, with.whole, bare.whole)
+				}
+			}
+			if t.Failed() {
+				for roleIndex, role := range []string{"owner", "request"} {
+					for modeIndex, mode := range []string{"generic", "custom"} {
+						for planIndex, which := range []string{"with-access", "without-access", "bob", "narrowed"} {
+							planCorpusReads{plan: plans[roleIndex][modeIndex][planIndex]}.writePlan(t, statement.name, role, mode, which)
+						}
+					}
 				}
 			}
 		})
