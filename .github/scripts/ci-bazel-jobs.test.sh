@@ -580,8 +580,9 @@ def closures(roots):
         return {}
     edges = {}
     try:
+        # Native full ordering makes node/edge traversal deterministic for raw graph records.
         for line in bazel_patterns.query_lines(
-            f"deps({' + '.join(roots)})", output="graph", options=("--nograph:factored",),
+            f"deps({' + '.join(roots)})", output="graph", options=("--nograph:factored", "--order_output=full"),
         ):
             match = re.match(r'\s*"([^"]+)"\s*->\s*"([^"]+)"', line)
             if match:

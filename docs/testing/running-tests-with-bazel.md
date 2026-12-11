@@ -51,6 +51,10 @@ Each completed request publishes `<staging>/<sha256>/request`, `status`, `stdout
 The key covers canonical JSON of the tool, ordered arguments and exact input text, not the executable wrapper or temporary query-file path.
 Repeating a request still runs it live and refuses changed answer bytes.
 
+`closures()` in `.github/scripts/ci-bazel-jobs.test.sh` requests `--output=graph --nograph:factored --order_output=full` for deterministic native node and edge traversal.
+This is Bazel formatting, not postprocessing: recording does not sort, rewrite or normalize stdout bytes.
+Complete DOT byte stability, including conditional annotations, still needs A/B proof with pinned Bazel 8.9.0.
+
 To replay, unset `BAZEL_PATTERNS_STAGING`, set `BAZEL_PATTERNS_BACKEND=replay` and `BAZEL_PATTERNS_RECORD` to the record directory relative to the check's working directory, then run the same check.
 The replay path cannot be absolute or contain `..`.
 Replay starts no Bazel or Git process; a missing request or invalid entry is an error, never an empty answer or a native refusal.
