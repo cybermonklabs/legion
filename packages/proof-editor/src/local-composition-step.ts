@@ -18,8 +18,11 @@ export interface LocalCompositionStep {
   count(transactions: readonly Transaction[], before: EditorState, after: EditorState): void;
   /** Rebuilds from the history saved before the repair. With `withoutReads`, the view already
    *  holds the reverted document, whose host content must remain undoable even where the repair's
-   *  broad non-history replacement mapped the host's original Undo steps away. */
-  end(view: EditorView, withoutReads?: boolean): boolean;
+   *  broad non-history replacement mapped the host's original Undo steps away. Writes in `discard`
+   *  are omitted because the repair replays them after the composed text. */
+  end(view: EditorView, withoutReads?: boolean, discard?: ReadonlySet<number>): boolean;
+  /** Joins the reads below the last host write, which ended composition, leaving its capture open. */
+  keep(view: EditorView): void;
 }
 
 /** Appended transactions inherit their root's history decision. History's own commands are not
@@ -63,9 +66,10 @@ interface UndoneStep {
  *  follow as one event. Mirror maps recover positions inside content restored by earlier replays. */
 function putTheHostsBelow(
   initial: EditorState,
-  events: readonly boolean[],
+  events: readonly (number | null)[],
   beforeJoined: EditorState | null,
-  settled: Node | null
+  settled: Node | null,
+  discard: ReadonlySet<number>
 ): EditorState {
   const { doc, selection } = initial;
   let state = initial;
@@ -86,7 +90,8 @@ function putTheHostsBelow(
     }));
     for (const step of undo.steps) mapping.appendMap(step.getMap());
     appendChange(mapping, undo.doc, state.doc);
-    undone.unshift({ host: events[index], steps: steps.reverse() });
+    const write = events[index];
+    undone.unshift({ host: write !== null && !discard.has(write), steps: steps.reverse() });
   }
   if (beforeJoined !== null) {
     // Restore the earlier typing separately, below the host, so cancelling cannot discard its Undo.
@@ -146,19 +151,30 @@ function putTheHostsBelow(
   return state.apply(tr);
 }
 
-/** Publishes only the rebuilt history, keeping the live document and selection. The commands
- *  supply their own opaque plugin metadata: scratch Undo and Redo supply the final history state
- *  without relying on private history keys, branch classes, or item shapes. */
-function publishHistory(view: EditorView, rebuilt: EditorState): void {
+/** Publishes only the rebuilt history, keeping the live document and selection. A history command
+ *  run on the scratch state supplies the transaction's plugin metadata, so no private history
+ *  key, branch class or item shape is read. An Undo and then a Redo there publish the rebuilt
+ *  events with the group closed, as a Redo leaves it. A rebuilt state with no event to undo, such
+ *  as one whose every event the repair discarded, and an `open` one, publish the rebuilt state's
+ *  own value in the command's place (the plugin's public `getState`): `open` keeps the newest
+ *  event's group open, so that a key typed right after it joins it. */
+function publishHistory(view: EditorView, rebuilt: EditorState, open = false): void {
   const tr = view.state.tr;
-  undoNoScroll(rebuilt, (undo) => {
-    redoNoScroll(rebuilt.apply(undo), (redo) => {
-      for (const plugin of view.state.plugins) {
-        const meta: unknown = redo.getMeta(plugin);
-        if (meta !== undefined) tr.setMeta(plugin, meta);
-      }
+  const publish = (command: Transaction, own: boolean): void => {
+    for (const plugin of view.state.plugins) {
+      const meta: unknown = command.getMeta(plugin);
+      if (meta === undefined) continue;
+      const history = own && typeof meta === "object" && meta !== null && "historyState" in meta;
+      tr.setMeta(plugin, history ? { ...meta, historyState: plugin.getState(rebuilt) } : meta);
+    }
+  };
+  const closed =
+    !open &&
+    undoNoScroll(rebuilt, (undo) => {
+      redoNoScroll(rebuilt.apply(undo), (redo) => publish(redo, false));
     });
-  });
+  if (!closed && !undoNoScroll(rebuilt, (undo) => publish(undo, true)))
+    redoNoScroll(rebuilt, (redo) => publish(redo, true));
   view.dispatch(tr);
 }
 
@@ -166,9 +182,9 @@ function publishHistory(view: EditorView, rebuilt: EditorState): void {
  *  predicate is evaluated inside each dispatch, including a host call's nested DOM reads. */
 export function holdLocalCompositionStep(
   beforeComposition: EditorState,
-  isTheHosts: () => boolean
+  hostWrite: () => number | null
 ): LocalCompositionStep {
-  const events: boolean[] = [];
+  const events: (number | null)[] = [];
   let latest = beforeComposition;
   let joined = false;
   let hostLast = false;
@@ -178,7 +194,7 @@ export function holdLocalCompositionStep(
   return {
     separate(tr) {
       if (tr.getMeta("appendedTransaction") !== undefined || !addsToHistory(tr)) return;
-      if (isTheHosts() || hostLast) closeHistory(tr);
+      if (hostWrite() !== null || hostLast) closeHistory(tr);
     },
     count(transactions, before, after) {
       latest = after;
@@ -186,38 +202,65 @@ export function holdLocalCompositionStep(
         kept = false;
         return;
       }
-      const host = isTheHosts();
+      const host = hostWrite();
       // Update ownership only for applied writes; another plugin can refuse a filtered write.
-      if (transactions.some(addsToHistory)) hostLast = host;
+      if (transactions.some(addsToHistory)) hostLast = host !== null;
       const from = undoDepth(before);
       const to = undoDepth(after);
       if (to === from) {
         const root = transactions.find((tr) => tr.getMeta("appendedTransaction") === undefined);
         if (root === undefined || !addsToHistory(root)) return;
-        if (host) kept = false;
+        if (host !== null) kept = false;
         else if (events.length === 0) joined = true;
         return;
       }
       // History's depth limit can discard older events as it adds a new one.
       for (let opened = to > from ? to - from : 1; opened > 0; opened -= 1) events.push(host);
     },
-    end(view, withoutReads = false) {
+    end(view, withoutReads = false, discard = new Set()) {
       if (finished) return false;
       finished = true;
       if (!kept) return false;
-      const first = events.indexOf(false);
+      const first = events.indexOf(null);
       if (!joined && first === -1 && !withoutReads) return false;
       let moved = withoutReads ? events : events.slice(first);
-      if (joined) moved = [false, ...events];
-      if (!moved.includes(true)) return false;
+      if (joined) moved = [null, ...events];
+      if (!moved.some((write) => write !== null)) return false;
       const rebuilt = putTheHostsBelow(
         latest,
         moved,
         joined ? beforeComposition : null,
-        withoutReads ? view.state.doc : null
+        withoutReads ? view.state.doc : null,
+        discard
       );
       publishHistory(view, rebuilt);
       return true;
+    },
+    keep(view) {
+      if (finished) return;
+      finished = true;
+      if (!kept || events.at(-1) == null) return;
+      // Take the newest event, the host's write that ended the composition, off a scratch state,
+      // join the reads below it as one event, the host's events made meanwhile below them, and put
+      // the write back on top. A first read may have joined earlier typing, such as the trigger
+      // typed before a composed query; the rebuild keeps that typing an event of its own. Only
+      // the resulting history reaches the live view, with the write's group open.
+      undoNoScroll(latest, (undo) => {
+        const reads = latest.apply(undo);
+        const beforePick = events.slice(0, -1);
+        if (joined) beforePick.unshift(null);
+        const rebuilt = putTheHostsBelow(
+          reads,
+          beforePick,
+          joined ? beforeComposition : null,
+          null,
+          new Set()
+        );
+        const pick = closeHistory(rebuilt.tr);
+        for (let index = undo.steps.length - 1; index >= 0; index -= 1)
+          pick.step(undo.steps[index].invert(undo.docs[index]));
+        publishHistory(view, rebuilt.apply(pick), true);
+      });
     },
   };
 }

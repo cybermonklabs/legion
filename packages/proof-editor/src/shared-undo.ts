@@ -374,13 +374,15 @@ const { destroy: destroyUndoListeners } = Object.getPrototypeOf(Y.UndoManager.pr
 
 /** A composition's own step of an editor's shared history, from its start until its end joins or
  *  folds it (`holdCompositionStep`). A write of the editor's host made meanwhile is no part of it:
- *  it starts a step of its own, which neither the join nor the fold takes in. */
+ *  it starts a step of its own, which neither the join nor the fold takes in unless told to. */
 export interface CompositionStep {
   /** Ends the hold: every step from the composition's first write to the last write so far, those
    *  of its repair among them, becomes one step, whatever time passed between them or closed a step
    *  among them. That step goes on top of the Undo stack, above the steps of the host's writes made
-   *  meanwhile, so that an Undo takes back the composition first and the next one the host's write. */
-  join(): void;
+   *  meanwhile, so that an Undo takes back the composition first and the next one the host's write;
+   *  the steps of the write `above`, one that ended the composition, go above it instead, as the
+   *  newer edit, so that an Undo takes back that write first. */
+  join(above?: number): void;
   /**
    * Ends the hold where the repair has taken the composition's writes back, as after a cancel:
    * they leave no step of their own, and the next write opens a step. ySync writes a change as a
@@ -389,20 +391,34 @@ export interface CompositionStep {
    * then writes again as new characters that the step's Undo would not find. So the writes join
    * the step below, whose Undo then takes back its own edit and gives back what they replaced; with
    * no step below, or with an outline move's, whose entry holds no writes, they come off the
-   * history. The steps of the host's writes made meanwhile stay as they are.
+   * history. The steps of the host's writes made meanwhile stay as they are, but those of the
+   * writes of `writes`, which the repair took back with the composition's and puts in again, go
+   * with the composition's.
    */
-  fold(): void;
+  fold(writes?: ReadonlySet<number>): void;
+}
+
+/** What a composition's hold asks of each write it sees, while the write is made. */
+export interface HostWrites {
+  /** The write of the editor's host in progress, one for each call of the host's; null for any
+   *  other write. */
+  write(): number | null;
+  /** Whether the host's write in progress ended ProseMirror's composition, which then waits for
+   *  no `compositionend`: its step stays open for the key typed right after it, as a step of
+   *  typed words does. */
+  endedTheComposition(): boolean;
 }
 
 /** A composition's hold on the shared history: the step on top of the Undo stack as it started,
- *  on which its own steps are pushed, and whether a write being captured is the host's. */
+ *  on which its own steps are pushed, and what it asks of a write being captured. */
 interface Hold {
   readonly below: UndoItem | undefined;
-  readonly isTheHosts: () => boolean;
+  readonly host: HostWrites;
 }
 
 /** The meta key of a step that a write of the host's started while a composition held the shared
- *  history (`EditorUndoManager.holdStep`), until the hold ends. */
+ *  history (`EditorUndoManager.holdStep`), until the hold ends: the write, as `HostWrites.write`
+ *  answered it. */
 const hostsStep = Symbol("hostsStep");
 
 /** Makes the first of `steps` hold the writes of all of them, as Yjs's capture joins a write to
@@ -461,45 +477,54 @@ export class EditorUndoManager extends Y.UndoManager {
 
   /** While a write of the host's is captured during a hold (`separateTheHost`), the step that was
    *  on top of the Undo stack before it, which tells the step the capture adds (`markTheHost`). */
-  private hostCapture: { readonly top: UndoItem | undefined } | null = null;
+  private hostCapture: { readonly top: UndoItem | undefined; readonly write: number } | null = null;
 
   /** Keeps a write of the host's made during a hold apart from the composition's writes, whose
    *  step Yjs would join it to within its capture window: the host's write starts a step of its
    *  own, and the composition's next write starts another. Answers true, as the capture goes on. */
   private separateTheHost(): boolean {
-    if (this.held === null || this.undoing || this.redoing || !this.held.isTheHosts()) return true;
+    const write = this.held?.host.write();
+    if (write == null || this.undoing || this.redoing) return true;
     super.stopCapturing();
-    this.hostCapture = { top: this.undoStack.at(-1) };
+    this.hostCapture = { top: this.undoStack.at(-1), write };
     return true;
   }
 
   /** Marks the step a write of the host's added during a hold as the host's (`hostsStep`), once
    *  Yjs has captured it; a write Yjs did not capture adds none. Closing the capture here keeps
-   *  the composition's next read out of the host's step, even within Yjs's capture window. */
+   *  the composition's next read out of the host's step, even within Yjs's capture window. A write
+   *  that ended the composition, as a reference pick's stored marks end it inside the dispatch,
+   *  before ySync writes it, leaves its step open for the key typed right after it. */
   private readonly markTheHost = (): void => {
     const capture = this.hostCapture;
     if (capture === null) return;
     this.hostCapture = null;
     const top = this.undoStack.at(-1);
     if (top !== undefined && top !== capture.top) {
-      top.meta.set(hostsStep, true);
-      super.stopCapturing();
+      top.meta.set(hostsStep, capture.write);
+      if (!this.held?.host.endedTheComposition()) super.stopCapturing();
     }
   };
 
   /** Opens a step of its own for a composition starting now (`holdCompositionStep`), in which
-   *  each write `isTheHosts` answers true for, while the write is made, takes no part. A hold a
-   *  composition before it never ended, as one Chromium lost, is let go as it stands. */
-  holdStep(isTheHosts: () => boolean): CompositionStep {
+   *  each write of the host's (`HostWrites`) takes no part. A hold a composition before it never
+   *  ended, as one Chromium lost, is let go as it stands. */
+  holdStep(host: HostWrites): CompositionStep {
     this.closeStep();
-    const hold: Hold = { below: this.undoStack.at(-1), isTheHosts };
+    const hold: Hold = { below: this.undoStack.at(-1), host };
     this.held = hold;
-    return { join: () => this.joinHeld(hold), fold: () => this.foldHeld(hold) };
+    return {
+      join: (above) => this.joinHeld(hold, above),
+      fold: (writes) => this.foldHeld(hold, writes),
+    };
   }
 
-  /** Ends the hold and separates the composition's steps from the host's. A changed stack, or an
-   *  outline move whose history replays blocks rather than Yjs writes, cannot be merged. */
-  private endHold(hold: Hold): { at: number; own: UndoItem[]; host: UndoItem[] } | null {
+  /** Ends the hold and separates the composition's steps from the host's, each of those with its
+   *  write. A changed stack, or an outline move whose history replays blocks rather than Yjs
+   *  writes, cannot be merged. */
+  private endHold(
+    hold: Hold
+  ): { at: number; own: UndoItem[]; host: { step: UndoItem; write: number }[] } | null {
     if (this.held !== hold) return null;
     this.held = null;
     const at = hold.below === undefined ? 0 : this.undoStack.lastIndexOf(hold.below) + 1;
@@ -507,15 +532,20 @@ export class EditorUndoManager extends Y.UndoManager {
     const steps = this.undoStack.slice(at);
     if (steps.some((step) => step.meta.has(moveHistory))) return null;
     const own: UndoItem[] = [];
-    const host: UndoItem[] = [];
+    const host: { step: UndoItem; write: number }[] = [];
     for (const step of steps) {
-      if (step.meta.delete(hostsStep)) host.push(step);
-      else own.push(step);
+      const write: number | undefined = step.meta.get(hostsStep);
+      if (write === undefined) {
+        own.push(step);
+        continue;
+      }
+      step.meta.delete(hostsStep);
+      host.push({ step, write });
     }
     return { at, own, host };
   }
 
-  private joinHeld(hold: Hold): void {
+  private joinHeld(hold: Hold, above?: number): void {
     const ended = this.endHold(hold);
     if (ended === null || ended.own.length === 0) return;
     const { at, own, host } = ended;
@@ -525,14 +555,20 @@ export class EditorUndoManager extends Y.UndoManager {
       // key saved carets of its own, which are not the composition's.
       own[0].meta.delete(listKeyCarets);
     }
-    // The host's steps keep their order below the composition's one step.
-    this.undoStack.splice(at, this.undoStack.length - at, ...host, own[0]);
+    // The host's steps keep their order below the composition's one step, but those of `above`.
+    const below = host.filter(({ write }) => write !== above).map(({ step }) => step);
+    const after = host.filter(({ write }) => write === above).map(({ step }) => step);
+    this.undoStack.splice(at, this.undoStack.length - at, ...below, own[0], ...after);
   }
 
-  private foldHeld(hold: Hold): void {
+  private foldHeld(hold: Hold, writes?: ReadonlySet<number>): void {
     const ended = this.endHold(hold);
-    if (ended === null || ended.own.length === 0) return;
-    const { at, own, host } = ended;
+    if (ended === null) return;
+    const { at } = ended;
+    const own = [...ended.own];
+    const host: UndoItem[] = [];
+    for (const { step, write } of ended.host) (writes?.has(write) ? own : host).push(step);
+    if (own.length === 0) return;
     const { below } = hold;
     if (below !== undefined && !below.meta.has(moveHistory)) {
       mergeIntoFirst([below, ...own]);
@@ -703,13 +739,10 @@ export function releaseSharedUndo(view: EditorView): void {
 /** Opens, in `view`'s shared history, a step of its own for a composition starting now, apart from
  *  the edit before it however soon it follows, and holds it until the composition's end joins or
  *  folds it (`CompositionStep`); null where `view` has no shared Undo (`undo: 'local'`). A write
- *  made while `isTheHosts` answers true is the editor's host's, which keeps a step of its own. */
-export function holdCompositionStep(
-  view: EditorView,
-  isTheHosts: () => boolean
-): CompositionStep | null {
+ *  `host` names is the editor's host's, which keeps a step of its own. */
+export function holdCompositionStep(view: EditorView, host: HostWrites): CompositionStep | null {
   const manager = sharedManagerOf(view);
-  return manager instanceof EditorUndoManager ? manager.holdStep(isTheHosts) : null;
+  return manager instanceof EditorUndoManager ? manager.holdStep(host) : null;
 }
 
 /** Close the Yjs typing group without dispatching an editor transaction. A document's shared

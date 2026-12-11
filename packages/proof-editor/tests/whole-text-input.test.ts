@@ -26,9 +26,11 @@ import { AllSelection, TextSelection } from "@milkdown/kit/prose/state";
 import { canSplit, ReplaceStep } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { ySyncPluginKey, yUndoPluginKey } from "y-prosemirror";
+import type { ProofEditorHandle } from "../src/lib";
 import { endOfTask } from "../src/progressive-build";
 import { EditorUndoManager, separateUndoStep } from "../src/shared-undo";
 import { asTheHost } from "../src/whole-text-input";
+import { serverBlockSchema } from "./block-schema-fixture";
 import { type MarksEditor, pressKey, typeText, withMarksEditor } from "./marks-editor";
 import { placeCaret, withDomGlobals } from "./paste";
 import { SHARED_UNDO, withTwoEditors } from "./two-editors";
@@ -1870,6 +1872,55 @@ for (const composed of [false, true]) {
   });
 }
 
+/** A composition of Zed before Bravo, then Zeds once Chromium has started it again, through
+ *  ProseMirror's own listeners: the plugin records it as one composition that started again. */
+function zedStartedAgain(view: EditorView, caret: number): void {
+  composeOnThePage(view, "compositionstart");
+  composeOnThePage(view, "compositionupdate", "Zed");
+  readOver(view, caret, caret, "Zed");
+  composeOnThePage(view, "compositionstart");
+  composeOnThePage(view, "compositionupdate", "Zeds");
+  readOver(view, caret, caret + "Zed".length, "Zeds");
+}
+
+// R1 limits the Escape route to a composition that held a line break: on a composition of one line
+// that Chromium started again, Escape stays the browser's and the editor's, as at main. A build
+// whose Escape route also takes a composition started again prevents the key and takes Zeds back.
+test("Escape on a composition of one line that Chromium started again changes nothing and reaches the page", async () => {
+  await withMarksEditor(insideAParagraph.seed, async ({ view }) => {
+    const caret = insideAParagraph.caret(view.state.doc);
+    placeCaret(view, caret);
+    zedStartedAgain(view, caret);
+    const { doc } = view.state;
+    const page = keysOnThePage(view);
+    expect(pressEscape(view).defaultPrevented, "the key's default goes ahead").toBe(false);
+    expect(page(), "the key reaches the page").toBe(1);
+    expect(view.composing, "ProseMirror still composes").toBe(true);
+    // Gives a cancellation repair the task in which it would run.
+    await endOfTask();
+    expect(view.state.doc.toJSON()).toEqual(doc.toJSON());
+  });
+});
+
+// Chromium commits a composition it started again and then lost as a plain insert of the text of
+// its last update. A key typed while ProseMirror still composes, as once Chromium dropped such a
+// composition, is another insert: it is left to the browser and ProseMirror, and the composed words
+// stay. A build that takes any plain insert as that commit puts x in place of Zeds.
+test("a key typed as a plain insert while ProseMirror still composes a composition Chromium started again is no commit of it", async () => {
+  await withMarksEditor(insideAParagraph.seed, async ({ view }) => {
+    const caret = insideAParagraph.caret(view.state.doc);
+    placeCaret(view, caret);
+    zedStartedAgain(view, caret);
+    const { doc } = view.state;
+    expect(insertText(view, "x").defaultPrevented, "the browser's edit goes ahead").toBe(false);
+    expect(view.composing, "ProseMirror still composes").toBe(true);
+    // Gives a repair the task in which it would run.
+    await endOfTask();
+    expect(view.state.doc.toJSON()).toEqual(doc.toJSON());
+    expect(blocks(view.state.doc)).toEqual([["paragraph", "Alpha ZedsBravo"]]);
+  });
+});
+
 test("a composition whose text holds no line break is left as it stands", async () => {
   await withMarksEditor(insideAParagraph.seed, async ({ view }) => {
     const caret = insideAParagraph.caret(view.state.doc);
@@ -2734,6 +2785,558 @@ for (const cancelled of [false, true]) {
         }
       },
       { undo: "local" }
+    );
+  });
+}
+
+/** The words of `block`, read as `blocks` reads a text block's, with those of each block it holds
+ *  after them, each after a `|` where words came before. */
+function wordsOf(block: Node): string {
+  let words = "";
+  block.forEach((child) => {
+    if (child.isText) words += child.text;
+    else if (child.type.name === "hardbreak" && child.attrs.isInline === false) words += "⏎";
+    else if (child.isInline) words += "\uFFFC";
+    else words += `${words ? "|" : ""}${wordsOf(child)}`;
+  });
+  return words;
+}
+
+/** Each block of `doc`'s top level, as its type and its words (`wordsOf`): a callout that holds an
+ *  empty paragraph reads `["callout", ""]`. */
+function outline(doc: Node): string[][] {
+  const read: string[][] = [];
+  doc.forEach((node) => {
+    read.push([node.type.name, wordsOf(node)]);
+  });
+  return read;
+}
+
+// The editor stamps a block id on the paragraph a composition's read splits off (`setNodeMarkup`),
+// and another person can split that paragraph again before the composition ends, here Bob before
+// Bravo. The inverse of the stamp would replace the whole paragraph around a gap that now holds
+// Bob's paragraph boundary, which is no flat range, so the repair puts the id back as an attribute
+// step instead, and repairs the composition, keeping Bob's split. The row fails where the repair
+// gives up there: Chromium's reads stay (`Alpha Zed`, `More`, `Bravo`), and Undo leaves Bravo
+// twice.
+for (const [undo, options] of [
+  ["local", { awareness: true }],
+  ["shared", SHARED_UNDO],
+] as const) {
+  test(`under ${undo} Undo in two editors, a composition of Zed\\nMore whose split-off paragraph another person splits again after the editor stamped its block id is the words with a hard break, their split kept, and one Undo takes back the words in both editors`, async () => {
+    await withTwoEditors(
+      insideAParagraph.seed,
+      async ({ alice, bob, sync }) => {
+        const caret = before(alice.state.doc, "Bravo");
+        placeCaret(alice, caret);
+        composeOnThePage(alice, "compositionstart");
+        growAt(alice, caret, ["Zed", "Zed\nMore"]);
+        sync();
+        bob.dispatch(bob.state.tr.split(before(bob.state.doc, "Bravo")));
+        sync();
+        expect(blocks(alice.state.doc), "Alice reads Bob's split").toEqual([
+          ["paragraph", "Alpha Zed"],
+          ["paragraph", "More"],
+          ["paragraph", "Bravo"],
+        ]);
+        composeOnThePage(alice, "compositionend", "Zed\nMore");
+        // Waits for the repair, which runs in the `setTimeout` compositionend sets.
+        await endOfTask();
+        sync();
+        for (const words of ["Alpha Zed⏎More", "Alpha "]) {
+          for (const view of [alice, bob]) {
+            expect(blocks(view.state.doc)).toEqual([
+              ["paragraph", words],
+              ["paragraph", "Bravo"],
+            ]);
+          }
+          expect(alice.state.doc.toJSON()).toEqual(bob.state.doc.toJSON());
+          pressKey(alice, "Mod-z");
+          sync();
+        }
+      },
+      options
+    );
+  });
+}
+
+/** The updates of a composition at `caret`, through ProseMirror's own listeners, each carrying a
+ *  text of `texts`, which ProseMirror reads over the one before it (`readOver`); each text but the
+ *  last holds no line break. */
+function growAt(view: EditorView, caret: number, texts: readonly string[]): void {
+  let read = 0;
+  for (const text of texts) {
+    composeOnThePage(view, "compositionupdate", text);
+    readOver(view, caret, caret + read, text);
+    read = text.length;
+  }
+}
+
+/** Chromium starting the composition again, with no `compositionend` for the one it lost, once
+ *  ProseMirror has drawn again the blocks around it, through ProseMirror's own listeners: its
+ *  update carries `text`, which ProseMirror reads in at `at`, after what it read before. */
+function startedAgain(view: EditorView, text: string, at: number): void {
+  composeOnThePage(view, "compositionstart");
+  composeOnThePage(view, "compositionupdate", text);
+  readOver(view, at, at, text);
+}
+
+/**
+ * A composition before Bravo in `Alpha Bravo` that `grow` reads, after which the host inserts a
+ * callout at the caret through its handle (`insertTypedBlock`), as a host menu's Insert Callout
+ * does while the composition is open: the callout splits the paragraph right after the
+ * composition's reads. Chromium then starts the composition again in the paragraph after the
+ * callout, and its read puts all of `words` in there once more, as Chromium did in the measured
+ * runs, which left `Alpha Zeds`, the callout and `ZedstBravo`.
+ */
+function composeAroundACallout(
+  view: EditorView,
+  handle: ProofEditorHandle,
+  grow: (caret: number) => void,
+  words: string
+): void {
+  const caret = before(view.state.doc, "Bravo");
+  placeCaret(view, caret);
+  composeOnThePage(view, "compositionstart");
+  grow(caret);
+  expect(handle.insertTypedBlock("callout"), "the host inserts the callout").toBe(true);
+  expect(view.composing, "ProseMirror still composes").toBe(true);
+  startedAgain(view, words, before(view.state.doc, "Bravo"));
+}
+
+/** The compositions the callout splits, each as the reads `grow` makes before the callout and the
+ *  text Chromium commits after it: `Zed` and then `Zeds`; and `Zed`, `Zed\nMore` and then, once
+ *  Chromium starts the composition again, `Zed\nMores` after the `More` it read before, as the
+ *  measured runs read `Alpha Zed`, `MoreZed` and `MoresBravo`. */
+const CALLOUT_SHAPES = [
+  {
+    grow: (view: EditorView, caret: number) => growAt(view, caret, ["Zed", "Zeds"]),
+    name: "Zed",
+    words: "Zedst",
+  },
+  {
+    grow: (view: EditorView, caret: number) => {
+      growAt(view, caret, ["Zed", "Zed\nMore"]);
+      startedAgain(view, "Zed\nMores", before(view.state.doc, "More") + "More".length);
+    },
+    name: "Zed\\nMore",
+    words: "Zed\nMorest",
+  },
+] as const;
+
+/** How such a composition ends: with its `compositionend`; with the plain insert of its text and
+ *  no `compositionend` that Chromium sends for a composition it lost (`insertText`), whose edit the
+ *  plugin prevents, ending ProseMirror's composition itself; or with a `compositionend` of no
+ *  text, a cancel. */
+const CALLOUT_ENDS = [
+  [
+    "committed",
+    (view: EditorView, words: string) => composeOnThePage(view, "compositionend", words),
+  ],
+  [
+    "committed as a plain insert",
+    (view: EditorView, words: string) => {
+      expect(insertText(view, words).defaultPrevented, "the browser's edit is prevented").toBe(
+        true
+      );
+      expect(view.composing, "ProseMirror's composition has ended").toBe(false);
+    },
+  ],
+  ["cancelled", (view: EditorView) => composeOnThePage(view, "compositionend", "")],
+] as const;
+
+/** The documents a composition that `CALLOUT_ENDS` names `end` leaves around the callout, as
+ *  `outline` reads them: the one it ends with, then the one each Undo gives back, newest first. */
+function aroundTheCallout(end: string, words: string): string[][][] {
+  const alpha = ["paragraph", "Alpha "];
+  const callout = ["callout", ""];
+  const bravo = [alpha, callout, ["paragraph", "Bravo"]];
+  const undone = [["paragraph", "Alpha Bravo"]];
+  if (end === "cancelled") return [bravo, undone];
+  return [[alpha, callout, ["paragraph", `${words.replace("\n", "⏎")}Bravo`]], bravo, undone];
+}
+
+/** Presses Undo once for each document of `undone`, newest first, each giving back that document
+ *  (`outline`), with no step left after the last, and then Redo once for each, back up to `done`. */
+function undoesTo(
+  editor: MarksEditor,
+  undo: "local" | "shared",
+  done: string[][],
+  undone: readonly string[][][]
+): void {
+  const { depths, press, view } = editor;
+  expect(outline(view.state.doc)).toEqual(done);
+  for (const [index, back] of undone.entries()) {
+    press("Mod-z");
+    expect(outline(view.state.doc), `Undo ${index + 1}`).toEqual(back);
+  }
+  expect(undo === "shared" ? depths().yjs : depths().history, "no step is left").toBe(0);
+  for (const [index, forward] of [...undone.slice(0, -1).reverse(), done].entries()) {
+    press("Mod-Shift-z");
+    expect(outline(view.state.doc), `Redo ${index + 1}`).toEqual(forward);
+  }
+}
+
+// A host menu's Insert Callout can run while a composition is open, at its caret. The callout
+// splits the very paragraph the composition reads into, and Chromium starts the composition again
+// after the callout, where it writes the composed text once more. The repair takes back the
+// callout with the composition's reads and puts it in again over `Alpha Bravo`, at the caret, as
+// an Undo step of its own, and the composed text goes in after it, once, as the next one. The row
+// fails where the reads stay (`Alpha Zeds`, the callout, `ZedstBravo`, or Chromium's doubled
+// multiline reads), where one Undo takes back the callout with the text, or where the second Undo
+// leaves anything but `Alpha Bravo`.
+for (const undo of ["local", "shared"] as const) {
+  for (const { grow, name, words } of CALLOUT_SHAPES) {
+    for (const [end, finish] of CALLOUT_ENDS) {
+      test(`under ${undo} Undo, a composition of ${name} that Chromium starts again after the host inserts a callout at its caret, ${end}, keeps the callout and every composed character once, and Undo takes back the text, then the callout`, async () => {
+        await withMarksEditor(
+          insideAParagraph.seed,
+          async (editor) => {
+            const { handle, view } = editor;
+            composeAroundACallout(view, handle, (caret) => grow(view, caret), words);
+            finish(view, words);
+            // Waits for the repair, which runs in the `setTimeout` the end sets.
+            await endOfTask();
+            const [done, ...undone] = aroundTheCallout(end, words);
+            undoesTo(editor, undo, done, undone);
+          },
+          { blockSchema: serverBlockSchema, undo }
+        );
+      });
+    }
+  }
+}
+
+// The same compositions in one of two editors with shared Undo. The other editor reads the
+// composition's reads and the callout as they come, and the repair's writes and each Undo and
+// Redo through Yjs. The row fails where the editors end apart, or where Yjs's Undo of the callout
+// puts Bravo back into a paragraph the repair took out and loses it.
+for (const { grow, name, words } of CALLOUT_SHAPES) {
+  for (const [end, finish] of CALLOUT_ENDS) {
+    test(`under shared Undo in two editors, a composition of ${name} that Chromium starts again after the host inserts a callout at its caret, ${end}, leaves both editors one document, and each Undo and Redo gives it to both`, async () => {
+      await withTwoEditors(
+        insideAParagraph.seed,
+        async ({ alice, aliceHandle, bob, sync }) => {
+          composeAroundACallout(alice, aliceHandle, (caret) => grow(alice, caret), words);
+          sync();
+          finish(alice, words);
+          // Waits for the repair, which runs in the `setTimeout` the end sets.
+          await endOfTask();
+          sync();
+          const [done, ...undone] = aroundTheCallout(end, words);
+          const both = (read: string[][], what: string) => {
+            for (const view of [alice, bob]) expect(outline(view.state.doc), what).toEqual(read);
+            expect(alice.state.doc.toJSON()).toEqual(bob.state.doc.toJSON());
+          };
+          both(done, "the repaired document");
+          for (const [index, back] of undone.entries()) {
+            pressKey(alice, "Mod-z");
+            sync();
+            both(back, `Undo ${index + 1}`);
+          }
+          for (const [index, forward] of [...undone.slice(0, -1).reverse(), done].entries()) {
+            pressKey(alice, "Mod-Shift-z");
+            sync();
+            both(forward, `Redo ${index + 1}`);
+          }
+        },
+        { ...SHARED_UNDO, blockSchema: serverBlockSchema }
+      );
+    });
+  }
+}
+
+// A composition Chromium starts again after the host's callout commits a text of one line, which
+// the repair puts in after the callout. Its end runs the input rules as the end of a composition
+// does (the patch of `@milkdown/prose`): a rule applies only where its match covers all of the
+// composed text, so `**Zed**` gives a bold `Zed` once and `x **Zed**` stays as it came, and the
+// rule's change goes with the text in one Undo step. The row fails where the repair runs no rule
+// (a literal `**Zed**`), where a rule's match covering less than the text applies, where the
+// rule's change is an Undo step of its own, or where the reads stay beside the text.
+for (const undo of ["local", "shared"] as const) {
+  for (const [words, kept, bold] of [
+    ["**Zed**", "Zed", true],
+    ["x **Zed**", "x **Zed**", false],
+  ] as const) {
+    test(`under ${undo} Undo, a composition of ${JSON.stringify(words)} that Chromium starts again after the host inserts a callout at its caret runs a rule only where its match covers all of the composed text, and one Undo takes back the text with the rule's change`, async () => {
+      await withMarksEditor(
+        insideAParagraph.seed,
+        async (editor) => {
+          const { handle, view } = editor;
+          const grown = [words.slice(0, -3), words.slice(0, -2)];
+          composeAroundACallout(view, handle, (caret) => growAt(view, caret, grown), words);
+          composeOnThePage(view, "compositionend", words);
+          // Waits for the repair, and for the rules' run the end sets, each in a `setTimeout`.
+          await endOfTask();
+          await endOfTask();
+          const zed = before(view.state.doc, "Zed");
+          const marks = marksBetween(view.state.doc, zed, zed + 3);
+          expect(
+            marks.some((read) => read.includes("strong")),
+            "Zed is bold"
+          ).toBe(bold);
+          const [, ...undone] = aroundTheCallout("committed", words);
+          const done = [
+            ["paragraph", "Alpha "],
+            ["callout", ""],
+            ["paragraph", `${kept}Bravo`],
+          ];
+          undoesTo(editor, undo, done, undone);
+        },
+        { blockSchema: serverBlockSchema, undo }
+      );
+    });
+  }
+}
+
+/** The address of the reference `Keyboard alpha`, which a pick of it links its mention to. */
+const KEYBOARD = "dispatch://agent/keyboard-alpha";
+
+/** The pick of the reference `Keyboard alpha` from Dispatch's picker, which the host writes
+ *  through its handle (`insertReference`) for the query the last `@` of the caret's block opens,
+ *  read from the block's text up to the caret, as the picker reads it from the text the editor
+ *  reports (`ReferencePickerCaret`). */
+function pickKeyboard(view: EditorView, handle: ProofEditorHandle): void {
+  const { $head } = view.state.selection;
+  const text = $head.parent.textBetween(0, $head.parentOffset, undefined, "\uFFFC");
+  const pick = {
+    end: text.length,
+    href: KEYBOARD,
+    start: text.lastIndexOf("@"),
+    text: "@Keyboard alpha",
+    trigger: "@",
+  };
+  expect(handle.insertReference(pick), "the host writes the pick").toBe(true);
+}
+
+/** Each text of `doc` under a link, in order, with the address it links to. */
+function links(doc: Node): string[] {
+  const found: string[] = [];
+  doc.descendants((node) => {
+    const link = node.marks.find((mark) => mark.type.name === "link");
+    if (node.isText && link) found.push(`${node.text} -> ${link.attrs.href}`);
+    return true;
+  });
+  return found;
+}
+
+/**
+ * The compositions a pick from the reference picker ends, each before Bravo in `Alpha Bravo`,
+ * through ProseMirror's own listeners: `compose` makes the composition's reads at `caret`; `query`
+ * is the paragraph with the composed query, which the Undo of the pick gives back, and `before` the
+ * paragraph each later Undo gives back, newest first. One line composed whole, and the query after
+ * an `@` typed before the composition, with a pause or right before it, need no repair: the `@`
+ * keeps an Undo step of its own below the composition's, even where prosemirror-history joined
+ * the composition's first read to it. `Zed\n @Keyboard` set once, and set in steps, where Chromium
+ * starts the composition again and reads it in after the ` @Key` it read before, as in the
+ * measured runs (` @KeyZed`, ` @KeyboardBravo`), are repaired (`multiline`).
+ */
+const PICKED_SHAPES = [
+  {
+    before: ["Alpha Bravo"],
+    compose: (view: EditorView, caret: number) => {
+      composeOnThePage(view, "compositionstart");
+      growAt(view, caret, ["@Keyboard"]);
+    },
+    multiline: false,
+    name: "@Keyboard",
+    query: "Alpha @KeyboardBravo",
+  },
+  {
+    before: ["Alpha @Bravo", "Alpha Bravo"],
+    compose: (view: EditorView, caret: number) => {
+      typeKeys(view, caret, "@");
+      separateUndoStep(view);
+      composeOnThePage(view, "compositionstart");
+      growAt(view, caret + 1, ["Keyb", "Keyboard"]);
+    },
+    multiline: false,
+    name: "Keyboard after a typed @ and a pause",
+    query: "Alpha @KeyboardBravo",
+  },
+  {
+    before: ["Alpha @Bravo", "Alpha Bravo"],
+    compose: (view: EditorView, caret: number) => {
+      typeKeys(view, caret, "@");
+      composeOnThePage(view, "compositionstart");
+      growAt(view, caret + 1, ["Keyb", "Keyboard"]);
+    },
+    multiline: false,
+    name: "Keyboard right after a typed @",
+    query: "Alpha @KeyboardBravo",
+  },
+  {
+    before: ["Alpha Bravo"],
+    compose: (view: EditorView, caret: number) => {
+      composeOnThePage(view, "compositionstart");
+      growAt(view, caret, ["Zed\n @Keyboard"]);
+    },
+    multiline: true,
+    name: "Zed\\n @Keyboard set once",
+    query: "Alpha Zed⏎ @KeyboardBravo",
+  },
+  {
+    before: ["Alpha Bravo"],
+    compose: (view: EditorView, caret: number) => {
+      composeOnThePage(view, "compositionstart");
+      growAt(view, caret, ["Zed", "Zed\n @Key"]);
+      startedAgain(view, "Zed\n @Keyboard", before(view.state.doc, "Bravo"));
+    },
+    multiline: true,
+    name: "Zed\\n @Keyboard set in steps",
+    query: "Alpha Zed⏎ @KeyboardBravo",
+  },
+] as const;
+
+/** The compositions of `PICKED_SHAPES` the repair takes back. */
+const MULTILINE_PICKS = PICKED_SHAPES.filter(({ multiline }) => multiline);
+
+/** What follows a pick: no key; the key x typed right after it, within the capture window of
+ *  either history, which joins the pick's Undo step as it joins a pick of typed words; or x typed
+ *  after a pause past that window, which is an Undo step of its own. */
+const AFTER_THE_PICK = [
+  ["with no key after it", null],
+  ["with x typed right after it", false],
+  ["with x typed after a pause", true],
+] as const;
+
+/**
+ * Composes `shape` before Bravo in `view`, whose document holds `seed` and then `Charlie`, picks
+ * Keyboard alpha while ProseMirror composes (`pickKeyboard`), and types what `paused` says
+ * (`AFTER_THE_PICK`). Checks the document right after the pick: ProseMirror composes no more, the
+ * mention stands linked in place of the query, the caret is right after it and no link mark goes
+ * on to what is typed next. Answers the paragraph of the composition after all of it, and the
+ * paragraph each Undo gives back, newest first, each with `tail` after Bravo.
+ */
+function composeAndPick(
+  view: EditorView,
+  handle: ProofEditorHandle,
+  shape: (typeof PICKED_SHAPES)[number],
+  paused: boolean | null,
+  tail = ""
+): { done: string; undone: string[] } {
+  const caret = before(view.state.doc, "Bravo");
+  placeCaret(view, caret);
+  shape.compose(view, caret);
+  expect(view.composing, "ProseMirror composes the query").toBe(true);
+  pickKeyboard(view, handle);
+  expect(view.composing, "the pick ended ProseMirror's composition").toBe(false);
+  const picked = `${shape.query.replace("@KeyboardBravo", "@Keyboard alphaBravo")}${tail}`;
+  expect(blocks(view.state.doc)).toEqual([
+    ["paragraph", picked],
+    ["paragraph", "Charlie"],
+  ]);
+  const mention = [`@Keyboard alpha -> ${KEYBOARD}`];
+  expect(links(view.state.doc), "the mention stands linked").toEqual(mention);
+  const after = before(view.state.doc, "@Keyboard alpha") + "@Keyboard alpha".length;
+  expect(view.state.selection.head, "the caret is right after the mention").toBe(after);
+  const stored = view.state.storedMarks ?? [];
+  expect(
+    stored.map((mark) => mark.type.name),
+    "no link goes on"
+  ).not.toContain("link");
+  const undone = [`${shape.query}${tail}`, ...shape.before.map((words) => `${words}${tail}`)];
+  if (paused === null) return { done: picked, undone };
+  if (paused) separateUndoStep(view);
+  expect(typeOnThePage(view, "x").defaultPrevented, "the browser puts the key in").toBe(false);
+  expect(links(view.state.doc), "x stands outside the link").toEqual(mention);
+  const done = picked.replace("alpha", "alphax");
+  return { done, undone: paused ? [picked, ...undone] : undone };
+}
+
+/** `words` as the paragraph `outline` reads, with the paragraph `Charlie` after it. */
+function withCharlie(words: string): string[][] {
+  return [
+    ["paragraph", words],
+    ["paragraph", "Charlie"],
+  ];
+}
+
+// A pick from the reference picker can land while the query is still composed: the pick's
+// stored marks end ProseMirror's composition inside its dispatch, with no `compositionend`. The
+// composition ends as the host's write returns. One line composed whole, or after a typed `@`,
+// needs no repair; a multiline query, or one Chromium started again, is repaired with the text of
+// its last update, and the pick goes in again over it. Either way the composition is one Undo step
+// below the pick's, which stays open for x typed right after it: the first Undo takes back the
+// pick, with that x, and gives back the composed query, and the next one the composition. The row
+// fails where the reads stay (`Alpha Zed`, ` @KeyZed`, the mention after them), where Undo takes
+// back the composition before the pick, which leaves the query behind, or where x goes into a step
+// of its own right after the pick, or into the pick's after a pause.
+for (const undo of ["local", "shared"] as const) {
+  for (const shape of PICKED_SHAPES) {
+    for (const [key, paused] of AFTER_THE_PICK) {
+      test(`under ${undo} Undo, a pick of Keyboard alpha from the reference picker while ${shape.name} is composed, ${key}, ends the composition with the mention in place of the query, and Undo takes back the pick, then the composition`, async () => {
+        await withMarksEditor(
+          TWO_PARAGRAPHS,
+          async (editor) => {
+            const { handle, view } = editor;
+            const { done, undone } = composeAndPick(view, handle, shape, paused);
+            undoesTo(editor, undo, withCharlie(done), undone.map(withCharlie));
+          },
+          { undo }
+        );
+      });
+    }
+  }
+}
+
+// Kilo, typed at the end of Bravo's paragraph before the composition, keeps its own Undo step
+// below the composition's, which the repair of a multiline query folds its reads and the pick's
+// first write away from. The row fails where the repair takes Kilo with the reads, or joins the
+// pick or the composition to Kilo's step.
+for (const undo of ["local", "shared"] as const) {
+  for (const shape of MULTILINE_PICKS) {
+    test(`under ${undo} Undo, a pick of Keyboard alpha while ${shape.name} is composed after Kilo is typed, with x typed right after it, keeps Kilo's step below the composition's`, async () => {
+      await withMarksEditor(
+        TWO_PARAGRAPHS,
+        async (editor) => {
+          const { handle, view } = editor;
+          typeKeys(view, before(view.state.doc, "Bravo") + "Bravo".length, "Kilo");
+          const { done, undone } = composeAndPick(view, handle, shape, false, "Kilo");
+          const all = [...undone, "Alpha Bravo"];
+          undoesTo(editor, undo, withCharlie(done), all.map(withCharlie));
+        },
+        { undo }
+      );
+    });
+  }
+}
+
+// The same multiline picks, Kilo typed first and x right after, in one of two editors with shared
+// Undo, the other reading the composition's reads and each write through Yjs. The row fails where
+// the editors end apart after the pick, after x, or after an Undo or Redo.
+for (const shape of MULTILINE_PICKS) {
+  test(`under shared Undo in two editors, a pick of Keyboard alpha while ${shape.name} is composed after Kilo is typed, with x typed right after it, leaves both editors one document, and each Undo and Redo gives it to both`, async () => {
+    await withTwoEditors(
+      TWO_PARAGRAPHS,
+      async ({ alice, aliceHandle, bob, sync }) => {
+        typeKeys(alice, before(alice.state.doc, "Bravo") + "Bravo".length, "Kilo");
+        sync();
+        const { done, undone } = composeAndPick(alice, aliceHandle, shape, false, "Kilo");
+        sync();
+        const both = (words: string, what: string) => {
+          for (const view of [alice, bob]) {
+            expect(outline(view.state.doc), what).toEqual(withCharlie(words));
+          }
+          expect(alice.state.doc.toJSON()).toEqual(bob.state.doc.toJSON());
+        };
+        both(done, "after x");
+        expect(links(bob.state.doc), "the other editor holds the mention").toEqual([
+          `@Keyboard alpha -> ${KEYBOARD}`,
+        ]);
+        const all = [...undone, "Alpha Bravo"];
+        for (const [index, words] of all.entries()) {
+          pressKey(alice, "Mod-z");
+          sync();
+          both(words, `Undo ${index + 1}`);
+        }
+        for (const [index, words] of [...all.slice(0, -1).reverse(), done].entries()) {
+          pressKey(alice, "Mod-Shift-z");
+          sync();
+          both(words, `Redo ${index + 1}`);
+        }
+      },
+      SHARED_UNDO
     );
   });
 }
