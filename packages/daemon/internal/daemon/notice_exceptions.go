@@ -378,9 +378,9 @@ func (r *outbox) noReaderRecordEnded(ctx context.Context, issue string, observed
 
 // noticePublished is the one line a notice the listener took writes: its kind, its issue, its row
 // and the architect claim it reached, for a catch-up the generation it states, the launch it was
-// written for and how many issues it lists, and for a close-wait notice the phase of its issue the
-// delivery read and the moment of that read (read). It is written on the attempt that
-// publishes, so once per publish: a row that waited or failed before writes nothing for those
+// written for and how many issues it lists, and for a close-wait notice the phase and the status
+// of its issue the delivery read and the moment of that read (read). It is written on the attempt
+// that publishes, so once per publish: a row that waited or failed before writes nothing for those
 // attempts, and a copy a re-hold queues is a row of its own, which writes its own line when it
 // publishes. It is how the daemon's log shows which architect each notice reached, a
 // sub-architect's catch-up at its launch among them.

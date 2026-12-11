@@ -1,13 +1,15 @@
 kind: Fixed
 body: |-
-    The daemon now drops a `close-wait-standing` or `close-wait-no-result` notice whose issue is no
-    longer in verifying when its delivery runs: it publishes nothing, finishes the outbox row with
-    one line, `outbox notice finished without publishing: its issue left verifying`, and does not
-    wake the architect the notice would go to. Such a notice whose issue is in verifying publishes
-    as before. That line, and the `outbox notice published` line of these two kinds, name the phase
-    of the issue that the delivery read (`phase`) and the time of that read (`phase_read_at`).
-    Before, a notice that waited while its architect's pod came back told the architect that an
-    issue already closed still waited in verifying.
+    The daemon now judges a close-wait notice on its issue as its delivery reads it. It drops a
+    `close-wait-standing` notice once its issue is not in verifying. It drops a
+    `close-wait-no-result` notice once its issue has left the workflow, and publishes it while
+    the issue is in the workflow, an open next change included. A dropped notice publishes
+    nothing and does not wake the architect it would go to, and the outbox row finishes with one
+    line, `outbox notice finished without publishing: its issue left verifying`. That line, and
+    the `outbox notice published` line of these two kinds, name the phase of the issue (`phase`)
+    and its status in the daemon's record (`status`) that the delivery read, and the time of that
+    read (`phase_read_at`). Before, a notice that waited while its architect's pod came back told
+    the architect that a closed issue still waited.
 time: 2026-12-11T14:56:52Z
 custom:
     Issue: close-wait-left-verifying

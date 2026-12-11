@@ -2618,8 +2618,8 @@ func (r *outbox) wakeRan(row record.OutboxRow, notice record.Notice) {
 
 // deliverNotice is the notice executor's own work: routing the notice, publishing it, and settling
 // what a catch-up that will never publish named. Its endings are notice's to read. A close-wait
-// notice whose issue left verifying finishes with nothing published, before anything wakes its
-// architect (closeWaitNotice).
+// notice no longer true of its issue (closeWaitRead.holds) finishes with nothing published, before
+// anything wakes its architect.
 //
 // A changes request the person's approval followed finishes first, with nothing published and
 // one line that names the approved version (stillOwed's changesSuperseded): the workflow
@@ -2759,15 +2759,17 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			return fmt.Errorf("read the text of the task of %s's owner-step: %w", row.Issue, err)
 		}
 	}
-	// A close-wait notice says its issue stays open in verifying (closeWaitNotice). A row waits
-	// here while its architect's pod is released or relaunching, and a re-held copy comes through
-	// here too, so every attempt asks again, of the phase the read that routed it holds
-	// (treeSnapshot.phaseRead). An issue that left verifying, closed or taken into a next change,
-	// makes the notice false, so it finishes with one line before anything wakes its architect,
-	// and ends no record (noReaderNoticeEnded): a close-wait notice is never the notice of a pod
-	// no path can read. An issue that left and came back is in verifying again, and the notice is
-	// true of it again.
-	if read := tree.phaseRead; read != nil && read.phase != phase.Verifying {
+	// A close-wait notice is true only while its issue stands where the notice says
+	// (closeWaitRead.holds): a close-wait-standing notice while its issue is in verifying, a
+	// close-wait-no-result notice while its issue is in the workflow (record.InWorkflow), an open
+	// next change included. A row waits here while its architect's pod is released or
+	// relaunching, and a re-held copy comes through here too, so every attempt asks again, of the
+	// issue as the read that routed it holds it (treeSnapshot.phaseRead). A notice no longer true
+	// of its issue finishes with one line before anything wakes its architect, and ends no record
+	// (noReaderNoticeEnded): a close-wait notice is never the notice of a pod no path can read. An
+	// issue that left and came back stands where the notice says again, and the notice is true of
+	// it again.
+	if read := tree.phaseRead; read != nil && !read.holds(payload.Kind) {
 		r.log.Info("outbox notice finished without publishing: its issue left verifying",
 			append([]any{"row", row.ID, "kind", payload.Kind, "issue", row.Issue}, read.fields()...)...)
 		return nil
