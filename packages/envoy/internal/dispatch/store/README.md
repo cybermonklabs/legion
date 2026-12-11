@@ -128,8 +128,8 @@ See the headers of migrations [`0113`](migrations/0113_repo_projects_default_and
 The author must check compatibility; the `twobuild` tests in `cmd/dispatch` boot and exercise the previous release on the migrated schema.
 During a roll the old build's connections may still hold locks that the new build needs, so `pgmigrate.LockTimeout` can fail a boot that would succeed against an idle database after `Recreate` stopped the old pods.
 The wait for a concurrent build or its leftover drop instead uses `pgmigrate.IndexBuildLockTimeout`, which allows for long-running serving queries such as those bounded by `api.SearchStatementBound`.
-A series of waits and retries can still outlast the app's startup probe in `infra/gcp/dispatch_kube.go`, so the kubelet can restart the pod before migration finishes.
-The runner does not enforce the Deployment's progress deadline.
+A series of waits and retries can still outlast the app's startup probe in [`infra/gcp/dispatch_kube.go`](../../../infra/gcp/dispatch_kube.go), so the kubelet can restart the pod before migration finishes.
+The Deployment's progress deadline reports a failed rollout but does not itself cancel a build or drop.
 
 Runs of the command bar are [interaction nodes](../../../../../docs/site/src/content/docs/dispatch/server/answering-a-question.md) with `going_requests` and `going_events` projections.
 The [backfill guide](../../../../../docs/site/src/content/docs/dispatch/server/backfills.md) describes their recovery across releases; each expanding migration describes its own schema and rollback in its header.
