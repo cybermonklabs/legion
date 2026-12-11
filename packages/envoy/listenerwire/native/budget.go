@@ -1,0 +1,248 @@
+package native
+
+import (
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"time"
+	"unicode/utf8"
+)
+
+// The byte budget of each stage a native message passes through, as functions of the source
+// limit: ENVOY_NOTIFICATIONS' max_msg_size, the largest source it admits, header block and
+// body together. The constants these read (CopyHeaderMaxBytes, RepublishHeaderGrowthBytes,
+// ServiceFrameHeaderMaxBytes, StoredReadPageMetadataMaxBytes) are computed in
+// packages/contracts/src/envoy-native-frames.ts, whose doc comments give each derivation, and
+// generated into this package; fixtures/envoy-native/budgets.json holds them and these functions'
+// values for both languages. Every header block they bound stays under JetStreamHeaderMaxBytes for
+// every admitted source, whatever that source's own header block holds, since no builder copies
+// it.
+
+func checkSourceLimit(sourceLimit int64) error {
+	if sourceLimit < 1 || sourceLimit > JSONSequenceMax {
+		return fmt.Errorf("native: source limit %d is not a positive byte count", sourceLimit)
+	}
+	return nil
+}
+
+// MailboxMaxMsgSize is ENVOY_MAILBOXES' max_msg_size for the source limit: a copy is its rebuilt
+// header block, at most CopyHeaderMaxBytes, and the source's body, which the source limit bounds.
+func MailboxMaxMsgSize(sourceLimit int64) (int64, error) {
+	if err := checkSourceLimit(sourceLimit); err != nil {
+		return 0, err
+	}
+	return CopyHeaderMaxBytes + sourceLimit, nil
+}
+
+// RepublishedFrameMaxBytes is the largest message NATS republishes from ENVOY_MAILBOXES: a
+// session copy at the mailbox limit and the five headers NATS adds, at most
+// RepublishHeaderGrowthBytes.
+func RepublishedFrameMaxBytes(sourceLimit int64) (int64, error) {
+	size, err := MailboxMaxMsgSize(sourceLimit)
+	return size + RepublishHeaderGrowthBytes, err
+}
+
+// ServiceFrameMaxBytes is the largest service frame: its header block at
+// ServiceFrameHeaderMaxBytes and the stored copy's body, which the source limit bounds.
+func ServiceFrameMaxBytes(sourceLimit int64) (int64, error) {
+	if err := checkSourceLimit(sourceLimit); err != nil {
+		return 0, err
+	}
+	return ServiceFrameHeaderMaxBytes + sourceLimit, nil
+}
+
+// StoredReadItem is one message of a stored-read page.
+type StoredReadItem struct {
+	Seq      uint64
+	Subject  string
+	StoredAt time.Time
+	// Envelope is the stored envelope's bytes, which the page carries as standard base64 with
+	// padding.
+	Envelope []byte
+}
+
+// StoredReadPage is one stored-read answer.
+type StoredReadPage struct {
+	StreamID   string
+	Messages   []StoredReadItem
+	NextSeq    uint64
+	Gap        *CatchupGap
+	BoundEnded bool
+}
+
+const lowerHex = "0123456789abcdef"
+
+// appendJSONString appends s as ECMAScript's JSON.stringify writes a string: '"' and '\' escaped,
+// the short escapes for backspace, form feed, line feed, carriage return and tab, every other byte
+// below 0x20 as \u00xx, and nothing else escaped, so at most six bytes stand for one byte of s.
+// encoding/json escapes more ('<', '>', '&', U+2028 and U+2029), so it is not used.
+func appendJSONString(out []byte, s string) ([]byte, error) {
+	if !utf8.ValidString(s) {
+		return nil, errors.New("native: a JSON string is not valid UTF-8")
+	}
+	out = append(out, '"')
+	for i := range len(s) {
+		switch c := s[i]; c {
+		case '"', '\\':
+			out = append(out, '\\', c)
+		case '\b':
+			out = append(out, '\\', 'b')
+		case '\f':
+			out = append(out, '\\', 'f')
+		case '\n':
+			out = append(out, '\\', 'n')
+		case '\r':
+			out = append(out, '\\', 'r')
+		case '\t':
+			out = append(out, '\\', 't')
+		default:
+			if c < 0x20 {
+				out = append(out, '\\', 'u', '0', '0', lowerHex[c>>4], lowerHex[c&0xf])
+			} else {
+				out = append(out, c)
+			}
+		}
+	}
+	return append(out, '"'), nil
+}
+
+func appendJSONSequence(out []byte, seq uint64) ([]byte, error) {
+	if seq > JSONSequenceMax {
+		return nil, fmt.Errorf("native: %d is above the largest sequence a JSON body carries", seq)
+	}
+	return strconv.AppendUint(out, seq, 10), nil
+}
+
+func appendStoredReadItem(out []byte, item StoredReadItem) ([]byte, error) {
+	stamp, err := FormatNatsTimeStamp(item.StoredAt)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, `{"seq":`...)
+	if out, err = appendJSONSequence(out, item.Seq); err != nil {
+		return nil, err
+	}
+	out = append(out, `,"subject":`...)
+	if out, err = appendJSONString(out, item.Subject); err != nil {
+		return nil, err
+	}
+	out = append(out, `,"stored_at":"`...)
+	out = append(out, stamp...)
+	out = append(out, `","envelope":"`...)
+	out = base64.StdEncoding.AppendEncode(out, item.Envelope)
+	return append(out, `"}`...), nil
+}
+
+// EncodeStoredReadPage is the JSON text of a stored-read page, fields in this order: stream_id,
+// messages (each with seq, subject, stored_at in Nats-Time-Stamp's form and envelope, the stored
+// envelope in standard base64), next_seq, gap (null or {kind, first_seq}), bound_ended and
+// max_wait_ms StoredReadMaxWaitMs. The answer is published with no header block, so NATS counts
+// this payload alone against its message limit.
+func EncodeStoredReadPage(page StoredReadPage) ([]byte, error) {
+	if !ValidStreamID(page.StreamID) {
+		return nil, errors.New("native: the page's stream id is no stream id")
+	}
+	if len(page.Messages) > StoredReadPageMaxItems {
+		return nil, fmt.Errorf("native: a page holds at most %d messages", StoredReadPageMaxItems)
+	}
+	out, err := appendJSONString([]byte(`{"stream_id":`), page.StreamID)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, `,"messages":[`...)
+	for i, item := range page.Messages {
+		if i > 0 {
+			out = append(out, ',')
+		}
+		if out, err = appendStoredReadItem(out, item); err != nil {
+			return nil, err
+		}
+	}
+	out = append(out, `],"next_seq":`...)
+	if out, err = appendJSONSequence(out, page.NextSeq); err != nil {
+		return nil, err
+	}
+	out = append(out, `,"gap":`...)
+	if page.Gap == nil {
+		out = append(out, "null"...)
+	} else {
+		if !slices.Contains(catchupGapKinds, page.Gap.Kind) {
+			return nil, fmt.Errorf("native: %q is no catch-up gap kind", page.Gap.Kind)
+		}
+		out = append(out, `{"kind":`...)
+		if out, err = appendJSONString(out, page.Gap.Kind); err != nil {
+			return nil, err
+		}
+		out = append(out, `,"first_seq":`...)
+		if out, err = appendJSONSequence(out, page.Gap.FirstSeq); err != nil {
+			return nil, err
+		}
+		out = append(out, '}')
+	}
+	out = append(out, `,"bound_ended":`...)
+	out = strconv.AppendBool(out, page.BoundEnded)
+	out = append(out, `,"max_wait_ms":`...)
+	out = strconv.AppendInt(out, StoredReadMaxWaitMs, 10)
+	return append(out, '}'), nil
+}
+
+// StoredReadItemBytes is the encoded bytes item takes in a page, before the comma between it and
+// the next.
+func StoredReadItemBytes(item StoredReadItem) (int64, error) {
+	encoded, err := appendStoredReadItem(nil, item)
+	return int64(len(encoded)), err
+}
+
+// StoredReadItemMaxBytes is the most bytes one item of a page takes for a stored envelope of
+// envelopeBytes bytes, computed from the codec: seq at JSONSequenceMax's digits; subject at
+// SubjectMaxBytes with every byte at its longest JSON escape, six bytes (\u00xx); stored_at at 30
+// characters; and the envelope's base64, four characters for every three bytes or part of three.
+func StoredReadItemMaxBytes(envelopeBytes int64) (int64, error) {
+	if envelopeBytes < 0 || envelopeBytes > JSONSequenceMax {
+		return 0, fmt.Errorf("native: %d is not a byte count", envelopeBytes)
+	}
+	const shape = `{"seq":,"subject":"","stored_at":"","envelope":""}`
+	digits := len(strconv.FormatInt(JSONSequenceMax, 10))
+	stamp := len("2006-01-02T15:04:05.999999999Z")
+	return int64(len(shape)+digits+6*SubjectMaxBytes+stamp) + 4*((envelopeBytes+2)/3), nil
+}
+
+// StoredReadPageBudgetBytes is the page budget for the source limit: page metadata at
+// StoredReadPageMetadataMaxBytes and one item holding a source of the largest admitted size, so
+// every page the budget allows fits one such source. The deployed reply limit is at least this.
+func StoredReadPageBudgetBytes(sourceLimit int64) (int64, error) {
+	if err := checkSourceLimit(sourceLimit); err != nil {
+		return 0, err
+	}
+	item, err := StoredReadItemMaxBytes(sourceLimit)
+	return StoredReadPageMetadataMaxBytes + item, err
+}
+
+// StoredReadPageTake is how many of the next items, whose encoded sizes are itemBytes in stored
+// order, a page of budgetBytes takes: it stops before the item that would carry the page past the
+// budget, with the metadata counted at its longest and a comma between items, and at maxItems (at
+// most StoredReadPageMaxItems). The service then answers next_seq at the first item it left.
+func StoredReadPageTake(itemBytes []int64, budgetBytes int64, maxItems int) (int, error) {
+	if maxItems < 1 || maxItems > StoredReadPageMaxItems {
+		return 0, fmt.Errorf("native: max %d is not from 1 to %d", maxItems, StoredReadPageMaxItems)
+	}
+	used := int64(StoredReadPageMetadataMaxBytes)
+	taken := 0
+	for _, size := range itemBytes {
+		if taken == maxItems {
+			break
+		}
+		next := used + size
+		if taken > 0 {
+			next++
+		}
+		if next > budgetBytes {
+			break
+		}
+		used = next
+		taken++
+	}
+	return taken, nil
+}
