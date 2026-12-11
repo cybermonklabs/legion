@@ -1,5 +1,7 @@
-export interface MessageRow { session_id: string; tool_call_id: string | null; role: string; kind: string; text: string; ts?: string | null }
-export interface CallRow { session_id: string; call_id: string; is_error: boolean | null; exit_code: number | null; command: string | null; tool: string | null; started_at: string | null; duration_s: number | null }
+import type { Message } from '../ledger/turns';
+export interface MessageRow { session_id: string; tool_call_id: string | null; role: string; kind: string; text: string; ts: string | null }
+export interface CallRow { session_id: string; call_id: string; is_error: boolean | null; exit_code: number | null; command: string | null; tool: string | null; started_at: string | null; ended_at: string | null; duration_s: number | null }
+export type ParsedCall = CallRow & {error_sig:string | null};
 
 export function callsFromRows(calls: readonly CallRow[], messages: readonly MessageRow[]) {
   const results = new Map(messages.filter(m => m.role === 'toolResult' && m.kind === 'tool_result').map(m => [m.tool_call_id, m.text]));
@@ -9,6 +11,16 @@ export function callsFromRows(calls: readonly CallRow[], messages: readonly Mess
     const error_sig = failed && firstLine ? firstLine.replace(/\b[0-9a-f]{6,}\b/gi, '').replace(/\d+/g, '').replace(/\s+/g, ' ').trim() : null;
     return { ...call, error_sig: error_sig || null };
   });
+}
+
+export function groupTranscripts(messages:readonly MessageRow[],calls:readonly CallRow[]) {
+  const ids=new Set([...messages.map(row => row.session_id),...calls.map(row => row.session_id)]);
+  const result=new Map<string,{messages:MessageRow[];calls:ParsedCall[]}>();
+  for (const id of ids) {
+    const sessionMessages=messages.filter(row => row.session_id === id);
+    result.set(id,{messages:sessionMessages,calls:callsFromRows(calls.filter(row => row.session_id === id),sessionMessages)});
+  }
+  return result;
 }
 async function query<T>(sql: string): Promise<T[]> {
   const proc = Bun.spawn(['tq', 'sql', `${sql} FORMAT JSONEachRow`], {stdout:'pipe',stderr:'pipe'});
@@ -20,15 +32,26 @@ function safeSession(session: string): string {
   if (!/^[a-zA-Z0-9-]+$/.test(session)) throw new Error('invalid session id');
   return session;
 }
-export async function readTurns(session: string): Promise<MessageRow[]> {
-  return query<MessageRow>(`SELECT * FROM messages WHERE session_id = '${safeSession(session)}' ORDER BY ts, seq`);
+export async function readTurns(session: string): Promise<Message[]> {
+  return query<Message>(`SELECT session_id, ts, role, kind FROM messages WHERE session_id = '${safeSession(session)}' AND kind != 'file' ORDER BY ts, seq`);
 }
 export async function readCalls(session: string, since: Date) {
   const id = safeSession(session);
   const timestamp = since.toISOString();
   const [calls, messages] = await Promise.all([
     query<CallRow>(`SELECT * FROM calls WHERE session_id = '${id}' AND started_at >= parseDateTime64BestEffort('${timestamp}') ORDER BY started_at`),
-    query<MessageRow>(`SELECT * FROM messages WHERE session_id = '${id}' AND role = 'toolResult' AND kind = 'tool_result' AND ts >= parseDateTime64BestEffort('${timestamp}')`),
+    query<MessageRow>(`SELECT session_id,tool_call_id,role,kind,splitByChar('\\n',text)[1] AS text FROM messages WHERE session_id = '${id}' AND role = 'toolResult' AND kind = 'tool_result' AND ts >= parseDateTime64BestEffort('${timestamp}')`),
   ]);
   return callsFromRows(calls,messages);
+}
+
+export async function readSessionBatch(sessions:readonly string[],since:Date) {
+  if (!sessions.length) return new Map<string,{messages:MessageRow[];calls:ParsedCall[]}>();
+  const ids=sessions.map(session => `'${safeSession(session)}'`).join(',');
+  const timestamp=since.toISOString();
+  const [messages,calls]=await Promise.all([
+    query<MessageRow>(`SELECT session_id,ts,role,kind,tool_call_id,if(role='toolResult' AND kind='tool_result',splitByChar('\\n',text)[1],'') AS text FROM messages WHERE session_id IN (${ids}) AND kind != 'file' AND ts >= parseDateTime64BestEffort('${timestamp}') ORDER BY session_id,ts,seq`),
+    query<CallRow>(`SELECT * FROM calls WHERE session_id IN (${ids}) AND started_at >= parseDateTime64BestEffort('${timestamp}') ORDER BY session_id,started_at`),
+  ]);
+  return groupTranscripts(messages,calls);
 }

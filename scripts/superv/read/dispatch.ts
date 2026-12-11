@@ -9,6 +9,11 @@ export interface Event {
 }
 export interface Step { id: string; task: string; step: number; role: string; returned_to: number | null; [key: string]: unknown }
 interface StepsResponse { issue: string; tasks: { steps: Step[] }[] }
+export interface AskRecord { id:string; created_at:string; asked_of:string | null; answer:{at:string} | null; resolution:{at:string} | null }
+export function asksFromResponse(issue: string, asks: readonly AskRecord[]) {
+  return asks.map(ask => ({issue,id:ask.id,opened_at:ask.created_at,answered_at:ask.answer?.at ?? ask.resolution?.at ?? null,asked_of:ask.asked_of ?? null}));
+}
+
 
 export function stepsFromResponse(response: StepsResponse): Step[] {
   return response.tasks.flatMap(task => task.steps);
@@ -49,6 +54,6 @@ export async function readStatusSpans(client: DispatchClient, key: string) {
 export async function readChanges(client: DispatchClient, key: string, sessions: readonly string[]) {
   return changesFromEvents(key, await readEvents(client, key), sessions);
 }
-export async function readAsks(key: string): Promise<unknown[]> {
-  return api<unknown[]>(`/api/v1/issues/${encodeURIComponent(key)}/asks`);
+export async function readAsks(key: string) {
+  return asksFromResponse(key,await api<AskRecord[]>(`/api/v1/issues/${encodeURIComponent(key)}/asks`));
 }
