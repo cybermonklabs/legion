@@ -4,9 +4,10 @@ import { Link } from "react-router-dom";
 
 import type { OutlineHost } from "../outline/outline-source";
 import { authorText, pageChrome } from "../page-structure";
+import { LENS_WORDS } from "../page-words";
 import { LensControl, type LensControlProps } from "./LensControl";
 import { LensAttribution, LensRow, type LensTextRenderer, renderLensText } from "./LensRow";
-import { constraintWords, LENS_WORDS, type LensChip } from "./lens-model";
+import { constraintWords, type LensChip } from "./lens-model";
 
 /** Graph draws constraints as roots. A lens on one cannot admit it into another view. */
 export function ConstraintList({

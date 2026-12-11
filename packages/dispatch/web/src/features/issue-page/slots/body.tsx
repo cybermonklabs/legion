@@ -27,14 +27,18 @@ import {
   useAddressFallback,
   useAddressTarget,
 } from "../address-target";
+import { useBodyFrame } from "../body-frame/BodyFrame";
 import { CONTENTS_PANE_QUERY } from "../contents-frame";
 import { useCurrentPoint } from "../current-point";
+import { GraphViewBody } from "../graph-view/GraphViewBody";
 import { useOutlineEditing } from "../IssuePresetPanels";
 import { IssueTree } from "../IssueTree";
 import { issueAddress, presetPath } from "../issue-address";
 import { artifactsBySlug } from "../issue-artifacts";
 import { NoTooltips } from "../NoTooltips";
+import { usePageOutline } from "../outline/CanonicalOutlineProvider";
 import { ChildrenSection } from "../outline/ChildrenSection";
+import type { CanonicalOutline } from "../outline/outline-client";
 import { useOutlineReads } from "../outline-reads";
 import { useOutlineRequest } from "../outline-request";
 import { KEY_REPORTS } from "../page-structure";
@@ -45,12 +49,53 @@ import type { SlotProps } from "../slot-props";
 import { specSummary } from "../spec-summary";
 import { focusIsLoose } from "../tree-focus";
 import { reachPart } from "../useIssueKeymap";
+import { CanonicalOutlineControls, useCanonicalTarget } from "./canonical-outline";
 import { InShortSlot } from "./contents";
 import { FailedReadLine } from "./failed-read-line";
 import { useFollowing } from "./following";
 
 /** Filled by INFRA-1196 part G, "A node's row", then part I, "The outline". */
-export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNode {
+export function BodySlot(props: BodySlotProps): ReactNode {
+  const page = usePageOutline();
+  return page === undefined ? (
+    <StandaloneBodySlot {...props} />
+  ) : (
+    <CanonicalBodySlot {...props} outline={page.outline} />
+  );
+}
+
+function CanonicalBodySlot({
+  acts,
+  issue,
+  outline,
+  route,
+}: BodySlotProps & { readonly outline: CanonicalOutline }): ReactNode {
+  const { width } = useBodyFrame();
+  const reveal = useCanonicalTarget(issue, route, outline);
+  const reread = useCallback(() => void outline.invalidate(), [outline]);
+  return (
+    <NoTooltips>
+      <div className="mx-auto flex w-full max-w-[1000px] min-w-0 flex-col" data-issue-body="">
+        {(issue.children?.length ?? 0) === 0 ? null : (
+          <ChildrenSection childIssues={issue.children ?? []} />
+        )}
+        <GraphViewBody
+          addressActs={acts}
+          addressedNodeId={reveal}
+          allocatedFrameWidthPx={width}
+          issueKey={issue.key}
+          onSettled={reread}
+          ownerMode="document"
+          source={outline.source}
+          view="conversation"
+        />
+        <CanonicalOutlineControls outline={outline} />
+      </div>
+    </NoTooltips>
+  );
+}
+
+function StandaloneBodySlot({ acts: given, issue, route }: BodySlotProps): ReactNode {
   // The outline: the issue's one tree as the Conversation view leaves it, folded to the
   // frontier, in place of the rows drawn with every branch open before it. The spec's summary
   // callout is no row of it: its three sentences stand on the memo's surface, in the Contents

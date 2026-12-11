@@ -5,6 +5,7 @@ import type { Artifact } from "../../../api/types";
 import { QueryError } from "../../../components/QueryError";
 import { borderDefault, inputClasses } from "../../../theme/shell-classes";
 import { useDialog } from "../../shell/useDialog";
+import { CONTROL_LABELS, DOCUMENTS_WORDS, STATE_LINES } from "../page-words";
 import {
   type Folder,
   type FolderOperation,
@@ -66,14 +67,14 @@ export function FolderDialog({
   const move = dialog.kind === "move-folder" || dialog.kind === "place-document";
   const title =
     dialog.kind === "create"
-      ? "Create folder"
+      ? DOCUMENTS_WORDS.create_folder
       : dialog.kind === "rename"
-        ? `Rename ${dialog.folder.name}`
+        ? `${DOCUMENTS_WORDS.rename} ${dialog.folder.name}`
         : dialog.kind === "delete"
-          ? `Delete ${dialog.folder.name}?`
+          ? `${DOCUMENTS_WORDS.delete} ${dialog.folder.name}?`
           : dialog.kind === "move-folder"
-            ? `Move ${dialog.folder.name}`
-            : `Place document ${dialog.artifact.name}`;
+            ? `${DOCUMENTS_WORDS.move} ${dialog.folder.name}`
+            : `${DOCUMENTS_WORDS.place_document} ${dialog.artifact.name}`;
   const targets =
     dialog.kind === "move-folder" ? folderMoveTargets(folders, dialog.folder.id) : folders;
   return (
@@ -102,7 +103,7 @@ export function FolderDialog({
           }}
         >
           <label className="flex min-w-0 flex-1 flex-col gap-1">
-            Folder name
+            {DOCUMENTS_WORDS.folder_name}
             <input
               className={`min-h-11 min-w-0 rounded border px-2 ${inputClasses(true)}`}
               onChange={(event) => setName(event.currentTarget.value)}
@@ -112,11 +113,15 @@ export function FolderDialog({
             />
           </label>
           <button aria-busy={pending || undefined} disabled={pending} type="submit">
-            {dialog.kind === "create" ? "Create" : "Save"}
+            {dialog.kind === "create" ? DOCUMENTS_WORDS.create : DOCUMENTS_WORDS.save}
           </button>
         </form>
       ) : move ? (
-        <div aria-label="Move to folder" className="flex flex-col items-start gap-2" role="menu">
+        <div
+          aria-label={DOCUMENTS_WORDS.move_to_folder}
+          className="flex flex-col items-start gap-2"
+          role="menu"
+        >
           {[null, ...targets].map((folder) => (
             <button
               disabled={pending}
@@ -137,7 +142,7 @@ export function FolderDialog({
               role="menuitem"
               type="button"
             >
-              {folder?.name ?? "Documents (top level)"}
+              {folder?.name ?? DOCUMENTS_WORDS.top_level}
             </button>
           ))}
         </div>
@@ -146,17 +151,18 @@ export function FolderDialog({
           {children.isError ? (
             <QueryError
               error={children.error}
-              message="Could not count this folder's contents."
+              message={STATE_LINES.canonical_folder_contents_failed}
               onRetry={() => void children.refetch()}
               retrying={children.isFetching}
             />
           ) : summary === undefined ? (
-            <p role="status">Counting direct children…</p>
+            <p role="status">{STATE_LINES.canonical_folder_counting}</p>
           ) : (
             <p>
-              Delete only “{dialog.folder.name}”. Move {summary.folders} direct child folders and{" "}
-              {summary.documents} documents to {summary.destination}. No document or nested folder
-              will be deleted. Deeper folders keep their parents.
+              {DOCUMENTS_WORDS.delete_only} “{dialog.folder.name}”. {DOCUMENTS_WORDS.move}{" "}
+              {summary.folders} {DOCUMENTS_WORDS.direct_child_folders} {summary.documents}{" "}
+              {DOCUMENTS_WORDS.documents_to} {summary.destination}.{" "}
+              {STATE_LINES.canonical_delete_resources_kept} {STATE_LINES.canonical_delete_parents_kept}
             </p>
           )}
           <button
@@ -169,12 +175,12 @@ export function FolderDialog({
             }}
             type="button"
           >
-            Confirm delete
+            {DOCUMENTS_WORDS.confirm_delete}
           </button>
         </>
       ) : null}
       <button disabled={pending} onClick={close} type="button">
-        Cancel
+        {CONTROL_LABELS.cancel}
       </button>
     </div>
   );

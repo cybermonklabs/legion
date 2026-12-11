@@ -1,16 +1,19 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useMemo } from "react";
 import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
 import { whoAmIQuery } from "../../../api/queries";
 import { cardPaths } from "../../decision-card/adapters";
 import { EVENT_FRESH } from "../../refs/reference-target";
+import { useBodyFrame } from "../body-frame/BodyFrame";
 import { GraphViewBody } from "../graph-view/GraphViewBody";
 import { resolveGraphAddress } from "../graph-view/graph-model";
 import { issueAddress } from "../issue-address";
 import { NoTooltips } from "../NoTooltips";
+import { usePageOutline } from "../outline/CanonicalOutlineProvider";
 import type { OutlineReadFailure, OutlineSource } from "../outline/outline-source";
+import { CanonicalOutlineControls } from "./canonical-outline";
 import type { ViewSlotProps } from "./stage";
 
 export interface ViewGraphSlotProps extends ViewSlotProps {
@@ -39,23 +42,30 @@ export interface ViewGraphSlotProps extends ViewSlotProps {
 export function ViewGraphSlot({
   acts,
   drawMemo,
-  failure,
+  failure: givenFailure,
   issue,
   onAddressDrawn,
-  onNextPage,
+  onNextPage: givenNextPage,
   onSettled,
   route,
-  source,
+  source: givenSource,
 }: ViewGraphSlotProps): ReactNode {
   const { hash, search } = useLocation();
+  const canonical = usePageOutline()?.outline;
+  const source = givenSource ?? canonical?.source;
+  const failure = givenFailure ?? canonical?.failure;
+  const nextPage = useCallback(() => canonical?.requestPage("press"), [canonical]);
+  const onNextPage = givenNextPage ?? (canonical === undefined ? undefined : nextPage);
   const spec = primarySpec(issue);
   const { target } = issueAddress(route, search, hash, spec?.slug);
   // The node the address names, by the read's own id. A node the answer holds none of keeps the
   // id the address wrote, so the body says it draws none of it once the last page is in.
   const addressed =
-    target?.kind === "item" || target?.kind === "block"
-      ? ((source === undefined ? undefined : resolveGraphAddress(source, target)) ?? target.id)
-      : undefined;
+    route.kind === "graph" && route.node !== undefined
+      ? route.node
+      : target?.kind === "item" || target?.kind === "block"
+        ? ((source === undefined ? undefined : resolveGraphAddress(source, target)) ?? target.id)
+        : undefined;
   // Who is reading, as every view reads it: the shell's one read of who is signed in.
   const reader = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
   const paths = useMemo(() => cardPaths(issue.key, spec), [issue.key, spec]);
@@ -67,39 +77,28 @@ export function ViewGraphSlot({
     },
     [issue.key, onSettled, queryClient]
   );
-  // The frame the stage allocates the view, measured from the view's own box: the row layout
-  // reads this width and never the window's.
-  const box = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(0);
-  useLayoutEffect(() => {
-    const element = box.current;
-    if (element === null) return undefined;
-    setWidth(element.getBoundingClientRect().width);
-    if (typeof ResizeObserver === "undefined") return undefined;
-    const observer = new ResizeObserver((entries) => {
-      const measured = entries[0]?.contentRect.width;
-      if (measured !== undefined) setWidth(measured);
-    });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
+  const { width } = useBodyFrame();
   return (
     <NoTooltips>
-      <div className="flex w-full min-w-0 flex-col" ref={box}>
+      <div className="flex w-full min-w-0 flex-col">
         <GraphViewBody
           allocatedFrameWidthPx={width}
           issueKey={issue.key}
           onAddressDrawn={onAddressDrawn}
           onSettled={reread}
+          ownerMode="document"
           paths={paths}
           source={source}
           {...(acts === undefined ? {} : { addressActs: acts })}
           {...(addressed === undefined ? {} : { addressedNodeId: addressed })}
           {...(drawMemo === undefined ? {} : { drawMemo })}
-          {...(failure === undefined ? {} : { failure })}
+          {...(canonical === undefined && failure !== undefined ? { failure } : {})}
           {...(onNextPage === undefined ? {} : { onNextPage })}
           {...(reader === undefined ? {} : { reader })}
         />
+        {canonical === undefined ? null : (
+          <CanonicalOutlineControls outline={canonical} pageNext={false} />
+        )}
       </div>
     </NoTooltips>
   );

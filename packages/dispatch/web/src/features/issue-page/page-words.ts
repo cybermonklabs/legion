@@ -91,6 +91,7 @@ export * from "./page-words-s";
 export * from "./page-words-t";
 export * from "./page-words-threads";
 export * from "./page-words-u";
+export * from "./page-words-views";
 export * from "./page-words-w";
 export * from "./page-words-x";
 export * from "./page-words-y";
@@ -288,7 +289,7 @@ export function sentenceCase(name: string): string {
   return name === "" ? name : `${name[0]?.toUpperCase() ?? ""}${name.slice(1)}`;
 }
 
-/** The six controls of the filter row in the order the row draws them (R2): Dashboard, which the
+/** The view controls in the order the row draws them (R2): Dashboard, which the
  *  page opens on (dispatch://INFRA-5702/spec#b-r-new-page), then Conversation, which is the page
  *  with no filter on, then the four filters in the order of his answer of 2026-11-11 20:57Z, "the
  *  spec, the verification, the plan, the decisions"
@@ -300,6 +301,8 @@ export const PRESET_ORDER = freeze([
   "verification",
   "plan",
   "decisions",
+  "graph",
+  "documents",
   "threads",
 ] as const);
 
@@ -314,6 +317,8 @@ export const PRESET_NAMES = joinWords("PRESET_NAMES", {
   conversation: "Conversation",
   dashboard: "Dashboard",
   decisions: "Decisions",
+  documents: "Documents",
+  graph: "Graph",
   plan: "Plan",
   spec: "Spec",
   threads: "Threads",
@@ -502,6 +507,11 @@ export const NODE_REFERENCES_WORDS = joinWords("NODE_REFERENCES_WORDS", {
     blocked_by: "blocked issue",
     child_of: "child issue",
     followed_by: "follower",
+    constrained_by: "constrained by",
+    has_kind: "lens kind",
+    prevented_by: "prevented by",
+    triggered_by: "triggered by",
+    triggered: "triggered",
     needs: "needed by",
     owned_by: "owned item",
     replies_to: "reply",
@@ -517,6 +527,12 @@ export const NODE_REFERENCES_WORDS = joinWords("NODE_REFERENCES_WORDS", {
     comment: "comment",
     component: "component",
     issue: "issue",
+    constraint: "constraint",
+    criterion: "criterion",
+    lens: "lens",
+    lens_block: "finding",
+    lens_kind: "lens kind",
+    risk: "risk",
     message: "message",
     session: "agent",
   },
@@ -551,6 +567,8 @@ export const EMPTY_STATE_LINES = joinWords("EMPTY_STATE_LINES", {
   /** The page with no filter on, on an issue whose tree holds nothing under it. */
   conversation: "This issue holds nothing yet.",
   decisions: "This issue has no decisions yet.",
+  documents: "This issue has no documents yet.",
+  graph: "This issue holds nothing yet.",
   /** What the node menu says where its filter leaves none of the issue's files (R3). */
   files_filtered: "No file or document matches this filter.",
   /** What a view says where the filter by words (`?q=`) leaves nothing of what it draws: the
@@ -1114,8 +1132,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   /** What a row's byline, a parent line and a chip say after an edited post's time or words:
    *  ` · edited` (INFRA-1523, R2), as every surface's byline says it. */
   post_edited: POST_MARK_WORDS.edited,
-  /** The row of six controls, Dashboard, Conversation and the four filters, as a reader hears it
-   *  named (R2). */
+  /** The view controls, by the name a reader hears for their toolbar (R2). */
   presets: "Filters",
   /** What the priority says before the key of the issue it is inherited from, after the level:
    *  "P0 · from ACME-1" (`PrioritySource`), in the header's priority and in Details' row. */

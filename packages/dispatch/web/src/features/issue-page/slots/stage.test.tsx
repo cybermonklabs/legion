@@ -11,6 +11,8 @@ import { CONTROL_LABELS } from "../page-words";
 import { FailedReadLine } from "./failed-read-line";
 import { SLOT_FILLED, VIEW_SLOTS, type ViewSlotProps, ViewStage } from "./stage";
 import { drawAtBrowserEntry, drawnSlot } from "./stage-fixtures";
+import { ViewDocumentsSlot } from "./view-documents";
+import { ViewGraphSlot } from "./view-graph";
 
 /**
  * Where the focus lands when the page opens at a view's address, which the tester found landing
@@ -216,4 +218,11 @@ test("the stage takes the first thing a view says for each following of an addre
   } finally {
     for (const read of reads) read.mockRestore();
   }
+});
+
+test("Graph and Documents fill their live stage slots", () => {
+  expect(SLOT_FILLED.graph).toBe(true);
+  expect(SLOT_FILLED.documents).toBe(true);
+  expect(VIEW_SLOTS.graph).toBe(ViewGraphSlot);
+  expect(VIEW_SLOTS.documents).toBe(ViewDocumentsSlot);
 });

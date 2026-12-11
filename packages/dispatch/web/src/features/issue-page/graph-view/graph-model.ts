@@ -1,4 +1,4 @@
-import { namedNodeLine } from "../outline/conversation-model";
+import { namedNodeLine, projectConversation } from "../outline/conversation-model";
 import { type OutlineKind, outlineKind } from "../outline/node-kind-tables";
 import {
   nextChildrenWindow,
@@ -37,6 +37,7 @@ export interface GraphCrumb {
 }
 
 export interface GraphViewOptions {
+  readonly view?: "conversation" | "graph";
   /** The node the reader zoomed into: the scope draws that row and what stands under it. */
   readonly zoomRootId?: string;
   /** The node an address, a chip, a Contents entry, `q` or `w` names. */
@@ -99,9 +100,16 @@ export function projectGraphView(
   options: GraphViewOptions = {}
 ): GraphViewModel {
   const issue = source.pages[0]?.issue;
+  const conversation =
+    options.view === "conversation" ? projectConversation(source).placements : undefined;
   const drawn = new Set<string>();
   for (const placement of source.placements) {
-    if (graphKind(placement.node) !== undefined) drawn.add(placement.nodeId);
+    if (
+      graphKind(placement.node) !== undefined &&
+      (conversation === undefined || conversation.has(placement.nodeId))
+    ) {
+      drawn.add(placement.nodeId);
+    }
   }
   /** The nearest drawn node from `parentId` up the read's parent chain; null for the top. */
   const anchorOf = (parentId: string | null): string | null => {
@@ -117,6 +125,12 @@ export function projectGraphView(
   const under = new Map<string | null, OutlinePlacement[]>();
   for (const placement of source.placements) {
     if (!drawn.has(placement.nodeId)) continue;
+    if (
+      conversation !== undefined &&
+      !conversation.get(placement.nodeId)?.some((row) => row.placementKey === placement.placementKey)
+    ) {
+      continue;
+    }
     const anchor = anchorOf(placement.parentId);
     const held = under.get(anchor);
     if (held === undefined) under.set(anchor, [placement]);

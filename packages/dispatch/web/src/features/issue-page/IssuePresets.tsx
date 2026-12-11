@@ -22,7 +22,7 @@ import { useMediaQuery } from "../shell/useDialog";
 import { FILTER_ROW_ATTRIBUTE, HEADER_SCROLLS_QUERY } from "./identity-block";
 import { presetPath } from "./issue-address";
 import type { FilterView, OutlineSource } from "./outline/outline-source";
-import { viewCounts, visibleCountedViews } from "./outline/view-counts";
+import { COUNTED_VIEWS, viewCounts, visibleCountedViews } from "./outline/view-counts";
 import { authorText, pageChrome } from "./page-structure";
 import {
   CONTROL_LABELS,
@@ -34,12 +34,10 @@ import {
 import { type Filter, isFilter, type PresetSignal } from "./presets";
 import { useShortcutHelpOpener } from "./shortcut-help-opener";
 
-const SUPPORTED_FILTER_VIEWS: readonly FilterView[] = ["spec", "verification", "decisions"];
-
 /**
- * The view row (R2, R11, R20, and the prototype's view tabs): seven controls, Dashboard - the
+ * The view row (R2, R11, R20, and the prototype's view tabs): Dashboard - the
  * page's opening view, which draws no signal (dispatch://INFRA-5702/spec#b-r-new-page) - and
- * Conversation - the page with no view on - then Spec, Verification, Plan, Decisions and Threads;
+ * Conversation, then Spec, Verification, Plan, Decisions, Graph, Documents and Threads;
  * the four filters draw signals, Threads draws its count where it has one
  * (dispatch://INFRA-5704/spec#b-r-control), and Dashboard and Conversation draw none. Keys sits at
  * the right end.
@@ -54,7 +52,7 @@ const SUPPORTED_FILTER_VIEWS: readonly FilterView[] = ["spec", "verification", "
  * turns it off, and pressing Conversation turns every view off. Each control's state is an
  * address of its own (`issue-address.ts`'s `presetPath`), so pressing one is navigation and a
  * view survives a reload and a link. The toolbar is one tab stop, the control that is pressed;
- * the arrow keys, Home and End move between the seven, and Enter and Space press.
+ * the arrow keys, Home and End move between the controls, and Enter and Space press.
  *
  * A toggle is the prototype's `.tab`: its name, which is the button, named by that word alone -
  * the word a voice user says. A control's signal is beside the button in the same box, as a
@@ -64,11 +62,11 @@ const SUPPORTED_FILTER_VIEWS: readonly FilterView[] = ["spec", "verification", "
  * counts are read (`Signal`), so no control moves when they arrive. Threads holds no room: it
  * draws its signal only where it has one.
  *
- * The row has two shapes and no third. From 1280 px it is the row of seven, which is where R2
+ * The row has two shapes and no third. From 1280 px it is the row of controls, where R2
  * says the views are one row; below it - R2's 1024 px and every width between, where the row of
  * five, before Dashboard, and the small controls measured up to 47 px wider than the row at
  * 1025 px with a view on - it is one control naming the one on, with its signal if drawn, which
- * opens the shared display menu of the seven (`DisplayMenu`), one radio each, the one on
+ * opens their shared display menu (`DisplayMenu`), one radio each, the one on
  * checked; below 1024 px the Outline control stands beside it (R2, R14). One query and its
  * negation decide the two (`ONE_CONTROL_QUERY`), so no width answers both shapes or neither, and
  * the row is one line at every width. The menu is placed, named and dismissed by the rules every
@@ -85,7 +83,7 @@ export function IssuePresets({
   outline,
   signals,
   source,
-  supportedViews = SUPPORTED_FILTER_VIEWS,
+  supportedViews = COUNTED_VIEWS,
   threads,
 }: {
   active: Preset;
@@ -110,7 +108,7 @@ export function IssuePresets({
   const countedViews = visibleCountedViews(counts);
   const order = PRESET_ORDER.filter((preset) => !isFilter(preset) || countedViews.includes(preset));
   const openKeys = useShortcutHelpOpener();
-  // The row of seven is drawn exactly where the one control is not.
+  // The full row is drawn exactly where the one control is not.
   const row = !useMediaQuery(ONE_CONTROL_QUERY);
   // Where the header scrolls away, the row holds the one control and Outline alone.
   const phone = useMediaQuery(HEADER_SCROLLS_QUERY);

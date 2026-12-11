@@ -10,15 +10,61 @@ import { DecisionsFilterBody } from "../decisions-filter/DecisionsFilterBody";
 import { issueAddress } from "../issue-address";
 import { artifactsBySlug } from "../issue-artifacts";
 import { NoTooltips } from "../NoTooltips";
+import { usePageOutline } from "../outline/CanonicalOutlineProvider";
+import type { CanonicalOutline } from "../outline/outline-client";
 import { useOutlineReads } from "../outline-reads";
 import { useOutlineRequest } from "../outline-request";
 import { EMPTY_STATE_LINES } from "../page-words";
 import { presetView } from "../presets";
+import { CanonicalOutlineControls, useCanonicalTarget } from "./canonical-outline";
 import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";
 
 /** Filled by INFRA-1196 part Q, "The Decisions view". */
-export function ViewDecisionsSlot({ issue, onAddressDrawn, route }: ViewSlotProps): ReactNode {
+export function ViewDecisionsSlot(props: ViewSlotProps): ReactNode {
+  const page = usePageOutline();
+  return page === undefined ? (
+    <StandaloneDecisionsSlot {...props} />
+  ) : (
+    <CanonicalDecisionsSlot {...props} outline={page.outline} />
+  );
+}
+
+function CanonicalDecisionsSlot({
+  issue,
+  onAddressDrawn,
+  outline,
+  route,
+}: ViewSlotProps & { readonly outline: CanonicalOutline }): ReactNode {
+  const reveal = useCanonicalTarget(issue, route, outline);
+  const { published, root } = useOutlineReads(issue);
+  const reader = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
+  const artifacts = useMemo(() => artifactsBySlug(issue), [issue]);
+  return (
+    <NoTooltips>
+      {outline.source === undefined ? null : (
+        <DecisionsFilterBody
+          artifacts={artifacts}
+          emptyLine={EMPTY_STATE_LINES.decisions}
+          holdsEscape
+          isClosed={issue.closed_at !== null}
+          issue={issue}
+          namesLine={[]}
+          onRevealDrawn={onAddressDrawn}
+          published={published}
+          reader={reader}
+          reveal={reveal}
+          root={root}
+          source={outline.source}
+          view={root}
+        />
+      )}
+      <CanonicalOutlineControls outline={outline} />
+    </NoTooltips>
+  );
+}
+
+function StandaloneDecisionsSlot({ issue, onAddressDrawn, route }: ViewSlotProps): ReactNode {
   // The Decisions view (part Q's R1): the issue's asks and decisions as one list in parts, drawn
   // from the issue's one tree as the Decisions view leaves it. The stage draws this slot only
   // where the address opens Decisions (`slots/stage.tsx`).

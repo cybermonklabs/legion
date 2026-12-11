@@ -88,6 +88,8 @@ const ROUTE_PRESETS: Readonly<Record<string, Preset>> = {
   conversation: "conversation",
   dashboard: "dashboard",
   decisions: "decisions",
+  documents: "documents",
+  graph: "graph",
   plan: "plan",
   spec: "spec",
   threads: "threads",
@@ -120,6 +122,9 @@ function routeDocument(route: IssueRoute, specSlug: string | undefined): string 
 function routeTarget(route: IssueRoute, specSlug: string | undefined): AddressTarget | undefined {
   if (route.kind === "ask" || route.kind === "comment" || route.kind === "message") {
     return { id: route.id, kind: "item" };
+  }
+  if (route.kind === "graph" && route.node !== undefined) {
+    return { id: route.node, kind: "item" };
   }
   if (route.kind === "children") return { id: route.key, kind: "children" };
   if (route.kind === "artifact" || route.kind === "spec") {
@@ -206,6 +211,7 @@ export function issueAddress(
     (route.kind === "issue" && target === undefined && filter === ""
       ? "dashboard"
       : "conversation");
+  const openedPreset = route.kind === "artifact" ? "documents" : preset;
   return {
     document: outlineItem
       ? undefined
@@ -215,7 +221,7 @@ export function issueAddress(
     documentItem,
     filter,
     nodeMenu: route.kind === "artifacts",
-    preset,
+    preset: openedPreset,
     record: route.kind === "threads" ? route.record : undefined,
     target,
     version,

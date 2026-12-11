@@ -6,19 +6,26 @@ import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import { artifactBlocksQuery } from "../../../api/queries";
 import { standsFailed } from "../../refs/reference-target";
 import { useAddressTarget } from "../address-target";
+import { useBodyFrame } from "../body-frame/BodyFrame";
 import { useOutlineEditing } from "../IssuePresetPanels";
 import { issueAddress } from "../issue-address";
 import { artifactsBySlug } from "../issue-artifacts";
 import { NoTooltips } from "../NoTooltips";
+import { usePageOutline } from "../outline/CanonicalOutlineProvider";
+import type { CanonicalOutline } from "../outline/outline-client";
 import { useOutlineReads } from "../outline-reads";
 import { useOutlineRequest } from "../outline-request";
 import { EMPTY_STATE_LINES } from "../page-words";
 import { type PlanFailedRead, PlanFilterBody, type PlanReads } from "../plan-filter/PlanFilterBody";
+import { PlanViewBody } from "../plan-view/PlanViewBody";
 import { presetView } from "../presets";
 import type { SlotProps } from "../slot-props";
 import { blocksKey } from "../tree-read-state";
+import { CanonicalOutlineControls, useCanonicalTarget } from "./canonical-outline";
 import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";
+
+type PlanSlotProps = SlotProps & Partial<Pick<ViewSlotProps, "acts" | "onAddressDrawn">>;
 
 /**
  * The Plan view: the plan's tasks as a chart of time, with one control in the view's first line
@@ -29,11 +36,51 @@ import type { ViewSlotProps } from "./stage";
  * the outline's: the address's node is the view's only where it is a task, and the view is
  * handed the whole plan beside what the words filter left of it, for the order.
  */
-export function ViewPlanSlot({
+export function ViewPlanSlot(props: PlanSlotProps): ReactNode {
+  const page = usePageOutline();
+  return page === undefined ? (
+    <StandalonePlanSlot {...props} />
+  ) : (
+    <CanonicalPlanSlot {...props} outline={page.outline} />
+  );
+}
+
+function CanonicalPlanSlot({
+  acts,
+  issue,
+  onAddressDrawn,
+  outline,
+  route,
+}: PlanSlotProps & { readonly outline: CanonicalOutline }): ReactNode {
+  const { width } = useBodyFrame();
+  const reveal = useCanonicalTarget(issue, route, outline);
+  useLayoutEffect(() => {
+    if (outline.source === undefined || outline.source.nextCursor !== null) return;
+    const node = reveal === undefined ? undefined : outline.source.nodes.get(reveal);
+    onAddressDrawn?.(node?.supertag === "plan_task");
+  }, [onAddressDrawn, outline.source, reveal]);
+  return (
+    <NoTooltips>
+      <div className="mx-auto flex w-full max-w-[1300px] min-w-0 flex-col">
+        {outline.source === undefined ? null : (
+          <PlanViewBody
+            addressActs={acts}
+            allocatedFrameWidthPx={width}
+            reveal={reveal}
+            source={outline.source}
+          />
+        )}
+        <CanonicalOutlineControls outline={outline} />
+      </div>
+    </NoTooltips>
+  );
+}
+
+function StandalonePlanSlot({
   issue,
   onAddressDrawn,
   route,
-}: SlotProps & Partial<Pick<ViewSlotProps, "onAddressDrawn">>): ReactNode {
+}: PlanSlotProps): ReactNode {
   const { hash, search } = useLocation();
   const spec = primarySpec(issue);
   const address = issueAddress(route, search, hash, spec?.slug);

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { liveSocketFor } from "../../../api/live-socket";
 import type { AuthenticatedUser } from "../../../api/types";
 import { useKeyedWrite } from "../../writes/useKeyedWrite";
+import { STATE_LINES } from "../page-words";
 import {
   documentsEventAffectsIssue,
   type FolderOperation,
@@ -80,7 +81,7 @@ export function useDocumentsFolders({
     const gap = () => {
       if (!sending.current) {
         void reread().catch(() =>
-          setReadNotice("Could not refresh Documents. Use Retry on the failed list.")
+          setReadNotice(STATE_LINES.canonical_collection_refresh_failed)
         );
       }
     };

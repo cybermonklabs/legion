@@ -10,7 +10,7 @@ import { MemoryRouter } from "react-router-dom";
 import { ApiError, type WriteBounds } from "../../../api/client";
 import { whoAmIQuery } from "../../../api/queries";
 import { useKeymapScope } from "../../shell/keymap";
-import { GRAPH_WORDS, GraphViewBody, type GraphViewBodyProps } from "../graph-view/GraphViewBody";
+import { GraphViewBody, type GraphViewBodyProps } from "../graph-view/GraphViewBody";
 import {
   type GraphRow,
   isProposedServingActive,
@@ -25,8 +25,6 @@ import {
   maySettle,
   nodeStoreAddress,
   SETTLE_REFUSAL_CODES,
-  SETTLE_REFUSAL_SENTENCES,
-  SETTLE_WORDS,
   SettleFailedError,
   type SettleRequest,
   type SettleStates,
@@ -39,7 +37,12 @@ import {
   settleSucceeded,
 } from "../graph-view/node-settle";
 import { NoTooltips } from "../NoTooltips";
-import { CONTROL_LABELS } from "../page-words";
+import {
+  CONTROL_LABELS,
+  GRAPH_WORDS,
+  SETTLE_REFUSAL_SENTENCES,
+  SETTLE_WORDS,
+} from "../page-words";
 import { FAILED_READ_RETRY } from "../slots/failed-read-line";
 import { AppProviders } from "../slots/stage-fixtures";
 import { projectConversation } from "./conversation-model";

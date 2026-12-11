@@ -1,6 +1,7 @@
 import { outlineKind } from "../outline/node-kind-tables";
 import { type NodeMark, resolveNodeMarks } from "../outline/node-marks";
 import type { OutlineNode, OutlineSource } from "../outline/outline-source";
+import { PLAN_VIEW_WORDS } from "../page-words";
 
 /** Times use epoch milliseconds; estimates use whole minutes, as GanttRow does. */
 export interface PlanSpan {
@@ -258,12 +259,13 @@ export function projectPlan(
       }
     }
     let noBarReason: string | null = null;
-    if (estimate === undefined) noBarReason = "No estimate";
+    if (estimate === undefined) noBarReason = PLAN_VIEW_WORDS.no_estimate;
     else if (isOvertaken) noBarReason = "Overtaken";
     else if (inCycle) {
-      noBarReason = `Dependency cycle: ${cycleMembers.map((member) => member.nodeId).join(", ")}`;
-    } else if (waitsOn !== undefined) noBarReason = `No start time: waits on ${waitsOn.nodeId}`;
-    else if (plannedStart === undefined) noBarReason = "No start time";
+      noBarReason = `${PLAN_VIEW_WORDS.cycle}: ${cycleMembers.map((member) => member.nodeId).join(", ")}`;
+    } else if (waitsOn !== undefined) {
+      noBarReason = `${PLAN_VIEW_WORDS.waits_on} ${waitsOn.nodeId}`;
+    } else if (plannedStart === undefined) noBarReason = PLAN_VIEW_WORDS.no_start;
     const planned =
       noBarReason !== null || estimate === undefined || plannedStart === undefined
         ? null
@@ -289,10 +291,13 @@ export function projectPlan(
       serves: (serves.get(node.id) ?? []).map((id) => taskLink(source, id, issueKey)),
       inCycle,
       cycleMembers,
-      estimateLabel: estimate === undefined ? "No estimate" : String(node.attributes.size),
+      estimateLabel:
+        estimate === undefined ? PLAN_VIEW_WORDS.no_estimate : String(node.attributes.size),
       noBarReason,
       timingReason:
-        ownIssue !== issueKey && timing === undefined ? `Timing unavailable for ${ownIssue}` : null,
+        ownIssue !== issueKey && timing === undefined
+          ? `${PLAN_VIEW_WORDS.timing_unavailable} ${ownIssue}`
+          : null,
       planned,
       actual:
         start === undefined || end === undefined || end < start ? null : { from: start, to: end },

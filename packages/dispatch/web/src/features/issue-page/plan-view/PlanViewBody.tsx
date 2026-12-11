@@ -2,6 +2,8 @@ import {
   type ComponentType,
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -19,8 +21,9 @@ import { shortDay } from "../node-time";
 import { neutralKindMark } from "../outline/node-marks";
 import type { OutlineNode, OutlineSource } from "../outline/outline-source";
 import { authorText, pageChrome } from "../page-structure";
-import { CONTROL_LABELS, EMPTY_STATE_LINES, PLAN_WORDS } from "../page-words";
+import { CONTROL_LABELS, EMPTY_STATE_LINES, PLAN_VIEW_WORDS, PLAN_WORDS } from "../page-words";
 import { RowText, withoutDirectiveLines } from "../RowText";
+import { moveToRow } from "../useTreeKeymap";
 import {
   type PlanChartAdapter,
   type PlanChartRow,
@@ -59,6 +62,8 @@ export interface PlanChartProps extends PlanChartAdapter {
 export interface PlanViewBodyProps {
   readonly source: OutlineSource;
   readonly allocatedFrameWidthPx: number;
+  readonly addressActs?: RefObject<AbortController | undefined>;
+  readonly reveal?: string;
   readonly reads?: PlanViewReads;
   readonly timings?: readonly PlanTaskTiming[];
   readonly Chart?: ComponentType<PlanChartProps>;
@@ -216,6 +221,8 @@ export function PlanViewBody({
   renderActions,
   initialFoldedNodeIds = [],
   onFocusNode,
+  addressActs,
+  reveal,
 }: PlanViewBodyProps): ReactNode {
   const adapter = useMemo(() => projectPlan(source, timings), [source, timings]);
   const rowsById = useMemo(() => new Map(adapter.rows.map((row) => [row.nodeId, row])), [adapter]);
@@ -225,6 +232,16 @@ export function PlanViewBody({
     focused !== undefined && rowsById.has(focused) ? focused : adapter.rows[0]?.nodeId;
   const [folded, setFolded] = useState(() => new Set(initialFoldedNodeIds));
   const tree = useRef<HTMLDivElement | null>(null);
+  const landed = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (reveal === undefined || landed.current === reveal) return;
+    const row = [...(tree.current?.querySelectorAll<HTMLElement>("[data-node-row]") ?? [])].find(
+      (element) => element.dataset.nodeId === reveal
+    );
+    if (row === undefined) return;
+    landed.current = reveal;
+    if (addressActs?.current?.signal.aborted !== true) moveToRow(row);
+  }, [addressActs, reveal, source]);
   const toggle = (id: string): void => {
     setFolded((previous) => {
       const next = new Set(previous);
@@ -296,7 +313,11 @@ export function PlanViewBody({
           }}
           parentId={row.node.parent?.id ?? null}
           state={row.node.state}
-          status={<span data-plan-state={row.state}>{row.state}</span>}
+          status={
+            <span data-plan-state={row.state} {...pageChrome}>
+              {PLAN_VIEW_WORDS.states[row.state as keyof typeof PLAN_VIEW_WORDS.states]}
+            </span>
+          }
           tabStop={row.nodeId === tabStopId}
           visibility={row.node.visibility}
           words={renderText(row.node)}
@@ -307,7 +328,7 @@ export function PlanViewBody({
   if (reads.state === "waiting") {
     return (
       <div aria-busy="true" data-plan-loading="" role="status" {...pageChrome}>
-        Loading plan…
+        {PLAN_VIEW_WORDS.loading}
       </div>
     );
   }
@@ -347,7 +368,9 @@ export function PlanViewBody({
               <TaskFacts row={row} />
               <div className="flex flex-wrap gap-2">
                 <NodeMarks marks={row.marks} place="state-line" />
-                <span data-plan-state={row.state}>{row.state}</span>
+                <span data-plan-state={row.state} {...pageChrome}>
+                  {PLAN_VIEW_WORDS.states[row.state as keyof typeof PLAN_VIEW_WORDS.states]}
+                </span>
               </div>
             </>
           )}

@@ -6,17 +6,23 @@ import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import { whoAmIQuery } from "../../../api/queries";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { useAddressTarget } from "../address-target";
+import { useBodyFrame } from "../body-frame/BodyFrame";
 import { useOutlineEditing } from "../IssuePresetPanels";
 import { briefCounts } from "../IssueThreeThings";
 import { issueAddress } from "../issue-address";
 import { NoTooltips } from "../NoTooltips";
+import { usePageOutline } from "../outline/CanonicalOutlineProvider";
+import type { CanonicalOutline } from "../outline/outline-client";
 import { useOutlineReads } from "../outline-reads";
 import { useOutlineRequest } from "../outline-request";
 import { EMPTY_STATE_LINES } from "../page-words";
 import { presetView } from "../presets";
+import { CanonicalSpecBody } from "../spec-filter/CanonicalSpecBody";
 import { SpecFilterBody } from "../spec-filter/SpecFilterBody";
+import { specFailedRead } from "../spec-filter/spec-items";
 import { nodesInOrder } from "../tree-keys";
 import { blocksKey, type ReadKey } from "../tree-read-state";
+import { CanonicalOutlineControls, useCanonicalTarget } from "./canonical-outline";
 import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";
 
@@ -29,7 +35,47 @@ import type { ViewSlotProps } from "./stage";
  * and the node the address names, which the view keeps whatever the words filter leaves and puts
  * the focus on.
  */
-export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotProps): ReactNode {
+export function ViewSpecSlot(props: ViewSlotProps): ReactNode {
+  const page = usePageOutline();
+  return page === undefined ? (
+    <StandaloneSpecSlot {...props} />
+  ) : (
+    <CanonicalSpecSlot {...props} outline={page.outline} />
+  );
+}
+
+function CanonicalSpecSlot({
+  acts,
+  issue,
+  onAddressDrawn,
+  outline,
+  route,
+}: ViewSlotProps & { readonly outline: CanonicalOutline }): ReactNode {
+  const { width } = useBodyFrame();
+  const reveal = useCanonicalTarget(issue, route, outline);
+  return (
+    <NoTooltips>
+      <div className="mx-auto flex w-full max-w-[1080px] min-w-0 flex-col">
+        {outline.source === undefined ? null : (
+          <CanonicalSpecBody
+            addressActs={acts}
+            allocatedFrameWidthPx={width}
+            onAddressDrawn={onAddressDrawn}
+            reveal={reveal}
+            source={outline.source}
+          />
+        )}
+        <CanonicalOutlineControls
+          failureMessage={specFailedRead(outline.failure)?.message}
+          outline={outline}
+        />
+      </div>
+    </NoTooltips>
+  );
+}
+
+/** Standalone consumers retain the existing renderer; the live shell always supplies its owner. */
+function StandaloneSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotProps): ReactNode {
   const { hash, search } = useLocation();
   const specSlug = primarySpec(issue)?.slug;
   const address = issueAddress(route, search, hash, specSlug);

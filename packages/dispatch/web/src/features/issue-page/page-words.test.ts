@@ -430,6 +430,8 @@ test("the controls are named in the order the row draws them, and none is called
     "Verification",
     "Plan",
     "Decisions",
+    "Graph",
+    "Documents",
     "Threads",
   ]);
   for (const preset of PRESET_ORDER) {
@@ -1022,4 +1024,10 @@ test("each table a part's file declares is read through page-words.ts, and is fr
     }
   }
   expect(offenders).toEqual([]);
+});
+
+test("the canonical views declare their chrome words", () => {
+  for (const word of ["settle", "graph", "documents", "lens", "triggered", "constrained"]) {
+    expect(DECLARED_WORDS).toContain(word);
+  }
 });

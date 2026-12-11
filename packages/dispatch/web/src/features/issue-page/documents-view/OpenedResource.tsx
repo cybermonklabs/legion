@@ -19,6 +19,7 @@ import type { DocumentToolbar } from "../../doc/ProofDocument";
 import { MARGIN_REPLY_SEND_KEY, marginReplySendKey, useMargin } from "../../margin/margin-context";
 import { ThreadCard } from "../../margin/ThreadCard";
 import { type MarginOwner, useMarginItems } from "../../margin/useMarginItems";
+import { DOCUMENTS_WORDS, STATE_LINES } from "../page-words";
 
 /** The canonical comments read, thread cards, replies and edits, scoped to this artifact. */
 function DocumentComments({
@@ -55,13 +56,22 @@ function DocumentComments({
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const threads = [...items.threads, ...items.resolvedThreads];
   return (
-    <section aria-label="Document comments" className="space-y-3" data-document-comments="">
-      <h3 className="text-sm font-semibold">Comments</h3>
-      {items.commentsPending ? <p role="status">Loading comments…</p> : null}
+    <section
+      aria-label={DOCUMENTS_WORDS.document_comments}
+      className="space-y-3"
+      data-document-comments=""
+    >
+      <h3 className="text-sm font-semibold">{DOCUMENTS_WORDS.comments}</h3>
+      {items.commentsPending ? (
+        <p role="status">{STATE_LINES.canonical_document_comments_loading}</p>
+      ) : null}
       {items.commentsError ? (
-        <QueryError message="Could not load document comments." onRetry={items.retryComments} />
+        <QueryError
+          message={STATE_LINES.canonical_document_comments_failed}
+          onRetry={items.retryComments}
+        />
       ) : !items.commentsPending && threads.length === 0 ? (
-        <p>No comments on this document.</p>
+        <p>{STATE_LINES.canonical_document_comments_empty}</p>
       ) : null}
       {threads.map((thread) => (
         <ThreadCard
@@ -133,12 +143,12 @@ export function OpenedResource({
   return (
     <section className="min-w-0 space-y-4" data-open-document={document.id}>
       <button className={`min-h-11 underline ${linkText}`} onClick={onBack} type="button">
-        Back to Documents
+        {DOCUMENTS_WORDS.back}
       </button>
       {read.isError ? (
         <QueryError
           error={read.error}
-          message="Could not refresh this document."
+          message={STATE_LINES.canonical_document_refresh_failed}
           onRetry={() => void read.refetch()}
           retrying={read.isFetching}
         />
@@ -175,7 +185,7 @@ export function OpenedResource({
           download=""
           href={artifactVersionUrl(document.id, selectedVersion, { download: true })}
         >
-          Download version {selectedVersion}
+          {DOCUMENTS_WORDS.download_version} {selectedVersion}
         </a>
       )}
       <DocumentComments artifact={document} isClosed={isClosed} owner={owner} />

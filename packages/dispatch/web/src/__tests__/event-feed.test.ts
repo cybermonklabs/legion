@@ -36,6 +36,7 @@ import type { Ask, AskRead, DispatchEvent, EventType, InboxRow } from "../api/ty
 import { hasPendingAskThreadInvalidation } from "../features/inbox/ask-thread-freshness";
 import { issueAsk } from "../features/inbox/inbox-fixture";
 import { useAskAnswerForm } from "../features/inbox/useAskAnswerForm";
+import { canonicalOutlineKey } from "../features/issue-page/outline/outline-client";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import {
   askQuery,
@@ -1946,12 +1947,9 @@ test("a spec-source event refreshes nothing", () => {
   ).toEqual([]);
 });
 
-// A recorded result moves two reads and no more: the results of the check's issue, where the
-// event sits, and the results of the issue that recorded it, which lists what it recorded. A
-// result recorded on the check's own issue names one. Each key is the one the Verification tab
-// reads under (`issueResultsQuery`), so a result recorded while that tab is open appears without
-// a reload. event-refresh's switches all have a default, so this pins the decision rather than
-// the compiler.
+// A result refreshes both results listings and their canonical walks: the check's issue lists
+// the evidence under its check, and the recording issue lists what it recorded.
+// Verification's existing result keys and the canonical tree prefix both receive the event.
 test("a recorded result refreshes the results of the check's issue and of the recording issue", () => {
   const own = event("result.recorded", {
     check_block_id: "k1",
@@ -1963,6 +1961,7 @@ test("a recorded result refreshes the results of the check's issue and of the re
   });
   expect(eventRefreshTargets(own, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
+    canonicalOutlineKey("CORE-1"),
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issue", "CORE-1", "results"],
@@ -1977,10 +1976,12 @@ test("a recorded result refreshes the results of the check's issue and of the re
   });
   expect(eventRefreshTargets(child, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
+    canonicalOutlineKey("CORE-1"),
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issue", "CORE-1", "results"],
     ["issue", "CORE-9", "results"],
+    canonicalOutlineKey("CORE-9"),
   ]);
 });
 
@@ -1994,6 +1995,7 @@ test("a recorded deploy refreshes the receiving issue's verification results", (
   });
   expect(eventRefreshTargets(incoming, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
+    canonicalOutlineKey("CORE-1"),
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issue", "CORE-1", "results"],
@@ -2004,6 +2006,7 @@ test("closing a pull request does not refresh verification results", () => {
   const targets = eventRefreshTargets(eventsByType["issue.pull_request_closed"], "alice");
   expect(targets).toEqual([
     { exact: true, queryKey: ["issue", "CORE-1"] },
+    { queryKey: canonicalOutlineKey("CORE-1") },
     { queryKey: ["events", "CORE-1"] },
     { queryKey: ["issues", "project", "CORE"] },
   ]);
@@ -2022,10 +2025,12 @@ test("a retracted result refreshes the results of the check's issue and of the r
   });
   expect(eventRefreshTargets(retracted, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
+    canonicalOutlineKey("CORE-1"),
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issue", "CORE-1", "results"],
     ["issue", "CORE-9", "results"],
+    canonicalOutlineKey("CORE-9"),
   ]);
 });
 
@@ -2601,5 +2606,23 @@ test("a claim that moves while the Inbox is in flight sends that issue's later c
   } finally {
     for (const card of cards) card.unmount();
     getInbox.mockRestore();
+  }
+});
+
+test("an issue event invalidates every canonical scope of that issue and no other issue", () => {
+  const client = new QueryClient();
+  const keys = [
+    canonicalOutlineKey("CORE-1", "graph"),
+    canonicalOutlineKey("CORE-1", "spec"),
+    canonicalOutlineKey("CORE-1", "verification", { node: "CORE-1/spec#r1" }),
+  ];
+  const other = canonicalOutlineKey("CORE-2", "graph");
+  try {
+    for (const key of [...keys, other]) client.setQueryData(key, {});
+    refreshQueries(client, eventRefreshTargets(eventsByType["artifact.version"], "alice"));
+    for (const key of keys) expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(other)?.isInvalidated).toBe(false);
+  } finally {
+    client.clear();
   }
 });

@@ -23,6 +23,7 @@ import {
   type TreeAsk,
   type TreeNode,
 } from "./issue-tree";
+import { usePageOutline } from "./outline/CanonicalOutlineProvider";
 import { addAskedReference, citedReferences } from "./row-references";
 import { NO_TARGET_NAMING, targetNaming } from "./target-naming";
 import { askState } from "./tree-drafts";
@@ -282,6 +283,8 @@ export const issueMessagesQuery = (key: string) =>
  */
 export function useIssueTree(issue: IssueDetails): IssueTreeView {
   const key = issue.key;
+  const canonical = usePageOutline()?.tree;
+  const legacy = canonical === undefined;
   // Every read here takes `EVENT_FRESH`: events refresh it, and a slot mounted again reads
   // nothing.
   // The page's stage mounts the tree's slot again on every press of a view, so under the app's
@@ -341,20 +344,19 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
       };
     },
     queries: [
-      { ...issueCoverageQuery(key), ...EVENT_FRESH },
-      { ...issueDecisionsQuery(key, true), ...EVENT_FRESH },
-      { ...issueResultsQuery(key), ...EVENT_FRESH },
-      { ...issueAsksQuery(key), ...EVENT_FRESH },
-      // The keys the margin, history and focused row's facts read too.
-      { ...issueCommentsQuery(key), ...EVENT_FRESH },
-      { ...issueMessagesQuery(key), ...EVENT_FRESH },
+      { ...issueCoverageQuery(key), ...EVENT_FRESH, enabled: legacy },
+      { ...issueDecisionsQuery(key, legacy), ...EVENT_FRESH, enabled: legacy },
+      { ...issueResultsQuery(key), ...EVENT_FRESH, enabled: legacy },
+      { ...issueAsksQuery(key), ...EVENT_FRESH, enabled: legacy },
+      { ...issueCommentsQuery(key), ...EVENT_FRESH, enabled: legacy },
+      { ...issueMessagesQuery(key), ...EVENT_FRESH, enabled: legacy },
     ],
   });
   // The reader, whose own turn an open question may be (`IssueTreeReads.viewer`): the shell's
   // one read of who is signed in, so it costs no request of its own.
   const who = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
   const viewer = who.data?.login;
-  const documentIds = treeDocumentIds(issue);
+  const documentIds = legacy ? treeDocumentIds(issue) : [];
   // `combine` is what keeps one value for every document's blocks: TanStack holds its answer and
   // replaces it only when a document's own read changes, where a map over the results would be a
   // new array every render and build the tree again with it. It answers whether any of them is
@@ -405,8 +407,11 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
     }),
     [documents.blocks, issue, own.data, viewer]
   );
-  const unnamed = useMemo(() => buildIssueTree(reads), [reads]);
-  const refs = useMemo(() => treeReferences(unnamed, own.data.asks), [unnamed, own.data.asks]);
+  const unnamed = useMemo(() => canonical?.root ?? buildIssueTree(reads), [canonical, reads]);
+  const refs = useMemo(
+    () => (legacy ? treeReferences(unnamed, own.data.asks) : NO_REFS),
+    [legacy, unnamed, own.data.asks]
+  );
   // One request for every name, not one per read that landed. Each of these reads adds nodes to
   // the tree as it arrives, so asking while any is still out would ask for the addresses known
   // so far and ask again for the rest: measured on this pod, that cost the first load two reads
@@ -461,8 +466,11 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
     [firstAnswer]
   );
   const firstTree = useMemo(
-    () => (first === undefined ? unnamed : buildIssueTree({ ...reads, targets: first })),
-    [first, reads, unnamed]
+    () =>
+      canonical !== undefined || first === undefined
+        ? unnamed
+        : buildIssueTree({ ...reads, targets: first }),
+    [canonical, first, reads, unnamed]
   );
   // What the named tree's words cite that the first read was not given: a typed block's words
   // come from that read's answer, so what they cite is known only now (above). An empty set is
@@ -492,7 +500,7 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
   kept.current = extra;
   const moreQuery = useMemo(() => referenceTargetsQuery(extra), [extra]);
   const moreHash = useMemo(() => hashKey(moreQuery.queryKey), [moreQuery]);
-  const more = useQuery({ ...moreQuery, ...EVENT_FRESH });
+  const more = useQuery({ ...moreQuery, ...EVENT_FRESH, enabled: legacy && moreQuery.enabled });
   // Both answers, the second's standing for an address both name that it is asked for now
   // (`extra`), and the first's for every other: an answer the second gave for an older set,
   // kept while its new set loads or after that read fails, may name an address the first read
@@ -620,18 +628,20 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
     [documents.failed, own.failed]
   );
   return useMemo(
-    () => ({
-      blocksHeld: documents.held,
-      blocksRead: documents.read,
-      failed,
-      namesFailure,
-      namesHeld,
-      published,
-      root,
-      reads: conversation,
-      readsSettled,
-    }),
+    () =>
+      canonical ?? {
+        blocksHeld: documents.held,
+        blocksRead: documents.read,
+        failed,
+        namesFailure,
+        namesHeld,
+        published,
+        root,
+        reads: conversation,
+        readsSettled,
+      },
     [
+      canonical,
       conversation,
       documents.held,
       documents.read,

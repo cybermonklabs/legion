@@ -4,6 +4,7 @@ import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants"
 import type { QueryClient } from "@tanstack/react-query";
 
 import { askProject } from "../features/inbox/list-row";
+import { canonicalOutlineKey } from "../features/issue-page/outline/outline-client";
 import { routeItem } from "../features/refs/block-reference";
 import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
 import { issueProject } from "../lib/issue-key";
@@ -1622,6 +1623,8 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   const targets: RefreshTarget[] = [
     // The issue's own detail; a read under it (`["issue", key, "references"]`) has its own rule.
     { exact: true, queryKey: ["issue", key] },
+    // All scoped walks are one issue-owned family, including held pages after a refresh.
+    { queryKey: canonicalOutlineKey(key) },
     { queryKey: ["events", key] },
     // Every event an issue owns moves its `last_seq`, which a project list's unread dot reads.
     { queryKey: project === undefined ? ["issues", "project"] : ["issues", "project", project] },
@@ -1781,9 +1784,8 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   // A result is recorded against a check of this issue's Verification document, by the issue the
   // payload names, which is this one only when the result was recorded here. Both issues' results
   // reads move: the check's issue lists the new result under its check, and the recording issue
-  // lists the results it recorded. Nothing else reads a result — no document, ask, inbox or
-  // issue detail carries one — and this switch has a default, so the branch is deliberate and
-  // its test pins it.
+  // lists the results it recorded. Their canonical walks carry the same evidence. No document,
+  // ask, Inbox or issue detail carries a result.
   //
   // A retraction moves the same two reads: the result stays in both listings and stops counting
   // as evidence there, so a page that did not refetch would keep showing it as proof.
@@ -1791,6 +1793,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push({ exact: true, queryKey: ["issue", key, "results"] });
     if (event.payload.issue !== key) {
       targets.push({ exact: true, queryKey: ["issue", event.payload.issue, "results"] });
+      targets.push({ queryKey: canonicalOutlineKey(event.payload.issue) });
     }
     return targets;
   }

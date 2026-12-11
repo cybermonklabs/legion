@@ -8,14 +8,13 @@ import { pageMutedText } from "../../../theme/shell-classes";
 import { useRowOnScreen } from "../NodeRow";
 import { CHILDREN_INITIAL_WINDOW, type OutlineHost } from "../outline/outline-source";
 import { authorText, pageChrome } from "../page-structure";
-import { CONTROL_LABELS } from "../page-words";
+import { CONTROL_LABELS, LENS_WORDS } from "../page-words";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { LensControl, type LensControlProps } from "./LensControl";
 import { LensAttribution, LensRow, type LensTextRenderer, renderLensText } from "./LensRow";
 import { defaultLensApi, type LensApi, lensChainQuery, type NodeLenses } from "./lens-api";
 import {
   drawsLenses,
-  LENS_WORDS,
   type LensChip,
   type LensNameLookup,
   type LensPlacement,

@@ -16,6 +16,29 @@ feed keep the issue, Inbox, documents, and sidebar current.
 The issue outline keeps held content when a source refresh fails.
 A source read that fails before its first answer shows its own Retry.
 
+The opted-in `IssueOutlinePage` reads its body from one scoped
+`GET /api/v2/issues/{key}/tree?view=…&frame=1` query owner. Graph, Conversation,
+Spec, Verification, Plan and Decisions share that owner's decoded response, pages
+and Retry state. A missing endpoint, failed read or mismatched scope echo never
+switches to legacy kind reads. Live events invalidate the canonical issue-tree
+key; a refresh retains drawn rows while it restores the held page extent.
+
+`BodyFrame` measures the allocation containing Contents and the issue column.
+Document-mode body rows mount no document editor on Enter or double-click.
+Documents at `/issues/:key/documents` and their `/artifacts/:slug` routes share
+one mounted slot; actual resources still use the full shared document editor.
+
+Standalone renderer tests that mock the legacy reads still mount those renderers
+without `CanonicalOutlineProvider`. The live shell always mounts that provider,
+including while its canonical read is loading or failed. `outline-client.test.tsx`,
+`slots/canonical-shell.test.tsx` and `slots/view-row.test.tsx` cover that separate
+live binding; a read failure cannot choose a standalone renderer. Count tests use
+only canonical totals, including while legacy names are unavailable.
+
+The live read needs the scoped tree endpoint from the #8204 → #8642 → #8775
+server sequence. Canonical Plan currently draws Steps. Its `Chart` input stays
+unbound until the shared `GanttChart` supplier in #6539 merges.
+
 The desktop shell has a sidebar, issue content, and review margin. Issue content has Spec,
 Conversation, Children, Artifacts, and Activity tabs; the Conversation lists one card per
 conversation and the Activity tab holds the issue's whole event history. The Spec document
@@ -56,9 +79,6 @@ Mod+Z undoes your own document edits without undoing another reader's changes.
 Mod+Shift+Z redoes them.
 Undo and Redo also work while the document's remaining blocks load.
 Moving the caret adds no Undo step and preserves Redo, including when the editor updates list numbering.
-In an issue-page row editor, a move or a drop that would change anything outside the row's block does nothing, and Undo stays inside that block.
-Undo and Redo there follow that editor's own history alone, and do nothing once it has nothing left to undo or redo.
-So an Undo of a move in a row editor can lose words another reader typed in the moved item after the move.
 
 Formatting shortcuts such as Mod+B use the text selected by Shift+Home or Shift+Arrow, even when pressed immediately after the selection key.
 

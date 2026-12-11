@@ -10,6 +10,7 @@ import {
   outlineKind,
 } from "../outline/node-kind-tables";
 import type { OutlineHost } from "../outline/outline-source";
+import { LENS_WORDS } from "../page-words";
 import type {
   LensFindingRead,
   LensInvoked,
@@ -19,41 +20,6 @@ import type {
   ReasoningAuthor,
   RiskRead,
 } from "./lens-api";
-
-export const LENS_WORDS = Object.freeze({
-  act: "Lens",
-  catalogueLoading: "Loading lens kinds…",
-  catalogueFailed: "Could not read the lens kinds.",
-  catalogueEmpty: "No lens kinds in the catalogue.",
-  examining: "Examining…",
-  invokeFailed: "The lens could not examine this node.",
-  targetGone: "This node is gone. No lens was added.",
-  noVerdict: "No verdict yet",
-  noKind: "Lens",
-  earlyWarning: "Early warning",
-  prevention: "Prevention",
-  preventedBy: "Prevented by",
-  preventedByNothing: "Prevented by nothing",
-  triggeredBy: "Triggered by",
-  triggered: "Triggered",
-  wholeChain: "Show the whole chain",
-  chainTitle: "The whole chain",
-  chainLoading: "Loading the whole chain…",
-  chainFailed: "Could not read the whole chain.",
-  chainGone: "This lens or its chain is no longer available.",
-  chainCut: "More lenses past this one",
-  readNode: "Examined",
-  next: "Show the next 50",
-  left: "left",
-  constrainedBy: "Constrained by",
-  source: "Source",
-  measurement: "Measurement",
-  value: "Value",
-  takenWhere: "Where",
-  added: "Lens added.",
-  openGraph: "Open it in Graph",
-  refreshFailed: "The lens was added, but its read failed.",
-});
 
 export type LensPlacement = "row" | "memo" | "margin";
 

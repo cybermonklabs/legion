@@ -182,7 +182,7 @@ export function isProjectRoute(
     route.kind === "project" ||
     route.kind === "architecture" ||
     route.kind === "issues" ||
-    route.kind === "documents" ||
+    (route.kind === "documents" && "project" in route) ||
     route.kind === "document"
   );
 }
@@ -432,8 +432,8 @@ function pageRoutes(
   if (route.kind === "dashboard") {
     return undefined;
   }
-  // Nor does Threads' list or a record's page.
-  if (route.kind === "threads") {
+  // Web-only views name no reference in authored text.
+  if (route.kind === "threads" || route.kind === "graph" || route.kind === "documents") {
     return undefined;
   }
   if ("slug" in route && !artifactSlugOnlyPattern.test(route.slug)) {
@@ -510,8 +510,8 @@ export function buildDispatchReference(route: DispatchReferenceRoute): string {
   if (route.kind === "dashboard") {
     return issue;
   }
-  // Threads' pages are the issue too, and no reference names them.
-  if (route.kind === "threads") {
+  // Web-only views refer to the issue; their view state is no text reference.
+  if (route.kind === "threads" || route.kind === "graph" || route.kind === "documents") {
     return issue;
   }
   if (route.kind === "artifact") {
@@ -747,6 +747,10 @@ export function shortForm(route: DispatchReferenceRoute): string {
       return `${route.key} dashboard`;
     case "threads":
       return `${route.key} threads`;
+    case "graph":
+      return `${route.key} graph`;
+    case "documents":
+      return `${route.key} documents`;
     case "artifact":
       return `${route.key} ${route.slug}${block}`;
     case "ask":

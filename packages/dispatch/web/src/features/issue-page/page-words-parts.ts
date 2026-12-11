@@ -26,6 +26,7 @@ import * as partS from "./page-words-s";
 import * as partT from "./page-words-t";
 import * as partThreads from "./page-words-threads";
 import * as partU from "./page-words-u";
+import * as partViews from "./page-words-views";
 import * as partW from "./page-words-w";
 import * as partX from "./page-words-x";
 import * as partY from "./page-words-y";
@@ -136,6 +137,7 @@ export const WORD_FILES = [
   { file: "page-words-z.ts", module: partZ },
   { file: "page-words-dashboard.ts", module: partDashboard },
   { file: "page-words-threads.ts", module: partThreads },
+  { file: "page-words-views.ts", module: partViews },
 ] as const satisfies readonly WordFile[];
 
 /** The type of the words that `File` adds to the table `Name`, or `unknown` if it adds none. */

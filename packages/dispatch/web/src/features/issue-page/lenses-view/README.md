@@ -70,9 +70,10 @@ plain kind and edge words required by LI-18 without changing Details' layout.
 
 ## Exports
 
-- `lens-model.ts` values: `LENS_WORDS`, `lensControlEligible`, `drawsLenses`, `lensNodeId`,
+- `lens-model.ts` values: `lensControlEligible`, `drawsLenses`, `lensNodeId`,
   `lensGraphHref`, `lensReference`, `projectLens`, `projectLensList`, `projectLensChain`,
   `lensCatalogueState`, `lensLanding`, `lensRefusal`, `lensInvokeReducer`, `constraintWords`.
+- `../page-words.ts` supplies `LENS_WORDS` and registers its visible vocabulary.
 - `lens-model.ts` types: `LensPlacement`, `LensTarget`, `LensChip`, `LensNameLookup`,
   `LensFindingModel`, `LensRiskModel`, `LensRowModel`, `LensChainCut`, `LensListModel`,
   `LensCatalogueState`, `LensLanding`, `LensRefusal`, `LensInvokeState`, `LensInvokeEvent`.

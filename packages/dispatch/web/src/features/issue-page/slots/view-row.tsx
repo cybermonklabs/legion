@@ -11,6 +11,8 @@ import { CONTENTS_PANE_QUERY, OutlineSheet, PAGE_INSET } from "../contents-frame
 import { IssuePresets } from "../IssuePresets";
 import { HEADER_SCROLLS_QUERY } from "../identity-block";
 import { issueAddress } from "../issue-address";
+import { usePageOutline } from "../outline/CanonicalOutlineProvider";
+import { COUNTED_VIEWS } from "../outline/view-counts";
 import { useOutlineReads } from "../outline-reads";
 import { filterSignals, type PresetSignal } from "../presets";
 import type { SlotProps } from "../slot-props";
@@ -47,16 +49,17 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
   const { issue, route } = props;
   const { hash, search } = useLocation();
   const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
+  const page = usePageOutline();
   const { namesHeld, readsHeld, root } = useOutlineReads(issue);
   // Decisions' flag counts the decisions marked `waiting` for the reader.
   const viewer = useQuery(whoAmIQuery()).data?.login;
   // The four filter signals follow `?q=` and stay hidden until their reads are ready.
   const signals = useMemo(
     () =>
-      readsHeld && viewer !== undefined && (namesHeld || address.filter === "")
+      page === undefined && readsHeld && viewer !== undefined && (namesHeld || address.filter === "")
         ? filterSignals(root, address.filter)
         : undefined,
-    [address.filter, namesHeld, readsHeld, root, viewer]
+    [address.filter, namesHeld, page, readsHeld, root, viewer]
   );
   // The Threads control's count, by Threads' own rule over the reader's unread threads (R1).
   const waiting = useWaitingCount(issue.key, issue.project);
@@ -79,6 +82,8 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
           paned || address.preset !== "conversation" ? undefined : <OutlineSheet slot={props} />
         }
         signals={signals}
+        source={page?.outline.source}
+        {...(page === undefined ? {} : { supportedViews: COUNTED_VIEWS })}
         threads={threads}
       />
     </div>

@@ -10,24 +10,10 @@ import {
 } from "../../../api/client";
 import { useKeyedWrite } from "../../writes/useKeyedWrite";
 import type { OutlineNode } from "../outline/outline-source";
-
-/** The page's words for the settle of a proposed node (R18.10, R18.11). */
-export const SETTLE_WORDS = Object.freeze({
-  /** The act a focused proposed row has, which `f` presses. */
-  act: "Settle",
-  /** What the row reads while the write is out. */
-  settling: "Settling…",
-});
+import { SETTLE_REFUSAL_SENTENCES, SETTLE_WORDS } from "../page-words";
 
 /** What a refused settle says: one sentence each (R18.13). */
 export type SettleRefusalKind = "not_permitted" | "not_proposed" | "gone" | "failed";
-
-export const SETTLE_REFUSAL_SENTENCES: Readonly<Record<SettleRefusalKind, string>> = Object.freeze({
-  failed: "Could not settle this.",
-  gone: "This is no longer here.",
-  not_permitted: "You may not settle this.",
-  not_proposed: "This is no longer proposed.",
-});
 
 /**
  * The settle route's own refusal codes (the server's `node_state.go`), each to the sentence the

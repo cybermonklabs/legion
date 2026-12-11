@@ -39,11 +39,13 @@ import type { FILTER_SIGNAL_WORDS, NodeType, Preset } from "./page-words";
  *  Dashboard, which draws no view of the tree (dispatch://INFRA-5702/spec#b-r-new-page), and
  *  Threads, which draws the issue's threads and no view of the tree either
  *  (dispatch://INFRA-5704/spec#b-r-control). */
-export type Filter = Exclude<Preset, "conversation" | "dashboard" | "threads">;
+export type Filter = Extract<Preset, "spec" | "verification" | "plan" | "decisions">;
 
-/** Whether `preset` is a filter rather than the page with no filter on, Dashboard or Threads. */
+/** Whether this view counts a selected kind of the canonical outline. */
 export function isFilter(preset: Preset): preset is Filter {
-  return preset !== "conversation" && preset !== "dashboard" && preset !== "threads";
+  return (
+    preset === "spec" || preset === "verification" || preset === "plan" || preset === "decisions"
+  );
 }
 
 /** The kinds each filter draws as rows of its own (R2). */

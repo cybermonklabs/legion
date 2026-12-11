@@ -48,6 +48,7 @@ import { buildIssuePath } from "../../refs/page-routes";
 import { documentRoute } from "../../refs/routes";
 import { Timestamp } from "../../refs/Timestamp";
 import { bringOnScreen } from "../identity-block";
+import { DOCUMENTS_WORDS, FILE_WORDS, STATE_LINES } from "../page-words";
 import { ShowNext } from "../threads/ShowNext";
 import {
   type ConvertedQueryView,
@@ -148,20 +149,20 @@ function DocumentRow({
             {artifact.name}
           </Link>
           <p className={`text-xs ${textMutedOnSurface}`}>
-            {artifact.kind} · {artifact.version_count}{" "}
-            {artifact.version_count === 1 ? "version" : "versions"}
-            {latest === null ? "" : ` · Current version ${latest}`}
+            {FILE_WORDS[artifact.kind]} · {artifact.version_count}{" "}
+            {artifact.version_count === 1 ? DOCUMENTS_WORDS.version : DOCUMENTS_WORDS.versions}
+            {latest === null ? "" : ` · ${DOCUMENTS_WORDS.current_version} ${latest}`}
             {artifact.latest_version_size === null
               ? ""
               : ` · ${formatArtifactBytes(artifact.latest_version_size)}`}
-            {" · Updated "}
+            {` · ${DOCUMENTS_WORDS.updated} `}
             <Timestamp at={artifact.latest_version_at ?? artifact.created_at} />
           </p>
           <p className={`text-xs ${textMutedOnSurface}`}>
-            Created <Timestamp at={artifact.created_at} /> by{" "}
+            {DOCUMENTS_WORDS.created} <Timestamp at={artifact.created_at} /> {DOCUMENTS_WORDS.by}{" "}
             <AgentName actor={artifact.created_by} />
           </p>
-          {artifact.primary ? <span className="text-xs">Primary</span> : null}
+          {artifact.primary ? <span className="text-xs">{DOCUMENTS_WORDS.primary}</span> : null}
           {document === undefined ? null : <ApprovalChip artifact={document} />}
         </div>
       </div>
@@ -173,11 +174,11 @@ function DocumentRow({
             download=""
             href={artifactVersionUrl(artifact.id, latest, { download: true })}
           >
-            Download version {latest}
+            {DOCUMENTS_WORDS.download_version} {latest}
           </a>
         )}
         <Link className={`underline ${linkText}`} to={collection.documentHref(artifact, true)}>
-          Comments
+          {DOCUMENTS_WORDS.comments}
         </Link>
         <button
           disabled={!collection.writable || collection.pending}
@@ -190,7 +191,7 @@ function DocumentRow({
           }
           type="button"
         >
-          Move
+          {DOCUMENTS_WORDS.move}
         </button>
         {document !== undefined && removalIsOffered(document) ? (
           <RemoveDocument
@@ -236,28 +237,28 @@ function FolderRow({
             onClick={() => collection.onDialog({ folder, kind: "rename" })}
             type="button"
           >
-            Rename
+            {DOCUMENTS_WORDS.rename}
           </button>
           <button
             disabled={!collection.writable || collection.pending}
             onClick={() => collection.onDialog({ folder, kind: "move-folder" })}
             type="button"
           >
-            Move
+            {DOCUMENTS_WORDS.move}
           </button>
           <button
             disabled={!collection.writable || collection.pending}
             onClick={() => collection.onDialog({ folder, kind: "delete" })}
             type="button"
           >
-            Delete
+            {DOCUMENTS_WORDS.delete}
           </button>
           <button
             disabled={!collection.writable || collection.pending}
             onClick={() => collection.onDialog({ kind: "create", parentId: folder.id })}
             type="button"
           >
-            Create subfolder
+            {DOCUMENTS_WORDS.create_subfolder}
           </button>
         </div>
       </div>
@@ -325,11 +326,11 @@ function SiblingCollection(props: CollectionProps): ReactNode {
   const ready = searching ? searchData !== undefined : data !== undefined;
   return (
     <div className="min-w-0 space-y-3" data-folder-collection={folderId ?? ""}>
-      {status.isPending ? <p role="status">Loading Documents…</p> : null}
+      {status.isPending ? <p role="status">{STATE_LINES.canonical_collection_loading}</p> : null}
       {status.isError ? (
         <QueryError
           error={status.error}
-          message="Could not load Documents."
+          message={STATE_LINES.canonical_collection_failed}
           onRetry={() => void status.refetch()}
           retrying={status.isFetching}
         />
@@ -337,13 +338,13 @@ function SiblingCollection(props: CollectionProps): ReactNode {
       {ready && entries.length === 0 && remaining === 0 ? (
         <p>
           {searching
-            ? "No documents match this filter."
+            ? STATE_LINES.canonical_documents_no_match
             : folderId === null
-              ? "No documents or folders yet."
-              : "This folder is empty."}
+              ? STATE_LINES.canonical_documents_empty
+              : STATE_LINES.canonical_folder_empty}
         </p>
       ) : null}
-      <ul aria-label={folderId === null ? "Documents and folders" : "Folder contents"}>
+      <ul aria-label={folderId === null ? DOCUMENTS_WORDS.collection : DOCUMENTS_WORDS.contents}>
         <Rows
           entries={entries}
           renderEntry={(entry) =>
@@ -465,6 +466,7 @@ export function DocumentsViewBody({
     <div
       className="min-w-0 space-y-4"
       data-documents-view=""
+      data-view="documents"
       data-folder-state={
         folderWrites.state.phase === "idle" ? undefined : `folder/${folderWrites.state.phase}`
       }
@@ -482,9 +484,9 @@ export function DocumentsViewBody({
         <ControlRow
           actions={actions}
           search={{
-            label: "Filter documents",
+            label: DOCUMENTS_WORDS.filter,
             onChange: setFilter,
-            placeholder: "Filter documents",
+            placeholder: DOCUMENTS_WORDS.filter,
             value: shownFilter,
           }}
         />
@@ -497,16 +499,16 @@ export function DocumentsViewBody({
           onClick={() => setDialog({ kind: "create", parentId: null })}
           type="button"
         >
-          Create folder
+          {DOCUMENTS_WORDS.create_folder}
         </button>
         {ownerMode === "node" && !nodeModeWritable ? (
-          <p role="status">Folders are read-only until native folder writes are ready.</p>
+          <p role="status">{STATE_LINES.canonical_folders_readonly}</p>
         ) : null}
-        {documents.isPending ? <p role="status">Loading document details…</p> : null}
+        {documents.isPending ? <p role="status">{STATE_LINES.canonical_documents_loading}</p> : null}
         {documents.isError ? (
           <QueryError
             error={documents.error}
-            message="Could not load document details."
+            message={STATE_LINES.canonical_documents_failed}
             onRetry={() => void documents.refetch()}
             retrying={documents.isFetching}
           />
@@ -514,17 +516,17 @@ export function DocumentsViewBody({
         {folders.isError ? (
           <QueryError
             error={folders.error}
-            message="Could not load folders."
+            message={STATE_LINES.canonical_folders_failed}
             onRetry={() => void folders.refetch()}
             retrying={folders.isFetching}
           />
         ) : null}
         {queryViews.length === 0 ? null : (
-          <nav aria-label="Converted query views" className="space-y-2">
-            <h3 className="text-sm font-semibold">Query views</h3>
+          <nav aria-label={DOCUMENTS_WORDS.query_views} className="space-y-2">
+            <h3 className="text-sm font-semibold">{DOCUMENTS_WORDS.query_views}</h3>
             {queryViews.map((view) => (
               <Link className={`block underline ${linkText}`} key={view.href} to={view.href}>
-                {view.name} · Query view
+                {view.name} · {DOCUMENTS_WORDS.query_view}
               </Link>
             ))}
           </nav>
@@ -580,17 +582,17 @@ export function DocumentsViewBody({
           {documents.isError ? (
             <QueryError
               error={documents.error}
-              message="Could not load this document."
+              message={STATE_LINES.canonical_document_failed}
               onRetry={() => void documents.refetch()}
               retrying={documents.isFetching}
             />
           ) : documents.isPending ? (
-            <p role="status">Loading document…</p>
+            <p role="status">{STATE_LINES.canonical_document_loading}</p>
           ) : (
-            <p>Document not found.</p>
+            <p>{STATE_LINES.canonical_document_missing}</p>
           )}
           <button onClick={onBack} type="button">
-            Back to Documents
+            {DOCUMENTS_WORDS.back}
           </button>
         </section>
       ) : (

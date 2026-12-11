@@ -148,6 +148,7 @@ export type ErrorCandidate = IDCandidate | DuplicateCandidate | TargetCandidate;
 
 interface ErrorPayload {
   code?: string;
+  cursor?: string;
   error?: string;
   cause?: unknown;
   state?: UserIssueState;
@@ -161,6 +162,8 @@ interface ErrorPayload {
 
 export class ApiError extends Error {
   readonly code: string | undefined;
+  /** A bounded tree read's explicit continuation, retained for the caller's next press. */
+  readonly cursor: string | undefined;
   readonly status: number;
   readonly state: UserIssueState | undefined;
   /** What the refusal listed for the caller to choose between, read by the page that shows the
@@ -197,6 +200,7 @@ export class ApiError extends Error {
     super(payload.error ?? `Dispatch request failed (${status})`);
     this.name = "ApiError";
     this.code = payload.code;
+    this.cursor = payload.cursor;
     this.status = status;
     this.state = payload.state;
     this.candidates = payload.candidates;
@@ -1285,6 +1289,11 @@ export class DispatchApiClient {
 
   private json<T>(path: string, init: RequestInit = {}, deadlineMs?: number | null): Promise<T> {
     return this.exchange(path, init, deadlineMs, (response) => response.json() as Promise<T>);
+  }
+
+  /** An untyped GET for a route whose caller validates the complete response itself. */
+  fetch(path: string, signal?: AbortSignal): Promise<unknown> {
+    return this.json<unknown>(path, { signal });
   }
 
   /**
@@ -2710,3 +2719,8 @@ export function createApiClient(
 }
 
 export const api = createApiClient();
+
+/** Uses the shared headers, credentials, deadline and refusal handling for a checked GET. */
+export function apiFetch(path: string, signal?: AbortSignal): Promise<unknown> {
+  return api.fetch(path, signal);
+}

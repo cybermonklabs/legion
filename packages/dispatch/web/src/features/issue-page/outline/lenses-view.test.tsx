@@ -26,7 +26,6 @@ import {
 } from "../lenses-view/lens-api";
 import {
   drawsLenses,
-  LENS_WORDS,
   type LensInvokeState,
   type LensLanding,
   lensCatalogueState,
@@ -39,6 +38,7 @@ import {
   projectLensChain,
   projectLensList,
 } from "../lenses-view/lens-model";
+import { LENS_WORDS } from "../page-words";
 import { MemoSurface } from "./MemoSurface";
 import { lensEligibility } from "./node-kind-tables";
 import type { OutlineHost } from "./outline-source";

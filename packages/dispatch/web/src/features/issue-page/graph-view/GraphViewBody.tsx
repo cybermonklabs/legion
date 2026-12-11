@@ -46,7 +46,7 @@ import {
   type SharedNodeItemProps,
 } from "../outline/SharedNodeItem";
 import { authorText, pageChrome } from "../page-structure";
-import { CONTROL_LABELS, EMPTY_STATE_LINES } from "../page-words";
+import { CONTROL_LABELS, EMPTY_STATE_LINES, GRAPH_WORDS, SETTLE_WORDS } from "../page-words";
 import { RowText, withoutDirectiveLines } from "../RowText";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { moveToRow } from "../useTreeKeymap";
@@ -56,24 +56,12 @@ import {
   projectGraphView,
   visibleGraphRows,
 } from "./graph-model";
-import { maySettle, SETTLE_WORDS, type SettleTransport, useNodeSettle } from "./node-settle";
-
-/** The page's own words in Graph, beside the settle's (`node-settle.ts`). */
-export const GRAPH_WORDS = Object.freeze({
-  /** After a paging control's count: "Show the next 50 · 13 left". */
-  left: "left",
-  /** Reads the next page of the outline, after the last drawn row (R16.24). */
-  more: "Show more",
-  /** Draws a node's next 50 children in place (R16.22). */
-  next_children: "Show the next 50",
-  /** Draws one row and what stands under it alone. */
-  zoom_in: "Zoom in",
-  /** The name of the breadcrumb over a zoomed outline. */
-  zoom_path: "Zoom path",
-});
+import { maySettle, type SettleTransport, useNodeSettle } from "./node-settle";
 
 export interface GraphViewBodyProps {
   readonly issueKey: string;
+  readonly view?: "conversation" | "graph";
+  readonly ownerMode?: "document" | "node";
   /** Graph's canonical answer as projected (`projectOutline(pages, "graph")`); undefined while
    *  its first page is out, which draws the tree with no row and no empty-state sentence. */
   readonly source: OutlineSource | undefined;
@@ -187,6 +175,8 @@ export function GraphViewBody({
   reader,
   renderText = storedWords,
   settleTransport,
+  ownerMode: givenOwnerMode,
+  view = "graph",
   source,
 }: GraphViewBodyProps): ReactNode {
   const [zoomId, setZoomId] = useState<string | undefined>(undefined);
@@ -194,18 +184,22 @@ export function GraphViewBody({
     () =>
       source === undefined
         ? NO_ROWS
-        : projectGraphView(source, addressedNodeId === undefined ? {} : { addressedNodeId }),
-    [addressedNodeId, source]
+        : projectGraphView(source, {
+            view,
+            ...(addressedNodeId === undefined ? {} : { addressedNodeId }),
+          }),
+    [addressedNodeId, source, view]
   );
   const model = useMemo(
     () =>
       source === undefined || zoomId === undefined
         ? whole
         : projectGraphView(source, {
+            view,
             zoomRootId: zoomId,
             ...(addressedNodeId === undefined ? {} : { addressedNodeId }),
           }),
-    [addressedNodeId, source, whole, zoomId]
+    [addressedNodeId, source, view, whole, zoomId]
   );
   const byKey = useMemo(() => {
     const held = new Map<string, GraphRow>();
@@ -369,7 +363,7 @@ export function GraphViewBody({
     moveToRow(to);
   };
 
-  const ownerMode = source?.pages[0]?.converted === true ? "node" : "document";
+  const ownerMode = givenOwnerMode ?? (source?.pages[0]?.converted === true ? "node" : "document");
   const cardLinks = paths ?? cardPaths(issueKey, undefined);
   const line =
     failure === undefined ? null : (
@@ -385,7 +379,7 @@ export function GraphViewBody({
     );
   const remaining = source?.pages.at(-1)?.remaining ?? null;
   return (
-    <div className="flex w-full min-w-0 flex-col" data-graph-body="" data-view="graph">
+    <div className="flex w-full min-w-0 flex-col" data-graph-body="" data-view={view}>
       {drawMemo && model.memo !== undefined ? (
         <div className="mb-3 min-w-0" {...authorText}>
           <MemoSurface nodeId={model.memo.id}>{renderText(model.memo)}</MemoSurface>

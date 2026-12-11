@@ -22,6 +22,7 @@ import { roveFocus } from "../../shell/roving";
 import { useKeyedWrite } from "../../writes/useKeyedWrite";
 import type { OutlineHost } from "../outline/outline-source";
 import { authorText, pageChrome } from "../page-structure";
+import { LENS_WORDS } from "../page-words";
 import { FailedReadLine } from "../slots/failed-read-line";
 import {
   defaultLensApi,
@@ -32,7 +33,6 @@ import {
   nodeLensesQuery,
 } from "./lens-api";
 import {
-  LENS_WORDS,
   type LensLanding,
   type LensPlacement,
   type LensTarget,

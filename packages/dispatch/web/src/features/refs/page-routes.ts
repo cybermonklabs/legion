@@ -35,6 +35,8 @@ export type IssueRoute =
   | { key: string; kind: "conversation" }
   | { key: string; kind: "activity" }
   | { key: string; kind: "decisions" }
+  | { key: string; kind: "graph"; node?: string }
+  | { key: string; kind: "documents" }
   | { key: string; kind: "children" }
   | { key: string; kind: "artifacts" }
   | { key: string; kind: "collaborators" }
@@ -266,6 +268,15 @@ export function parseIssuePath(pathname: string, search = ""): IssueRoute | unde
   if (target === "dashboard") {
     return { key, kind: "dashboard" };
   }
+  if (target === "graph") {
+    const node = new URLSearchParams(search).get("node");
+    return node === null || node === "" || hasControlCharacter(node)
+      ? { key, kind: "graph" }
+      : { key, kind: "graph", node };
+  }
+  if (target === "documents") {
+    return { key, kind: "documents" };
+  }
   // Threads' list and each record of it are pages of the new issue page alone
   // (dispatch://INFRA-5704/spec#b-r-addresses), out of `PLAIN_ISSUE_TABS` as Dashboard's tab is:
   // no reader of text reads `dispatch://<KEY>/threads` or these paths as a reference
@@ -392,6 +403,15 @@ export function buildIssuePath(route: IssueRoute): string {
   }
   if (route.kind === "dashboard") {
     return `${issue}/dashboard`;
+  }
+  if (route.kind === "graph") {
+    const path = `${issue}/graph`;
+    return route.node === undefined
+      ? path
+      : addressPath(path, new URLSearchParams({ node: route.node }));
+  }
+  if (route.kind === "documents") {
+    return `${issue}/documents`;
   }
   if (route.kind === "threads") {
     return route.record === undefined

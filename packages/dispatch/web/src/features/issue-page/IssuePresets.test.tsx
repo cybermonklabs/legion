@@ -676,3 +676,26 @@ test("Dashboard is the first control, draws no count, and a press of it while it
     restorePhone();
   }
 });
+
+test.each(["graph", "documents"] as const)(
+  "%s is a live view control with its own route and no filter count",
+  async (preset) => {
+    const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+    const view = render(
+      <MemoryRouter initialEntries={[presetPath("CORE-1", "conversation")]}>
+        <IssuePresets {...CANONICAL} active="conversation" issueKey="CORE-1" />
+        <Address />
+      </MemoryRouter>
+    );
+    try {
+      await userEvent.setup().click(screen.getByRole("button", { name: PRESET_NAMES[preset] }));
+      expect(screen.getByRole("status", { name: "address" })).toHaveTextContent(
+        presetPath("CORE-1", preset)
+      );
+      expect(view.container.querySelector(`[data-preset-count="${preset}"]`)).toBeNull();
+    } finally {
+      view.unmount();
+      restoreMatchMedia();
+    }
+  }
+);

@@ -12,6 +12,7 @@ import { useDocumentAdmissions } from "./document-admission";
 import { documentOfNode } from "./issue-artifacts";
 import type { TreeNode } from "./issue-tree";
 import { NodeRow } from "./NodeRow";
+import { usePageOutline } from "./outline/CanonicalOutlineProvider";
 import type { ThreadMark } from "./outline-thread-read";
 import { authorText, pageChrome } from "./page-structure";
 import { authorKind, CONTROL_LABELS, isReader } from "./page-words";
@@ -96,6 +97,7 @@ export function TreeRows({
   // What each document's room last admitted the page to, read once for every row: a row of a
   // document its room admitted read-only takes no typing (`nodeEditable`).
   const admissions = useDocumentAdmissions();
+  const readOnlyBody = usePageOutline() !== undefined;
   return (
     <>
       {rows.map((row) => {
@@ -132,7 +134,7 @@ export function TreeRows({
             context={context.has(row.node.id)}
             {...(current === undefined ? {} : { current })}
             {...(place === undefined ? {} : { document: place.artifact })}
-            editable={nodeEditable(place, isClosed, admissions)}
+            editable={!readOnlyBody && nodeEditable(place, isClosed, admissions)}
             {...(editing?.row === key ? { editing: editing.artifactId } : {})}
             expanded={row.expanded}
             focused={focused === key}

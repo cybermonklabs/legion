@@ -20,6 +20,7 @@ import {
   selectionIntoBlock,
   tabStopsFrom,
 } from "./node-caret";
+import { usePageOutline } from "./outline/CanonicalOutlineProvider";
 import { KEY_REPORTS } from "./page-structure";
 import { trackPress } from "./press-focus";
 import { abortOnReaderAct } from "./reader-acts";
@@ -191,11 +192,14 @@ export function useNodeEditing({
   onReport: (report: string) => void;
 }): NodeEditing {
   const [editing, setEditing] = useState<EditedRow | undefined>(undefined);
+  // Live body rows never borrow a document editor. Documents owns actual document editing.
+  const readOnlyBody = usePageOutline() !== undefined;
   // The row the reader has just left the caret in, so that row takes the focus back.
   const leaving = useRef<string | undefined>(undefined);
 
   const edit = useCallback(
     (row: string, node: TreeNode) => {
+      if (readOnlyBody) return;
       const place = documentOfNode(node.id, artifacts);
       if (place === undefined) {
         onReport(KEY_REPORTS.no_text);
@@ -206,7 +210,7 @@ export function useNodeEditing({
       if (editing?.row === row && hold.current !== "on") return;
       setEditing({ artifactId: place.artifact.id, blockId: place.blockId, row });
     },
-    [artifacts, editing, onReport]
+    [artifacts, editing, onReport, readOnlyBody]
   );
   const stopEditing = useCallback(() => {
     setEditing((held) => {

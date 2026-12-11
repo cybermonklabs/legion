@@ -33,7 +33,7 @@ export function ViewDocumentsSlot({
   issue,
   nodeModeWritable = false,
   onAddressDrawn,
-  ownerMode = "node",
+  ownerMode = "document",
   queryViews,
   route,
   Rows,

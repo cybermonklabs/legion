@@ -9,6 +9,8 @@ import { EVENT_FRESH, standsFailed } from "../../refs/reference-target";
 import { useAddressTarget } from "../address-target";
 import { issueAddress } from "../issue-address";
 import { NoTooltips } from "../NoTooltips";
+import { usePageOutline } from "../outline/CanonicalOutlineProvider";
+import type { CanonicalOutline } from "../outline/outline-client";
 import { useOutlineReads } from "../outline-reads";
 import { presetView } from "../presets";
 import { blocksKey } from "../tree-read-state";
@@ -19,11 +21,54 @@ import {
   type VerificationRead,
   type VerificationReads,
 } from "../verification-filter/VerificationFilterBody";
+import { CanonicalOutlineControls, useCanonicalTarget } from "./canonical-outline";
 import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";
 
 /** Verification's nested proof flow, with the stored statement as read-only context. */
-export function ViewVerificationSlot({
+export function ViewVerificationSlot(props: ViewSlotProps): ReactNode {
+  const page = usePageOutline();
+  return page === undefined ? (
+    <StandaloneVerificationSlot {...props} />
+  ) : (
+    <CanonicalVerificationSlot {...props} outline={page.outline} />
+  );
+}
+
+function CanonicalVerificationSlot({
+  acts,
+  issue,
+  onAddressDrawn,
+  outline,
+  route,
+}: ViewSlotProps & { readonly outline: CanonicalOutline }): ReactNode {
+  const reveal = useCanonicalTarget(issue, route, outline);
+  const { published, root } = useOutlineReads(issue);
+  const named = useMemo(() => new Set(reveal === undefined ? [] : [reveal]), [reveal]);
+  return (
+    <NoTooltips>
+      {outline.source === undefined ? null : (
+        <VerificationFilterBody
+          addressActs={acts}
+          addressed={{ named, tell: onAddressDrawn }}
+          checks={[]}
+          context={named}
+          namesLine={[]}
+          published={published}
+          reads={{ state: "answered" }}
+          readsSettled
+          reveal={reveal}
+          source={outline.source}
+          view={root}
+          whole={undefined}
+        />
+      )}
+      <CanonicalOutlineControls outline={outline} />
+    </NoTooltips>
+  );
+}
+
+function StandaloneVerificationSlot({
   acts,
   issue,
   onAddressDrawn,
