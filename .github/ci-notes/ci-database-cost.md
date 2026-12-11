@@ -458,13 +458,17 @@ An added root test, helper, import or other compiled file invalidates an incompl
 Dependency-only test files remain excluded, while root initialization and repeated `init` or blank-variable declarations remain in discovery.
 No package name, import, wrapper list or whole-file hash establishes exclusivity.
 
-Each certificate has `wrappers`, `connections`, `operations` and `pools`, plus optional `fields`.
+Each certificate has `wrappers`, `connections`, `operations` and `pools`, plus optional `fields`, `carriers` and `unreachable` accounts.
 Every protected `wrappers` item names its bound `file` and `name`, gives `connection`, `no_redirect` and declaration `evidence`, and accounts for its complete non-plumbing `parameters`.
 Each parameter account has its exact parsed `name` and `type`, `scope` (`operation-independent` or `returned-dsn-only`), `use`, `not_connection`, `no_redirect` and bound `evidence`.
 Connection-supplying or unresolved types and callbacks refuse.
 No caller input may influence the proved operation's connection expressions.
 The reader derives reverse references from every matching emitter and stops only at these individually proved functions.
 A direct bypass, alternate emitter or unresolved reference must independently prove the same origin or refuse; a root-test name cannot bypass this walk.
+An `unreachable` account names an individually bound free function with no incoming call or function-value reference in the complete compiled context (`.github/scripts/database_cost.py#caller_dead_ends`).
+It must be encountered by reverse traversal, and cannot be an emitter, method, initializer, `main`, `init`, test, benchmark, fuzz target or example.
+Cgo, unsafe, native C/header/assembly/object files, export directives or incomplete source membership prevent this exclusion.
+A new caller or function value invalidates the account; an unrelated unused declaration cannot be listed.
 
 The `connections` array is a source-positioned value graph, not a package-to-variable map (`.github/scripts/database_cost.py#caller_closed_connections`).
 Each node has a unique `id`, bound `file` and `name`, actual `value`, exact `expression`, source-character `offset`, `role`, upstream `inputs`, `no_redirect` and declaration `evidence`.
@@ -476,10 +480,28 @@ A `parameter` node's `bindings` enumerate all actual references as `file`, `name
 The actual argument or receiver must equal that upstream value in its own caller.
 Missing arguments, function-value escape, cycles, unaccounted writes and address-taking refuse.
 An accompanying variable-derived URL cannot establish the origin of an unrelated pool.
+A forward transformation may give its nodes an `at` coordinate naming the exact consuming factory call.
+That scope must lead to a returned value consumed at that same edge; unused or mismatched scopes refuse.
+Forward coordinates cannot narrow the independently derived emitter/reference closure or hide another reverse origin.
+Call edges use source positions, including when two calls have identical arguments (`.github/scripts/database_cost.py#caller_calls`).
+Nested returned expressions discharge only their exact source intervals; their own factory returns and actual arguments remain checked.
+Factory connection formals come from bound source, so a diagnostic database name does not become a server input.
+Established graph values discharge their local aliases; every residual unbound alias or input still keeps its conservative taint.
 
-Optional `fields` accounts name the bound carrier type by `file` and `name`, its unexported `field`, permitted returned-construction `initializers` by graph node id, and bound `evidence`.
-They exactly cover dotted connection values.
-The compiled-context scan refuses every field write, composite initializer or address-taking occurrence outside those bound returned constructions.
+Optional `fields` accounts name the bound carrier type by `file` and `name`, its `field`, permitted returned-construction `initializers` by graph node id, and bound `evidence`.
+They exactly cover dotted connection values and every field of a separately accounted carrier.
+The declaring package's compiled field writes, composite initializers and address-taking must be inside those returned constructions.
+Ownership comes from resolved imports, signatures and local or package-variable constructions, not field spelling.
+An unrelated source-resolved type's same-named field is not a write to this carrier; unknown ownership refuses.
+Exported fields, including an embedded connection, require an unexported, non-exposed carrier type with its own account.
+Each `carriers` item names that structure, its exact returned `constructors` and bound declaration evidence (`.github/scripts/database_cost.py#caller_carriers`).
+Every compiled type occurrence and carrier-valued local must remain in the bound signatures, constructions, field reads, method calls and actual arguments.
+Foreign, keyless, zero or `new` constructions, type aliases, aggregate or exported-signature exposure, conversions, mutable captures and escapes refuse.
+Optional `carrier_operations` can prove nonselected carrier-field arguments, using the same bound recorder sites, actual connections, call closure, nonescape and capture checks as selected operations.
+Each auxiliary account must have a nonselected kind and supply a needed field-argument use not already proved by graph bindings or selected operations.
+Mismatched, duplicate or unused accounts and foreign or mutable carriers refuse.
+Auxiliary receiver coverage is discarded: it grants no selected key, kind, statement coverage, occurrence attribution or source admission.
+This lets a single-kind entry account for the other kind's actual carrier uses without selecting that work.
 The shared `go_field_writes` reader uses balanced tokens to distinguish call-argument and return-value reads from tuple-assignment targets.
 Indexed and nested targets, compound assignments and address-taking still refuse; an enclosing call cannot hide a write inside a nested function literal.
 An unresolved comma context is not a read proof.
@@ -491,9 +513,19 @@ Aliases, assignments, configurators, function-value escapes and foreign actual p
 The complete setter search still applies throughout the process.
 Cache presence alone grants nothing and does not relax per-test cache rejection.
 
-Each `operations` item has bound `file` and `name`, recorder source-character `offset`, exact `kind`, a `connection` graph node, statement-receiver `uses` offsets, boolean `ownerless`, `statements`, `cleanup`, `no_redirect` and declaration `evidence`.
-The list must cover every matching recorder site and kind, and its `uses` must cover every statement or acquisition receiver in each emitter.
+Each `operations` item has bound `file` and `name`, recorder source-character `offset`, exact `kind`, a `connection` graph node, statement-receiver `uses`, boolean `ownerless`, `statements`, `cleanup`, `no_redirect` and declaration `evidence`.
+A use is an exact receiver offset, or `{node, offset}` for a source-bound graph ancestor.
+An operation may delegate work through nested `delegates`, each naming the bound callee, exact call offset, formal-to-input `bindings`, optional `span` formal, its own `uses` and `delegates`, and evidence (`.github/scripts/database_cost.py#caller_operation_work`).
+Arguments must be the actual connection values and span, or `nil` for unrecorded work still inside the interval.
+Delegated formals cannot be reassigned, shadowed, addressed or captured by an escaping closure.
+Every other interval call needs a complete bound statement-free helper closure; an arbitrary external import, receiver, function value or unfamiliar method name supplies no such proof.
+Only the reader's closed list of resolved nonstatement APIs is permitted without repository bodies; a callback-taking API still needs its actual callback resolved.
+The list covers every matching recorder site and kind, and all actual statement/acquisition receivers in each emitter and carried helper, with nonempty covered work per operation.
+Registered cleanup bodies are later operations and cannot supply a create's covered work.
 Create and captured cleanup DROP need their own operation accounts.
+Closed mode derives `proof.cleanup.captured` from source: `same-connection` for an immutable captured connection, `reacquired-same-origin` for an independent acquisition from immutable captured inputs, or `operation-local` for a drop outside registered cleanup (`.github/scripts/database_cost.py#caller_closed_cleanup`).
+Both captured forms reject writes or shadows after cleanup registration, including single-kind entries.
+A create-only certificate keeps the `same-connection` marker without claiming a drop; per-test mode still requires that unchanged marker.
 Returned-DSN options may be harmless for these admin operations only when the bound connection graph and operation order establish that fact.
 They grant no attribution to later store or migration work on the returned DSN.
 An empty recorded test is permitted only where every possible operation of that kind has a legitimately absent owner, proved by a literal `nil` through all actual arguments (`.github/scripts/database_cost.py#caller_ownerless`).

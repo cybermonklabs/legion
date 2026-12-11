@@ -37,6 +37,10 @@ body: |-
   Closed-wrapper resolution keeps each occurrence's full recorded test, permits an empty test only for a proved ownerless emitter, and retains execution-row, PID, package, database, request and lifetime checks before resolving that row's uniquely established service; returned-DSN options grant no attribution to later operations, and no source entry is admitted.
   Selector and caller source proofs inspect complete pinned Go lexical context to exclude setter-like comments and strings, while retaining executable computed setters and function values.
   Their shared field-mutation scan distinguishes call arguments and returned values from tuple targets, retains explicit and newline-inserted statement boundaries, and preserves compound, indexed, nested and address-taking refusals while treating nested function bodies independently.
+  Closed-wrapper proofs bind delegated acquisition and SQL at exact call coordinates, retain reverse emitter/reference closure, and refuse unaccounted helpers or foreign calls even when their names do not resemble database APIs.
+  They account for non-exposed typed connection carriers and genuinely unreferenced free forwarders, reject native or cgo entry uncertainty, and distinguish immutable captured connections from cleanup reacquisition through the same immutable origin.
+  Single-kind and ownerless operations retain their own capture, source-membership and occurrence identity obligations; per-test markers, legacy entries and repository-wide setter searches remain unchanged, and no source entry is activated.
+  Auxiliary carrier-operation accounts must prove needed nonselected field uses through the same source and connection checks, cannot add selected operation coverage or attribution, and refuse mismatched, duplicate, unused, foreign or mutable uses.
 time: 2026-12-08T18:00:00Z
 custom:
   Issue: pr7215
