@@ -3816,7 +3816,7 @@ holds every module those jobs' host go downloads and the objects of every packag
 its retried `go mod download` after its restore and before the ceiling step
 (dispatch://INFRA-1545), so a module the entry lacks comes down there, retried, and not inside a
 build or a test. The restore costs the entry's download: 17 to 21 s in envoy-go on an arm64 runner
-for 676 MiB, the module zips included, which the fill deletes.
+for 676 MiB, the module zips included.
 ci-job-dispatch-memory.yaml's second job, dispatch-memory-cistore, which has no database, restores
 none: it runs no ceiling step.
 Bazel's caches hold the CI store's memory-test binary, built under `--config=memory`.

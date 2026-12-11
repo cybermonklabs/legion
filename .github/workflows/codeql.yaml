@@ -138,13 +138,18 @@ jobs:
               exit 1
             fi
           done
+      # why: .github/ci-notes/codeql.md#why-codeql-drops-the-module-zips
+      - name: Delete the module zips
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.gomod.outputs.cache-hit != 'true' }}
+        run: find "$(go env GOMODCACHE)/cache/download" -name '*.zip' -type f -delete
       # The module cache, saved by a push to main alone and only when the restore missed its exact
       # key, under the key the restore computed. A hashFiles() here would hash the go.sum files
       # after the extraction, which may have added a checksum to one, and save under a key no
       # restore asks for (`.github/scripts/ci_workflow_rules.py#saves_of` says how go-envoy-infra's
       # did).
       # The schedule writes no cache. Saving before analysis keeps fetched modules even if
-      # analysis fails. gomod-superseded deletes entries the new save replaces.
+      # analysis fails. The preceding step removes module zips, which the extractor does not
+      # read and which do not compress. gomod-superseded deletes entries the new save replaces.
       - name: Save the Go module cache
         id: gomod-save
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.gomod.outputs.cache-hit != 'true' }}
