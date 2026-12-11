@@ -27,6 +27,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/normalize",
     ],
 )

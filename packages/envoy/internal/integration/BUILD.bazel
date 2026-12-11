@@ -21,6 +21,7 @@ go_test(
         "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/dispatch/redeliver",
         "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/mcpbridge",
         "//packages/envoy/internal/normalize",
         "//packages/envoy/internal/session",
