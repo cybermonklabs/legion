@@ -153,7 +153,11 @@
                       "**/envoy",
                       "**/envoy/**",
                       "**/cipher",
-                      "**/cipher/**"
+                      "**/cipher/**",
+                      "**/../**/cipher-client",
+                      "**/../**/cipher-client/**",
+                      "**/../**/envoy-client",
+                      "**/../**/envoy-client/**"
                     ],
                     "message": "The design package imports no product code. Keep Dispatch, Envoy and Cipher imports in the consuming app."
                   },
