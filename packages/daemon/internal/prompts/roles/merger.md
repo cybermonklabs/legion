@@ -33,7 +33,7 @@ A run that started before this release keeps the retro before the merge: its `St
        base_path=$(jq -rn --arg b "$base" '$b | split("/") | map(@uri) | join("/")') &&
        apps=$(gh api --paginate --slurp "repos/<o>/<r>/rules/branches/$base_path" |
          jq -ec '[.[][] | select(.type == "required_status_checks") | .parameters.required_status_checks[]? | select(.context == "merge-window") | .integration_id | values]') &&
-       gh api --paginate --slurp 'repos/<o>/<r>/commits/<headRefOid>/check-runs?check_name=merge-window&per_page=100' |
+       gh api --paginate --slurp 'repos/<o>/<r>/commits/<headRefOid>/check-runs?check_name=merge-window&filter=all&per_page=100' |
          jq -ec --argjson apps "$apps" '[.[].check_runs[] | select($apps == [] or (.app.id | IN($apps[])))] | max_by(.id) | {status, conclusion, title: .output.title}'
    )
    ```
