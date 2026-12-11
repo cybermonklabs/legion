@@ -70,7 +70,7 @@ import {
   tableRows,
   withDomGlobals,
 } from "./paste";
-import { SHARED_UNDO, withTwoEditors } from "./two-editors";
+import { LOCAL_UNDO, SHARED_UNDO, withTwoEditors } from "./two-editors";
 
 /** A table a test loads with `setMarkdown`, which keeps its short rows as written, and what the
  *  editor's repair makes of it. */
@@ -155,8 +155,7 @@ function textOf(node: NodeJson): string {
 }
 
 /** The blocks the editor holds and those the Yjs document holds, which y-prosemirror reads into
- *  a tree as its binding does. Each is compared with its own in the other run: an attribute the
- *  editor holds as null is no attribute in the Yjs document. */
+ *  a tree as its binding does. Each is compared with its own in the other run. */
 interface Blocks {
   editor: NodeJson[];
   yjsDocument: NodeJson[];
@@ -489,10 +488,10 @@ const PASTED_TABLES: PastedFixture[] = [
 ];
 
 const UNDO_MODES = [
-  { name: "local Undo", options: { awareness: true, undo: "local" }, pause: false },
+  { name: "local Undo", options: LOCAL_UNDO, pause: false },
   {
     name: "local Undo and a pause between the Undo and the Redo",
-    options: { awareness: true, undo: "local" },
+    options: LOCAL_UNDO,
     pause: true,
   },
   { name: "shared Undo", options: SHARED_UNDO, pause: false },
