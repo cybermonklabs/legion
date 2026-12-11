@@ -94,7 +94,12 @@ case $expression in
       exit 7
     fi
     cat "$STANDIN/targets" ;;
-  *'deps(labels(data,'*) cat "$STANDIN/data" ;;
+  *'deps(labels(data,'*)
+    if [[ $expression == *'except kind("source file", deps(//:bazel_pins))' ]]; then
+      grep -vxF -e '//:.bazelrc' -e '//:.bazelversion' "$STANDIN/data" || true
+    else
+      cat "$STANDIN/data"
+    fi ;;
   *) echo "ERROR: the stand-in does not answer $expression" >&2; exit 2 ;;
 esac
 SH
@@ -2959,6 +2964,25 @@ check "a build whose image target declares every input passes" "$(is "$status" 0
 check "  held to the target's data under the merge group's trigger" "$(contains "$out" 'against .github/workflows/ci.yaml on.merge_group + jobs.worker-image.if (jobs.changes filter worker_image), whose Bazel answer is the data of //:image')"
 check "  found by the build's Dockerfile, each word of the target's args quoted or not" "$(contains "$(cat "$root/.standin/queries")" "attr(args, \"'?--file'?, '?docker/Dockerfile'?\[\],\]\", tests(//...))")"
 check "  and the target's data" "$(contains "$(cat "$root/.standin/queries")" 'kind("source file", deps(labels(data, //:image))) except kind("source file", deps(//:bazel_pins))')"
+
+echo "case: a Dockerfile's pin input is covered, while reverse coverage omits automatic pins"
+root=$(fixture bazel-pin-input)
+ci_router "$root"
+printf 'build --jobs=2\n' > "$root/.bazelrc"
+printf 'COPY .bazelrc ./\n' >> "$root/docker/Dockerfile"
+declare_also "$root" .bazelrc
+run_check "$root"
+check "a .bazelrc that the Dockerfile reads is covered by the image target's data" "$(is "$status" 0)"
+
+root=$(fixture bazel-automatic-pins)
+ci_router "$root"
+printf 'build --jobs=2\n' > "$root/.bazelrc"
+printf 'fixture-bazel-version\n' > "$root/.bazelversion"
+declare_also "$root" .bazelrc .bazelversion
+run_check "$root"
+check "automatic pins that no Dockerfile reads still pass reverse coverage" "$(is "$status" 0)"
+check "  and the remaining data match only image inputs" \
+  "$(contains "$out" 'ci.yaml on.merge_group + jobs.worker-image.if (jobs.changes filter worker_image): matches only files its image builds read')"
 
 root=$(fixture bazel-undeclared)
 ci_router "$root"

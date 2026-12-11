@@ -25,6 +25,7 @@ Before the final probe, a runtime-stage RUN invokes `packages/daemon/docker/legi
 It runs the image's `legion-carry` from PATH on a branch that edits a Markdown section and a text file before main splits the Markdown file and renames the text file.
 It checks exit 0, the two merge parents, the edits at their new paths, the renamed source's absence, and every other path against main byte for byte, including the split source's skeleton.
 The script and its fixture do not ship, and its scratch repository and caches are removed on every exit.
+A second RUN invokes `legion-carry-check/bazel-format.sh` through native Gazelle with the image's carry, buildozer, buildifier and `bazel` from PATH ("Why the image check runs native Gazelle", below).
 `.github/scripts/check-image-trigger-paths.sh` fails when the image target's data miss a file the build reads.
 
 Why the merge group. The merge group tests the tree that lands: its commit is the one main gets
@@ -86,7 +87,8 @@ Its lines `packages/daemon/**/*_test.go` and `tools/**/*_test.go` stand beside E
 The image target's data then leave out what the context lacks of those two kinds.
 
 The reads below found no image build from the root context that reads either kind of file.
-The worker Dockerfile's go stage builds `./cmd/legion`, Envoy's `./cmd/cipher` and tools' `./moves/cmd/legion-carry`, its go-notices stage runs go-licenses over the same three, and no stage runs `go test` or `go vet`.
+The worker Dockerfile's go stage builds `./cmd/legion`, Envoy's `./cmd/cipher` and tools' `./moves/cmd/legion-carry`; its go-tools stage builds buildozer and buildifier from the tools module's `tool` directives.
+Its go-notices stage reads the same five programs, and no stage runs `go test` or `go vet`.
 `go build` compiles no `_test.go` file into a binary.
 On 2026-12-05 `go list -deps` read the closure of each Go binary an image of the root context then built, and listed no package that embeds a testdata path and no `packages/envoy/internal/testnats`, the test-helper package whose `packages/envoy/internal/testnats/grant.go` embeds two testdata files.
 The closures were 1,462 packages for the worker image's `./cmd/legion`, 646 for `./cmd/cipher`, which the worker and Envoy images both build, 1,079 for the Envoy image's `./cmd/listener`, `./cmd/dispatch` and `./cmd/cipherd` together, and 207 for the merge-window image's `./cmd/merge-window`.
@@ -132,6 +134,54 @@ Its `:(exclude)` pathspecs exclude tools' test files, testdata and both helper p
 `release-push.sh` passes those pathspecs to `release-bump.sh`, which gives them to `git rev-list` and `git log` unchanged.
 `.github/scripts/check-image-trigger-paths.sh` reads the Dockerfile and context to check the image target's data and the release push paths.
 `.github/scripts/check-legion-release-paths.sh` reads the daemon binary's dependency closure and the module files of the root workspace, so it does not check the carry's source paths.
+
+## Why the image check runs native Gazelle
+
+The go-tools stage runs `CGO_ENABLED=0 GOPROXY=off GOSUMDB=off go -C /src/tools build -o /out/ tool` under the image's root go.work.
+The `tool` directives of `tools/go.mod` select buildozer and buildifier from the downloaded module cache.
+That stage reads no source files or `LEGION_REVISION`, so a source change or daemon revision does not rebuild these tools.
+The runtime stage installs both beside `legion-carry` in `/opt/legion/bin`, and their licenses share the carry report from `go-third-party-notices.sh`.
+
+The native check runs the launcher that the existing bazel stage installs, with no installer of its own.
+That launcher stays at `/usr/local/bin/bazelisk`, linked as `bazel`, with the recipe's warm `/opt/bazelisk` cache and notices.
+The native check uses a private writable `BAZELISK_HOME`, because a carried checkout may select a different `.bazelversion`.
+
+The runtime-stage RUN beside the split-and-rename check bind-mounts `legion-carry-check/bazel-format.sh`, its exact `expected.BUILD.bazel` fixture, and the carry-native-inputs stage.
+It requires the image's `legion-carry`, buildozer and buildifier from `/opt/legion/bin` and `bazel` from `/usr/local/bin`, not a source-built substitute earlier on PATH.
+It carries a branch's edit when a public Go package moves under `internal/`, with `bazel_format: true`.
+It checks exit 0, the two merge parents, the moved Go bytes and BUILD rule, Gazelle's rewritten internal visibility, buildifier formatting, an empty native Gazelle diff, and every other path byte for byte.
+The source package must be absent and the worktree clean.
+The fixture contains one Go source file but uses the checkout's own `bazel run //:gazelle` target and complete native configuration, not a standalone generator or a substitute module graph.
+Its private user bazelrc allows empty globs because the fixture omits unrelated assets that root filegroups glob: `docs/**`, `docs/rollbacks`, `docs/testing`, `deploy/kubernetes`, `.github/docker`, `.github/workflows` and `.dispatch/architecture`.
+Those filegroups are never built or asserted here; the option changes no Gazelle generation and reaches neither the real checkout nor the image's runtime configuration.
+Its cold run may fetch pinned Bazel repositories and the Go SDK to build Gazelle.
+Private repository, disk, launcher and Go caches, the Bazel server and all fixture scratch are removed on every exit.
+No check script, fixture or native source input ships in the image.
+
+The carry-native-inputs stage adds `.bazelrc`, `.bazelversion`, `BUILD.bazel`, `MODULE.bazel`, `MODULE.bazel.lock`, `REPO.bazel`, `bazel/**` and `tools/BUILD.bazel`.
+It also keeps `patches/BUILD.bazel` and `patches/pg_query_go-parser-headers.patch`, the local patch that `MODULE.bazel` supplies to `go_deps.module_override`.
+It restores the original `go.work` rather than the image build's copy that drops envoy-infra.
+The root and module BUILD files export the module files the native Gazelle target reads.
+The context keeps only envoy-infra's `go.mod`, `go.sum` and `BUILD.bazel` for this check; its source files stay excluded.
+`go_deps.from_file` in `MODULE.bazel` reads every module named by `go.work`; envoy-infra's `BUILD.bazel` declares that package and exports its `go.mod` and `go.sum` labels to the root.
+The same shared context reaches the listener image's `COPY packages/envoy`, so its release push paths re-include exactly those three files after excluding the rest of envoy-infra.
+The stage also keeps `.bun-version` and `.github/ci-tools.yaml`, which the native module's Bun repository rules name.
+`//packages/daemon:worker_image` holds every native check input, and `.dockerignore` keeps them all.
+Its daemon context already covers both check scripts and their expectation; the existing tools and module inputs cover the three Go tools.
+The fixture lives beside the script, not under an excluded `testdata` directory.
+The release push paths cover every native check input too.
+There, `.bazel*` and `*.bazel*` match the six root Bazel files in place of six literal paths, which keeps `release.yaml` under the 64,000 bytes that `.github/scripts/check-workflow-files.sh` holds; `.bazel*` matches the two dot files whether or not a `*` matches a leading dot.
+On a matching main push, `release.yaml`'s `worker_image` job uses `if: always() && (needs.legion_build.result == 'success' || needs.legion_build.result == 'skipped')`, so the image build and its check do not require a version to be cut.
+`LEGION_VERSION_ARGS` gains no path for this check.
+The existing tools module and source paths hold the three shipped Go programs.
+The Dockerfile's `BAZELISK_*` and `BAZEL_*` ARGs, under `packages/daemon/`, select the shipped launcher and warm Bazel, and `.github/scripts/check-ci-tools.sh` holds them equal to the manifest's rows and `.bazelversion`.
+The check-only native configuration paths stay out of the version arguments: a change only to those paths builds and checks the image without cutting a Legion version.
+`.github/scripts/check-image-trigger-paths.sh` holds the image target's data and release push paths to what the Dockerfile reads.
+For forward coverage, that check counts the Bazel pins the image target's data already hold; for its reverse check, the automatic pins still count as no image input.
+
+This check runs in the existing merge-group image build, with no new CI job or pull-request image build.
+A source-built native acceptance run proves the stage commands and scripts, not the delivered image.
+The merge-group build and the production check after the normal image pin provide image evidence.
 
 ## Why the workflow has build-only and attest-only calls
 

@@ -235,6 +235,7 @@ import posixpath
 import re
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 import bazel_patterns
 import yaml
@@ -258,8 +259,8 @@ WORKFLOWS = Path(".github/workflows")
 # The script the changes job selects its jobs with: a step that runs it is the
 # job's answer for the jobs it gates (selector_step).
 SELECTOR_SCRIPT = "bazel/bazel-select.sh"
-# What a test target's data hold that is no input of an image build: every test target holds the
-# Bazel pins (bazel/sh/defs.bzl), and the image target is a test of the build, not its context.
+# What the reverse check omits from a test target's data: every test target holds the Bazel
+# pins (bazel/sh/defs.bzl), whether or not its image build reads them.
 PINS = "//:bazel_pins"
 
 
@@ -276,21 +277,32 @@ def source_paths(labels: list[str]) -> set[str]:
     return {path for label in labels if (path := path_of(label)) is not None}
 
 
+class ImageTargets(NamedTuple):
+    """The image test targets of a build, and the source files their data hold: `declared`
+    without the Bazel pins, for reverse coverage, and `covered` with them, for forward coverage.
+    `refusal` names the query that could not say, and is "" where every query answered."""
+
+    targets: list[str]
+    declared: set[str]
+    refusal: str
+    covered: set[str]
+
+
 # The image targets of each Dockerfile, with the source files their data hold, or the refusal of
 # the query that could not say: queried once each, however many builds read them.
-IMAGE_TARGETS: dict[str, tuple[list[str], set[str], str]] = {}
+IMAGE_TARGETS: dict[str, ImageTargets] = {}
 
 
-def image_targets(dockerfile: str) -> tuple[list[str], set[str], str]:
-    """(the test targets whose args name `--file <dockerfile>`, the source files of their data but
-    the Bazel pins, the refusal) for a build of dockerfile. Bazel prints a list attribute as
-    `[a, b, c]`, which attr() matches its pattern against; a step_test quotes each word of its
-    command (bazel/sh/defs.bzl), so each word may stand in single quotes."""
+def image_targets(dockerfile: str) -> ImageTargets:
+    """The image targets of a build of dockerfile. Bazel prints a list attribute as `[a, b, c]`,
+    which attr() matches its pattern against; a step_test quotes each word of its command
+    (bazel/sh/defs.bzl), so each word may stand in single quotes."""
     if dockerfile in IMAGE_TARGETS:
         return IMAGE_TARGETS[dockerfile]
     pattern = "'?--file'?, '?" + re.escape(dockerfile) + "'?[],]"
     targets, error = bazel_query(f'attr(args, "{pattern}", tests(//...))')
     declared: set[str] = set()
+    covered: set[str] = set()
     refusal = ""
     if targets is None:
         refusal = f"`bazel query` of the targets that build {dockerfile} fails: {error}"
@@ -303,7 +315,17 @@ def image_targets(dockerfile: str) -> tuple[list[str], set[str], str]:
             refusal = f"`bazel query` of the data of {target} fails: {error}"
             break
         declared |= source_paths(sources)
-    IMAGE_TARGETS[dockerfile] = (targets, declared, refusal)
+        # Forward coverage counts the pins: bazel/bazel-select.sh's bazel-version mode runs
+        # every job whole on a .bazelversion change, and step_test in bazel/sh/defs.bzl and
+        # go_test in bazel/go/defs.bzl hold //:bazel_pins in data, so a .bazelrc change reaches
+        # the image target. The query above still omits those automatic pins for reverse
+        # coverage: a pin no Dockerfile reads must not make that check fail.
+        sources, error = bazel_query(f'kind("source file", deps(labels(data, {target})))')
+        if sources is None:
+            refusal = f"`bazel query` of the data of {target} fails: {error}"
+            break
+        covered |= source_paths(sources)
+    IMAGE_TARGETS[dockerfile] = ImageTargets(targets, declared, refusal, covered)
     return IMAGE_TARGETS[dockerfile]
 
 
@@ -1955,13 +1977,12 @@ for workflow, job_name, step, context, dockerfile, _, selected_call in builds:
     image = None
     if any(selected_jobs(filters) for _, _, filters, _, _ in triggers):
         image = image_targets(dockerfile)
-        targets, _, refusal = image
-        if refusal:
+        if image.refusal:
             problems.append(
                 f"::error file={workflow}::{workflow}: jobs.{job_name} builds {dockerfile} under the "
-                f"changes job's Bazel answer, and {refusal}, so no image target can be held to the build"
+                f"changes job's Bazel answer, and {image.refusal}, so no image target can be held to the build"
             )
-        elif not targets:
+        elif not image.targets:
             problems.append(
                 f"::error file={workflow}::{workflow}: jobs.{job_name} builds {dockerfile} under the "
                 f"changes job's Bazel answer, and no test target's args name `--file {dockerfile}`, so "
@@ -1973,11 +1994,11 @@ for workflow, job_name, step, context, dockerfile, _, selected_call in builds:
         if event in PULL_REQUEST_EVENTS or (event == "merge_group" and selectors):
             entry = started.setdefault(label, (filters, origin, selectors, set(), set(), set()))
             entry[3].update(read)
-            entry[4].update(image[1] if image else set())
+            entry[4].update(image.declared if image else set())
             entry[5].update(copy_dirs)
     for label, _, filters, _, _ in triggers:
         selected = selected_jobs(filters)
-        if selected and (image[2] or not image[0]):
+        if selected and (image.refusal or not image.targets):
             continue  # refused above, once for the build
         for name, files in inputs:
             allowed: set[str] = set()
@@ -1987,7 +2008,7 @@ for workflow, job_name, step, context, dockerfile, _, selected_call in builds:
                 # instead.
                 if name == str(workflow):
                     continue
-                allowed = set(image[1]) | {path for path in files if posixpath.basename(path) in {"BUILD", "BUILD.bazel"}}
+                allowed = set(image.covered) | {path for path in files if posixpath.basename(path) in {"BUILD", "BUILD.bazel"}}
                 if name.endswith("(computed into this build's inputs)"):
                     for job in selected:
                         allowed |= step_files(job)
@@ -1999,7 +2020,7 @@ for workflow, job_name, step, context, dockerfile, _, selected_call in builds:
                 problems.append(
                     f"::error file={label.split()[0]}::{label} does not cover {name}: "
                     f"{uncovered[0]}{more} built into the image and no source file of the data of "
-                    f"{', '.join(image[0])}, the build's image target, so a commit touching only that "
+                    f"{', '.join(image.targets)}, the build's image target, so a commit touching only that "
                     f"reaches no target of the job and builds no image; add it to that target's data"
                 )
             else:
@@ -2011,7 +2032,7 @@ for workflow, job_name, step, context, dockerfile, _, selected_call in builds:
         print(
             f"{dockerfile}: checked {len(inputs)} inputs "
             f"({sum(len(files) for _, files in inputs)} files) against {label}"
-            + (f", whose Bazel answer is the data of {', '.join(image[0])}" if selected else "")
+            + (f", whose Bazel answer is the data of {', '.join(image.targets)}" if selected else "")
         )
     if not triggers:
         print(f"{dockerfile}: no path-triggered event of {workflow} reaches this build; nothing to check")

@@ -16,8 +16,9 @@
 # Contents: pinned Bun; the Go `legion` (packages/daemon) compiled from this checkout at go.work's
 # Go version, static, at /opt/legion/bin/legion (one binary: worker-shim, launcher, workspace-init,
 # gh, git-credential, probe-image and the daemon's own commands), the first PATH entry and the
-# ENTRYPOINT name, with the `agent-secrets` client, `legion-carry` (tools/moves) and the `gh` that
-# runs `legion gh` beside it; the
+# ENTRYPOINT name, with the `agent-secrets` client, `legion-carry` (tools/moves), its pinned
+# buildozer and buildifier, and the `gh` that runs `legion gh` beside it; the pinned Bazelisk
+# launcher as `bazel` and `bazelisk` at /usr/local/bin, with its warm Bazel cache; the
 # pinned OMP fork build, the linux-x64 archive of the release .omp-pin names, at /opt/omp, laid out
 # as mise's github backend lays out a tmux host's install of that pin (bin/omp; the tools stage);
 # @sjawhar/pi-envoy and @sjawhar/pi-legion packed from this checkout's packages/pi-envoy and
@@ -82,7 +83,7 @@
 # and the license of every third-party piece of
 # all that at /usr/share/doc/legion/THIRD_PARTY_NOTICES (the notices stage; its Debian list comes from
 # the image's own dpkg database).
-# Seven RUNs of the runtime stage gate the publish, each as the runtime user. The first, right after
+# Eight RUNs of the runtime stage gate the publish, each as the runtime user. The first, right after
 # GNU tar's COPY and before the probe layer, holds /usr/bin/tar: it and the `tar` on PATH are the
 # tar stage's binary, by path and by SHA-256, and dpkg-divert names the diversion; then
 # tar-check.sh's tar commands and its two jail cases pass with openat2 answering and with it
@@ -106,7 +107,9 @@
 # image ships. A plugin bump that drops the patch or a CLI bump that adds or changes advice fails
 # the build. Only its marker reaches the runtime stage, whose bind mount makes BuildKit build it.
 # The sixth carries a branch's edits across a file split and a rename with the image's own
-# `legion-carry` from PATH, checking its merge parents and every path's bytes. The last
+# `legion-carry` from PATH, checking its merge parents and every path's bytes. The seventh carries
+# a Go package into internal/ with the image's carry, buildozer, buildifier and native Bazel,
+# checking Gazelle's rewritten visibility, exact BUILD bytes and every other path. The last
 # runs `legion version` and `legion probe-image`, which makes five launch probes: the pi.agents
 # probe, the contract probe and the plugin load probe (the two the daemon's boot run also makes),
 # the session-storage probe and the Claude lane. With them it holds the Legion plugin to the daemon
@@ -738,11 +741,11 @@ COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
 COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
 # why: .github/ci-notes/ci-job-worker-image.md#why-the-worker-image-reads-the-tools-module
 COPY tools/go.mod tools/go.sum tools/
-# go.work also uses packages/envoy/infra, which no stage of this image copies or compiles
-# (.dockerignore leaves it out of the context): the stage drops it from its go.work, since a go
-# command refuses a work file whose module it cannot read. tools stays in it, so the download
-# below fetches the modules legion-carry links with the daemon's and Envoy's. The three still
-# build with the versions the four-module workspace resolves: the test job's
+# go.work also uses packages/envoy/infra, which this stage does not copy and no image stage
+# compiles. Its module files enter go-source only for the native carry check. This stage drops
+# it from go.work, since a go command refuses a work file whose module it cannot read.
+# tools stays in it, so the download serves the carry and buildtools with the daemon and Envoy.
+# They build with the versions the four-module workspace resolves: the test job's
 # .github/scripts/check-go-work-sum.sh fails when go work sync would change any module's go.mod,
 # so each go.mod holds that resolution.
 RUN go work edit -dropuse=./packages/envoy/infra
@@ -773,6 +776,12 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     && rm -rf /gomodcache/cache/download/sumdb
 
 # ------------------------------------------------------------------------------------------------
+# go-tools: buildozer and buildifier from tools/go.mod's tool directives under the image's
+# go.work. Only module inputs reach this stage, so a source or revision change reuses its tools.
+FROM go-modules AS go-tools
+RUN CGO_ENABLED=0 GOPROXY=off GOSUMDB=off go -C /src/tools build -o /out/ tool
+
+# ------------------------------------------------------------------------------------------------
 # go-source: this checkout's daemon and Envoy modules and the carry command's tools source on
 # go-modules, which the go and go-notices stages build from, beside each other. No tools registry,
 # documentation or other tools command enters the build.
@@ -783,12 +792,23 @@ COPY tools/moves/cmd tools/moves/cmd
 COPY tools/moves/internal tools/moves/internal
 WORKDIR /src/packages/daemon
 
+# The native carry check keeps the checkout's complete Bazel configuration and original
+# four-module workspace. The go-modules stage's reduced go.work is for the image's builds only.
+# These inputs reach the check through a bind mount and none of them ships in the image.
+FROM go-source AS carry-native-inputs
+WORKDIR /src
+COPY .bazelrc .bazelversion BUILD.bazel MODULE.bazel MODULE.bazel.lock REPO.bazel .bun-version go.work go.work.sum ./
+COPY bazel bazel
+COPY .github/ci-tools.yaml .github/ci-tools.yaml
+COPY tools/BUILD.bazel tools/BUILD.bazel
+COPY patches/BUILD.bazel patches/pg_query_go-parser-headers.patch patches/
+
 # ------------------------------------------------------------------------------------------------
-# go-notices: the licenses of the Go modules `legion`, `agent-secrets` and `legion-carry` compile
-# in, with the build's CGO_ENABLED (which decides them, with the GOARCH the go stage builds for);
-# fails the build when one's license cannot be determined. Each binary's notices are read in the
-# directory the go stage builds it in, `legion` in packages/daemon, `agent-secrets` in
-# packages/envoy and `legion-carry` in tools, all three under the root go.work this image copies,
+# go-notices: the licenses of the Go modules `legion`, `agent-secrets`, `legion-carry`, buildozer
+# and buildifier compile in, with the build's CGO_ENABLED and GOARCH; fails the build when one's
+# license cannot be determined. Each binary's notices are read in its build directory:
+# `legion` in packages/daemon, `agent-secrets` in packages/envoy, and the carry and buildtools
+# in tools, all under the root go.work this image copies,
 # so each list names the module versions its binary links (github.com/gorilla/websocket among them
 # at the version that go.work's replace holds:
 # .github/ci-notes/ci.md, "The gorilla/websocket hold").
@@ -803,7 +823,8 @@ RUN mkdir -p /out \
     && (cd /src/packages/envoy \
       && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-agent-secrets ./cmd/cipher) \
     && (cd /src/tools \
-      && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion-carry ./moves/cmd/legion-carry)
+      && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion-carry ./moves/cmd/legion-carry \
+        github.com/bazelbuild/buildtools/buildozer github.com/bazelbuild/buildtools/buildifier)
 
 # ------------------------------------------------------------------------------------------------
 # go: the Go coordinator's `legion`, built as the repository builds it — `go build ./cmd/legion` in
@@ -1706,7 +1727,7 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "pg_textsearch for PostgreSQL 18: upstream LICENSE from the source built in textsearch-build" /in/pg_textsearch-LICENSE \
       "Go modules compiled into /opt/legion/bin/legion" /in/go-notices-legion \
       "Go modules compiled into /opt/legion/bin/agent-secrets" /in/go-notices-agent-secrets \
-      "Go modules compiled into /opt/legion/bin/legion-carry" /in/go-notices-legion-carry \
+      "Go modules compiled into /opt/legion/bin/legion-carry, buildozer and buildifier" /in/go-notices-legion-carry \
       "npm packages inlined into the pi-envoy plugin, /opt/legion/pi-envoy (also its dist/THIRD_PARTY_NOTICES)" /in/pi-envoy-notices \
       "npm packages inlined into the pi-legion plugin, /opt/legion/pi-legion (also its dist/THIRD_PARTY_NOTICES)" /in/pi-legion-notices \
       "npm packages inlined into the claude-envoy plugin, /opt/legion/claude-envoy (also its dist/THIRD_PARTY_NOTICES)" /in/claude-envoy-notices \
@@ -2327,6 +2348,7 @@ COPY --from=go /out/agent-secrets /opt/legion/bin/agent-secrets
 # legion-carry (tools/moves): carries a branch across structural moves with the transforms of
 # this image's own commit, so every worker can follow a repository's move maps from PATH.
 COPY --from=go /out/legion-carry /opt/legion/bin/legion-carry
+COPY --from=go-tools /out/buildozer /out/buildifier /opt/legion/bin/
 # gh in a pod is `legion gh`, first on the image PATH, which runs the real gh at /usr/local/bin/gh
 # (LEGION_GH_PATH, which every agent container is told) with GH_CONFIG_DIR at the gh directory of
 # the repository the command names, or of its owner where the bundle holds the repository none:
@@ -2390,6 +2412,11 @@ ARG GH_STACK_TOOL
 # repository, Go build cache and user caches on every exit.
 RUN --mount=type=bind,source=packages/daemon/docker/legion-carry-check/check.sh,target=/tmp/legion-carry-check.sh \
     sh /tmp/legion-carry-check.sh
+# Exercise bazel_format through the checkout's native //:gazelle target with the image's
+# own PATH executables. The fixture, source inputs and every cache remain build-only.
+RUN --mount=type=bind,source=packages/daemon/docker/legion-carry-check,target=/tmp/legion-carry-check \
+    --mount=type=bind,from=carry-native-inputs,source=/src,target=/tmp/legion-carry-native \
+    sh /tmp/legion-carry-check/bazel-format.sh /tmp/legion-carry-native
 # The final step runs `bazel --version` as a role would, from no workspace, with USE_BAZEL_VERSION
 # at ARG BAZEL_VERSION and every proxy at a closed port, so it passes only when bazelisk finds that
 # Bazel in its home through ~/.bazeliskrc and downloads nothing.

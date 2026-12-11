@@ -130,11 +130,16 @@ which no `go list` names. The check's header says which program it asks each que
 what it fails on.
 
 The list also includes `tools/moves/cmd/` and `tools/moves/internal/`, beside the `tools/go.mod` and `tools/go.sum` it holds because the root go.work uses `./tools`.
-The worker image compiles `legion-carry` from those paths and those module files, though the daemon binary does not link it.
+The worker image compiles `legion-carry`, buildozer and buildifier from those paths and module selections, though the daemon binary does not link them.
 A tools-only fix must release a new legion version so `worker_image_release` names its image on a release and the pin route can deliver it.
 No check verifies that `LEGION_VERSION_ARGS` covers the carry's source files.
 When the carry build gains an input, add it to that list by hand.
 `.github/ci-notes/ci-job-worker-image.md`, "Why the worker image reads the tools module", records the exclusions, what is not an input, the checks of the image target and release push paths, and the carry's dependency and embed reading.
+The native carry check also reads `.bazelrc`, `.bazelversion`, `BUILD.bazel`, `MODULE.bazel`, `MODULE.bazel.lock`, `REPO.bazel` and `bazel/`, the four workspace modules' files, and the Bun repository rules' `.bun-version` and `.github/ci-tools.yaml`.
+The push paths include all these inputs so the image build and its native check run.
+On a matching main push, `worker_image` uses `if: always() && (needs.legion_build.result == 'success' || needs.legion_build.result == 'skipped')`, which does not require a version to be cut.
+The paths that only the check reads stay out of the version arguments, so changing only them builds and checks the image without cutting a Legion version.
+The shipped launcher and warm Bazel are the Dockerfile's ARGs under `packages/daemon/`, which `.github/scripts/check-ci-tools.sh` holds equal to the manifest's rows and `.bazelversion`.
 
 ## Why GOPROXY falls through to direct
 

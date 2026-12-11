@@ -18,10 +18,12 @@ A map may also set `bazel_format: true` to run native Gazelle after its kind and
 
 ## Build `legion-carry`
 
-The worker image holds `legion-carry` at `/opt/legion/bin/legion-carry`, on `PATH`, built from the `tools/` module at the commit of its build.
-Workers use it from their pinned image when that image includes the required operation.
-A map with `bazel_format: true` also needs matching buildozer and buildifier, and a native Bazel launcher on `PATH`.
-Build the tools yourself only when the pod has no `legion-carry`, when that binary refuses a map as `unsupported-kind`, or when it refuses a map that `main` holds as `bad-move-map`, with a reason that says the map's kind is none of the kinds it knows, or that the map is not the manifest schema because of an unknown field.
+The worker image holds `legion-carry` at `/opt/legion/bin/legion-carry`, with buildozer and buildifier beside it, all on `PATH` and built from the `tools/` module at the commit of its build.
+It also installs the Bazelisk launcher selected by the `bazelisk` row of `.github/ci-tools.yaml` as `bazel` on `PATH`; it follows the carried checkout's `.bazelversion`.
+Workers use these binaries from their pinned image when that image's source commit includes the required operation.
+The presence of `legion-carry` alone does not prove that.
+Build the tools yourself when the pod has no `legion-carry`, when that binary refuses a map as `unsupported-kind`, or when it refuses a map that `main` holds as `bad-move-map`, with a reason that says the map's kind is none of the kinds it knows, or that the map is not the manifest schema because of an unknown field.
+Also build them when a map needs `bazel_format` and the image lacks matching buildozer or buildifier.
 
 For a developer checkout or an older image, build from cybermonklabs/legion's fetched `main`, not from the branch being carried, which may predate the tool or the required transform.
 When you carry a branch of cybermonklabs/legion, build in a worktree of the fetched `origin/main`:
@@ -43,7 +45,7 @@ src=$(mktemp -d) && git clone --quiet --depth 1 --filter=blob:none --sparse http
 git -C "$src" sparse-checkout set tools
 GOWORK=off GOTOOLCHAIN=local go -C "$src/tools" mod download
 bin="$HOME/.local/bin/legion-carry"
-GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go -C "$src/tools" build -o "$bin" ./moves/cmd/legion-carry
+GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go -C "$src/tools" build -o "$(dirname "$bin")/" ./moves/cmd/legion-carry tool
 rm -rf -- "$src"
 ```
 
@@ -51,6 +53,8 @@ rm -rf -- "$src"
 `go mod download` fetches the modules `tools/go.sum` pins, checked against it; the `GOPROXY=off` build then reads the module cache alone, so a dependency update never changes a reviewed move.
 The build writes `legion-carry`, `buildozer` and `buildifier` into the directory that holds `$bin`; `tools/go.mod` pins the two buildtools commands with `tool` directives.
 The Go build makes no Gazelle binary.
+The source-build route also needs native Bazel on `PATH`: use the Bazelisk launcher selected by the `bazelisk` row of `.github/ci-tools.yaml` as `bazel`.
+Put the directory that holds `$bin`, buildozer and buildifier on `PATH` before carrying a map with `bazel_format: true`.
 `bazel_format` uses the transformed checkout's own native Gazelle target and configuration.
 
 In a jj workspace of cybermonklabs/legion, set `src` to a temporary directory outside the workspace so jj does not snapshot build files into `@`.
@@ -458,11 +462,13 @@ Run that command, resolve all conflicts, run the required checks, and finish the
 ### Bazel files after a move
 
 `bazel_format: true` runs the transformed checkout's own `bazel run //:gazelle -- <dirs>`.
-Use the standard pinned [Bazelisk launcher](https://github.com/bazelbuild/bazelisk/releases/tag/v1.27.0) as `bazel` on `PATH`; it follows that checkout's `.bazelversion`.
+Use the Bazelisk launcher that the `bazelisk` row of `.github/ci-tools.yaml` pins, as `bazel` on `PATH`; it follows that checkout's `.bazelversion`.
 The checkout must include its complete native Bazel inputs: `MODULE.bazel`, the root Gazelle target and directives, its Bazel support files, and its module files.
 Bazel may fetch pinned repositories and toolchains on a cache miss.
 No standalone Gazelle binary or substitute repository configuration is used.
-Buildozer and buildifier must also be on `PATH`, built at the carry source's buildtools pin (`v0.0.0-20260211083412-859bfffeef82` here) by the build step above.
+Each carry runs Gazelle in a new scratch checkout and removes that checkout's output base afterwards.
+A `common --disk_cache=<dir>` line in your own `~/.bazelrc`, not the checkout's, lets later carries reuse Gazelle's build instead of compiling it again.
+Buildozer and buildifier must also be on `PATH`, built by the build step above at the buildtools version that the carry source's `tools/go.mod` selects, or its root `go.mod` once a `module_merge` has folded `tools` into the root module.
 A missing program is a `no-bazel-tool` refusal that names it.
 Heavy native Bazel work uses the deployment's CI/build route, not an issue pod.
 

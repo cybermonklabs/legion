@@ -41,13 +41,12 @@ packages/envoy/**/*_test.go
 packages/envoy/internal/integration/
 packages/envoy/internal/smoke/
 packages/envoy/deploy/
-# The envoy-infra Pulumi plugin's module, which no image builds, so the context leaves it out.
-# The worker image's target (//packages/daemon:worker_image) still holds it in its data, through
-# //packages/envoy:context_tree, so a merge group whose change touches only it builds the worker
-# image in ci.yaml's worker-image job: a run that costs runner time and misses no test. On main,
-# release.yaml's push paths match it (packages/envoy/**), and every release.yaml run on main
-# builds the worker image.
-packages/envoy/infra/
+# The image's Go builds drop the envoy-infra module from their workspace. The native carry
+# check keeps the original workspace, so only its module files and their Bazel exports enter.
+packages/envoy/infra/**
+!packages/envoy/infra/go.mod
+!packages/envoy/infra/go.sum
+!packages/envoy/infra/BUILD.bazel
 
 # Every package's changelog fragments, which no build reads: a pull request writes its changelog
 # entry as a fragment under packages/<pkg>/.changes/unreleased/, where it stays, and the release

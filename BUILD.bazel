@@ -1258,6 +1258,19 @@ exports_files(
     ],
 )
 
+# The native carry image check reads the checkout's Bazel configuration.
+# keep
+exports_files(
+    [
+        ".bazelrc",
+        ".bazelversion",
+        "MODULE.bazel",
+        "MODULE.bazel.lock",
+        "REPO.bazel",
+    ],
+    visibility = ["//packages/daemon:__pkg__"],
+)
+
 # The paths the model manifest names, for its test (tools/models/internal/manifest), the tool
 # list the harnesses of .github/scripts read, the steps of //.github/ci/jobs, whose install
 # actions read it, and fixturegit's pin of jj, which every test that runs the pinned jj reads.
@@ -1267,6 +1280,7 @@ exports_files(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//packages/daemon:__pkg__",
         "//packages/daemon/internal/fixturegit:__pkg__",
         "//packages/envoy/modelreplay:__pkg__",
         "//tools/models/internal/manifest:__pkg__",

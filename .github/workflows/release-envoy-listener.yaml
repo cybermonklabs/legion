@@ -9,6 +9,10 @@ on:
     paths:
       - "packages/envoy/**"
       - "!packages/envoy/infra/**"
+      # why: .github/ci-notes/ci-job-worker-image.md#why-the-image-check-runs-native-gazelle
+      - "packages/envoy/infra/go.mod"
+      - "packages/envoy/infra/go.sum"
+      - "packages/envoy/infra/BUILD.bazel"
       - "packages/contracts/**"
       - "packages/dispatch/**"
       - "packages/proof-editor/**"
