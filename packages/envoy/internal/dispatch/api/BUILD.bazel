@@ -2160,15 +2160,15 @@ go_test_part(
     env = {"DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_PG_STAT_DATABASE_URL"},
 )
 
-# The six tests envoy-go's race-impossible unit runs in the plain build, at full size and on the
+# The eight tests envoy-go's race-impossible unit runs in the plain build, at full size and on the
 # service's Postgres. Only two of them read raceEnabled, the two tests of the work of the walks of
 # the list of terms: the plain build counts each walk's statements in a counted test binary it
-# builds with the host go in the checkout (spec_form_terms_counted_test.go). The other four are in
+# builds with the host go in the checkout (spec_form_terms_counted_test.go). The other six are in
 # //go:build !race files: the read route's 1 MB bound, a ratio of the judging thread's CPU time and
 # of the process's heap allocation (spec_form_bound_plain_test.go); the two tests of the priorities
 # read across the fill of the fields priority_members stores (priority_read_fields_fill_test.go);
-# and the test of what that fill costs an append (priority_members_append_cost_test.go, which skips
-# unless DISPATCH_APPEND_COST is 1).
+# the test of what that fill costs an append (priority_members_append_cost_test.go, which skips
+# unless DISPATCH_APPEND_COST is 1); and the two session-title census tests (session_title_census_test.go).
 # keep
 go_test_part(
     name = "api_norace_test",
@@ -2177,10 +2177,12 @@ go_test_part(
         "-test.run",
         anchored([
             "TestAnAppendWaitsAtMostOneFillBatchWithThePairStored",
+            "TestEverySessionTitleReadIsOnTheCensus",
             "TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms",
             "TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill",
             "TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns",
             "TestTheReadRouteJudgesADocumentOfOneMebibyteInBoundedWork",
+            "TestTheSessionTitleCensusFindsEachPlantedRead",
             "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
         ]),
     ],

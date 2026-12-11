@@ -156,7 +156,7 @@ func newProductionCounterRig(t *testing.T) *productionCounterRig {
 
 func (r *productionCounterRig) registrationDeps(t *testing.T) *listenerDeps {
 	t.Helper()
-	return onStillClock(&listenerDeps{client: r.client, registry: r.harness.registry, sessions: r.harness.sessions, known: r.known, consumers: setupSessionConsumers(t, r.client), delivery: &r.harness.config}, clocktest.New(r.start))
+	return onStillClock(&listenerDeps{client: r.client, registry: r.harness.registry, sessions: r.harness.sessions, known: r.known, consumers: setupSessionConsumers(t, r.client, r.harness.sessions), delivery: &r.harness.config}, clocktest.New(r.start))
 }
 
 func productionCounterSamples(t *testing.T, met *metrics.Registry, atStart bool) map[string]int64 {

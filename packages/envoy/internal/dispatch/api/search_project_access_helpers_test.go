@@ -29,26 +29,18 @@ func seedMember(t *testing.T, database *store.Store, deps Deps, email, kind, pro
 		return
 	}
 	ctx := context.Background()
-	accessWrite(t, database, "name "+email+" on "+project+"'s access list", func(tx pgx.Tx) error {
-		_, _, err := access.AddPrincipal(ctx, tx, deps.Events, project, access.PrincipalPerson, email, model.Actor{Kind: "user", ID: "alice"})
+	accessWrite(t, database, "name "+email+" on "+project+"'s access list", func(tx pgx.Tx, bucket *access.BucketWrite) error {
+		_, _, err := access.AddPrincipal(ctx, tx, bucket, deps.Events, project, access.PrincipalPerson, email, model.Actor{Kind: "user", ID: "alice"})
 		return err
 	})
 }
 
-// accessWrite commits one of the access package's writes in a transaction of its own.
-func accessWrite(t *testing.T, database *store.Store, what string, write func(tx pgx.Tx) error) {
+// accessWrite commits an access write through the access package's transaction and bucket lifecycle.
+func accessWrite(t *testing.T, database *store.Store, what string, write func(tx pgx.Tx, bucket *access.BucketWrite) error) {
 	t.Helper()
 	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin %s: %v", what, err)
-	}
-	defer tx.Rollback(ctx)
-	if err := write(tx); err != nil {
+	if err := access.WriteWithBucket(ctx, database.Pool.Begin, access.NoBucket(), write); err != nil {
 		t.Fatalf("%s: %v", what, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit %s: %v", what, err)
 	}
 }
 

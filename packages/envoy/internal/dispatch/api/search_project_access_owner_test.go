@@ -52,8 +52,8 @@ func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 		union all
 		select 'ask', a.id::text, 'HOME', e.id, 2, e.created_at, a.question, 'event', to_tsvector('english', a.question)
 		from asks a cross join ask_event e where a.id = $2::uuid`, comment, ask)
-	accessWrite(t, database, "make HOME private", func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(ctx, tx, deps.Events, "HOME", model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
+	accessWrite(t, database, "make HOME private", func(tx pgx.Tx, bucket *access.BucketWrite) error {
+		_, _, err := access.SetVisibility(ctx, tx, bucket, deps.Events, "HOME", model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
 		return err
 	})
 	cut := databaseCut(t, database)

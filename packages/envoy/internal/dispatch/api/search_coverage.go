@@ -65,7 +65,7 @@ func (s *server) searchCoverage(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Embedder != nil {
 		identity = s.deps.Embedder.Identity()
 	}
-	// Counts still use the request store under the caller's viewer.
+	// The counters' row security applies in addition to the every-project admission refusal above.
 	report, err := embedqueue.Coverage(store.WithViewer(r.Context(), viewer), s.deps.Store, identity)
 	switch {
 	case errors.Is(err, embedqueue.ErrCoverageTimedOut):

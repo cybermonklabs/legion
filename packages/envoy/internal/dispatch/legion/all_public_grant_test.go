@@ -203,8 +203,9 @@ type allPublicHub struct {
 // private durable's.
 func startAllPublicHub(t *testing.T) *allPublicHub {
 	t.Helper()
+	changes := &rigChanges{}
 	logs := &logtest.Buffer{}
-	logger := slog.New(slog.NewJSONHandler(logs, nil))
+	logger := slog.New(slog.NewJSONHandler(signalledLog{logs: logs, changes: changes}, nil))
 	logtest.SetDefault(t, logger.Handler())
 
 	grant := mainsDispatchGrant(t, natsgrant.Dispatch(allPublicMachineID))
@@ -258,7 +259,7 @@ func startAllPublicHub(t *testing.T) *allPublicHub {
 
 	rig := &intakeRig{
 		t: t, database: database, publisher: publisher, leases: legionLeases, wake: make(chan struct{}, 1),
-		clock: newIntakeClock(), logs: logs, logger: logger, connect: connect, run: rigRun, backs: map[*parkedHandBack]struct{}{},
+		clock: newIntakeClock(changes), logs: logs, logger: logger, changes: changes, connect: connect, run: rigRun, backs: map[*parkedHandBack]struct{}{},
 	}
 	rig.intake, rig.stop = rig.launch(rig.clock)
 	rig.subject = rig.awaitBound(bus.DispatchLegionStateDurable, "")
