@@ -130,7 +130,7 @@ func assertNoFirstMessageClaim(t *testing.T, r *rig, token claim.Token) {
 
 func assertFirstMessageClaimVisible(t *testing.T, r *rig, token claim.Token) {
 	t.Helper()
-	if _, found, err := r.st.ClaimOfProject(testwait.Context(t), r.project, token); err != nil || !found {
+	if _, found, err := r.st.ClaimOfProject(testwait.Context(t), r.cfg.Project, token); err != nil || !found {
 		t.Fatalf("control: seeded claim %s: found=%t error=%v, want present", token, found, err)
 	}
 }
