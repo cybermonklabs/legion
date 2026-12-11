@@ -23,10 +23,10 @@
 // A script and a job send it too: a broker token is bound to a key, so no script can send it as a
 // bearer. Where no host is found, as in a GitHub Actions job, the CLI reads Dispatch from the
 // environment alone (`unhostedDispatch`, host-session.ts). In a session whose AskGate reviews
-// Dispatch writes it sends GET and Dispatch's markdown round trip (`ROUND_TRIP`) alone, which
-// write nothing, and for any other request names the command that makes the write, which the gate
-// reviews (`gatedWrite`, src/askgate-marker.ts). The gate sits in the command itself
-// (`gatedWriteRefusal`), under a host and with none.
+// Dispatch writes, it sends only GET and Dispatch's markdown round trip (`ROUND_TRIP`), which
+// write nothing. It refuses every other request and names the command that makes the write,
+// which the gate reviews (`gatedWrite`, src/askgate-marker.ts). The gate sits in the shared entry
+// point (`sendApiCall`), under a host and with none.
 
 import type { DispatchApiMethod } from "@legion/contracts";
 import { type AskgateState, askgateState } from "../askgate-marker";
@@ -48,14 +48,15 @@ import { searchNotRun } from "./failures";
  * The sole non-GET request exempt from AskGate: POST to this exact path, with no query.
  * The server declares it `scopeNoWrite`: it writes nothing and reads no row
  * (packages/envoy/internal/dispatch/api/route_api_v1_markdown_round-trip+post.go).
- * Like GET, it reads no AskGate record. Every other non-GET request stays gated,
- * including the other routes that write nothing.
  */
 const ROUND_TRIP = "/api/v1/markdown/round-trip";
 
+/** The requests `dispatch api` may send while AskGate reviews Dispatch writes. */
+const ALLOWED_REQUESTS = `dispatch api sends only GET and POST ${ROUND_TRIP} with no query here`;
+
 /** Why the gate refuses a write here, as the refusal and its ledger line's AskGate mark say it:
  *  AskGate reviews the `dispatch` commands, and no `dispatch api` call. */
-const GATED_WHY = `this session's AskGate reviews Dispatch writes, so dispatch api sends only GET and POST ${ROUND_TRIP} here`;
+const GATED_WHY = `this session's AskGate reviews Dispatch writes, so ${ALLOWED_REQUESTS}`;
 
 /** Where a route no command writes leaves the command its refusal names. */
 const NO_ROW = "the dispatch command that makes it (dispatch --help lists them)";
@@ -289,7 +290,7 @@ function gatedWriteRefusal(
         { mode: "block", why: GATED_WHY }
       )
     : new ApiGateRefusal(
-        `dispatch api was not called: AskGate's record for this session, ${broken.problem}, so whether AskGate reviews this session's Dispatch writes cannot be told, and dispatch api sends only GET and POST ${ROUND_TRIP} here; make this write with ${command}`,
+        `dispatch api was not called: AskGate's record for this session, ${broken.problem}, so whether AskGate reviews this session's Dispatch writes cannot be told, and ${ALLOWED_REQUESTS}; make this write with ${command}`,
         { mode: "block", why: broken.problem }
       );
 }
@@ -297,9 +298,7 @@ function gatedWriteRefusal(
 /**
  * Sends `args`, a `dispatch_api` call the contract's schema checked, through `client`, in `env`:
  * a GET of its path through `readRoute`, or its method with its body through `sendRoute`.
- * Each request with a method first goes through `gatedWriteRefusal`, which exempts only the exact
- * no-query POST of {@link ROUND_TRIP}. Answers
- * Dispatch's JSON, printed for `jq` as every command prints it, or any other 2xx's body as
+ * Answers Dispatch's JSON, printed for `jq` as every command prints it, or any other 2xx's body as
  * `body`, the bytes that came (an attachment, a body that is not JSON, a bodiless 204's none),
  * which its details record by their Content-Type and their count alone.
  *
