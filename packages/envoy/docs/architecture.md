@@ -247,7 +247,7 @@ a holder it finds past the live window keeps its claim) runs
 inside the same 3.5 s budget, and one the budget runs out on is that 503 too, naming the call that
 did not answer.
 Its 400s and its 403 for a denied publish are unchanged.
-An envelope already past the observed server limit gets 413 before role-holder resolution, as described above.
+An envelope past the limit its connection advertises gets 413 before role-holder resolution when the early size check's read of that limit answers, as described above.
 Its role 404s
 (`unclaimed`, `holder_lapsed`) keep their bodies, and a role send gives one only when the listener
 kept nothing: the request sent `keep: false`; the role's token is one `roles.Valid` refuses, which
