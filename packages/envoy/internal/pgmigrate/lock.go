@@ -159,14 +159,16 @@ const queryCanceled = "57014"
 // leftover, runs under; RetryBudget, how much time the attempts that end in a lock timeout and the
 // pauses between attempts may spend before the runner stops trying (RetryLockTimeouts), and so,
 // for a run (ForRun), when the lock watch cuts a wait that holds readers; Deadline, the end the
-// bounds of a holder's diagnosis and of ExecNonTransactional's restore take in place of their
-// durations; and Clock, which the runner's own timers run on (the pause between attempts and the
-// reading of what the budget has spent, the cut, the lock watch's readings, and the bounds of a
-// holder's diagnosis and of ExecNonTransactional's restore). Each function of the package that
-// sets or reads the runner's lock_timeout is a method of Locking and reads its Timeout or its
-// IndexBuildTimeout, and the exported package function of the same name runs the zero Locking,
-// which is production's: LockTimeout and IndexBuildLockTimeout, retried within
-// LockTimeoutRetryBudget, each bound at its own duration, on clock.Real(). So a caller that holds
+// bounds of a holder's diagnosis and of ExecNonTransactional's detached restore take in place of
+// their durations; and Clock, which the runner's own timers run on (the pause between attempts and
+// the reading of what the budget has spent, the cut, the lock watch's readings, and the bounds of a
+// holder's diagnosis and of that detached restore). After success with a zero Deadline,
+// ExecNonTransactional restores on the caller's context without a cleanup timer; every error
+// covered by its defer and every explicit nonzero Deadline keeps the detached restore.
+// Each function of the package that sets or reads the runner's lock_timeout is a method of Locking
+// and reads its Timeout or its IndexBuildTimeout, and the exported package function of the same name
+// runs the zero Locking, which is production's: LockTimeout and IndexBuildLockTimeout, retried
+// within LockTimeoutRetryBudget, on clock.Real(). So a caller that holds
 // one Locking gives each of its runner's calls the same bounds. A test gives a shorter Timeout or
 // IndexBuildTimeout, which Postgres counts as it counts production's, a shorter RetryBudget, so
 // that a runner whose every attempt times out gives up within the test, a Deadline at the moment
@@ -214,13 +216,14 @@ type Locking struct {
 	// watch of Exec and ExecNonTransactional cancels a wait of the runner's backend that holds
 	// readers (cancelWaitQuery) while it can read; every other wait keeps its own bound.
 	RetryBudget time.Duration
-	// Deadline is the end that three bounds of the runner take in place of their durations: the
-	// restore of the session's settings after ExecNonTransactional's statement and the rollback
-	// and close that end a holder's diagnosis, each bounded by diagnosisCleanupTimeout, and the
-	// diagnosis's reads, bounded by LockTimeout. Each is armed on Clock as
-	// clock.Deadline.WithTimeout arms it: the zero value, production's, keeps each its own
-	// duration; a moment, such as the one at which a test's waits give up, ends each there; and
-	// no end arms none of them. No other bound of the runner reads it.
+	// Deadline gives the session-setting restore of ExecNonTransactional and the two bounds of a
+	// holder's diagnosis an end of their own. With zero, production's, the restore after success
+	// runs on the caller's context without a cleanup timer; after any error covered by the defer
+	// it runs detached under diagnosisCleanupTimeout. The diagnosis's reads keep LockTimeout and
+	// its rollback and close keep diagnosisCleanupTimeout. Every explicit nonzero Deadline keeps
+	// the restore detached after success or failure too: a moment ends it and both diagnosis
+	// bounds there on Clock; explicit none arms no timer. Caller cancellation does not end these
+	// detached contexts. No other bound of the runner reads Deadline.
 	Deadline clock.Deadline
 	// Clock is what the runner's timers run on, and what the time the budget spends is read on;
 	// nil is clock.Real().
@@ -538,16 +541,19 @@ const deadlineCancelTimeout = 1 * time.Second
 // interval of its start.
 const deadlineInterval = 100 * time.Millisecond
 
-// deadlineCleanup is the sum of this package's bounds on the path from an attempt's cut to the
-// failed attempt's return from its retry: the reading that cancels the wait
+// deadlineCleanup is the sum of this package's production bounds on the path from an attempt's
+// cut to the failed attempt's return from its retry: the reading that cancels the wait
 // (deadlineCancelTimeout, 1 s), the close of the watch's connection (watchCloseTimeout, 1 s) and
 // the holders' diagnosis after the attempt has returned (LockTimeout, 5 s, and
-// diagnosisCleanupTimeout, 1 s), 8 s in all. The rollback of the attempt's transaction comes on
-// top: one round trip on the attempt's open connection, of a transaction the cancel has already
-// aborted, which no constant of this package bounds, since the transaction is the caller's. A
-// concurrent build or drop has no transaction: ExecNonTransactional gives its session's settings
-// back within diagnosisCleanupTimeout more, and its caller closes the connection under a bound of
-// its own.
+// diagnosisCleanupTimeout, 1 s), 8 s in all. An explicit nonzero Deadline replaces the diagnosis's
+// durations with its configured moment or explicit none. The rollback of the attempt's transaction
+// comes on top: one round trip on the attempt's open connection, of a transaction the cancel has
+// already aborted, which no constant of this package bounds, since the transaction is the caller's.
+// A failed concurrent build or drop has no transaction: with a zero Deadline, ExecNonTransactional
+// gives its session's settings back within diagnosisCleanupTimeout more, and its caller closes the
+// connection under a bound of its own. After success with zero Deadline the restore instead runs
+// on the caller's context, as the version record does. Every explicit nonzero Deadline keeps the
+// restore detached under its configured moment or explicit none, not this duration.
 const deadlineCleanup = deadlineCancelTimeout + watchCloseTimeout + LockTimeout + diagnosisCleanupTimeout
 
 // errNegativeRetryBudget is what RetryLockTimeouts and RetryVersionTableLockTimeouts, before their
@@ -1509,10 +1515,11 @@ const lockWaitQuery = lockWaitColumns + lockWaitRows
 // transactional attempt back so the next start runs the migration again. The guarantee holds while
 // the watch can read: each reader-holding lock wait the watch sees from the cut on is cancelled,
 // failing the start by the cut + deadlineInterval + deadlineCleanup, plus diagnosisCleanupTimeout
-// and the close of its connection for a build or a drop, plus the rollback (and, in Dispatch, the
-// advisory key's release); where the watch cannot read at all past the cut (the dial or the query
-// fails), nothing cancels the wait. It is not a promise that no work of the migration is ever
-// interrupted.
+// and the close of its connection for a failed build or drop with zero Deadline, plus the rollback
+// (and, in Dispatch, the advisory key's release). An explicit nonzero Deadline replaces that restore
+// duration with its moment or explicit none. Where the watch cannot read at all past the cut (the
+// dial or the query fails), nothing cancels the wait. It is not a promise that no work of the
+// migration is ever interrupted.
 const cancelWaitQuery = lockWaitColumns + `,
 		case when (w.locktype = 'relation' and w.mode = 'AccessExclusiveLock')
 			or exists (

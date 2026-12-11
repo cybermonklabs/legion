@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Restore session settings after a successful concurrent index build or drop on the caller's
+  context when no explicit locking deadline is set, so a one-second cleanup timeout cannot fail
+  startup before the migration version is recorded. Caller cancellation still stops that restore.
+  Every error covered by the deferred restore keeps its detached one-second cleanup bound, and
+  explicit finite or unbounded locking deadlines keep their detached behavior after success or
+  failure.
+time: 2026-12-11T09:48:10Z
+custom:
+  Issue: nontransactional-restore
