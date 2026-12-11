@@ -404,9 +404,12 @@ func (w *window) sendJetStream(subject, msgID string, data []byte) (func() error
 	// it whenever it is recorded (acknowledged).
 	signal := w.client.refusalSignal()
 	sentAt := time.Now()
-	future, err := w.js.PublishMsgAsync(&nats.Msg{Subject: subject, Data: data}, options...)
+	// nats.go writes the options' headers into msg before it sends, so a refusal names the size the
+	// send weighed, the Nats-Msg-Id included (envelopeSize).
+	msg := &nats.Msg{Subject: subject, Data: data}
+	future, err := w.js.PublishMsgAsync(msg, options...)
 	if err != nil {
-		return nil, w.unsent(err, len(data))
+		return nil, w.unsent(err, envelopeSize(msg))
 	}
 	return func() error { return w.acknowledged(future, subject, sentAt, signal) }, nil
 }
@@ -510,7 +513,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 	sentAt := time.Now()
 	if err := w.conn.PublishMsg(msg); err != nil {
 		endReplies(inboxSub, false)
-		return nil, w.unsent(err, len(data))
+		return nil, w.unsent(err, envelopeSize(msg))
 	}
 	return func() error {
 		// The inbox ends with the wait, on this goroutine only once the wait took a reply that
