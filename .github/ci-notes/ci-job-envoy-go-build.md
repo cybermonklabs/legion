@@ -14,33 +14,14 @@ The binaries are under `$RUNNER_TEMP/dispatch-checks/bin`.
 The job restores `go-envoy` only once and saves no entry.
 The helper uses the same environment isolation as the standalone actions: `GOWORK=off`, `GOTOOLCHAIN=local`, empty `GOFLAGS`, `GOENV=off`, unset `GOOS` and `GOARCH`, and explicit `GOMODCACHE` and `GOCACHE`.
 
-The `envoy` job of `.github/workflows/ci-caches.yaml` fills `go-envoy` on main.
-Its x64 leg builds the paired checkers through that same helper, after the restore and working-set `begin` and before working-set `end` and the save.
-This keeps the module-mode checker inputs alongside the existing workspace-mode listener and natsd inputs.
-The producer saves `go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ github.sha }}` from `~/go/pkg/mod` and `~/.cache/go-build`.
-The consumer restores those same paths with the same key without the commit suffix, and falls back to the prefix `go-envoy-<os>-<arch>-`.
+The `envoy` job of `.github/workflows/ci-caches.yaml` fills `go-envoy` on main, with the module-mode checker inputs that its workspace build of the listener and natsd does not warm (.github/ci-notes/ci-caches.md#what-the-go-envoy-fill-builds-and-why-it-runs-no-vet).
 Go checks its own input hashes on every build; a cache miss still runs the same paired build.
-No workflow step reuses a check's verdict: both actions run their checker after every successful paired build.
+No workflow step reuses a check's verdict.
 
 The workflow passes each composite action its own executable through `binary`.
-Each action skips Go setup, cache restore/save and compilation, but still removes the `go` matcher before it prints the check's lines.
-The checks remain separate steps with the same arguments, count outputs, stdout handling and failure statuses.
-Their count-reading steps still follow them, and a refused tree still stops the job before its later checks.
-The job's later setup-go adds the Go problem matcher back for its other steps.
+The early setup-go registers the `go` problem matcher, which each action removes before it prints its check's lines; the later setup-go registers it again for the job's other steps.
 
-Without `binary`, each standalone action still installs or checks its own Go, restores its own caches, builds its one package through the same helper and runs its check.
-Those actions keep their separate stores and cache families for other repositories; ci-caches.yaml fills neither standalone family.
-
-The helper has four callers:
-
-- `.github/workflows/ci-job-envoy-go-build.yaml` builds both commands with the restored `go-envoy` stores.
-
-- `.github/actions/architecture-check/check.sh` in `build` mode builds architecture-check with `$RUNNER_TEMP/architecture-check/mod` and `$RUNNER_TEMP/architecture-check/build`.
-
-- `.github/actions/spec-check/check.sh` in `build` mode builds spec-check with `$RUNNER_TEMP/spec-check/mod` and `$RUNNER_TEMP/spec-check/build`.
-
-- `.github/workflows/ci-caches.yaml` warms both commands with the `go-envoy` stores on x64.
-  It calls the helper so it matches the consumer's module-mode build without copying the helper's settings.
+The standalone actions that other repositories call without `binary` keep their own stores and cache families; ci-caches.yaml fills neither.
 
 ## Which steps run in the pool, and in what order
 

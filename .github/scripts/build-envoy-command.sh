@@ -10,9 +10,9 @@
 #
 # It builds the packages of packages/envoy, such as ./cmd/architecture-check ./cmd/spec-check,
 # into <binary directory> in one go build invocation, with the named module and build caches.
-# It makes all three directories first. Relative directories are read against the directory the
-# script runs in, before it changes to packages/envoy. It exits with go build's status, or 2 with
-# the usage when no package or fewer than three directories are given.
+# Relative directories are read against the directory the script runs in, before it changes to
+# packages/envoy. It exits with go build's status, or 2 with the usage when no package or fewer
+# than three directories are given.
 set -euo pipefail
 
 if [ "$#" -lt 4 ]; then

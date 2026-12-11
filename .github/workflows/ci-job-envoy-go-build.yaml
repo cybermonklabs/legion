@@ -178,8 +178,6 @@ jobs:
             exit 1
           fi
           echo "The architecture-check action judged $COUNT notes."
-      # Run the spec-file action separately over .dispatch/spec, with its binary from the same
-      # build. Both actions still remove the `go` matcher before printing their checks' lines.
       # Main holds no spec file yet, so allow-empty reads a missing directory as the empty tree;
       # a pull request that adds a spec file is judged by every rule.
       - id: spec-files

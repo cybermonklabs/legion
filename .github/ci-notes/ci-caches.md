@@ -269,12 +269,11 @@ envoy-session-stall's test/envoy-stack.ts build, and whose packages listener-ser
 too: the listener and the in-process NATS server's natsd. An -o ending in a separator names a
 directory, as envoy-stack.ts's build does, so both main packages build in one command.
 
-On x64, envoy-go-build also reads this family for its paired architecture-check and spec-check build.
-The fill runs `.github/scripts/build-envoy-command.sh` for those two commands with `~/go/pkg/mod` and `~/.cache/go-build`, between the existing working-set `begin` and `end`.
-That helper builds with `GOWORK=off`, matching the consumer's module versions rather than relying on the listener and natsd workspace build.
+On x64, envoy-go-build also reads this family for its paired architecture-check and spec-check build (.github/ci-notes/ci-job-envoy-go-build.md#one-build-for-the-paired-dispatch-checks).
+The fill builds those two commands through `.github/scripts/build-envoy-command.sh` inside the working-set window, so `end` keeps what they use.
+That helper builds with `GOWORK=off`: the module versions the commands build with can differ from the workspace's, so the listener and natsd workspace build does not warm them.
 The build populates Go's cache normally; the entry contains no checker verdict or separately saved binary.
 Only x64 warms this pair because its consumer runs on ubuntu-24.04.
-The consumer restores this family once, before the paired build, and saves nothing (.github/ci-notes/ci-job-envoy-go-build.md#one-build-for-the-paired-dispatch-checks).
 
 On x64 only, the fill also lists the dependencies of every darwin tagged-test set, which extracts the module sources the listener and natsd closure does not reach.
 The darwin vet's readers restore this entry for their module cache, and the vet downloads each tagged-test module source the entry lacks.
