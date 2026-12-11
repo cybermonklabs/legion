@@ -38,6 +38,7 @@ go_test(
         "rows_contract_test.go",
         "rows_test.go",
         "timers_test.go",
+        "writeclock_arguments_test.go",
         "writeclock_test.go",
     ],
     data = glob(["testdata/**"]) + [
@@ -45,6 +46,7 @@ go_test(
     ],
     embed = [":advisorystore"],
     deps = [
+        "//packages/envoy/internal/dispatch/store/storetest/argumentbytes",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testpg/testdb",

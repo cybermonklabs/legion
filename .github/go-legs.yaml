@@ -396,6 +396,7 @@ packages/envoy:
       - internal/dispatch/delivery/linearhistory
       - internal/dispatch/store/cmd/connections
       - internal/dispatch/store/searchtest
+      - internal/dispatch/store/storetest/argumentbytes
       - internal/dispatch/store/storetest/lockstep
     # The Dispatch store, in two legs, a group of its tests each (modelled 295 s a group):
     # whole, beside delivery, it took 583-654 s of lane time, and its serial tests took 362 s

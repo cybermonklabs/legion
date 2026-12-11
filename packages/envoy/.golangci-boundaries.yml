@@ -1138,6 +1138,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/advisorystore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/argumentbytes$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asof$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule$
@@ -1315,6 +1316,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/store/advisorystore$
             - github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
             - github.com/sjawhar/envoy/internal/dispatch/store/storetest$
+            - github.com/sjawhar/envoy/internal/dispatch/store/storetest/argumentbytes$
             - github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
             - github.com/sjawhar/envoy/internal/dispatch/asof$
             - github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule$
@@ -1460,6 +1462,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/advisorystore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/argumentbytes$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asof$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule$
@@ -1647,6 +1650,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/advisorystore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/argumentbytes$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asof$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule$
@@ -2388,6 +2392,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specgraph/specgraphtest$
             - pkg: github.com/sjawhar/envoy/internal/tests3$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/argumentbytes$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/searchtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
