@@ -13605,8 +13605,7 @@ function flowAboveList(): string[] {
     const marks = [...element.attributes]
       .filter(
         (mark) =>
-          (mark.name.startsWith("data-") && mark.name !== "data-popup-open") ||
-          mark.name === "role"
+          (mark.name.startsWith("data-") && mark.name !== "data-popup-open") || mark.name === "role"
       )
       .map((mark) => `[${mark.name}=${mark.value}]`)
       .join("");
