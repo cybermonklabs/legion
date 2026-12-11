@@ -867,8 +867,8 @@ func TestTheLaneWritesOneIssuesStatusesInOrderWhenTheOlderFailsFirst(t *testing.
 // Two notices of one tree for one architect, from two issues, reach it in the order they were
 // written though they run on two lanes: the newer finds the older unfinished and waits for that
 // notice's end (record.WaitForRow, the newest earlier notice to its architect), its lane's backoff
-// armed, and the older's finish makes it due at once and wakes its lane (finishedWaits,
-// dispatch://INFRA-4131/spec#b-r-wait-event): the newer is published right after the older, with
+// armed, and the older's finish makes it due at once and wakes its lane (finishedWaits):
+// the newer is published right after the older, with
 // the clock where it stood and no timer fired — after the older, never before it.
 func TestANewerNoticeOnAnotherLaneWaitsBehindTheOlderAndFollowsItsEnd(t *testing.T) {
 	t.Parallel()

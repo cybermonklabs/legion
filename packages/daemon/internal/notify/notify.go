@@ -554,7 +554,7 @@ func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (holder, st
 // a wait. The outbox's controller notice reads it as the listener's answer in the notice's publish
 // route: its row waits on the capped backoff of a role wait and names the refusal as the
 // listener's last answer in its wait's lines, the one at 30 minutes among them (the daemon's
-// controllerHolds, dispatch://INFRA-4131/spec#b-r-capped and #b-r-logged-once).
+// controllerHolds).
 type RoleLookupRefused struct {
 	Status int
 	Reason string

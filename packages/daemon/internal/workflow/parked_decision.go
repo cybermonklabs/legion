@@ -423,9 +423,8 @@ func (e *Engine) EnqueueNaming(ctx context.Context, tx pgx.Tx, issue, tree strin
 // reach nobody either, and what the ending releases waits for that architect's next launch, whose
 // ready names every unclaimed decision. A catch-up whose architect's session did not confirm a
 // publish (receipt_timeout) neither tells nor hands over: its row keeps the claims and runs again
-// until a publish is taken, which tells them (the daemon's noticeAnswered,
-// dispatch://INFRA-4131/spec#b-r-never-given-up). It runs in the caller's transaction, over the
-// engine's store and design-gate steps.
+// until a publish is taken, which tells them (the daemon's noticeAnswered).
+// It runs in the caller's transaction, over the engine's store and design-gate steps.
 func (e *Engine) HandOverKept(ctx context.Context, tx pgx.Tx, from int64, now time.Time) error {
 	trees, err := e.store.ReleaseKeptClaims(ctx, tx, from)
 	if err != nil || len(trees) == 0 {

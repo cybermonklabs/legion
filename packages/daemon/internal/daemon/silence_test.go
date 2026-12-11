@@ -856,7 +856,7 @@ func (r *podUpdateRig) reportsNothingRunning(role claim.Role) {
 // A second sweep adds neither notice nor row: the fact's identity is the claim token, its launch
 // and the moment of the report (workerBackgroundEventID), a session whose report reached the
 // daemon sends none of a later moment until it takes a turn or its reading changes, and a
-// duplicate applies nothing. That is R6 of dispatch://INFRA-3163. The architect stands ready
+// duplicate applies nothing. The architect stands ready
 // beside the worker, so the notice has a session to reach: a notice to an architect with no claim
 // ends without its publish (roleWaitGate).
 func TestWorkerBackgroundStalledIsToldToItsArchitectOnceAndSentNothing(t *testing.T) {

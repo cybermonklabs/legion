@@ -486,8 +486,7 @@ func (r *outbox) heldBack(ctx context.Context, topic, dedupeKey string) error {
 				// refusal (warnRefusal): a held row asks again at each attempt of its backoff,
 				// and several rows of one claim take turns (outbox.unheldLogged). It is at Info:
 				// the rows this holds back wait for the claim's role, and their own wait's
-				// 30-minute line is the one line above Info a waiting row writes
-				// (dispatch://INFRA-4131/spec#b-r-logged-once).
+				// 30-minute line is the one line above Info a waiting row writes.
 				if _, seen := r.unheldLogged.LoadOrStore(token, true); !seen {
 					log := r.log
 					if log == nil {
@@ -523,9 +522,7 @@ func (e unheldSession) Unwrap() error { return e.err }
 // failure. settle logs it as one, `outbox row failed` at Error, and retries the row on the
 // outbox's own backoff (record.RetryBackoff) with its wait as it was: no wait started, and no
 // launch marked as published to, so its next run publishes to that launch once the read works.
-// A store read stays a failure (dispatch://INFRA-4131/spec#b-r-capped; the architect's ruling,
-// dispatch://INFRA-4131/comment/19e7d9e9-97a3-42a1-b0eb-38aaa8e2f502). err wraps the store's
-// error.
+// A store read stays a failure. err wraps the store's error.
 type gateReadFailed struct{ err error }
 
 func (e gateReadFailed) Error() string { return e.err.Error() }
@@ -588,7 +585,7 @@ const outboxErrorInFull = "outbox row's error in full; the row and the lines abo
 // row is due again, so one row's failed transaction never stops the rows after it.
 //
 // A row that waits for its role, or for an event of the daemon's own (roleWaitRun), is logged by
-// its wait rather than by its attempts (logWait, dispatch://INFRA-4131/spec#b-r-logged-once): once
+// its wait rather than by its attempts (logWait): once
 // when the wait starts, once when it has waited 30 minutes, at Debug between, and once when it
 // ends (finish, finishRefused). The wait's start and its 30-minute line are kept on the row
 // through its retry. A role wait whose publish the listener refused for the message itself
@@ -605,7 +602,7 @@ const outboxErrorInFull = "outbox row's error in full; the row and the lines abo
 // whose error carries the listener's answer, a proxy's long error page in a listener outage among
 // them: there it is at Info only beside the wait's own lines above Debug, at the run that starts
 // the wait and at the run that writes its 30-minute line, and at Debug at every other run, so no
-// run between them logs above Debug (dispatch://INFRA-4131/spec#b-r-logged-once).
+// run between them logs above Debug.
 func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 	if err != nil {
 		r.noteLimit(row, err)
@@ -630,7 +627,7 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 		case errors.Is(err, wait.ErrWaiting):
 			// A wait is not a failure (wait.ErrWaiting). The waits that reach here are those whose
 			// end the daemon does not record, every wait of an event it records being an event wait
-			// above (roleWaitRun, dispatch://INFRA-4131/spec#b-r-wait-event): a claim release
+			// above (roleWaitRun): a claim release
 			// Dispatch has yet to allow, a Dispatch that does not serve a route yet, the Envoy
 			// listener's freeing of a role, a task's branch whose task a later version changed
 			// while its needs were joined (writeJoinConflicts), a start of a role or a task's branch
@@ -715,7 +712,7 @@ func (r *outbox) noteLimit(row record.OutboxRow, err error) {
 // receipt-timeout ending after the transaction releases its locks.
 //
 // The same transaction makes due every row that waits for this row's end (expediteFinished,
-// finishedWaits, record.Store.ExpediteWaits, dispatch://INFRA-4131/spec#b-r-wait-event): a close
+// finishedWaits, record.Store.ExpediteWaits): a close
 // or a release behind a role stop, a teardown behind its workspace check, a child architect's
 // first start behind the child's branch, and a notice behind an earlier notice to its architect.
 func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
@@ -1188,8 +1185,8 @@ func statusRefusalTold(r *outbox, row record.OutboxRow, payload record.StatusWri
 //
 // The backoff is the outbox's, by the row's attempts (record.RetryBackoff), for every row but one
 // that waits for its role or for an event of the daemon's own (roleWaitRun). That row waits on the
-// backoff capped at five minutes, by its own wait's step (roleWaitNext, record.RoleWaitBackoff,
-// dispatch://INFRA-4131/spec#b-r-capped), and its wait is written with the retry: the step, the
+// backoff capped at five minutes, by its own wait's step (roleWaitNext, record.RoleWaitBackoff),
+// and its wait is written with the retry: the step, the
 // ready it counts from and what the row waits for, beside the start and the 30-minute mark settle
 // put on row.
 func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) error {
@@ -2696,7 +2693,7 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // its tree lingers are read from one snapshot of the tree (notice_routing.go). A notice waits
 // behind an earlier notice of its tree that is held for the same architect, so each architect is
 // told in the order the notices were written: once the earlier row ends, which makes this one due
-// at once (errNoticeWaits, record.WaitForRow, dispatch://INFRA-4131/spec#b-r-wait-event), or, when
+// at once (errNoticeWaits, record.WaitForRow), or, when
 // the earlier row is itself due at a moment still ahead, at that moment and once (wait.Until). A
 // role topic with no live holder refuses the publish (notify.ErrNoHolder): while the architect's claim
 // can hold its role again — relaunching, a suspended root whoever suspended it (the operator's or
@@ -2723,7 +2720,7 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // listener, which reports a forward once its row has finished, queues a copy instead (rehold). No
 // deployed listener answers that a session did not confirm a delivery (`receipt_timeout`): no
 // session confirms a forward any more, and every forward the stream did not store is
-// `delivery_failed` (dispatch://INFRA-771). The daemon still reads that answer because a
+// `delivery_failed`. The daemon still reads that answer because a
 // deployment can roll its listener back to an older build, which gives it.
 // The runner executes a row it leased from memory, so a row deleted under its lease since (a
 // catch-up a newer ready dropped, or a changes request a clear of its generation dropped,
@@ -3011,7 +3008,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 				architect, row.ID, earlier, due.Format(time.RFC3339)))
 		}
 		// Otherwise the row waits for the end of the newest earlier row to its architect
-		// (earlierNoticeFor's latest, record.WaitForRow, dispatch://INFRA-4131/spec#b-r-wait-event),
+		// (earlierNoticeFor's latest, record.WaitForRow),
 		// which itself waits behind the rows ahead of it: its finish, or a delete of it
 		// (projectRecords' DropCatchUps and DropOutboxRows), makes this row due at once, and the
 		// end of a row ahead of it runs only the row right behind that one.
@@ -3055,11 +3052,11 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 // denying the forward (notify.ErrPublishDenied), end the row the same way, since both refuse
 // every attempt until a session or an operator changes them. A holder that did not confirm in
 // time, or a forward the listener could not make (notify.ErrNotDelivered), waits for the role
-// (roleWait) on the capped backoff of a role wait (dispatch://INFRA-4131/spec#b-r-capped), since a
+// (roleWait) on the capped backoff of a role wait, since a
 // later attempt can go through. So does a holder the listener calls only unresponsive
 // (notify.ErrHolderUnresponsive): its session is past the listener's live window but still holds
-// the role, so the message is kept for it rather than dropped as a message to a role nobody holds
-// (dispatch://INFRA-392). Every other failed publish (publishFailed), any other refusal or 5xx of
+// the role, so the message is kept for it rather than dropped as a message to a role nobody holds.
+// Every other failed publish (publishFailed), any other refusal or 5xx of
 // the listener's and a publish that did not reach the listener or could not read its answer, waits
 // for the role the same way, since a later attempt can go through, but for the listener's refusal
 // of the message itself, a 400 or a 413 with its own error (notify.ErrMessageRefused): no retry of
@@ -3251,8 +3248,8 @@ func (r *outbox) heldMessageOwed(ctx context.Context, row record.OutboxRow, view
 // the message names tell its reader which round it was for.
 //
 // The three answers of the confirmed publish route are other refusals, and the row waits for its
-// role on each (publishKeptToRole's roleWait), on the capped backoff of a role wait
-// (dispatch://INFRA-4131/spec#b-r-capped): a holder that did not confirm in time
+// role on each (publishKeptToRole's roleWait), on the capped backoff of a role wait: a holder
+// that did not confirm in time
 // (notify.ErrNotDelivered) can take it on the next attempt, a holder that does not advertise the
 // delivery mode (notify.ErrRefusedByHolder) can be replaced by another session on the role, and a
 // forward the listener's own NATS grant denies (notify.ErrPublishDenied) goes through once an
@@ -3384,8 +3381,8 @@ func (r *outbox) retireLookTask(ctx context.Context, row record.OutboxRow, paylo
 // move back and the counts the prompt names tell its reader which round it was for.
 //
 // The three answers of the confirmed publish route are other refusals, and the row waits for its
-// role on each (publishKeptToRole's roleWait), on the capped backoff of a role wait
-// (dispatch://INFRA-4131/spec#b-r-capped): a holder that did not confirm in time
+// role on each (publishKeptToRole's roleWait), on the capped backoff of a role wait: a holder
+// that did not confirm in time
 // (notify.ErrNotDelivered) can take the prompt on the next attempt, a holder that does not
 // advertise the delivery mode (notify.ErrRefusedByHolder) can be replaced by another session on
 // the role, and a forward the listener's own NATS grant denies (notify.ErrPublishDenied) goes
@@ -3492,10 +3489,9 @@ func (r *outbox) capPrompt(ctx context.Context, row record.OutboxRow, payload re
 // nothing marked: the ask is lost, not given, and the sweep's next reading of the round asks the
 // claim again (askRound). The round waits for every claim it asks until its bound, and a claim
 // the ask never reached has nothing to answer: a fresh session that has not claimed its topic yet
-// is the ordinary case, and a mark that counted such an ask as given held BET-1291's and BET-690's
-// rounds for hours on 2026-11-17 (dispatch://INFRA-4109 R4). Every other failed publish
-// (publishFailed) waits for the role (roleWait) on the capped backoff of a role wait
-// (dispatch://INFRA-4131/spec#b-r-capped), as hookPrompt's does: a holder the listener calls
+// is the ordinary case, and marking it asked would hold the round to its bound for an answer
+// nobody was asked for. Every other failed publish (publishFailed) waits for the role (roleWait)
+// on the capped backoff of a role wait, as hookPrompt's does: a holder the listener calls
 // unresponsive, one that did not confirm in time, one that does not advertise the delivery mode, a
 // forward the listener's own NATS grant denies, any other refusal or 5xx of the listener's, and a
 // publish that did not reach the listener or could not read its answer can each go through on a
@@ -3685,20 +3681,19 @@ func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, topic,
 //
 // The notice is published only once the session that holds the project's controller registration
 // is the controller role's live holder at the listener (controllerHolds), and without keep. Until
-// then the row waits for its role (roleWait) on the capped backoff of a role wait
-// (dispatch://INFRA-4131/spec#b-r-capped), with no time bound, and a row that waited is published
+// then the row waits for its role (roleWait) on the capped backoff of a role wait,
+// with no time bound, and a row that waited is published
 // once the registered controller session holds the controller's role live, whatever its age. A
 // read of the role's holder that fails (holderReadFailed) waits the same way, the read's error
 // being the listener's last answer (roleWaitAnswered): that read is the listener's answer in the
-// notice's publish route (the architect's ruling,
-// dispatch://INFRA-4131/comment/19e7d9e9-97a3-42a1-b0eb-38aaa8e2f502), and it publishes nothing,
+// notice's publish route, and it publishes nothing,
 // so no launch is marked as published to. The store's read of the registered controller session
 // stays the attempt's failure. The rules that decide whether a controller row is written at all
 // while no controller is registered stay with their writers (admit's wakeController, the pause's
 // notice).
 //
 // Before controllerHolds reads anything, the row passes the gate every publish to a role passes
-// (roleWaitGate, dispatch://INFRA-4131/spec#b-r-wait-ready). Under `controller: daemon` the
+// (roleWaitGate). Under `controller: daemon` the
 // controller's role topic is held to the launched controller claim (heldTopic), so the gate decides
 // from the daemon's own record of that claim: a claim with no machine, a failed or retired one
 // (controllerKeeper starts it again) and a launch that has not registered its session wait there,
@@ -3798,7 +3793,7 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 	case err != nil:
 		// Every other failed publish (publishFailed) waits the same way, whether a claim of this
 		// daemon holds the topic (`controller: daemon`) or not (`controller: operator`), since a
-		// later attempt can go through (dispatch://INFRA-4131/spec#b-r-capped), but for the
+		// later attempt can go through, but for the
 		// listener's refusal of the notice itself, which settle ends the row on at this run
 		// (messageRefused).
 		return r.roleWait(topic, gate.view, err,
@@ -3822,7 +3817,7 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 //
 // controllerNotice makes each of these waits a role wait of the controller's role topic, which
 // publishes nothing (roleWait, and roleWaitAnswered for a failed read), so settle logs it by its
-// wait rather than by its attempts (logWait, dispatch://INFRA-4131/spec#b-r-logged-once): at Info
+// wait rather than by its attempts (logWait): at Info
 // when it starts, at Debug at each attempt after, once when it has waited 30 minutes, and at Info
 // when it ends. The 30-minute line is at WARN, which is the operator's sign that the controller
 // does not hold its role, but for a read that failed while the launched controller claim said it
@@ -3831,7 +3826,7 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 // liveness sweep already says so once per boot timeout (watchController, controllerNotRegistered),
 // and the row adds the one line above Info its wait writes, not a line at every attempt. Every
 // wait retries on the capped backoff of a role wait (record.RoleWaitBackoff: one second, doubling
-// to RoleWaitBackoffMost, 5 minutes, dispatch://INFRA-4131/spec#b-r-capped), and that cadence comes
+// to RoleWaitBackoffMost, 5 minutes), and that cadence comes
 // from what it waits on: a controller claims its role within the seconds its own start takes after
 // its registration answers, which the first short retries catch; past that, a holder comes only
 // when a controller session comes back or an operator starts a new one, and a listener's outage
@@ -3881,8 +3876,7 @@ func (r *outbox) controllerHolds(ctx context.Context, row record.OutboxRow, role
 // controller notice's publish route, so it is no failure of the attempt: controllerNotice makes it
 // a role wait whose answer is err (roleWaitAnswered), which waits on the capped backoff, is logged
 // by its wait with err as the listener's last answer, and marks no launch as published to, since
-// nothing was published (dispatch://INFRA-4131/spec#b-r-capped and #b-r-logged-once; the
-// architect's ruling, dispatch://INFRA-4131/comment/19e7d9e9-97a3-42a1-b0eb-38aaa8e2f502). A
+// nothing was published. A
 // refused lookup waits too: an operator who fixes the listener or the daemon's bearer ends the
 // wait, and its 30-minute line names the refusal.
 type holderReadFailed struct{ err error }
@@ -4400,7 +4394,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// holder (checkLookHeld); one StartedBy refused ends so at its next run. The boot's new task
 		// of a look that is open already (record.SuperviseRequest.LookReissue, workflow's
 		// RepairOpenChecks) waits as a phase start does: it starts no look, so the hold ends none,
-		// and a last look's end would close the check as not run (R6 of dispatch://INFRA-3518). The
+		// and a last look's end would close the check as not run. The
 		// look's own bound still ends the look while the row waits, and the row then finishes at its
 		// fence (checkLookHolds). A retro's start waits as a phase start does: should the hold last
 		// to the retro's bound, the bound ends the retro, and the row's next try finishes
@@ -4552,7 +4546,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// behind any task that does, the one a running turn works among them
 		// (supervise.ErrDeliveryPending), and the row waits for the claim's change that ends that
 		// pending task's hold — a turn's confirmation of it, its retirement or its drop — which
-		// makes it due at once (claimWait, dispatch://INFRA-4131/spec#b-r-wait-event). A task of
+		// makes it due at once (claimWait). A task of
 		// news alone the worker has not taken gives way to a start of an entry, whose own task
 		// carries that same news (supervise's Machine.supersedes), so the start that StartedBy is
 		// told of below reads it too.
@@ -5174,8 +5168,8 @@ func (r *outbox) startAgent(ctx context.Context, issue string, token claim.Token
 // re-admission brings back a member's own architect only where it holds a claim (admit's
 // startMidPhaseMembers), and the child's later phase starts revive only a claim that failed
 // (workflow's reviveArchitect). The child's notices would go to the architect above it
-// (record.OwningArchitect) to its close, which R2 of dispatch://INFRA-3915 keeps only for a child
-// started before that change (plan D9), and this child's first phase start did queue the start.
+// (record.OwningArchitect) to its close. That fallback is only for a child whose first phase start
+// did not queue an architect of its own; this child's first phase start did queue the start.
 //
 // The linger is read as Lingers reads it, a deadline armed, and not as one still running at the
 // moment (record.Lingering), since a tree can run again after its deadline: a root past it is
@@ -5201,8 +5195,8 @@ func childArchitectFirstStart(issue record.Issue, payload record.SuperviseReques
 
 // stopElsewhere suspends, as the daemon and keeping its session, every claim of issue that still
 // runs a process in a tree other than the issue's, and is a wait (wait.ErrWaiting) until none
-// does: an event wait for the first such claim to change (record.WaitForClaim,
-// dispatch://INFRA-4131/spec#b-r-wait-event), whose stop is a change its machine tells, so the
+// does: an event wait for the first such claim to change (record.WaitForClaim), whose stop is a
+// change its machine tells, so the
 // start runs again once that claim runs nothing and waits again for the next one still running. A
 // claim already in the issue's tree is skipped on its view, which only Retree changes, so a start
 // waits on no decision a sibling claim has in flight. Once this call has stopped a claim, it makes
@@ -5281,7 +5275,7 @@ func (r *outbox) stopCarried(ctx context.Context, machine *supervise.Machine, is
 // stopInLeftTree handles a suspend or tree close that names a tree its issue has left. It stops a
 // machine only while the claim still stands in payload.Tree, waits for a stored claim in that tree
 // until its machine is available, and otherwise finishes without acting. Both waits are for a
-// change of the claim (record.WaitForClaim, dispatch://INFRA-4131/spec#b-r-wait-event): the machine
+// change of the claim (record.WaitForClaim): the machine
 // the daemon makes for it (supervisor.Create) and its stop are each one its hook is told.
 // The claim is the one the row names, else its role's own token (record.SuperviseRequest.ClaimOf),
 // which supervise reads once and hands down: two claims of one issue can hold one role
@@ -5370,8 +5364,8 @@ func carriedStopDeadline(oldRoot *record.Issue, now time.Time, stop time.Duratio
 // root's generation has become, still retires its claim and drives the cleanup; were the fences to
 // finish those rows without acting, the reservation would never confirm and the re-admitted tree
 // would wait forever. The cleanup (store.CleanupReservedTree) waits until every stored claim of the
-// tree has retired, a wait for any change of a claim of the tree (record.WaitForTreeClaims,
-// dispatch://INFRA-4131/spec#b-r-wait-event), each of which the claim's machine tells, then has the
+// tree has retired, a wait for any change of a claim of the tree (record.WaitForTreeClaims),
+// each of which the claim's machine tells, then has the
 // runtime release what it holds for the tree and confirms the reservation. It reports false,
 // acting on nothing, when the tree holds no unconfirmed reservation and this close could not take
 // one; the ordinary fences then decide. A cleanup that finished ends the pods of the tree's issues
@@ -5449,7 +5443,7 @@ func (r *outbox) root(ctx context.Context, issue record.Issue) (*record.Issue, e
 
 // startRoot is root for a start and, when first asks, the event wait (eventWait) the first start
 // of a child's own architect that found no claim (childArchitectFirstStart) still waits in, nil for
-// none (dispatch://INFRA-4131/spec#b-r-wait-event): for the tree of root to run again, while root
+// none: for the tree of root to run again, while root
 // lingers or waits in the line for its tree to be opened (record.QueuedRoot, under the design-gate
 // steps the project gates), which admission's re-admission and promotion of the root end
 // (record.WaitForTreeRuns); then for the branch of issue, while a branch row of it is still in the
@@ -5502,7 +5496,7 @@ func (r *outbox) startRoot(ctx context.Context, issue record.Issue, first bool) 
 // claim. Creation persists a claim before publishing its machine in memory, and the stop must not
 // be consumed in that interval: while the stored claim may still hold a process, the row waits for
 // the machine the later publish brings, a change of the claim the daemon's hook is told of
-// (supervisor.Create, record.WaitForClaim, dispatch://INFRA-4131/spec#b-r-wait-event); a claim that
+// (supervisor.Create, record.WaitForClaim); a claim that
 // runs nothing, or none at all, leaves it nothing to stop.
 func (r *outbox) stopWithoutMachine(ctx context.Context, row record.OutboxRow, token claim.Token) error {
 	pending, err := r.trees.StoredClaimMayRun(ctx, token, row.ID)
@@ -5926,7 +5920,7 @@ func (r *outbox) issueSandboxName(issue string) string {
 // A hold that cannot be recorded fails the cancel, and the row's lane runs it again. The line is
 // the commit's hook, so a cancel whose reply is lost and that the store says committed still says
 // so. So is the end of the wait of each wake's start the cancel deleted while that start waited
-// (waitsEndedOnCommit, dispatch://INFRA-4131/spec#b-r-logged-once).
+// (waitsEndedOnCommit).
 func (r *outbox) cancelRelease(ctx context.Context, issue, tree string, hold workflow.IdleHold, why string) error {
 	return store.Transact(ctx, r.trees.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		cancelled, err := r.trees.CancelIssueRelease(ctx, r.project, issue, r.releaseResume(issue, tree), record.OutOfWorkflow,
@@ -6835,8 +6829,8 @@ func firstPhaseStart(payload record.SuperviseRequest, row record.PhaseRow) bool 
 // mergerWaitsForTheDesignGate is the one role fence a start carries: the merger merges nothing
 // while its tree's design gate is closed, because a new version of the spec is with its reviewer
 // and what may merge is what that review decides (dispatch://INFRA-714/spec R5). It answers a
-// wait for a merger start the gate holds, which waits for the gate to open (record.WaitForGate,
-// dispatch://INFRA-4131/spec#b-r-wait-event) on the capped backoff, and nil for every other role
+// wait for a merger start the gate holds, which waits for the gate to open (record.WaitForGate)
+// on the capped backoff, and nil for every other role
 // and an open gate. The gate's opening makes the row due at once (workflow's putGateTold), and
 // tells every phase worker of the tree and the root's architect as well (tellGateMoved). The
 // record is read first (mergerHeldOnTheRecord), and only a gate the record shows open is read in
@@ -7966,7 +7960,7 @@ func (r *outbox) removeWorkspace(ctx context.Context, row record.OutboxRow, payl
 	// lands goes on in it. A retired claim's relaunch provisions the workspace again. The claims are
 	// every claim of the issue the daemon supervises (claimsOfIssue), a role of the deployment's
 	// among them. The removal waits for a change of the first claim not retired
-	// (record.WaitForClaim, dispatch://INFRA-4131/spec#b-r-wait-event), its retirement among them.
+	// (record.WaitForClaim), its retirement among them.
 	for _, machine := range r.claimsOfIssue(row.Issue) {
 		if held := machine.Claim(); held.State != supervise.StateRetired {
 			return eventWait(record.WaitForClaim(held.Token),

@@ -62,7 +62,7 @@ func (c *claimChanges) step() []toldChange {
 }
 
 // A claim's machine tells the daemon each change of the claim that a row waiting for that claim
-// waits on (dispatch://INFRA-4131/spec#b-r-wait-ready, #b-r-wait-event): its state, its launch
+// waits on: its state, its launch
 // (Generation), its ready (the count of its readies, Readies, which a ready the agent sends again
 // moves too, its state and its LastReady left as they were), its turn start (LastTurnStart), its
 // pending delivery (the delivery itself, or its confirmation), the end of a send in flight, and a
@@ -435,7 +435,7 @@ func TestARefusedWriteKeepsWhatTheClaimsChangesAreReadAgainst(t *testing.T) {
 // holds the claim's writes after the refusal (writesWait), is counted once, by the write at the
 // window's end that lands it (TimerWindowEnd, makeOwedReports): that decision tells the count's one
 // move, in a state that says the claim is ready, so the daemon makes due at once every row that
-// waits for the claim's ready (internal/daemon's claimChanged, dispatch://INFRA-4131/spec#b-r-wait-ready),
+// waits for the claim's ready (internal/daemon's claimChanged),
 // and the ready is logged once.
 func TestAReadyRetriedInsideTheWindowIsCountedOnceByTheWriteAtItsEnd(t *testing.T) {
 	h, s, changes := refusingChanges(t)
@@ -887,7 +887,7 @@ func chainFailedAt(h *harness) time.Time {
 // An owed write that lands reports what its decisions owed, and only an owed ready counts a ready:
 // a turn's start whose write failed for a passing fault, landed later by a probe's decision, makes
 // its owed working report and moves no count, so no row that waits for the claim's ready is made
-// due at a turn's start (dispatch://INFRA-4131/spec#b-r-wait-ready).
+// due at a turn's start.
 func TestAnOwedReportThatIsNoReadyCountsNoReady(t *testing.T) {
 	h, _, changes := refusingChanges(t)
 	h.reach(StateReady)

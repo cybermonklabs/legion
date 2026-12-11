@@ -426,8 +426,8 @@ func noticeRowID(t *testing.T, pool *store.Pool) int64 {
 // notice at all (504 delivery_failed): no live holder to forward to, a read that failed or ran out
 // of time, a forward not shown to reach the server, as while the hub is down. The row is not
 // re-held and no copy is queued: it waits for its architect (roleWait) and is retried on the
-// capped backoff of a role wait as long as the answer lasts
-// (dispatch://INFRA-4131/spec#b-r-capped), so an outage drops nothing, and goes once the listener
+// capped backoff of a role wait as long as the answer lasts, so an outage drops nothing, and goes
+// once the listener
 // can forward it. It is no notice held for an architect that holds no role (errNoticeWaits).
 func TestANoticeTheListenerCouldNotForwardAtAllIsRetriedWithoutACap(t *testing.T) {
 	t.Parallel()

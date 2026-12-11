@@ -69,7 +69,7 @@ func subscribeNoticeExceptions(conn *nats.Conn, rehold func(data []byte)) (*nats
 // (`delivery_failed`), the holder lapsed between the two (`no_holder`), or the session the
 // listener forwarded to did not confirm it in time (`receipt_timeout`). No deployed listener
 // answers `receipt_timeout` any more: no session confirms a forward, and every forward the stream
-// did not store is `delivery_failed` (dispatch://INFRA-771). The reason is still read here because
+// did not store is `delivery_failed`. The reason is still read here because
 // a deployment can roll its listener back to an older build, which raises it. A listener before
 // the confirmed route sends a role message on its role lane, which forwards it once and reports a
 // failure on noticeExceptionSubjects instead of answering it, and the row has finished by then, so
@@ -144,23 +144,22 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 // A publish the listener took writes one line naming the architect it reached (noticePublished).
 //
 // A delivery its architect's session did not confirm (504 `receipt_timeout`, which only a listener
-// rolled back to a build before dispatch://INFRA-771 answers) keeps its row: the row waits for its
-// architect (roleWait) and is published again on the capped backoff of a role wait, under its own
-// id and key, with the claims a catch-up holds on the decisions it names and the moments its
+// rolled back to a build that requires session confirmation answers) keeps its row: the row waits
+// for its architect (roleWait) and is published again on the capped backoff of a role wait, under
+// its own id and key, with the claims a catch-up holds on the decisions it names and the moments its
 // pacing reserved, until a publish is taken, which tells those decisions once (toldKept), or its
 // architect will not hold its role again (architectEnded), which finishes it undelivered as a role
-// no session holds does. No copy is queued and no count of publishes gives it up
-// (dispatch://INFRA-4131/spec#b-r-never-given-up). A holder that does not advertise the notice's
-// delivery mode, and a forward the listener's own NATS grant denies, refuse every attempt until
-// something outside this daemon changes, so each finishes undelivered with one log line rather
+// no session holds does. No copy is queued and no count of publishes gives it up.
+// A holder that does not advertise the notice's delivery mode, and a forward the listener's own
+// NATS grant denies, refuse every attempt until something outside this daemon changes, so each
+// finishes undelivered with one log line rather
 // than holding every later notice to that architect behind the fence. A holder only unresponsive —
 // its session past the listener's live window and still inside its gone horizon — holds the role
 // yet, so its notice is kept whole, and the row waits for its architect (roleWait), tried again on
 // the capped backoff of a role wait until the session's heartbeats land, which is what reaches a
-// session stalled under box load once it answers again (dispatch://INFRA-392,
-// dispatch://INFRA-4131/spec#b-r-capped). A forward the listener could not make at all (504
-// `delivery_failed`) waits the same way, since the next attempt can make it, and so does every
-// other failed publish (publishFailed): any other refusal or 5xx of the listener's, and a publish
+// session stalled under box load once it answers again. A forward the listener could not make
+// at all (504 `delivery_failed`) waits the same way, since the next attempt can make it, and so
+// does every other failed publish (publishFailed): any other refusal or 5xx of the listener's, and a publish
 // that did not reach the listener or could not read its answer. Each is logged as the wait it is
 // (settle's logWait), naming the architect and the listener's last answer, not as an error line
 // per attempt. The one refusal among them that does not wait is the listener's refusal of the
@@ -488,10 +487,10 @@ func (r *outbox) noticePublished(row record.OutboxRow, payload record.Notice, ar
 // the row it copies (Notice.Published), so a session that did get the forward recognises the copy.
 // A copy carries what the publish carried and nothing more: no moment the wake pacing reserved,
 // since that publish was answered and wrote its wake line already, and no claim on a decision a
-// catch-up names, since the publish told it (toldKept, settleTold). The copies have no limit
-// (dispatch://INFRA-4131/spec#b-r-never-given-up): each is due at once when copyDueAtOnce says
-// so, and otherwise after the capped backoff of the copies sent before it (record.RoleWaitBackoff
-// of Resends: 1 s, doubling, to RoleWaitBackoffMost). Either way it waits for its architect's ready
+// catch-up names, since the publish told it (toldKept, settleTold). The copies have no limit:
+// each is due at once when copyDueAtOnce says so, and otherwise after the capped backoff of the
+// copies sent before it (record.RoleWaitBackoff of Resends: 1 s, doubling, to RoleWaitBackoffMost).
+// Either way it waits for its architect's ready
 // (record.WaitForReady), so the architect's next ready makes it due at once
 // (outbox.releaseChanged) and a turn start of a session that took nothing does not, and it ends,
 // as every notice ends, once its architect will not hold its role again (the executor's

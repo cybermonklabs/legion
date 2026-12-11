@@ -141,11 +141,9 @@ const (
 	// failing the boot when its time runs out: it answers false, the unfinished launches stay
 	// uncertain, and the relaunch pass retries it at the orphan sweep's cadence
 	// (relaunchUnfinished). On the shared budget alone it could spend all of it and still let the
-	// boot go on, handing the step after it an expired context, as INFRA's boot of 2026-11-27
-	// did, whose sweep of the repository caches ran inside the reconciliation for 28 of its 30
-	// seconds (dispatch://INFRA-4131/spec#b-r-boot-budget). Half of bootTimeout is many times what a
-	// reconciliation takes that reads its stores and deletes a few orphans; one that waits longer
-	// ends there, and the steps after it get whatever the budget still holds.
+	// boot go on, handing the step after it an expired context. Half of bootTimeout is many times
+	// what a reconciliation takes that reads its stores and deletes a few orphans; one that waits
+	// longer ends there, and the steps after it get whatever the budget still holds.
 	bootOrphanReconcileBound = bootTimeout / 2
 	// launchBackoffFirst is the machines' first wait before a launch is tried again after a
 	// charged launch failure (supervise.Timeouts.LaunchBackoff), doubled for each one after it: a
@@ -3292,7 +3290,7 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 	pruneAllBut(runtime.SecretsDir(s.cfg.StateDir), s.claims, s.log)
 	// The reconciliation ends without failing the boot when its time runs out, so it runs on a
 	// bound of its own inside boot (bootOrphanReconcileBound) and never spends more of boot than
-	// that bound (dispatch://INFRA-4131/spec#b-r-boot-budget).
+	// that bound.
 	reconciling, endReconciling := context.WithTimeout(boot, s.plan.bootOrphanReconcile)
 	reconciled := s.reconcileBootOrphans(reconciling)
 	endReconciling()
@@ -3757,8 +3755,8 @@ func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 // as the sweep begins, once the boot has settled, rather than at its first tick: it is the pass
 // that makes the cache of a repository of the cache set that has none, and replaces each cache pod
 // a release drifted, which no launch waits for, since each launch ensures its own repository's
-// cache. It ran on the boot inside the Sandbox runtime's ReconcileOrphans until that pass spent
-// INFRA's boot budget of 2026-11-27 (dispatch://INFRA-4131/spec#b-r-boot-budget).
+// cache. Running this pass inside boot could spend the boot's budget replacing cache pods that
+// no launch waits for.
 func (s *supervision) reconcileOrphans(ctx context.Context) {
 	ticker := time.NewTicker(s.plan.orphanSweep)
 	defer ticker.Stop()
@@ -4715,7 +4713,7 @@ func (s projectRecords) DropOutboxRows(ctx context.Context, tx pgx.Tx, rows []in
 }
 
 // droppedNotices makes due, in the delete's own transaction, every notice that waits behind a
-// notice of dropped (record.WaitForRow, dispatch://INFRA-4131/spec#b-r-wait-event): a notice to an
+// notice of dropped (record.WaitForRow): a notice to an
 // architect waits for the end of the newest earlier one to that architect (the outbox's
 // earlierNoticeFor), and a delete ends it as its finish would (the outbox's finish, finishedWaits).
 func (s projectRecords) droppedNotices(ctx context.Context, tx pgx.Tx, dropped []record.WaitingRow, now time.Time) error {

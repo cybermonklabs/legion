@@ -3742,8 +3742,7 @@ func finishReady(m *Machine, ctx context.Context) error {
 // a later write that lands it after its own write was owed, such as the write at the end of the
 // window that holds the claim's writes after a refused one. The count is what tells the daemon of
 // the ready at the end of the decision that counts it (claimChanged, Deps.ClaimChanged), which
-// makes due at once the outbox rows that wait for the claim's ready
-// (dispatch://INFRA-4131/spec#b-r-wait-ready).
+// makes due at once the outbox rows that wait for the claim's ready.
 //
 // A ready counts once for its chain (readyChain), at the first landed write of any ready of it, so
 // a ready readyArrived reads as the plugin's retry of a counted ready moves no count and writes no
@@ -3833,7 +3832,7 @@ func readyRetried(err error) bool {
 // the claim, which the machine's own logger names, and the launch it is the ready of
 // (generation). It is pinned, as the turn lines are, because a reader of the daemon's log counts a
 // claim's readies by it against its launches (`supervise: launched`), and reads by the two how
-// often the daemon published to a role that was ready (dispatch://INFRA-4131/spec#b-r-production).
+// often the daemon published to a role that was ready.
 const readyLine = "supervise: ready"
 
 // reready persists the in-memory ready state before answering an agent retry: a prior ready's
@@ -3841,7 +3840,7 @@ const readyLine = "supervise: ready"
 // ready again each time its session takes its Envoy role back (the plugin's onRoleRegained), which
 // starts a chain of its own unless readyArrived reads it as the plugin's retry, so the rows that
 // wait for the claim's ready, a publish refused while the session had lost its role among them,
-// are due at once, as at the first ready (dispatch://INFRA-4131/spec#b-r-wait-ready). A retained
+// are due at once, as at the first ready. A retained
 // launch-time suspension still wins: the retry completes that suspension instead of publishing
 // ready and releasing notices to a claim the operator or workflow is stopping.
 func reready(m *Machine, ctx context.Context, _ Event) error {

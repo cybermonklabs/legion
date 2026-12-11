@@ -37,10 +37,9 @@ func (s *unansweredHolds) HoldSessions(ctx context.Context, project string, toke
 // A row of each role-wait kind to a registered launch that has not said it is ready, whose gate
 // cannot read whether the claim holds the session it records (supervise.Machine.HoldsItsSession
 // answers the store's error, no claim.Refusal), publishes nothing and ends its run in that
-// failure: the listener was not asked, so the run made no publish, and a store read stays a
-// failure (dispatch://INFRA-4131/spec#b-r-capped; the architect's ruling,
-// dispatch://INFRA-4131/comment/19e7d9e9-97a3-42a1-b0eb-38aaa8e2f502). The run is logged as one
-// failure, `outbox row failed` at Error naming the store's error, and writes no wait line. The row
+// failure: the listener was not asked, so the run made no publish, and a store read stays a failure.
+// The run is logged as one failure, `outbox row failed` at Error naming the store's error, and
+// writes no wait line. The row
 // stays queued on the outbox's own backoff (record.RetryBackoff) and took no wait: no wait start,
 // no step, nothing it waits for, and no launch marked as published to, so its next run, once the
 // read works again, publishes to that same launch and ends at that publish.

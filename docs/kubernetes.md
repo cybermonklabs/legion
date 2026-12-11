@@ -6605,7 +6605,7 @@ Each cache that loses the old annotation is logged once, at info, with its repos
 A cache the sweep cannot make or repair — its owner's token cannot be minted, say — is a warning naming it, tried again at the next sweep.
 Each pass runs on a bound of one sweep interval and replaces drifted pods one after another, so a release that drifted many cache pods can take more than one pass:
 a pass the bound cuts short logs `reconcile orphans: the repository cache pass ran out of its bound; the caches it did not reach wait for the next pass` at ERROR, naming the bound, and the next pass judges those caches.
-The pass is no step of the boot, so it spends none of the boot's budget: it ran inside the boot's orphan reconciliation until dispatch://INFRA-4131, and on 2026-11-27 it spent INFRA's boot budget there, so the step after it failed the boot.
+The pass is no step of the boot, so it spends none of the boot's budget, which replacing many cache pods one after another could exhaust.
 The boot census refuses a Sandbox labelled `legion.dev/cache` that is not one this runtime builds (no repository annotation, or another container or claim template), by name.
 
 **The bucket.**

@@ -271,7 +271,7 @@ func TestADeliveryWakeAfterACancelWaitsForTheCancelsStartAndRecordsNoResume(t *t
 // `released` until that start runs. A delivery for the architect in that time looks for the start
 // at the run it serves (deliveryWake, store.Store.TakeDeliveryWake). So it takes no wake, records
 // no resume, resumes nothing in process and waits for any change of the role's claim, which the
-// start makes (launchWait, dispatch://INFRA-4131/spec#b-r-wait-event). The control is a tester of
+// start makes (launchWait). The control is a tester of
 // the same root, whose start serves the root's own generation.
 func TestADeliveryWakeOfARootsArchitectWaitsForItsStartQueuedAtTheTreesRun(t *testing.T) {
 	t.Parallel()

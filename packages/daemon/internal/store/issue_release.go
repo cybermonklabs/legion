@@ -574,8 +574,7 @@ func (s *Store) CommitIssueRelease(ctx context.Context, project string, release 
 
 // ErrWorkspaceCheckUnfinished is the wait of a release's teardown behind the release's own
 // workspace check, its issue_bundle row, still queued (issueRelease): the check's finish ends it,
-// which the daemon's outbox makes the waiting teardown due at
-// (dispatch://INFRA-4131/spec#b-r-wait-event).
+// which the daemon's outbox makes the waiting teardown due at.
 var ErrWorkspaceCheckUnfinished = wait.New("its workspace check")
 
 // issueRelease is IssueRelease, and CommitIssueRelease where commit is true.

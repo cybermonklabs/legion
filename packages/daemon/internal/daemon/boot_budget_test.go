@@ -92,16 +92,15 @@ func (r *timedBootReconcile) ReconcileOrphans(ctx context.Context, known []runti
 	return err
 }
 
-// A boot whose orphan reconciliation waits until its context ends, as INFRA's did on 2026-11-27
-// while the Sandbox runtime's repository-cache sweep replaced every drifted cache pod one at a time,
-// spends the whole of the shared budget supervision.start runs its steps on (bootBudget), and the
+// A boot whose orphan reconciliation waits until its context ends spends the whole of the shared
+// budget supervision.start runs its steps on (bootBudget), and the
 // reconciliation ends without failing the boot. Its own bound is set to bootTimeout here
 // (overrides.bootOrphanReconcile), no shorter than that budget, so the budget has run out before
 // settle, and the boot starts only because the restore of the catch-ups the previous daemon left
 // held runs on a budget of its own (catchUpPacing.restore): the row the previous daemon held is
 // joined to the pacing again — here, with no pacer, made due at once (join) — and the daemon
 // starts. A restore that ran on what the shared budget had left would end the boot with `read held
-// catch-ups: context deadline exceeded` (dispatch://INFRA-4131/spec#b-r-boot-budget).
+// catch-ups: context deadline exceeded`.
 //
 // The shared budget begins as the boot is recorded (bootBudget, just before store.RecordBoot), so
 // the test reads when it ran out off the boot's recorded start, not off how long the reconciliation
@@ -142,7 +141,7 @@ func TestBootBudgetRestoresHeldCatchUpsAfterAnOrphanReconcileSpendsTheSharedBudg
 // (bootOrphanReconcileBound): a reconciliation that waits until its context ends is cut there, well
 // before the shared budget of bootTimeout ends, and the daemon starts. The reconciliation ends
 // without failing the boot when its time runs out, so on the shared budget alone it could leave a
-// later step an expired context (dispatch://INFRA-4131/spec#b-r-boot-budget). The test reads the
+// later step an expired context. The test reads the
 // deadline the call was given against the moment it began, never how long it waited, so a machine
 // late to wake the call once that deadline passed moves nothing it reads.
 func TestBootBudgetBoundsTheBootOrphanReconcile(t *testing.T) {
@@ -205,8 +204,7 @@ func (r *outboxLockedAtBootReconcile) ReconcileOrphans(ctx context.Context, know
 // A boot whose read of the catch-ups the previous daemon left held fails still fails: the restore
 // has a budget of its own, and its failure is the boot's. Postgres cancels the read
 // (record.Store.WaitingNotices) while it waits on a lock the test holds on the outbox, and the
-// daemon exits with the read's error, never saying it started
-// (dispatch://INFRA-4131/spec#b-r-boot-budget).
+// daemon exits with the read's error, never saying it started.
 func TestBootBudgetAFailingReadOfHeldCatchUpsStillFailsTheBoot(t *testing.T) {
 	t.Parallel()
 	cfg, st, _ := heldCatchUpBoot(t)
@@ -291,8 +289,7 @@ const cachePass = "repository cache pass"
 // The repository caches are passed over beside the claims, never on the boot: the orphan sweep
 // runs one pass as it begins, after the boot's reconciliation, and one after each reconciliation
 // of its own, and a pass that its bound, one sweep interval, cuts short is logged at ERROR, since
-// nothing else would say the caches it did not reach wait for the next pass
-// (dispatch://INFRA-4131/spec#b-r-boot-budget).
+// nothing else would say the caches it did not reach wait for the next pass.
 func TestTheOrphanSweepPassesOverTheRepositoryCachesBesideTheClaims(t *testing.T) {
 	t.Parallel()
 	boot := fmt.Sprintf("reconcile orphans with grace %s", time.Duration(0))

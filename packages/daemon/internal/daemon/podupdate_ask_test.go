@@ -157,7 +157,7 @@ func TestPodUpdateAskForARoundTheClaimLeftPublishesNothing(t *testing.T) {
 }
 
 // Every refusal of the listener's but a role with no holder keeps the row waiting for its role
-// (roleWait), retried on the capped backoff of a role wait (dispatch://INFRA-4131/spec#b-r-capped)
+// (roleWait), retried on the capped backoff of a role wait
 // rather than logged as a failure at each attempt: a holder that did not confirm the ask in time
 // can take it on the next attempt, a holder that does not advertise the delivery mode can be
 // replaced by another session on the role, and a forward the listener's own NATS grant denies goes

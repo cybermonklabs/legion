@@ -66,7 +66,7 @@ const (
 	// session holds the role: the outbox's sweep finds a row the rig's own engine wrote within
 	// outboxLease (30 s), and a row that has waited for the role, which under the rig's
 	// `controller: operator` no claim of the daemon holds, retries on the capped backoff of a role
-	// wait, at most RoleWaitBackoffMost (5 minutes) later (dispatch://INFRA-4131/spec#b-r-capped),
+	// wait, at most RoleWaitBackoffMost (5 minutes) later,
 	// so this is twice the longest wait the daemon's own clock gives it.
 	idleRigControllerNoticeWait = 2 * (outboxLease + record.RoleWaitBackoffMost)
 	// idleRigControllerSettle is how long the count is read again after the first copy arrived:

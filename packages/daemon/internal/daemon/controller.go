@@ -424,7 +424,7 @@ func launchedController(ctx context.Context, st *store.Store, project string) (s
 // the claim's count of readies (supervise.ClaimView.Readies, as supervise's countReady counts
 // them) moves in a state that says it is ready (supervise.SaidReady). That is at the end of the
 // decision that counts the ready, which is not always the ready's own; a second release here would
-// make the same rows due a second time (dispatch://INFRA-4131/spec#b-r-wait-ready).
+// make the same rows due a second time.
 //
 // So the controller notices waiting for the controller can be made due before its keeper hands it
 // the start message, and nothing in this order holds them behind it. What holds each notice is

@@ -21,8 +21,7 @@ import (
 // the daemon cannot reach, one that drops the connection before it answers, and one a proxy in
 // front of it answers with a 5xx other than the 504 of receipt_timeout and delivery_failed, as a
 // listener's rollout or outage makes them. Each is a failed publish of a row in scope that keeps
-// the row (dispatch://INFRA-4131/spec#b-r-capped,
-// dispatch://INFRA-4131/comment/19e7d9e9-97a3-42a1-b0eb-38aaa8e2f502).
+// the row.
 var publishFailures = []string{"listener unreachable", "listener drops the connection", "listener answers 503"}
 
 // longOutagePage is the failure of a publish that a proxy in front of the listener answers 503
@@ -145,7 +144,7 @@ func (p *holderUnreadPublisher) RoleHolder(ctx context.Context, role string) (st
 
 // R2, R4 and R5: a controller notice asks the listener who holds the controller's role before it
 // publishes (controllerHolds), and that read is the listener's answer in the notice's publish
-// route (dispatch://INFRA-4131/comment/19e7d9e9-97a3-42a1-b0eb-38aaa8e2f502). A notice under
+// route. A notice under
 // `controller: daemon`, its controller registered and its controller's claim ready, whose every
 // read fails, the listener out of reach, dropping the connection or behind a proxy that answers
 // 503, publishes nothing and waits on the capped backoff: it reads at 0, 1, 3, 7, 15, 31, 63, 127,

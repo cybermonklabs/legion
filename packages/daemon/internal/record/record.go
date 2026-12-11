@@ -3500,8 +3500,7 @@ type OutboxRow struct {
 
 // OutboxWait is the wait of an outbox row that waits for its role, or for an event the daemon
 // records itself, kept on the row (migration 20261127174946_outbox_waits) so that a restart of the
-// daemon keeps it (dispatch://INFRA-4131/spec#b-r-wait-ready, #b-r-capped, #b-r-logged-once and
-// #b-r-wait-event). Each field is the column it is named for; the zero OutboxWait is a row that
+// daemon keeps it. Each field is the column it is named for; the zero OutboxWait is a row that
 // waits for nothing, which every row is until its first wait.
 type OutboxWait struct {
 	// WaitSince is the moment the row's current wait started, by which the wait is logged once
@@ -3531,7 +3530,7 @@ type OutboxWait struct {
 // (Store.ExpediteWaits). It holds what the write's caller needs of the row once it commits: its
 // id, its kind and issue, which name its lane, its attempts, and WaitSince, when its current wait
 // started (OutboxWait.WaitSince), zero for a row that was not waiting, so that the end of a wait
-// the delete cut short can be told (dispatch://INFRA-4131/spec#b-r-logged-once).
+// the delete cut short can be told.
 type WaitingRow struct {
 	ID        int64
 	Kind      OutboxKind

@@ -3134,7 +3134,7 @@ func claimOutboxRow(t *testing.T, st *store.Store, records *Postgres, id int64, 
 // row as every reader of the outbox does): when the wait started, whether its 30-minute line was
 // written, the step of its backoff, the ready that step counts from, the launch the row last
 // published to and what it waits for. So a daemon that restarts in the middle of a wait reads the
-// wait it left (dispatch://INFRA-4131/spec#b-r-logged-once). A row the outbox has just queued waits
+// wait it left. A row the outbox has just queued waits
 // for nothing, and a retry that writes no wait leaves none: the wait a read hands back is always the
 // one last written.
 func TestAWaitingRowReadsBackItsWait(t *testing.T) {
@@ -3169,8 +3169,8 @@ func TestAWaitingRowReadsBackItsWait(t *testing.T) {
 	}
 }
 
-// An event a row waits for that lands while a lane holds the row is not lost
-// (dispatch://INFRA-4131/spec#b-r-wait-event). The lane's run read what the event changes before
+// An event a row waits for that lands while a lane holds the row is not lost.
+// The lane's run read what the event changes before
 // it landed, so ExpediteWaits, which moves no row a lane holds, marks the row woken instead, and the
 // row's retry then makes it due at the moment of the retry, its step back at 0, whatever next run
 // and step the run asked for, and clears the mark; the rest of the wait is the run's. A retry with
@@ -3224,7 +3224,7 @@ func TestAnEventWhileTheRowRunsMakesItDueAtItsRetry(t *testing.T) {
 
 // ExpediteWaits makes due at now every row that waits for one of its keys and is due later, its
 // step back at 0, and answers those rows, so its caller can wake each one's lane once it commits:
-// the event the rows waited for has come (dispatch://INFRA-4131/spec#b-r-wait-event). A row that
+// the event the rows waited for has come. A row that
 // waits for another key is left as it is. A row a lane holds is not moved, since its run is under
 // way, but marked woken, and its retry makes it due (TestAnEventWhileTheRowRunsMakesItDueAtItsRetry).
 // A catch-up the wake pacing holds to a moment still ahead of now (Notice.PacedAt) keeps that

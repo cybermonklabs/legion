@@ -351,8 +351,8 @@ func (w *workflowRuntime) stampPodResume(ctx context.Context, issue string, role
 // such an early end costs. A row that climbed its backoff instead (record.RoleWaitBackoff) would
 // read the claim at 1, 2, 4 … seconds while the turn is still far off, ten reads in its first 8.5
 // minutes where this wait makes two, and could sleep up to 5 minutes past a turn that comes sooner;
-// either way settle logs the row by its wait rather than by its attempts (logWait,
-// dispatch://INFRA-4131/spec#b-r-logged-once). A turn already past when the row settles — the row
+// either way settle logs the row by its wait rather than by its attempts (logWait).
+// A turn already past when the row settles — the row
 // ran a moment before the machine's own timer — is the backoff's (retry). A released claim this
 // call resumes answers no turn, even where the resume parks: the row waits for that launch, made due
 // by any change of the claim (launchWait) or else at its backoff, and its next attempt reads the
@@ -610,8 +610,7 @@ func parkedLaunch(view supervise.ClaimView) (turn time.Time, parked bool) {
 // too (launchWait), so the launch makes the row due at once if it comes before that moment, and
 // its ready finds the row. Every caller is a kind that waits for its role
 // (record.OutboxKind.WaitsForRole), so settle logs the wait by its own wait (logWait: once at
-// start, once at 30 minutes at WARN, Debug between, once at end,
-// dispatch://INFRA-4131/spec#b-r-logged-once).
+// start, once at 30 minutes at WARN, Debug between, once at end).
 func (r *outbox) parkedWait(turn time.Time, text string) error {
 	at := r.now().UTC().Add(parkedWakeBound)
 	if turn.Before(at) {

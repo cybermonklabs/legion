@@ -108,7 +108,7 @@ func (d *eventWaitRow) run() eventWaitState {
 }
 
 // waitsOn runs the row n times and fails the test unless each run left it waiting for key on the
-// capped backoff of a wait (dispatch://INFRA-4131/spec#b-r-capped): its step one higher, and due
+// capped backoff of a wait: its step one higher, and due
 // record.RoleWaitBackoff of the step it ran at after that run. A row that reached the cap is due
 // every RoleWaitBackoffMost, at most 12 runs an hour.
 func (d *eventWaitRow) waitsOn(key string, n int) {
@@ -165,7 +165,7 @@ func (d *eventWaitRow) release() {
 
 // dueAtItsEvent raises event, which records the fact the row waits for, and fails the test unless
 // that made the row due at once, its step back at 0 (record.Store.ExpediteWaits), and the first
-// drain after it, at the same moment, ran the row (dispatch://INFRA-4131/spec#b-r-wait-event). An
+// drain after it, at the same moment, ran the row. An
 // event that a claim's machine tells reaches the outbox through the hook's release, which runs
 // here once event returns. An event written on the wall clock, as the workflow's and admission's
 // are, makes due only a row whose moment is after the wall clock (ExpediteWaits moves no row that
@@ -319,14 +319,14 @@ func (h *eventWaitHarness) suspended(key string, role claim.Role, by supervise.S
 	return token, machine
 }
 
-// R6: each wait of an event of the daemon's own that the plan lists (E5 to E20, with E6 and E6b
-// covering both waits of stopInLeftTree, and E19 to E19d covering a notice behind an earlier
-// notice's finish, refused finish and delete), and the waits main's reviewer rules added after the
-// plan (E21 and E22, reviewerAtRecordedHead; E23, deliverHeld's hold of a reviewer in a pod below
-// the contract floor; E24, a notice whose architect's start is queued), makes its row wait for
+// R6: each listed wait for an event of the daemon's own (E5 to E20, with E6 and E6b covering both
+// waits of stopInLeftTree, and E19 to E19d covering a notice behind an earlier notice's finish,
+// refused finish and delete; E21 and E22, reviewerAtRecordedHead; E23, deliverHeld's hold of a
+// reviewer in a pod below the contract floor; E24, a notice whose architect's start is queued),
+// makes its row wait for
 // that event's key on the capped backoff, and the event makes the row due at once, at its first
-// outbox run after it. Each wait whose end the daemon does not record (O1 to O9) keeps its backoff
-// (dispatch://INFRA-4131/spec#b-r-wait-event). E1, a start behind its claim's pending delivery,
+// outbox run after it. Each wait whose end the daemon does not record (O1 to O9) keeps its backoff.
+// E1, a start behind its claim's pending delivery,
 // which waits for that delivery's change alone (record.WaitForPendingDelivery) rather than for any
 // change of the claim, and E2 to E4, the design gate's waits, are no rows here: each has tests of
 // its own (the TestEventWaitPendingDelivery and TestEventWaitDesignGate tests).
@@ -1137,8 +1137,7 @@ func eventWaitEarlierNotices(t *testing.T) {
 // E19, and the listener refuses that notice's publish for the message itself (a 400 with its own
 // error, notify.ErrMessageRefused). That refusal ends the earlier row undelivered at its run
 // (messageRefused, finishRefused), and the end makes the waiting notice due at once, as the earlier
-// row's delivered finish does: a refused end is an end of the row it waits for (finishedWaits,
-// dispatch://INFRA-4131/spec#b-r-wait-event).
+// row's delivered finish does: a refused end is an end of the row it waits for (finishedWaits).
 func eventWaitEarlierNoticeRefused(t *testing.T) {
 	h, earlier, held := heldEarlierNotice(t)
 	later := h.queue("LEGION-208", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "max_fix_attempts"}, h.clock.Now())
@@ -1841,7 +1840,7 @@ func TestEventWaitPendingDeliveryRunsWhenItIsRetiredOrDropped(t *testing.T) {
 }
 
 // R6 (E1): a start refused behind its claim's pending task waits for that delivery alone
-// (record.WaitForPendingDelivery, dispatch://INFRA-4131/spec#b-r-wait-event). Once its backoff
+// (record.WaitForPendingDelivery). Once its backoff
 // has reached the cap, each other change of the claim leaves it where its backoff put it, due no
 // earlier and its step not back at 0:
 //   - the death of the claim's process, which charges one death against the claim, and the
@@ -2167,7 +2166,7 @@ func TestEventWaitDesignGateRunsAHeldMessageWhenItOpens(t *testing.T) {
 // R4 (R6): a row that waits for an event of the daemon's own logs its wait once at Info when it
 // starts, once at WARN when it has waited 30 minutes, naming the event it waits for, and once at
 // Info when it ends, and every other run at Debug alone, over more than 20 runs on the capped
-// backoff (dispatch://INFRA-4131/spec#b-r-logged-once). The row is a close of an issue's pod behind
+// backoff. The row is a close of an issue's pod behind
 // a role stop that runs an hour out (E10).
 func TestEventWaitLoggedOnceAtWarn(t *testing.T) {
 	t.Parallel()

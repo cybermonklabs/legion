@@ -21,8 +21,7 @@ import (
 
 // roleWaitCase is one outbox kind that waits for a role (record.OutboxKind.WaitsForRole),
 // with the role it targets on LEGION-208, its payload, and how a role wait treats it:
-//   - endsNoClaim: the kind ends undelivered with no publish when its role has no claim at all
-//     (dispatch://INFRA-4131/spec#b-r-wait-ready).
+//   - endsNoClaim: the kind ends undelivered with no publish when its role has no claim at all.
 //   - wakesReleased: the kind wakes a released claim of a wakeable issue itself (wakeForDelivery /
 //     deliveryWake) rather than publishing on the capped waits.
 //   - endsOnClaimEnd: the kind ends undelivered when its role's claim fails or retires (false for
@@ -511,12 +510,11 @@ var roleWaitFirstTen = []time.Duration{
 // S9 (R2): a ready claim (with a turn started since its ready) whose every publish is refused on
 // every refusal that keeps its kind's row doubles from 1 s to 5 minutes: publish times 0, 1, 3, 7,
 // 15, 31, 63, 127, 255, 511 s then every 300 s (at most 12 in an hour once at the cap); never
-// ended while the claim stands, except kept messages, which end at their hour as today,
+// ended while the claim stands, except kept messages, which end at their hour,
 // and so are not driven to the claim's retirement; and every other kind ended once the
 // claim is retired, except controller_notice under `controller: daemon`, whose failed/retired
 // controller is retried by controllerKeeper. A notice its architect's session does not confirm
-// (receipt_timeout) is one of these: its row is kept, never copied and never given up
-// (dispatch://INFRA-4131/spec#b-r-never-given-up).
+// (receipt_timeout) is one of these: its row is kept, never copied and never given up.
 func TestRoleWaitCapDoublesToFiveMinutesForEveryRefusal(t *testing.T) {
 	t.Parallel()
 	type capSubtest struct {

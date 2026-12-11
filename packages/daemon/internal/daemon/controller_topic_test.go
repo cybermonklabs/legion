@@ -32,10 +32,9 @@ import (
 // A planner whose launches run out holds its issue, and the hold is its architect's alone: the
 // architect's role topic takes the held and worker-died notices once each, the held one carrying
 // the failure that held the issue, and the controller's role topic takes neither, because the
-// controller's skill does nothing for a hold its architect has not escalated
-// (#4065). The architect runs and has said it is ready, so the notices have a session to reach: a
-// notice to an architect with no claim ends without its publish (roleWaitGate,
-// dispatch://INFRA-4131/spec#b-r-wait-ready).
+// controller's skill does nothing for a hold its architect has not escalated.
+// The architect runs and has said it is ready, so the notices have a session to reach: a
+// notice to an architect with no claim ends without its publish (roleWaitGate).
 //
 // A tree architect whose own launches run out is the case the controller still hears, from an
 // outbox row of its own that workflow's claimFailed writes beside the architect's row, once the
@@ -49,7 +48,7 @@ import (
 //
 // The held root is the operator's tree, and the planner's run-out takes it out of the workflow
 // (admission finds it in progress with no tree of the workflow's running): that move queues the
-// release of its Dispatch claim (workflow's leaveUnderOperator, dispatch://INFRA-3144), a row of
+// release of its Dispatch claim (workflow's leaveUnderOperator), a row of
 // the issue that reads the issue from Dispatch before it judges anything (releaseClaim). The
 // test's Dispatch shows the issue unclaimed (runOutDispatch), so that row ends at its first run,
 // and every row of the hold still finishes.

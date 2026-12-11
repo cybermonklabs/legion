@@ -1,5 +1,5 @@
 -- 20261127174946_outbox_waits.up.sql — the wait of an outbox row that waits for its role, or for an
--- event the daemon records itself, kept on the row (dispatch://INFRA-4131).
+-- event the daemon records itself, kept on the row.
 --
 -- A row of the kinds that publish a message to one role (internal/record's
 -- OutboxKind.WaitsForRole), and a row that waits for an event of the daemon's own, keep their wait

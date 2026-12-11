@@ -123,13 +123,13 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 
 // ErrRoleStopsUnfinished is the wait of a close or a release of an issue's pod behind one of the
 // issue's role stops still queued (issueStopFences): the role stop's finish ends it, which the
-// daemon's outbox makes the waiting row due at (dispatch://INFRA-4131/spec#b-r-wait-event).
+// daemon's outbox makes the waiting row due at.
 var ErrRoleStopsUnfinished = wait.New("its role stop effects")
 
 // StoredClaimWait is the wait of a close or a release of an issue's pod for a stored claim of the
 // issue that may still hold a process (issueStopFences): Token names the claim, whose stop ends
-// the wait, and which the daemon's outbox makes the waiting row due at
-// (dispatch://INFRA-4131/spec#b-r-wait-event). It is a wait (wait.ErrWaiting), with err as its text.
+// the wait, and which the daemon's outbox makes the waiting row due at.
+// It is a wait (wait.ErrWaiting), with err as its text.
 type StoredClaimWait struct {
 	Token claim.Token
 	err   error
@@ -142,7 +142,7 @@ func (w StoredClaimWait) Unwrap() error { return w.err }
 // RoleStopOps are the ops of the supervise rows that are an issue's role stops: a suspend, a step
 // stop, an issue close and a role stop of an idle release. A close and a release of the issue's
 // pod wait for each of them still queued (issueStopFences), and the daemon's outbox makes those
-// waits due at the finish of each (its finishedWaits, dispatch://INFRA-4131/spec#b-r-wait-event),
+// waits due at the finish of each (its finishedWaits),
 // so both read this one list: an op in one and not the other would leave a close waiting for a
 // finish that makes nothing due.
 var RoleStopOps = []string{"suspend", "step_stop", "issue_close", "release"}

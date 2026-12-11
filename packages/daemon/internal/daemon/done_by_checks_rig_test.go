@@ -361,7 +361,7 @@ func (r *doneByChecksRig) seedIssue(issue doneByChecksIssueSpec, created madeIss
 // first phase, which the gate of root issues does not hold (config.DesignGateRootIssues). The
 // daemon also launches an architect of the child's own, which the rig registers and makes ready as
 // it does each tree's architect at its boot (workerOf): a notice to that architect waits until its
-// session holds the role (roleWaitGate, dispatch://INFRA-4131/spec#b-r-wait-ready). Once the child
+// session holds the role (roleWaitGate). Once the child
 // stands in planning, GitHub opens its pull request on its own branch at its head and the rig
 // publishes the opened event. It adds the child to the run's issues and answers its key.
 func (r *doneByChecksRig) childFiled(child doneByChecksIssueSpec) string {

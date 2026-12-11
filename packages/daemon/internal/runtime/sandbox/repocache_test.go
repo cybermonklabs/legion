@@ -488,10 +488,8 @@ func TestEnsureRepositoryCacheReplacesADriftedPodKeepingTheSandbox(t *testing.T)
 
 // The orphan sweep (ReconcileOrphans) leaves a cache whose pod drifted to the cache sweep
 // (SweepRepositoryCaches), so a daemon's boot reconciliation, which the claims' relaunches wait for,
-// never replaces cache pods one after another: a release that moved the worker image had every
-// cache pod of INFRA's daemon replaced inside its boot reconciliation on 2026-11-27, and the boot's
-// next step met an expired budget (dispatch://INFRA-4131/spec#b-r-boot-budget). The cache sweep
-// replaces that pod as before: suspended, then Running on the runtime's image. A cache sweep whose
+// never replaces cache pods one after another and spends the boot's budget on them. The cache sweep
+// replaces that pod: suspended, then Running on the runtime's image. A cache sweep whose
 // context has ended answers that context's error and writes nothing, so the daemon can say a pass
 // was cut short.
 func TestReconcileOrphansLeavesADriftedCachePodToTheCacheSweep(t *testing.T) {
@@ -789,10 +787,9 @@ func TestRefreshCacheTokensRewritesALostOrForeignSecret(t *testing.T) {
 // cacheStored waits until the runtime's stores hold the cache Sandbox of repo and its pod. A
 // Sandbox and its pod arrive on informers of their own, and nothing orders the Sandbox store after
 // the pod store, so a test that waits for the pod alone can read a Sandbox store that does not hold
-// the cache yet. RepositoryCache read such a store and found no cache on a loaded runner (#5643),
-// and the sweep (SweepRepositoryCaches), which judges only the cache Sandboxes the store holds,
-// passed over the cache, wrote nothing and returned nil, so the mark a test then waited for never
-// came (CI run 45783744798, TestTheSweepKeepsTheServedNamesCacheAndMarksTheRecordedOnes).
+// the cache yet. RepositoryCache can then find no cache, and the sweep (SweepRepositoryCaches),
+// which judges only the cache Sandboxes the store holds, can pass over it, write nothing and
+// return nil, leaving a test waiting for a mark the sweep did not write.
 func cacheStored(g *rig, repo ghrepo.Repository) {
 	g.t.Helper()
 	name := CacheSandboxName(testProject, repo)

@@ -257,10 +257,9 @@ var roleWaitKinds = []OutboxKind{
 // WaitsForRole is whether a row of kind publishes a message to one role's topic and waits for that
 // role to be able to take it: an architect's notice, a controller's notice, the merger's message
 // that its pull request left the merge queue, a merge forward's message, a hook's words, the end
-// of a phase, a review cap's prompt, a role message and an update round's ask. The spec holds them to
-// their role's claim and to a backoff capped at five minutes, and never gives up while that claim stands
-// (dispatch://INFRA-4131/spec#b-r-wait-ready, #b-r-capped and #b-r-never-given-up); their retries
-// wait RoleWaitBackoff. Every other kind publishes to no role and answers false.
+// of a phase, a review cap's prompt, a role message and an update round's ask. Each is held to
+// its role's claim and to a backoff capped at five minutes, and is never given up while that claim
+// stands; its retries wait RoleWaitBackoff. Every other kind publishes to no role and answers false.
 // TestEveryOutboxKindIsClassifiedForTheRoleWait names every kind the lanes run with its answer, so
 // a kind added to a lane fails it until somebody decides which it is.
 func (k OutboxKind) WaitsForRole() bool {
@@ -3699,7 +3698,7 @@ func RetryBackoff(attempts int) time.Duration {
 const roleWaitDoublings = 9
 
 // RoleWaitBackoffMost is the longest a row that waits for its role, or for an event of the daemon's
-// own, waits between two runs: the cap of RoleWaitBackoff (dispatch://INFRA-4131/spec#b-r-capped).
+// own, waits between two runs: the cap of RoleWaitBackoff.
 // It is five minutes because that is the bound the daemon already puts on a delivery row's wait for
 // a launch the wake pacing parked (internal/daemon's parkedWakeBound), for the same two reasons: a
 // row that is never taken runs at most twelve times an hour, where RetryBackoffMost's 64 s would
@@ -3717,7 +3716,7 @@ func RoleWaitBackoff(step int) time.Duration {
 }
 
 // The keys below name what a waiting row waits for (OutboxWait.WaitFor, the outbox's wait_for
-// column): each is one event this daemon records itself (dispatch://INFRA-4131/spec#b-r-wait-event),
+// column): each is one event this daemon records itself,
 // and the write that records the event makes due the rows whose key names it (Store.ExpediteWaits).
 // Each key is built by its function here and nowhere else. A row keeps its key in the store, so a
 // later release reads the key an earlier one wrote: a key's spelling never changes.

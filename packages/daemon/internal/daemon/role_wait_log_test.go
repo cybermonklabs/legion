@@ -22,8 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The lines a row that waits for its role writes (dispatch://INFRA-4131/spec#b-r-logged-once),
-// as the daemon's log carries them.
+// The lines a row that waits for its role writes, as the daemon's log carries them.
 const (
 	wantWaitStartLine   = "outbox row waits"
 	wantTookNothingLine = "outbox row's role is ready and took nothing for 30 minutes"
@@ -310,7 +309,7 @@ func TestRoleWaitLoggedOnceAtErrorForAReadyRoleThatTakesNothing(t *testing.T) {
 	})
 	// A notice the listener could not forward to its architect's session (delivery_failed) and one
 	// that session did not confirm (receipt_timeout) each keep their row, which waits for its ready
-	// architect (dispatch://INFRA-4131/spec#b-r-never-given-up).
+	// architect.
 	for _, answer := range []struct{ name, reason string }{
 		{"a notice refused delivery_failed while its architect is ready", notify.ReasonDeliveryFailed},
 		{"a notice answered receipt_timeout at each publish while its architect is ready", notify.ReasonReceiptTimeout},
@@ -350,8 +349,7 @@ func TestRoleWaitLoggedOnceAtErrorForAReadyRoleThatTakesNothing(t *testing.T) {
 // than the 2,048 runes the store keeps, is logged whole at each run. A row of each role-wait
 // kind whose every publish meets such a page, over twenty runs, logs that whole text at Info only
 // beside its wait's own lines above Debug: at the run that starts its wait and at the run that
-// writes its 30-minute line. Every other run logs it at Debug and writes no line above Debug:
-// "Every other attempt logs at Debug at most" (dispatch://INFRA-4131/spec#b-r-logged-once).
+// writes its 30-minute line. Every other run logs it at Debug and writes no line above Debug.
 func TestRoleWaitLoggedInFullAtInfoOnlyBesideItsWaitsOwnLines(t *testing.T) {
 	t.Parallel()
 	page := strings.TrimSpace(longOutagePageBody)

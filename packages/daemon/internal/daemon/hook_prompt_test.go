@@ -170,7 +170,7 @@ func TestAHookPromptFollowsAnOperatorsResumeOfItsParkedWakeWithinTheBound(t *tes
 
 // The three answers of the confirmed publish route are other refusals of the listener's, and the
 // row waits for its role on each (roleWait), retried on the capped backoff of a role wait
-// (dispatch://INFRA-4131/spec#b-r-capped) rather than logged as a failure at each attempt: a
+// rather than logged as a failure at each attempt: a
 // holder that did not confirm the prompt in time can take it on the next attempt, a holder that
 // does not advertise the delivery mode can be replaced by another session on the role, and a
 // forward the listener's own NATS grant denies goes through once an operator changes that grant.

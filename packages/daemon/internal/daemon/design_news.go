@@ -49,9 +49,9 @@ const designChangesAttempts = 3
 //     each version the review history answered (record.Store.FillTold), clearing what the record
 //     held of that history as unread (record.Store.ClearDesignHistoryUnread), and each history it
 //     gave up on (record.Store.PutDesignHistoryUnread), and makes due at once every outbox row that
-//     waits for the tree's news to be recorded (record.WaitForNews,
-//     dispatch://INFRA-4131/spec#b-r-wait-event): a merger's start, and a held message to a released
-//     merger, that mergerWaitsForTheDesignGate holds. A failed read is recorded unavailable or
+//     waits for the tree's news to be recorded (record.WaitForNews): a merger's start, and a held
+//     message to a released merger, that mergerWaitsForTheDesignGate holds. A failed read is
+//     recorded unavailable or
 //     unread, or returned for the row to retry, as giveUpReason answers. The told row of a
 //     question recorded unread is left knowing no version. A read that failed says nothing about
 //     the document, so it is never written as version 0, which says no version was approved

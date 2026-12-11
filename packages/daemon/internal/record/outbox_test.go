@@ -570,7 +570,7 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 }
 
 // Every kind the lanes run is decided here as a message to one role that waits for that role to be
-// able to take it, or as no such message (dispatch://INFRA-4131/spec#b-r-wait-ready): the
+// able to take it, or as no such message: the
 // kinds whose executor publishes to a role's topic answer WaitsForRole true, and every other kind
 // false. The kinds are read from the outbox's own lanes (OutboxLanes), so a kind added to a lane, a
 // new lane's among them, fails this test until somebody writes it below with its answer, and a kind
@@ -1936,8 +1936,8 @@ func TestARowsBackoffDoublesFromOneSecondUpToSixtyFourSeconds(t *testing.T) {
 }
 
 // A row that waits for its role, or for an event of the daemon's own, waits one second at its
-// first step, doubled at each step, and stops doubling at five minutes, RoleWaitBackoffMost
-// (dispatch://INFRA-4131/spec#b-r-capped): 1, 2, 4, 8, 16, 32, 64, 128 and 256 seconds, then 300
+// first step, doubled at each step, and stops doubling at five minutes, RoleWaitBackoffMost:
+// 1, 2, 4, 8, 16, 32, 64, 128 and 256 seconds, then 300
 // seconds at every step after, so a row that is never taken is published ten times in its first
 // 511 seconds and then twelve times an hour. A step below zero, which the outbox never stores,
 // waits as the first step does, and a step far past the cap waits the cap.

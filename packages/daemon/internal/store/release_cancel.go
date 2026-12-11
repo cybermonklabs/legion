@@ -53,8 +53,7 @@ type DroppedWake struct {
 // DroppedStart is one start of a wake that a cancel deleted from the outbox before it ran
 // (dropWakesUnderRelease): the row's id, its kind and issue, its attempts, and WaitSince, the
 // moment the wait it was in started (its wait_since, internal/record's OutboxWait.WaitSince), zero
-// for a start that was not waiting, so that the end of a wait the cancel cut short can be told
-// (dispatch://INFRA-4131/spec#b-r-logged-once).
+// for a start that was not waiting, so that the end of a wait the cancel cut short can be told.
 type DroppedStart struct {
 	ID        int64
 	Kind      string

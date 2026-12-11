@@ -1404,8 +1404,7 @@ func TestOutboxRoleMessageKeptForAnUnresponsiveHolder(t *testing.T) {
 // every forward (403 with no reason) until an operator changes it, as a role with no holder does:
 // the row is done either way, since the message reports a moment that has passed by then. A holder
 // that did not confirm the message in time (504 receipt_timeout or delivery_failed) keeps the row
-// waiting for its role (roleWait), retried on the capped backoff of a role wait
-// (dispatch://INFRA-4131/spec#b-r-capped).
+// waiting for its role (roleWait), retried on the capped backoff of a role wait.
 func TestOutboxRoleMessageAnswersOfTheConfirmedPublishRoute(t *testing.T) {
 	t.Parallel()
 	row := mustOutboxRow(t, "LEGION-2", record.RoleMessage{Role: "implementer", Body: "CI settled at head"}, time.Now())

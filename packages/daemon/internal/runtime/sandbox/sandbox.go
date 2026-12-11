@@ -1546,7 +1546,7 @@ func (r *Runtime) runningProcessConn(loc runtime.Locator) (runtime.Conn, error) 
 // otherwise (probe.go). A repository cache's Sandbox (labelled legion.dev/cache) is no claim's
 // either: the claim path passes over it, and this sweeps no cache at all. SweepRepositoryCaches
 // keeps, repairs or retires the caches, on a pass the daemon runs beside its claims and never on
-// its boot (runtime.RepositoryCacheSweeper, dispatch://INFRA-4131/spec#b-r-boot-budget). known's
+// its boot (runtime.RepositoryCacheSweeper). known's
 // located claims join the watch, unless it already holds a newer incarnation of the claim, and are
 // evaluated at once: all of them in one hold of r.mu, in which the line of each pod end read while
 // no claim of its pod was watched is written too (adopt, tellEndReadings). A pod's event reads its

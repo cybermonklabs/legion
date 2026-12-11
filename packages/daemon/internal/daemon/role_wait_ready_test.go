@@ -15,7 +15,7 @@ import (
 )
 
 // wantReadyReleasedLine is the one line a ready's release writes once it commits, naming the
-// claims that said they are ready and the rows it made due (dispatch://INFRA-4131/spec#b-r-wait-ready).
+// claims that said they are ready and the rows it made due.
 const wantReadyReleasedLine = "outbox rows released: their role is ready"
 
 // readyHooks is the workflow runtime of h's runner as the daemon builds it for the hook a waiting
@@ -203,8 +203,7 @@ func TestRoleWaitNoClaimIsPublishedAtTheFirstReady(t *testing.T) {
 // agent's exit or an unknown source publishes at most once while the claim stays suspended; the
 // claim's next launch's ready makes it due at once, and the first run after that ready publishes
 // it. An update_ask to a claim the daemon passes over (supervise.Claim.PassedOverByRound: every
-// source but the operator and the controller) ends at its first run without a publish, as it ends
-// today.
+// source but the operator and the controller) ends at its first run without a publish.
 func TestRoleWaitSuspendedPublishesAtMostOnceUntilTheNextReady(t *testing.T) {
 	t.Parallel()
 	sources := []supervise.SuspendSource{
@@ -471,7 +470,7 @@ func TestRoleWaitFirstTurnOneReadyPublishesOnce(t *testing.T) {
 // S8 (R1, R2): a row of each kind that deliverHeld delivers, published at its claim's ready, that
 // the listener stores for a session other than the one the claim records (its 200 names that
 // session) waits for the claim's session to take its role's name, as a publish refused because no
-// session holds the role does (dispatch://INFRA-4131/comment/fe3ac339-1061-4f33-bbbc-9287b6db62c5):
+// session holds the role does:
 // it runs again at the claim's first turn start after the ready, or at roleNameBound after the
 // ready where no turn comes first, and from that run on it runs on the capped backoff from its first
 // step. No later turn start makes it due again or restarts its step. The claim starts turns at
@@ -648,7 +647,7 @@ func TestRoleWaitReadyRestartsTheBackoff(t *testing.T) {
 // its step and its moment across the restore of that ready claim (supervisor.restore) and the
 // release of whatever the restarted daemon's claim-change hook recorded meanwhile, so each restart
 // costs no publish beyond the cap's 12 an hour: the row's next run is at the moment the earlier
-// daemon stored, and it waits the cap again after it (dispatch://INFRA-4131/spec#b-r-capped).
+// daemon stored, and it waits the cap again after it.
 func TestRoleWaitReadyCapHoldsAcrossARestoreOfTheClaim(t *testing.T) {
 	t.Parallel()
 	for _, tc := range roleWaitCases {

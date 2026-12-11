@@ -219,8 +219,8 @@ type heldMessage struct {
 // design it is owed),
 // and a released role of another kind while the root's design gate is closed (designGateClosed):
 // such a role is neither woken nor told, and the row waits for the gate's opening, or the news
-// being recorded, which makes it due at once (record.WaitForGate, record.WaitForNews,
-// dispatch://INFRA-4131/spec#b-r-wait-event), since a role the gate holds may not know the gate
+// being recorded, which makes it due at once (record.WaitForGate, record.WaitForNews), since a
+// role the gate holds may not know the gate
 // closed, and woken by this message it would work against the gate. A role whose session holds it
 // is told at once, gate or none, and m.delivered is logged. A reviewer is told nothing by a
 // process launched at another head than the one its record holds now: its clone stands where that
@@ -229,8 +229,8 @@ type heldMessage struct {
 // reviewer's claim (record.WaitForClaim): that relaunch, its registration and its ready are each
 // one, and a read of the head that finds the machine's lock held waits for the machine to tell
 // that refusal (machineBusyWait). Every other failed publish (publishFailed) keeps the row waiting
-// for its role (roleWait) on the capped backoff of a role wait
-// (dispatch://INFRA-4131/spec#b-r-capped), as it does for a hook prompt: no session holds the
+// for its role (roleWait) on the capped backoff of a role wait, as it does for a hook prompt:
+// no session holds the
 // role (notify.ErrNoHolder), its holder is unresponsive (notify.ErrHolderUnresponsive), a holder
 // did not confirm in time (notify.ErrNotDelivered), one does not advertise the delivery mode
 // (notify.ErrRefusedByHolder), a forward the listener's own NATS grant denies
@@ -259,8 +259,7 @@ type heldMessage struct {
 // and has started no turn since, until the claim's first turn start or roleNameBound after its
 // ready, whichever comes first (roleWaiting.awaitsName), and from that run on on the capped
 // backoff from its first step, for the claim's next ready alone (record.WaitForReady), so no later
-// turn start makes it due again or restarts its step (the architect's rule,
-// dispatch://INFRA-4131/comment/fe3ac339-1061-4f33-bbbc-9287b6db62c5).
+// turn start makes it due again or restarts its step.
 //
 // Where m has an end, the row ends undelivered at a claim that failed or retired, or delivered
 // after the publish. The delivery credits the launch read before the publish if the listener
@@ -394,8 +393,8 @@ func (e storedForAnotherSession) Is(target error) bool { return target == notify
 // answer. A reviewer with no machine here holds nothing back: the publish that follows waits for
 // its holder.
 //
-// Each of its two waits is one for any change of the reviewer's claim (record.WaitForClaim,
-// dispatch://INFRA-4131/spec#b-r-wait-event). The relaunch at the record's head is a launch of the
+// Each of its two waits is one for any change of the reviewer's claim (record.WaitForClaim).
+// The relaunch at the record's head is a launch of the
 // claim, and its registration and its ready change the claim again, each told to the daemon's
 // claim-change hook (supervise.Deps.ClaimChanged) at the end of its decision (launchWait). A lock
 // the machine refused is told to the same hook by the next section of the machine to end in unlock

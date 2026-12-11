@@ -3921,14 +3921,14 @@ func (w *workflowRuntime) promoteAfterHoldClears(ctx context.Context) error {
 // (supervise.SaidReady), its ready's key (record.WaitForReady), and, where the change queued,
 // retired, dropped or replaced the claim's pending delivery, or gave or took back its confirmation
 // (supervise.PendingChanged), that delivery's key (record.WaitForPendingDelivery). No other change
-// makes either of those two happen (dispatch://INFRA-4131/spec#b-r-wait-event): a start refused
+// makes either of those two happen: a start refused
 // behind the pending delivery waits for that delivery alone (claimWait), so a relaunch, a failure,
 // a ready or a turn start that leaves it as it was keeps the start on its backoff. The one such
 // refusal that waits for a send, behind an ended look's or retro's task on its way to the agent,
 // waits for the claim's own key instead, which the send's end makes happen.
 //
-// It is the one way a ready of any role releases the rows that wait for it
-// (dispatch://INFRA-4131/spec#b-r-wait-ready), and the ready route's own hook releases nothing
+// It is the one way a ready of any role releases the rows that wait for it, and the ready route's
+// own hook releases nothing
 // (claimReadyHook): the rows are released when ClaimView.Readies moves in a state that says the
 // claim is ready, at the end of the decision that moves it; supervise's countReady says which
 // readies move it. A session sends its ready again each time it takes its Envoy role back, and

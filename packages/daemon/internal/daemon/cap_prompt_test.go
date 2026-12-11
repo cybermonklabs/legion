@@ -32,8 +32,8 @@ const capPromptHead = "26973163c4b8a90d2e5f1736a8b0c4d9e2f51637"
 // runs the rows as the daemon does. The reviewer and the implementer hold their topics
 // (holderPublisher), each on a claim that has said it is ready: the reviewer's from before the
 // review, the implementer's once the start the move queued launches and registers, since a row
-// that waits for a role publishes nothing to a claim that cannot take it yet (roleWaitGate,
-// dispatch://INFRA-4131/spec#b-r-wait-ready). Each is handed the prompt once. The tester's first
+// that waits for a role publishes nothing to a claim that cannot take it yet (roleWaitGate).
+// Each is handed the prompt once. The tester's first
 // attempt wakes its released pod and publishes nothing. The woken launch then registers its
 // session, which has not claimed the Envoy role yet, so the attempt after the wake publishes with
 // keep, the one publish a registered launch takes before its ready, and the listener keeps the

@@ -155,8 +155,8 @@ func (m keptRoleMessage) roleNotComing(state supervise.ClaimState) *keptRoleMess
 //     role's claim records a session it does not hold and nothing was published (the gate's
 //     notify.ErrNoHolder), or a holder the listener calls unresponsive
 //     (notify.ErrHolderUnresponsive): the row is the message's keeper, so it waits for its role
-//     (roleWait), tried again on the capped backoff of a role wait
-//     (dispatch://INFRA-4131/spec#b-r-capped), until a session of the role holds it or an
+//     (roleWait), tried again on the capped backoff of a role wait, until a session of the role
+//     holds it or an
 //     attempt's keptRoleMessageEnded ends the row. A released role's woken session claims the role
 //     a few attempts after the resume launched it, and a role with no claim yet may be started
 //     inside the hour. A refused publish stores nothing, so the one publish a session takes is the
@@ -187,10 +187,8 @@ func (m keptRoleMessage) roleNotComing(state supervise.ClaimState) *keptRoleMess
 // Every executor that publishes to a role's topic, the controller's role topic among them
 // (record.OutboxKind.WaitsForRole: notice, controller_notice, merge_queue_removal,
 // merge_forward, hook_prompt, phase_ended, cap_prompt, role_message and update_ask),
-// passes through the one gate roleWaitGate (daemon/role_wait.go,
-// dispatch://INFRA-4131/spec#b-r-wait-ready) before publishing, and turns every failed publish
-// that keeps its row (publishFailed) into a roleWait on the capped backoff
-// (dispatch://INFRA-4131/spec#b-r-capped):
+// passes through the one gate roleWaitGate (daemon/role_wait.go) before publishing, and turns every
+// failed publish that keeps its row (publishFailed) into a roleWait on the capped backoff:
 // whoever changes the rule for waiting on a role changes roleWaitGate and role_wait.go rather than
 // chasing the executors apart. The one role wait that ends its row, a message the listener
 // refuses for itself (messageRefused), is settle's end for every kind rather than an executor's.

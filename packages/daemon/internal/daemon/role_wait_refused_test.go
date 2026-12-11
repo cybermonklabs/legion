@@ -43,8 +43,7 @@ func messageRefusal(t *testing.T, status int) error {
 // undelivered at that run, after that one publish: no retry of the same message cures the refusal,
 // so no claim can take the row and it is not sent again on the capped backoff. The end is one line
 // at Error naming the row's issue and kind, a role, its attempts and the listener's refusal; the row
-// took no wait, so it writes no wait line (dispatch://INFRA-4131/spec#b-r-capped, the architect's
-// ruling dispatch://INFRA-4131/comment/a6f3961a-6c17-45d2-ba41-d7f7d30ce2d4).
+// took no wait, so it writes no wait line.
 func TestRoleWaitCapEndsAMessageTheListenerRefusesForItself(t *testing.T) {
 	t.Parallel()
 	for _, tc := range roleWaitCases {

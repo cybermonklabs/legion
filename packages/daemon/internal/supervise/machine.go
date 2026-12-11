@@ -1206,8 +1206,7 @@ type ClaimView struct {
 	// included, starts at 0, so a restart moves it for no claim; the rebuild after a refused claim
 	// write keeps it, so it never falls. A move of it is the claim's ready to a reader of the
 	// claim's changes (claimChanged, Deps.ClaimChanged): the daemon makes due at once, once for each
-	// move, the outbox rows that wait for the claim's ready
-	// (dispatch://INFRA-4131/spec#b-r-wait-ready).
+	// move, the outbox rows that wait for the claim's ready.
 	Readies uint64
 }
 
@@ -1766,9 +1765,9 @@ type Deps struct {
 	// told nothing.
 	WakeQueued func(token claim.Token, issue string, role claim.Role)
 	// ClaimChanged is told each change of the claim that a row of the daemon's outbox waiting for
-	// that claim waits on (internal/daemon's claimChanged, dispatch://INFRA-4131/spec#b-r-wait-ready
-	// and #b-r-wait-event), with the view the change replaced and the view it published (claimChanged
-	// names them): the state, the launch (Generation), the ready (ClaimView.Readies, each ready the
+	// that claim waits on (internal/daemon's claimChanged), with the view the change replaced and
+	// the view it published (claimChanged names them): the state, the launch (Generation), the
+	// ready (ClaimView.Readies, each ready the
 	// store took, a ready the agent sends again when its session takes its Envoy role back among
 	// them), the turn's start (LastTurnStart), the pending delivery (another delivery, or its
 	// confirmation), the end of a send in flight (ClaimView.SendInFlight), the end of a suspension
@@ -3229,7 +3228,7 @@ const (
 // whose lock it runs under. The outbox's update-ask row is the one caller (internal/daemon's
 // updateAsk). The sweep only enqueues the row and marks nothing (internal/daemon's askRound): an
 // ask counts once it reached a session, and an ask that reached none is lost, not given, so the
-// claim stays unasked and a later sweep asks it again (dispatch://INFRA-4109 R4).
+// claim stays unasked and a later sweep asks it again.
 //
 // The order is what keeps an ask from being lost or given twice, and every step of it is inside
 // one locked section of this machine:
@@ -3246,8 +3245,8 @@ const (
 //     marked by no write the store takes. A refusal of the lock is marked (busyRefused), and the
 //     next section of this machine to end in unlock tells the daemon of it (tellChanged,
 //     Deps.ClaimChanged), which the row waits for on its backoff (internal/daemon's
-//     machineBusyWait, dispatch://INFRA-4131/spec#b-r-wait-event); a wait of held writes names
-//     its end (askHeld), and the row runs again then at the latest.
+//     machineBusyWait); a wait of held writes names its end (askHeld), and the row runs again then
+//     at the latest.
 //  2. The claim is read under the lock: a claim no longer in round is published nothing, and so
 //     is one an earlier ask of round already reached. Two rows of one round — a row left by an
 //     older daemon beside the sweep's own — therefore deliver one ask between them, whichever
@@ -4048,8 +4047,7 @@ func (m *Machine) tellChanged(before, after *publishedView) {
 }
 
 // claimChanged is whether the claim as after shows it differs from before in what a row of the
-// daemon's outbox waiting for the claim waits on (Deps.ClaimChanged,
-// dispatch://INFRA-4131/spec#b-r-wait-ready and #b-r-wait-event): its state, its launch
+// daemon's outbox waiting for the claim waits on (Deps.ClaimChanged): its state, its launch
 // (Generation), its ready (Readies, as countReady counts them), its turn's start (LastTurnStart),
 // its pending delivery or that delivery's confirmation, the end of its send in flight, or the end
 // of a suspension that holds (RuleHolds).

@@ -295,7 +295,7 @@ func TestASilenceSweptWhileItsAcceptanceNoticeWaitsIsToldOnceItLeaves(t *testing
 // clears, with no turn of the owner and no relaunch. A pass before T plus the bound queues
 // nothing, and the first pass after it queues exactly one owner-step, which is published. A 504
 // receipt_timeout is not among them: it ends no row, which waits for its architect while the
-// architect's claim stands (dispatch://INFRA-4131/spec#b-r-never-given-up).
+// architect's claim stands.
 //
 // The control: a finish of an owner-step row undelivered that writes no owner_notice_ended_at: no
 // later pass queues a notice, since the owner's silence keeps the event id of the first telling.

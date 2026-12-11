@@ -33,7 +33,7 @@ import (
 // of a step through ClaimRow before any of them runs (runTogether), so it no longer makes that
 // schedule either (dispatch://INFRA-2836); 701 spent a catch-up's re-holds while
 // its architect held its launch, and the row's deletion left the decision with nothing to name it
-// (a receipt timeout now keeps the row and its claims until a publish is taken, noticeAnswered,
+// (a receipt timeout keeps the row and its claims until a publish is taken, noticeAnswered,
 // and no count spends it); 41 published a catch-up (row 112)
 // whose own telling write then failed, so the decision stood kept and a later catch-up (row 115)
 // named it again — the second telling the architect ruled acceptable
@@ -48,7 +48,7 @@ import (
 // again. 427, 701 and 713 run as plain seeds without a seek: receipt timeouts keep their original
 // rows and claims rather than making re-held copies (427's state: a drop beside a delivering
 // original and an unclaimed, untold copy), and no re-hold budget spends them (701 and 713's state).
-// Neither state can be reached in the model now. Each seek steers the catch-ups of every tree the
+// Neither state can be reached in the model. Each seek steers the catch-ups of every tree the
 // run drives, the root's and those of the trees its members leave it for.
 var keptLongRegressionSeeds = []int64{11, 41, 48, 69, 73, 96, 125, 262, 311, 363, 365, 366, 367, 388, 414, 427, 432, 459, 475, 479, 701, 713}
 
@@ -122,10 +122,10 @@ func keptFaultSeek(seed int64) func(*keptRun) {
 	return nil
 }
 
-// Each seed of keptFaultSeeds (seed 41 of keptLongRegressionSeeds; 427, 701 and 713's receipt-timeout
-// re-hold states no longer exist) is kept for a named fault of the kept-decision machinery; a seed
-// that passes without ever reaching that state no longer guards it. This test runs each at 300
-// steps and fails any whose marker does not fire.
+// Each seed of keptFaultSeeds (seed 41 of keptLongRegressionSeeds) guards a named fault of the
+// kept-decision machinery; a seed that passes without ever reaching that state does not guard it.
+// Seeds 427, 701 and 713 need no seek because receipt timeouts make no copies and spend no budget.
+// This test runs each fault seed at 300 steps and fails any whose marker does not fire.
 func TestEachKeptFaultSeedReachesTheStateOfItsFault(t *testing.T) {
 	t.Parallel()
 	for _, tc := range keptFaultSeeds {

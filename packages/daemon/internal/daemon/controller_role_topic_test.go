@@ -259,7 +259,7 @@ func TestAControllerNoticeWaitsWhileTheRolesLiveHolderIsNotTheRegisteredSession(
 
 // The no-registration half of controllerHolds: with no controller registered, a controller notice
 // waits, publishes nothing and keeps its row, and its wait is logged by the wait rather than by
-// the row's attempts (dispatch://INFRA-4131/spec#b-r-logged-once), so a wait under way stays at
+// the row's attempts, so a wait under way stays at
 // DEBUG past waitWarnAttempts: the liveness sweep already says no controller is registered
 // (controllerNotRegistered), and each waiting row would otherwise repeat it every minute. The
 // listener names a live holder, so a wait the registration did not decide would publish.

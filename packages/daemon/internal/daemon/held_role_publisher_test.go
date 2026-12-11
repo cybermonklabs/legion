@@ -23,9 +23,8 @@ import (
 // session claimed, so the outbox publishes nothing to the role of a claim that records a session
 // it does not hold (outbox.publish, reviews rounds 13 to 15 of #4220), whatever the claim's state:
 // a role message to a ready claim and to a retired one finishes undelivered with the publisher
-// never called. A message to a claim holding its own session is published as before (R9), while a
-// role message to a token with no supervising machine ends without publishing (roleWaitGate,
-// dispatch://INFRA-4131/spec#b-r-wait-ready).
+// never called. A message to a claim holding its own session is published (R9), while a
+// role message to a token with no supervising machine ends without publishing (roleWaitGate).
 //
 // The controls (the pull request records the runs): publish handing every topic to the publisher
 // as it came publishes to both claims that do not hold their sessions.
@@ -112,7 +111,7 @@ func TestTheOutboxKeepsNothingForTheRoleOfAClaimThatDoesNotHoldItsSession(t *tes
 // forget waits until the listener no longer does (supervise's mayForget, review round 16 of
 // #4220): while it names the session the forget is refused and the claim's role messages are not
 // published, and the gate writes its line once, at Info, while two rows of the claim take turns
-// (the rows' own waits write the one line above Info, dispatch://INFRA-4131/spec#b-r-logged-once);
+// (the rows' own waits write the one line above Info);
 // once the role has no holder the forget goes on, the message is published to the claim's own
 // role, and the gate's record of the line for the claim is gone.
 //

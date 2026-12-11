@@ -501,7 +501,7 @@ func heldRowAttempts(t *testing.T, r *pauseDaemonRig, id int64) func() int {
 // awaitRunAtReady waits, on the clock token's claim's ready left, for held role message row id to
 // settle its run at that ready: the row has ended, or no lane holds it and its wait counts from that
 // ready (record.OutboxWait.WaitReady), which only a run that read the ready writes. The ready makes
-// the row due at once (dispatch://INFRA-4131/spec#b-r-wait-ready), so that run needs no move of the
+// the row due at once, so that run needs no move of the
 // clock, and a ready that never brought the row's run fails the test here, naming the row's wait.
 func (r *pauseDaemonRig) awaitRunAtReady(token claim.Token, id int64) {
 	r.t.Helper()

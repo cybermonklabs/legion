@@ -6801,7 +6801,7 @@ const catchUpPacedAhead = `(outbox.kind = 'notice' and outbox.payload ? 'paced_a
 	and (outbox.payload->>'paced_at')::timestamptz > $2)`
 
 // ExpediteWaits is Store.ExpediteWaits: the event the rows waiting for one of keys wait for has
-// come (dispatch://INFRA-4131/spec#b-r-wait-event), in the caller's transaction, which records it.
+// come, in the caller's transaction, which records it.
 //
 // A row that no lane holds and that is due later is made due at now, and its wait's step goes back
 // to 0: the wait it was in has had its event, and the backoff of a wait after it starts again from

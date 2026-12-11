@@ -1,7 +1,7 @@
 package daemon
 
-// An update round's ask counts once it reached a session (dispatch://INFRA-4109 R4, verification's
-// c-undelivered-ask-asked-again). The sweep enqueues the ask and marks nothing; the outbox's row
+// An update round's ask counts once it reached a session. The sweep enqueues the ask and marks
+// nothing; the outbox's row
 // publishes it under the claim's own lock and marks the claim asked only when the publish reached a
 // session (updateAsk, supervise's Machine.PublishUpdateAsk). So an ask that finds no live holder on
 // the role's topic (notify.ErrNoHolder) leaves the claim unasked, a later sweep asks it again, and

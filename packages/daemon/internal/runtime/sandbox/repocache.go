@@ -938,7 +938,7 @@ func (r *Runtime) refreshCacheTokens(ctx context.Context) {
 // which pass was cut short: the caches it did not reach wait for the next pass. The daemon runs it
 // beside its claims and never on its boot, since replacing cache pods one at a time, each waiting
 // out its pod's stop (awaitPodGone), can spend a boot step's whole budget
-// (runtime.RepositoryCacheSweeper, dispatch://INFRA-4131/spec#b-r-boot-budget).
+// (runtime.RepositoryCacheSweeper).
 func (r *Runtime) SweepRepositoryCaches(ctx context.Context) error {
 	cached := r.cacheRepositories()
 	for _, u := range r.storedCaches() {

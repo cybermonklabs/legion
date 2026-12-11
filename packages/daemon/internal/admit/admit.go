@@ -4278,7 +4278,7 @@ func (a *Admission) returnMembersOfRunningTrees(ctx context.Context, tx pgx.Tx, 
 }
 
 // treeRunsAgain makes due at once, in the caller's transaction, every outbox row that waits for one
-// of keys (record.Store.ExpediteWaits, dispatch://INFRA-4131/spec#b-r-wait-event): a tree to run
+// of keys (record.Store.ExpediteWaits): a tree to run
 // again (record.WaitForTreeRuns), which the first start of a child's own architect waits for while
 // its tree lingers or its root waits in the line (the daemon's outbox, startRoot), and which a
 // re-admission (readmit), the promotion that opens the tree and the pass that finds the tree

@@ -29,15 +29,14 @@ import (
 // holds the role (notify.ErrNoHolder), or stores for a session other than the claim's
 // (storedForAnotherSession, deliverHeld), while the claim has said it is ready and has started no
 // turn since, is the name not taken yet rather than the role taking nothing: the row runs again at
-// the end of this bound and does not climb its backoff (roleWaiting.awaitsName,
-// dispatch://INFRA-4131/spec#b-r-wait-ready). From the bound on, even with no turn, a refusal is
-// the role taking nothing, which climbs the backoff and is logged at Error after 30 minutes
-// (roleWaiting.tookNothing).
+// the end of this bound and does not climb its backoff (roleWaiting.awaitsName). From the bound
+// on, even with no turn, a refusal is the role taking nothing, which climbs the backoff and is
+// logged at Error after 30 minutes (roleWaiting.tookNothing).
 const roleNameBound = 30 * time.Second
 
 // waitLoggedAfter is how long a row waits for its role, or for an event of the daemon's own,
 // before its wait is logged a second time: the one line above Info the wait writes between its
-// start and its end (settle's logWait, dispatch://INFRA-4131/spec#b-r-logged-once).
+// start and its end (settle's logWait).
 const waitLoggedAfter = 30 * time.Minute
 
 // The lines of a wait (settle's logWait, and the ends of a wait: waitEnded, waitsEndedOnCommit):
@@ -54,17 +53,16 @@ const (
 )
 
 // roleWaiting is the wait of a row that publishes to one role's topic, the controller's among
-// them, and waits for that role to take it (dispatch://INFRA-4131/spec#b-r-wait-ready and
-// #b-r-capped): what the row's run read of the role's claim and what its publish answered, which
-// decide when the row runs again (roleWaitNext), what it waits for (record.OutboxWait.WaitFor) and
-// how its wait is logged (logWait). Every executor of a kind that waits for its role
-// (record.OutboxKind.WaitsForRole) returns one, through roleWait, for each failed publish that does
-// not end its row in the executor (publishFailed), and controllerNotice for each wait of its read
-// of the role's holder (controllerHolds), which publishes nothing, a failed read among them
-// (holderReadFailed, through roleWaitAnswered). One such wait ends its row rather than wait: a
-// publish the listener refused for the message itself (messageRefused). The gate's failure to read
-// whether the claim holds its session (gateReadFailed) made no publish and is no wait: roleWait
-// answers it as the run's failure.
+// them, and waits for that role to take it: what the row's run read of the role's claim and what
+// its publish answered, which decide when the row runs again (roleWaitNext), what it waits for
+// (record.OutboxWait.WaitFor) and how its wait is logged (logWait). Every executor of a kind that
+// waits for its role (record.OutboxKind.WaitsForRole) returns one, through roleWait, for each
+// failed publish that does not end its row in the executor (publishFailed), and controllerNotice
+// for each wait of its read of the role's holder (controllerHolds), which publishes nothing, a
+// failed read among them (holderReadFailed, through roleWaitAnswered). One such wait ends its row
+// rather than wait: a publish the listener refused for the message itself (messageRefused). The
+// gate's failure to read whether the claim holds its session (gateReadFailed) made no publish and
+// is no wait: roleWait answers it as the run's failure.
 type roleWaiting struct {
 	// topic is the topic the row publishes to, and token the claim it is held to
 	// (outbox.heldTopic): the claim the role topic names, the project's controller claim for the
@@ -118,9 +116,9 @@ type roleGate struct {
 }
 
 // endsWithoutClaim is whether kind ends undelivered (without publishing) when this daemon holds
-// no supervising machine for its role's claim (dispatch://INFRA-4131/spec#b-r-wait-ready):
-// notice (routed to a root architect with no machine), role_message (no pause holds a claim with
-// no machine), and update_ask. Every other role-waiting kind waits for the owed start.
+// no supervising machine for its role's claim: notice (routed to a root architect with no
+// machine), role_message (no pause holds a claim with no machine), and update_ask. Every other
+// role-waiting kind waits for the owed start.
 func endsWithoutClaim(kind record.OutboxKind) bool {
 	return kind == record.OutboxKindNotice || kind == record.OutboxKindRoleMessage || kind == record.OutboxKindUpdateAsk
 }
@@ -135,10 +133,9 @@ func publishesOncePerLaunch(view supervise.ClaimView) bool {
 }
 
 // roleWaitGate decides whether row, of a kind that waits for its role, may publish to topic at
-// this run from the daemon's own claim record (dispatch://INFRA-4131/spec#b-r-wait-ready). Every
-// executor calls it before publishing, after its own non-claim ends and waits
-// (a notice's fence, a merge forward that no longer stands, a kept message's hour, a released
-// role's deliveryWake, an update round check).
+// this run from the daemon's own claim record. Every executor calls it before publishing, after
+// its own non-claim ends and waits (a notice's fence, a merge forward that no longer stands, a
+// kept message's hour, a released role's deliveryWake, an update round check).
 //
 // By the claim's state:
 //   - topic held to no claim of this daemon (`controller: operator`), or an outbox built without
@@ -210,13 +207,11 @@ func (r *outbox) roleWaitGate(row record.OutboxRow, topic string) roleGate {
 // 0 for one).
 //
 // The gate's failure to read whether the claim holds its session (gateReadFailed) is no role wait:
-// nothing was published, so no launch is marked as published to, and a store read stays a failure
-// (dispatch://INFRA-4131/spec#b-r-capped; the architect's ruling,
-// dispatch://INFRA-4131/comment/19e7d9e9-97a3-42a1-b0eb-38aaa8e2f502). roleWait answers it as it
-// is, the run's failure, which settle logs as one (`outbox row failed`, at Error) and retries on
-// the outbox's own backoff (record.RetryBackoff). Every executor that waits for a role hands each
-// failure of its publish that its kind does not end on to roleWait, so this is the one place that
-// answer is read.
+// nothing was published, so no launch is marked as published to, and a store read stays a failure.
+// roleWait answers it as it is, the run's failure, which settle logs as one (`outbox row failed`,
+// at Error) and retries on the outbox's own backoff (record.RetryBackoff). Every executor that
+// waits for a role hands each failure of its publish that its kind does not end on to roleWait,
+// so this is the one place that answer is read.
 func (r *outbox) roleWait(topic string, view supervise.ClaimView, answer, waiting error) error {
 	var unread gateReadFailed
 	if errors.As(answer, &unread) {
@@ -280,16 +275,15 @@ func (w roleWaiting) turnSinceReady() bool {
 // for a session other than the claim's (storedForAnotherSession, which reads as
 // notify.ErrNoHolder), while the claim said it was ready, has started no turn since, and now is
 // still inside the bound after that ready. Such a row runs again at the bound's end, its step not
-// raised, and waits for any change of the claim, a turn start among them
-// (dispatch://INFRA-4131/spec#b-r-wait-ready).
+// raised, and waits for any change of the claim, a turn start among them.
 func (w roleWaiting) awaitsName(now time.Time) bool {
 	return w.failedReady() && errors.Is(w.answer, notify.ErrNoHolder) && !w.turnSinceReady() &&
 		now.Before(w.view.LastReady.Add(roleNameBound))
 }
 
 // tookNothing is whether the wait is a ready role taking nothing, the fault the 30-minute line
-// logs at Error (dispatch://INFRA-4131/spec#b-r-logged-once): the listener's last answer to this
-// run, a failed publish or a controller notice's failed read of its role's holder, came while the
+// logs at Error: the listener's last answer to this run, a failed publish or a controller notice's
+// failed read of its role's holder, came while the
 // claim said it was ready (failedReady), whatever that answer was, and either a turn has started
 // since that ready, or now is at or past roleNameBound after it, when even a session given no turn
 // has taken its role's name.
@@ -316,10 +310,10 @@ func (w roleWaiting) waitsFor(now time.Time) string {
 	}
 }
 
-// eventWaiting is the wait of a row for an event this daemon records itself
-// (dispatch://INFRA-4131/spec#b-r-wait-event): key names the event (record.WaitForClaim and the
-// other builders of a key), the write that records it makes the row due at once
-// (record.Store.ExpediteWaits), and the row waits on the capped backoff until then (roleWaitNext).
+// eventWaiting is the wait of a row for an event this daemon records itself: key names the event
+// (record.WaitForClaim and the other builders of a key), the write that records it makes the row
+// due at once (record.Store.ExpediteWaits), and the row waits on the capped backoff until then
+// (roleWaitNext).
 type eventWaiting struct {
 	key string
 	// err is the wait itself, a wait.ErrWaiting, as the executor words it.
@@ -338,9 +332,9 @@ func eventWait(key string, waiting error) error {
 }
 
 // claimWait is err, the answer of token's claim's machine to what an outbox row asked of it, as
-// the row's event wait where that answer is a wait whose end the daemon records itself
-// (dispatch://INFRA-4131/spec#b-r-wait-event). Each of these the machine ends with a change of the
-// claim it tells (supervise.Deps.ClaimChanged). For most the row waits for any change of the claim
+// the row's event wait where that answer is a wait whose end the daemon records itself. Each of
+// these the machine ends with a change of the claim it tells (supervise.Deps.ClaimChanged). For
+// most the row waits for any change of the claim
 // (record.WaitForClaim): a task on its way to the agent (supervise.ErrTaskSending), which the
 // send's end settles; a suspension held for a turn, a launch or a compaction
 // (supervise.ErrSuspendHeld), which lands at its end; and a suspension that holds
@@ -411,9 +405,8 @@ func (r *outbox) claimWaitEnded(key string, cause error) bool {
 // holds (reviewerAtRecordedHead), or a reviewer's relaunch in the pod that replaces its issue pod
 // below the contract floor (deliverHeld, reviewerPods.waits). That launch, its registration and its
 // ready are each a change of the claim the machine tells (supervise.Deps.ClaimChanged), so each
-// makes the row due at once, and its ready finds the row however far its backoff has climbed
-// (dispatch://INFRA-4131/spec#b-r-wait-ready). Such a wait that names its moment (wait.Until) keeps
-// it, so the row runs then at the latest.
+// makes the row due at once, and its ready finds the row however far its backoff has climbed.
+// Such a wait that names its moment (wait.Until) keeps it, so the row runs then at the latest.
 func launchWait(token claim.Token, waiting error) error {
 	return eventWait(record.WaitForClaim(token), waiting)
 }
@@ -423,7 +416,7 @@ func launchWait(token claim.Token, waiting error) error {
 // (updateAsk, supervise.Machine.PublishUpdateAsk) and a held message's read of the head its
 // reviewer works at (reviewerAtRecordedHead, supervise.Machine.ReviewHeadHolds), neither of which
 // waits for the lock, so the outbox never waits on a decision in flight. It is the row's event wait
-// for any change of that claim (record.WaitForClaim, dispatch://INFRA-4131/spec#b-r-wait-event).
+// for any change of that claim (record.WaitForClaim).
 // The machine marks the lock it refused (supervise's busyRefused), and the next section of the
 // machine to end in unlock tells the daemon of that refusal (supervise's tellChanged,
 // supervise.Deps.ClaimChanged), even where that section changed nothing of the claim, which makes
@@ -435,12 +428,12 @@ func machineBusyWait(token claim.Token, waiting error) error {
 
 // issueStopWait is err, the store's answer to the authorization of a close or a release of
 // issue's pod (store.Store.IssueSuspension, store.Store.IssueRelease), as the row's event wait
-// where that answer is one of the store's waits (dispatch://INFRA-4131/spec#b-r-wait-event): the
-// issue's role stops still queued (store.ErrRoleStopsUnfinished), which their finishes end
-// (record.WaitForRoleStops); a stored claim of the issue that may still hold a process
-// (store.StoredClaimWait), which the claim's stop ends (record.WaitForClaim); and the release's
-// workspace check still queued (store.ErrWorkspaceCheckUnfinished), which its finish ends
-// (record.WaitForWorkspaceCheck). Every other answer is err as it is.
+// where that answer is one of the store's waits: the issue's role stops still queued
+// (store.ErrRoleStopsUnfinished), which their finishes end (record.WaitForRoleStops); a stored
+// claim of the issue that may still hold a process (store.StoredClaimWait), which the claim's stop
+// ends (record.WaitForClaim); and the release's workspace check still queued
+// (store.ErrWorkspaceCheckUnfinished), which its finish ends (record.WaitForWorkspaceCheck). Every
+// other answer is err as it is.
 func issueStopWait(issue string, err error) error {
 	var stored store.StoredClaimWait
 	switch {
@@ -454,15 +447,14 @@ func issueStopWait(issue string, err error) error {
 	return err
 }
 
-// finishedWaits is the keys of the waits row's finish ends (record.Store.ExpediteWaits,
-// dispatch://INFRA-4131/spec#b-r-wait-event), which finish makes due in the transaction that
-// deletes the row: a role stop of the issue (a supervise row's suspend, step_stop, issue_close or
-// release), which a close or a release of its pod waits for (record.WaitForRoleStops); the issue's
-// workspace check, its issue_bundle row, which a release's teardown waits for
-// (record.WaitForWorkspaceCheck); its branch, the issue_branch row, which the first start of a
-// child's own architect waits for (record.WaitForBranch); and a notice, which the next notice to
-// the same architect waits behind (record.WaitForRow, earlierNoticeFor's latest). Every other row
-// ends no wait.
+// finishedWaits is the keys of the waits row's finish ends (record.Store.ExpediteWaits), which
+// finish makes due in the transaction that deletes the row: a role stop of the issue (a supervise
+// row's suspend, step_stop, issue_close or release), which a close or a release of its pod waits
+// for (record.WaitForRoleStops); the issue's workspace check, its issue_bundle row, which a
+// release's teardown waits for (record.WaitForWorkspaceCheck); its branch, the issue_branch row,
+// which the first start of a child's own architect waits for (record.WaitForBranch); and a notice,
+// which the next notice to the same architect waits behind (record.WaitForRow, earlierNoticeFor's
+// latest). Every other row ends no wait.
 func finishedWaits(row record.OutboxRow) []string {
 	switch row.Kind {
 	case record.OutboxKindNotice:
@@ -496,17 +488,16 @@ const readyReleasedLine = "outbox rows released: their role is ready"
 // keys, which changes of this daemon's claims made happen (workflow's claimChanged): each claim's
 // own key (record.WaitForClaim), its tree's (record.WaitForTreeClaims), its ready's where the
 // change was the claim's ready (record.WaitForReady), and its pending delivery's where the change
-// was of that delivery (record.WaitForPendingDelivery, dispatch://INFRA-4131/spec#b-r-wait-ready
-// and #b-r-wait-event). A ready makes due every row that waits for its claim: a row the gate
-// holds, that waits for the role's launch (launchWait) or for the role's name
-// (record.WaitForClaim), and a row on the capped waits of a refusal while the claim said it was
-// ready (record.WaitForReady), which only a ready makes due. A start behind the claim's pending
-// delivery (record.WaitForPendingDelivery) is made due by a change of that delivery alone, never by
-// a ready. Each row's step goes back to 0, a row a lane holds is marked woken so that its retry
-// makes it due at once, and a catch-up the wake pacing holds to a moment still ahead of now keeps
-// that moment, since its wait is the turn the operator's rate gave it and not the architect being
-// away (record.Store.ExpediteWaits). The transaction owns the commit hooks the expedite registers
-// (projectRecords), so each row's lane is woken once the rows are due.
+// was of that delivery (record.WaitForPendingDelivery). A ready makes due every row that waits
+// for its claim: a row the gate holds, that waits for the role's launch (launchWait) or for the
+// role's name (record.WaitForClaim), and a row on the capped waits of a refusal while the claim
+// said it was ready (record.WaitForReady), which only a ready makes due. A start behind the
+// claim's pending delivery (record.WaitForPendingDelivery) is made due by a change of that
+// delivery alone, never by a ready. Each row's step goes back to 0, a row a lane holds is marked
+// woken so that its retry makes it due at once, and a catch-up the wake pacing holds to a moment
+// still ahead of now keeps that moment, since its wait is the turn the operator's rate gave it and
+// not the architect being away (record.Store.ExpediteWaits). The transaction owns the commit hooks
+// the expedite registers (projectRecords), so each row's lane is woken once the rows are due.
 //
 // This is the one release of a ready: the end of the ready's decision tells the claim-change hook,
 // and the ready route releases nothing of its own (claimReadyHook), so one ready makes a row due
@@ -569,17 +560,15 @@ func (r *outbox) releaseChanged(ctx context.Context, keys []string) error {
 // for its role ends its row on the refusals its kind ends on (a role message's no holder, holder
 // capability and grant denial, a notice's capability and grant denial, an update ask's no holder),
 // and makes every other failed publish a role wait (roleWait) on the capped backoff, logged by its
-// wait with the failure as the listener's last answer (dispatch://INFRA-4131/spec#b-r-capped and
-// #b-r-logged-once; the architect's ruling,
-// dispatch://INFRA-4131/comment/19e7d9e9-97a3-42a1-b0eb-38aaa8e2f502): whether the next publish
-// meets the same failure, the claim record cannot show. The one failed publish that does not wait
-// is the listener's refusal of the message itself (messageRefused), whose role wait settle ends at
-// that run. A failure that is no publish, a store read or a Dispatch read the executor makes
-// before or after the publish, the gate's read of the claim's session among them (gateReadFailed,
-// which roleWait answers as it is), stays the row's failure. A controller notice's failed read of
-// its role's holder at the listener (holderReadFailed) is no publish either, but it is the
-// listener's answer in that notice's publish route, so it waits as a failed publish does, its
-// error being the listener's last answer (roleWaitAnswered).
+// wait with the failure as the listener's last answer: whether the next publish meets the same
+// failure, the claim record cannot show. The one failed publish that does not wait is the
+// listener's refusal of the message itself (messageRefused), whose role wait settle ends at that
+// run. A failure that is no publish, a store read or a Dispatch read the executor makes before or
+// after the publish, the gate's read of the claim's session among them (gateReadFailed, which
+// roleWait answers as it is), stays the row's failure. A controller notice's failed read of its
+// role's holder at the listener (holderReadFailed) is no publish either, but it is the listener's
+// answer in that notice's publish route, so it waits as a failed publish does, its error being the
+// listener's last answer (roleWaitAnswered).
 func publishFailed(err error) bool {
 	var unheld unheldSession
 	var unread gateReadFailed
@@ -592,25 +581,23 @@ func publishFailed(err error) bool {
 // whole, which it answers the same way however often the same message is sent. No claim, ready or
 // session can take such a row, so it ends undelivered at that run, after that one publish, rather
 // than wait on the capped backoff for ever (permanentRefusal, finishRefused): it takes no wait and
-// writes no wait line, and its end is one line at Error (dispatch://INFRA-4131/spec#b-r-capped; the
-// architect's ruling, dispatch://INFRA-4131/comment/a6f3961a-6c17-45d2-ba41-d7f7d30ce2d4). Every
-// executor that waits for its role (record.OutboxKind.WaitsForRole) carries that refusal as its role
-// wait's answer (roleWait), which is where this reads it.
+// writes no wait line, and its end is one line at Error. Every executor that waits for its role
+// (record.OutboxKind.WaitsForRole) carries that refusal as its role wait's answer (roleWait),
+// which is where this reads it.
 func messageRefused(kind record.OutboxKind, err error) bool {
 	var role roleWaiting
 	var refused notify.ErrMessageRefused
 	return kind.WaitsForRole() && errors.As(err, &role) && errors.As(role.answer, &refused)
 }
 
-// roleWaitRun is whether the run of a row of kind that ended in err is a wait of R1, R2 or R6
-// (dispatch://INFRA-4131/spec#b-r-wait-ready, #b-r-capped and #b-r-wait-event): its run returned a
-// role wait or an event wait, or its kind waits for its role (record.OutboxKind.WaitsForRole) and
-// its run waited. Such a row runs again on the capped backoff of its own wait (roleWaitNext), and
-// is logged by its wait rather than by its attempts (logWait), unless settle ends it first as a
-// failure no retry repairs (permanentRefusal): a role wait whose publish the listener refused for
-// the message itself (messageRefused) is one. A failed publish that keeps its row is a role wait
-// already (publishFailed), so what such a kind's run returns as a plain error is no publish's
-// failure. Every other run keeps the outbox's backoff (record.RetryBackoff) and its lines.
+// roleWaitRun is whether the run of a row of kind that ended in err is a role wait or an event
+// wait, or its kind waits for its role (record.OutboxKind.WaitsForRole) and its run waited. Such a
+// row runs again on the capped backoff of its own wait (roleWaitNext), and is logged by its wait
+// rather than by its attempts (logWait), unless settle ends it first as a failure no retry repairs
+// (permanentRefusal): a role wait whose publish the listener refused for the message itself
+// (messageRefused) is one. A failed publish that keeps its row is a role wait already
+// (publishFailed), so what such a kind's run returns as a plain error is no publish's failure.
+// Every other run keeps the outbox's backoff (record.RetryBackoff) and its lines.
 func roleWaitRun(kind record.OutboxKind, err error) bool {
 	var role roleWaiting
 	var event eventWaiting
@@ -621,17 +608,17 @@ func roleWaitRun(kind record.OutboxKind, err error) bool {
 }
 
 // roleWaitNext is when row runs again after a run that ended in cause, a wait of roleWaitRun's, at
-// now, and the wait it keeps from then on (dispatch://INFRA-4131/spec#b-r-capped): the row waits
-// record.RoleWaitBackoff of its wait's step, and the step goes up by one. A role wait that read a
-// ready other than the one the step counts from (record.OutboxWait.WaitReady) starts the step again
-// from 0, so a relaunch's ready restarts the backoff even where the ready's own release of the row
-// was lost to a restart; and a ready session that has not taken its role's name yet runs again at
-// roleNameBound after its ready, its step not raised (roleWaiting.awaitsName). The key of what the
-// row waits for is the wait's own (roleWaiting.waitsFor, eventWaiting's key), and none for any
-// other wait. The moment the wait started and its 30-minute line are settle's (logWait), and the
-// launch the row last published to (record.OutboxWait.WaitLaunch) is kept as the row holds it
-// unless this run published to a not-ready launch or non-release suspension (roleWaiting.launch).
-// A GitHub rate limit and a wait that names its moment still decide over this moment (retry).
+// now, and the wait it keeps from then on: the row waits record.RoleWaitBackoff of its wait's
+// step, and the step goes up by one. A role wait that read a ready other than the one the step
+// counts from (record.OutboxWait.WaitReady) starts the step again from 0, so a relaunch's ready
+// restarts the backoff even where the ready's own release of the row was lost to a restart; and a
+// ready session that has not taken its role's name yet runs again at roleNameBound after its
+// ready, its step not raised (roleWaiting.awaitsName). The key of what the row waits for is the
+// wait's own (roleWaiting.waitsFor, eventWaiting's key), and none for any other wait. The moment
+// the wait started and its 30-minute line are settle's (logWait), and the launch the row last
+// published to (record.OutboxWait.WaitLaunch) is kept as the row holds it unless this run
+// published to a not-ready launch or non-release suspension (roleWaiting.launch). A GitHub rate
+// limit and a wait that names its moment still decide over this moment (retry).
 func roleWaitNext(row record.OutboxRow, cause error, now time.Time) (time.Time, record.OutboxWait) {
 	next := row.Wait
 	next.WaitFor = ""
@@ -660,9 +647,9 @@ func roleWaitNext(row record.OutboxRow, cause error, now time.Time) (time.Time, 
 }
 
 // logWait logs one run of row that ended in err, a wait of roleWaitRun's, by the row's wait rather
-// than by its attempts (dispatch://INFRA-4131/spec#b-r-logged-once), and answers the wait the row
-// keeps from this run on. The first run that waits writes one Info line, `outbox row waits`, and
-// starts the wait (record.OutboxWait.WaitSince). The first run at or after waitLoggedAfter from
+// than by its attempts, and answers the wait the row keeps from this run on. The first run that
+// waits writes one Info line, `outbox row waits`, and starts the wait
+// (record.OutboxWait.WaitSince). The first run at or after waitLoggedAfter from
 // that start writes one line more and marks it written (WaitLogged): at Error, roleTookNothingLine,
 // where the listener's last answer to this run, its failed publish or a controller notice's failed
 // read of its role's holder, came while the claim said it was ready and the role has had its chance
@@ -761,7 +748,7 @@ func waitsEndedOnCommit(ctx context.Context, log *slog.Logger, rows []record.Wai
 	store.OnCommit(ctx, ended)
 }
 
-// waitEnded is the one line that a row's wait ended, at Info (dispatch://INFRA-4131/spec#b-r-logged-once):
+// waitEnded is the one line that a row's wait ended, at Info:
 // the row, its kind and issue, its attempts, how long it waited from the start of its wait to now,
 // and by what it ended: its run, or the delete that took it out of the outbox.
 func waitEnded(log *slog.Logger, row record.WaitingRow, now time.Time, by string) {

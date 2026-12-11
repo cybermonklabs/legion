@@ -1658,7 +1658,7 @@ func artifactReview(step record.DesignStep, fact intake.DispatchArtifact) Decisi
 // No phase is moved and no turn is interrupted: the gate holds the merger's start while it is
 // closed (the daemon's supervise row) and releases it at the opening, when putGateTold makes due at
 // once, in the same transaction, every outbox row that waits for the tree's gate to open
-// (record.WaitForGate, record.Store.ExpediteWaits, dispatch://INFRA-4131/spec#b-r-wait-event): the
+// (record.WaitForGate, record.Store.ExpediteWaits): the
 // merger's start, and a held message to a released role (the daemon's deliverHeld). Every other worker
 // decides for itself what the version means for the work in hand. A phase no worker holds names
 // nobody. The gate is the root's, so the root's architect is told, once. A member in accepting is

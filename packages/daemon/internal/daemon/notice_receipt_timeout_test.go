@@ -108,9 +108,9 @@ func (h *roleWaitHarness) retireArchitect(machine *supervise.Machine) {
 
 // R3: a notice whose every publish its architect's session does not confirm (504 receipt_timeout)
 // is not given up. Its row is kept and published again on the capped backoff of a row whose role
-// said it was ready (dispatch://INFRA-4131/spec#b-r-capped), under its own id and its own key, past
-// the fourth publish at which the daemon once gave a notice up: twelve publishes here, at 0, 1, 3,
-// 7, 15, 31, 63, 127, 255 and 511 s and then every 300 s. No copy of it is queued. Once its
+// said it was ready, under its own id and its own key, past a fourth publish: twelve publishes
+// here, at 0, 1, 3, 7, 15, 31, 63, 127, 255 and 511 s and then every 300 s. No copy of it is
+// queued. Once its
 // architect's session takes a publish, the row ends at that publish.
 func TestNoticeReceiptTimeoutKeepsItsRowOnTheCappedWaits(t *testing.T) {
 	t.Parallel()
