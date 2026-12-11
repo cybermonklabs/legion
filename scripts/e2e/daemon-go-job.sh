@@ -78,8 +78,8 @@ cleanup() {
   trap - EXIT
   trap '' INT TERM HUP
   if [ "$create_started" = true ] && [ -z "$job" ]; then
-    # The create's subshell is this shell's only background child, so a bare wait finds it even
-    # when a signal ended the script after the fork and before it could note the child's pid.
+    # create_started is set before the fork, and the create's subshell is this shell's only
+    # background child, so a bare wait finds it even when a signal ends the script just after the fork.
     wait 2>/dev/null || true
     if [ -s "$work/job-name" ]; then
       job=$(cat "$work/job-name")
