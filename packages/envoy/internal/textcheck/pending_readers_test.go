@@ -134,6 +134,11 @@ var pendingReaderContracts = []callerRow{
 		why: "test-only exact-candidate source/binary builder: retained private overlays mutate Client.Pending and the complete in-process reader; source strings describe causal controls rather than introducing a serving reader or writer",
 	},
 	{
+		files: pendingFiles("packages/envoy/cmd/cipherd/", `membership_process_fixture_test.go membership_process_scenarios_test.go`),
+		tests: []namedTest{goTest("packages/envoy/cmd/cipherd", "TestCipherdMembershipMigrateProcess")},
+		why:   "tagged actual-process membership-migrate driver: compares explicit keyset pages against the legacy complete reader across all state filters and verifies unready-generation legacy fallback and same-process activation",
+	},
+	{
 		files: []string{"packages/envoy/internal/dispatch/cipher/client_test.go"},
 		why:   "test-only HTTP stand-ins and client assertions: current exact query, typed failures, token refresh and cancellation fixtures; traversal is required separately on client.go's row",
 	},
@@ -209,8 +214,11 @@ var pendingReaderContracts = []callerRow{
 	},
 	{
 		files: []string{"packages/envoy/internal/cipher/requests/pending_page.go"},
-		tests: []namedTest{goTest("packages/envoy/internal/cipher/api", "TestPendingCursorKeepsApproverAndFilters")},
-		why:   "reader/producer: bounded keyset operation shares decoding and visibility with the complete in-process reader and refuses failed visibility reads",
+		tests: []namedTest{
+			goTest("packages/envoy/internal/cipher/api", "TestPendingCursorKeepsApproverAndFilters"),
+			goTest("packages/envoy/internal/cipher/requests", "TestPendingPageAccountingStaysWithinApprovedBounds"),
+		},
+		why: "reader/producer: bounded keyset operation shares decoding and visibility with the complete in-process reader and refuses failed visibility reads",
 	},
 	{
 		files: pendingFiles("packages/envoy/internal/cipher/", `api/pending_page_test.go approval/page_test.go requests/frozen_corpus_test.go requests/membership_writers_test.go store/storetest/pending.go`),
@@ -219,6 +227,11 @@ var pendingReaderContracts = []callerRow{
 	{
 		files: []string{"packages/envoy/scripts/judge-check.test.sh"},
 		why:   "test-only reader: executes the actual listed function and both authorized guide procedures against a disposable HTTP paging stand-in, including refusal and later-page failure controls",
+	},
+	{
+		files: []string{"packages/envoy/internal/cipher/requests/page_accounting_test.go"},
+		tests: []namedTest{goTest("packages/envoy/internal/cipher/requests", "TestPendingPageAccountingStaysWithinApprovedBounds")},
+		why:   "test-only page reader: captured SQL and bindings, independent complete-reader oracle and complete selection/loading envelope accounting over fixed one-times and tenfold populations",
 	},
 	{
 		files: pendingFiles("packages/envoy/internal/cipher/requests/", `plan_test.go baseline_queries_test.go`),
