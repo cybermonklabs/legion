@@ -381,6 +381,12 @@ func (m *Machine) checkRelease(ctx context.Context, grantID, owner, at string) (
 // once the key is served with a tag that admits it (unservedJudgeKey).
 func (m *Machine) verifyChainForRelease(ctx context.Context, grantID, enrollmentID, at string) (string, error) {
 	recordID, err := m.verifyChain(ctx, grantID)
+	return m.checkedChainForRelease(ctx, grantID, enrollmentID, at, recordID, err)
+}
+
+// checkedChainForRelease applies the release's refusal handling to a chain check,
+// including one entered with the request id already read by the reuse lookup.
+func (m *Machine) checkedChainForRelease(ctx context.Context, grantID, enrollmentID, at, recordID string, err error) (string, error) {
 	if errors.Is(err, ErrGrantChainInvalid) {
 		if name, unserved := m.unservedJudgeKey(err); unserved {
 			return recordID, noLongerServed(name)
@@ -1669,42 +1675,68 @@ type querier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
-// liveMatch is one row matchingRequests answers: a request whose names are exactly the ones asked
-// for, and the live grant the row named beside it.
+// liveMatch holds a live grant's request and names from the lookup's one snapshot.
+// The request metadata and per-name authorization facts are read through the same
+// primary-key probes that find candidates, rather than read again for each check.
 type liveMatch struct {
-	requestID, grantID string
+	requestID, grantID, rulesVersion string
+	request                          Request
+	names                            []string
+	granted                          []requestedSecret
+	kinds                            []reuseKind
 }
 
-// matchingRequests runs query (whose rows are a request id, that request's own live grant's id
-// and that request's secret names, with $1 bound to enrollmentID and $2 to lifetime, the lifetime
-// the request must have asked for) and answers every request whose names are exactly sorted, each
-// with the grant its row named, in the query's own order, or none. Names are compared as sets of
-// whole strings, never as one joined string, so a name containing a separator cannot pass for
-// two names. The grant's id is read beside the request's rather than looked up again because
-// reuseLiveGrant ends exactly the grant this row matched when the policy no longer allows it.
-// It reads every row and closes them before it returns, so no connection is held open while the
-// caller checks each match, which reads and writes on connections of its own.
-// Which column $1 is compared against is the query's own; reuseLookupQuery names both the grants
-// row's and the requests row's own enrollment_id, the columns an adoption rewrites.
+// reuseKind defers decoding a stored kind until this matching candidate is
+// examined. Unrelated or older unexamined grants must not cause a decode error,
+// and a restricted session's grant is ended before any per-name validation.
+type reuseKind struct {
+	index int
+	raw   []byte
+}
+
+// matchingRequests reads every candidate before checking one, releasing the
+// connection before chain callbacks or a grant's ending transaction need it.
+// Rows of a grant are contiguous and name-ordered; equality still compares whole
+// names in Go's order, not a joined string or the database's text collation.
 func matchingRequests(ctx context.Context, q querier, query, enrollmentID string, lifetime *int, sorted []string) ([]liveMatch, error) {
 	rows, err := q.Query(ctx, query, enrollmentID, lifetime)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var matches []liveMatch
+	var candidates []liveMatch
 	for rows.Next() {
 		var match liveMatch
-		var names []string
-		if err := rows.Scan(&match.requestID, &match.grantID, &names); err != nil {
+		var g requestedSecret
+		var kind []byte
+		r := &match.request
+		if err := rows.Scan(&match.requestID, &match.grantID, &match.rulesVersion,
+			&r.State, &r.LifetimeSeconds, &r.DecidedAt, &r.DecidedBy, &r.Detail, &r.RecordID, &r.Approver,
+			&g.name, &g.source, &g.decision, &g.profileDigest, &kind, &g.target.Account,
+			&g.target.Repositories, &g.gitHubAppField, &g.gitHubAppReadOnly); err != nil {
 			return nil, err
 		}
-		sort.Strings(names)
-		if slices.Equal(names, sorted) {
-			matches = append(matches, match)
+		if len(candidates) == 0 || candidates[len(candidates)-1].grantID != match.grantID {
+			r.ID, r.GrantID = match.requestID, &match.grantID
+			candidates = append(candidates, match)
+		}
+		candidate := &candidates[len(candidates)-1]
+		candidate.names = append(candidate.names, g.name)
+		candidate.request.Secrets = append(candidate.request.Secrets, SecretDecision{Name: g.name, Decision: g.decision})
+		if g.decision != policy.Deny {
+			candidate.granted = append(candidate.granted, g)
+			if kind != nil {
+				candidate.kinds = append(candidate.kinds, reuseKind{index: len(candidate.granted) - 1, raw: kind})
+			}
 		}
 	}
-	return matches, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(candidates, func(match liveMatch) bool {
+		sort.Strings(match.names)
+		return !slices.Equal(match.names, sorted)
+	}), nil
 }
 
 // writtenBeforeMigration13 is the SQL predicate that request alias was written before migration
@@ -1721,30 +1753,33 @@ func writtenBeforeMigration13(alias string) string {
 		".created_at < (select applied_at from broker_schema_migrations where version = 13))"
 }
 
-// reuseLookupQuery is the statement reuseLiveGrant hands matchingRequests: the live grants (not
-// revoked, not expired) of enrollment $1, newest first, each with its request, where that request
-// is $1's too, is granted and asked for the lifetime $2 (or, asking for none, was written before
-// migration 0013: writtenBeforeMigration13), and with that request's secret names. It reads the
-// live grants alone (grantUnexpiredIndexed), then each grant's request by requests' primary key,
-// and that request's names by request_secrets'. A request with no request_secrets row answers no
-// row (n.names is not null), as a join of request_secrets would. It is built once, rather than on
-// each call, since writtenBeforeMigration13 is spliced into it.
+// reuseLookupQuery reads live grants of enrollment $1, newest first, and each
+// grant's granted request for lifetime $2 (including writtenBeforeMigration13).
+// It carries the request's response fields and every per-name authorization fact
+// out of those same probes. The record's approver is its stored column, as Get
+// answers it; chain verification still independently reads and verifies the full
+// signed record and all terminal events. A secretless request answers no row.
 //
 // The lateral over requests ends in `offset 0`, which keeps the planner from pulling it up into a
 // plain join of the statement. Pulled up, the generic plan a prepared statement settles on reads
 // every request of the enrollment through requests_enrollment and hashes them against the
 // grants, which is the read of every request this statement exists to avoid.
-var reuseLookupQuery = `select r.id, g.id::text, n.names from grants g
+var reuseLookupQuery = `select r.id, g.id::text, r.rules_version,
+		r.state, r.lifetime_seconds, r.decided_at, r.decided_by, r.decision_detail, r.record_id, cr.approver,
+		s.name as secret_name, s.source, s.decision, s.airlock_digest, s.airlock_kind,
+		coalesce(s.target_account, ''), s.target_repositories, s.github_app_field, s.github_app_read_only
+	from grants g
 	cross join lateral (
-		select r.id from requests r
+		select r.id, r.rules_version, r.state, r.lifetime_seconds, r.decided_at, r.decided_by, r.decision_detail, r.record_id from requests r
 		where r.id=g.request_id and r.enrollment_id=$1 and r.state='granted' and (
 			r.lifetime_seconds is not distinct from $2 or ($2::int is null and ` + writtenBeforeMigration13("r") + `)
 		)
 		offset 0
 	) r
-	cross join lateral (select array_agg(s.name) names from request_secrets s where s.request_id=r.id) n
-	where g.enrollment_id=$1 and g.revoked_at is null and ` + grantUnexpiredIndexed("g") + ` and n.names is not null
-	order by g.created_at desc`
+	left join credential_requests cr on cr.id=r.record_id
+	left join request_secrets s on s.request_id=r.id
+	where g.enrollment_id=$1 and g.revoked_at is null and ` + grantUnexpiredIndexed("g") + ` and s.name is not null
+	order by g.created_at desc, g.id, s.name`
 
 // reuseLiveGrant answers Create's own "request (or reuse the live grant)" contract: an exact
 // name-set match (never a subset or superset — the same matching rule coalescing uses for pending
@@ -1828,28 +1863,28 @@ candidates:
 			}
 			return Request{}, false, nil
 		}
-		granted, err := requestedSecrets(ctx, m.Store.Pool, match.requestID)
-		if err != nil {
-			return Request{}, false, err
+		granted := match.granted
+		for _, kind := range match.kinds {
+			if granted[kind.index].kind, err = kindReachOf(kind.raw); err != nil {
+				return Request{}, false, err
+			}
 		}
 		if !sameTarget(granted, target) || !sameGitHubAppField(granted, narrowing) {
 			continue
 		}
-		var rulesVersion, decidedBy string
-		if err := m.Store.Pool.QueryRow(ctx, `select rules_version, coalesce(decided_by, '') from requests where id=$1`, match.requestID).Scan(&rulesVersion, &decidedBy); err != nil {
-			return Request{}, false, err
-		}
 		// The chain first, as a release checks it: one that fails, or a group approval that has
 		// lapsed, is passed over for the next candidate, its lines written as a release writes
 		// them.
-		if recordID, err := m.verifyChainForRelease(ctx, match.grantID, enr.ID, "reuse"); err != nil {
+		recordID, chainErr := m.verifyRequestChain(ctx, match.request.RecordID, granted)
+		if recordID, err := m.checkedChainForRelease(ctx, match.grantID, enr.ID, "reuse", recordID, chainErr); err != nil {
 			m.noteLapsedApprover(match.grantID, recordID, "reuse", granted, err)
 			if errors.Is(err, ErrGrantChainInvalid) || errors.Is(err, ErrGrantNotLive) {
 				continue candidates
 			}
 			return Request{}, false, err
 		}
-		recheck := rulesVersion != set.Version || anyServiceOwned(set, granted) || anyListed(set, granted) || anyGroupOwned(set, granted) || anyProjectTagged(set, granted) || personPodGrant(enr)
+		decidedBy := deref(match.request.DecidedBy)
+		recheck := match.rulesVersion != set.Version || anyServiceOwned(set, granted) || anyListed(set, granted) || anyGroupOwned(set, granted) || anyProjectTagged(set, granted) || personPodGrant(enr)
 		var requester policy.Requester
 		if recheck {
 			if requester, err = m.requester(ctx, m.Store.Pool, enr, facts); err != nil {
@@ -1894,11 +1929,7 @@ candidates:
 				return Request{}, false, nil
 			}
 		}
-		r, err := m.Get(ctx, match.requestID)
-		if err != nil {
-			return Request{}, false, err
-		}
-		return r, true, nil
+		return match.request, true, nil
 	}
 	return Request{}, false, nil
 }
