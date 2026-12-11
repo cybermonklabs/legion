@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  `collect-final.ts` refuses a batch whose store key or Job name is not exactly one path segment of `[A-Za-z0-9_.-]` other than `.` and `..`, with exit 2 before any call or write; an empty key, or one holding `..`, could delete a directory outside `store/`, and a Job name could put its record outside `jobs/`.
+  `forward-collect.sh` refuses such a store key the same way, before its download runs `rm -rf` on `store/<key>`, and `run-cell.sh` refuses such a key from `job.sh` before it writes the batch file; `lib.sh`'s `need_segment` holds the rule for both.
+  `collect-final.ts` and `forward-logs.ts` exit 1 when Cloud Logging names a pod that breaks the same rule, before they write that pod's log, so no log file is written outside the logs directory.
+  A `job: memory:` line with no `peak <n> MiB`, and a rig-error smoke whose `stages` is no JSON object, are each a named fault of the Job, and `collect-final.ts` still writes `report.md`; before, each ended the pass with exit 1 and no report.
+  The report's `job end` column keeps the whole text after `job: end:`, with leading spaces trimmed; it dropped a character when no space followed `job: end:`.
+  `collect-final.ts` and `forward-logs.ts` name the metadata server when a token request to it fails; `collect-final.ts` reported its HTTP status as the answer of Cloud Logging or of the store's list.
+time: 2026-12-11T03:00:09Z
+custom:
+  Issue: pr8294

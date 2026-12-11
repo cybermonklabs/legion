@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `packages/pi-legion/scripts/skill-scenarios/tooling/` holds the scored-runs tooling: it stages rebuilt forward cases through `rebuild.ts stage`, holds each bundle by a server-side rewrite that replaces a held copy only at the generation its held list records, and publishes that list to Dispatch after each change.
+  `job.sh` renders one build Job of an exact commit from `forward-job.yaml`, runs the MultiKueue manager's server dry run, and creates it there; the Job verifies the commit's Oh My Pi pin and archive checksum, runs a Postgres of its own with a size bound, and stores each run.
+  `run-cell.sh` runs a world's cell as a claude half and a gpt half on one store key over exactly the world's verified case ids, and starts a head cell only after a complete control result of the same commit and world lets it.
+  `forward-collect.sh`, `launch-final.sh` and `collect-final.sh` read the Jobs back: every attempt's log, each stored object against the sha256 its Job logged (an object that differs is named), and the seven stages of each plain stand-in smoke, which never runs a real model or a scored cell.
+  The collectors and held-list reader run as TypeScript on Bun; GNU tar and its gzip, bzip2 and xz programs read compressed packs without extracting files onto the filesystem.
+  `count-control-baseline.sh` and `count-control-fault-relay.sh` run the count's live control at a commit, and with the relay fault alone.
+  Every deployment value is a required input (the directory's README lists each), checked before any network call or write.
+time: 2026-12-11T01:05:00Z
+custom:
+  Issue: scored-runs-tooling

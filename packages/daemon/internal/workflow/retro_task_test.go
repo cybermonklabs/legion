@@ -93,9 +93,11 @@ func TestTheRetroTaskAfterACloseNamesTheRootArchitect(t *testing.T) {
 }
 
 // The retro task of an open issue whose pull request merged directs it to report unmet
-// requirements as defects and leaves requirements of other open children pending. It names neither
-// architect's topic. The ordinary retro of an open pull request has none of those clauses or topics.
-// Both tasks retain their opening, steps and pull request number.
+// requirements as defects, which the issue's next change carries, names the tree's root
+// architect's topic only for a report_defect that answers DEFECT_ISSUE_CLOSED (openFindingsClause
+// with LEGION-208's topic), and leaves requirements of other open children pending. It never names
+// the owning architect's topic. The ordinary retro of an open pull request has none of those
+// clauses or topics. Both tasks retain their opening, steps and pull request number.
 func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesReportDefect(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -141,13 +143,16 @@ func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesReportDefect(t *tes
 			if owner := architectTopic(t, "LEGION-209"); strings.Contains(task, owner) {
 				t.Fatalf("the retro task names %s, the owning architect's topic:\n%s", owner, task)
 			}
-			if root := architectTopic(t, "LEGION-208"); strings.Contains(task, root) {
-				t.Fatalf("the open issue's retro task names %s, the root architect's topic:\n%s", root, task)
-			}
-			for _, clause := range []string{openMergedFindingsClause, pendingSiblingClause} {
+			root := architectTopic(t, "LEGION-208")
+			open := openFindingsClause(root)
+			for _, clause := range []string{open, pendingSiblingClause} {
 				if got := strings.Contains(task, clause); got != tc.merged {
 					t.Fatalf("the retro task contains the selected findings clause: %t, want %t:\n%s", got, tc.merged, task)
 				}
+			}
+			if strings.Contains(strings.Replace(task, open, "", 1), root) {
+				t.Fatalf("the open issue's retro task names %s, the root architect's topic, outside the clause that names it for a report_defect answered DEFECT_ISSUE_CLOSED:\n%s",
+					root, task)
 			}
 		})
 	}
@@ -157,14 +162,15 @@ func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesReportDefect(t *tes
 // is no merge of the issue, which never reaches a next change: it stays in merging until its owner
 // writes done. So its retro sends an unmet requirement to the tree's root architect, as a retro
 // after the close does (findingsClause with LEGION-208's topic), and never to report_defect
-// (openMergedFindingsClause), on both paths: the retro phase of a run of today's line, which the
+// (openFindingsClause), on both paths: the retro phase of a run of today's line, which the
 // sign-off starts (startReport), and the retro beside the merge, which the sign-off of a run on that
 // line opens in merging (retroStackedMergeTask). The control is the same issue whose pull request
-// merged into main, whose retro phase task carries openMergedFindingsClause and names no root
-// architect's topic. Each merges in testing, after the implementer's move on, which no merge into
-// another issue's branch lets the issue make (record.LetsImplementationMove), and walks on from
-// there to its retro by the moves walkTo makes (retroRig.walkTo, which starts its walk at
-// implementing).
+// merged into main, whose retro phase task carries openFindingsClause with LEGION-208's topic: it
+// names report_defect first, names that topic only for a report_defect that answers
+// DEFECT_ISSUE_CLOSED, and carries no findingsClause. Each merges in testing, after the
+// implementer's move on, which no merge into another issue's branch lets the issue make
+// (record.LetsImplementationMove), and walks on from there to its retro by the moves walkTo makes
+// (retroRig.walkTo, which starts its walk at implementing).
 func TestAStackedRetroSendsItsFindingsToTheRootArchitect(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -212,12 +218,13 @@ func TestAStackedRetroSendsItsFindingsToTheRootArchitect(t *testing.T) {
 				t.Fatalf("starts of the grandchild's retro = %+v, want one", retro)
 			}
 			task, root := retro[0].Task, architectTopic(t, "LEGION-208")
-			if tc.stacked && (!strings.Contains(task, findingsClause(root)) || strings.Contains(task, openMergedFindingsClause)) {
+			open := openFindingsClause(root)
+			if tc.stacked && (!strings.Contains(task, findingsClause(root)) || strings.Contains(task, open)) {
 				t.Fatalf("the retro task of an issue whose pull request merged into %s, want it to send its findings to %s, the root architect's topic, and not to report_defect:\n%s",
 					tc.base, root, task)
 			}
-			if !tc.stacked && (!strings.Contains(task, openMergedFindingsClause) || strings.Contains(task, root)) {
-				t.Fatalf("the retro task of an issue whose pull request merged into %s, want it to report an unmet requirement with report_defect and name no %s, the root architect's topic:\n%s",
+			if !tc.stacked && (!strings.Contains(task, open) || strings.Contains(task, findingsClause(root)) || strings.Contains(strings.Replace(task, open, "", 1), root)) {
+				t.Fatalf("the retro task of an issue whose pull request merged into %s, want it to report an unmet requirement with report_defect and name %s, the root architect's topic, only for a report_defect answered DEFECT_ISSUE_CLOSED:\n%s",
 					tc.base, root, task)
 			}
 		})

@@ -90,6 +90,7 @@ const ROLES: Record<Moment, StagedCase["world"]["role"]> = {
   notice: "architect",
   accepting: "architect",
   implementing: "implementer",
+  testing: "tester",
   reviewing: "reviewer",
   "retro-closed": "implementer",
   "retro-merged": "implementer",

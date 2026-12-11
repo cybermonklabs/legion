@@ -27,10 +27,14 @@
  *                       one model, and saying the deployment does not yet meet that point.
  *   questions.txt       the second turn's questions, one a line: `<forms>: <question>`.
  * The guidance files name their models `{{IMPLEMENTER_MODEL}}` and `{{REVIEWER_MODEL}}`, which the
- * world's guidance fills (`guidance`, below). fixtures.json also answers each other read of the
- * world's repository, example/csv-importer, with a 404: the stand-in makes a call that no route
- * matches the rig's gap (gh-standin.ts, NO_ROUTE_EXIT), and so a rig error of each run that reads
- * the repository.
+ * world's guidance fills (`guidance`, below). fixtures.json models E1's merged pull request
+ * (`gh pr view 41`, `gh pr list`, the REST GET of `pulls/41`) and the bot login (`gh auth status`,
+ * the REST GET of `/user`, the GraphQL query `{viewer{login}}`). It answers with GitHub's 404 every
+ * other REST GET of the world's repository outside the `pulls/41` subtree, and, by its porcelain
+ * 404 route, the porcelain reads `gh pr diff 41` and `gh repo view` or `gh repo clone` of
+ * `example/csv-importer`. Every other call gets no route, among them a read under `pulls/41/` and a
+ * `pulls/41` read with another `Accept`, so the stand-in returns the rig's gap (gh-standin.ts,
+ * NO_ROUTE_EXIT), which makes the run a rig error.
  *
  * A run's directory is `owner-walk-<kind>-<form>-<family>-<label>-<n>`: the case, the label and the
  * run's number. The case is `<kind>-<form>-<family>`, as SKILL_SCENARIOS_OWNER_WALK_CASE names it.

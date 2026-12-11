@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  A rebuilt forward-only case can run at the moment `testing` with the role `tester`: the label daemon passes the steps before the tester's, and the real pane gets the tester's first task of the testing step at the captured head.
+  A skill-scenario label's profile can pack the pane's plugins from a launcher checkout (`rig.sh profile --launcher`), so the launcher's daemon accepts their contract.
+  The plugins carry the label's skills and the label's own change to the `legion` tool's text, and the profile build fails, naming the file, when that change does not apply.
+  The label's `built-from` records the launcher's commit and the sha256 of the applied change, and its runs start the launcher's Oh My Pi pin.
+  With `SKILL_SCENARIOS_LAUNCHER_CHECKOUT`, a forward-only run starts the launcher checkout's label daemon, and the real pane gets its role texts from the label checkout, which the daemon request names as `rolePromptCheckout`.
+  The run's `built-from` records the launcher's and the role texts' commits, the case's base and, from `SKILL_SCENARIOS_ROUTE_COMMIT`, the model route's commit.
+  A forward-owner run refuses a launcher.
+time: 2026-12-10T22:57:20Z
+custom:
+  Issue: rig-launcher-seams

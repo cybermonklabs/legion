@@ -1,0 +1,29 @@
+kind: Fixed
+body: |-
+  The skill-scenario rig returns accurate GitHub responses in the tester-proof, separate-pod, owner-walk and askgate worlds.
+  `viewer{login}` returns the world's login.
+  A pull request body PATCH returns its number and new body, including a PATCH whose endpoint contains a query.
+  These worlds' `gh api` routes match the endpoint and method gh requests on the world's repository, with `{owner}` and `{repo}` filled.
+  Absolute `https://api.github.com` URLs and case-insensitive owner and repository names keep their answers; ref and branch names keep their case.
+  A path in a body, a file name or a jq filter selects no route, and neither does another repository's pull request.
+  A `gh api` call to another host returns the rig's no-route error and changes nothing: one whose `--hostname`, or else a non-empty `GH_HOST`, names a host other than `github.com` (in any letter case), or one whose absolute URL is on another origin.
+  Another `gh` command under such a `GH_HOST` returns the same error, and so does a `--hostname` that gh refuses: empty, or holding `/` or `:`.
+  `--hostname github.com` overrides another `GH_HOST`, and an absolute `https://api.github.com` URL keeps its answer under any valid host.
+  A read of a commit's combined status returns state `pending`, no statuses and a `total_count` of 0, as GitHub does for a commit that has no statuses, and no longer returns the check runs.
+  The two GraphQL routes accept only their exact query and variables, sent as a POST, typed as gh types `-f` and `-F` values.
+  A repeated field, which gh refuses, gets no route.
+  Unsupported writes, fields and values return the rig's no-route error (exit 97), not a successful response.
+  Pull request PATCHes accept only a string `body`, and issue-comment POSTs require one.
+  Empty required body strings remain outside the stand-in's supported subset and get no route; this is not a claim about GitHub's response.
+  Review POSTs accept only `event`, `body` and `commit_id`.
+  A review's event is APPROVE, REQUEST_CHANGES or COMMENT, or none for a pending review, and COMMENT and REQUEST_CHANGES require a body.
+  One parser reads API method, field, input, header, preview, hostname and include flags.
+  It accepts gh's space, joined and `=` forms, including `-i` before another shorthand.
+  Pull request body and body-file flags use the same value parser.
+  A missing body file returns gh's refusal (exit 1), recorded without a route.
+  GET routes check fields and URL-decoded endpoint query pairs.
+  An endpoint query alone selects GET.
+  Endpoint query pairs are not write-body fields.
+time: 2026-12-10T20:09:09.000000000Z
+custom:
+  Issue: rig-github-standin

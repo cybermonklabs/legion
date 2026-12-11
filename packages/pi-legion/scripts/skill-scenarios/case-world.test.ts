@@ -573,6 +573,58 @@ test("a declared task phase that contradicts the case moment is refused", () => 
   expect(existsSync(output)).toBe(false);
 });
 
+const testingBundle = {
+  ...bundle,
+  task: "Test the change. Issue: DEMO-7. Phase: testing. Step 2 of 3: tester.",
+  world: {
+    ...bundle.world,
+    role: "tester",
+    moment: "testing",
+    steps: ["implementer", "tester", "reviewer"],
+  },
+  dispatch: bundle.dispatch.map((entry) =>
+    entry.path === issue ? read(issue, { ...JSON.parse(entry.body), status: "testing" }) : entry
+  ),
+};
+
+test("a rebuilt testing case stages the tester's first turn at the captured head", () => {
+  const { result, output } = build(testingBundle);
+  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+  expect(readForwardWorld(output)).toMatchObject({
+    daemon: "label",
+    role: "tester",
+    moment: "testing",
+    steps: ["implementer", "tester", "reviewer"],
+    case: { capturedStatus: "testing", headCommit: head },
+  });
+});
+
+test.each([
+  [
+    "world role",
+    { ...testingBundle, world: { ...testingBundle.world, role: "reviewer" } },
+    "world.role: testing requires tester",
+  ],
+  [
+    "task phase",
+    { ...testingBundle, task: testingBundle.task.replace("Phase: testing", "Phase: reviewing") },
+    "task.Phase: reviewing contradicts world.moment testing",
+  ],
+  [
+    "task step role",
+    { ...testingBundle, task: testingBundle.task.replace("of 3: tester", "of 3: reviewer") },
+    "task.Step: reviewer contradicts world.role tester",
+  ],
+] as const)("a testing case refuses a mismatched %s", (_, staged, message) => {
+  const { result, output } = build(staged);
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr.toString()).toContain(message);
+  expect(existsSync(output)).toBe(false);
+});
+
 test("a case id without a known kind is refused", () => {
   const { result, output } = build({ ...bundle, id: "W6-1-example" });
   expect(result.exitCode).toBe(1);

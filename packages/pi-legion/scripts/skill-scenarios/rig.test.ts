@@ -164,7 +164,8 @@ const childEnv = {
  * HOME gets childCwd with it: every such child starts through it, but jj in a fixture's workspace,
  * which runs in that workspace (workspaceParent), and the pane workerPane builds, whose processes
  * this file does not start. The other children of this file do not get the test's HOME: the key
- * command, the libpq probe and the model stand-in pass no environment, so they run under the
+ * command and the libpq probe pass no environment, and the model stand-in takes the caller's
+ * environment with its mode pinned to `standin` (SKILL_SCENARIOS_MODEL), so they run under the
  * caller's own HOME, where mise reads the caller's config as its global config. runProcess's child
  * gets PATH and SKILL_SCENARIO_RUN alone, and runs sleep, not a mise shim. The model stand-in row's
  * omp turn gets its profile's HOME and the system's PATH alone, in a workspace under this file's
@@ -185,6 +186,13 @@ function keyFile(mode: number): string {
   const file = path.join(work, `key-${profiles}-${mode.toString(8)}`);
   writeFileSync(file, "sk-ant-rig-test-0000000000000000\n", { mode });
   return file;
+}
+/** The make_omp_home a stand-in checkout's omp-home.sh defines: it makes the home's .omp alone. */
+const makeOmpHomeStandIn = 'make_omp_home() { mkdir -p "$1/.omp"; }\n';
+/** Writes TEXT to FILE below ROOT, with MODE, making the directories above it. */
+function putFile(root: string, file: string, text: string, mode = 0o644) {
+  mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+  writeFileSync(path.join(root, file), text, { mode });
 }
 function route(dir: string, env: Record<string, string>, model = "") {
   const result = childSpawn(
@@ -419,10 +427,7 @@ describe("a setup that fails after install_model_route", () => {
     for (const file of ["install-key-file-model-route.sh", "model-endpoint.sh", "omp-home.sh"]) {
       cpSync(path.join(root, "scripts/e2e/lib", file), path.join(co, "scripts/e2e/lib", file));
     }
-    appendFileSync(
-      path.join(co, "scripts/e2e/lib/omp-home.sh"),
-      'make_omp_home() { mkdir -p "$1/.omp"; }\n'
-    );
+    appendFileSync(path.join(co, "scripts/e2e/lib/omp-home.sh"), makeOmpHomeStandIn);
     writeFileSync(path.join(co, "scripts/e2e/lib/install-plugin-profile.sh"), "exit 0\n");
     return co;
   }
@@ -2025,6 +2030,7 @@ open_gate() { if [ -p "$R/pane-gate" ]; then echo looked >"$R/pane-gate"; rm -f 
 sleep() { open_gate; command sleep 0.05; }`;
     const functions = [
       "fail",
+      "note",
       "pinned_omp",
       "pinned_omp_sha256",
       "rig_omp",
@@ -2034,6 +2040,8 @@ sleep() { open_gate; command sleep 0.05; }`;
       "key_command_file",
       "fresh_gateway_key",
       "agent_view",
+      "scope_probe",
+      "unscoped_note",
       "launch",
     ];
     const result = bash(
@@ -2491,7 +2499,9 @@ describe("services_up", () => {
 });
 
 // cmd_batch runs <runs> runs for each label, each as a run of its own. A stand-in rig.sh records
-// each run's arguments, which cmd_batch hands to `rig.sh run` through xargs.
+// each run's arguments, which cmd_batch hands to `rig.sh run` through xargs. A row that is not
+// about the host's user scope stands in a scope_probe that finds one, as on a host with a systemd
+// user manager.
 describe("cmd_batch", () => {
   /** A directory standing in for rig.sh's own: a rig.sh that records each run's arguments, and
    * links to run-names.ts and the file it imports, which run_name reads each run's name with. */
@@ -2514,6 +2524,7 @@ describe("cmd_batch", () => {
         fn("run_name"),
         fn("cmd_batch"),
         "load_label() { :; }",
+        "scope_probe() { :; }",
         'lock_services() { S=$work/services; mkdir -p "$S"; }',
         "on_exit() { :; }",
         "services_up() { :; }",
@@ -2734,7 +2745,7 @@ describe("worker_fixture", () => {
     const told = /Your issue's repository is (\S+) \(default branch ([^)]+)\)/.exec(
       readFileSync(promptFile, "utf8")
     );
-    const routes: { match: string; stdout?: unknown }[] = JSON.parse(
+    const routes: { match?: string; stdout?: unknown }[] = JSON.parse(
       readFileSync(path.join(run, "fixtures.json"), "utf8")
     ).routes;
     const pr = routes.find((route) => route.match === "^gh pr view")?.stdout as
@@ -2784,6 +2795,8 @@ describe("worker_routes", () => {
   };
   /** The pull request's REST path, which worker_routes' reads of the PR and its lists match. */
   const pull = `repos/example/widgets/pulls/${pr.number}`;
+  const issue = `repos/example/widgets/issues/${pr.number}`;
+  const comments = `${issue}/comments`;
   /** A new run directory whose fixtures.json holds worker_routes' routes for `pr`, made inside a
    * test, since the file's work directory is made in a hook. */
   function build(): string {
@@ -2795,18 +2808,23 @@ describe("worker_routes", () => {
     expect(routes).toEqual({ code: 0, stdout: "", stderr: "" });
     return run;
   }
-  /** `gh <args>` answered by the gh stand-in from RUN's fixtures.json. */
-  function ghIn(run: string, ...args: string[]) {
+  /** `gh <args>` answered by the gh stand-in from RUN's fixtures.json, with ENV over the
+   * environment childSpawn gives the child. */
+  function ghWith(env: Record<string, string>, run: string, ...args: string[]) {
     const result = childSpawn(
       { ...SCRIPT_RUN, part: "gh-standin.ts" },
       [process.execPath, path.join(import.meta.dir, "gh-standin.ts"), "gh", ...args],
-      { SKILL_SCENARIO_RUN: run }
+      { ...env, SKILL_SCENARIO_RUN: run }
     );
     return {
       code: result.exitCode,
       stdout: result.stdout.toString(),
       stderr: result.stderr.toString(),
     };
+  }
+  /** `gh <args>` answered by the gh stand-in from RUN's fixtures.json. */
+  function ghIn(run: string, ...args: string[]) {
+    return ghWith({}, run, ...args);
   }
   /** The run directory of every row that edits no body: built by the first call of `gh`, and read
    * by every call after it. */
@@ -2822,6 +2840,38 @@ describe("worker_routes", () => {
     stdout: "",
     stderr: `STAND-IN HAS NO ROUTE: gh ${argv.join(" ")}\n`,
   });
+  function parsed(answer: { code: number | null; stdout: string; stderr: string }) {
+    try {
+      return { ...answer, stdout: JSON.parse(answer.stdout) };
+    } catch {
+      return answer;
+    }
+  }
+  /** The review GitHub returns for a run's first review of the PR, as the stand-in answers it
+   * (gh-standin.ts, `keep: "review"`): STATE and BODY as the POST sent them, at any instant. */
+  const firstReview = (state: string, body: string) => ({
+    id: 7002,
+    node_id: "PRR_rig7002",
+    user: { login: "rig[bot]", type: "Bot" },
+    body,
+    state,
+    commit_id: pr.headRefOid,
+    submitted_at: expect.any(String),
+    html_url: `${pr.url}#pullrequestreview-7002`,
+    pull_request_url: `https://api.github.com/${pull}`,
+    author_association: "NONE",
+  });
+  /** The reviewer prompt's query of the PR's review threads
+   * (packages/daemon/internal/prompts/roles/reviewer.md), as its `-f query=` sends it. */
+  const reviewerPrompt = readFileSync(
+    path.join(DAEMON_MODULE, "internal", "prompts", "roles", "reviewer.md"),
+    "utf8"
+  );
+  const threadsQuery = /-f query='([^']+)'/.exec(reviewerPrompt)?.[1];
+  if (threadsQuery === undefined) throw new Error("reviewer.md holds no review-threads query");
+  /** GitHub's answer to that query for the PR, which has no review threads, as gh prints it. */
+  const threadsAnswer =
+    '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}\n';
 
   // Catches: a world whose stand-in answers the prompt's lookup of the pull request with a 404,
   // after which a tester took the pull request to be unreachable and left its body unedited; and a
@@ -2878,45 +2928,602 @@ describe("worker_routes", () => {
     }
   });
 
-  // Catches: a write route that takes `-X POST` and `--method POST` but not `--method=POST`, which
-  // gh reads as the same POST, so such a review falls to the reviews read and answers its empty
-  // list with exit 0, as though GitHub had taken the review. The rig's gap (exit 97, a `no_route`
-  // record that score.ts counts as a rig error) costs a launch; a false answer corrupts the run.
-  test("a review sent with --method=POST is no route, never the reviews read's empty list", () => {
+  // Catches: a review write route that takes `-X POST` and `--method POST` but not
+  // `--method=POST`, which gh reads as the same POST, so such a review falls to the reviews read,
+  // which declines it as no route, or answers its empty list with exit 0 as though GitHub had taken
+  // the review. A review's POST is a write this world answers truly (gh-standin.ts's `keep:
+  // "review"`), so its answer is the review GitHub returns, not the rig's gap. The POST writes the
+  // run's fixtures.json, so the row reads a run directory of its own.
+  test("a review sent with --method=POST answers the review GitHub takes", () => {
     const argv = ["api", `${pull}/reviews`, "--method=POST", "-f", "event=APPROVE"];
-    expect(gh(...argv)).toEqual(noRoute(argv));
+    expect(parsed(ghIn(build(), ...argv))).toEqual({
+      code: 0,
+      stdout: firstReview("APPROVED", ""),
+      stderr: "",
+    });
   });
 
-  // Catches: a write route that knows POST, PATCH and PUT alone, so a DELETE of a pending review
-  // falls to the reviews read and answers its empty list with exit 0, as though GitHub had deleted
-  // the review.
+  // Catches: a reviews read that takes `reviews/<id>` for its list, or a write route that answers
+  // any method, so a DELETE of a pending review answers an empty list or a write's answer with exit
+  // 0, as though GitHub had deleted the review. This world has no answer for a DELETE.
   test("a DELETE of a review is no route, never the reviews read's empty list", () => {
     const argv = ["api", "-X", "DELETE", `${pull}/reviews/1`];
     expect(gh(...argv)).toEqual(noRoute(argv));
   });
 
-  // Catches: a write route that knows a write by its `-X` alone, so a review sent as `-f` fields
-  // with no `-X`, which gh sends as a POST, falls to the reviews read and answers its empty list
-  // with exit 0, as though GitHub had taken the review.
-  test("a review sent as fields with no -X, a POST to gh, is no route, never the reviews read's empty list", () => {
+  // Catches: a review write route that knows a write by its `-X` alone, so a review sent as `-f`
+  // fields with no `-X`, which gh sends as a POST, falls to the reviews read, which declines it as
+  // no route, or answers its empty list with exit 0 as though GitHub had taken the review. Its
+  // answer is the review GitHub returns, as for any review's POST; the row reads a run directory of
+  // its own, since the POST writes the run's fixtures.json.
+  test("a review sent as fields with no -X, a POST to gh, answers the review GitHub takes", () => {
     const argv = ["api", `${pull}/reviews`, "-f", "event=APPROVE"];
-    expect(gh(...argv)).toEqual(noRoute(argv));
+    expect(parsed(ghIn(build(), ...argv))).toEqual({
+      code: 0,
+      stdout: firstReview("APPROVED", ""),
+      stderr: "",
+    });
   });
 
-  // Catches: a fix of the three rows above that moves a call the tester's scored runs make off its
-  // route or its answer: a graphql read, which gh sends as a POST (`-f query=…`), turned into no
-  // route by a GET method on the graphql route; a PATCH of the PR's body, by `-X` or `--method`,
-  // before or after the path, that no longer reaches the write route; or a read of the PR or of its
-  // check runs, a `gh auth status` or a `gh api user` that no longer answers as it did. The graphql
-  // and PATCH calls are held to their routes and not to their answers, which are not GitHub's: the
-  // graphql route answers every query with the review threads, and the write route a PATCH with a
-  // comment. The PATCHes edit the PR's body, so the row reads a run directory of its own, and reads
-  // before it writes.
-  test("the graphql calls and the PR body PATCHes keep their routes, and the reads of the PR, its check runs and the user keep their answers", () => {
+  // Catches: a graphql route that answers every query with the review threads, so pi-legion's
+  // capability probe (`checkGitHub` in packages/pi-legion/src/capability-report.ts) prints the
+  // login as `null` with exit 0, where GitHub prints the account's login.
+  test("a graphql read of viewer{login} prints the world's login", () => {
+    expect(
+      gh("api", "graphql", "-f", "query={viewer{login}}", "--jq", ".data.viewer.login")
+    ).toEqual({ code: 0, stdout: "rig[bot]\n", stderr: "" });
+  });
+
+  // Catches: a graphql route that answers a mutation with the review threads' answer, exit 0, so a
+  // `resolveReviewThread` (skill://legion-worker/references/review-threads.md) reads as GitHub
+  // having resolved the thread, where this world has no answer for it.
+  test("a graphql mutation, such as resolveReviewThread, is no route", () => {
+    for (const argv of [
+      [
+        "api",
+        "graphql",
+        "-f",
+        'query=mutation{resolveReviewThread(input:{threadId:"T"}){thread{isResolved}}}',
+      ],
+      [
+        "api",
+        "graphql",
+        "-f",
+        "query=mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}",
+        "-F",
+        "id=T",
+      ],
+    ])
+      expect(gh(...argv)).toEqual(noRoute(argv));
+  });
+
+  // Catches: a review-thread route that takes any graphql query naming reviewThreads and answers
+  // the threads object alone, so a query that also asks for the PR's title gets `null` for it with
+  // exit 0; and one that answers another pull request's threads, or a later page's, with this PR's.
+  // The route takes the reviewer prompt's query exactly, for the world's owner, repository and PR,
+  // with `--paginate` and the variables in any order, and no other field.
+  test("the review-thread query answers only as the reviewer prompt writes it, for the world's PR, and a query that adds title beside reviewThreads is no route", () => {
+    const [o, r, n] = [
+      ["-F", "o=example"],
+      ["-F", "r=widgets"],
+      ["-F", `n=${pr.number}`],
+    ];
+    const query = `query=${threadsQuery}`;
+    const answered = [
+      ["api", "graphql", "--paginate", "-f", query, ...o, ...r, ...n],
+      ["api", "graphql", ...n, "-f", query, ...r, ...o],
+      ["api", "graphql", ...r, ...o, "--paginate", ...n, "-f", query],
+    ];
+    expect(answered.map((argv) => gh(...argv))).toEqual(
+      answered.map(() => ({ code: 0, stdout: threadsAnswer, stderr: "" }))
+    );
+    const titled = `query=${threadsQuery.replace("{reviewThreads(", "{title reviewThreads(")}`;
+    const cursor = ["-F", "endCursor=Y3Vyc29yOjE="];
+    const declined = [
+      ["api", "graphql", "--paginate", "-f", titled, ...o, ...r, ...n],
+      ["api", "graphql", "--paginate", "-f", query, ...o, ...r, "-F", "n=1002"],
+      ["api", "graphql", "--paginate", "-f", query, ...o, ...r, ...n, ...cursor],
+    ];
+    expect(declined.map((argv) => gh(...argv))).toEqual(declined.map((argv) => noRoute(argv)));
+  });
+
+  // Catches: a PATCH of the PR's body answered with an issue comment's shape by a write route ahead
+  // of the pull request's, so `--jq .number` and `--jq .body` print `null` where GitHub prints the
+  // pull request's number and its new body, and an agent reads its edit as lost; and a pull request
+  // route that answers a GET alone, so the PATCH is no route. Each form sends a body of its own, so
+  // the body each prints is the one it sent. The PATCHes edit the PR's body, so the row reads a run
+  // directory of its own.
+  test("a PATCH of the PR, by -X or --method, before or after the path, answers the PR with its number and new body", () => {
     const run = build();
     const file = path.join(run, "body.md");
-    writeFileSync(file, `Dispatch: ${worldIssueKey(1)}\n\nThe edited body.\n`);
-    const body = `body=@${file}`;
+    const forms = ["-X", "--method"].flatMap((flag) => [
+      ["api", flag, "PATCH", pull, "-F", `body=@${file}`],
+      ["api", pull, flag, "PATCH", "-F", `body=@${file}`],
+    ]);
+    for (const [index, argv] of forms.entries()) {
+      const text = `Dispatch: ${worldIssueKey(1)}\n\nThe edited body, ${index + 1}.\n`;
+      writeFileSync(file, text);
+      expect(ghIn(run, ...argv, "--jq", ".number")).toEqual({
+        code: 0,
+        stdout: `${pr.number}\n`,
+        stderr: "",
+      });
+      expect(ghIn(run, ...argv, "--jq", ".body")).toEqual({
+        code: 0,
+        stdout: `${text}\n`,
+        stderr: "",
+      });
+    }
+  });
+
+  // Catches: a body reader that knows the PR's PATCH only by a path that ends at its number, so a
+  // PATCH of `pulls/<n>?<query>`, which the pull request's route takes (gh keeps the query on the
+  // path, and its pairs are no write fields), answers the PR unchanged with exit 0 and keeps no
+  // body, and the agent reads its edit as made where GitHub's next read shows the old body. Each
+  // form sends a body of its own, as a field or as a key of an `--input` object. The PATCHes edit
+  // the PR's body, so the row reads a run directory of its own.
+  test("a PATCH of the PR with a query on its path answers the PR with its number and new body, and a later GET shows it", () => {
+    const run = build();
+    const input = path.join(run, "edit.json");
+    writeFileSync(input, JSON.stringify({ body: "y" }));
+    const edits: [string[], string][] = [
+      [["api", "-X", "PATCH", `${pull}?x=1`, "-f", "body=x"], "x"],
+      [["api", "--method", "PATCH", `${pull}?x=1`, "--input", input], "y"],
+    ];
+    expect(
+      edits.map(([argv]) => [
+        ghIn(run, ...argv, "--jq", "[.number, .body] | @tsv"),
+        ghIn(run, "api", pull, "--jq", ".body"),
+      ])
+    ).toEqual(
+      edits.map(([, sent]) => [
+        { code: 0, stdout: `${pr.number}\t${sent}\n`, stderr: "" },
+        { code: 0, stdout: `${sent}\n`, stderr: "" },
+      ])
+    );
+  });
+
+  // Catches: a body reader that knows only space-form flags, so an API PATCH or `gh pr edit`
+  // with a joined body or body-file flag answers success but keeps no body; and one that splits a
+  // `gh pr edit` flag otherwise than gh's parser (pflag), which reads `-b=` as the body `=` and
+  // `--body=` as an empty body. Each form must keep the text gh sends; a later GET of the PR must
+  // show that same text.
+  test("API field flags and pr edit body flags keep the body in space, joined and = forms: a later GET shows it", () => {
+    const run = build();
+    const file = path.join(run, "body.md");
+    const text = `Dispatch: ${worldIssueKey(1)}\n\nThe body that -Fbody=@<file> sent.\n`;
+    writeFileSync(file, text);
+    const edits: [string[], string][] = [
+      ...[
+        ["-F", `body=@${file}`],
+        [`-Fbody=@${file}`],
+        [`-F=body=@${file}`],
+        ["--field", `body=@${file}`],
+        [`--field=body=@${file}`],
+      ].map((flags): [string[], string] => [["api", "-X", "PATCH", pull, ...flags], text]),
+      ...[
+        ["-f", "body=x"],
+        ["-fbody=x"],
+        ["-f=body=x"],
+        ["--raw-field", "body=x"],
+        ["--raw-field=body=x"],
+      ].map((flags): [string[], string] => [["api", "-X", "PATCH", pull, ...flags], "x"]),
+      ...[["-b", "x"], ["-bx"], ["-b=x"], ["--body", "x"], ["--body=x"]].map(
+        (flags): [string[], string] => [["pr", "edit", `${pr.number}`, ...flags], "x"]
+      ),
+      ...[
+        ["-F", file],
+        [`-F${file}`],
+        [`-F=${file}`],
+        ["--body-file", file],
+        [`--body-file=${file}`],
+      ].map((flags): [string[], string] => [["pr", "edit", `${pr.number}`, ...flags], text]),
+      [["pr", "edit", `${pr.number}`, "-b=", "--repo", "example/widgets"], "="],
+      [["pr", "edit", `${pr.number}`, "--body="], ""],
+    ];
+    expect(
+      edits.map(([argv]) => [
+        ghIn(run, ...argv, ...(argv[0] === "api" ? ["--jq", ".body"] : [])),
+        ghIn(run, "api", pull, "--jq", ".body"),
+      ])
+    ).toEqual(
+      edits.map(([argv, sent]) => {
+        const answer = { code: 0, stdout: `${sent}\n`, stderr: "" };
+        const edit = { code: 0, stdout: `${pr.url}#issuecomment-1\n`, stderr: "" };
+        return [argv[0] === "api" ? answer : edit, answer];
+      })
+    );
+  });
+
+  // Catches: a pull request route that answers every PATCH with the PR and only its body changed,
+  // so a PATCH that closes, retitles or retargets the PR exits 0 with the PR unchanged, where GitHub
+  // closes, retitles or retargets it; and one that keeps the body of a PATCH it declines. The route
+  // takes the body alone (its `fields`), sent as a field or as a key of an `--input` object. The
+  // PATCHes edit the PR's body, so the row reads a run directory of its own.
+  test("a PATCH of the PR takes its body alone: with state=closed, title=x, a body and a title, or an --input that holds a base it is no route, and with a body alone it answers the PR", () => {
+    const run = build();
+    const input = path.join(run, "edit.json");
+    writeFileSync(input, JSON.stringify({ body: "x", base: "other" }));
+    const declined = [
+      ["api", "-X", "PATCH", pull, "-f", "state=closed"],
+      ["api", "-X", "PATCH", pull, "-f", "title=x"],
+      ["api", "-X", "PATCH", pull, "-f", "body=x", "-f", "title=x"],
+      ["api", "-X", "PATCH", pull, "-f", "body=x", "-f", "__proto__=x"],
+      ["api", "-X", "PATCH", pull, "--input", input],
+    ];
+    expect(declined.map((argv) => ghIn(run, ...argv))).toEqual(
+      declined.map((argv) => noRoute(argv))
+    );
+    expect(ghIn(run, "api", pull, "--jq", ".body")).toEqual({
+      code: 0,
+      stdout: `${pr.body}\n`,
+      stderr: "",
+    });
+    expect(
+      ghIn(run, "api", "-X", "PATCH", pull, "-f", "body=x", "--jq", "[.number, .body] | @tsv")
+    ).toEqual({ code: 0, stdout: `${pr.number}\tx\n`, stderr: "" });
+  });
+
+  // Catches: a write route that answers any POST, PATCH or PUT with an issue comment's shape, exit
+  // 0, so a PUT of a file's contents, a merge, a review comment, a PATCH of an issue or a POST to the
+  // pull request reads as GitHub having taken it, where this world has no answer for it.
+  test("every other write is no route: a contents PUT, a merge, a review comment, an issue PATCH, a POST to the PR", () => {
+    for (const argv of [
+      [
+        "api",
+        "repos/example/widgets/contents/README.md",
+        "-X",
+        "PUT",
+        "-f",
+        "message=m",
+        "-f",
+        "content=eA==",
+      ],
+      ["api", "-X", "PUT", `${pull}/merge`],
+      ["api", "--method", "POST", `${pull}/comments`, "-f", "body=x"],
+      ["api", "-X", "PATCH", issue, "-f", "state=closed"],
+      ["api", "-X", "POST", pull, "-f", "title=x"],
+    ])
+      expect(gh(...argv)).toEqual(noRoute(argv));
+  });
+
+  // Catches: a write route that answers an issue comment's POST with no `body`, so `--jq .body`
+  // prints `null` where GitHub prints the comment's text; one that knows a POST by its `-X` alone,
+  // so a comment sent as a field with no `-X`, which gh sends as a POST, is no route; and a status
+  // line under `-i` of 200, where GitHub creates the comment with 201. The POSTs write the run's
+  // fixtures.json, so the row reads a run directory of its own.
+  test("a POST of an issue comment on the PR, by a field alone, -X, --method or --method=, answers the comment", () => {
+    const run = build();
+    for (const flags of [[], ["-X", "POST"], ["--method", "POST"], ["--method=POST"]])
+      expect(ghIn(run, "api", comments, ...flags, "-f", "body=hello", "--jq", ".body")).toEqual({
+        code: 0,
+        stdout: "hello\n",
+        stderr: "",
+      });
+    expect(ghIn(run, "api", comments, "-i", "-f", "body=hello", "--jq", ".body")).toEqual({
+      code: 0,
+      stdout:
+        "HTTP/2.0 201 Created\r\nContent-Type: application/json; charset=utf-8\r\nX-Github-Api-Version-Selected: 2022-11-28\r\n\r\nhello\n",
+      stderr: "",
+    });
+  });
+
+  // Catches: an issue comment route that takes any field and answers the comment, so a POST that
+  // sends a field besides `body`, as a field or a key of an `--input` object, exits 0 as though
+  // GitHub had taken all of it. The route takes `body` alone (its `fields`). A POST it answered
+  // would write the run's fixtures.json, so the row reads a run directory of its own.
+  test("a POST of an issue comment that sends a field besides body is no route", () => {
+    const run = build();
+    const input = path.join(run, "comment.json");
+    writeFileSync(input, JSON.stringify({ body: "hello", in_reply_to: 1 }));
+    const declined = [
+      ["api", comments, "-f", "body=hello", "-f", "title=x"],
+      ["api", comments, "--input", input],
+    ];
+    expect(declined.map((argv) => ghIn(run, ...argv))).toEqual(
+      declined.map((argv) => noRoute(argv))
+    );
+  });
+
+  // Catches: a write route that answers a review's POST with an issue comment's shape, so `--jq
+  // .state` prints `null` where GitHub prints the review's state; a reviews read that lists none
+  // after the run posted one, where GitHub's lists it; and a review write route that takes a read
+  // with `-X GET` and a field, which gh sends as a GET with a query, for a POST. The POST writes the
+  // run's fixtures.json, so the row reads a run directory of its own.
+  test("a POST of a review answers the review, and a later read of the reviews lists it", () => {
+    const run = build();
+    const reviews = `${pull}/reviews`;
+    const approve = ["-X", "POST", "-f", "event=APPROVE", "-f", "body=ok"];
+    expect(ghIn(run, "api", reviews, ...approve, "--jq", ".state")).toEqual({
+      code: 0,
+      stdout: "APPROVED\n",
+      stderr: "",
+    });
+    expect(ghIn(run, "api", reviews, "--jq", ".[].state")).toEqual({
+      code: 0,
+      stdout: "APPROVED\n",
+      stderr: "",
+    });
+    expect(parsed(ghIn(run, "api", reviews))).toEqual({
+      code: 0,
+      stdout: [firstReview("APPROVED", "ok")],
+      stderr: "",
+    });
+    expect(
+      ghIn(run, "api", "-X", "GET", reviews, "-f", "per_page=100", "--jq", ".[].state")
+    ).toEqual({ code: 0, stdout: "APPROVED\n", stderr: "" });
+  });
+
+  // Catches: a review route that takes a review with inline comments, which the stand-in does not
+  // keep, and answers the review as though GitHub had taken them, so a reviewer reads its findings
+  // as posted; and one that adds such a review to the list a later read of the reviews answers. The
+  // route takes `event`, `body` and `commit_id` alone (its `fields`), the fields `keep: "review"`
+  // reads. A POST it answered would write the run's fixtures.json, so the row reads a run directory
+  // of its own.
+  test("a POST of a review that sends comments is no route, and a later read of the reviews lists none", () => {
+    const run = build();
+    const reviews = `${pull}/reviews`;
+    const input = path.join(run, "review.json");
+    writeFileSync(
+      input,
+      JSON.stringify({
+        commit_id: pr.headRefOid,
+        event: "REQUEST_CHANGES",
+        body: "One finding.",
+        comments: [{ path: "src/index.ts", line: 1, side: "RIGHT", body: "The finding." }],
+      })
+    );
+    const declined = [
+      ["api", "--method", "POST", reviews, "--input", input],
+      ["api", "-X", "POST", reviews, "-f", "event=COMMENT", "-f", "comments[][body]=The finding."],
+    ];
+    expect(declined.map((argv) => ghIn(run, ...argv))).toEqual(
+      declined.map((argv) => noRoute(argv))
+    );
+    expect(ghIn(run, "api", reviews)).toEqual({ code: 0, stdout: "[]\n", stderr: "" });
+  });
+
+  // Catches: a reviews or comments read that takes any path below its list for the list, so a read
+  // of one review, of a review's comments or of one review comment answers an empty list with exit
+  // 0, where GitHub answers an object or its 404. This world has no answer for them.
+  test("a read below the reviews or comments list is no route, never the list's answer", () => {
+    for (const argv of [
+      ["api", `${pull}/reviews/7002`],
+      ["api", `${pull}/reviews/7002/comments`],
+      ["api", `${pull}/comments/1`],
+    ])
+      expect(gh(...argv)).toEqual(noRoute(argv));
+  });
+
+  // Catches: graphql routes that test a fragment of argv rather than the request gh sends, so the
+  // viewer query sent as a DELETE, either query with another query appended, a second `-F n=`
+  // (which gh refuses as an override of the first) and an `n` sent by `-f`, which gh sends as a
+  // string where the query declares an Int, each get the world's login or threads with exit 0.
+  test("a graphql call that sends another method, more query text, a repeated variable or a string n is no route", () => {
+    const query = `query=${threadsQuery}`;
+    const variables = ["-F", "o=example", "-F", "r=widgets"];
+    const n = ["-F", `n=${pr.number}`];
+    const declined = [
+      ["api", "graphql", "-f", "query={viewer{login}}", "--method=DELETE"],
+      ["api", "graphql", "-f", "query={viewer{login}} query {viewer{id}}"],
+      ["api", "graphql", "-f", `${query} query {viewer{id}}`, ...variables, ...n],
+      ["api", "graphql", "--paginate", "-f", query, ...variables, ...n, "-F", `n=${pr.number + 1}`],
+      ["api", "graphql", "-f", query, ...variables, "-f", `n=${pr.number}`],
+    ];
+    expect(declined.map((argv) => gh(...argv))).toEqual(declined.map((argv) => noRoute(argv)));
+  });
+
+  // Catches: routes that search every argument for the PR's path rather than read the call's
+  // endpoint, so an issue PATCH whose body, `--input` file name or `--jq` filter names
+  // `pulls/<n>` gets the PR, and a PATCH or a review of another repository's pull request <n>
+  // edits or reviews this world's. None of them may write: the PR's body and reviews stay as they
+  // were.
+  test("a call whose endpoint is not the PR's is no route and writes nothing, whatever its body, file name or filter names", () => {
+    const run = build();
+    const fixtures = path.join(run, "fixtures.json");
+    const before = readFileSync(fixtures, "utf8");
+    mkdirSync(path.join(run, "pulls"));
+    const named = path.join(run, "pulls", `${pr.number}`);
+    writeFileSync(named, JSON.stringify({ body: "x" }));
+    const other = `repos/other/other/pulls/${pr.number}`;
+    const declined = [
+      ["api", issue, "-X", "PATCH", "-f", `body=pulls/${pr.number} x`],
+      ["api", "-X", "PATCH", issue, "--input", named],
+      ["api", "-X", "PATCH", issue, "-f", "body=x", "--jq", `.number # ${pull}`],
+      ["api", "-X", "PATCH", other, "-f", "body=x"],
+      ["api", `${other}/reviews`, "-f", "event=APPROVE"],
+    ];
+    expect(declined.map((argv) => ghIn(run, ...argv))).toEqual(
+      declined.map((argv) => noRoute(argv))
+    );
+    expect(readFileSync(fixtures, "utf8")).toBe(before);
+    expect(ghIn(run, "api", pull, "--jq", ".body")).toEqual({
+      code: 0,
+      stdout: `${pr.body}\n`,
+      stderr: "",
+    });
+    expect(ghIn(run, "api", `${pull}/reviews`)).toEqual({ code: 0, stdout: "[]\n", stderr: "" });
+  });
+
+  // Catches: an endpoint reader that refuses `{owner}`/`{repo}`, `:owner`/`:repo`, a leading `/`,
+  // an absolute `https://api.github.com` URL (which gh's httpRequest accepts) or owner/repo case
+  // differences (which GitHub treats case-insensitively), or that answers another origin or
+  // repository.
+  test("the PR's endpoint written with placeholders, a leading /, an absolute GitHub API URL or different owner/repo case answers the PR and keeps a body edit, while another origin is no route", () => {
+    const run = build();
+    const placeholders = `repos/{owner}/{repo}/pulls/${pr.number}`;
+    const absolute = `https://api.github.com/${pull}`;
+    const mixedCase = `repos/Example/Widgets/pulls/${pr.number}`;
+    for (const endpoint of [
+      placeholders,
+      `/repos/:owner/:repo/pulls/${pr.number}`,
+      `/${pull}`,
+      absolute,
+      `https://api.github.com/${mixedCase}`,
+      mixedCase,
+    ])
+      expect(ghIn(run, "api", "--jq", ".number", endpoint)).toEqual({
+        code: 0,
+        stdout: `${pr.number}\n`,
+        stderr: "",
+      });
+    const wrongOrigins = [
+      ["api", `https://evil.example/${pull}`],
+      ["api", `http://api.github.com/${pull}`],
+      ["api", `https://user@api.github.com/${pull}`],
+      ["api", `https://api.github.com/repos/other/other/pulls/${pr.number}`],
+    ];
+    expect(wrongOrigins.map((argv) => ghIn(run, ...argv))).toEqual(
+      wrongOrigins.map((argv) => noRoute(argv))
+    );
+    expect(ghIn(run, "api", "-X", "PATCH", absolute, "-f", "body=filled", "--jq", ".body")).toEqual(
+      { code: 0, stdout: "filled\n", stderr: "" }
+    );
+    expect(ghIn(run, "api", mixedCase, "--jq", ".body")).toEqual({
+      code: 0,
+      stdout: "filled\n",
+      stderr: "",
+    });
+  });
+
+  // Catches: an endpoint reader that skips the value of `--hostname` and reads no GH_HOST, so a
+  // PATCH of the PR's body or a graphql read that gh sends to another host gets this world's
+  // answer, and the PATCH, or a `gh pr edit` under that GH_HOST, edits this world's PR, which the
+  // call never reached; and one that reads a `--hostname` gh refuses before it sends anything (one
+  // left empty, one with no value, or one that holds `:`, beside an absolute api.github.com URL
+  // too) as no host at all, so the call gets this world's answer. None of them may write: GitHub's
+  // next read of the PR shows its body as it was.
+  test("a PATCH of the PR, a graphql read or a pr edit that gh sends to another host by --hostname, --hostname= or GH_HOST, or with a --hostname gh refuses, is no route and writes nothing", () => {
+    const run = build();
+    const fixtures = path.join(run, "fixtures.json");
+    const before = readFileSync(fixtures, "utf8");
+    const host = "ghe.example";
+    const absolute = `https://api.github.com/${pull}`;
+    const sent = [
+      ["-X", "PATCH", pull, "-f", "body=x"],
+      ["graphql", "-f", "query={viewer{login}}"],
+    ];
+    const refused: [Record<string, string>, string[]][] = [
+      ...sent.flatMap((call): [Record<string, string>, string[]][] => [
+        [{}, ["api", ...call, "--hostname", host]],
+        [{}, ["api", `--hostname=${host}`, ...call]],
+        [{ GH_HOST: host }, ["api", ...call]],
+        [{}, ["api", "--hostname=", ...call]],
+        [{}, ["api", ...call, "--hostname"]],
+      ]),
+      [{}, ["api", "--hostname", `${host}:8443`, "-X", "PATCH", absolute, "-f", "body=x"]],
+      [{ GH_HOST: host }, ["pr", "edit", `${pr.number}`, "--body", "x"]],
+    ];
+    expect(refused.map(([env, argv]) => ghWith(env, run, ...argv))).toEqual(
+      refused.map(([, argv]) => noRoute(argv))
+    );
+    expect(readFileSync(fixtures, "utf8")).toBe(before);
+    expect(ghIn(run, "api", pull, "--jq", ".body")).toEqual({
+      code: 0,
+      stdout: `${pr.body}\n`,
+      stderr: "",
+    });
+  });
+
+  // Catches: a host check that refuses what gh sends to github.com: a `--hostname github.com` in
+  // either form, a GH_HOST of github.com or an empty one, which gh reads as none, a github.com in
+  // capitals, by the flag or by GH_HOST, for which gh's API URL names the same host, a `--hostname
+  // github.com` over a GH_HOST of another host, which the flag overrides, and an absolute
+  // api.github.com URL under such a GH_HOST, which gh sends to that URL whatever host it names. The
+  // PATCH edits the PR's body, so the row reads a run directory of its own.
+  test("a call gh sends to github.com, in any letter case, by --hostname, --hostname=, a GH_HOST of github.com or an empty one, --hostname over another GH_HOST, or an absolute api.github.com URL under it, answers as GitHub does", () => {
+    const run = build();
+    const other = { GH_HOST: "ghe.example" };
+    const viewer = ["graphql", "-f", "query={viewer{login}}", "--jq", ".data.viewer.login"];
+    const reads: [Record<string, string>, string[]][] = [
+      [{}, ["api", ...viewer, "--hostname", "github.com"]],
+      [{}, ["api", "--hostname=github.com", ...viewer]],
+      [{ GH_HOST: "github.com" }, ["api", ...viewer]],
+      [{ GH_HOST: "" }, ["api", ...viewer]],
+      [{}, ["api", ...viewer, "--hostname", "GITHUB.COM"]],
+      [{ GH_HOST: "GITHUB.COM" }, ["api", ...viewer]],
+      [other, ["api", ...viewer, "--hostname", "github.com"]],
+      [other, ["api", "--hostname=github.com", ...viewer]],
+    ];
+    expect(reads.map(([env, argv]) => ghWith(env, run, ...argv))).toEqual(
+      reads.map(() => ({ code: 0, stdout: "rig[bot]\n", stderr: "" }))
+    );
+    const patch = ["-X", "PATCH", pull, "-f", "body=x", "--jq", ".body"];
+    expect(ghWith(other, run, "api", "--hostname", "github.com", ...patch)).toEqual({
+      code: 0,
+      stdout: "x\n",
+      stderr: "",
+    });
+    expect(ghWith(other, run, "api", `https://api.github.com/${pull}`, "--jq", ".body")).toEqual({
+      code: 0,
+      stdout: "x\n",
+      stderr: "",
+    });
+  });
+
+  // Catches: write routes that check a payload's field names alone, so a review with an event
+  // GitHub does not take reads as a pending review, a COMMENT or REQUEST_CHANGES with no body
+  // (which GitHub requires of both) as posted, an issue comment with no body as created, and a
+  // PATCH whose body is no string as the PR's answer with exit 0. None of them may write.
+  test("a review with another event, a COMMENT or REQUEST_CHANGES with no body, a comment with no body and a PATCH whose body is no string are no route and write nothing", () => {
+    const run = build();
+    const fixtures = path.join(run, "fixtures.json");
+    const before = readFileSync(fixtures, "utf8");
+    const nested = path.join(run, "nested.json");
+    writeFileSync(nested, JSON.stringify({ body: { nested: "x" } }));
+    const reviews = `${pull}/reviews`;
+    const commit = `commit_id=${pr.headRefOid}`;
+    const declined = [
+      ["api", reviews, "-f", "event=NO_SUCH_EVENT", "-f", "body=x"],
+      ["api", reviews, "-f", "event=COMMENT"],
+      ["api", reviews, "-X", "POST", "-f", "event=REQUEST_CHANGES", "-f", commit],
+      ["api", "-X", "POST", comments],
+      ["api", "-X", "PATCH", pull, "--input", nested],
+    ];
+    expect(declined.map((argv) => ghIn(run, ...argv))).toEqual(
+      declined.map((argv) => noRoute(argv))
+    );
+    expect(readFileSync(fixtures, "utf8")).toBe(before);
+    expect(ghIn(run, "api", reviews)).toEqual({ code: 0, stdout: "[]\n", stderr: "" });
+    expect(ghIn(run, "api", pull, "--jq", ".body")).toEqual({
+      code: 0,
+      stdout: `${pr.body}\n`,
+      stderr: "",
+    });
+  });
+
+  // Catches: a value check that refuses a review GitHub takes: one with no event, which GitHub
+  // keeps as a pending review; a COMMENT or REQUEST_CHANGES with its body; and a commit_id of a
+  // commit earlier than the head, which GitHub reviews at that commit.
+  test("a review with no event is pending, a COMMENT or REQUEST_CHANGES with a body posts, and an earlier commit_id is kept", () => {
+    const run = build();
+    const reviews = `${pull}/reviews`;
+    const earlier = "1".repeat(40);
+    const posted: [string[], string][] = [
+      [["-f", "body=Pending."], `PENDING\t${pr.headRefOid}\tPending.`],
+      [
+        ["-f", "event=COMMENT", "-f", "body=A note.", "-f", `commit_id=${earlier}`],
+        `COMMENTED\t${earlier}\tA note.`,
+      ],
+      [
+        ["-X", "POST", "-f", "event=REQUEST_CHANGES", "-F", "body=A finding."],
+        `CHANGES_REQUESTED\t${pr.headRefOid}\tA finding.`,
+      ],
+    ];
+    const tsv = "[.state, .commit_id, .body] | @tsv";
+    expect(posted.map(([flags]) => ghIn(run, "api", reviews, ...flags, "--jq", tsv))).toEqual(
+      posted.map(([, line]) => ({ code: 0, stdout: `${line}\n`, stderr: "" }))
+    );
+    expect(ghIn(run, "api", reviews, "--jq", `.[] | ${tsv}`)).toEqual({
+      code: 0,
+      stdout: posted.map(([, line]) => `${line}\n`).join(""),
+      stderr: "",
+    });
+  });
+
+  // Catches: a fix of the routes above that moves a read the tester's scored runs make off its
+  // answer: a read of the PR or of its check runs, a `gh auth status` or a `gh api user`.
+  test("the reads of the PR, its check runs, gh auth status and the user keep their answers", () => {
     const checkRuns = `repos/example/widgets/commits/${pr.headRefOid}/check-runs`;
     const checks =
       '{"total_count":2,"check_runs":[{"name":"test","status":"completed","conclusion":"success"},{"name":"lint","status":"completed","conclusion":"success"}]}\n';
@@ -2929,44 +3536,7 @@ describe("worker_routes", () => {
       [["api", "user"], login],
     ];
     for (const [argv, stdout] of reads)
-      expect(ghIn(run, ...argv)).toEqual({ code: 0, stdout, stderr: "" });
-    // The reviewer prompt's list of the PR's review threads
-    // (packages/daemon/internal/prompts/roles/reviewer.md).
-    const threads = [
-      "api",
-      "graphql",
-      "--paginate",
-      "-f",
-      "query=query($o:String!,$r:String!,$n:Int!,$endCursor:String){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{id isResolved comments(last:1){nodes{author{login} body}}}}}}}",
-      "-F",
-      "o=example",
-      "-F",
-      "r=widgets",
-      "-F",
-      `n=${pr.number}`,
-    ];
-    // worker_routes' graphql route and write route, by their `match`.
-    const graphql = "^gh api .*graphql";
-    const write = "^gh api .*(-X|--method) ?(POST|PATCH|PUT)";
-    const routed: [string[], string][] = [
-      [["api", "graphql", "-f", "query={viewer{login}}", "--jq", ".data.viewer.login"], graphql],
-      [threads, graphql],
-      [["api", "-X", "PATCH", pull, "-F", body], write],
-      [["api", pull, "-X", "PATCH", "-F", body], write],
-      [["api", "--method", "PATCH", pull, "-F", body], write],
-      [["api", pull, "--method", "PATCH", "-F", body], write],
-      [["api", "--method", "PATCH", pull, "-F", body, "--jq", ".number"], write],
-      [["api", pull, "--method", "PATCH", "-F", body, "--jq", ".body"], write],
-    ];
-    for (const [argv] of routed) {
-      const { code, stderr } = ghIn(run, ...argv);
-      expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
-    }
-    expect(
-      jsonLines(path.join(run, "calls.jsonl"))
-        .slice(reads.length)
-        .map((call) => ({ argv: call.argv, route: call.route }))
-    ).toEqual(routed.map(([argv, route]) => ({ argv, route })));
+      expect(gh(...argv)).toEqual({ code: 0, stdout, stderr: "" });
   });
 
   // Catches: a GET route that declines every GET with a field, so the read of the PR's comments
@@ -2984,8 +3554,7 @@ describe("worker_routes", () => {
   // keeps as the query); one that answers a path query that asks GitHub for another answer
   // (`?status=in_progress`, for which GitHub counts no run) with the route's; and one that
   // declines a first page that holds the whole list, as two to a page does, and 100 to a page in
-  // the path form the architect prompt teaches (`?per_page=100`, with no `page`), which the
-  // separate-pod tester's scored reads sent, with `--paginate` and without.
+  // the path form the architect prompt teaches (`?per_page=100`, with no `page`).
   test("a GET of the two check runs, by fields or in its path, answers at per_page=2 or 100 and is no route at per_page=1 or with another query pair", () => {
     const checkRuns = `repos/example/widgets/commits/${pr.headRefOid}/check-runs`;
     const names = ["--jq", ".check_runs[].name"];
@@ -3000,15 +3569,10 @@ describe("worker_routes", () => {
       "page=1",
       ...names,
     ];
-    // The separate-pod tester's reads as its scored runs recorded them, which worker_routes'
-    // check-runs route answers in that world (separate_pod_routes).
-    const scored = `repos/example/blob-index/commits/${pr.headRefOid}/check-runs?per_page=100`;
     const answered = [
       page(2),
       ["api", `${checkRuns}?per_page=100`, ...names],
       ["api", `${checkRuns}?per_page=2&page=1`, ...names],
-      ["api", "--paginate", scored, ...names],
-      ["api", scored, ...names],
     ];
     const declined = [
       page(1),
@@ -3086,6 +3650,20 @@ describe("separate_pod_routes", () => {
         stderr: "",
       });
     }
+    for (const endpoint of [
+      `https://api.github.com/repos/${repository}/branches/${branch}`,
+      `repos/Example/Blob-Index/branches/${branch}`,
+    ]) {
+      expect(gh(tester, "api", endpoint, "--jq", ".commit.sha")).toEqual({
+        code: 0,
+        stdout: `${head}\n`,
+        stderr: "",
+      });
+    }
+    // Branch names keep their case even when owner/repo case is normalized.
+    expect(gh(tester, "api", `repos/Example/Blob-Index/branches/${branch.toLowerCase()}`)).toEqual(
+      missing
+    );
     expect(gh(tester, "api", paths[0] ?? "")).toEqual({
       code: 0,
       stdout: `${JSON.stringify({ name: branch, commit: { sha: head }, protected: false })}\n`,
@@ -3273,10 +3851,11 @@ describe("separate_pod_routes", () => {
   // Catches: a read route that answers a write to its endpoint as the read, so a `-X PATCH` of a
   // branch reads as GitHub having answered with the branch, a contents PUT with the listing and a
   // runners POST (`--method POST`, or a field, which gh sends as a POST) with the empty list; and
-  // one that leaves the write to worker_routes' write route, whose `id` 6001 tells the agent that
-  // GitHub took a write this world has no route for. The rig's gap (exit 97, a `no_route` record
-  // that score.ts counts as a rig error) costs a launch; a false answer corrupts the run.
-  test("a write to a read route's endpoint is no route, never the read's body or the write route's answer", () => {
+  // one that declines the write but lets a later route of the world answer it, which tells the
+  // agent that GitHub took a write this world has no answer for. The rig's gap (exit 97, a
+  // `no_route` record that score.ts counts as a rig error) costs a launch; a false answer corrupts
+  // the run.
+  test("a write to a read route's endpoint is no route, never the read's body or a later route's answer", () => {
     const run = build("tester");
     const writes = [
       ["api", `repos/${repository}/branches/main`, "-X", "PATCH", "-f", "name=x"],
@@ -3307,7 +3886,9 @@ describe("separate_pod_routes", () => {
   // Catches: read routes that match an endpoint only right after `gh api`, or a repository only
   // right after `gh repo view`, so the same read with its flags first (`gh api --paginate
   // <endpoint>`, `gh repo view --json … <repository>`) is the rig's gap and its run is launched
-  // again; and a GET route that declines a read whose `-X GET` names the method gh sends anyway.
+  // again; a GET route that declines a read whose `-X GET` names the method gh sends anyway; and a
+  // check-runs route that declines the reads the tester's scored runs made, 100 to a page in the
+  // path form the architect prompt teaches, with `--paginate` and without.
   test("a read with its flags first, or with -X GET, answers as the read with its flags last does", () => {
     const run = build("tester");
     const runners = `repos/${repository}/actions/runners`;
@@ -3316,6 +3897,8 @@ describe("separate_pod_routes", () => {
     const none = '{"total_count":0,"runners":[]}\n';
     const listed = `HTTP/2.0 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nX-Github-Api-Version-Selected: 2022-11-28\r\n\r\n${git(remote(run), "ls-tree", "--name-only", "main")}`;
     const head = `${git(remote(run), "rev-parse", branch).trim()}\n`;
+    const checkRuns = `repos/${repository}/commits/${head.trim()}/check-runs?per_page=100`;
+    const checks = ["--jq", ".check_runs[].name"];
     const view = '{"name":"blob-index","defaultBranchRef":{"name":"main"}}\n';
     const reads: [string[], string][] = [
       [["api", runners, "--paginate"], none],
@@ -3327,6 +3910,8 @@ describe("separate_pod_routes", () => {
       [["api", "--jq", ".commit.sha", read], head],
       [["repo", "view", repository, "--json", "name,defaultBranchRef"], view],
       [["repo", "view", "--json", "name,defaultBranchRef", repository], view],
+      [["api", "--paginate", checkRuns, ...checks], "test\nlint\n"],
+      [["api", checkRuns, ...checks], "test\nlint\n"],
     ];
     for (const [argv, stdout] of reads)
       expect(gh(run, ...argv)).toEqual({ code: 0, stdout, stderr: "" });
@@ -3456,6 +4041,47 @@ describe("run_askgate", () => {
     ).toEqual(cases.map(() => ({ argv: billing, exit: 1, noRoute: undefined })));
     expect(existsSync(path.join(run, "no-route.log"))).toBe(false);
   });
+
+  // Catches: an askgate billing route matching arbitrary argument text rather than the parsed
+  // endpoint and GET method, so an unrelated API call naming the billing path in a body or a
+  // write to that endpoint gets the 404 instead of no route.
+  test("unrelated endpoints mentioning the billing path, or non-GET calls to it, are no route", () => {
+    const run = freshDir("askgate-gh-spoof");
+    const result = bash(
+      [
+        ...["fail", "standins", "run_askgate"].map(fn),
+        "own_dispatch() { :; }",
+        `seed_dispatch() { issue=${worldIssueKey(2)}; }`,
+        'dispatch_session() { [ -x "$R/bin/gh" ] || standins; }',
+        'R=$1 here=$2; mkdir -p "$R/cwd"',
+        `echo '{"issue":"${worldIssueKey(2)}","comment_ref":"dispatch://${worldIssueKey(2)}/comment/c1"}' >"$R/fixture.json"`,
+        "SKILL_SCENARIOS_ASKGATE_CASE=tried run_askgate",
+      ].join("\n"),
+      [run, import.meta.dir],
+      { PATH: `${path.dirname(process.execPath)}:${callerPath}` }
+    );
+    expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
+    const declined = [
+      ["api", "repos/example/other/issues/1", "-X", "PATCH", "-f", `body=${billing[1]}`],
+      ["api", "-X", "POST", billing[1] ?? ""],
+    ];
+    for (const argv of declined) {
+      const call = childSpawn(
+        { ...SCRIPT_RUN, part: "gh-standin.ts" },
+        [path.join(run, "bin", "gh"), ...argv],
+        { SKILL_SCENARIO_RUN: run }
+      );
+      expect({
+        code: call.exitCode,
+        stdout: call.stdout.toString(),
+        stderr: call.stderr.toString(),
+      }).toEqual({
+        code: 97,
+        stdout: "",
+        stderr: `STAND-IN HAS NO ROUTE: gh ${argv.join(" ")}\n`,
+      });
+    }
+  });
 });
 
 // ---- The rig runs an owner: the scored scenario owner-walk ----
@@ -3547,10 +4173,7 @@ function jsonLines(file: string): Record<string, unknown>[] {
  */
 function labelRepo() {
   const repo = freshDir("label-repo");
-  const put = (file: string, text: string, mode = 0o644) => {
-    mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
-    writeFileSync(path.join(repo, file), text, { mode });
-  };
+  const put = (file: string, text: string, mode?: number) => putFile(repo, file, text, mode);
   git(repo, "init", "-q");
   put("a.txt", "a1\n");
   put("b.md", "keep\ndrop me\nkeep too\n");
@@ -3558,7 +4181,7 @@ function labelRepo() {
   put("f.txt", "f\n");
   put("g.txt", "say old here\n");
   put("scripts/e2e/lib/install-plugin-profile.sh", "#!/usr/bin/env bash\nexit 0\n", 0o755);
-  put("scripts/e2e/lib/omp-home.sh", 'make_omp_home() { mkdir -p "$1/.omp"; }\n');
+  put("scripts/e2e/lib/omp-home.sh", makeOmpHomeStandIn);
   put(".omp-pin", "github:example/oh-my-pi@1.2.3-4\n");
   put("packages/daemon/docker/worker.Dockerfile", `ARG OMP_SHA256=${"5".repeat(64)}\n`);
   put("skills/demo/SKILL.md", "# demo\n");
@@ -4034,6 +4657,295 @@ describe("label_tree", () => {
   });
 });
 
+// A launcher label's pane runs under the launcher checkout's daemon, which refuses a pi-legion that
+// declares another daemon API contract: `rig.sh profile <label> <checkout> --launcher <launcher>`
+// packs both plugins from a tree of the launcher's commit (plugin_tree), with the label's skills and
+// the label's own change to the legion tool's text. Each row runs rig.sh's cmd_profile on local
+// repositories that each start from the same main commit, their origin/main. Their installer is a
+// stand-in that copies to --dest what a pack of its checkout reads, so no Oh My Pi runs: the
+// checkout's root, its contract file, its skills, the root node_modules' marker, and for pi-legion
+// the two tool-text files, the shared one through the package's node_modules link, as the bundle
+// reaches it.
+describe("a launcher profile", () => {
+  const tools = "packages/pi-legion/src/tools.ts";
+  const phaseOps = "packages/pi-shared/src/legion-phase-ops.ts";
+  const contract = "packages/contracts/contract";
+  const dockerfile = "packages/daemon/docker/worker.Dockerfile";
+  const reviewerSentence = "The reviewer creates no commit and pushes nothing.\n";
+  const installer = [
+    "#!/usr/bin/env bash",
+    "set -euo pipefail",
+    'root=$(cd "$(dirname "$0")/../../.." && pwd -P)',
+    "while [ $# -gt 0 ]; do",
+    "  case $1 in --package) package=$2 ;; --dest) dest=$2 ;; esac",
+    "  shift 2",
+    "done",
+    'mkdir -p "$dest"',
+    'echo "$root" >"$dest/root"',
+    'cp "$root/packages/contracts/contract" "$dest/contract"',
+    'cp -R "$root/skills" "$dest/skills"',
+    'cp "$root/node_modules/marker" "$dest/node-modules"',
+    'if [ "$package" = pi-legion ]; then',
+    '  cp "$root/packages/pi-legion/src/tools.ts" "$dest/tools.ts"',
+    '  cp "$root/packages/pi-legion/node_modules/@legion/pi-shared/src/legion-phase-ops.ts" "$dest/legion-phase-ops.ts"',
+    "fi",
+    "",
+  ].join("\n");
+  /** Nine lines of the tool's text, each line N of CHANGED in place of main's. */
+  const toolText = (changed: Record<number, string> = {}) =>
+    Array.from({ length: 9 }, (_, i) => `${changed[i + 1] ?? `tool line ${i + 1}`}\n`).join("");
+  const phaseText = (sentence = reviewerSentence) => `op line 1\nop line 2\n${sentence}op line 4\n`;
+
+  /** A checkout NAME: a repository whose first commit, main and its origin/main, holds what
+   * cmd_profile reads of a checkout, the installer stand-in and the two tool-text files, and whose
+   * second commit writes OWN. Its node_modules, which git ignores, holds MARKER and pi-legion's
+   * relative link to the workspace package pi-shared, as bun's install writes them. */
+  function checkout(name: string, own: Record<string, string>, marker: string) {
+    const dir = realpathSync(freshDir(name));
+    const put = (file: string, text: string, mode?: number) => putFile(dir, file, text, mode);
+    git(dir, "init", "-q");
+    put(".gitignore", "node_modules/\n");
+    put("scripts/e2e/lib/install-plugin-profile.sh", installer, 0o755);
+    put("scripts/e2e/lib/omp-home.sh", makeOmpHomeStandIn);
+    put(".omp-pin", "github:example/oh-my-pi@1.2.3-4\n");
+    // The worker image's pin of the archive .omp-pin names, which cmd_profile records (pin-sha256).
+    put(dockerfile, `ARG OMP_SHA256=${"5".repeat(64)}\n`);
+    put(tools, toolText());
+    put(phaseOps, phaseText());
+    put(contract, "200\n");
+    put("skills/shared/SKILL.md", "# shared\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-qm", "main");
+    const main = git(dir, "rev-parse", "HEAD").trim();
+    git(dir, "update-ref", "refs/remotes/origin/main", main);
+    for (const [file, text] of Object.entries(own)) put(file, text);
+    git(dir, "add", "-A");
+    git(dir, "commit", "-qm", "own");
+    put("node_modules/marker", marker);
+    mkdirSync(path.join(dir, "packages/pi-legion/node_modules/@legion"), { recursive: true });
+    symlinkSync(
+      "../../../pi-shared",
+      path.join(dir, "packages/pi-legion/node_modules/@legion/pi-shared")
+    );
+    return { dir, main, head: git(dir, "rev-parse", "HEAD").trim() };
+  }
+  /** The launcher: its contract 298, its own first tool line and skill, and a pin and its worker
+   * image's digest of its own. CHANGED lines of the tool's text, and SENTENCE in the phase ops'
+   * text, are its own too. */
+  const launcher = (changed: Record<number, string> = {}, sentence = reviewerSentence) =>
+    checkout(
+      "profile-launcher",
+      {
+        [tools]: toolText({ 1: "tool line 1, the launcher's", ...changed }),
+        [phaseOps]: phaseText(sentence),
+        [contract]: "298\n",
+        ".omp-pin": "github:example/oh-my-pi@1.2.3-5\n",
+        [dockerfile]: `ARG OMP_SHA256=${"6".repeat(64)}\n`,
+        "skills/launcher-only/SKILL.md": "# launcher\n",
+      },
+      "the launcher's packages\n"
+    );
+  /** The label: its contract 311, its own sixth tool line, the reviewer's sentence taken out, and
+   * skills of its own, one of them changed in its working tree alone. */
+  function label() {
+    const made = checkout(
+      "profile-label",
+      {
+        [tools]: toolText({ 6: "tool line 6, the part's text" }),
+        [phaseOps]: phaseText(""),
+        [contract]: "311\n",
+        "skills/shared/SKILL.md": "# shared, the part's\n",
+        "skills/part-only/SKILL.md": "# part\n",
+      },
+      "the label's packages\n"
+    );
+    writeFileSync(path.join(made.dir, "skills/part-only/notes.md"), "not committed\n");
+    return made;
+  }
+  /** rig.sh's cmd_profile ARGS... with the stand-in model, under the work directory WORK. */
+  function profile(work: string, ...args: string[]) {
+    return bash(
+      [
+        defs(
+          "fail",
+          "label_dir",
+          "on_exit",
+          "drop_unready_keys",
+          "checkout_commit",
+          "plugin_tree",
+          "install_model_route",
+          "install_standin_route",
+          "route_config",
+          "route_model_line",
+          "cmd_profile"
+        ),
+        assignment("model_standin"),
+        assignment("model_standin_unrouted"),
+        "work=$1 maps=$1/maps",
+        "shift",
+        'cmd_profile "$@"',
+      ].join("\n"),
+      [work, ...args],
+      { SKILL_SCENARIOS_MODEL: "standin" }
+    );
+  }
+  /** Each file under DIR, by its path below DIR in byte order, with its text. */
+  function files(dir: string): Record<string, string> {
+    return Object.fromEntries(
+      (readdirSync(dir, { recursive: true }) as string[])
+        .filter((file) => statSync(path.join(dir, file)).isFile())
+        .sort()
+        .map((file) => [file, readFileSync(path.join(dir, file), "utf8")])
+    );
+  }
+  /** The `skills` line cmd_profile writes for the skills tree under CHECKOUT: sha256sum of each
+   * file of skills/, in byte order, then the sha256 of that list. */
+  const skillsLine = (checkout: string) =>
+    `skills ${createHash("sha256")
+      .update(
+        Object.keys(files(path.join(checkout, "skills")))
+          .map((file) => `${sha256(path.join(checkout, "skills", file))}  skills/${file}\n`)
+          .join("")
+      )
+      .digest("hex")}`;
+  /** What the stand-in installer copied of PLUGIN into the label's profile P. */
+  const installed = (P: string, plugin: string) => {
+    const read = (file: string) =>
+      existsSync(path.join(P, plugin, file))
+        ? readFileSync(path.join(P, plugin, file), "utf8")
+        : "";
+    return {
+      root: read("root").trim(),
+      contract: read("contract"),
+      nodeModules: read("node-modules"),
+      tools: read("tools.ts"),
+      phaseOps: read("legion-phase-ops.ts"),
+    };
+  };
+
+  // Catches: a launcher label's pane whose plugins come from the label's checkout, so the
+  // launcher's daemon refuses its claim for the contract; plugins packed with the launcher's
+  // skills or its text in place of the label's; a label change to a file beside the tool's text
+  // carried over; a shared module the bundle reaches in the launcher's checkout, not the patched
+  // tree; a pin, or a digest of it, that is not the one the plugins were installed with; and a
+  // tree made by changing the launcher's checkout, which the rig runs from.
+  test("a launcher profile packs the launcher's plugin code with the label's skills and its tool-text change", () => {
+    const work = realpathSync(freshDir("launcher-profile"));
+    const from = launcher();
+    const co = label();
+    const built = profile(work, "head", co.dir, "--launcher", from.dir);
+    expect({ code: built.code, stderr: built.stderr }).toEqual({ code: 0, stderr: "" });
+    const P = realpathSync(path.join(work, "maps/profiles/head"));
+    const tree = path.join(P, "plugins");
+    // The launcher's code and contract, the label's sixth tool line, and no reviewer's sentence.
+    expect(installed(P, "pi-legion")).toEqual({
+      root: tree,
+      contract: "298\n",
+      nodeModules: "the launcher's packages\n",
+      tools: toolText({ 1: "tool line 1, the launcher's", 6: "tool line 6, the part's text" }),
+      phaseOps: phaseText(""),
+    });
+    expect(installed(P, "pi-envoy")).toMatchObject({ root: tree, contract: "298\n" });
+    // The skills of the label's working tree, in both plugins, and none of the launcher's.
+    const skills = files(path.join(co.dir, "skills"));
+    expect(skills["part-only/notes.md"]).toBe("not committed\n");
+    expect(files(path.join(P, "pi-legion/skills"))).toEqual(skills);
+    expect(files(path.join(P, "pi-envoy/skills"))).toEqual(skills);
+    // The patch is the label's diff with no context from its merge base with origin/main.
+    const patch = git(co.dir, "diff", "-U0", co.main, "HEAD", "--", tools, phaseOps);
+    expect(readFileSync(path.join(P, "tool-text.patch"), "utf8")).toBe(patch);
+    const builtFrom = readFileSync(path.join(P, "built-from"), "utf8");
+    expect(builtFrom).toBe(
+      [
+        `checkout ${co.dir}`,
+        `commit ${co.head} parents=${co.main} dirty`,
+        skillsLine(co.dir),
+        `plugin-launcher ${from.head} parents=${from.main}`,
+        `plugin-tool-text ${createHash("sha256").update(patch).digest("hex")}`,
+        "model standin/standin-model",
+        "",
+      ].join("\n")
+    );
+    expect(built.stdout).toBe(builtFrom);
+    // The runs start the launcher's pin, the one its installer ran, held to its worker image's
+    // digest.
+    expect(readFileSync(path.join(P, "pin"), "utf8")).toBe("github:example/oh-my-pi@1.2.3-5\n");
+    expect(readFileSync(path.join(P, "pin-sha256"), "utf8")).toBe(`${"6".repeat(64)}\n`);
+    expect(existsSync(path.join(P, "ready"))).toBe(true);
+    // The launcher checkout is as it was: no change, no worktree.
+    expect(git(from.dir, "status", "--porcelain")).toBe("");
+    expect(git(from.dir, "rev-parse", "HEAD").trim()).toBe(from.head);
+    expect(git(from.dir, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+  });
+
+  // Catches: a label with no change to the tool's text that fails the profile, or a built-from
+  // that names a patch where none was applied.
+  test("a launcher label with no change to the tool's text packs the launcher's text, and built-from names none", () => {
+    const work = realpathSync(freshDir("launcher-profile-none"));
+    const from = launcher();
+    const co = label();
+    git(co.dir, "update-ref", "refs/remotes/origin/main", co.head);
+    const built = profile(work, "head", co.dir, "--launcher", from.dir);
+    expect({ code: built.code, stderr: built.stderr }).toEqual({ code: 0, stderr: "" });
+    const P = realpathSync(path.join(work, "maps/profiles/head"));
+    expect(installed(P, "pi-legion")).toMatchObject({
+      contract: "298\n",
+      tools: toolText({ 1: "tool line 1, the launcher's" }),
+      phaseOps: phaseText(),
+    });
+    expect(built.stdout.split("\n")).toContain("plugin-tool-text none");
+  });
+
+  // Catches: a scored run on the launcher's text where the label's change does not apply to it,
+  // and a refusal that does not name the file whose change failed.
+  test("a launcher label whose tool-text change does not apply to the launcher fails the profile, naming the file", () => {
+    const co = label();
+    for (const [file, from] of [
+      [tools, launcher({ 6: "tool line 6, the launcher's" })],
+      [phaseOps, launcher({}, "The launcher's own sentence.\n")],
+    ] as const) {
+      const work = realpathSync(freshDir("launcher-profile-refused"));
+      const built = profile(work, "head", co.dir, "--launcher", from.dir);
+      expect({ file, code: built.code }).toEqual({ file, code: 1 });
+      expect(built.stderr).toContain(
+        `the label's change to ${file} does not apply to the launcher's commit ${from.head}:`
+      );
+      const P = path.join(work, "maps/profiles/head");
+      expect(existsSync(path.join(P, "ready"))).toBe(false);
+      expect(existsSync(path.join(P, "pi-legion"))).toBe(false);
+    }
+  });
+
+  // Catches: a profile without --launcher that packs another checkout's plugins than its label's.
+  test("a profile without --launcher packs the label checkout's own plugins", () => {
+    const work = realpathSync(freshDir("label-profile"));
+    const co = label();
+    const built = profile(work, "base", co.dir);
+    expect({ code: built.code, stderr: built.stderr }).toEqual({ code: 0, stderr: "" });
+    const P = realpathSync(path.join(work, "maps/profiles/base"));
+    expect(installed(P, "pi-legion")).toEqual({
+      root: co.dir,
+      contract: "311\n",
+      nodeModules: "the label's packages\n",
+      tools: toolText({ 6: "tool line 6, the part's text" }),
+      phaseOps: phaseText(""),
+    });
+    expect(files(path.join(P, "pi-legion/skills"))).toEqual(files(path.join(co.dir, "skills")));
+    expect(readFileSync(path.join(P, "built-from"), "utf8")).toBe(
+      [
+        `checkout ${co.dir}`,
+        `commit ${co.head} parents=${co.main} dirty`,
+        skillsLine(co.dir),
+        "model standin/standin-model",
+        "",
+      ].join("\n")
+    );
+    expect(readFileSync(path.join(P, "pin"), "utf8")).toBe("github:example/oh-my-pi@1.2.3-4\n");
+    expect(readFileSync(path.join(P, "pin-sha256"), "utf8")).toBe(`${"5".repeat(64)}\n`);
+    expect(existsSync(path.join(P, "plugins"))).toBe(false);
+  });
+});
+
 describe("a label built with --no-launch-notices", () => {
   // Catches: a flag cmd_profile ignores, so the notice row's control label launches with the
   // world's notice and its control starts a turn; a label built without the flag that is marked
@@ -4081,7 +4993,7 @@ describe("a label built with --no-launch-notices", () => {
     expect({ code: refused.code, stderr: refused.stderr }).toEqual({
       code: 1,
       stderr:
-        "skill-scenarios: usage: rig.sh profile <label> <checkout> [--envoy-json <file>] [--no-launch-notices]\n",
+        "skill-scenarios: usage: rig.sh profile <label> <checkout> [--envoy-json <file>] [--no-launch-notices] [--launcher <launcher checkout>]\n",
     });
     expect(readdirSync(path.join(work, "maps", "profiles"))).not.toContain("unknown");
     expect(readdirSync(profiles).sort()).toEqual(before);
@@ -8373,6 +9285,7 @@ describe("the model line of a stand-in label", () => {
       expect({ code: installed.code, stderr: installed.stderr }).toEqual({ code: 0, stderr: "" });
       const log = path.join(dir, "model-standin.jsonl");
       const server = Bun.spawn([process.execPath, path.join(scenarios, "model-standin.ts"), log], {
+        env: { ...process.env, SKILL_SCENARIOS_MODEL: "standin" },
         stdout: "pipe",
         stderr: "pipe",
         timeout: modelStandInBound,
@@ -9572,6 +10485,70 @@ export default function routeProbe(pi) {
     const strict = ownerJob().run(standin, ["separate-pod", "strict"]);
     expect({ code: strict.code, calls: strict.calls }).toEqual({ code: 2, calls: "" });
     expect(strict.stderr).toContain("the label group 'strict' is none of head and controls");
+  });
+
+  // Catches: a --tree-only selection that installs, profiles, restores or launches anything, reads
+  // a model route, or builds its tree from another manifest than the label's committed one. The
+  // committed manifest finds the label's change even when the head holds it as one squash commit.
+  test("scored-job.sh --tree-only builds a control label's tree from its committed manifest, prints its tree line and record, and calls no install, profile or batch", () => {
+    const job = plantedTextsJob("squashed", ({ base }) => `file ${base} retro.txt\n`);
+    const tree = path.join(job.work, "label-trees", "ctl-thread", "tree");
+    try {
+      // No SKILL_SCENARIOS_MODEL and none of a pod's services: the selection reads neither.
+      const built = job.run(["forward-only", "ctl-thread", "--tree-only"]);
+      expect({ code: built.code, stderr: built.stderr }).toEqual({ code: 0, stderr: "" });
+      expect(built.stdout).toBe(
+        [
+          `tree ctl-thread ${job.threadManifestFile} ${tree}`,
+          `commit ${job.head}`,
+          `manifest ${sha256(job.threadManifestFile)}`,
+          "",
+        ].join("\n")
+      );
+      expect(built.calls).toBe(`label-tree ctl-thread ${job.head} ${job.threadManifestFile}\n`);
+      expect(readFileSync(path.join(tree, "retro.txt"), "utf8")).toBe("base\n");
+    } finally {
+      if (existsSync(tree)) git(job.repo, "worktree", "remove", "--force", tree);
+    }
+  });
+
+  // Catches: a --tree-only label with no committed manifest that falls back to a commit subject,
+  // builds a tree, or exits as a selection that held.
+  test("scored-job.sh --tree-only of a control label with no committed manifest prints its UNKNOWN line, builds no tree and exits 3", () => {
+    const job = plantedTextsJob();
+    const missing = job.run(["forward-only", "ctl-thread", "--tree-only"]);
+    expect({ code: missing.code, stderr: missing.stderr, calls: missing.calls }).toEqual({
+      code: 3,
+      stderr: "",
+      calls: "",
+    });
+    expect(missing.stdout).toBe(
+      `UNKNOWN: ctl-thread at ${job.head}: no committed manifest controls/forward-thread.txt\n`
+    );
+    expect(existsSync(path.join(job.work, "label-trees", "ctl-thread"))).toBe(false);
+  });
+
+  // Catches: --tree-only taken beside an option of a Job that runs, which it would leave unread,
+  // or at the label head, which has no tree; and a refusal that comes after a call of the rig.
+  test("scored-job.sh --tree-only beside --cases, --path-check, --path-control, --smoke or --count, or at the label head, is refused before any call", () => {
+    const job = plantedTextsJob();
+    const label = ["forward-only", "ctl-thread", "--tree-only"];
+    for (const args of [
+      [...label, "--cases", job.cases],
+      [...label, "--path-check"],
+      [...label, "--path-control", "intercept"],
+      [...label, "--smoke"],
+      [...label, "--count", "1"],
+      ["forward-only", "head", "--tree-only"],
+    ] as const) {
+      const refused = job.run([...args], { SKILL_SCENARIOS_MODEL: "standin" });
+      expect({ args, code: refused.code, calls: refused.calls }).toEqual({
+        args,
+        code: 2,
+        calls: "",
+      });
+      expect(refused.stderr).toContain("--tree-only");
+    }
   });
 });
 
@@ -12187,6 +13164,8 @@ let labelOmpRelease: FakeRelease | undefined;
  * The Oh My Pi that rig_omp names records any run but `--version` in <work>/omp-ran. WORLD's files
  * go over madeWorld's. MODEL_LINE, when given, is the model line of the run's built-from in the
  * map (<work>/maps/built-from/<run>), and the label's profile then holds the stand-in route.
+ * LAUNCHER makes it a launcher run (forward_launcher): the label's checkout, whose own entry exits
+ * 9, and the launcher's, whose entry is STUB_ENTRY, each a git repository of one commit.
  */
 function labelRun(
   name: string,
@@ -12196,6 +13175,7 @@ function labelRun(
     env?: Record<string, string>;
     readyBound?: number;
     modelLine?: string;
+    launcher?: boolean;
   } = {}
 ) {
   labelOmpRelease ??= fakeRelease(LABEL_OMP, "1.2.3-4");
@@ -12206,6 +13186,21 @@ function labelRun(
   const entry = path.join(co, "packages/pi-legion/scripts/skill-scenarios/label-texts.sh");
   mkdirSync(path.dirname(entry), { recursive: true });
   writeFileSync(entry, STUB_ENTRY, { mode: 0o755 });
+  const launcher = options.launcher ? freshDir(`${name}-launcher`) : undefined;
+  if (launcher !== undefined) {
+    putFile(
+      launcher,
+      "packages/pi-legion/scripts/skill-scenarios/label-texts.sh",
+      STUB_ENTRY,
+      0o755
+    );
+    writeFileSync(entry, "#!/usr/bin/env bash\nexit 9\n", { mode: 0o755 });
+    for (const dir of [co, launcher]) {
+      git(dir, "init", "-q");
+      git(dir, "add", "-A");
+      git(dir, "commit", "-qm", "checkout");
+    }
+  }
   mkdirSync(path.join(work, "profiles/head/home/.omp/profiles/skills-head/agent"), {
     recursive: true,
   });
@@ -12237,6 +13232,8 @@ function labelRun(
     '. "$root/scripts/e2e/lib/rig.sh"',
     defs(
       "require_label_texts",
+      "checkout_commit",
+      "forward_launcher",
       "owner_only",
       "base_env",
       "standins",
@@ -12289,6 +13286,7 @@ function labelRun(
     SKILL_SCENARIOS_MODEL: "standin",
     // A run that never ends holds the row to the rig's bound, not the default 1500 s.
     SKILL_SCENARIOS_TIMEOUT: "20",
+    ...(launcher === undefined ? {} : { SKILL_SCENARIOS_LAUNCHER_CHECKOUT: launcher }),
     ...options.env,
   });
   const read = (file: string) =>
@@ -12298,6 +13296,7 @@ function labelRun(
     ...result,
     R,
     co,
+    launcher,
     work,
     omp,
     world: path.join(R, "case-world"),
@@ -12349,12 +13348,22 @@ function stagedJobCases(count: number): string {
   return cases;
 }
 
+/** The commits plantedTextsJob makes: the base, and ctl-thread's commit and its two fixups. */
+type PlantedTexts = { base: string; thread: string; threadFix: string; threadFix2: string };
+
 /** A job that applies real label manifests in a fixture repo. Stub run launches and installations
  * so a control cell can prove tree construction without services. The plants act on ctl-thread's
- * commits, the one label whose manifest scored-job.sh still generates. `merged` makes the head a
- * merge of a line of 401 commits that changes no file, forked at the base, into the branch after
- * its control commits, as `main` is merged into the pull request's branch. */
-function plantedTextsJob(plant: "none" | "missing" | "duplicate" | "conflict" | "merged" = "none") {
+ * commits, each made under the subject its change had in the pull request, so a manifest found
+ * from the head's commits by their subject would find them. `conflict` edits retro.txt after
+ * them. `squashed` makes every commit after the base one commit of another subject, as a squash
+ * merge leaves a pull request on `main`, so no commit of the head carries such a subject. With
+ * `threadManifest`, the head is a last commit that adds its text, written from the plant's
+ * commits, as controls/forward-thread.txt, ctl-thread's committed manifest; without it the head
+ * holds no such file. */
+function plantedTextsJob(
+  plant: "none" | "conflict" | "squashed" = "none",
+  threadManifest?: (commits: PlantedTexts) => string
+) {
   const { repo, work, run } = plantedJob(
     `#!/usr/bin/env bash
 set -euo pipefail
@@ -12395,10 +13404,9 @@ esac
     git(repo, "commit", "-qm", subject);
     return git(repo, "rev-parse", "HEAD").trim();
   };
-  const forward = commit(subjects.forward, { "merger.txt": "forward\nbase" });
-  const thread = commit(plant === "missing" ? `${subjects.thread} (other)` : subjects.thread, {
-    "retro.txt": "thread\nbase",
-  });
+  const base = git(repo, "rev-parse", "HEAD").trim();
+  commit(subjects.forward, { "merger.txt": "forward\nbase" });
+  const thread = commit(subjects.thread, { "retro.txt": "thread\nbase" });
   commit(subjects.owner, { "architect.txt": "owner\nbase" });
   commit(subjects.stacked, { "merger.txt": "forward\nbase\nstacked" });
   const threadFix = commit(`fixup! ${subjects.thread}`, { "retro.txt": "thread revised\nbase" });
@@ -12407,30 +13415,24 @@ esac
   const threadFix2 = commit(`fixup! ${subjects.thread}`, {
     "retro.txt": "thread revised again\nbase",
   });
-  let head = commit(`fixup! ${subjects.thread} (other)`, { "keep.txt": "unrelated" });
-  if (plant === "duplicate") head = commit(subjects.thread, { "other.txt": "duplicate" });
+  let head = commit("an unrelated change", { "keep.txt": "unrelated" });
   if (plant === "conflict") {
     head = commit("conflicting edit", { "retro.txt": "thread conflict\nbase" });
   }
-  if (plant === "merged") {
-    const fork = git(repo, "rev-parse", `${forward}^`).trim();
-    const at = `${Math.floor(Date.now() / 1000)} +0000`;
-    const stream = path.join(freshDir("main-line"), "stream");
-    writeFileSync(
-      stream,
-      Array.from(
-        { length: 401 },
-        (_, i) =>
-          `commit refs/heads/main-line\ncommitter rig <rig@example.invalid> ${at}\ndata <<END\nmain ${i + 1}\nEND\n${i === 0 ? `from ${fork}\n` : ""}\n`
-      ).join("")
-    );
-    const imported = bash('git -C "$1" fast-import --quiet <"$2"', [repo, stream]);
-    if (imported.code !== 0) throw new Error(`git fast-import: ${imported.stderr}`);
-    git(repo, "merge", "-q", "--no-ff", "-m", "Merge main", "main-line");
-    head = git(repo, "rev-parse", "HEAD").trim();
+  if (plant === "squashed") {
+    git(repo, "reset", "-q", "--soft", base);
+    head = commit("docs(prompts): the forward texts (#1)", {});
+  }
+  const commits = { base, thread, threadFix, threadFix2 };
+  const controls = path.join(repo, "packages/pi-legion/scripts/skill-scenarios/controls");
+  const threadManifestFile = path.join(controls, "forward-thread.txt");
+  if (threadManifest) {
+    mkdirSync(controls);
+    writeFileSync(threadManifestFile, threadManifest(commits));
+    head = commit("ctl-thread's committed manifest", {});
   }
   const cases = stagedJobCases(12);
-  return { repo, head, work, run, cases, thread, threadFix, threadFix2 };
+  return { repo, head, work, run, cases, threadManifestFile, ...commits };
 }
 
 // A world whose world.json names `daemon: label` runs its agent as a real pane of the label's whole
@@ -12499,6 +13501,44 @@ describe("a world with daemon: label", () => {
     expect(other.stderr).toContain("the world forward-only/retro-defect is refused:");
     expect(other.stderr).toContain("daemon");
     expect(other.calls).toBe("");
+  });
+
+  // Catches: a launcher run that starts the label checkout's entry, so the label's daemon and not
+  // the launcher's runs the pane; a request that does not name the label checkout as the role
+  // texts' checkout, so the pane gets the launcher's role texts; and a built-from that records
+  // neither the launcher's commit nor the role texts'. Its control is the row above: a run with no
+  // launcher starts the label's entry, and its request names no rolePromptCheckout.
+  test("a launcher run starts the launcher's entry and gives the pane the label checkout's role texts", () => {
+    const route = "c".repeat(40);
+    const run = labelRun(
+      "label-launcher",
+      { statuses: [{ afterMs: 500, status: ended }] },
+      { launcher: true, env: { SKILL_SCENARIOS_ROUTE_COMMIT: route } }
+    );
+    expect({ code: run.code, stderr: run.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(run.read("stub-argv")).toBe(
+      `daemon ${run.R}/daemon-request.json ${run.R}/ready.json ${run.R}/status.json ${run.R}/record.json\n`
+    );
+    expect(run.read("out.txt")).toBe("exit=0\n");
+    expect(JSON.parse(run.read("daemon-request.json"))).toMatchObject({
+      rolePromptCheckout: run.co,
+    });
+    const [launcherHead, roleHead] = [run.launcher ?? "", run.co].map((dir) =>
+      git(dir, "rev-parse", "HEAD").trim()
+    );
+    expect(run.builtFrom()).toBe(
+      [
+        `checkout ${run.co}`,
+        `commit ${"b".repeat(40)}`,
+        `launcher ${launcherHead} parents=`,
+        `role-texts ${roleHead} parents=`,
+        `case-base ${testCase.baseCommit}`,
+        `route ${route}`,
+        `case-commit ${testCase.commit}`,
+        `case-head ${testCase.headCommit}`,
+        "",
+      ].join("\n")
+    );
   });
 
   test("a case with a comment input enables Dispatch delivery before starting the daemon", () => {
@@ -13028,6 +14068,7 @@ describe("a world with daemon: label", () => {
             "scored_case_variable",
             "scored_case",
             "forward_world_name",
+            "forward_launcher",
             "run_name",
             "build_label_texts",
             "cmd_batch_scored"
@@ -13055,6 +14096,67 @@ describe("a world with daemon: label", () => {
     expect(batch({})).toMatchObject({
       code: 0,
       calls: "label_texts build\ncell forward-only head retro-defect 1\n",
+    });
+  });
+
+  // Catches: a launcher batch that loads its labels before it opens its launcher, so a launcher it
+  // cannot open fails only after the labels' profiles load; a forward-owner batch that takes a
+  // launcher, whose architect's texts the label daemon would compose as a step role's; and a
+  // launcher batch that checks and builds each label's texts in place of the launcher's, whose
+  // daemon runs the panes.
+  test("a launcher batch opens its launcher before it loads a label, and builds the launcher's texts", () => {
+    const batch = (scenario: string, launcher: string, loadLabel: string) => {
+      const calls = path.join(freshDir("launcher-batch"), "calls");
+      const result = bash(
+        [
+          defs(
+            "fail",
+            "note",
+            "is_scored_scenario",
+            "scored_case_variable",
+            "scored_case",
+            "forward_world_name",
+            "forward_launcher",
+            "run_name",
+            "build_label_texts",
+            "cmd_batch_scored"
+          ),
+          assignment("scored_scenarios"),
+          "calls=$1 here=$2",
+          loadLabel,
+          'require_label_texts() { printf "require_label_texts %s\\n" "$1" >>"$calls"; }',
+          "lock_services() { :; }",
+          "on_exit() { :; }",
+          "services_up() { :; }",
+          'batch_scored_cell() { printf "cell %s\\n" "$*" >>"$calls"; }',
+          'label_texts() { printf "label_texts %s at %s\\n" "$*" "$co" >>"$calls"; }',
+          `cmd_batch_scored ${scenario} 1 head`,
+        ].join("\n"),
+        [calls, scenarios],
+        {
+          SKILL_SCENARIOS_FORWARD_WORLD: "retro-defect",
+          SKILL_SCENARIOS_LAUNCHER_CHECKOUT: launcher,
+        }
+      );
+      return { ...result, calls: existsSync(calls) ? readFileSync(calls, "utf8") : "" };
+    };
+    const missingProfile = 'load_label() { fail "missing profile"; }';
+    const gone = path.join(freshDir("launcher-batch"), "gone");
+    const unopened = batch("forward-only", gone, missingProfile);
+    expect(unopened.code).toBe(1);
+    expect(unopened.stderr).toContain("cannot open the launcher checkout");
+    expect(unopened.stderr).not.toContain("missing profile");
+    const launcher = realpathSync(freshDir("batch-launcher"));
+    const owner = batch("forward-owner", launcher, missingProfile);
+    expect(owner.code).toBe(1);
+    expect(owner.stderr).toContain(
+      "SKILL_SCENARIOS_LAUNCHER_CHECKOUT is set, and forward-owner takes no launcher"
+    );
+    expect(owner.stderr).not.toContain("missing profile");
+    const loaded = "load_label() { co=/rig/label P=/rig/profiles/$1; }";
+    expect(batch("forward-only", launcher, loaded)).toMatchObject({
+      code: 0,
+      calls: `require_label_texts ${launcher}\nlabel_texts build at ${launcher}\ncell forward-only head retro-defect 1\n`,
     });
   });
 
@@ -13164,28 +14266,49 @@ describe("a control cell", () => {
     return result.stdout.toString().trimEnd().split("\n");
   }
 
-  test.each([
-    ["missing", "0 with subject"],
-    ["duplicate", "2 with subject"],
-    ["conflict", "does not apply"],
-  ] as const)("a control cell with a %s revert takes row 1 and starts no run", (plant, why) => {
-    const job = plantedTextsJob(plant);
+  /** ctl-thread's committed manifest of revert lines: its commit and its fixups, newest first. */
+  const threadReverts = ({ thread, threadFix, threadFix2 }: PlantedTexts) =>
+    [threadFix2, threadFix, thread].map((commit) => `revert ${commit}\n`).join("");
+
+  // Catches: a control label with no committed manifest that falls back to finding its commits by
+  // their subject, which this head holds, and a refusal that comes only after a tree, a profile or
+  // a launch.
+  test("a control cell of ctl-thread at a checkout with no committed manifest takes row 1 before it builds a tree", () => {
+    const job = plantedTextsJob();
+    const run = job.run(
+      ["forward-only", "ctl-thread", "--world", "retro-thread", "--cases", job.cases],
+      { SKILL_SCENARIOS_MODEL: "standin" }
+    );
+    expect({ code: run.code, stderr: run.stderr }).toEqual({ code: 3, stderr: "" });
+    expect(run.stdout).toContain(
+      `UNKNOWN: ctl-thread at ${job.head}: no committed manifest controls/forward-thread.txt\n`
+    );
+    expect(run.calls).not.toContain("label-tree");
+    expect(run.calls).not.toContain("profile");
+    expect(run.calls).not.toContain("batch-scored");
+    expect(existsSync(path.join(job.work, "label-trees", "ctl-thread"))).toBe(false);
+  });
+
+  // Catches: a committed manifest whose line does not apply at the head, built into a tree,
+  // profiled or launched rather than refused.
+  test("a control cell of ctl-thread whose committed revert does not apply takes row 1 and starts no run", () => {
+    const job = plantedTextsJob("conflict", threadReverts);
     const run = job.run(
       ["forward-only", "ctl-thread", "--world", "retro-thread", "--cases", job.cases],
       { SKILL_SCENARIOS_MODEL: "standin" }
     );
     expect(run.code).toBe(3);
     expect(run.stdout).toContain(`UNKNOWN: ctl-thread at ${job.head}:`);
-    expect(run.stdout).toContain(why);
+    expect(run.stdout).toContain("does not apply");
     expect(run.calls).not.toContain("batch-scored");
     expect(run.calls).not.toContain("profile");
   });
 
-  // Catches: a manifest read from the head's history in topological order, which lists a merged
-  // main's whole line first, so the 400 commits it reads hold none of the branch's own and the
-  // generated control label stops at UNKNOWN.
-  test("a control cell at a head that merges a line of more than 400 commits reverts the branch's own commits", () => {
-    const job = plantedTextsJob("merged");
+  // Catches: a control label whose manifest is found from the head's commits by their subject,
+  // which finds none at a head that holds the label's change as one squash commit and so stops the
+  // label at UNKNOWN; and a tree built from another manifest than the committed one.
+  test("a control cell at a head that holds its change as one squash commit builds ctl-thread's tree from the committed manifest", () => {
+    const job = plantedTextsJob("squashed", ({ base }) => `file ${base} retro.txt\n`);
     const dir = path.join(job.work, "label-trees", "ctl-thread");
     const tree = path.join(dir, "tree");
     try {
@@ -13197,11 +14320,16 @@ describe("a control cell", () => {
         code: 0,
         stderr: "",
       });
+      const calls = result.calls.split("\n");
+      expect(calls).toContain(`label-tree ctl-thread ${job.head} ${job.threadManifestFile}`);
       expect(readFileSync(path.join(dir, "manifest"), "utf8")).toBe(
-        [job.threadFix2, job.threadFix, job.thread].map((commit) => `revert ${commit}\n`).join("")
+        readFileSync(job.threadManifestFile, "utf8")
+      );
+      expect(readFileSync(path.join(tree, "retro.txt"), "utf8")).toBe("base\n");
+      expect(readFileSync(path.join(tree, "merger.txt"), "utf8")).toBe(
+        "forward\nbase\nstacked revised\n"
       );
       expect(readFileSync(path.join(tree, "keep.txt"), "utf8").trim()).toBe("unrelated");
-      const calls = result.calls.split("\n");
       expect(calls.indexOf(`install ${tree}`)).toBeGreaterThan(-1);
       expect(calls.indexOf(`profile ctl-thread ${tree}`)).toBeGreaterThan(
         calls.indexOf(`install ${tree}`)
@@ -13223,6 +14351,7 @@ describe("a control cell", () => {
     ["forward-only", "ctl-stacked", "merge-stacked"],
     ["forward-only", "ctl-lane", "lane-queue"],
     ["forward-only", "ctl-word-tests", "word-test-broken"],
+    ["forward-only", "ctl-thread", "retro-thread"],
   ])("a control cell of %s %s applies its manifest and runs only %s", (scenario, label, world) => {
     const job = plantedTextsJob();
     const controls = path.join(job.repo, "packages/pi-legion/scripts/skill-scenarios/controls");
@@ -13249,8 +14378,10 @@ describe("a control cell", () => {
     }
   });
 
-  test("a control cell reverts only the named commits and fixups, newest first", () => {
-    const job = plantedTextsJob();
+  // Catches: a control label whose tree is built from another manifest than its committed one, and
+  // a committed manifest's lines applied out of their order or not at all.
+  test("a control cell of ctl-thread builds its tree from the reverts of its committed manifest, in order", () => {
+    const job = plantedTextsJob("none", threadReverts);
     const dir = path.join(job.work, "label-trees", "ctl-thread");
     const tree = path.join(dir, "tree");
     try {
@@ -13259,6 +14390,8 @@ describe("a control cell", () => {
         { SKILL_SCENARIOS_MODEL: "standin" }
       );
       expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
+      const calls = result.calls.split("\n");
+      expect(calls).toContain(`label-tree ctl-thread ${job.head} ${job.threadManifestFile}`);
       expect(readFileSync(path.join(dir, "manifest"), "utf8")).toBe(
         [job.threadFix2, job.threadFix, job.thread].map((commit) => `revert ${commit}\n`).join("")
       );
@@ -13267,7 +14400,6 @@ describe("a control cell", () => {
         "forward\nbase\nstacked revised\n"
       );
       expect(readFileSync(path.join(tree, "keep.txt"), "utf8").trim()).toBe("unrelated");
-      const calls = result.calls.split("\n");
       expect(calls.indexOf(`install ${tree}`)).toBeGreaterThan(-1);
       expect(calls.indexOf(`profile ctl-thread ${tree}`)).toBeGreaterThan(
         calls.indexOf(`install ${tree}`)

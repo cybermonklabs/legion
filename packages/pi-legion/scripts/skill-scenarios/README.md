@@ -270,3 +270,34 @@ nothing else of the change? Record `yes` or `no` under `mergeForward` in `readin
 `case`, pushed `head`, `reader`, `model`, and `verdict`. Keep `messages: []` if there are no item 1
 readings. The scorer uses readings for that case and SHA only; a `no` fails the clause. Rescore
 the run and recompute the cell as for W11.
+
+## Run a label's role texts on a launcher's daemon
+
+A forward-only run can take its daemon from a launcher checkout and its role texts from the label checkout.
+Set `SKILL_SCENARIOS_LAUNCHER_CHECKOUT` to the launcher checkout.
+That daemon refuses a `pi-legion` plugin that declares another daemon API contract, so build the label's profile from the launcher:
+
+```sh
+bash packages/pi-legion/scripts/skill-scenarios/rig.sh profile <label> <label checkout> \
+  --launcher <launcher checkout>
+```
+
+The rig packs `pi-envoy` and `pi-legion` from a tree under the label's profile directory, and installs them with the launcher's `.omp-pin` and its worker image's digest of that pin.
+The tree holds the launcher's commit and uses the launcher's installed packages, and it does not change the launcher checkout.
+It differs from the launcher's commit in two ways:
+
+- `skills/` is the label checkout's `skills/`, as its working tree holds it.
+
+- The label's own change to the `legion` tool's text is applied.
+  That change is the label checkout's diff with no lines of context from its merge base with `origin/main` to its `HEAD`, limited to `packages/pi-legion/src/tools.ts` and `packages/pi-shared/src/legion-phase-ops.ts`.
+  The rig applies it with `git apply --unidiff-zero`.
+  If the change to a file does not apply, the profile build fails and names the file.
+
+The label's `built-from` records `plugin-launcher <launcher commit> parents=<its parents>` and `plugin-tool-text <sha256 of the applied patch>`, or `none` when the label changes neither file.
+A profile built without `--launcher` packs the label checkout's own plugins.
+
+With `SKILL_SCENARIOS_LAUNCHER_CHECKOUT` set, `rig.sh batch-scored forward-only` builds and starts the launcher's `label-texts.sh`.
+The run's daemon request names the label checkout as `rolePromptCheckout`.
+The label daemon then writes the real pane's role prompt from that checkout's `packages/daemon/internal/prompts` files, in the daemon's composition order (`rigOwnWorkPrompt` in `packages/daemon/internal/daemon/rig_daemon_own_work_test.go`), and the launcher's daemon adds its addressing and other launch inputs.
+The run's `built-from` in the map records `launcher <commit>`, `role-texts <commit>` and `case-base <commit>`, and `route <commit>` from `SKILL_SCENARIOS_ROUTE_COMMIT`, which a run on a real model needs.
+`forward-owner` refuses a launcher: an architect's texts depend on its tree's root, and the label daemon composes a launcher run's texts as a step role's.

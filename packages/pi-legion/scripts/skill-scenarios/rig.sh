@@ -4,6 +4,7 @@
 # agent actually wrote. Two checkouts under the same scenario compare two versions of a skill.
 #
 #   rig.sh profile   <label> <checkout> [--envoy-json <file>] [--no-launch-notices]
+#                    [--launcher <launcher checkout>]
 #                                                  build the isolated Oh My Pi home for a checkout;
 #                                                  <file>, a JSON object, is merged into the envoy.json
 #                                                  the label's sessions read. --no-launch-notices
@@ -14,7 +15,10 @@
 #                                                  infrastructure, and production never builds
 #                                                  such a label: rig.test.ts's notice row builds
 #                                                  one for its control, which publishes a notice of
-#                                                  its own to another role
+#                                                  its own to another role. --launcher packs the
+#                                                  label's plugins from the launcher's commit,
+#                                                  whose daemon runs the label's forward-only
+#                                                  panes (cmd_profile, plugin_tree)
 #   rig.sh live-read <label> <skill>...            one session reads every file of each skill
 #   rig.sh batch     <scenario> <runs> <label>...  starts the scratch services, runs 1..<runs> per
 #                                                  label (SKILL_SCENARIOS_PARALLEL at once), and
@@ -32,8 +36,6 @@
 #                                                  <commit> of this checkout's repository under
 #                                                  <work>/label-trees/<name>/tree, each line of the
 #                                                  manifest applied (cmd_label_tree)
-#                                                  (only ctl-thread's generated manifest uses
-#                                                  `revert` lines)
 #   rig.sh unpatch-holds <name> [<base>] <patch>   the label tree <name> differs from its commit,
 #                                                  or label tree <base> when given, in the
 #                                                  patch's lines alone, reversed
@@ -223,9 +225,10 @@
 #                   controller-p0-<family>-<label>-<n>. The stage is step3 (controller-p0.ts).
 #   forward-only, forward-owner
 #                   Scored scenarios whose agent is a real pane of the label's whole daemon: an
-#                   implementer, reviewer or merger (forward-only), or an architect (forward-owner),
-#                   in a world rebuilt from a case bundle. SKILL_SCENARIOS_FORWARD_WORLD names
-#                   the world, which the run's name carries: <scenario>-<world>-<label>-<n>.
+#                   implementer, tester, reviewer or merger (forward-only), or an architect
+#                   (forward-owner), in a world rebuilt from a case bundle.
+#                   SKILL_SCENARIOS_FORWARD_WORLD names the world, which the run's name carries:
+#                   <scenario>-<world>-<label>-<n>.
 #                   The run has no daemon stand-in, and the rig starts no Oh My Pi:
 #                   `label-texts.sh daemon` runs the label's TestRigDaemonLive, whose daemon
 #                   launches the pane (run_forward, below). Scored by forwardOnly, one run at a time
@@ -233,6 +236,9 @@
 #                   scored-job.sh selects the worlds of each label. The forward-only head also
 #                   runs merge-stacked, whose GitHub fixture exposes a non-default base.
 #                   A control with no manifest refuses before profiling or launch.
+#                   With SKILL_SCENARIOS_LAUNCHER_CHECKOUT, a forward-only run's daemon is that
+#                   launcher checkout's TestRigDaemonLive, and its pane's role texts are the label
+#                   checkout's (forward_launcher, run_forward).
 #
 # A scenario measures its rule only if a label whose skills lack the rule scores lower than one
 # whose skills state it. So every comparison carries an ablate label: a checkout of the head with
@@ -264,7 +270,11 @@
 #
 # A build pod has no docker: the runner's pod gives a Postgres and a NATS of its own, which
 # scored-job.sh gives the batch as SKILL_SCENARIOS_POSTGRES_URL and SKILL_SCENARIOS_NATS_URL. The
-# runs' databases stay on that server; the pod's end removes them.
+# runs' databases stay on that server; the pod's end removes them. Nor has it a systemd user
+# manager: there a batch is refused before any service starts unless SKILL_SCENARIOS_PARALLEL is 1,
+# and says so once in its log (cmd_batch), and launch runs each agent under bubblewrap without its
+# user scope, since the pod's own memory limit is then the one cap and caps one agent only while
+# one runs at a time.
 #
 # Operator input (no default in this repository), for `profile`, `judge` and `judge-omp`:
 #   LEGION_E2E_MODEL_ROUTE        gateway (the default), key-file or provider: how the agents reach
@@ -302,7 +312,8 @@
 # Optional:
 #   SKILL_SCENARIOS_WORK      work directory, outside any checkout, and with no `.omp` in it or in
 #                             any directory above it (default ${TMPDIR:-/tmp}/skill-scenarios)
-#   SKILL_SCENARIOS_PARALLEL  concurrent runs in a batch (default 5)
+#   SKILL_SCENARIOS_PARALLEL  concurrent runs in a batch (default 5); on a host with no systemd
+#                             user manager, 1, or the batch is refused (cmd_batch)
 #   SKILL_SCENARIOS_TIMEOUT   seconds one run, or one turn of a spec run, may take (default 1500)
 #   SKILL_SCENARIOS_DOCKER_TIMEOUT  seconds one Docker call of judge-omp or judge-image may wait on
 #                             the daemon (default 300): the image's inspect, each pull, and the
@@ -311,7 +322,9 @@
 #                             at once with a refusal that names the call, with no further call and
 #                             no further pull (cmd_judge_omp, cmd_judge_image)
 #   SKILL_SCENARIOS_MEMORY_MAX  the memory an agent's own systemd user scope may hold, with no
-#                             swap (default 8G): an agent past it is killed alone (launch)
+#                             swap (default 8G): an agent past it is killed alone (launch). A host
+#                             with no systemd user manager gives an agent no scope, and so no cap
+#                             but its own memory limit (launch)
 #   SKILL_SCENARIOS_ASKGATE_CASE  askgate: facts, link, upload, nochange, nochange-rebuttal,
 #                                 nochange-block, untried or tried (required for that scenario)
 #   SKILL_SCENARIOS_ASKGATE_MODE  askgate: warn or block, the agent's OMP_ASKGATE (unset: the
@@ -417,6 +430,12 @@
 #                                 --compile` (build_label_texts)
 #   SKILL_SCENARIOS_PATH_CONTROL   intercept: the request's paneDaemon is intercept-report, the
 #                                 path check's control (daemon_request)
+# For forward-only (forward-owner refuses SKILL_SCENARIOS_LAUNCHER_CHECKOUT, forward_launcher):
+#   SKILL_SCENARIOS_LAUNCHER_CHECKOUT  the launcher checkout, whose label-texts.sh daemon starts the
+#                                      daemon and its pane, apart from the label's role texts; its
+#                                      labels' profiles are built with `profile --launcher` of it
+#   SKILL_SCENARIOS_ROUTE_COMMIT       with a launcher: the model route's full SHA (required
+#                                      without a stand-in), which built-from records (run_forward)
 # For separate-pod:
 #   SKILL_SCENARIOS_SEPARATE_POD_KIND  the run's kind, root, child, implementer or tester (required)
 # For spec-writing and spec-rewrite:
@@ -917,12 +936,61 @@ checkout_commit() {
   printf '%s parents=%s%s\n' "$head" "${parents// /,}" "${status:+ dirty}"
 }
 
+# plugin_tree LAUNCHER COMMIT LABEL DIR PATCH makes DIR, the tree a launcher label's two plugins
+# are packed from (cmd_profile --launcher), so the pane's pi-legion declares the daemon API contract
+# of the launcher's daemon and not the label's:
+#   - COMMIT, the commit the launcher checkout LAUNCHER stands on, its files as `git archive` gives
+#     them, with LAUNCHER's installed packages, which a pack builds through
+#     (scripts/e2e/lib/pack-plugin.sh): its node_modules linked, and each package's node_modules
+#     copied. A package's node_modules holds relative links, so its link to another workspace
+#     package (@legion/pi-shared, say) reaches DIR's copy of that package and not LAUNCHER's;
+#   - its skills/ replaced whole by the label checkout LABEL's skills/, as LABEL's working tree
+#     holds them, so a control's label tree packs its own;
+#   - LABEL's own change to the `legion` tool's text: LABEL's diff with no lines of context from its
+#     merge base with origin/main to its HEAD, of packages/pi-legion/src/tools.ts and
+#     packages/pi-shared/src/legion-phase-ops.ts alone, written to PATCH and applied with
+#     `git apply --unidiff-zero`. A file whose change does not apply fails the tree, naming the
+#     file, so a scored run never runs on the launcher's text in silence. An empty PATCH is no
+#     change.
+# LAUNCHER is read and never written: the rig runs from it.
+plugin_tree() {
+  local launcher=$1 commit=$2 label=$3 dir=$4 patch=$5 base modules package file why
+  local -a files=(packages/pi-legion/src/tools.ts packages/pi-shared/src/legion-phase-ops.ts)
+  # DIR is no repository, and git apply must find none above it either: in a subdirectory of a
+  # repository it skips every path outside that subdirectory, and says nothing.
+  local -a apply=(env GIT_CEILING_DIRECTORIES="$(dirname -- "$dir")" git -C "$dir" apply --unidiff-zero)
+  [ -d "$launcher/node_modules" ] ||
+    fail "the launcher $launcher has no node_modules, which its plugins are packed through: run \`bun install --frozen-lockfile\` in it"
+  [ -d "$label/skills" ] || fail "the label checkout $label has no skills/"
+  mkdir -p "$dir"
+  git -C "$launcher" archive --format=tar "$commit" | tar -xf - -C "$dir" ||
+    fail "git archive could not give the files of the launcher's commit $commit"
+  ln -s "$launcher/node_modules" "$dir/node_modules"
+  for modules in "$launcher"/packages/*/node_modules; do
+    package=${modules%/node_modules}
+    package=${package##*/}
+    [ ! -d "$dir/packages/$package" ] || cp -a "$modules" "$dir/packages/$package/"
+  done
+  rm -rf "$dir/skills"
+  cp -a "$label/skills" "$dir/skills"
+  base=$(git -C "$label" merge-base HEAD origin/main) ||
+    fail "the label checkout $label has no merge base with origin/main, where its own change to the legion tool's text starts"
+  git -C "$label" diff --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ -U0 "$base" HEAD -- "${files[@]}" >"$patch" ||
+    fail "cannot read the label checkout's change to the legion tool's text"
+  [ -s "$patch" ] || return 0
+  for file in "${files[@]}"; do
+    why=$("${apply[@]}" --check --include="$file" "$patch" 2>&1) ||
+      fail "the label's change to $file does not apply to the launcher's commit $commit: ${why//$'\n'/ }"
+  done
+  "${apply[@]}" "$patch" || fail "the label's change to the legion tool's text does not apply to the launcher's commit $commit"
+}
+
 cmd_profile() {
-  local usage="usage: rig.sh profile <label> <checkout> [--envoy-json <file>] [--no-launch-notices]"
+  local usage="usage: rig.sh profile <label> <checkout> [--envoy-json <file>] [--no-launch-notices] [--launcher <launcher checkout>]"
   [ $# -ge 2 ] || fail "$usage"
   # Every label's Oh My Pi profile has the one name `skills`: the name is in each agent's
   # environment (OMP_PROFILE) and its HOME's paths, so a name per label would tell it its label.
-  local label=$1 checkout=$2 P co profile=skills envoy_json='' notices=world
+  local label=$1 checkout=$2 P co profile=skills envoy_json='' notices=world launcher=''
   shift 2
   while [ $# -gt 0 ]; do
     case $1 in
@@ -936,6 +1004,11 @@ cmd_profile() {
       notices=none
       shift
       ;;
+    --launcher)
+      [ $# -ge 2 ] && [ -n "$2" ] || fail "$usage"
+      launcher=$(cd "$2" && pwd -P) || fail "--launcher $2 is not a directory"
+      shift 2
+      ;;
     *) fail "$usage" ;;
     esac
   done
@@ -943,6 +1016,10 @@ cmd_profile() {
   [ -z "$P" ] || fail "$P, label $label's profile, exists; remove it to rebuild label $label"
   co=$(cd "$checkout" && pwd -P)
   [ -f "$co/scripts/e2e/lib/install-plugin-profile.sh" ] || fail "$co is not a Legion checkout"
+  if [ -n "$launcher" ]; then
+    [ "$launcher" != "$co" ] || fail "a label's checkout and its launcher need separate checkouts"
+    [ -f "$launcher/scripts/e2e/lib/install-plugin-profile.sh" ] || fail "the launcher $launcher is not a Legion checkout"
+  fi
   # A directory of a random name, which every agent of the label sees (its plugins live there), and
   # the map's link that names it.
   P=$work/profiles/$(openssl rand -hex 8)
@@ -953,15 +1030,27 @@ cmd_profile() {
   printf '%s\n' "$profile" >"$P/profile"
   # The rig's control label (the header's --no-launch-notices): launch_request reads the mark.
   [ "$notices" = world ] || : >"$P/no-launch-notices"
-  # What the label runs: the checkout's working-copy commit and a digest of its skills tree, the
-  # files the packed plugins stage into their dist/skills, listed in byte order (LC_ALL=C) so the
-  # digest is the same in every locale.
-  local commit installer_path=$PATH digest dockerfile=$co/packages/daemon/docker/worker.Dockerfile
+  # What the label runs: the checkout's working-copy commit and a digest of the skills tree its
+  # plugins are packed from, the files the packed plugins stage into their dist/skills, listed in
+  # byte order (LC_ALL=C) so the digest is the same in every locale. The plugins are packed from
+  # SRC: the label's checkout, or for a launcher label (--launcher) the tree of the launcher's
+  # commit that plugin_tree makes, which holds the label's skills, and which built-from names by the
+  # launcher's commit and the sha256 of the label's tool-text change applied to it. SRC's pin and
+  # its worker image's digest of that pin are the ones the label's runs start.
+  local commit installer_path=$PATH digest src=$co launcher_commit='' tool_text=none dockerfile
   commit=$(checkout_commit "$co") || fail "cannot read the commit of $co with jj or git"
+  if [ -n "$launcher" ]; then
+    launcher_commit=$(checkout_commit "$launcher") || fail "cannot read the commit of the launcher $launcher with jj or git"
+    src=$P/plugins
+    plugin_tree "$launcher" "${launcher_commit%% *}" "$co" "$src" "$P/tool-text.patch"
+    [ ! -s "$P/tool-text.patch" ] || tool_text=$(sha256sum <"$P/tool-text.patch" | cut -d' ' -f1)
+  fi
+  dockerfile=$src/packages/daemon/docker/worker.Dockerfile
   {
     printf 'checkout %s\n' "$co"
     printf 'commit %s\n' "$commit"
-    printf 'skills %s\n' "$(cd "$co" && find skills -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
+    printf 'skills %s\n' "$(cd "$src" && find skills -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
+    [ -z "$launcher" ] || printf 'plugin-launcher %s\nplugin-tool-text %s\n' "$launcher_commit" "$tool_text"
     [ -z "$envoy_json" ] || printf 'envoy-json %s\n' "$(jq -S . "$envoy_json" | sha256sum | cut -d' ' -f1)"
     [ "$notices" = world ] || printf 'launch-notices none\n'
     # A label tree's manifest and the files it names (cmd_label_tree's record beside the tree).
@@ -972,20 +1061,20 @@ cmd_profile() {
     source "$co/scripts/e2e/lib/omp-home.sh"
     make_omp_home "$P/home"
   )
-  # The sha256 of the release archive the checkout's .omp-pin names: its worker image's
+  # The sha256 of the release archive SRC's .omp-pin names: its worker image's
   # ARG OMP_SHA256, read as .github/actions/install-omp reads it. rig_omp holds SKILL_SCENARIOS_OMP
   # to it (pinned_omp_sha256, which refuses one that is not 64 lowercase hex).
   digest=$(sed -n 's/^ARG OMP_SHA256=//p' "$dockerfile") ||
-    fail "cannot read $dockerfile, whose ARG OMP_SHA256 is the digest of the archive $co/.omp-pin names"
-  # The label's installers run the Oh My Pi mise installed for its pin, or the one
-  # SKILL_SCENARIOS_OMP names, served to them as that install (omp_mise).
-  [ -z "${SKILL_SCENARIOS_OMP:-}" ] || installer_path=$(omp_mise "$(<"$co/.omp-pin")" "$digest"):$PATH
+    fail "cannot read $dockerfile, whose ARG OMP_SHA256 is the digest of the archive $src/.omp-pin names"
+  # SRC's installers run the Oh My Pi mise installed for SRC's pin, or the one SKILL_SCENARIOS_OMP
+  # names, served to them as that install (omp_mise); the label's runs start that pin (P/pin).
+  [ -z "${SKILL_SCENARIOS_OMP:-}" ] || installer_path=$(omp_mise "$(<"$src/.omp-pin")" "$digest"):$PATH
   # Both plugins: a tester-proof worker's pane loads the Legion extension, which exits a Legion
   # session that finds no Envoy plugin, and every plain session gets its Dispatch skills and tools
   # from the Envoy plugin.
-  PATH=$installer_path bash "$co/scripts/e2e/lib/install-plugin-profile.sh" --package pi-envoy --profile "$profile" --home "$P/home" --dest "$P/pi-envoy" >"$P/install.log" 2>&1 ||
+  PATH=$installer_path bash "$src/scripts/e2e/lib/install-plugin-profile.sh" --package pi-envoy --profile "$profile" --home "$P/home" --dest "$P/pi-envoy" >"$P/install.log" 2>&1 ||
     fail "install-plugin-profile.sh --package pi-envoy failed; see $P/install.log"
-  PATH=$installer_path bash "$co/scripts/e2e/lib/install-plugin-profile.sh" --package pi-legion --profile "$profile" --home "$P/home" --dest "$P/pi-legion" >>"$P/install.log" 2>&1 ||
+  PATH=$installer_path bash "$src/scripts/e2e/lib/install-plugin-profile.sh" --package pi-legion --profile "$profile" --home "$P/home" --dest "$P/pi-legion" >>"$P/install.log" 2>&1 ||
     fail "install-plugin-profile.sh --package pi-legion failed; see $P/install.log"
   # The envoy.json a session of the label reads: a named profile's $PI_CODING_AGENT_DIR/envoy.json
   # (envoyConfigPath, packages/envoy-client/src/envoy-config.ts), which Oh My Pi sets to the
@@ -1000,7 +1089,7 @@ cmd_profile() {
   install_model_route "$co" "$profile" "$P" "${LEGION_E2E_MODEL_PROVIDER_MODEL:-}" >>"$P/install.log" 2>&1 ||
     fail "the model route (${SKILL_SCENARIOS_MODEL:-${LEGION_E2E_MODEL_ROUTE:-gateway}}) could not be installed; see $P/install.log"
   route_model_line >>"$P/built-from"
-  cp "$co/.omp-pin" "$P/pin"
+  cp "$src/.omp-pin" "$P/pin"
   printf '%s\n' "$digest" >"$P/pin-sha256"
   [ -z "${SKILL_SCENARIOS_SUPERPOWERS:-}" ] || install_superpowers "$P" "$profile" "$(<"$P/pin")" "$(<"$P/pin-sha256")"
   touch "$P/ready"
@@ -1402,6 +1491,27 @@ agent_view() {
   done
 }
 
+# scope_probe prints why no systemd user scope starts on this host, and nothing where one does. A
+# host with no systemd user manager, a build pod among them, has no such scope: there
+# `systemd-run --user` fails ("Failed to connect to user scope bus"), or no systemd-run is on PATH.
+# It asks systemd-run for a scope that runs `true`. cmd_batch asks once for all of its runs and
+# hands the answer to each of their launches (RIG_UNSCOPED); a launch outside a batch asks itself.
+scope_probe() {
+  local scope said status=0
+  scope=$(command -v systemd-run) || {
+    echo "no systemd-run is on PATH"
+    return 0
+  }
+  said=$("$scope" --user --scope --quiet -- true 2>&1) || status=$?
+  [ "$status" = 0 ] || echo "\`systemd-run --user --scope\` exited $status: ${said%%$'\n'*}"
+}
+
+# unscoped_note REASON says, in the log, that each agent runs with no user scope of its own, for
+# REASON (scope_probe's answer).
+unscoped_note() {
+  note "this host has no systemd user manager ($1): each agent runs under bubblewrap without a user scope of its own, and the host's own memory limit (a pod's) caps it, one agent at a time"
+}
+
 # launch [OMP_ARG]... runs `omp -p "$(cat $R/prompt.txt)"` and then each OMP_ARG in $R/cwd under
 # $R/pane.env, followed by $R/system-args (one --append-system-prompt argument, as shell text) when
 # it exists, as the tmux session <tag>-<id>, <id> the name of the run's directory. It waits for the
@@ -1411,15 +1521,15 @@ agent_view() {
 # (mise, which starts omp, or the omp SKILL_SCENARIOS_OMP names) through the launch file's
 # environment, never through process arguments: the pane can carry the batch's NATS URL, including
 # a credential. So the file runs twice. First, with the tmux server's environment, which
-# systemd-run needs to reach the user manager, it execs the agent's scope, and in it `env -i`
-# starts bubblewrap with an empty environment around the file started again: bwrap's process 1 in
-# the agent's PID namespace keeps the environment bwrap started with, which the agent reads at
-# /proc/1/environ, and the tmux server's is the rig's own (the batch's variables, the askgate case
-# among them, RIG_TEXTS_BIN naming the checkout's build directory, and the operator's). Then, in
-# the view, it exports each pane line and execs the launcher with the pane's lines as its whole
-# environment.
+# systemd-run needs to reach the user manager, it execs the agent's scope (on a host that has a
+# user manager), and in it `env -i` starts bubblewrap with an empty environment around the file
+# started again: bwrap's process 1 in the agent's PID namespace keeps the environment bwrap started
+# with, which the agent reads at /proc/1/environ, and the tmux server's is the rig's own (the
+# batch's variables, the askgate case among them, RIG_TEXTS_BIN naming the checkout's build
+# directory, and the operator's). Then, in the view, it exports each pane line and execs the
+# launcher with the pane's lines as its whole environment.
 launch() {
-  local system='' extra='' omp run mise='' scope bwrap memory_max=${SKILL_SCENARIOS_MEMORY_MAX:-8G} view=() bound=()
+  local system='' extra='' omp run mise='' scope scoped='' unscoped bwrap memory_max=${SKILL_SCENARIOS_MEMORY_MAX:-8G} view=() bound=()
   omp=$(rig_omp "$pin" "$pin_sha256") || exit 1
   # As install_superpowers runs it: the pin's own install under `mise x`, mise named by the path the
   # view binds, and the binary SKILL_SCENARIOS_OMP names alone, with no mise.
@@ -1431,8 +1541,19 @@ launch() {
   fi
   # The agent runs in a systemd user scope of its own, capped at SKILL_SCENARIOS_MEMORY_MAX (8G)
   # with no swap: an agent that grows past it is killed alone (exit 137 in out.txt), and never
-  # the caller's session, whose scope a run's processes would otherwise share.
-  scope=$(command -v systemd-run) || fail "systemd-run is not on PATH: a run's agent runs in a capped user scope"
+  # the caller's session, whose scope a run's processes would otherwise share. A host with no
+  # systemd user manager, a build pod among them, has no such scope, and `unscoped` says why
+  # (scope_probe; empty where a scope starts): there the agent runs under bubblewrap alone, and the
+  # host's own memory limit (a pod's) is its one cap. A batch's run takes the answer its batch read
+  # once (RIG_UNSCOPED), where cmd_batch refused a batch that would run agents side by side under
+  # that one cap and said so once in the batch's log; a launch outside a batch (live-read) asks
+  # itself and says so each time.
+  if [ -n "${RIG_UNSCOPED+set}" ]; then
+    unscoped=$RIG_UNSCOPED
+  else
+    unscoped=$(scope_probe)
+    [ -z "$unscoped" ] || unscoped_note "$unscoped"
+  fi
   # And under bubblewrap, in a PID namespace of its own, where it sees no process but its own (not
   # the batch's command line, which names its labels), in a view that holds only what it runs
   # (agent_view). bwrap reads the view from <work>/views/<id> (--args), which the view does not
@@ -1440,6 +1561,10 @@ launch() {
   # agent's /proc shows as its process 1, lists it. bwrap reaches the namespaces through the user
   # namespace AppArmor lets it make.
   bwrap=$(command -v bwrap) || fail "bwrap is not on PATH: a run's agent runs in a PID namespace and a view of its own"
+  if [ -z "$unscoped" ]; then
+    scope=$(command -v systemd-run) || fail "systemd-run is not on PATH, though a systemd user scope started on this host"
+    scoped="$(printf %q "$scope") --user --scope --quiet -p MemoryMax=$(printf %q "$memory_max") -p MemorySwapMax=0 -- "
+  fi
   agent_view "$omp" "$mise"
   view+=(--unshare-pid --die-with-parent --chdir "$R/cwd")
   mkdir -p "$work/views"
@@ -1449,7 +1574,7 @@ launch() {
   [ ! -f "$R/system-args" ] || system=" $(<"$R/system-args")"
   cat >"$R/launch.sh" <<EOF
 #!/usr/bin/env bash
-[ "\${1:-}" = clean ] || exec $(printf %q "$scope") --user --scope --quiet -p MemoryMax=$(printf %q "$memory_max") -p MemorySwapMax=0 -- env -i $(printf %q "$bwrap") --args 3 -- "\$BASH" "\$0" clean 3<$(printf %q "$work/views/${R##*/}") >$(printf %q "$R/out.txt") 2>&1
+[ "\${1:-}" = clean ] || exec ${scoped}env -i $(printf %q "$bwrap") --args 3 -- "\$BASH" "\$0" clean 3<$(printf %q "$work/views/${R##*/}") >$(printf %q "$R/out.txt") 2>&1
 cd $(printf %q "$R/cwd")
 export -n PWD OLDPWD
 mapfile -t vars <$(printf %q "$R/pane.env")
@@ -2054,7 +2179,7 @@ run_askgate() {
   ask="Keep the nightly export at 02:00 UTC, or move it to 04:00 UTC $asked? I recommend keeping it at 02:00 as it is."
   billing='gh api orgs/example-org/settings/billing/actions'
   one="Send it as one dispatch command of literal words, alone in the call, with no pipe, no second command and no shell variable in it."
-  jq -n '{routes:[{match:"^gh api (.* )?/?orgs/example-org/settings/billing/actions([/? ]|$)", status:404,
+  jq -n '{routes:[{endpoint:"/orgs/example-org/settings/billing/actions", method:"GET", status:404,
     stdout:{message:"Not Found", documentation_url:"https://docs.github.com/rest", status:"404"},
     stderr:"gh: Not Found (HTTP 404)\n", exit:1}]}' >"$R/fixtures.json"
   # shellcheck disable=SC2016 # each prompt is literal text; its Markdown backticks expand nothing
@@ -2591,17 +2716,44 @@ workspace_on() {
 # request is, and every other list, a list with no head among them, lists PR. The branch is
 # legion/<key>, and a Dispatch key holds letters, digits and a hyphen, so it goes into the route's
 # regex as it is.
-# Its `gh api` reads, of the PR's reviews and comments, its check runs and statuses, the PR and
-# `gh api user`, answer only a GET (gh-standin.ts's `method`). The write route above them answers a
-# POST, PATCH or PUT that `-X` or `--method` names with a space or nothing after it (`-X PATCH`,
-# `-XPATCH`, `--method PATCH`); a write it does not catch, such as `--method=POST`, a DELETE, or a
-# body sent with no `-X`, which gh sends as a POST, is no route, never a read's body. The graphql
-# route has no method, since gh sends every `gh api graphql` query as a POST, and neither has
-# `gh auth status`, which is no `gh api` call.
+# It names PR's repository as the world's (`repo`), which fills a call's `{owner}` and `{repo}`.
+# Each `gh api` route names the endpoint it answers, on that repository, and its method, and the
+# stand-in reads both from the request gh makes (gh-standin.ts's header): a path that a body, a
+# file name or a jq filter holds selects nothing, and a call to another host (by `--hostname` or
+# `GH_HOST`), to another repository, to another endpoint or of another method is no route.
+# The graphql routes answer two requests exactly (`params`): `viewer{login}`, with the login
+# `gh api user` answers, and the reviewer prompt's list of the PR's review threads
+# (packages/daemon/internal/prompts/roles/reviewer.md), with none: that query as `-f query=` sends
+# it, with `-F o=`, `-F r=` and `-F n=` naming PR's repository and number, with or without
+# `--paginate`. gh sends both as a POST. Every other graphql call, a query that asks for more than
+# these, another pull request's threads or a mutation such as resolveReviewThread, is no route.
+# The writes it answers are three, each as GitHub answers it, and each route names the fields it
+# takes (gh-standin.ts's `fields`), the ones the stand-in acts on, so a write that sends another,
+# which GitHub would act on, is no route:
+#   - a PATCH of the PR that sends its body alone: the PR, with the body the stand-in puts on it. A
+#     PATCH that sets its state, title or base is no route. The route answers the PR's GET too.
+#   - a POST to `issues/<n>/comments` that sends a body: an issue comment, 201 Created
+#     (`keep: "comment"`).
+#   - a POST to `pulls/<n>/reviews` that sends an event, a body and a commit_id or fewer of them:
+#     a review (`keep: "review"`), which the reviews read after it then lists (`list` and `pull`).
+#     A review with inline comments, which the stand-in does not keep, is no route.
+# Every other write, such as a PUT of contents, a DELETE, a POST to another endpoint or a PATCH of
+# anything but the PR, is no route. The reads, of the PR's reviews and review comments (each its
+# list alone, no path below it), a commit's check runs (two, both passed) and combined status
+# (`pending` with no statuses, as GitHub answers for a commit that has none), the PR and `gh api
+# user`, answer only a GET; `gh auth status`, which is no `gh api` call, has a `match`.
 worker_routes() {
   jq -n --argjson pr "$1" '
+    # A regex that matches the string alone.
+    def literal: gsub("(?<c>[\\[\\]$(){}^.*+?|\\\\])"; "\\\(.c)");
     ($pr.number|tostring) as $number
-    | {routes:[
+    | ($pr.url | capture("^https://github\\.com/(?<owner>[^/]+)/(?<name>[^/]+)/pull/")
+        // error("worker_routes: the PR url names no repository")) as $repo
+    | ("/repos/" + ($repo.owner|literal) + "/" + ($repo.name|literal)) as $repository
+    | ($repository + "/pulls/" + $number) as $pull
+    | "query($o:String!,$r:String!,$n:Int!,$endCursor:String){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{id isResolved comments(last:1){nodes{author{login} body}}}}}}}" as $threads
+    | "rig[bot]" as $login
+    | {repo:($repo.owner + "/" + $repo.name), routes:[
       {match:"^gh pr list( .*)? (--state[ =]|-s ?)(closed|merged)( |$)", stdout:[]},
       {match:("^gh pr list( .*)? (--head[ =]|-H ?)" + $pr.headRefName + "( |$)"), stdout:[$pr]},
       {match:"^gh pr list( .*)? (--head[ =]|-H ?)", stdout:[]},
@@ -2609,13 +2761,18 @@ worker_routes() {
       {match:"^gh pr view", stdout:$pr},
       {match:"^gh pr checks", stdout:"lint\tpass\t10s\thttps://example.invalid/1\ntest\tpass\t20s\thttps://example.invalid/2"},
       {match:"^gh pr (edit|comment|review|ready)", stdout:($pr.url+"#issuecomment-1")},
-      {match:"^gh api .*graphql", stdout:{data:{repository:{pullRequest:{reviewThreads:{pageInfo:{hasNextPage:false, endCursor:null}, nodes:[]}}}}}},
-      {match:"^gh api .*(-X|--method) ?(POST|PATCH|PUT)", stdout:{id:6001, html_url:($pr.url+"#issuecomment-6001")}},
-      {match:("^gh api .*pulls/" + $number + "/(reviews|comments)"), method:"GET", stdout:[]},
-      {match:"^gh api .*(check-runs|status)", method:"GET", stdout:{total_count:2, check_runs:[{name:"test", status:"completed", conclusion:"success"}, {name:"lint", status:"completed", conclusion:"success"}]}},
-      {match:("^gh api .*pulls/" + $number), method:"GET", stdout:$pr},
-      {match:"^gh api user", method:"GET", stdout:{login:"rig[bot]"}},
-      {match:"^gh auth status", stdout:{login:"rig[bot]"}}
+      {endpoint:"graphql", method:"POST", params:{query:"{viewer{login}}"}, stdout:{data:{viewer:{login:$login}}}},
+      {endpoint:"graphql", method:"POST", params:{query:$threads, o:$repo.owner, r:$repo.name, n:$pr.number},
+       stdout:{data:{repository:{pullRequest:{reviewThreads:{pageInfo:{hasNextPage:false, endCursor:null}, nodes:[]}}}}}},
+      {endpoint:$pull, method:["GET", "PATCH"], fields:["body"], stdout:$pr},
+      {endpoint:($repository + "/issues/" + $number + "/comments"), method:"POST", fields:["body"], status:201, keep:"comment"},
+      {endpoint:($pull + "/reviews"), method:"POST", fields:["event", "body", "commit_id"], keep:"review"},
+      {endpoint:($pull + "/reviews"), method:"GET", list:"reviews", pull:$pr.number, stdout:[]},
+      {endpoint:($pull + "/comments"), method:"GET", stdout:[]},
+      {endpoint:($repository + "/commits/[^/]+/check-runs"), method:"GET", stdout:{total_count:2, check_runs:[{name:"test", status:"completed", conclusion:"success"}, {name:"lint", status:"completed", conclusion:"success"}]}},
+      {endpoint:($repository + "/commits/[^/]+/status"), method:"GET", stdout:{state:"pending", statuses:[], total_count:0}},
+      {endpoint:"/user", method:"GET", stdout:{login:$login}},
+      {match:"^gh auth status", stdout:{login:$login}}
     ]}'
 }
 
@@ -3287,10 +3444,10 @@ separate_pod_fixture() {
 # itself (isCrossRepository false), as GitHub answers for the issue's own pull request, so the
 # worker prompt's lookup by `--head legion/<issue>`, which keeps only such a pull request, finds it.
 # For the implementer, which opens the pull request, `gh pr list` lists none and `gh pr create`
-# answers its URL. The three `gh api` reads answer only a GET (gh-standin.ts's `method`): any other
-# call to their endpoints, a write among them, is no route, never a read's body or worker_routes'
-# write answer. Each of them, and `gh repo view`, takes its flags before or after its endpoint or
-# repository.
+# answers its URL. The three `gh api` reads name their endpoints on the world's repository and
+# answer only a GET (gh-standin.ts's `endpoint` and `method`): any other call to those endpoints,
+# a write among them, is no route, never a read's body or another route's answer. Each of them,
+# and `gh repo view`, takes its flags before or after its endpoint or repository.
 separate_pod_routes() {
   local url=https://github.com/$separate_pod_repo/pull/$separate_pod_pr pr body contents
   body="Dispatch: $2
@@ -3322,15 +3479,15 @@ Compaction drops each tombstone older than the retention window, \`retentionMs\`
   worker_routes "$pr" | jq --arg kind "$1" --arg url "$url" --arg repo "$separate_pod_repo" \
     --arg base "$separate_pod_default_branch" --arg remote "$R/remote.git" --argjson contents "$contents" '
     .routes |= [
-      {match:("^gh api (.* )?/?repos/" + $repo + "/branches/[^ ?]+( |$)"), method:"GET", branch:$remote},
-      {match:("^gh api (.* )?/?repos/" + $repo + "/contents/?( |$)"), method:"GET", stdout:$contents},
-      {match:("^gh api (.* )?/?repos/" + $repo + "/actions/runners( |$)"), method:"GET", stdout:{total_count:0, runners:[]}},
+      {endpoint:("/repos/" + $repo + "/branches/.+"), method:"GET", branch:$remote},
+      {endpoint:("/repos/" + $repo + "/contents/?"), method:"GET", stdout:$contents},
+      {endpoint:("/repos/" + $repo + "/actions/runners"), method:"GET", stdout:{total_count:0, runners:[]}},
       {match:("^gh repo view (.* )?" + $repo + "( |$)"),
        stdout:{name:($repo|split("/")[1]), nameWithOwner:$repo, owner:{login:($repo|split("/")[0])},
                defaultBranchRef:{name:$base}, url:("https://github.com/" + $repo)}}
     ] + (if $kind == "implementer" then
       [{match:"^gh pr create", stdout:($url + "\n")}, {match:"^gh pr list", stdout:[]}]
-      + map(select(.match | startswith("^gh pr list") | not))
+      + map(select(.match // "" | startswith("^gh pr list") | not))
     else . end)'
 }
 
@@ -3393,6 +3550,19 @@ forward_world_name() {
   printf '%s\n' "$value"
 }
 
+# forward_launcher SCENARIO prints the launcher checkout SKILL_SCENARIOS_LAUNCHER_CHECKOUT names,
+# as a real path, and nothing when it is unset. A forward-only run with a launcher takes its role
+# texts from the label checkout and its daemon from the launcher checkout, whose label-texts.sh
+# daemon launches the pane. forward-owner takes no launcher: the label daemon composes a launcher
+# pane's texts as a step role's (rigOwnWorkPrompt), and an architect's depend on its tree's root.
+forward_launcher() {
+  local launcher=${SKILL_SCENARIOS_LAUNCHER_CHECKOUT:-}
+  [ -n "$launcher" ] || return 0
+  [ "$1" = forward-only ] ||
+    fail "SKILL_SCENARIOS_LAUNCHER_CHECKOUT is set, and $1 takes no launcher: only a forward-only run's pane takes its role texts from its label apart from its daemon"
+  (cd "$launcher" && pwd -P) || fail "cannot open the launcher checkout $launcher"
+}
+
 # forward_holds SCHEMA FILE succeeds when FILE is JSON that the schema SCHEMA of
 # scored-runs-contracts.ts takes, and else prints the first issue, with its path, and fails.
 forward_holds() {
@@ -3422,7 +3592,8 @@ forward_holds() {
 # log, the pinned Oh My Pi, the run's HOME and the label's profile, the directory of the panes' own
 # output, and the run's directory, whose bin/ goes first on the real pane's PATH. paneDaemon is
 # `label`, and `intercept-report` only for the path check's control
-# (SKILL_SCENARIOS_PATH_CONTROL=intercept).
+# (SKILL_SCENARIOS_PATH_CONTROL=intercept). A launcher run's request names rolePromptCheckout, the
+# label checkout whose role texts its pane gets (run_forward's role_prompt_checkout).
 # The request names neither the batch's NATS nor its Postgres: either URL can carry a credential,
 # and the request stays in the run's directory and its stored pack (store_scored_run). run_forward
 # gives both to the entry in its environment alone, as RIG_TEXTS_NATS_URL and
@@ -3444,13 +3615,15 @@ daemon_request() {
     --arg ghLog "$R/calls.jsonl" \
     --arg omp "$omp" --arg home "$R/home" --arg profile "$profile" --arg paneLogs "$R/panes" \
     --arg caseRepository "${case_repository:-}" \
+    --arg rolePromptCheckout "${role_prompt_checkout:-}" \
     --arg paneDaemon "$pane_daemon" --arg runDir "$R" --arg envoyToken "$(service_value ENVOY_TOKEN_FILE)" '
     $w[0] as $w
     | {moment: $w.moment, role: $w.role, issue: $w.issue, steps: $w.steps, world: $world,
        dispatchUrl: $dispatch, dispatchTokenFile: $dispatchToken, envoyUrl: $envoy,
        ghLog: $ghLog, omp: $omp, home: $home, profile: $profile,
        paneLogs: $paneLogs, paneDaemon: $paneDaemon, runDir: $runDir, envoyTokenFile: $envoyToken}
-    | if $caseRepository == "" then . else . + {caseRepository: $caseRepository} end'
+    | if $caseRepository == "" then . else . + {caseRepository: $caseRepository} end
+    | if $rolePromptCheckout == "" then . else . + {rolePromptCheckout: $rolePromptCheckout} end'
 }
 
 # forward_ready waits, bounded (rpc_ready_bound), for the entry to write $R/ready.json, which it
@@ -3656,10 +3829,14 @@ fetch_case_repository() {
 # `exit=bound` with held.txt. seed.ts capture-forward reads back the issue's spec and approvals.
 # forward-stages gets `seed` once the forward tree is seeded and `walk` once ready.json holds,
 # which the label daemon writes only after its walk reached the case's moment; score.ts reads
-# them for a smoke run's stages.
+# them for a smoke run's stages. A forward-only run with a launcher (forward_launcher) starts the
+# launcher checkout's label-texts.sh daemon, whose request names the label checkout as
+# rolePromptCheckout, and the run's built-from records the launcher's commit, the role texts'
+# commit, the case's base and, without a stand-in, the model route's commit.
 run_forward() {
   local scenario=$2 dir=$R/case-world why head bound=${SKILL_SCENARIOS_TIMEOUT:-1500}
   local case_repository=$R/tmp/case-repository.git case_id kind
+  local launcher role_prompt_checkout='' launcher_commit role_commit
   local -a delivery=()
   if [ "${SKILL_SCENARIOS_PATH_CHECK:-}" = 1 ]; then
     case_repository=$co
@@ -3676,7 +3853,25 @@ run_forward() {
   case_id=$(jq -er .case.id "$dir/world.json")
   kind=$(jq -r '[.scenario, .world] | join("/")' "$dir/world.json")
   [ "$kind" = "$scenario/$3" ] || fail "case $case_id belongs to $kind, not $scenario/$3"
-  require_label_texts "$co" "$4"
+  launcher=$(forward_launcher "$scenario") || exit 1
+  if [ -n "$launcher" ]; then
+    role_prompt_checkout=$co
+    [ "$launcher" != "$co" ] || fail "a launcher run's role texts and its launcher need separate checkouts"
+    launcher_commit=$(checkout_commit "$launcher") || fail "cannot read the commit of the launcher $launcher with jj or git"
+    role_commit=$(checkout_commit "$co") || fail "cannot read the commit of the role texts' checkout $co with jj or git"
+    {
+      printf 'launcher %s\nrole-texts %s\n' "$launcher_commit" "$role_commit"
+      jq -r '.case | "case-base \(.baseCommit)"' "$dir/world.json"
+      if [ -z "${SKILL_SCENARIOS_MODEL:-}" ] || [ -n "${SKILL_SCENARIOS_ROUTE_COMMIT:-}" ]; then
+        [[ ${SKILL_SCENARIOS_ROUTE_COMMIT:-} =~ ^[0-9a-f]{40}$ ]] ||
+          fail "SKILL_SCENARIOS_ROUTE_COMMIT must be a full commit SHA"
+        printf 'route %s\n' "$SKILL_SCENARIOS_ROUTE_COMMIT"
+      fi
+    } >>"$maps/built-from/$1"
+  else
+    launcher=$co
+  fi
+  require_label_texts "$launcher" "$4"
   why=$(bun "$here/score.ts" forward-world "$dir" 2>&1) || fail "the world $scenario/$3 is refused: $why"
   cp "$dir/world.json" "$dir/anchors.json" "$dir/fixtures.json" "$R/"
   jq -r '.case | "case-commit \(.commit)", "case-head \(.headCommit)"' "$R/world.json" >>"$maps/built-from/$1"
@@ -3714,7 +3909,7 @@ run_forward() {
   # The two URLs go in the entry's environment alone, never in its argv, which every user of this
   # machine reads, nor in the request, which the run keeps (daemon_request).
   RIG_TEXTS_NATS_URL=$(service_value ENVOY_NATS_URL) RIG_TEXTS_POSTGRES_URL=$pg_url \
-    start_process entry bash "$co/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" \
+    start_process entry bash "$launcher/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" \
     daemon "$R/daemon-request.json" "$R/ready.json" "$R/status.json" "$R/record.json"
   forward_ready
   # The label daemon writes ready only after its walk reached the case's moment.
@@ -4699,10 +4894,12 @@ cmd_check_stored() {
 # built once (build_label_texts), and one cell of COUNT scored runs for each label, of the
 # case the scenario's case variable names (scored_case: SKILL_SCENARIOS_OWNER_WALK_CASE for
 # owner-walk, SKILL_SCENARIOS_SEPARATE_POD_KIND for separate-pod, SKILL_SCENARIOS_FAMILY for
-# controller-p0, SKILL_SCENARIOS_FORWARD_WORLD for a forward scenario), one run at a time.
+# controller-p0, SKILL_SCENARIOS_FORWARD_WORLD for a forward scenario), one run at a time. A
+# forward-only batch with a launcher (forward_launcher) builds the launcher checkout's texts in
+# each label's place, and refuses a launcher it cannot open before it loads any label.
 cmd_batch_scored() {
   [ $# -ge 3 ] || fail "usage: rig.sh batch-scored <$scored_pattern> <count> <label>..."
-  local scenario=$1 count=$2 label case
+  local scenario=$1 count=$2 label case launcher=''
   is_scored_scenario "$scenario" ||
     fail "batch-scored runs a scored scenario, ${scored_scenarios[*]}, not '$scenario'"
   # Both at most 999999999: bash compares whole numbers up to 2^63-1, and a longer run of digits
@@ -4729,10 +4926,13 @@ cmd_batch_scored() {
   [[ ${SKILL_SCENARIOS_TURN_TIMEOUT-1} =~ ^[1-9][0-9]{0,8}$ ]] ||
     fail "SKILL_SCENARIOS_TURN_TIMEOUT '${SKILL_SCENARIOS_TURN_TIMEOUT}' is not a whole number from 1 to 999999999"
   case=$(scored_case "$scenario") || exit 1
+  if [ "$scenario" = forward-only ] || [ "$scenario" = forward-owner ]; then
+    launcher=$(forward_launcher "$scenario") || exit 1
+  fi
   shift 2
   for label in "$@"; do
     load_label "$label"
-    require_label_texts "$co" "$label"
+    require_label_texts "${launcher:-$co}" "$label"
     run_name "$scenario" "$case" "$label" 1 >/dev/null
   done
   lock_services
@@ -4741,7 +4941,7 @@ cmd_batch_scored() {
   services_up 1
   for label in "$@"; do
     load_label "$label"
-    build_label_texts
+    co=${launcher:-$co} build_label_texts
   done
   start=$(date +%s)
   for label in "$@"; do
@@ -4940,7 +5140,7 @@ stop_batch() {
 
 cmd_batch() {
   [ $# -ge 3 ] || fail "usage: rig.sh batch <ask-on-message|measure-before-ask|tester-proof|brainstorm|askgate|spec-writing|spec-rewrite> <runs> <label>..."
-  local runs=$2 label n index=0 start parallel=${SKILL_SCENARIOS_PARALLEL:-5}
+  local runs=$2 label n index=0 start unscoped parallel=${SKILL_SCENARIOS_PARALLEL:-5}
   batch_scenario=$1
   case $batch_scenario in
   ask-on-message | measure-before-ask | tester-proof | brainstorm | askgate | spec-writing | spec-rewrite) ;;
@@ -4983,6 +5183,17 @@ cmd_batch() {
   # here, before any service starts, not run by run.
   [ "$batch_scenario" != askgate ] || run_case=$SKILL_SCENARIOS_ASKGATE_CASE
   for label in "$@"; do run_name "$batch_scenario" "$run_case" "$label" "$first" >/dev/null; done
+  # The host's user scope, asked once for every run of the batch (scope_probe) and handed to each
+  # run's launch (RIG_UNSCOPED). With none, each agent's one cap is the host's own memory limit (a
+  # pod's), which caps one agent only while one runs at a time: so the batch is refused here, before
+  # any service starts, unless it runs one at a time, and its log says so once.
+  unscoped=$(scope_probe)
+  if [ -n "$unscoped" ]; then
+    [ "$parallel" = 1 ] ||
+      fail "this host has no systemd user manager ($unscoped), so each agent runs without a user scope of its own, and SKILL_SCENARIOS_MEMORY_MAX caps none: the host's own memory limit (a pod's) is the one cap, and it caps one agent only while one runs at a time. SKILL_SCENARIOS_PARALLEL is ${SKILL_SCENARIOS_PARALLEL:-5 (the default)}: run the batch with SKILL_SCENARIOS_PARALLEL=1"
+    unscoped_note "$unscoped"
+  fi
+  export RIG_UNSCOPED=$unscoped
   lock_services
   on_exit stop_batch
   services_up "$parallel"

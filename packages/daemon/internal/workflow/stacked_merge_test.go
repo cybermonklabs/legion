@@ -526,7 +526,8 @@ func TestAMergeIntoAnotherIssuesBranchClosesNothingAtTheMoveIntoMerging(t *testi
 	}
 	// staysInMerging fails unless key stands in merging after the named move, not done,
 	// and the rows since mark start its retro beside the merge once. The task sends
-	// findings to the root architect of key's tree rather than to report_defect.
+	// findings to the root architect of key's tree (findingsClause) rather than to report_defect
+	// (openFindingsClause, built with that same topic).
 	staysInMerging := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, mark int64, moved string) {
 		t.Helper()
 		if after := issueOf(t, pool, engine, key); after.Phase != phase.Merging || after.Status == record.DoneStatus {
@@ -538,7 +539,7 @@ func TestAMergeIntoAnotherIssuesBranchClosesNothingAtTheMoveIntoMerging(t *testi
 			t.Fatalf("starts of the retro at %s = %+v, want the retro beside the merge once", moved, retros)
 		}
 		root := architectTopic(t, key)
-		if !strings.Contains(retros[0].Task, findingsClause(root)) || strings.Contains(retros[0].Task, openMergedFindingsClause) {
+		if !strings.Contains(retros[0].Task, findingsClause(root)) || strings.Contains(retros[0].Task, openFindingsClause(root)) {
 			t.Fatalf("the retro's task at %s = %q, want it to send its findings to %s, the root architect's topic of %s's tree, and not to report_defect",
 				moved, retros[0].Task, root, key)
 		}

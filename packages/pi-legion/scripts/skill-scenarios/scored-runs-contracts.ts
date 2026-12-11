@@ -3,13 +3,15 @@
  * entry (`label-texts.sh` and its three tests), the stand-ins, the seed, the scorer and the
  * acceptance worker. The side that reads a file parses it with the schema here, so a file that one
  * side writes and the other reads in two shapes fails at the read, and the error names the field.
- * Every object is strict: a field this module does not name is refused. The one exception is the
- * recorded plans answer, a Dispatch answer whose fields are Dispatch's: it is read as far as the
- * rig needs it (`RecordedPlans`).
+ * Every object is strict: a field this module does not name is refused. Two are not: the recorded
+ * plans answer, a Dispatch answer whose fields are Dispatch's, which is read as far as the rig
+ * needs it (`RecordedPlans`), and a route of the gh stand-in (`GhRoute`), which worlds and stored
+ * rebuild cases hold and which the stand-in reads as far as it needs.
  *
- * A value that can be absent is `null`, never a missing key or an empty string. An instant is UTC
- * with `Z`, as Bun's `Date.toISOString()` and `date -u` write it. A path that a test binary of the
- * label reads is absolute, because that binary runs in its own package directory.
+ * A value that can be absent is `null`, or a missing key where its schema makes the key optional,
+ * never an empty string. An instant is UTC with `Z`, as Bun's `Date.toISOString()` and `date -u`
+ * write it. A path that a test binary of the label reads is absolute, because that binary runs in
+ * its own package directory.
  */
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -36,29 +38,43 @@ export const repository = z
 /** A JSON object whose fields belong to another program: the label's, or a request's. */
 const jsonObject = z.record(z.string(), z.unknown());
 
-/** A route of the `gh` stand-in's fixtures.json, and of the `gh` routes a version-1 rebuilt case
- * carries (unknown fields survive the copy). `status` is the HTTP status `-i` prints (200 for a
+/** An upper-case HTTP method, as gh sends it (`GET`). */
+const httpMethod = z.string().regex(/^[A-Z]+$/);
+
+/** A route of the `gh` stand-in's fixtures.json and a version-1 rebuilt case (unknown fields
+ * survive the copy; gh-standin.ts's header says how it answers). It names its calls by `match`, a
+ * regex over "gh <argv...>", or by `endpoint`, an anchored regex over the endpoint a `gh api` call
+ * requests, with a `method`; never by both. `status` is the HTTP status `-i` prints (200 for a
  * route that exits 0); `branch` is the git directory a branch read resolves at call time;
- * `method` is an upper-case HTTP method (`GET`): the route answers only a `gh api` call that sends
- * it, a GET route only a GET whose query (its fields and its endpoint's `?` pairs) and headers ask
- * GitHub for no other answer than the route's, and every other call it matches is no route
- * (gh-standin.ts's header). */
-export const GhRoute = z.looseObject({
-  match: z.string(),
-  stdout: z.unknown().optional(),
-  stderr: z.string().optional(),
-  exit: z.number().optional(),
-  status: z.number().optional(),
-  keep: z.enum(["review", "comment"]).optional(),
-  list: z.enum(["reviews", "comments"]).optional(),
-  lookup: z.literal("review").optional(),
-  branch: absolutePath.optional(),
-  method: z
-    .string()
-    .regex(/^[A-Z]+$/)
-    .optional(),
-  pull: z.number().optional(),
-});
+ * `method` is an upper-case HTTP method (`GET`) or a list of them (`["GET", "PATCH"]`); `fields`
+ * names the fields a write may send (`["body"]`), and `params` the exact parameters a call must
+ * send, each of the JSON type gh gives it. A call such a route names that these deny is no route. */
+export const GhRoute = z
+  .looseObject({
+    match: z.string().optional(),
+    endpoint: z.string().optional(),
+    stdout: z.unknown().optional(),
+    stderr: z.string().optional(),
+    exit: z.number().optional(),
+    status: z.number().optional(),
+    keep: z.enum(["review", "comment"]).optional(),
+    list: z.enum(["reviews", "comments"]).optional(),
+    lookup: z.literal("review").optional(),
+    branch: absolutePath.optional(),
+    method: z.union([httpMethod, z.array(httpMethod).nonempty()]).optional(),
+    fields: z.array(z.string()).optional(),
+    params: z
+      .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()]))
+      .optional(),
+    pull: z.number().optional(),
+  })
+  .refine((route) => (route.match === undefined) !== (route.endpoint === undefined), {
+    message: "a route names its calls by match or by endpoint, and not by both",
+  })
+  .refine((route) => route.endpoint === undefined || route.method !== undefined, {
+    path: ["method"],
+    message: "a route with an endpoint names its method",
+  });
 
 // The files of a run's directory.
 
@@ -831,7 +847,9 @@ export type CellLine = z.infer<typeof CellLine>;
  * for every scored run; `intercept-report` serves the path check's one control. It names neither
  * the run's NATS nor its Postgres, whose URLs can carry a credential and which the entry takes from
  * its environment (RIG_TEXTS_NATS_URL, RIG_TEXTS_POSTGRES_URL): the run's directory and its stored
- * pack keep the request, and a request that names either is refused by the field's name. */
+ * pack keep the request, and a request that names either is refused by the field's name.
+ * `rolePromptCheckout`, the label checkout of a run whose daemon is a launcher checkout's (rig.sh
+ * forward_launcher), gives the real pane its role's texts from that label checkout. */
 export const RigDaemonRequest = z.strictObject({
   moment: z.enum([
     "retro",
@@ -839,16 +857,18 @@ export const RigDaemonRequest = z.strictObject({
     "notice",
     "accepting",
     "implementing",
+    "testing",
     "reviewing",
     "retro-closed",
     "retro-merged",
     "child-status",
   ]),
-  role: z.enum(["implementer", "merger", "architect", "reviewer"]),
+  role: z.enum(["implementer", "merger", "architect", "tester", "reviewer"]),
   issue: z.string(),
   steps: z.array(z.string()),
   world: z.string(),
   caseRepository: absolutePath.optional(),
+  rolePromptCheckout: absolutePath.optional(),
   dispatchUrl: z.string(),
   dispatchTokenFile: z.string(),
   envoyUrl: z.string(),
