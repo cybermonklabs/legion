@@ -695,6 +695,7 @@ func TestAFixWhoseBranchCannotBeNamedIsRefused(t *testing.T) {
 	}
 	pool := migratedPool(t)
 	engine := returnEngine()
+	engine.cfg.FixesCI = new(true)
 	seedIssue(t, pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: key,
 		Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
 	seedTreeLifecycle(t, pool, key)

@@ -624,18 +624,26 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	if fixesCI, err := e.store.RunFixesCI(ctx, tx, issue.Key, issue.Generation); err != nil || fixesCI {
 		return nil, err
 	}
-	reached, task, err := e.settlementReach(ctx, tx, *issue, *pr)
-	if err != nil {
-		return nil, err
+	var stored *record.StoredPlan
+	if pr.Task != "" {
+		stored, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return nil, err
+		}
 	}
+	reached, task := settlementReach(*issue, stored, *pr)
 	roles := settlementWakeRoles(*issue, reached, task)
 	if len(roles) == 0 {
 		return nil, nil
 	}
-	s, err := pullRequestScope(ctx, e.store, tx, *issue, *pr)
-	if err != nil {
-		return nil, err
+	if pr.Task == "" {
+		stored, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return nil, err
+		}
 	}
+	s, scopeErr := pullRequestScopeIn(*issue, stored, *pr)
+	scoped := scopeErr == nil // a plan with no one task that merges names no copy to tell the next act on
 	// A list of commit statuses the decoder could not read names none, and the pull request keeps
 	// the statuses it holds for the head when the settlement is applied, since a context a
 	// settlement leaves out stays as it is kept (classify.ApplySettlement), so the task names the
@@ -675,9 +683,12 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 		// The role is the settlement's to tell only when this call is what woke it: a wake another
 		// pass took is already bringing the pod back with a task of its own, and a claim this
 		// settlement did not wake is told as any live role is (tellChecks).
-		next, err := e.ciNext(ctx, tx, s.issue, s.walk, role)
-		if err != nil {
-			return nil, err
+		var next ciNextOf
+		if scoped {
+			next, err = e.ciNext(ctx, tx, s.issue, s.walk, role)
+			if err != nil {
+				return nil, err
+			}
 		}
 		detail := settlementDetail(fact, next)
 		if role == claim.RoleArchitect {

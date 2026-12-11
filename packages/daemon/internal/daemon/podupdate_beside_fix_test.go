@@ -263,18 +263,18 @@ func TestAnUpdateRoundBesideARunningFixAsksEachRoleToPushToItsOwnBranch(t *testi
 func (r *podUpdateRig) startStanding() {
 	r.t.Helper()
 	issue := r.issue()
+	if issue.Phase != phase.Accepting {
+		// The worker takes no carried slot here: this rig moves the issue into its phase
+		// itself, so no promotion of a re-admitted tree carries one. The start's first
+		// answer says whether the issue is held, which this rig never leaves it.
+		if err := startPromoted(r.ctx, r.pool, r.engine, issue, workflow.RoleFor(issue.Phase)); err != nil {
+			r.t.Fatalf("start the step of %s: %v", issue.Phase, err)
+		}
+		return
+	}
 	r.inTx("start the step of "+string(issue.Phase), func(ctx context.Context, tx pgx.Tx) error {
 		fact := r.engine.OpenFact(ctx)
-		var err error
-		if issue.Phase == phase.Accepting {
-			err = r.engine.StartStepRecord(fact, tx, issue)
-		} else {
-			// The worker takes no carried slot here: this rig moves the issue into its phase
-			// itself, so no promotion of a re-admitted tree carries one. The start's first
-			// answer says whether the issue is held, which this rig never leaves it.
-			_, err = r.engine.StartPromotedWorker(fact, tx, issue, workflow.RoleFor(issue.Phase), false)
-		}
-		if err != nil {
+		if err := r.engine.StartStepRecord(fact, tx, issue); err != nil {
 			return err
 		}
 		return r.engine.SettleFact(fact, tx)

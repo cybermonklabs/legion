@@ -193,7 +193,7 @@ const repositoriesAt152 = z.object({
  * this schema reads it, with the repositories block in contract 152's shape. */
 const stateWithRepositoriesAt152 = LegionStateResponse.extend({ repositories: repositoriesAt152 });
 
-// `holdReason` and the held list exactly as the contract before entry 20261127102132
+// `holdReason` and the held list exactly as the contract before entry 20261211091520
 // (fix-beside-review) holds them (`legion-api.ts` before the fix beside the other steps, the
 // deployed release's, which the defect-calls entry's `close_waits` came to first): three hold
 // reasons, fifteen held words, and `heldBy` read as issue keys alone. It is the reader a plugin of
@@ -226,7 +226,7 @@ const heldIssueBeforeTheFix = z.object({
   heldBy: z.array(issueKeyBeforeTheFix).optional(),
 });
 
-/** The state body a caller below entry 20261127102132 (fix-beside-review) is served: this
+/** The state body a caller below entry 20261211091520 (fix-beside-review) is served: this
  * contract's state, every other key as this schema reads it, with the hold reasons and the held
  * list of the contract before it. */
 const stateBeforeTheFixHolds = LegionStateResponse.extend({
@@ -271,7 +271,7 @@ const schemas: Record<string, z.ZodType> = {
   // shape.
   "state-narrowed-repositories.json": stateWithRepositoriesAt152,
   // Written by internal/api's TestStateBeforeTheFixHoldsGolden: the state route's body for a
-  // caller whose plugin is at the contract before entry 20261127102132 (fix-beside-review), which
+  // caller whose plugin is at the contract before entry 20261211091520 (fix-beside-review), which
   // holds an issue held for a fix and one held for CI, each served with no `holdReason`.
   "state-before-fix-holds.json": stateBeforeTheFixHolds,
   // One issue's record (`GET /legion/v1/issues/{key}/record`), which answers the very value the
@@ -2161,7 +2161,7 @@ function holdOf(
   return { holdReason: issue.holdReason, heldFrom: issue.heldFrom };
 }
 
-// Entry 20261127102132 (fix-beside-review) widens the value set again: `fix`, an issue held before
+// Entry 20261211091520 (fix-beside-review) widens the value set again: `fix`, an issue held before
 // its retro while a fix of its task runs, and `ci`, an issue held before its retro until each check
 // a CI job runs passes at its head. The state golden internal/projection writes holds one issue for
 // each, and it parses with each reason kept.
@@ -2171,7 +2171,7 @@ test("a state with an issue held for a fix and one held for CI parses", () => {
   expect(holdOf(parsed, "LEGION-213")).toEqual({ holdReason: "ci", heldFrom: "retro" });
 });
 
-// Entry 20261127102132 (fix-beside-review) gives each of those two holds its own word in
+// Entry 20261211091520 (fix-beside-review) gives each of those two holds its own word in
 // `admission.held` as well: `fix_running`, whose `heldBy` names the check the fix was started for
 // and the head it failed at, and `ci_at_head`, whose `heldBy` names each check a CI job runs that
 // has not passed at the head. The state golden internal/projection writes holds one row of each,
@@ -2199,7 +2199,7 @@ test("a state whose held rows name a task held for its fix and one held for its 
   expect(LegionStateResponse.safeParse(state).success).toBeFalse();
 });
 
-// The control of the strip: the reader of the contract before entry 20261127102132
+// The control of the strip: the reader of the contract before entry 20261211091520
 // (fix-beside-review) refuses the state served at that entry's number, at the two new reasons, at
 // the two new words and at the holders of their rows that are no issue key, and nowhere else. So
 // the body that reader is served must carry none of them, which is what the daemon's strips give
@@ -2219,7 +2219,7 @@ test("the reader before the fix holds refuses the state that names them", () => 
   ]);
 });
 
-// What a caller below entry 20261127102132 (fix-beside-review) is served instead: each of the two
+// What a caller below entry 20261211091520 (fix-beside-review) is served instead: each of the two
 // holds with no `holdReason` and its `heldFrom` kept, each of their held rows as `unclassified`
 // with no `heldBy`, and an escalated hold as it stands. The reader before the fix holds parses it.
 test("the reader before the fix holds parses the state it is served", () => {
@@ -2232,7 +2232,7 @@ test("the reader before the fix holds parses the state it is served", () => {
   });
 });
 
-// From entry 20261127102132 (fix-beside-review) a held row's `heldBy` may name what holds the issue
+// From entry 20261211091520 (fix-beside-review) a held row's `heldBy` may name what holds the issue
 // other than an issue: a check that a CI job runs, by its name, and the head the check is read at.
 // So each entry is read as a non-empty word beside an issue key. The reader before that entry reads
 // issue keys alone, and is served no such row. The row's reason is left out: this case reads

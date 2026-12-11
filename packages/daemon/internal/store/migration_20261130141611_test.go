@@ -49,7 +49,6 @@ func TestTheObservedStepRoleIsFilledFromTheRunningStepOfAnIssueAtStep(t *testing
 	// (stopped there, as a hold from step keeps it) and LEGION-4 (at generation 1, which LEGION-4 has
 	// left), the tester's for LEGION-3.
 	given := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
-	records := record.NewStore()
 	if err := Transact(ctx, store.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, plan := range []struct {
 			key   string
@@ -61,15 +60,17 @@ func TestTheObservedStepRoleIsFilledFromTheRunningStepOfAnIssueAtStep(t *testing
 			{"LEGION-3", "tester", record.TaskRunning},
 			{"LEGION-4", "checker", record.TaskRunning},
 		} {
-			version := record.PlanVersion{Issue: plan.key, Generation: 1, Version: 1, ArtifactID: "artifact-plan", Source: record.PlanSourceOwner,
-				GivenBy: "legion-legion-legion-1-architect", GivenAt: given}
-			task := record.PlanTask{Issue: plan.key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Check the widget.", State: plan.state,
-				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}}
-			steps := []record.PlanStep{
-				{Issue: plan.key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
-				{Issue: plan.key, Generation: 1, Task: "a", Position: 2, Role: plan.role, Type: "testing"},
+			// Name only columns the release before this migration holds.
+			if _, err := tx.Exec(ctx, `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+				values ($1, 1, 1, 'owner', 'artifact-plan', 'legion-legion-legion-1-architect', $2)`, plan.key, given); err != nil {
+				return err
 			}
-			if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
+			if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position)
+				values ($1, 1, 'a', 1, 'Check the widget.', $2, 'step', 2)`, plan.key, plan.state); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `insert into plan_steps (issue, generation, task, position, role, type)
+				values ($1, 1, 'a', 1, 'implementer', 'implementation'), ($1, 1, 'a', 2, $2, 'testing')`, plan.key, plan.role); err != nil {
 				return err
 			}
 		}

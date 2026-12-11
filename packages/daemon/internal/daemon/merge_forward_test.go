@@ -411,7 +411,7 @@ func TestAFixOwnedMergeForwardMessageEndsUndelivered(t *testing.T) {
 				runner, sup, pool, logs := mergeForwardRunner(t, publisher, &asked)
 				if !owned {
 					session := "ses-" + string(tc.message.Role)
-					launchedClaimAs(t, sup, "LEGION-208", "LEGION-208", tc.message.Role, session)
+					launchedClaim(t, sup, "LEGION-208", "LEGION-208", tc.message.Role)
 					publisher.holdBy(func() string { return session })
 				}
 				enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", tc.message, time.Now().Add(-time.Minute)))

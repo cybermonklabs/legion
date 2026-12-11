@@ -29,6 +29,6 @@ func settlementMessage(token string, pr record.PullRequest) record.RoleMessage {
 		contexts = append(contexts, status.Context+"="+string(status.State))
 	}
 	return record.RoleMessage{Role: token,
-		Body:        fmt.Sprintf("Pull request #%d: %s. Nothing moved on it: decide whether to re-run the checks, wait for them, or fix the code.", pr.Number, view.line()),
+		Body:        fmt.Sprintf("Pull request %s: %s. Nothing moved on it: decide whether to re-run the checks, wait for them, or fix the code.", prName(pr.Repo, pr.Number), view.line()),
 		PullRequest: pr.Number, Head: pr.CheckedHead, Checks: checks, Statuses: contexts}
 }

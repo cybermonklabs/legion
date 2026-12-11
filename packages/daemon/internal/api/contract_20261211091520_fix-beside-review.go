@@ -2,7 +2,7 @@ package api
 
 import "github.com/sjawhar/legion/daemon/internal/record"
 
-// 20261127102132 fix-beside-review: a check that a CI job runs and that fails at the head of a
+// 20261211091520 fix-beside-review: a check that a CI job runs and that fails at the head of a
 // task starts the task's first implementation step again as a fix, in a working copy of its own,
 // while the other steps go on. The shim's `adopt-working-copy` takes three optional members:
 // `fixFrom` and `moveTo`, each a full commit id (40 lowercase hex digits, else the frame is
@@ -50,7 +50,7 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 // hello's `fixCopy`, an issue's `fix` in the served state, the hold reasons `fix` and `ci` with
 // their held words `fix_running` and `ci_at_head`. Every served value that arrives with the fix
 // arrives at that number, and a caller below it is served none.
-const FixBesideReviewContract = 20261127102132
+const FixBesideReviewContract = 20261211091520
 
 func init() {
 	registerEntry(contractEntry{

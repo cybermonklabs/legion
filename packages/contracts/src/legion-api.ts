@@ -1162,7 +1162,7 @@ const legionIssue = z.object({
    * the controller; from contract 219 `task-stopped` once its owner stopped its task with
    * stop_task, and `children` while a parent whose task's last step is not the owner's acceptance
    * waits, before its retro, for the issues beneath it, the roots that rest on its approval or its
-   * open Dispatch children; and from entry 20261127102132 (fix-beside-review) `fix` while an issue
+   * open Dispatch children; and from entry 20261211091520 (fix-beside-review) `fix` while an issue
    * waits for a fix of its task that runs, before its retro or after a step beside the fix failed,
    * and `ci` while it waits before its retro until each check a CI job runs passes at its head. A
    * caller whose contract (the one it states, else its pod's lowest) is below the contract a reason
@@ -1374,7 +1374,7 @@ const legionIssue = z.object({
    * none, and a caller whose contract is below that entry is served every issue without it (the
    * daemon's `withoutClaimLeft`), which is why a reader takes it as optional. */
   claimLeft: legionClaimLeft.optional(),
-  /** The fix that runs beside the issue's step (entry 20261127102132 (fix-beside-review)): a check
+  /** The fix that runs beside the issue's step (entry 20261211091520 (fix-beside-review)): a check
    * a CI job runs failed at the task's head, and the task's first implementation step runs again,
    * in a working copy of its own, while the other steps go on. `task` is the task the fix is of
    * and `step` the place in it of the step it runs again; `check` and `head` are the check that
@@ -1488,7 +1488,7 @@ const legionBlockedIssue = z.object({
 /**
  * `record.HeldReason` — the words of `admission.held`, in `record.HeldReasons`' order.
  * `children_before_retro` and `task_stopped` came with contract 219, and `fix_running` and
- * `ci_at_head` with entry 20261127102132 (fix-beside-review); a caller below the contract a word
+ * `ci_at_head` with entry 20261211091520 (fix-beside-review); a caller below the contract a word
  * came with is served each such row as `unclassified` with no `heldBy` (the daemon's value strip
  * `withoutUnadmittedHeldWords`). `fix_running` is a task held before its retro while its fix runs,
  * its `heldBy` the fix's check and head; `ci_at_head` is a task held there until each check a CI
@@ -1530,7 +1530,7 @@ export const LEGION_HELD_REASONS = [
  * absent, never empty, where no issue holds the one that waits — a root whose Legion label is
  * off, or an issue none of the other words is true of — and a key it names may be one the state's
  * `issues` does not hold, as `blockedBy` may today, since an issue the daemon has not observed
- * holds work all the same. From entry 20261127102132 (fix-beside-review) an entry of `heldBy` may
+ * holds work all the same. From entry 20261211091520 (fix-beside-review) an entry of `heldBy` may
  * also name what holds the issue other than an issue: a check that a CI job runs, by its name, and
  * the head the check is read at. So each entry is read as a non-empty word rather than as an issue
  * key; a caller below that entry is served no such row (the daemon's value strip

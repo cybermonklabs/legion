@@ -32,15 +32,15 @@ func TestTheStateServesTheRunningFixWithItsEntries(t *testing.T) {
 	}
 	rows := func(key string, implementer int64) []record.PhaseRow {
 		return []record.PhaseRow{
-			{Issue: key, Role: claim.RoleImplementer, Claim: claim.Token("legion-" + key + "-implementer"), Entry: implementer},
-			{Issue: key, Role: claim.RoleReviewer, Claim: claim.Token("legion-" + key + "-reviewer"), Entry: 1},
+			{Issue: key, Role: claim.RoleImplementer, Claim: realToken(key, claim.RoleImplementer), Entry: implementer},
+			{Issue: key, Role: claim.RoleReviewer, Claim: realToken(key, claim.RoleReviewer), Entry: 1},
 		}
 	}
 	claims := func(key string, given int64) []supervise.Claim {
 		return []supervise.Claim{
-			{Token: claim.Token("legion-" + key + "-implementer"), Issue: key, Role: claim.RoleImplementer, State: supervise.StateWorking,
+			{Token: realToken(key, claim.RoleImplementer), Issue: key, Role: claim.RoleImplementer, State: supervise.StateWorking,
 				Session: "ses_implementer_" + key, GivenEntry: given},
-			{Token: claim.Token("legion-" + key + "-reviewer"), Issue: key, Role: claim.RoleReviewer, State: supervise.StateWorking,
+			{Token: realToken(key, claim.RoleReviewer), Issue: key, Role: claim.RoleReviewer, State: supervise.StateWorking,
 				Session: "ses_reviewer_" + key, GivenEntry: 1},
 		}
 	}

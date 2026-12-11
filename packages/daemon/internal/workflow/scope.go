@@ -318,20 +318,16 @@ func pullRequestIssueScope(ctx context.Context, store record.Store, tx pgx.Tx, p
 // plan of several holds reach issue itself and each of its steps (task ""), as before tasks held
 // branches of their own. A pull request whose branch is no task's (record.PullRequest.Task "",
 // read from the plan at the issue's generation in this transaction), which every pull request of a
-// run with no plan rows is, reaches issue itself with no read of the plan.
-func (e *Engine) settlementReach(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest) (record.Issue, string, error) {
-	if pr.Task == "" {
-		return issue, "", nil
-	}
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil || stored == nil || len(stored.Tasks) <= 1 {
-		return issue, "", err
+// run with no plan rows is, reaches issue itself.
+func settlementReach(issue record.Issue, stored *record.StoredPlan, pr record.PullRequest) (record.Issue, string) {
+	if pr.Task == "" || stored == nil || len(stored.Tasks) <= 1 {
+		return issue, ""
 	}
 	s, ok := pullRequestScopeOn(issue, stored, pr)
 	if !ok {
-		return issue, "", nil
+		return issue, ""
 	}
-	return s.issue, s.walk.Task, nil
+	return s.issue, s.walk.Task
 }
 
 // ownSteps is each of steps that is a step of task (record.RunningStep.Task), and each of them for

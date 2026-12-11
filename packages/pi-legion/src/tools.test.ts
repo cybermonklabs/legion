@@ -4589,7 +4589,7 @@ test("read_state's summary names the live trees and each held issue with its rea
   );
 
   // A holder that is not an issue is a check a CI job runs, by its name, or the head the check is
-  // read at (entry 20261127102132 (fix-beside-review)), and a check's name may hold a space. Such a
+  // read at (entry 20261211091520 (fix-beside-review)), and a check's name may hold a space. Such a
   // holder is written quoted, so it reads as one holder; an issue key and a head are written as they
   // stand.
   const head = "5b3d9e2c8f1a47d06b2e5c9f3a8d1e4b7c0f6a29";

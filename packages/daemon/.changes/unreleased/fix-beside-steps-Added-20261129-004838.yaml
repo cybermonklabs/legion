@@ -45,7 +45,7 @@ body: |-
   `PUT /api/v1/issues/{key}/steps/{id}/commit-set` also name the check a fix fixes (`fixCheck`).
   Migration `20261210194455_fix_beside_steps` adds what records a fix, and
   `docs/rollbacks/20261210194455_fix_beside_steps.md` gives its way back.
-  Contract entry `20261127102132` (`fix-beside-review`) serves an issue's
+  Contract entry `20261211091520` (`fix-beside-review`) serves an issue's
   `fix`, the hold reasons `fix` and `ci`, the held words `fix_running` and `ci_at_head`, and the
   shim adoption's `fixFrom`, `moveTo` and `fixBranch`.
 time: 2026-11-29T00:48:38Z

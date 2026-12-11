@@ -442,7 +442,7 @@ function stateSummary(state: LegionState): string {
     }
     for (const held of admission.held ?? []) {
       // A holder is an issue key, a head, or a check a CI job runs, by its name (contract entry
-      // 20261127102132_fix-beside-review), and a check's name may hold a space: such a holder is
+      // 20261211091520_fix-beside-review), and a check's name may hold a space: such a holder is
       // written quoted, so it reads as one.
       const holders = held.heldBy?.map((holder) =>
         /[\s"]/.test(holder) ? JSON.stringify(holder) : holder

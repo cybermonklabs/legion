@@ -21,6 +21,7 @@ import (
 // The control is a tree whose root waits on a person: a wait by design, so it is silent, and a
 // pass that names the held trees is a pass that still leaves a waiting tree alone.
 func TestAStalledSweepNamesTheCIHold(t *testing.T) {
+	t.Parallel()
 	bound := deploymentBound(t, "")
 	pool := migratedPool(t)
 	admission := quiet(t, 4)
