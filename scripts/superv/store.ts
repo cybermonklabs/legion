@@ -25,6 +25,7 @@ export function openStore(path = join(homedir(), '.local/state/superv/superv.db'
     CREATE TABLE IF NOT EXISTS issue_clocks (day TEXT, issue TEXT, started_at TEXT, merged_at TEXT, hours REAL, reason TEXT);
     CREATE TABLE IF NOT EXISTS agent_classes (day TEXT, issue TEXT, class TEXT, hours REAL);
     CREATE TABLE IF NOT EXISTS open_rework (day TEXT, issue TEXT, since TEXT, role TEXT);
+    CREATE TABLE IF NOT EXISTS return_causes (day TEXT, issue TEXT, step TEXT, cause TEXT, source TEXT);
     CREATE TABLE IF NOT EXISTS source_failures (day TEXT, issue TEXT, stage TEXT, reason TEXT);
     CREATE TABLE IF NOT EXISTS pr_cache (issue TEXT, repo TEXT, number INTEGER, updated_at TEXT, state TEXT, facts TEXT, PRIMARY KEY (issue,repo,number));
     CREATE TABLE IF NOT EXISTS pr_read_state (issue TEXT PRIMARY KEY, complete INTEGER, read_at TEXT);
@@ -39,5 +40,7 @@ export function openStore(path = join(homedir(), '.local/state/superv/superv.db'
   if (!columns.some(column => column.name === 'remaining')) db.exec('ALTER TABLE runs ADD COLUMN remaining INTEGER');
   if (!columns.some(column => column.name === 'rate_limit')) db.exec('ALTER TABLE runs ADD COLUMN rate_limit INTEGER');
   if (!columns.some(column => column.name === 'reset_at')) db.exec('ALTER TABLE runs ADD COLUMN reset_at TEXT');
+  const headColumns=db.query<{name:string},[]>('PRAGMA table_info(heads)').all();
+  for (const column of ['repo','push_kind','checks_state']) if (!headColumns.some(existing => existing.name === column)) db.exec(`ALTER TABLE heads ADD COLUMN ${column} TEXT`);
   return db;
 }

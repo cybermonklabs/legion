@@ -32,7 +32,7 @@ test('joins sessionless step by issue title and step window, extending idle wake
 });
 
 test('tags rework from a return to the end of the returning role next step', () => {
-  const facts: Facts = {...base,steps:[base.steps[0],{id:'review',role:'reviewer',session:'r',started_at:t(2),ended_at:t(3),returned_to:1,result:'conflict'}, {id:'next',role:'reviewer',session:'r',started_at:t(4),ended_at:t(5),returned_to:null,result:null}]};
+  const facts: Facts = {...base,steps:[base.steps[0],{id:'review',role:'reviewer',session:'r',started_at:t(2),ended_at:t(3),returned_to:1,result:'failed',cause:'conflict'}, {id:'next',role:'reviewer',session:'r',started_at:t(4),ended_at:t(5),returned_to:null,result:null}]};
   const result = account('ACME-1',facts,new Date(t(6)));
   expect(result.rework).toBe(2);
   expect(result.reworkCauses).toEqual(['conflict']);
@@ -102,4 +102,16 @@ test('rework tags stay on their buckets without counting the same hour twice', (
   expect(result.rework).toBe(5);
   expect(result.reworkByBucket.agent_work).toBe(2);
   expect(result.reworkByBucket.unknown).toBe(3);
+});
+
+test('reports the source error when check data could not be read', () => {
+  const result=account('ACME-1',{...base,heads:null,headsReason:'check read failed: permission denied'},new Date(t(6)));
+  expect(result.buckets.ci_wait).toBe('unknown');
+  expect(result.unknownReasons).toContain('check read failed: permission denied');
+});
+
+test('does not mistake a failed verdict for a recorded return cause', () => {
+  const facts:Facts = {...base,steps:[base.steps[0],{id:'r',role:'reviewer',session:'r',started_at:t(0),ended_at:t(1),returned_to:1,result:'failed'}]};
+  const result=account('ACME-1',facts,new Date(t(6)));
+  expect(result.reworkCauses).toEqual(['unknown (no cause recorded)']);
 });

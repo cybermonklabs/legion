@@ -2,11 +2,12 @@ import type { ToolClass } from './toolclass';
 
 export type Bucket = 'slot_wait' | 'ci_wait' | 'idle_wake' | 'agent_work' | 'person_wait' | 'handoff_wait' | 'unknown';
 export interface Facts {
-  steps: {id:string; role:string; session:string; started_at:string; ended_at:string | null; returned_to:number | null; result:string | null}[];
+  steps: {id:string; role:string; session:string; started_at:string; ended_at:string | null; returned_to:number | null; result:string | null; cause?:string | null}[];
   statuses: {status:string;from:string;to:string | null}[];
   turns: {session:string;started_at:string;ended_at:string;made:boolean;calls?:{started_at:string;ended_at:string;class:ToolClass}[]}[];
   sessions: {id:string;title:string | null}[];
   heads: {checks_started_at:string | null;checks_settled_at:string | null;checks_state?:'pending' | 'complete' | 'unknown' | 'none'}[] | null;
+  headsReason?:string;
   asks: {opened_at:string;answered_at:string | null}[];
   slots: {from:string;to:string | null}[] | null;
   prs: {merged_at:string | null;closed_at:string | null}[] | null;
@@ -21,7 +22,7 @@ export function account(issue: string, facts: Facts, now: Date) {
   const agentClasses: Record<ToolClass,number | 'unknown'> = {local_test_build:0,remote_wait:0,credential_wait:0,git_merge:0,other:0};
   const unknownReasons: string[] = [];
   if (facts.slots === null) { buckets.slot_wait = 'unknown'; reworkByBucket.slot_wait = 'unknown'; unknownReasons.push('no slot source'); }
-  if (facts.heads === null) { buckets.ci_wait = 'unknown'; reworkByBucket.ci_wait = 'unknown'; unknownReasons.push('checks not read'); }
+  if (facts.heads === null) { buckets.ci_wait = 'unknown'; reworkByBucket.ci_wait = 'unknown'; unknownReasons.push(facts.headsReason ?? 'checks not read'); }
   if (facts.prs === null) {
     for (const key of Object.keys(buckets) as Bucket[]) { buckets[key] = 'unknown'; reworkByBucket[key] = 'unknown'; }
     for (const key of Object.keys(agentClasses) as ToolClass[]) agentClasses[key] = 'unknown';
@@ -74,7 +75,7 @@ export function account(issue: string, facts: Facts, now: Date) {
     const from = Math.max(start,millis(step.ended_at));
     const to = Math.min(end,next?.ended_at ? millis(next.ended_at) : end);
     if (to > from) {
-      reworkSpans.push({from,to,cause:step.result || 'unspecified return'});
+      reworkSpans.push({from,to,cause:step.cause || 'unknown (no cause recorded)'});
       if (!next?.ended_at || millis(next.ended_at) > end) reworkOpen.push({since:step.ended_at,role:step.role});
     }
   }

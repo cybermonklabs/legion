@@ -14,6 +14,7 @@ import { changesFromEvents, readAsks, readEvents, readSteps, statusSpansFromEven
 import { GithubBudgetError, GithubReader, readHeads, readPrsBatch, readLinkedPrsBatch, applyTranscriptPushes, type PullRequest, type HeadRecord } from './read/github';
 import { readSessionBatch, pushesFromTranscripts } from './read/transcripts';
 import { readWithRetry } from './read/retry';
+import { resolveReturnCause } from './read/causes';
 import { renderReading } from './reading';
 import { openStore, type Store } from './store';
 
@@ -51,6 +52,7 @@ export function recordFailure(db:Store,day:string,issue:string,stage:string,reas
     for (const bucket of ['slot_wait','ci_wait','idle_wake','agent_work','person_wait','handoff_wait','unknown']) db.query('INSERT INTO accounts(day,issue,bucket,hours,rework_cause) VALUES(?,?,?,?,?)').run(day,issue,bucket,null,`${stage} not read`);
     db.query('DELETE FROM agent_classes WHERE day=? AND issue=?').run(day,issue);
     db.query('DELETE FROM open_rework WHERE day=? AND issue=?').run(day,issue);
+    db.query('DELETE FROM return_causes WHERE day=? AND issue=?').run(day,issue);
     db.query('DELETE FROM issue_clocks WHERE day=? AND issue=?').run(day,issue);
     db.query('INSERT INTO issue_clocks(day,issue,started_at,merged_at,hours,reason) VALUES(?,?,?,?,?,?)').run(day,issue,startedAt,null,null,`${stage} not read`);
   })();
@@ -194,6 +196,25 @@ async function recordIssue(db:Store,item:Prepared,prs:CachedPr[] | null,prsReaso
   if (sessions.some(session => !batch.has(session.session_id))) throw new Error('transcript store returned no rows for a worker session');
   const transcripts=sessions.map(session => ({session,...(batch.get(session.session_id) ?? {messages:[],calls:[]})}));
   const spans=statusSpansFromEvents(issue.key,events);
+  const readReport=async (id:string):Promise<string | null> => {
+    const handoff=events.some(event => event.type === 'handoff.recorded' && event.payload?.handoff_id === id);
+    const path=handoff ? `/api/v1/handoffs/${encodeURIComponent(id)}` : `/api/v1/artifacts/${encodeURIComponent(id)}/text`;
+    try {
+      const result=JSON.parse(await readWithRetry(db,'return report',() => command(['dispatch','api','--path',path]))) as {body?:unknown;markdown?:unknown;issue_key?:unknown};
+      if (handoff && result.issue_key !== issue.key) throw new Error('handoff belongs to a different issue');
+      const body=handoff ? result.body : result.markdown;
+      return typeof body === 'string' ? body : null;
+    } catch (error) {
+      if (/HANDOFF_NOT_FOUND|ARTIFACT_NOT_FOUND|404/.test(String(error))) return null;
+      throw error;
+    }
+  };
+  const returnCauses=await parallelMap(steps.filter(step => step.returned_to !== null),4,async step => {
+    const raw=item.steps.find(row => row.id === step.id);
+    const cause=await resolveReturnCause({role:step.role,session:step.session,started_at:step.started_at,ended_at:step.ended_at,report:typeof raw?.report === 'string' ? raw.report : null},events,readReport);
+    step.cause=cause.cause;
+    return {step:step.id,...cause};
+  });
   const changes=changesFromEvents(issue.key,events,sessions.map(session => session.session_id)).map(change => ({at:change.at,kind:change.kind,session:change.kind === 'artifact.version' ? null : change.actor}));
   const pushes=transcripts.flatMap(transcript => pushesFromTranscripts(issue.key,transcript.calls,transcript.messages));
   const recordedHeads=applyTranscriptPushes(prs?.flatMap(entry => entry.heads ?? []) ?? [],pushes);
@@ -207,8 +228,10 @@ async function recordIssue(db:Store,item:Prepared,prs:CachedPr[] | null,prsReaso
   const classified=turns.map(turn => ({...turn,...madeChange(turn,changes,recordedHeads)}));
   const facts:Facts = {steps,statuses:spans,turns:classified.map(turn => ({session:turn.session,started_at:turn.started_at,ended_at:turn.ended_at,made:turn.made,calls:turn.calls.flatMap(call => call.started_at && call.ended_at ? [{started_at:call.started_at,ended_at:call.ended_at,class:call.command ? classify(call.command) : 'other' as const}] : [])})),sessions:issue.sessions.map(session => ({id:session.session_id,title:session.title})),heads,asks,slots:null,prs:prs?.map(entry => ({merged_at:entry.pr.mergedAt,closed_at:entry.pr.closedAt})) ?? null};
   facts.prsReason=prsReason;
+  const checkErrors=[...new Set((prs ?? []).flatMap(entry => entry.headError ? [entry.headError] : []))];
+  if (checkErrors.length) facts.headsReason=checkErrors.join('; ');
+  else if (recordedHeads.some(head => head.checks_state === 'unknown')) facts.headsReason='completed check suite has no readable completion time';
   const calculated=account(issue.key,facts,at);
-  if (prs?.some(entry => entry.headError?.includes('GitHub budget'))) calculated.unknownReasons.push('checks not read (GitHub budget)');
   const merged=prs?.flatMap(entry => entry.pr.mergedAt ? [entry.pr.mergedAt] : []).sort().at(-1) ?? null;
   const reason=calculated.unknownReasons.join('; ') || null;
   db.transaction(() => {
@@ -221,7 +244,7 @@ async function recordIssue(db:Store,item:Prepared,prs:CachedPr[] | null,prsReaso
       db.query('UPDATE pr_cache SET facts=? WHERE issue=? AND repo=? AND number=?').run(JSON.stringify(entry),issue.key,entry.pr.repo,entry.pr.number);
       const pr=entry.pr;
       db.query('INSERT INTO prs(issue,repo,number,opened_at,merged_at,closed_at,head_ref) VALUES(?,?,?,?,?,?,?)').run(issue.key,pr.repo,pr.number,pr.openedAt,pr.mergedAt,pr.closedAt,pr.headRefName);
-      for (const head of entry.heads ?? []) db.query('INSERT INTO heads(issue,pr,sha,pushed_at,checks_started_at,checks_settled_at,conclusion) VALUES(?,?,?,?,?,?,?)').run(issue.key,pr.number,head.sha,head.pushed_at,head.checks_started_at,head.checks_settled_at,head.conclusion);
+      for (const head of entry.heads ?? []) db.query('INSERT INTO heads(issue,repo,pr,sha,pushed_at,push_kind,checks_started_at,checks_settled_at,checks_state,conclusion) VALUES(?,?,?,?,?,?,?,?,?,?)').run(issue.key,pr.repo,pr.number,head.sha,head.pushed_at,head.push_kind,head.checks_started_at,head.checks_settled_at,head.checks_state,head.conclusion);
     }
     for (const turn of classified) db.query('INSERT INTO turns(issue,session,role,started_at,ended_at,calls,made_change,change_kinds) VALUES(?,?,?,?,?,?,?,?)').run(issue.key,turn.session,issue.sessions.find(session => session.session_id === turn.session)?.title ?? '',turn.started_at,turn.ended_at,JSON.stringify(turn.calls.map(call => call.call_id)),turn.made ? 1 : 0,JSON.stringify(turn.kinds));
     for (const transcript of transcripts) {
@@ -237,6 +260,8 @@ async function recordIssue(db:Store,item:Prepared,prs:CachedPr[] | null,prsReaso
     for (const [kind,hours] of Object.entries(calculated.agentClasses)) db.query('INSERT INTO agent_classes(day,issue,class,hours) VALUES(?,?,?,?)').run(day,issue.key,kind,typeof hours === 'number' ? hours : null);
     db.query('DELETE FROM open_rework WHERE day=? AND issue=?').run(day,issue.key);
     for (const interval of calculated.reworkOpen) db.query('INSERT INTO open_rework(day,issue,since,role) VALUES(?,?,?,?)').run(day,issue.key,interval.since,interval.role);
+    db.query('DELETE FROM return_causes WHERE day=? AND issue=?').run(day,issue.key);
+    for (const cause of returnCauses) db.query('INSERT INTO return_causes(day,issue,step,cause,source) VALUES(?,?,?,?,?)').run(day,issue.key,cause.step,cause.cause,cause.source);
     db.query('DELETE FROM issue_clocks WHERE day=? AND issue=?').run(day,issue.key);
     db.query('INSERT INTO issue_clocks(day,issue,started_at,merged_at,hours,reason) VALUES(?,?,?,?,?,?)').run(day,issue.key,first.started_at,merged,typeof calculated.clock === 'number' ? calculated.clock : null,reason);
   })();

@@ -41,3 +41,11 @@ test('keeps sessions and linked pull request numbers for each issue', async () =
   expect(found[0].sessions.map(row => row.session_id)).toEqual(['one']);
   expect(found[0].linkedPrs).toEqual([{repo:'example/other',number:42},{repo:'example/app',number:43}]);
 });
+
+test('head rows preserve repository and push/check provenance', () => {
+  const db=openStore(':memory:');
+  db.run("INSERT INTO heads(issue,repo,pr,sha,push_kind,checks_state) VALUES('ACME-1','example/app',42,'abc','force','complete')");
+  const row=db.query<{repo:string;push_kind:string;checks_state:string},[]>("SELECT repo,push_kind,checks_state FROM heads").get();
+  expect(row).toEqual({repo:'example/app',push_kind:'force',checks_state:'complete'});
+  db.close();
+});
