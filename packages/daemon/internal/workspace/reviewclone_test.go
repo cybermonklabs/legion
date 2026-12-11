@@ -2430,17 +2430,34 @@ func TestAReviewClonesOriginFetchesTheDefaultBranchsRecordAlone(t *testing.T) {
 // slug is review-x has its review clone at `<key>.review-x`, and what the task wrote there stays.
 func TestAReviewProvisionRemovesItsStagingSiblingAndKeepsATasksReviewClone(t *testing.T) {
 	t.Parallel()
-	f := newReviewFixture(t)
-	task := f.request.Dir + ".review-x"
-	writeFiles(t, task, map[string]string{"work.txt": "the task's\n"})
-	staging := f.request.Dir + ".review_killed"
-	writeFiles(t, staging, map[string]string{".git/HEAD": "ref: refs/heads/main\n"})
-	f.provision(t, f.request)
-	if body, err := os.ReadFile(filepath.Join(task, "work.txt")); err != nil || string(body) != "the task's\n" {
-		t.Errorf("the review clone of the task review-x at %s holds work.txt = %q (%v) after a provision, want it kept", task, body, err)
-	}
-	if _, err := os.Lstat(staging); !os.IsNotExist(err) {
-		t.Errorf("the temporary clone a killed attempt left at %s is still there: %v", staging, err)
+	for _, tc := range literalRootCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newReviewFixture(t)
+			root, sibling := literalRootDirs(t, tc.root, tc.sibling)
+			f.request.Dir = filepath.Join(root, "review")
+			kept := ""
+			if sibling != "" {
+				kept = filepath.Join(sibling, "review.review_killed", "work.txt")
+				writeFiles(t, filepath.Dir(kept), map[string]string{"work.txt": "the sibling's\n"})
+			}
+			task := f.request.Dir + ".review-x"
+			writeFiles(t, task, map[string]string{"work.txt": "the task's\n"})
+			staging := f.request.Dir + ".review_killed"
+			writeFiles(t, staging, map[string]string{".git/HEAD": "ref: refs/heads/main\n"})
+			f.provision(t, f.request)
+			if body, err := os.ReadFile(filepath.Join(task, "work.txt")); err != nil || string(body) != "the task's\n" {
+				t.Errorf("the review clone of the task review-x at %s holds work.txt = %q (%v) after a provision, want it kept", task, body, err)
+			}
+			if _, err := os.Lstat(staging); !os.IsNotExist(err) {
+				t.Errorf("the temporary clone a killed attempt left at %s is still there: %v", staging, err)
+			}
+			if kept != "" {
+				if body, err := os.ReadFile(kept); err != nil || string(body) != "the sibling's\n" {
+					t.Errorf("the sibling's file = %q (%v), want it unchanged", body, err)
+				}
+			}
+		})
 	}
 }
 
@@ -2450,21 +2467,38 @@ func TestAReviewProvisionRemovesItsStagingSiblingAndKeepsATasksReviewClone(t *te
 // alone: what the tasks review-x and review-12a wrote in theirs stays.
 func TestAReviewProvisionRemovesAnOldStagingSiblingOfDigitsAndKeepsATasksReviewClone(t *testing.T) {
 	t.Parallel()
-	f := newReviewFixture(t)
-	old := f.request.Dir + ".review-4242"
-	writeFiles(t, old, map[string]string{".git/HEAD": "ref: refs/heads/main\n"})
-	tasks := []string{f.request.Dir + ".review-x", f.request.Dir + ".review-12a"}
-	for _, task := range tasks {
-		writeFiles(t, task, map[string]string{"work.txt": "the task's\n"})
-	}
-	f.provision(t, f.request)
-	for _, task := range tasks {
-		if body, err := os.ReadFile(filepath.Join(task, "work.txt")); err != nil || string(body) != "the task's\n" {
-			t.Errorf("the task's review clone at %s holds work.txt = %q (%v) after a provision, want it kept", task, body, err)
-		}
-	}
-	if _, err := os.Lstat(old); !os.IsNotExist(err) {
-		t.Errorf("the temporary clone an earlier release left at %s is still there: %v", old, err)
+	for _, tc := range literalRootCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newReviewFixture(t)
+			root, sibling := literalRootDirs(t, tc.root, tc.sibling)
+			f.request.Dir = filepath.Join(root, "review")
+			kept := ""
+			if sibling != "" {
+				kept = filepath.Join(sibling, "review.review-4242", "work.txt")
+				writeFiles(t, filepath.Dir(kept), map[string]string{"work.txt": "the sibling's\n"})
+			}
+			old := f.request.Dir + ".review-4242"
+			writeFiles(t, old, map[string]string{".git/HEAD": "ref: refs/heads/main\n"})
+			tasks := []string{f.request.Dir + ".review-x", f.request.Dir + ".review-12a", f.request.Dir + ".review-"}
+			for _, task := range tasks {
+				writeFiles(t, task, map[string]string{"work.txt": "the task's\n"})
+			}
+			f.provision(t, f.request)
+			for _, task := range tasks {
+				if body, err := os.ReadFile(filepath.Join(task, "work.txt")); err != nil || string(body) != "the task's\n" {
+					t.Errorf("the task's review clone at %s holds work.txt = %q (%v) after a provision, want it kept", task, body, err)
+				}
+			}
+			if _, err := os.Lstat(old); !os.IsNotExist(err) {
+				t.Errorf("the temporary clone an earlier release left at %s is still there: %v", old, err)
+			}
+			if kept != "" {
+				if body, err := os.ReadFile(kept); err != nil || string(body) != "the sibling's\n" {
+					t.Errorf("the sibling's file = %q (%v), want it unchanged", body, err)
+				}
+			}
+		})
 	}
 }
 
