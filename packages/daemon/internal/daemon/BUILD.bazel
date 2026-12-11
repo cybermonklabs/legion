@@ -277,6 +277,7 @@ go_test(
         "broker_boot_recovery_adapter_live_test.go",
         "broker_boot_recovery_capture_test.go",
         "broker_boot_recovery_diagnostics_test.go",
+        "broker_boot_recovery_docker_test.go",
         "broker_boot_recovery_forwarder_test.go",
         "broker_boot_recovery_infra_live_test.go",
         "broker_boot_recovery_lifecycle_live_test.go",
