@@ -2,9 +2,19 @@ package record
 
 import (
 	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"path/filepath"
 	"reflect"
+	"runtime"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 func TestAnUnknownFieldThatNoCritNameNamesDecodes(t *testing.T) {
@@ -176,5 +186,67 @@ func TestADesignGateStepTheBuildDoesNotKnowLeavesTheRowUnread(t *testing.T) {
 		} else if unreadable == nil || unreadable.Why != UnreadableValue {
 			t.Fatalf("%s: refusal = %v, want value", tc.step, unreadable)
 		}
+	}
+}
+
+func TestThisBuildWritesNoCrit(t *testing.T) {
+	t.Parallel()
+	for kind, payload := range OnePayloadOfEachKind("LEGION-208", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)) {
+		row, err := NewOutboxRow("LEGION-208", payload, time.Time{})
+		if err != nil {
+			t.Fatalf("%s: %v", kind, err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(row.Payload, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if _, found := fields["crit"]; found {
+			t.Errorf("%s writes crit", kind)
+		}
+	}
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("cannot locate daemon sources")
+	}
+	root := filepath.Clean(filepath.Join(filepath.Dir(testcheckout.Runfile(file)), "..", ".."))
+	seen := 0
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			return err
+		}
+		ast.Inspect(f, func(node ast.Node) bool {
+			literal, ok := node.(*ast.BasicLit)
+			if !ok || literal.Kind != token.STRING {
+				return true
+			}
+			value, err := strconv.Unquote(literal.Value)
+			if err != nil {
+				t.Errorf("%s: %v", fset.Position(literal.Pos()), err)
+				return true
+			}
+			sql := strings.ToLower(value)
+			if strings.Contains(sql, "update outbox set payload") || strings.Contains(sql, "jsonb_set(payload") || strings.Contains(sql, "payload ||") || strings.Contains(sql, "insert into outbox") {
+				seen++
+				if strings.Contains(sql, "'crit'") || strings.Contains(sql, "{crit") {
+					t.Errorf("%s writes crit", fset.Position(literal.Pos()))
+				}
+			}
+			return true
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seen == 0 {
+		t.Fatal("found no outbox payload statements")
 	}
 }
