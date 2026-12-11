@@ -223,7 +223,6 @@ def fixture_variant(base_source, output, head, variant, fixture):
 MARK = "20261208140615_audit_marks.up.sql"
 MARK_SHA256 = "b904143a1ddcd12899ac282ce150a5adf513a1a8653157da8bd93e29ee3eb516"
 INITIAL = "20261208034000_database_rights.up.sql"
-REPAIR = "20261211084614_database_rights_repair.up.sql"
 HISTORY_PINS = {
     INITIAL: ("d9ec2745424ca5b2ebe2a9067fbbdc9e0087cfd1", "a874aa41e0556f770d2e2abc71a29d5e9454bf8a79d2813005977d7685c7a62a"),
     "20261206180444_audit_expansion.up.sql": ("7d65556d54c561abb6aa53b3b7cfc057e2377127", "ec042acb7a9dbcf7eeebb99f28dc09ef27f0fc96533017e826bb5916dfa49531"),
@@ -568,6 +567,7 @@ def verify(root, requested_mode):
                                        (checked_path(manifest["compatible"]["broker"]), checked_path("compatible/extraction.json"), checked_path("compatible/image-inspect.json")))
         if any(manifest["compatible"].get(key) != value for key, value in actual_compatible.items()):
             fail("consumed old-image provenance differs from its actual binary and independently read image metadata")
+    checked = set()
     for label, target in manifest["targets"].items():
         mode = CONTROLS[label][0] if label != "head" else "both"
         if mode in ("bootstrap", "both") and "bootstrap" not in target:
@@ -579,7 +579,7 @@ def verify(root, requested_mode):
         variants = [target] + [target[key] for key in ("first", "next", "c_before", "c_after") if key in target]
         if mode in ("bootstrap", "both"):
             if not {"c_before", "c_after", "census"} <= target.keys() or set(target["census"]) != {"prefix", "window", "window-next", "terminal"}:
-                fail("required v11 integration candidates are missing: " + label)
+                fail("required C-before/C-after integration candidates are missing: " + label)
             variants += list(target["census"].values())
         for variant in variants:
             if not variant["flags"]:
@@ -587,13 +587,19 @@ def verify(root, requested_mode):
             required_file(variant["broker"])
             required_file(variant["inventory"])
             source = checked_path(variant["source"])
-            if not source.is_dir():
-                fail("retained target source is missing")
-            for path in source.rglob("*"):
-                if (path.is_file() or path.is_symlink()) and path.relative_to(root).as_posix() not in manifest["files"]:
-                    fail("retained source file has no hash/link record: " + path.relative_to(root).as_posix())
-            data = command([root / variant["broker"], "database-rights"], root, {"PATH": os.environ["PATH"]})
-            if data != (root / variant["inventory"]).read_bytes() or json.loads(data)["migration_set_digest"] != variant["migration_set_digest"]:
+            key = (variant["source"], variant["broker"], variant["inventory"])
+            inventory = (root / variant["inventory"]).read_bytes()
+            if key not in checked:
+                if not source.is_dir():
+                    fail("retained target source is missing")
+                for path in source.rglob("*"):
+                    if (path.is_file() or path.is_symlink()) and path.relative_to(root).as_posix() not in manifest["files"]:
+                        fail("retained source file has no hash/link record: " + path.relative_to(root).as_posix())
+                data = command([root / variant["broker"], "database-rights"], root, {"PATH": os.environ["PATH"]})
+                if data != inventory:
+                    fail("consumed executable's actual inventory/digest mismatch")
+                checked.add(key)
+            if json.loads(inventory)["migration_set_digest"] != variant["migration_set_digest"]:
                 fail("consumed executable's actual inventory/digest mismatch")
     return manifest
 

@@ -98,8 +98,11 @@
 # it, and sets DEV_BROKER_GITHUB_PERMISSIONS: what the App's installations hold, as one or more
 # space-separated <owner>=<permission>:<level>[,<permission>:<level>...], which the stands take as
 # --installation-permissions. DEV_BROKER_BROKER_BIN names a broker binary this script starts in
-# place of building one, which is how a check's control swaps the broker. A binary from before the
-# namespaces list reads no file that declares it (its profiles check refuses the member), so the
+# place of building one, which is how a check's control swaps the broker. That binary prepares
+# and migrates this run's database (its database-rights and migrate commands, below), so a
+# control's broker is a build of the current source with the older profile behavior put back,
+# never a binary built before those commands. A broker with that older behavior reads
+# no file that declares the namespaces list (its profiles check refuses the member), so the
 # control that swaps one in sets DEV_BROKER_PROFILES_WITHOUT_NAMESPACES=1 as well: with it, set to
 # any non-empty value, the profiles file is written without the namespaces list and without
 # github.demo.app, the profile of the App's own token.
@@ -416,7 +419,6 @@ API_FRONT_PID=""
 # another run) must never drop that other run's database.
 CREATED_DB=false
 CIPHER_ROLES_DIR=""
-CIPHER_ROLES_PREPARED=false
 cleanup() {
   trap '' HUP INT TERM PIPE
   # The broker first, then the fronts before its API and its proxy, the issuer whose keys it
@@ -428,7 +430,7 @@ cleanup() {
       wait "$pid" 2>/dev/null || true
     fi
   done
-  if [ "$CIPHER_ROLES_PREPARED" = true ]; then
+  if [ -n "$CIPHER_ROLES_DIR" ] && [ -f "$CIPHER_ROLES_DIR/capabilities/cleanup.sql" ]; then
     pg_url_run "$POSTGRES_URL" psql -X -q -v ON_ERROR_STOP=1 \
       -f "$CIPHER_ROLES_DIR/capabilities/cleanup.sql" >/dev/null 2>&1 ||
       echo "dev-broker: could not remove this instance's database LOGINs" >&2
@@ -474,8 +476,10 @@ if [ -z "${DEV_BROKER_POSTGRES_URL:-}" ]; then
   fi
 fi
 
-# --- Create this instance's own isolated database (never the shared "dispatch" database). ---
-admin_psql -c "create database ${DB_NAME};"
+# --- Create this instance's own isolated database (never the shared "dispatch" database), from
+# template0: an extension the server's template1 carries would refuse the roles bootstrap's fresh
+# public schema. ---
+admin_psql -c "create database ${DB_NAME} template template0;"
 CREATED_DB=true
 echo "dev-broker: created isolated database $DB_NAME" >&2
 
@@ -513,7 +517,8 @@ else
 fi
 
 # Prepare distinct migration and serving LOGINs for this newly created database.
-# The helper publishes capabilities only on success; none belongs in retained logs.
+# The helper publishes capabilities only on success, and cleanup above runs its cleanup.sql
+# whenever that file is there; none belongs in retained logs.
 CIPHER_ROLES_DIR="$(mktemp -d "$WORK_DIR/cipher-roles.XXXXXX")"
 mkdir -m 700 "$CIPHER_ROLES_DIR/capabilities"
 (umask 077; "$BROKER_BIN" database-rights >"$CIPHER_ROLES_DIR/rights.json")
@@ -521,7 +526,6 @@ CIPHER_FIXTURE_ADMIN_URL="$POSTGRES_URL" \
   bash "$SCRIPT_DIR/bootstrap-cipher-roles-fixture.sh" \
     --admin-dsn-env CIPHER_FIXTURE_ADMIN_URL --inventory "$CIPHER_ROLES_DIR/rights.json" \
     --out "$CIPHER_ROLES_DIR/capabilities" >"$WORK_DIR/bootstrap.log" 2>&1
-CIPHER_ROLES_PREPARED=true
 MIGRATION_DATABASE_URL="$(cat "$CIPHER_ROLES_DIR/capabilities/migration-url")"
 SERVING_DATABASE_URL="$(cat "$CIPHER_ROLES_DIR/capabilities/serving-url")"
 

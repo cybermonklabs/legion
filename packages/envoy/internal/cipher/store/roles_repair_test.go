@@ -135,7 +135,7 @@ func TestInitialRightsAndOriginalExpansionAreReallyRepaired(t *testing.T) {
 	requireRightsSQLState(t, err, "42501")
 	before := rightsHistory(t, f.admin)
 	// Prepare only the new canonical database prerequisite. Do not run a grant
-	// writer that would repair the deliberately deficient history before H does.
+	// writer that would repair the deliberately deficient history before the repair migration runs.
 	f.exec(t, "grant create on database "+pgx.Identifier{database}.Sanitize()+" to cipher_migrate,migration_login")
 	m, err := OpenPreparedMigrations(t.Context(), f.login(t, "migration_login"))
 	if err != nil {

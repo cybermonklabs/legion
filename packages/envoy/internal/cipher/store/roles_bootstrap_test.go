@@ -58,17 +58,8 @@ func preparedFixture(t *testing.T) preparedRoleFixture {
 		grant cipher_serving to serving_login,old_login with inherit true,set true,admin false;`)
 	// Derive CONNECT for the NOINHERIT LOGIN from the same policy as the fixture
 	// writer. The existing rightsFixture additionally exercises that writer.
-	data, err := DatabaseRightsJSON()
+	policy, err := DatabaseRightsPolicy()
 	if err != nil {
-		t.Fatal(err)
-	}
-	var policy struct {
-		Database struct {
-			Migration []string `json:"migration"`
-			Serving   []string `json:"serving"`
-		} `json:"database"`
-	}
-	if err := json.Unmarshal(data, &policy); err != nil {
 		t.Fatal(err)
 	}
 	var database string

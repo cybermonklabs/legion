@@ -545,9 +545,8 @@ func TestTheBrokerBuildsOnePodVerifierForTheListAndKeepsTheNATSAudienceApart(t *
 	load := func(t *testing.T, settings ...[]string) config.Config {
 		t.Helper()
 		env := map[string]string{
-			"BROKER_DATABASE_URL":          "postgres://unused",
-			"BROKER_DATABASE_SERVING_ROLE": "cipher_serving",
-			"BROKER_PUBLIC_URL":            "https://secrets.internal.example",
+			"BROKER_DATABASE_URL": "postgres://unused",
+			"BROKER_PUBLIC_URL":   "https://secrets.internal.example",
 		}
 		for _, setting := range slices.Concat(append([][]string{productionEnv(t, nil)}, settings...)...) {
 			name, value, _ := strings.Cut(setting, "=")

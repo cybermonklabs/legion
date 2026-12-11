@@ -131,8 +131,6 @@ func servingGrantOperations(t *testing.T, object DatabaseObjectRights) []rightsO
 		case "DELETE":
 			operation.Setup += witness.insert + ";"
 			operation.SQL = witness.delete
-		default:
-			t.Fatalf("no witness for %s %s", object.Identity, privilege)
 		}
 		if operation.SQL == "" {
 			t.Fatalf("missing %s operation for %s", privilege, object.Identity)

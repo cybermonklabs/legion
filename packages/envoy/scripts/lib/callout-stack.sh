@@ -28,7 +28,6 @@
 # BROKER_NATS_SERVICES lists the listener under it too.
 LISTENER_MACHINE_ID="dev-stack-$RUN_SUFFIX"
 
-
 # What --callout adds to the issuer, natsd, every broker, the listener and Dispatch, and the
 # banner's lines; each is empty without the option.
 callout_issuer_args=() callout_natsd_args=() callout_broker_env=() callout_listener_env=() callout_dispatch_env=()

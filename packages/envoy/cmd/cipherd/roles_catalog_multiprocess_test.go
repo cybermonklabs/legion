@@ -597,7 +597,9 @@ func roleMetadataObjects(policy roleInventory, catalog roleCatalog) (map[string]
 			Name  string    `json:"name"`
 			Owner string    `json:"owner"`
 			ACL   []roleACL `json:"acl"`
-		}) bool { return s.Name == schema })
+		}) bool {
+			return s.Name == schema
+		})
 		if !exists || (present == 0 && group.Presence == "optional_complete_group") {
 			continue
 		}
@@ -694,7 +696,11 @@ func TestCipherRoleCatalogCapture(t *testing.T) {
 				before := f.capture(t, in, prefix+"/before")
 				f.exec(t, f.substitute(row.SQL))
 				after := f.capture(t, in, prefix+"/after")
-				in.e.judge("catalog-capture", group.name+"/"+row.Name, len(before.Objects) > 0 || group.name == "bootstrap", "complete shared catalog, E/P closure, per-identity effective rights and credential-free creation SQL", map[string]any{"before_objects": len(before.Objects), "after_objects": len(after.Objects), "before_versions": len(before.Versions), "after_versions": len(after.Versions), "server_version_num": after.ServerVersion, "E_P_seeds": len(after.Reachable), "effective_rows": len(after.Effective)})
+				captured := len(before.Objects) > 0
+				if group.name == "bootstrap" {
+					captured = len(after.Roles) > 0 && !roleSameCatalog(before, after)
+				}
+				in.e.judge("catalog-capture", group.name+"/"+row.Name, captured, "complete shared catalog, E/P closure, per-identity effective rights and credential-free creation SQL; every bootstrap mutation changes the captured catalog", map[string]any{"before_objects": len(before.Objects), "after_objects": len(after.Objects), "before_versions": len(before.Versions), "after_versions": len(after.Versions), "server_version_num": after.ServerVersion, "E_P_seeds": len(after.Reachable), "effective_rows": len(after.Effective), "catalog_changed": !roleSameCatalog(before, after)})
 			})
 		}
 	}

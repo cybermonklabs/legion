@@ -26,6 +26,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testpg/pgcluster"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -82,6 +83,9 @@ type roleInputs struct {
 	manifest                  roleBuildManifest
 	target, head              roleTarget
 	e                         *auditEvidence
+	// verified names each staged artifact path already checked against its manifest hash. Every
+	// copy of these inputs shares the one map, so a 60-200 MB binary is hashed once a run.
+	verified map[string]bool
 }
 
 func roleReadJSON(t *testing.T, path string, into any) {
@@ -97,10 +101,10 @@ func roleReadJSON(t *testing.T, path string, into any) {
 
 func roleInputsFor(t *testing.T) roleInputs {
 	t.Helper()
-	if os.Getenv("AUDIT_CHILD") != "1" {
+	if !auditChild() {
 		t.Fatal("run the staged database-roles-check.sh mode; this driver never builds inputs during a scenario")
 	}
-	in := roleInputs{root: os.Getenv("CIPHER_ROLE_BUILD"), out: os.Getenv("CIPHER_ROLE_OUT"), label: os.Getenv("CIPHER_ROLE_TARGET")}
+	in := roleInputs{root: os.Getenv("CIPHER_ROLE_BUILD"), out: os.Getenv("CIPHER_ROLE_OUT"), label: os.Getenv("CIPHER_ROLE_TARGET"), verified: map[string]bool{}}
 	if !filepath.IsAbs(in.root) || !filepath.IsAbs(in.out) || in.label == "" {
 		t.Fatal("role process proof requires absolute build/output paths and its target label")
 	}
@@ -122,33 +126,23 @@ func roleInputsFor(t *testing.T) roleInputs {
 	// Rehash the driver in the consuming process too. A manifest field alone is
 	// not identity evidence, even after the shell checked all retained sources.
 	self, err := os.Executable()
-	if err != nil || roleHash(t, self) != roleHash(t, in.path(t, in.manifest.Driver.Path)) {
+	if err != nil {
 		t.Fatal("running role driver differs from staged driver bytes")
 	}
-	identity := map[string]any{"head": in.manifest.Head, "target": in.label, "mode": in.manifest.Mode, "driver_sha256": roleHash(t, self), "broker_sha256": roleHash(t, in.path(t, in.target.Broker)), "inventory_sha256": roleHash(t, in.path(t, in.target.Inventory)), "migration_set_digest": in.target.MigrationDigest}
+	driver := runtimeBinaryDigest(t, self)
+	if driver != in.digest(t, in.manifest.Driver.Path) {
+		t.Fatal("running role driver differs from staged driver bytes")
+	}
+	identity := map[string]any{"head": in.manifest.Head, "target": in.label, "mode": in.manifest.Mode, "driver_sha256": driver, "broker_sha256": in.digest(t, in.target.Broker), "inventory_sha256": in.digest(t, in.target.Inventory), "migration_set_digest": in.target.MigrationDigest}
 	if in.manifest.Mode == "all" {
 		identity["compatible_image"] = in.manifest.Compatible.Image
 		identity["compatible_source"] = in.manifest.Compatible.Source
-		identity["compatible_sha256"] = roleHash(t, in.path(t, in.manifest.Compatible.Broker))
+		identity["compatible_sha256"] = in.digest(t, in.manifest.Compatible.Broker)
 	} else if in.manifest.Mode != "bootstrap" {
 		t.Fatal("unsupported role build mode")
 	}
 	in.e.record("", "build-identity", auditPass, "verified source/binary/driver identities and mode-specific released-image provenance", identity)
 	return in
-}
-
-func roleHash(t *testing.T, path string) string {
-	t.Helper()
-	file, err := os.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	hash := sha256.New()
-	if _, err := io.Copy(hash, file); err != nil {
-		t.Fatal(err)
-	}
-	return hex.EncodeToString(hash.Sum(nil))
 }
 
 func (in roleInputs) path(t *testing.T, name string) string {
@@ -157,44 +151,39 @@ func (in roleInputs) path(t *testing.T, name string) string {
 		t.Fatal("role build path escapes its artifact root")
 	}
 	path := filepath.Join(in.root, name)
-	if record, ok := in.manifest.Files[name]; ok && record.SHA256 != "" {
-		if roleHash(t, path) != record.SHA256 {
+	if record, ok := in.manifest.Files[name]; ok && record.SHA256 != "" && !in.verified[name] {
+		if runtimeBinaryDigest(t, path) != record.SHA256 {
 			t.Fatalf("staged artifact hash differs: %s", name)
 		}
+		in.verified[name] = true
 	}
 	return path
 }
 
+// digest is the SHA-256 of the staged artifact name: its manifest hash, which path has checked
+// the file against, or the file's own hash where the manifest records none.
+func (in roleInputs) digest(t *testing.T, name string) string {
+	t.Helper()
+	path := in.path(t, name)
+	if record, ok := in.manifest.Files[name]; ok && record.SHA256 != "" {
+		return record.SHA256
+	}
+	return runtimeBinaryDigest(t, path)
+}
+
 func (in roleInputs) save(t *testing.T, name string, value any) {
 	t.Helper()
-	if filepath.IsAbs(name) || strings.HasPrefix(filepath.Clean(name), "..") {
-		t.Fatal("role evidence path escapes its output root")
-	}
-	path := filepath.Join(in.out, name)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	data, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
 		t.Fatal(err)
 	}
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	if _, err := file.Write(append(data, '\n')); err != nil {
-		t.Fatal(err)
-	}
-	if err := file.Sync(); err != nil {
-		t.Fatal(err)
-	}
+	in.saveBytes(t, name, append(data, '\n'))
 }
 
-func (in roleInputs) saveSQL(t *testing.T, name string, data []byte) {
+func (in roleInputs) saveBytes(t *testing.T, name string, data []byte) {
 	t.Helper()
 	if filepath.IsAbs(name) || strings.HasPrefix(filepath.Clean(name), "..") {
-		t.Fatal("SQL evidence path escapes its output root")
+		t.Fatal("role evidence path escapes its output root")
 	}
 	path := filepath.Join(in.out, name)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -252,7 +241,7 @@ func roleCommandObservation(t *testing.T, exit int, text, diagnostic string) rol
 	if strings.Contains(text, "panic:") || strings.Contains(text, "fatal error:") {
 		t.Fatal("role proof target crashed; this is not a caught causal control")
 	}
-	result := roleCommandResult{Exit: exit, text: text, OutputSHA256: roleStringSHA256(text), BootstrapPrefix: strings.Contains(text, "cipher migration bootstrap required:"), AuthorityPrefix: strings.Contains(text, "cipher serving authority refused:"), NamedDiagnostic: diagnostic == "" || strings.Contains(text, diagnostic), Applied: strings.Contains(text, "migrate: all migrations applied")}
+	result := roleCommandResult{Exit: exit, text: text, OutputSHA256: exportDigest([]byte(text)), BootstrapPrefix: strings.Contains(text, "cipher migration bootstrap required:"), AuthorityPrefix: strings.Contains(text, "cipher serving authority refused:"), NamedDiagnostic: diagnostic == "" || strings.Contains(text, diagnostic), Applied: strings.Contains(text, "migrate: all migrations applied")}
 	if match := roleStatePattern.FindStringSubmatch(text); match != nil {
 		result.SQLSTATE = match[1]
 	}
@@ -330,7 +319,7 @@ func newRoleFixture(t *testing.T, in roleInputs, prepared bool) *roleFixture {
 		}
 		f.migrationURL, f.servingURL = read("migration-url"), read("serving-url")
 		f.migration, f.serving = roleURLUser(t, f.migrationURL), roleURLUser(t, f.servingURL)
-		f.creation = append(f.creation, "-- Fresh bootstrap used canonical inventory SHA256 "+roleHash(t, in.path(t, in.head.Inventory))+"; exact credential-free role/schema/database reconstruction SQL is retained with each catalog. Password provisioning and private URL files are intentionally excluded.")
+		f.creation = append(f.creation, "-- Fresh bootstrap used canonical inventory SHA256 "+in.digest(t, in.head.Inventory)+"; exact credential-free role/schema/database reconstruction SQL is retained with each catalog. Password provisioning and private URL files are intentionally excluded.")
 		var authentication []map[string]any
 		for _, raw := range []string{f.migrationURL, f.servingURL} {
 			conn, err := pgx.Connect(t.Context(), raw)
@@ -468,7 +457,7 @@ func (f *roleFixture) capture(t *testing.T, in roleInputs, name string) roleCata
 			normalized.WriteString(line)
 			normalized.WriteByte('\n')
 		}
-		in.saveSQL(t, name+"-"+dump.suffix, normalized.Bytes())
+		in.saveBytes(t, name+"-"+dump.suffix, normalized.Bytes())
 		_, _ = reconstruction.Write(normalized.Bytes())
 	}
 	catalog.CreationSQLSHA256 = hex.EncodeToString(reconstruction.Sum(nil))
@@ -598,7 +587,7 @@ func roleStoretestProcesses(t *testing.T, in roleInputs) {
 			var children []*cmdtest.Process
 			for range 2 {
 				cmd := exec.CommandContext(t.Context(), in.path(t, in.target.Bootstrap), "-test.v", "-test.run=^TestRoleStoretestBootstrap$", "-test.timeout=5m")
-				cmd.Env = roleDatabaseEnvironment("BROKER_TEST_DATABASE_URL=" + server.String())
+				cmd.Env = roleDatabaseEnvironment(storetest.DatabaseURLEnv + "=" + server.String())
 				children = append(children, cmdtest.Start(t, "actual-storetest-bootstrap", cmd))
 			}
 			ok := true
@@ -651,11 +640,6 @@ func roleBytesEqualFile(t *testing.T, data []byte, path string) bool {
 		t.Fatal(err)
 	}
 	return bytes.Equal(data, expected)
-}
-
-func roleStringSHA256(value string) string {
-	digest := sha256.Sum256([]byte(value))
-	return hex.EncodeToString(digest[:])
 }
 
 func roleEnvironmentValue(env []string, name string) string {

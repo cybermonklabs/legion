@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -52,7 +53,7 @@ func roleCommandClasses(t *testing.T, in roleInputs) {
 			before := roleOperatorState(t, f)
 			for _, args := range [][]string{{endSessionsCommand, "unsafe-role-proof@example.com"}, {revokeDispatchSignInsCommand}} {
 				result := roleAssertCommandNoDDL(t, in, f, "command-authority", "unsafe-"+roleURLUser(t, raw)+"-"+args[0], binary, raw, args, nil, 1)
-				in.e.judge("command-authority", "unsafe-guard-"+args[0], result.Exit != 0 && result.AuthorityPrefix, "same authority guard refuses both operator commands before their data write", result)
+				in.e.judge("command-authority", "unsafe-guard-"+roleURLUser(t, raw)+"-"+args[0], result.Exit != 0 && result.AuthorityPrefix, "same authority guard refuses both operator commands before their data write", result)
 			}
 			after := roleOperatorState(t, f)
 			in.e.judge("command-authority", "unsafe-writes-unchanged-"+roleURLUser(t, raw), before == after, "unsafe owner/migration LOGINs change no session, credential, token or audit state", map[string]any{"unchanged": before == after})
@@ -81,6 +82,10 @@ func roleCommandClasses(t *testing.T, in roleInputs) {
 	})
 }
 
+// roleVersionsReadOnlyOptions are the startup options the versions command and its independent
+// identity probe both run with.
+const roleVersionsReadOnlyOptions = "-c default_transaction_read_only=on -c application_name=role-proof-versions-readonly"
+
 func roleVersionsReadOnly(t *testing.T, in roleInputs, f *roleFixture, binary string) {
 	t.Helper()
 	before := f.capture(t, in, "commands/versions-before")
@@ -95,7 +100,7 @@ func roleVersionsReadOnly(t *testing.T, in roleInputs, f *roleFixture, binary st
 	}
 	traced, path := roleTracedBinary(t, binary)
 	cmd := exec.CommandContext(t.Context(), traced, versionsCommand)
-	cmd.Env = roleEnvironment("BROKER_DATABASE_URL="+f.servingURL, "PGOPTIONS=-c default_transaction_read_only=on -c application_name=role-proof-versions-readonly", "BROKER_SIGNIN=off", "BROKER_PUBLIC_URL=http://127.0.0.1:9", "BROKER_SECRETS_STORE=memory", "BROKER_SECRETS_PREFIX="+testSecretsPrefix, "BROKER_MEMORY_SECRETS_FILE="+emptyMemoryFile(t))
+	cmd.Env = roleEnvironment("BROKER_DATABASE_URL="+f.servingURL, "PGOPTIONS="+roleVersionsReadOnlyOptions, "BROKER_SIGNIN=off", "BROKER_PUBLIC_URL=http://127.0.0.1:9", "BROKER_SECRETS_STORE=memory", "BROKER_SECRETS_PREFIX="+testSecretsPrefix, "BROKER_MEMORY_SECRETS_FILE="+emptyMemoryFile(t))
 	process := cmdtest.Start(t, "real-readonly-versions", cmd)
 	observer, err := pgx.Connect(t.Context(), f.adminURL)
 	if err != nil {
@@ -123,17 +128,18 @@ func roleVersionsReadOnly(t *testing.T, in roleInputs, f *roleFixture, binary st
 	listeners := roleListenerObservation(t, path, true)
 	after := f.capture(t, in, "commands/versions-after")
 	isSelect := strings.Contains(strings.ToLower(query), "select") && !strings.Contains(strings.ToLower(query), "set role")
-	in.e.judge("command-authority", "versions-readonly-pgoptions", code == 0 && identity == f.serving && database == f.database && application == "role-proof-versions-readonly" && isSelect && roleSameCatalog(before, after) && roleDDLCount(t, f) == ddlBefore && listeners.SuccessfulBinds == 0 && listeners.ListenCalls == 0, "versions preserves read-only PGOPTIONS, authenticates as the configured non-owner, reads recorded history, writes no DDL/history, and binds nothing", map[string]any{"exit": code, "session_user": identity, "database": database, "PGOPTIONS_application_name_observed": application, "recorded_query_is_select": isSelect, "catalog_unchanged": roleSameCatalog(before, after), "listeners": listeners, "output_sha256": roleStringSHA256(process.Output.String())})
+	in.e.judge("command-authority", "versions-readonly-pgoptions", code == 0 && identity == f.serving && database == f.database && application == "role-proof-versions-readonly" && isSelect && roleSameCatalog(before, after) && roleDDLCount(t, f) == ddlBefore && listeners.SuccessfulBinds == 0 && listeners.ListenCalls == 0, "versions preserves read-only PGOPTIONS, authenticates as the configured non-owner, reads recorded history, writes no DDL/history, and binds nothing", map[string]any{"exit": code, "session_user": identity, "database": database, "PGOPTIONS_application_name_observed": application, "recorded_query_is_select": isSelect, "catalog_unchanged": roleSameCatalog(before, after), "listeners": listeners, "output_sha256": exportDigest([]byte(process.Output.String()))})
 	// Independently exercise the exact same read-only startup options; this
 	// connection cannot inherit any migration-role selector from the command.
 	parsed, err := url.Parse(f.servingURL)
 	if err != nil {
 		t.Fatal("serving URL did not parse")
 	}
-	options := parsed.Query()
-	options.Set("options", "-c default_transaction_read_only=on -c application_name=role-proof-versions-readonly")
-	parsed.RawQuery = options.Encode()
-	in.save(t, "commands/versions-identity.json", roleCommandIdentity(t, f, parsed.String(), true))
+	// testdb.DatabaseURL keeps the URL's other pairs byte for byte; url.Values.Encode would write
+	// each space of the options as a plus, which pgx passes on as a plus.
+	probe := roleCommandIdentity(t, f, testdb.DatabaseURL(*parsed, f.database, "options="+url.PathEscape(roleVersionsReadOnlyOptions)), true)
+	in.save(t, "commands/versions-identity.json", probe)
+	in.e.judge("command-authority", "versions-readonly-identity", probe["authenticated"] == true, "an independent connection with the same read-only startup options authenticates as the configured non-owner on a read-only default", probe)
 }
 
 func roleWriteObserver(t *testing.T, f *roleFixture) {

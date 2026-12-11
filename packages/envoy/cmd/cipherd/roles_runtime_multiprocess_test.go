@@ -118,7 +118,6 @@ func roleStart(t *testing.T, in roleInputs, f approvalFixture, binary, raw, publ
 	t.Helper()
 	traced, path := roleTracedBinary(t, binary)
 	env := append(f.baseEnv(raw, public), f.signInEnv()...)
-	env = append(env, "BROKER_DATABASE_SERVING_ROLE=cipher_serving")
 	if four {
 		env = append(env, roleFourListenerEnv(t, in)...)
 	}
@@ -344,7 +343,7 @@ func roleDevLauncher(t *testing.T, in roleInputs) {
 			t.Fatal(err)
 		}
 		backends, restricted := roleLauncherBackends(t, observer, safe)
-		observed := map[string]any{"health_status": status, "authenticated_registration_committed": registered, "fixed_roles_safe": safe, "restricted_backend_identities": restricted, "backends": backends, "exited_before_ready": exited, "broker_sha256": roleHash(t, in.path(t, in.target.Broker)), "launcher_sha256": roleHash(t, filepath.Join(module, "scripts/dev-broker.sh")), "prebuilt_companions": len(in.manifest.Companions)}
+		observed := map[string]any{"health_status": status, "authenticated_registration_committed": registered, "fixed_roles_safe": safe, "restricted_backend_identities": restricted, "backends": backends, "exited_before_ready": exited, "broker_sha256": in.digest(t, in.target.Broker), "launcher_sha256": runtimeBinaryDigest(t, filepath.Join(module, "scripts/dev-broker.sh")), "prebuilt_companions": len(in.manifest.Companions)}
 		in.save(t, "dev-launcher/outcome.json", observed)
 		in.e.judge("dev-launcher", "native-converted-launcher", !exited && status == 200 && registered && safe && restricted, "actual dev-broker.sh consumes DEV_BROKER_BROKER_BIN, bootstraps/migrates authenticated roles, serves health and registration under observed restricted backend LOGINs, without Docker or scenario builds", observed)
 		stop()

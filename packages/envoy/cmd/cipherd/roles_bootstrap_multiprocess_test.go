@@ -37,7 +37,7 @@ func roleFreshBootstrapSmoke(t *testing.T, in roleInputs) {
 		after := f.capture(t, in, "fresh-bootstrap-smoke/after")
 		problems := roleCatalogProblems(t, in.path(t, in.target.Inventory), after, nil, true)
 		passed := result.Exit == 0 && strings.Contains(result.text, "bootstrap-cipher-roles-fixture: PostgreSQL smoke passed; caller must drop its fixture database")
-		observed := map[string]any{"command_exit": result.Exit, "permanent_smoke_completed": passed, "catalog_problems": problems, "before_objects": len(before.Objects), "after_objects": len(after.Objects), "password_authentication_and_wrong_password_controls": passed, "malformed_and_populated_refusals_unchanged": passed, "distinct_migration_serving_logins_and_memberships": passed, "real_candidate_migrate_and_audit_boundary": passed, "unique_login_cleanup_preserves_fixed_roles_and_schema": passed, "script_sha256": roleHash(t, script)}
+		observed := map[string]any{"command_exit": result.Exit, "permanent_smoke_completed": passed, "catalog_problems": problems, "before_objects": len(before.Objects), "after_objects": len(after.Objects), "password_authentication_and_wrong_password_controls": passed, "malformed_and_populated_refusals_unchanged": passed, "distinct_migration_serving_logins_and_memberships": passed, "real_candidate_migrate_and_audit_boundary": passed, "unique_login_cleanup_preserves_fixed_roles_and_schema": passed, "script_sha256": runtimeBinaryDigest(t, script)}
 		in.save(t, "fresh-bootstrap-smoke/outcome.json", observed)
 		in.e.judge("fresh-bootstrap-smoke", "permanent-smoke-driver", passed && len(problems) == 0, "permanent bootstrap smoke executes on its own SCRAM-authenticated native cluster and fresh database; no private capability files enter evidence", observed)
 	})
@@ -51,7 +51,7 @@ func roleHistoryProcess(t *testing.T, in roleInputs, f *roleFixture, shape, pref
 	cmd := exec.CommandContext(t.Context(), in.path(t, in.manifest.History.Broker), shape)
 	cmd.Env = roleDatabaseEnvironment("BROKER_DATABASE_URL="+f.migrationURL, "CIPHER_ROLE_HEAD="+in.manifest.Head)
 	result := roleRun(t, cmd, "")
-	in.save(t, prefix+"/setup-"+shape+".json", map[string]any{"command": result, "argv": []string{in.manifest.History.Broker, shape}, "shape": shape, "binary_sha256": roleHash(t, in.path(t, in.manifest.History.Broker)), "source_manifest_sha256": roleHash(t, in.path(t, in.manifest.History.Manifest))})
+	in.save(t, prefix+"/setup-"+shape+".json", map[string]any{"command": result, "argv": []string{in.manifest.History.Broker, shape}, "shape": shape, "binary_sha256": in.digest(t, in.manifest.History.Broker), "source_manifest_sha256": in.digest(t, in.manifest.History.Manifest)})
 	if result.Exit != 0 || !result.Applied {
 		t.Fatal("pinned historical producer did not apply its real setup set; not a caught control")
 	}
@@ -319,7 +319,7 @@ func roleMarkComposition(t *testing.T, in roleInputs) {
 			})
 		}
 	}
-	in.e.judge("mark-composition", "C-before-C-after-final-catalog-equality", len(finals["C-before"]) > 0 && bytes.Equal(finals["C-before"], finals["C-after"]), "both synthetic orderings have identical complete normalized final object/owner/raw/effective/default ACL catalogs; only intentional history differs", map[string]any{"C-before_sha256": roleStringSHA256(string(finals["C-before"])), "C-after_sha256": roleStringSHA256(string(finals["C-after"]))})
+	in.e.judge("mark-composition", "C-before-C-after-final-catalog-equality", len(finals["C-before"]) > 0 && bytes.Equal(finals["C-before"], finals["C-after"]), "both synthetic orderings have identical complete normalized final object/owner/raw/effective/default ACL catalogs; only intentional history differs", map[string]any{"C-before_sha256": exportDigest(finals["C-before"]), "C-after_sha256": exportDigest(finals["C-after"])})
 }
 
 func roleNamedTypePreserved(before, after roleCatalog, identity string) bool {

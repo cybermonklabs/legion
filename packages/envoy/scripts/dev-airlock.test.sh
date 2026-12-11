@@ -922,7 +922,7 @@ printf 'PASS: nested and airlock databases use four distinct LOGINs and remove b
 # it in either spelling. Both banners name their database without it.
 psql_count="$(grep -c '^psql ' "$psql_calls" || true)"
 bare_count="$(grep -c '^psql postgres://tester@127\.0\.0\.1:5999/[a-z0-9_]*?sslmode=disable -' "$psql_calls" || true)"
-own_count="$(grep -cxE "psql postgres://tester@127\.0\.0\.1:5999/postgres\?sslmode=disable -v ON_ERROR_STOP=1 -q -c (create database|drop database if exists) ${airlock_db};" "$psql_calls" || true)"
+own_count="$(grep -cxE "psql postgres://tester@127\.0\.0\.1:5999/postgres\?sslmode=disable -v ON_ERROR_STOP=1 -q -c (create database ${airlock_db} template template0|drop database if exists ${airlock_db});" "$psql_calls" || true)"
 password_count="$(grep -cxF 'PGPASSWORD=s3cret@canary' "$psql_passwords" || true)"
 if [[ "$psql_count" -eq 0 || "$bare_count" -ne "$psql_count" || "$own_count" -ne 2 || "$password_count" -ne "$psql_count" ]] ||
   grep -q 's3cret' "$psql_calls" "$curl_calls" "$stands_calls" "$renew_calls"; then

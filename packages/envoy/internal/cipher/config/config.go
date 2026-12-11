@@ -2767,6 +2767,8 @@ func LoadDatabase(getenv func(string) string) (Config, error) {
 // (secretstore/backends). A test swaps it for a build without the default store.
 var lookupStore = backends.Lookup
 
+const databaseServingRoleSetting = "BROKER_DATABASE_SERVING_ROLE"
+
 func Load(getenv func(string) string) (Config, error) {
 	for _, removed := range removedVars {
 		if getenv(removed.name) != "" {
@@ -2807,7 +2809,7 @@ func Load(getenv func(string) string) (Config, error) {
 		ListenAddr:                orDefault(getenv("BROKER_LISTEN_ADDR"), "127.0.0.1:13380"),
 		MetricsListenAddr:         orDefault(getenv("BROKER_METRICS_LISTEN_ADDR"), "127.0.0.1:13382"),
 		DatabaseURL:               getenv("BROKER_DATABASE_URL"),
-		DatabaseServingRole:       getenv("BROKER_DATABASE_SERVING_ROLE"),
+		DatabaseServingRole:       getenv(databaseServingRoleSetting),
 		PublicURL:                 getenv("BROKER_PUBLIC_URL"),
 		MachineLoginURL:           strings.TrimSpace(getenv("BROKER_MACHINE_LOGIN_URL")),
 		DispatchSignIn:            dispatchSignIn,
@@ -2845,8 +2847,10 @@ func Load(getenv func(string) string) (Config, error) {
 		GitHubAppFieldSecrets:     gitHubAppFieldSecrets,
 		UppercaseNamesOff:         uppercaseNamesOff,
 	}
-	if cfg.DatabaseServingRole != "cipher_serving" {
-		return Config{}, fmt.Errorf("BROKER_DATABASE_SERVING_ROLE must be cipher_serving, got %q", cfg.DatabaseServingRole)
+	if policy, err := store.DatabaseRightsPolicy(); err != nil {
+		return Config{}, fmt.Errorf("read database rights policy: %w", err)
+	} else if cfg.DatabaseServingRole != policy.ServingRole {
+		return Config{}, fmt.Errorf("%s must be %s, got %q", databaseServingRoleSetting, policy.ServingRole, cfg.DatabaseServingRole)
 	}
 	// The local stack's test-only settings, the airlock's and the judge's: each is read
 	// whatever the rules file says, since the two minter bases are read with no airlock at all.

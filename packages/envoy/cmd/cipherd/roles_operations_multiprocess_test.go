@@ -33,7 +33,7 @@ func TestCipherRoleProcessesPreserveOperations(t *testing.T) {
 	}
 	if selected["compatible-operations"] {
 		roleCompatibleStory(t, independent, selected)
-		roleCompatibleExpansionWindow(t, in)
+		roleCompatibleExpansionWindow(t, in, selected)
 	}
 	if selected["migration-identity"] || selected["future-objects"] || selected["exact-catalog"] {
 		roleFutureStory(t, in, selected)
@@ -66,7 +66,7 @@ func roleCompatibleStory(t *testing.T, in roleInputs, selected map[string]bool) 
 		f.oldLogin(t)
 		f.exec(t, "ALTER DATABASE "+pgx.Identifier{f.database}.Sanitize()+" OWNER TO "+pgx.Identifier{f.old}.Sanitize()+"; ALTER SCHEMA public OWNER TO "+pgx.Identifier{f.old}.Sanitize())
 		old := in.path(t, in.manifest.Compatible.Broker)
-		oldHash := roleHash(t, old)
+		oldHash := in.digest(t, in.manifest.Compatible.Broker)
 		migration := roleMigrate(t, old, f.oldURL, "")
 		if migration.Exit != 0 {
 			t.Fatal("the exact compatible released image could not explicitly migrate its own schema")
@@ -80,7 +80,7 @@ func roleCompatibleStory(t *testing.T, in roleInputs, selected map[string]bool) 
 		}
 		public.route(t, process)
 		beforeDDL := roleDDLCount(t, f)
-		first := roleDriveOperations(t, in, f, api, process, public.URL, old, f.oldURL, "compatible-before")
+		first := roleDriveOperations(t, in, selected, f, api, process, public.URL, old, f.oldURL, "compatible-before")
 		before := f.capture(t, in, "compatible/before-handover")
 		// The real fixture is the only populated-schema ownership/grant writer.
 		script := filepath.Join(in.path(t, in.target.Source), "packages/envoy/scripts/prepare-cipher-roles-fixture.sh")
@@ -91,7 +91,7 @@ func roleCompatibleStory(t *testing.T, in roleInputs, selected map[string]bool) 
 			t.Fatal("the actual ownership-handover fixture failed; this is not a compatible-operation control result")
 		}
 		after := f.capture(t, in, "compatible/after-handover")
-		second := roleDriveOperations(t, in, f, api, process, public.URL, old, f.oldURL, "compatible-after")
+		second := roleDriveOperations(t, in, selected, f, api, process, public.URL, old, f.oldURL, "compatible-after")
 		// No image, process, proof audience or database URL changed during the
 		// ownership transaction. A cold restart also must work as restricted old.
 		roleStop(t, process)
@@ -101,16 +101,17 @@ func roleCompatibleStory(t *testing.T, in roleInputs, selected map[string]bool) 
 		cold := false
 		if restart.Addr != "" {
 			public.route(t, restart)
-			cold = roleDriveOperations(t, in, f, api, restart, public.URL, old, f.oldURL, "compatible-cold-restart")
+			cold = roleDriveOperations(t, in, selected, f, api, restart, public.URL, old, f.oldURL, "compatible-cold-restart")
 		}
 		roleStop(t, restart)
 		coldListeners := roleListenerObservation(t, restartTrace, true)
 		compatibleRight := roleCommandIdentity(t, f, f.oldURL, false)
 		sameURL := roleEnvironmentValue(process.Cmd.Env, "BROKER_DATABASE_URL") == f.oldURL && roleEnvironmentValue(restart.Cmd.Env, "BROKER_DATABASE_URL") == f.oldURL
 		zeroBootDDL := beforeDDL == 0 && roleDDLCount(t, f) == coldDDLBefore
-		in.e.judge("compatible-operations", "unchanged-image-and-url", first && second && cold && sameURL && zeroBootDDL && oldHash == roleHash(t, old) && compatibleRight["authenticated"] == true,
+		sameImage := oldHash == runtimeBinaryDigest(t, old)
+		in.e.judge("compatible-operations", "unchanged-image-and-url", first && second && cold && sameURL && zeroBootDDL && sameImage && compatibleRight["authenticated"] == true,
 			"exact released no-DDL image and identical old-login URL keep real operations across ownership handover and cold restart",
-			map[string]any{"before": first, "same_process_after": second, "restricted_cold_restart": cold, "same_image": oldHash == roleHash(t, old), "same_url": sameURL, "zero_boot_ddl": zeroBootDDL, "url_identity": f.old, "fixture_exit": prepared.Exit, "image": in.manifest.Compatible.Image, "source": in.manifest.Compatible.Source, "listeners": listeners, "cold_listeners": coldListeners, "objects_before": len(before.Objects), "objects_after": len(after.Objects), "ddl_before_handover": beforeDDL})
+			map[string]any{"before": first, "same_process_after": second, "restricted_cold_restart": cold, "same_image": sameImage, "same_url": sameURL, "zero_boot_ddl": zeroBootDDL, "url_identity": f.old, "fixture_exit": prepared.Exit, "image": in.manifest.Compatible.Image, "source": in.manifest.Compatible.Source, "listeners": listeners, "cold_listeners": coldListeners, "objects_before": len(before.Objects), "objects_after": len(after.Objects), "ddl_before_handover": beforeDDL})
 		if selected["exact-catalog"] {
 			problems := roleCatalogProblems(t, in.path(t, in.target.Inventory), after, []string{f.old, f.serving}, true)
 			in.e.judge("exact-catalog", "ownership-handover", len(problems) == 0, "complete handover owner/default/raw/effective ACL and role closure equality", problems)
@@ -142,7 +143,9 @@ func (r rolePodReporter) Logf(format string, args ...any) {
 }
 func (r rolePodReporter) Fatalf(_ string, _ ...any) { panic(roleProtocolFailure{}) }
 
-func roleDriveOperations(t *testing.T, in roleInputs, f *roleFixture, api approvalFixture, process *brokerProcess, base, binary, raw, phase string) (ok bool) {
+// roleDriveOperations records its verdict under the phase's property only where that property is
+// selected; its result feeds the caller's own verdicts either way.
+func roleDriveOperations(t *testing.T, in roleInputs, selected map[string]bool, f *roleFixture, api approvalFixture, process *brokerProcess, base, binary, raw, phase string) (ok bool) {
 	t.Helper()
 	property := auditProperty("restricted-operations")
 	if strings.HasPrefix(phase, "compatible-") {
@@ -158,7 +161,7 @@ func roleDriveOperations(t *testing.T, in roleInputs, f *roleFixture, api approv
 			}
 			outcomes["protocol_failure"] = true
 			outcomes["sqlstate_42501_observed"] = strings.Contains(process.Log(), "42501")
-			if in.label != "remove-old-login-grants" || !strings.HasPrefix(phase, "compatible-") || outcomes["sqlstate_42501_observed"] != true {
+			if selected[string(property)] && (in.label != "remove-old-login-grants" || !strings.HasPrefix(phase, "compatible-") || outcomes["sqlstate_42501_observed"] != true) {
 				in.e.unknown(property, phase+"-protocol", "complete real protocol assertions", "protocol failure without its declared insufficient-privilege cause; not a caught control")
 			}
 			ok = false
@@ -178,7 +181,9 @@ func roleDriveOperations(t *testing.T, in roleInputs, f *roleFixture, api approv
 		ok = ok && writeSeen && writeIdentityOK
 		outcomes["api_exchanges"] = exchanges
 		in.save(t, "operations/"+phase+".json", outcomes)
-		in.e.judge(property, phase, ok, "real authenticated operations commit expected state and audit records, reveal only value equality, and run zero DDL", outcomes)
+		if selected[string(property)] {
+			in.e.judge(property, phase, ok, "real authenticated operations commit expected state and audit records, reveal only value equality, and run zero DDL", outcomes)
+		}
 	}()
 	if process.Addr == "" {
 		outcomes["startup_exit"] = process.Cmd.ProcessState.ExitCode()
@@ -397,7 +402,7 @@ func roleRestrictedStory(t *testing.T, in roleInputs, selected map[string]bool) 
 		}
 		after := f.capture(t, in, "activation/refused-after")
 		status, _ := roleHTTP(t, http.MethodGet, public.URL, "/healthz", nil, nil)
-		oldAfterFailure := roleDriveOperations(t, in, f, api, prior, public.URL, old, f.oldURL, "compatible-after-failed-bootstrap-migrate")
+		oldAfterFailure := roleDriveOperations(t, in, selected, f, api, prior, public.URL, old, f.oldURL, "compatible-after-failed-bootstrap-migrate")
 		if selected["activation-order"] {
 			in.e.judge("activation-order", "failed-migration-no-switch", failed.Exit != 0 && failed.BootstrapPrefix && activeImage == in.manifest.Compatible.Image && activeLogin == f.old && status == 200 && oldAfterFailure && roleSameCatalog(before, after), "failed rights migration leaves image/login and catalogs unchanged; the old process still commits complete audit-producing operations", map[string]any{"migration": failed, "active_image": activeImage, "active_login": activeLogin, "old_health_status": status, "old_committed_operations_after_refusal": oldAfterFailure, "catalog_unchanged": roleSameCatalog(before, after)})
 		}
@@ -409,7 +414,7 @@ func roleRestrictedStory(t *testing.T, in roleInputs, selected map[string]bool) 
 		terminalBefore := f.capture(t, in, "activation/terminal-before")
 		terminal := roleMigrate(t, in.path(t, in.head.Census["terminal"].Broker), f.migrationURL, "role_proof_required")
 		terminalAfter := f.capture(t, in, "activation/terminal-after")
-		oldAfterTerminal := roleDriveOperations(t, in, f, api, prior, public.URL, old, f.oldURL, "compatible-after-terminal-validation-refusal")
+		oldAfterTerminal := roleDriveOperations(t, in, selected, f, api, prior, public.URL, old, f.oldURL, "compatible-after-terminal-validation-refusal")
 		if selected["activation-order"] {
 			in.e.judge("activation-order", "terminal-validation-no-switch", terminal.Exit != 0 && terminal.NamedDiagnostic && activeImage == in.manifest.Compatible.Image && activeLogin == f.old && oldAfterTerminal && roleOnlyIndexResidue(terminalBefore, terminalAfter, "public.role_proof_window_index"), "terminal expected-set failure selects no new image/login; only the allowed index remains and the same restricted compatible process still commits audit-producing operations", map[string]any{"command": terminal, "unchanged_image": activeImage == in.manifest.Compatible.Image, "unchanged_login": activeLogin == f.old, "old_committed_operations_after_terminal_refusal": oldAfterTerminal, "allowed_residue": "public.role_proof_window_index"})
 		}
@@ -427,7 +432,7 @@ func roleRestrictedStory(t *testing.T, in roleInputs, selected map[string]bool) 
 		}
 		operated := false
 		if candidate.Addr != "" {
-			operated = roleDriveOperations(t, in, f, api, candidate, public.URL, in.path(t, in.target.Broker), f.servingURL, "restricted-candidate")
+			operated = roleDriveOperations(t, in, selected, f, api, candidate, public.URL, in.path(t, in.target.Broker), f.servingURL, "restricted-candidate")
 		}
 		operated = operated && roleDDLCount(t, f) == candidateDDLBefore
 		if selected["restricted-operations"] && candidate.Addr == "" {
@@ -443,7 +448,7 @@ func roleRestrictedStory(t *testing.T, in roleInputs, selected map[string]bool) 
 		rollbackOK := false
 		if rollback.Addr != "" {
 			public.route(t, rollback)
-			rollbackOK = roleDriveOperations(t, in, f, api, rollback, public.URL, old, f.oldURL, "restricted-rollback")
+			rollbackOK = roleDriveOperations(t, in, selected, f, api, rollback, public.URL, old, f.oldURL, "restricted-rollback")
 		}
 		rollbackOK = rollbackOK && roleDDLCount(t, f) == rollbackDDLBefore
 		roleStop(t, rollback)

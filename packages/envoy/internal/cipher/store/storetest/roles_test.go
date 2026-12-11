@@ -267,10 +267,13 @@ func TestFixtureCapabilitiesKeepServingRestricted(t *testing.T) {
 			if login != selected || schema != testSchema || app != "storetest serving" || timeout != "10s" || !slices.Equal(memberships, []string{"cipher_serving"}) {
 				t.Fatalf("serving identity/schema/settings: login=%s current=%s schema=%s app=%q timeout=%s memberships=%v", login, selected, schema, app, timeout, memberships)
 			}
-			for _, raw := range []string{fixture.AdminURL, fixture.MigrationURL, fixture.ServingURL} {
-				if got := fixtureKey(t, raw); got != fixtureKey(t, fixture.ServingURL) {
+			servingKey := fixtureKey(t, fixture.ServingURL)
+			for _, raw := range []string{fixture.AdminURL, fixture.MigrationURL} {
+				if got := fixtureKey(t, raw); got != servingKey {
 					t.Fatalf("fixture capabilities identify different databases: %s", got)
 				}
+			}
+			for _, raw := range []string{fixture.AdminURL, fixture.MigrationURL, fixture.ServingURL} {
 				parsed, err := url.Parse(raw)
 				if err != nil || !strings.Contains(parsed.RawQuery, params[2]) {
 					t.Fatal("a fixture capability changed an unrelated raw query pair")

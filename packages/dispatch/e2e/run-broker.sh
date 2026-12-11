@@ -199,9 +199,10 @@ broker_database_url="${broker_server}/${broker_database}${BASH_REMATCH[4]}"
 psql_without_hostaddr() { env -u PGHOSTADDR psql "$@"; }
 broker_psql() { pg_url_run "$DATABASE_URL" psql_without_hostaddr -X -q -v ON_ERROR_STOP=1 "$@"; }
 
-# These files belong to this invocation, not the binary directory shared by stacks.
+# These files belong to this invocation, not the binary directory shared by stacks. The helper
+# publishes capabilities only on success, and cleanup_broker runs its cleanup.sql whenever that
+# file is there.
 cipher_roles_dir=""
-cipher_roles_prepared=false
 broker_child=""
 cleanup_broker() {
   local status=$?
@@ -211,7 +212,7 @@ cleanup_broker() {
     kill -TERM "$broker_child" 2>/dev/null || true
     wait "$broker_child" 2>/dev/null || true
   fi
-  if [ "$cipher_roles_prepared" = true ]; then
+  if [ -n "$cipher_roles_dir" ] && [ -f "$cipher_roles_dir/capabilities/cleanup.sql" ]; then
     pg_url_run "$broker_database_url" psql_without_hostaddr -X -q -v ON_ERROR_STOP=1 \
       -f "$cipher_roles_dir/capabilities/cleanup.sql" >/dev/null 2>&1 ||
       echo "run-broker.sh: could not remove this invocation's database LOGINs" >&2
@@ -223,8 +224,10 @@ trap cleanup_broker EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+# From template0: an extension the server's template1 carries would refuse the roles bootstrap's
+# fresh public schema.
 broker_psql -c "drop database if exists \"$broker_database\" with (force)" \
-  -c "create database \"$broker_database\""
+  -c "create database \"$broker_database\" template template0"
 
 cipher_roles_dir="$(mktemp -d "${TMPDIR:-/tmp}/dispatch-e2e-cipher-roles.XXXXXX")"
 mkdir -m 700 "$cipher_roles_dir/capabilities"
@@ -233,7 +236,6 @@ CIPHER_FIXTURE_ADMIN_URL="$broker_database_url" \
   env -u PGHOSTADDR bash "$e2e_dir/../../envoy/scripts/bootstrap-cipher-roles-fixture.sh" \
     --admin-dsn-env CIPHER_FIXTURE_ADMIN_URL --inventory "$cipher_roles_dir/rights.json" \
     --out "$cipher_roles_dir/capabilities"
-cipher_roles_prepared=true
 migration_database_url="$(cat "$cipher_roles_dir/capabilities/migration-url")"
 serving_database_url="$(cat "$cipher_roles_dir/capabilities/serving-url")"
 

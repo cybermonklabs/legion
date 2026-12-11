@@ -571,7 +571,6 @@ DISPATCH_PID=""
 BROKER_DB_CREATED=false
 DISPATCH_DB_CREATED=false
 CIPHER_ROLES_DIR=""
-CIPHER_ROLES_PREPARED=false
 
 # running_child PID: whether PID is a process this shell started that is still there, the one test
 # each stop below makes before every signal it sends. Bash must still count it as running (jobs
@@ -692,7 +691,7 @@ cleanup() {
   if [ -n "${AIRLOCK_STANDS_CONTAINER:-}" ]; then
     airlock_stands_stop
   fi
-  if [ "$CIPHER_ROLES_PREPARED" = true ]; then
+  if [ -n "$CIPHER_ROLES_DIR" ] && [ -f "$CIPHER_ROLES_DIR/capabilities/cleanup.sql" ]; then
     server_psql "$BROKER_DATABASE_URL" -X -q -v ON_ERROR_STOP=1 \
       -f "$CIPHER_ROLES_DIR/capabilities/cleanup.sql" >/dev/null 2>&1 ||
       echo "dev-stack: could not remove this run's broker database LOGINs" >&2
@@ -730,8 +729,9 @@ trap 'RESTARTS="$RESTARTS listener"' USR2
 echo "dev-stack: workdir $WORK_DIR" >&2
 
 # --- The two databases, created before anything is started so a server that refuses them costs
-# no process. ---
-admin_psql -c "create database ${BROKER_DB};"
+# no process. The broker's comes from template0: an extension the server's template1 carries
+# would refuse the roles bootstrap's fresh public schema. ---
+admin_psql -c "create database ${BROKER_DB} template template0;"
 BROKER_DB_CREATED=true
 admin_psql -c "create database ${DISPATCH_DB};"
 DISPATCH_DB_CREATED=true
@@ -784,6 +784,8 @@ fi
 
 # Only the broker database gets prepared LOGINs. Dispatch and fixture SQL retain A.
 # Keep libpq-only URLs for bootstrap/cleanup and add pgx's pool cap only for serving.
+# The helper publishes capabilities only on success, and cleanup above runs its cleanup.sql
+# whenever that file is there.
 CIPHER_ROLES_DIR="$(mktemp -d "$WORK_DIR/cipher-roles.XXXXXX")"
 mkdir -m 700 "$CIPHER_ROLES_DIR/capabilities"
 (umask 077; "$BIN_DIR/broker" database-rights >"$CIPHER_ROLES_DIR/rights.json")
@@ -791,7 +793,6 @@ CIPHER_FIXTURE_ADMIN_URL="$BROKER_DATABASE_URL" \
   bash "$SCRIPT_DIR/bootstrap-cipher-roles-fixture.sh" \
     --admin-dsn-env CIPHER_FIXTURE_ADMIN_URL --inventory "$CIPHER_ROLES_DIR/rights.json" \
     --out "$CIPHER_ROLES_DIR/capabilities" >"$LOG_DIR/broker-bootstrap.log" 2>&1
-CIPHER_ROLES_PREPARED=true
 BROKER_MIGRATION_DATABASE_URL="$(cat "$CIPHER_ROLES_DIR/capabilities/migration-url")"
 BROKER_SERVING_DATABASE_URL="$(cat "$CIPHER_ROLES_DIR/capabilities/serving-url")"
 broker_pool_separator="?"

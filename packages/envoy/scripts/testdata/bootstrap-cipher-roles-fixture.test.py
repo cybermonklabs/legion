@@ -155,7 +155,9 @@ def run_smoke(args, out, capabilities):
         do $$ begin
           if not has_schema_privilege(current_user,'public','USAGE')
             or not has_schema_privilege(current_user,'public','CREATE')
-            or has_database_privilege(current_user,current_database(),'CREATE,TEMPORARY') then
+            or not has_database_privilege(current_user,current_database(),'CONNECT')
+            or not has_database_privilege(current_user,current_database(),'CREATE')
+            or has_database_privilege(current_user,current_database(),'TEMPORARY') then
             raise exception 'migration boundary is wrong';
           end if;
         end $$; rollback;""")

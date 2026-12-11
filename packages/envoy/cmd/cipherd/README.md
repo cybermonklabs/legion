@@ -47,6 +47,8 @@ everything the broker depends on, and its generated configuration reference list
 with its default.
 
 `envoy-broker` with no argument serves.
+Serving, `versions` and `end-sessions` require `BROKER_DATABASE_SERVING_ROLE=cipher_serving`.
+This declaration selects no database role and grants no privilege; the database checks enforce the serving rights.
 It takes the subcommands below in place of serving; one of them, `envoy-broker versions`, is in
 the operate page's "A migration recorded under another file".
 `envoy-broker end-sessions <login>` ends every browser session that login holds on the approval

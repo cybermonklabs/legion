@@ -1709,7 +1709,7 @@ Its development stand-in requires `BROKER_AUDIT_TEST_GCS_URL` and a development 
 The removed `airlock-check` names `profiles check` in its refusal.
 An unknown command exits with usage, and no arguments starts serving.
 
-`end-sessions` and `versions` load serving configuration and need all three items below.
+`end-sessions` and `versions` load serving configuration and need all four items below.
 The other database commands need only the first item and their stated LOGIN authority:
 
 - a route to the broker's database, such as any proxy the broker's pods reach it through, and the
@@ -1725,7 +1725,9 @@ The other database commands need only the first item and their stated LOGIN auth
   four of the sign-in client, `BROKER_SIGNIN_SESSION_SECONDS` and `BROKER_SIGNIN_DEVICE_AUDIENCE`,
   and the judge's six (`BROKER_JUDGE_MODEL_URL`, `BROKER_JUDGE_MODEL`,
   `BROKER_JUDGE_MODEL_PROTOCOL`, `BROKER_JUDGE_MODEL_AUDIENCE`, `BROKER_JUDGE_DISPATCH_URL` and
-  `BROKER_JUDGE_DISPATCH_TOKEN_FILE`), since a broker that signs no one in runs no judge.
+  `BROKER_JUDGE_DISPATCH_TOKEN_FILE`), since a broker that signs no one in runs no judge;
+- `BROKER_DATABASE_SERVING_ROLE=cipher_serving`, the required declaration of the serving role boundary.
+  It grants no database privilege and selects no database role.
 
 Take those from wherever your deployment keeps them, and run the subcommand wherever it lets you
 run a one-off process of the image: an exec into a broker pod,

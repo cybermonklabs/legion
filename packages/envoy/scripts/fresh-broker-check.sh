@@ -867,7 +867,7 @@ ci_results_watch() { # <tmp> <copy> <pid>
 		for file in "$1"/ci-results-stack-*/migrate.log "$1"/ci-results-stack-*/broker*.log; do
 			[ ! -f "$file" ] || cp -pu "$file" "$2/" 2>/dev/null
 			dir="${file%/*}"
-			if [ "$CONTROL" = none ] && log_has_record "$file" "broker listening" && [ ! -f "$WORK/roles-${dir##*/}" ]; then
+			if [ "$CONTROL" = none ] && [ ! -f "$WORK/roles-${dir##*/}" ] && [[ "${file##*/}" == broker*.log ]] && log_has_record "$file" "broker listening"; then
 				snapshot_roles "$dir" >/dev/null 2>&1 || true
 			fi
 		done

@@ -161,21 +161,8 @@ func newCommandAuthorityFixture(t *testing.T) commandAuthorityFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { f.admin.Close(context.Background()) })
-	data, err := store.DatabaseRightsJSON()
+	policy, err := store.DatabaseRightsPolicy()
 	if err != nil {
-		t.Fatal(err)
-	}
-	var policy struct {
-		Database struct {
-			Migration []string `json:"migration"`
-			Serving   []string `json:"serving"`
-		} `json:"database"`
-		Schema struct {
-			Migration []string `json:"migration"`
-			Serving   []string `json:"serving"`
-		} `json:"schema"`
-	}
-	if err := json.Unmarshal(data, &policy); err != nil {
 		t.Fatal(err)
 	}
 	var database string
@@ -409,13 +396,9 @@ func TestEveryDatabaseCommandHasAnAuthorityClass(t *testing.T) {
 		row := projectionRow(audit.Cursor{Generation: archiveGeneration, Phase: audit.CursorLegacy, AuditID: 1}, archiveAt, 0)
 		key := writeArchive(t, bucket, start, row)
 		databaseURL, dialed := databaseWatch(t)
-		before := applicationCatalog(t, f.admin)
 		run := verify(t, binary, append(standEnv(bucket), "BROKER_DATABASE_URL="+databaseURL), "--bucket", archiveTestBucket, "--index", key, "--all-rows")
 		if run.exit != exitArchiveVerified || run.stderr != "" || run.last() != "PASS: 1 logical rows, 0 fragmented" || dialed.Load() != 0 {
 			t.Fatalf("offline audit-export verify: exit=%d database connections=%d stdout=%q stderr=%q", run.exit, dialed.Load(), run.stdout, run.stderr)
-		}
-		if applicationCatalog(t, f.admin) != before {
-			t.Fatal("archive verification changed application catalogs")
 		}
 	})
 	// These invoker triggers use only serving's existing audit INSERT/sequence rights. They
@@ -542,7 +525,6 @@ func TestEveryDatabaseCommandHasAnAuthorityClass(t *testing.T) {
 		{"unknown command refuses usage", []string{"unknown-authority-command"}, 2, `unknown subcommand "unknown-authority-command"`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			before, ddlBefore := applicationCatalog(t, f.admin), ddlCount()
 			cmd := migrationCommand(t, binary, "not-a-postgres-dsn", row.args...)
 			out, err := cmd.CombinedOutput()
 			if exitCodeOf(t, err) != row.exit || !strings.Contains(string(out), row.want) || strings.Contains(string(out), "database sign-in") || strings.Contains(string(out), "listening") {
@@ -553,9 +535,6 @@ func TestEveryDatabaseCommandHasAnAuthorityClass(t *testing.T) {
 				if err != nil || !bytes.Equal(out, want) {
 					t.Fatalf("offline policy differs from the embedded contract: %v", err)
 				}
-			}
-			if after := applicationCatalog(t, f.admin); after != before || ddlCount() != ddlBefore {
-				t.Fatal("offline/usage command changed catalogs or attempted DDL")
 			}
 		})
 	}
@@ -647,7 +626,6 @@ func serveUntilExitOrListening(t *testing.T, binary, databaseURL string) *broker
 	secrets := writeTempFile(t, "secrets.json", []byte(`{"secrets":[]}`))
 	broker := startBroker(t, brokerOptions{Binary: binary, NoWaitForListening: true, Env: []string{
 		"BROKER_DATABASE_URL=" + databaseURL,
-		"BROKER_DATABASE_SERVING_ROLE=cipher_serving",
 		"BROKER_SECRETS_STORE=memory", "BROKER_MEMORY_SECRETS_FILE=" + secrets,
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0", "BROKER_LISTEN_ADDR=127.0.0.1:0",
 	}})

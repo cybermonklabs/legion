@@ -129,7 +129,7 @@ mkdir -p "$work/logs" "$work/bin" "$work/agent"
 
 broker_pid='' issuer_pid='' fake_envoy_pid='' fake_github_pid='' dispatch_pid='' helper_pid='' dispatch_keeper_pid=''
 broker_database='' admin_url='' dispatch_port='' fake_envoy_port='' fake_github_port=''
-cipher_roles_dir='' cipher_roles_prepared=false
+cipher_roles_dir=''
 cleanup() {
   local status=$? pid
   # A run that died before it read the helper's pid file (below) reads it here. The helper wrote
@@ -149,7 +149,7 @@ cleanup() {
     stop_pid "$pid"
   done
   stop_pid "$dispatch_keeper_pid"
-  if [ "$cipher_roles_prepared" = true ]; then
+  if [ -n "$cipher_roles_dir" ] && [ -f "$cipher_roles_dir/capabilities/cleanup.sql" ]; then
     pg_url_run "$broker_database_url" psql -X -q -v ON_ERROR_STOP=1 \
       -f "$cipher_roles_dir/capabilities/cleanup.sql" >/dev/null 2>&1 ||
       note "could not remove this run's broker database LOGINs"
@@ -172,18 +172,21 @@ note "building the broker, dev-oidc-issuer, agent-secrets and agent-secrets-help
   CGO_ENABLED=0 go build -o "$work/bin/agent-secrets-helper" ./cmd/cipher-helper)
 
 # --- The broker's database, beside DATABASE_URL's, named for this run (as dev-broker.sh names
-# its own), so a database another run or anyone else made is never the one dropped. -------------
+# its own), so a database another run or anyone else made is never the one dropped. It comes from
+# template0: an extension the server's template1 carries would refuse the roles bootstrap's fresh
+# public schema. ---------------------------------------------------------------------------------
 url_base="${DATABASE_URL%%\?*}"
 url_query="${DATABASE_URL#"$url_base"}"
 admin_url="${url_base%/*}/postgres${url_query}"
 run_database="docs_broker_$(printf '%s' "${work##*.}" | tr '[:upper:]' '[:lower:]')"
 broker_database_url="${url_base%/*}/${run_database}${url_query}"
 PGOPTIONS="-c client_min_messages=warning" pg_url_run "$admin_url" psql -v ON_ERROR_STOP=1 -q \
-  -c "create database ${run_database}"
+  -c "create database ${run_database} template template0"
 broker_database=$run_database
 
 # Bootstrap is not part of the removable migrate block: an omitted migrate must
-# still exercise serving on a prepared, empty database.
+# still exercise serving on a prepared, empty database. The helper publishes capabilities only on
+# success, and cleanup above runs its cleanup.sql whenever that file is there.
 cipher_roles_dir="$(mktemp -d "$work/cipher-roles.XXXXXX")"
 mkdir -m 700 "$cipher_roles_dir/capabilities"
 (umask 077; "$work/bin/broker" database-rights >"$cipher_roles_dir/rights.json")
@@ -191,7 +194,6 @@ CIPHER_FIXTURE_ADMIN_URL="$broker_database_url" \
   bash "$root/packages/envoy/scripts/bootstrap-cipher-roles-fixture.sh" \
     --admin-dsn-env CIPHER_FIXTURE_ADMIN_URL --inventory "$cipher_roles_dir/rights.json" \
     --out "$cipher_roles_dir/capabilities" >"$work/logs/bootstrap.log" 2>&1
-cipher_roles_prepared=true
 migration_database_url="$(cat "$cipher_roles_dir/capabilities/migration-url")"
 serving_database_url="$(cat "$cipher_roles_dir/capabilities/serving-url")"
 

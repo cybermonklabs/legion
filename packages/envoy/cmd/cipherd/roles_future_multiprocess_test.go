@@ -70,10 +70,10 @@ func roleFutureStory(t *testing.T, in roleInputs, selected map[string]bool) {
 			}
 			return waiting, waiting
 		})
-		creatingWrites := roleDriveOperations(t, in, f, api, compatible, public.URL, old, f.oldURL, "compatible-future-creating-transaction")
+		creatingWrites := roleDriveOperations(t, in, selected, f, api, compatible, public.URL, old, f.oldURL, "compatible-future-creating-transaction")
 		f.exec(t, `SELECT pg_catalog.pg_advisory_unlock(83300991)`)
 		roleIndexWindow(t, f, firstProcess)
-		windowWrites := roleDriveOperations(t, in, f, api, compatible, public.URL, old, f.oldURL, "compatible-future-index-window")
+		windowWrites := roleDriveOperations(t, in, selected, f, api, compatible, public.URL, old, f.oldURL, "compatible-future-index-window")
 		if err := snapshot.Rollback(t.Context()); err != nil {
 			t.Fatal(err)
 		}
@@ -124,13 +124,15 @@ func roleFutureStory(t *testing.T, in roleInputs, selected map[string]bool) {
 			}
 		}
 		firstProblems := roleCatalogProblems(t, in.path(t, in.target.First.Inventory), firstCatalog, []string{f.serving}, true)
-		noPremature := roleFirstObjectRefusals(t, in, f, first.Exit == 0)
+		noPremature := selected["future-objects"] && roleFirstObjectRefusals(t, in, f, first.Exit == 0)
 		// The next binary cumulatively embeds byte-identical first migrations,
 		// creates the next set and appends the existing policy renderer's grants.
 		next := roleMigrate(t, in.path(t, in.target.Next.Broker), f.migrationURL, "")
 		nextCatalog := f.capture(t, in, "future/next")
-		afterMigrationWrites := roleDriveOperations(t, in, f, api, compatible, public.URL, old, f.oldURL, "compatible-after-future-creating-migrations")
-		in.e.judge("future-objects", "committed-compatible-index-window", creatingWrites && windowWrites && afterMigrationWrites, "the same restricted released-image process commits real audit-producing operations during the creating transaction, the witnessed index window and after creating migrations", map[string]any{"during_creating_transaction": creatingWrites, "during_index": windowWrites, "after_creating": afterMigrationWrites, "unchanged_binary_sha256": roleHash(t, old), "unchanged_url": roleEnvironmentValue(compatible.Cmd.Env, "BROKER_DATABASE_URL") == f.oldURL})
+		afterMigrationWrites := roleDriveOperations(t, in, selected, f, api, compatible, public.URL, old, f.oldURL, "compatible-after-future-creating-migrations")
+		if selected["future-objects"] {
+			in.e.judge("future-objects", "committed-compatible-index-window", creatingWrites && windowWrites && afterMigrationWrites, "the same restricted released-image process commits real audit-producing operations during the creating transaction, the witnessed index window and after creating migrations", map[string]any{"during_creating_transaction": creatingWrites, "during_index": windowWrites, "after_creating": afterMigrationWrites, "unchanged_binary_sha256": runtimeBinaryDigest(t, old), "unchanged_url": roleEnvironmentValue(compatible.Cmd.Env, "BROKER_DATABASE_URL") == f.oldURL})
+		}
 		roleStop(t, compatible)
 		roleListenerObservation(t, compatibleTrace, true)
 		nextProblems := roleCatalogProblems(t, in.path(t, in.target.Next.Inventory), nextCatalog, []string{f.serving}, true)
@@ -142,15 +144,15 @@ func roleFutureStory(t *testing.T, in roleInputs, selected map[string]bool) {
 		repeat := roleMigrate(t, in.path(t, in.target.Next.Broker), f.migrationURL, "")
 		repeated := f.capture(t, in, "future/repeated")
 		if selected["future-objects"] {
-			in.e.judge("future-objects", "two-private-cumulative-variants", first.Exit == 0 && next.Exit == 0 && repeat.Exit == 0 && len(firstProblems) == 0 && len(nextProblems) == 0 && noPremature && nextUsable && roleVersionHas(firstCatalog, "20990101000000") && roleVersionHas(firstCatalog, "20990101000001") && roleVersionHas(nextCatalog, "20990101000002") && roleSameCatalog(beforeRepeat, repeated), "first future objects have only restrictive defaults; next creating migration grants exactly its policy-derived data/sequence/function rights; repeated real migrate is a no-op", map[string]any{"first": first, "next": next, "repeat": repeat, "first_catalog_problems": firstProblems, "next_catalog_problems": nextProblems, "no_premature_rights": noPremature, "next_real_operations": nextUsable, "repeat_unchanged": roleSameCatalog(beforeRepeat, repeated), "first_inventory_sha256": roleHash(t, in.path(t, in.target.First.Inventory)), "next_inventory_sha256": roleHash(t, in.path(t, in.target.Next.Inventory))})
+			in.e.judge("future-objects", "two-private-cumulative-variants", first.Exit == 0 && next.Exit == 0 && repeat.Exit == 0 && len(firstProblems) == 0 && len(nextProblems) == 0 && noPremature && nextUsable && roleVersionHas(firstCatalog, "20990101000000") && roleVersionHas(firstCatalog, "20990101000001") && roleVersionHas(nextCatalog, "20990101000002") && roleSameCatalog(beforeRepeat, repeated), "first future objects have only restrictive defaults; next creating migration grants exactly its policy-derived data/sequence/function rights; repeated real migrate is a no-op", map[string]any{"first": first, "next": next, "repeat": repeat, "first_catalog_problems": firstProblems, "next_catalog_problems": nextProblems, "no_premature_rights": noPremature, "next_real_operations": nextUsable, "repeat_unchanged": roleSameCatalog(beforeRepeat, repeated), "first_inventory_sha256": in.digest(t, in.target.First.Inventory), "next_inventory_sha256": in.digest(t, in.target.Next.Inventory)})
 		}
 		if selected["exact-catalog"] {
 			in.e.judge("exact-catalog", "first-variant", len(firstProblems) == 0, "complete first-variant owner/default/raw/effective ACL equality", firstProblems)
 			in.e.judge("exact-catalog", "next-variant", len(nextProblems) == 0, "complete cumulative next-variant owner/default/raw/effective ACL equality", nextProblems)
 		}
 		if selected["future-objects"] && next.Exit == 0 {
-			serving := roleServeExpandedSchema(t, in, f, in.path(t, in.target.Next.Broker), f.servingURL, "expanded-candidate")
-			compatible := roleServeExpandedSchema(t, in, f, in.path(t, in.manifest.Compatible.Broker), f.oldURL, "compatible-expanded")
+			serving := roleServeExpandedSchema(t, in, selected, f, in.path(t, in.target.Next.Broker), f.servingURL, "expanded-candidate")
+			compatible := roleServeExpandedSchema(t, in, selected, f, in.path(t, in.manifest.Compatible.Broker), f.oldURL, "compatible-expanded")
 			in.e.judge("future-objects", "both-images-on-expanded-schema", serving && compatible, "candidate and unchanged compatible release both serve full real operations after the next object's exact explicit grants", map[string]any{"candidate_operations": serving, "compatible_restricted_operations": compatible})
 		}
 	})
@@ -281,7 +283,7 @@ func roleIndependentAuditTrigger(t *testing.T, in roleInputs, f *roleFixture) {
 	in.e.judge("audit-boundary", "independent-owner-trigger-refusal", ok, "the independent append-only trigger still rejects owner UPDATE with 23514", map[string]any{"sqlstate": state})
 }
 
-func roleServeExpandedSchema(t *testing.T, in roleInputs, f *roleFixture, binary, raw, phase string) bool {
+func roleServeExpandedSchema(t *testing.T, in roleInputs, selected map[string]bool, f *roleFixture, binary, raw, phase string) bool {
 	t.Helper()
 	api := newApprovalFixture(t)
 	public := newFront(t)
@@ -289,14 +291,14 @@ func roleServeExpandedSchema(t *testing.T, in roleInputs, f *roleFixture, binary
 	ok := false
 	if process.Addr != "" {
 		public.route(t, process)
-		ok = roleDriveOperations(t, in, f, api, process, public.URL, binary, raw, phase)
+		ok = roleDriveOperations(t, in, selected, f, api, process, public.URL, binary, raw, phase)
 	}
 	roleStop(t, process)
 	listeners := roleListenerObservation(t, trace, true)
 	return ok && listeners.SuccessfulBinds >= 2 && listeners.ListenCalls >= 2
 }
 
-func roleCompatibleExpansionWindow(t *testing.T, in roleInputs) {
+func roleCompatibleExpansionWindow(t *testing.T, in roleInputs, selected map[string]bool) {
 	t.Helper()
 	t.Run("released-compatible-through-real-expansion-creation", func(t *testing.T) {
 		f := newRoleFixture(t, in, true)
@@ -307,13 +309,13 @@ func roleCompatibleExpansionWindow(t *testing.T, in roleInputs) {
 		api := newApprovalFixture(t)
 		public := newFront(t)
 		old := in.path(t, in.manifest.Compatible.Broker)
-		oldHash := roleHash(t, old)
+		oldHash := in.digest(t, in.manifest.Compatible.Broker)
 		process, trace := roleStart(t, in, api, old, f.oldURL, public.URL, false)
 		if process.Addr == "" {
 			t.Fatal("the released compatible input must be usable on the real pre-expansion initial history")
 		}
 		public.route(t, process)
-		before := roleDriveOperations(t, in, f, api, process, public.URL, old, f.oldURL, "compatible-expansion-before")
+		before := roleDriveOperations(t, in, selected, f, api, process, public.URL, old, f.oldURL, "compatible-expansion-before")
 		snapshot := roleHoldIndexSnapshot(t, f)
 		migration := roleAsyncMigrate(t, in.path(t, in.head.Broker), f.migrationURL)
 		roleIndexWindow(t, f, migration)
@@ -321,15 +323,16 @@ func roleCompatibleExpansionWindow(t *testing.T, in roleInputs) {
 		if err := f.admin.QueryRow(t.Context(), `SELECT pg_catalog.has_function_privilege('cipher_serving','public.audit_at()','EXECUTE') AND pg_catalog.has_function_privilege('cipher_serving','public.audit_source_generation()','EXECUTE'),NOT EXISTS(SELECT FROM public.broker_schema_migrations WHERE version=20261211084614)`).Scan(&helpers, &repairAbsent); err != nil {
 			t.Fatal(err)
 		}
-		window := roleDriveOperations(t, in, f, api, process, public.URL, old, f.oldURL, "compatible-expansion-index-window")
+		window := roleDriveOperations(t, in, selected, f, api, process, public.URL, old, f.oldURL, "compatible-expansion-index-window")
 		catalog := f.capture(t, in, "compatible-expansion/index-window")
 		if err := snapshot.Rollback(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		result := roleAwaitMigrate(t, migration, "")
-		after := roleDriveOperations(t, in, f, api, process, public.URL, old, f.oldURL, "compatible-expansion-after")
+		after := roleDriveOperations(t, in, selected, f, api, process, public.URL, old, f.oldURL, "compatible-expansion-after")
 		roleStop(t, process)
 		roleListenerObservation(t, trace, true)
-		in.e.judge("compatible-operations", "creating-transaction-helper-execute", before && window && after && helpers && repairAbsent && result.Exit == 0 && roleHash(t, old) == oldHash && roleVersionHas(catalog, "20261206180444"), "the unchanged released image commits audit rows after corrected creators commit both default helpers' EXECUTE, before any repair or index version record, and after completion", map[string]any{"before": before, "index_window_operations": window, "after": after, "default_helpers_executable_before_repair": helpers, "forward_repair_not_yet_applied": repairAbsent, "migrate": result, "same_image": roleHash(t, old) == oldHash, "same_url": roleEnvironmentValue(process.Cmd.Env, "BROKER_DATABASE_URL") == f.oldURL, "image": in.manifest.Compatible.Image})
+		sameImage := runtimeBinaryDigest(t, old) == oldHash
+		in.e.judge("compatible-operations", "creating-transaction-helper-execute", before && window && after && helpers && repairAbsent && result.Exit == 0 && sameImage && roleVersionHas(catalog, "20261206180444"), "the unchanged released image commits audit rows after corrected creators commit both default helpers' EXECUTE, before any repair or index version record, and after completion", map[string]any{"before": before, "index_window_operations": window, "after": after, "default_helpers_executable_before_repair": helpers, "forward_repair_not_yet_applied": repairAbsent, "migrate": result, "same_image": sameImage, "same_url": roleEnvironmentValue(process.Cmd.Env, "BROKER_DATABASE_URL") == f.oldURL, "image": in.manifest.Compatible.Image})
 	})
 }

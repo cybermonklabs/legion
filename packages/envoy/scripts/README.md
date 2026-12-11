@@ -1195,11 +1195,14 @@ leaves the stack and the run's work directory up to look at a failure with, and
 Its negative control swaps the broker and drops the namespaces list (and `github.demo.app`) for
 it: `DEV_BROKER_BROKER_BIN`, which it passes
 to `dev-broker.sh`, names a broker binary that script starts in place of the one it
-builds, and a broker built before dotted names fails `p5`, `p6` and the two lines of `p1` that
-want the namespace and the reason `github-app-by-name`. Such a broker reads no `namespaces` list,
+builds. `dev-broker.sh` prepares and migrates its database with that binary's `database-rights`
+and `migrate` commands, so the control's broker is a build of the current source with the profile
+behavior from before dotted names put back, never a binary built before those commands. Such a
+broker fails `p5`, `p6` and the two lines of `p1` that
+want the namespace and the reason `github-app-by-name`. It reads no `namespaces` list,
 so the control sets `DEV_BROKER_PROFILES_WITHOUT_NAMESPACES=1` too, which `dev-broker.sh` takes to
 write the profiles file without the list and without `github.demo.app`:
-`DEV_BROKER_BROKER_BIN=<a broker built before dotted names>
+`DEV_BROKER_BROKER_BIN=<current-source build with the older profile behavior>
 DEV_BROKER_PROFILES_WITHOUT_NAMESPACES=1 scripts/github-profile-check.sh`. It needs bash, curl 7.84 or
 later, jq, go and setsid, and a machine that
 lets this user bind port 443 of a loopback address, as a Legion pod does; elsewhere the stand-in

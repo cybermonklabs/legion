@@ -1,6 +1,7 @@
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import {
   closeSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -449,23 +450,34 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
   let migration: Subprocess | undefined;
   let preparation: Subprocess | undefined;
   let rolesDirectory: string | undefined;
-  let rolesPrepared = false;
   const fronts: Subprocess[] = [];
   const brokers: Subprocess[] = [];
   let dispatch: DispatchStack | undefined;
   let created = false;
   const stop = async (): Promise<void> => {
-    try {
+    // Each stage runs even when an earlier one threw, so a failed stop never skips the LOGIN
+    // cleanup, the capability files' removal or the drop; the first failure is thrown at the end.
+    const stages: (() => unknown)[] = [
       // Stop every database user before removing this fixture's unique LOGINs.
-      await dispatch?.stop();
-      for (const broker of brokers) await stopProcess(broker, "SIGTERM");
-      if (migration !== undefined) await stopProcess(migration, "SIGTERM");
-      if (preparation !== undefined) await stopProcess(preparation, "SIGTERM");
-      for (const front of fronts) await stopProcess(front, "SIGTERM");
-      if (issuer !== undefined) await stopProcess(issuer, "SIGTERM");
-      await github.stop();
-      await brokerDatabase?.close();
-      if (rolesPrepared && rolesDirectory !== undefined) {
+      () => dispatch?.stop(),
+      ...brokers.map((broker) => () => stopProcess(broker, "SIGTERM")),
+      async () => {
+        if (migration !== undefined) await stopProcess(migration, "SIGTERM");
+      },
+      async () => {
+        if (preparation !== undefined) await stopProcess(preparation, "SIGTERM");
+      },
+      ...fronts.map((front) => () => stopProcess(front, "SIGTERM")),
+      async () => {
+        if (issuer !== undefined) await stopProcess(issuer, "SIGTERM");
+      },
+      () => github.stop(),
+      () => brokerDatabase?.close(),
+      async () => {
+        // The bootstrap leaves cleanup.sql only where its LOGINs were committed.
+        if (rolesDirectory === undefined) return;
+        const cleanupSql = path.join(rolesDirectory, "capabilities/cleanup.sql");
+        if (!existsSync(cleanupSql)) return;
         const cleanup = spawnLogged(
           [
             "bash",
@@ -473,7 +485,7 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
             '. "$1"; pg_url_run "$CIPHER_FIXTURE_ADMIN_URL" psql -X -q -v ON_ERROR_STOP=1 -f "$2"',
             "cipher-fixture-cleanup",
             path.join(ENVOY_MODULE, "scripts/lib/pg-url.sh"),
-            path.join(rolesDirectory, "capabilities/cleanup.sql"),
+            cleanupSql,
           ],
           { PATH: SHELL_PATH, CIPHER_FIXTURE_ADMIN_URL: databaseUrl.toString() },
           path.join(work, "database-cleanup.log")
@@ -481,16 +493,29 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
         if ((await cleanup.exited) !== 0) {
           throw new Error("CI results database LOGIN cleanup failed (see database-cleanup.log)");
         }
-      }
-    } finally {
+      },
       // Capability files are not retained with diagnostic logs, even on SQL failure.
-      if (rolesDirectory !== undefined) rmSync(rolesDirectory, { recursive: true, force: true });
-      try {
+      () => {
+        if (rolesDirectory !== undefined) rmSync(rolesDirectory, { recursive: true, force: true });
+      },
+      async () => {
         if (created) await admin.unsafe(`drop database if exists ${database} with (force)`);
-      } finally {
-        await admin.close();
+      },
+      () => admin.close(),
+    ];
+    let failed = false;
+    let failure: unknown;
+    for (const stage of stages) {
+      try {
+        await stage();
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          failure = error;
+        }
       }
     }
+    if (failed) throw failure;
   };
   try {
     const bin = path.join(work, "bin");
@@ -574,7 +599,9 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
     const proxyFront = await startFront("proxy");
     const brokerUrl = `http://${apiFront.address}`;
 
-    await admin.unsafe(`create database ${database} strategy file_copy`);
+    // From template0: an extension the server's template1 carries would refuse the roles
+    // bootstrap's fresh public schema.
+    await admin.unsafe(`create database ${database} template template0 strategy file_copy`);
     created = true;
 
     // Offline inventory and administrator preparation survive omit-migrate controls.
@@ -609,7 +636,6 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
     if ((await preparation.exited) !== 0) {
       throw new Error("CI results database bootstrap failed (see database-bootstrap.log)");
     }
-    rolesPrepared = true;
     const migrationUrl = readFileSync(path.join(capabilities, "migration-url"), "utf8").trimEnd();
     const servingUrl = readFileSync(path.join(capabilities, "serving-url"), "utf8").trimEnd();
 

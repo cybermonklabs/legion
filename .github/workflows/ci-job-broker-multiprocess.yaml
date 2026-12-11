@@ -115,6 +115,7 @@ jobs:
       # The shared selector fetches the selected baseline's history and blobs for git archive.
       - name: Select the lock compatibility baseline
         id: baseline
+        if: matrix.leg == 'core' || matrix.leg == 'backfill'
         timeout-minutes: 2
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
@@ -150,9 +151,10 @@ jobs:
         id: audit-build
         run: |
           set -o pipefail
-          baseline=$(cat "$RUNNER_TEMP/baseline-sha")
           base=()
-          [[ "${{ matrix.leg }}" != core && "${{ matrix.leg }}" != backfill ]] || base=(--integration-base "$baseline")
+          if [[ "${{ matrix.leg }}" == core || "${{ matrix.leg }}" == backfill ]]; then
+            base=(--integration-base "$(cat "$RUNNER_TEMP/baseline-sha")")
+          fi
           bash packages/envoy/scripts/audit-check.sh build --source-root "$GITHUB_WORKSPACE" --head "$GITHUB_SHA" "${base[@]}" --checks "${{ matrix.checks }}" --out "$RUNNER_TEMP/audit-build" | tee "$RUNNER_TEMP/audit-build.env"
           while IFS='=' read -r name value; do
             case "$name" in
@@ -173,7 +175,7 @@ jobs:
           filter=$(.github/scripts/go-tagged-tests.sh multiprocess packages/envoy/cmd/cipherd)
           case "${{ matrix.leg }}" in
             core)
-              skip='^(TestAuditRuntimeExport|TestAuditRuntimeExportLarge|TestAuditRuntimeReaderResources|TestAuditRuntimeBackfill)$'
+              skip='^(TestAuditRuntimeExport|TestAuditRuntimeExportLarge|TestAuditRuntimeReaderResources|TestAuditRuntimeBackfill|TestCipherMigrationBootstrapProcesses|TestCipherRoleProcessesPreserveOperations|TestCipherRoleCatalogCapture)$'
               timeout=2700
               parents='["TestAuditRuntimeMaintenancePrerequisite","TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass","TestTheMergeBaseBrokerServesOnTheHeadSchema","TestThePreviousReleaseServesOnTheExpandedSchema","TestAuditRuntimeStartup","TestAuditRuntimeJudged","TestAuditRuntimeWriter","TestAuditRuntimeRedaction","TestAuditRuntimeFacts","TestAuditRuntimeGenerationLock","TestAuditRuntimePartitions","TestAuditRuntimeArchitecture"]'
               ;;

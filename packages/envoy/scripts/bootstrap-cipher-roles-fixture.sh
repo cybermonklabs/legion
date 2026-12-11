@@ -151,6 +151,7 @@ def main():
 
     out_fd = os.open(args.out, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     published = []
+    commit_sent = False
     committed = False
     try:
         info = os.fstat(out_fd)
@@ -198,12 +199,21 @@ def main():
                         # link is exclusive: never replace another caller's file.
                         os.link(source, name, dst_dir_fd=out_fd, follow_symlinks=False)
                         published.append(name)
+                    commit_sent = True
                     fixture.send("commit;\n\\echo " + marker + "\n")
                     fixture.until(marker, "administrator transaction did not confirm COMMIT; no capability files published")
                     committed = True
         print("cipher roles bootstrap: prepared; run explicit migrate before serving")
     finally:
         if not committed:
+            if commit_sent:
+                # COMMIT may have reached the server before the failure or signal: drop
+                # whatever LOGINs it made before the cleanup file that names them goes.
+                try:
+                    with Psql(args.admin_dsn_env, environment) as cleanup:
+                        cleanup.send(contents[2])
+                except (BootstrapError, OSError):
+                    pass
             for name in published:
                 os.unlink(name, dir_fd=out_fd)
         os.close(out_fd)

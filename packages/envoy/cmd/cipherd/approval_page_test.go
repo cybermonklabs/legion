@@ -91,7 +91,6 @@ func newApprovalFixture(t *testing.T) approvalFixture {
 func (f approvalFixture) baseEnv(databaseURL, publicURL string) []string {
 	return []string{
 		"BROKER_DATABASE_URL=" + databaseURL,
-		"BROKER_DATABASE_SERVING_ROLE=cipher_serving",
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL=" + publicURL,
 		"BROKER_SECRETS_STORE=memory",

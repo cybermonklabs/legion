@@ -393,7 +393,6 @@ PROXY_FRONT_PID=""
 BROKER_PIDS=()
 CREATED_DB=false
 CIPHER_ROLES_DIR=""
-CIPHER_ROLES_PREPARED=false
 
 cleanup() {
   trap '' HUP INT TERM PIPE
@@ -407,7 +406,7 @@ cleanup() {
       wait "$pid" 2>/dev/null || true
     fi
   done
-  if [ "$CIPHER_ROLES_PREPARED" = true ]; then
+  if [ -n "$CIPHER_ROLES_DIR" ] && [ -f "$CIPHER_ROLES_DIR/capabilities/cleanup.sql" ]; then
     pg_url_run "$POSTGRES_URL" psql -X -q -v ON_ERROR_STOP=1 \
       -f "$CIPHER_ROLES_DIR/capabilities/cleanup.sql" >/dev/null 2>&1 ||
       echo "dev-airlock: could not remove this instance's database LOGINs" >&2
@@ -533,15 +532,19 @@ POD_ACCOUNT="$(issuer_field "$POD_TOKEN_FILE" account)"
 BROKER_AUDIENCE="$(issuer_field "$POD_TOKEN_FILE" audience)"
 POD_UID="$(issuer_field "$POD_TOKEN_FILE" uid)"
 
-# --- This stack's own database, on the server dev-broker.sh is already using. ---
-admin_psql -c "create database ${DB_NAME};"
+# --- This stack's own database, on the server dev-broker.sh is already using, from template0:
+# an extension the server's template1 carries would refuse the roles bootstrap's fresh public
+# schema. ---
+admin_psql -c "create database ${DB_NAME} template template0;"
 CREATED_DB=true
 echo "dev-airlock: created isolated database $DB_NAME" >&2
 # The banner names the database without any password the URL carries.
 DISPLAY_URL="$(pg_url_without_password "$POSTGRES_URL")"
 
 # This database gets its own LOGIN pair, never the nested dev-broker's pair.
-# Preparation stays outside the once-only migration block used by causal controls.
+# Preparation stays outside the once-only migration block used by causal controls. The helper
+# publishes capabilities only on success, and cleanup above runs its cleanup.sql whenever that
+# file is there.
 CIPHER_ROLES_DIR="$(mktemp -d "$WORK_DIR/cipher-roles.XXXXXX")"
 mkdir -m 700 "$CIPHER_ROLES_DIR/capabilities"
 (umask 077; "$BROKER_BIN" database-rights >"$CIPHER_ROLES_DIR/rights.json")
@@ -549,7 +552,6 @@ CIPHER_FIXTURE_ADMIN_URL="$POSTGRES_URL" \
   bash "$SCRIPT_DIR/bootstrap-cipher-roles-fixture.sh" \
     --admin-dsn-env CIPHER_FIXTURE_ADMIN_URL --inventory "$CIPHER_ROLES_DIR/rights.json" \
     --out "$CIPHER_ROLES_DIR/capabilities" >"$WORK_DIR/bootstrap.log" 2>&1
-CIPHER_ROLES_PREPARED=true
 MIGRATION_DATABASE_URL="$(cat "$CIPHER_ROLES_DIR/capabilities/migration-url")"
 SERVING_DATABASE_URL="$(cat "$CIPHER_ROLES_DIR/capabilities/serving-url")"
 
