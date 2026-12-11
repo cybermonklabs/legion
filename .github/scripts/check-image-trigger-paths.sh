@@ -336,38 +336,30 @@ CONTEXT_RULES = "bazel/go/defs.bzl"
 
 def bash_array(text: str, name: str) -> list[str] | None:
     """The words of the array `name=( ... )` that a line of the bash script `text` starts, as bash
-    splits them (quotes, comments), or None where no line assigns one or its words do not split."""
+    splits them (quotes, comments), or None where no line assigns one. A quote that does not close
+    raises ValueError."""
     start = re.search(rf"^{name}=\(", text, re.M)
     if start is None:
         return None
     lexer = shlex.shlex(text[start.end() :], posix=True, punctuation_chars="()")
     lexer.whitespace_split = True  # a word ends at white space or a parenthesis alone
     words = []
-    try:
-        for word in lexer:
-            if word == ")":
-                return words
-            words.append(word)
-    except ValueError:  # a quote that does not close
-        return None
+    for word in lexer:
+        if word == ")":
+            return words
+        words.append(word)
     return None
 
 
 def starlark_strings(text: str, name: str) -> list[str] | None:
     """The list of strings a top-level `name = [...]` of the Starlark file `text` assigns, or None
-    where the file does not parse as Python's grammar reads it or assigns no such list."""
-    try:
-        module = ast.parse(text)
-    except (SyntaxError, ValueError):
-        return None
-    for node in module.body:
+    where it assigns no such list. A file Python's grammar does not parse, or a value that is no
+    literal, raises."""
+    for node in ast.parse(text).body:
         if isinstance(node, ast.Assign) and any(
             isinstance(target, ast.Name) and target.id == name for target in node.targets
         ):
-            try:
-                value = ast.literal_eval(node.value)
-            except (TypeError, ValueError):
-                return None
+            value = ast.literal_eval(node.value)
             if isinstance(value, list) and all(isinstance(each, str) for each in value):
                 return value
             return None
@@ -377,21 +369,24 @@ def starlark_strings(text: str, name: str) -> list[str] | None:
 @functools.cache
 def context_trees() -> tuple[list[str], list[re.Pattern]] | None:
     """(the directories CONTEXT_TREES names, CONTEXT_EXCLUDED's patterns as regexes), or None where
-    either file or either list is missing, which leaves every refusal its remedy of the data."""
+    either file or either list is missing, which leaves every refusal its remedy of the data. So
+    does any failure to read, decode or parse either file, or to compile a pattern, whatever it
+    raises: the remedy is advice, and the refusal and every later problem must print without it."""
     try:
-        trees = bash_array(Path(TREE_AGGREGATES).read_text(), "CONTEXT_TREES")
-        excluded = starlark_strings(Path(CONTEXT_RULES).read_text(), "CONTEXT_EXCLUDED")
-    except OSError:
+        trees = bash_array(Path(TREE_AGGREGATES).read_text(encoding="utf-8"), "CONTEXT_TREES")
+        rules = Path(CONTEXT_RULES).read_text(encoding="utf-8")
+        excluded = starlark_strings(rules, "CONTEXT_EXCLUDED")
+        if trees is None or excluded is None:
+            return None
+        return trees, [glob_regex(pattern) for pattern in excluded]
+    except Exception:  # whatever the read, the decode, the parse or a pattern's compile raises
         return None
-    if trees is None or excluded is None:
-        return None
-    return trees, [glob_regex(pattern) for pattern in excluded]
 
 
 def data_remedy(path: str) -> str:
     """The remedy of a refusal for `path`, a file an image target's data miss: the script for a file
-    under a context tree that context_files hold, its path below the tree matched against
-    CONTEXT_EXCLUDED, and the data alone for any other."""
+    under a context tree whose path below the tree CONTEXT_EXCLUDED does not match, and the data
+    alone for any other."""
     remedy = "add it to that target's data"
     lists = context_trees()
     if lists is None:

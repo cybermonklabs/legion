@@ -3087,8 +3087,9 @@ check "a file under a context tree that a path trigger leaves out fails" "$(is "
 check "  with that trigger's remedy alone, since no image target holds the build" \
   "$(has_line "$out" "::error file=.github/workflows/image.yaml::.github/workflows/image.yaml on.push.paths does not cover packages/daemon (docker/Dockerfile${colon}3): packages/daemon/newpkg/main.go is built into the image, so a commit touching only that builds no image; add a path covering it to that trigger")"
 
-# Where the check cannot read either list, the refusal keeps the remedy of the target's data, and the
-# whole output is that of the run with neither file.
+# Where the check cannot read, decode or parse either list, or compile an entry of CONTEXT_EXCLUDED,
+# the refusal keeps the remedy of the target's data, and the whole output is that of the run with
+# neither file.
 # unread_lists <fixture> <what> <tree-aggregates.sh> <defs.bzl>: packages/daemon/newpkg/main.go,
 # the file of the first case above, with each source as set_source leaves it.
 unread_lists() {
@@ -3116,6 +3117,9 @@ unreadable-trees|with bazel/tree-aggregates.sh unreadable|unreadable|real
 no-rules-file|with no bazel/go/defs.bzl|real|absent
 no-rules-assignment|with no CONTEXT_EXCLUDED assignment|real|EXCLUDED = ["**/*_test.go"]\n
 unreadable-rules|with bazel/go/defs.bzl unreadable|real|unreadable
+not-utf8-trees|with bazel/tree-aggregates.sh not valid UTF-8|CONTEXT_TREES=(\n  packages/daemon\n)\n# \xff\n|real
+not-utf8-rules|with bazel/go/defs.bzl not valid UTF-8|real|CONTEXT_EXCLUDED = ["**/*_test.go"]\n# \xff\n
+uncompilable-exclusion|with a CONTEXT_EXCLUDED entry the check cannot compile, [z-a]|real|CONTEXT_EXCLUDED = ["[z-a]"]\n
 empty-trees|with CONTEXT_TREES=(), which names no directory|CONTEXT_TREES=()\n|real
 ROWS
 
