@@ -28,7 +28,7 @@ const (
 // every branch of one repository, and of the main branch of two others, each a GitHub notification
 // subject.
 const (
-	ossvFindProofsBranches = "notifications.github.example-org.oss-verify-proofs-internal.push.branch.>"
+	ossvFindProofsBranches = "notifications.github.example-org.example-proofs.push.branch.>"
 	ossvFindVerifyMain     = "notifications.github.example-org.oss-verify.push.branch.main"
 	ossvFindSemanticsMain  = "notifications.github.example-org.linux-process-semantics.push.branch.main"
 )

@@ -532,7 +532,9 @@ func (g *rankWindowGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		g.graphQL(w, r)
 	case r.Method == http.MethodGet && path == repo+"/rules/branches/main":
 		g.encode(w, http.StatusOK, []any{map[string]any{"type": "required_status_checks",
-			"parameters": map[string]any{"required_status_checks": []any{map[string]any{"context": rankWindowRequired}}}}})
+			"parameters": map[string]any{"required_status_checks": []any{
+				map[string]any{"context": rankWindowRequired}, map[string]any{"context": rankWindowCheck},
+			}}}})
 	case r.Method == http.MethodGet && strings.HasPrefix(path, repo+"/commits/") && strings.HasSuffix(path, "/check-runs"):
 		head := strings.TrimSuffix(strings.TrimPrefix(path, repo+"/commits/"), "/check-runs")
 		g.checkRuns(w, r, head)

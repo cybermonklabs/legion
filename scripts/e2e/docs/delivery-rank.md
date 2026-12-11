@@ -32,7 +32,7 @@ The `c-no-setting` steps run the releases before this change beside the branch (
 
 - The daemon of the reader release's merge (`47a8e01774cf45e16632cd7156c2213f4b5af4bb`), archived and built as the pre-reader base's `legion` is, and run with the OMP stand-in; the steps read its line with its own `legion state`.
 
-- The earlier Dispatch release: `DELIVERY_RANK_EARLIER_DISPATCH_COMMIT`, by default `6ca92815b54f911aedaa2c14521377f41a752a48`.
+- The earlier Dispatch release: `DELIVERY_RANK_EARLIER_DISPATCH_COMMIT`, by default `abc7d87cc9895afeb52951022a883f3075caaa26`.
   Select an ancestor of `HEAD` that carries the reader's per-project rank route, `project_rank_orders` and the window's stand-down on an unreadable setting.
   The table and stand-down merges are `c5465e6545e442bfd04d3bfad400a558108a42fe` and `e692215cd3652f767e79ae952250439b468c33af`.
   `build-dispatch-build.sh` also refuses a commit older than `legion-envoy-v30.11.0`.
@@ -52,6 +52,21 @@ Two steps need a hold inside a process, each built only for that step and never 
 `c-no-setting-window-in-flight` builds the earlier release from an archive whose `mergewindow/evaluator.go` holds the first pass whose every verdict is a pass or a hold after it judged and before it posts, writing the prepared verdicts to `<DELIVERY_RANK_WINDOW_HOLD>/arrived`.
 `c-no-setting-window-stand-down` holds the `merge-window` lease (duty's advisory lock) on a connection of the proof's own until the cutover, so the earlier process's first pass comes after it.
 
+`c-no-setting-two-builds` runs the real two-build cutover test and three migration controls.
+Before the normal roll and rollback, a separate database migrated by the earlier Dispatch is cloned with both delivery-rank migrations still pending.
+While another session holds `projects` EXCLUSIVE, the branch's store migration runner (`Store.MigrateSet`) applies the actual forward files from the checkout.
+The test checks that both versions were absent before the runner and recorded with their exact file identities afterward, and that the holder still owns the lock when the runner returns.
+Its test-only per-store `RetryBudget` is one second; `Timeout` stays at production's value so the lock watch can name the relation.
+The altered-migration control uses the same runner and appends an `ALTER TABLE projects`; only a typed `pgmigrate.LockTimeoutError` whose `Wait` names `projects` passes that control.
+
+The step also reads both actual `.up.sql` files before the runner applies them: the statement forms `pgmigrate.TouchedTables` and `FirstLockTables` read in each file, and the catalog's foreign keys that reference `projects`.
+It refuses any match on `projects` or on a table whose foreign key references `projects`, whatever rows the fixture holds.
+The touch helper reads DO bodies; the first-lock helper resolves indexes and dropped tables' foreign keys but deliberately omits row-write foreign-key effects, which the separate catalog read covers.
+One control adds a DO block that updates `projects` only if a project exists.
+Another adds `INSERT INTO project_controllers (project_key) SELECT key FROM projects WHERE false`.
+Both controls apply successfully through the runner while the empty fixture's `projects` lock is held, but the forward-file read must find their possible locks.
+Thus execution on the empty fixture alone cannot pass the proof.
+
 A place is an issue's position in the one board order across projects, and a smaller number is higher.
 A step sets the places of its issues through Dispatch's own moves (`PATCH /api/v1/issues/{key}` with `rank`) and reads each issue's board rank, creation time and key back from Dispatch before it reads the daemon (`places` in `internal/daemon/delivery_rank_live_test.go`); no step writes a board rank with SQL.
 Dispatch moves an issue only among the issues of its own project: a neighbour of another project is `400 RANK_INPUT`, and a later change builds moves between neighbours of two projects.
@@ -60,7 +75,7 @@ Dispatch gives the first issue of every project the same board rank string, so `
 
 A step that reads the merge window (`*-window`, `c-dependencies-stack`, `c-dependencies-dependant`, `c-rank-source-stack` and the four window-reading `c-rank-readers` steps) runs the window of its own Dispatch, built from the branch, over `acme/widgets`, the default repository of every project of the proof, and reads the window's verdict for each ready pull request from the `merge-window` check run that Dispatch's evaluator posts (`internal/daemon/delivery_rank_window_live_test.go`).
 Its Dispatch's GitHub App reads a fake GitHub of the step's own, which holds the step's pull requests: each open, its head branch `legion/<issue>` and its title naming the issue, as a Legion pull request's do, and approved at its head by an account that can write to the repository.
-The fake answers the App's installation and token mint, the reconcile's merge queue (empty), open pull request list and direct reads, the branch rules (one required check, `ci-ok`), the pull request reads Dispatch's attribution makes, and the evaluator's reads, creates and patches of its own check runs; every other path answers 404.
+The fake answers the App's installation and token mint, the reconcile's merge queue (empty), open pull request list and direct reads, the branch rules (required checks `ci-ok` and the exact `merge-window`), the pull request reads Dispatch's attribution makes, and the evaluator's reads, creates and patches of its own check runs; every other path answers 404.
 The window's evaluator asks the conflict worker the branch builds (`cmd/merge-window`), which fetches the step's commits from a git origin of the step's own, a bare repository served as a `file://` origin with partial clones and fetches by SHA allowed, so two pull requests conflict when their commits edit one line.
 The step writes the listener's CI record of each head (`ci-ok` passed) into the `envoy_ci_state` bucket on the proof's broker, which the window's reconcile reads.
 The window's reconcile reads GitHub whole when the window starts and once in each five minutes after, a period it records, so the step starts its Dispatch with the window off, places its issues, puts its pull requests on the fake GitHub, and then starts its Dispatch again on the same database with `DISPATCH_MERGE_WINDOW_REPOS=acme/widgets` and `DISPATCH_MERGE_WINDOW_WORKER_URL`, whose first reconcile reads them all.
@@ -70,7 +85,7 @@ The five `c-rank-readers` steps use public projects and non-P0 numeric levels.
 The daemon's P0 exception remains enabled.
 The command is this checkout's `bun packages/envoy-client/bin/dispatch.ts next-issue --project <KEY>`, with an isolated home and the fixture's Dispatch credential.
 Its printed order must match the real across-project rank answer for its unblocked candidates.
-For the cap step, the fake GitHub reports an empty queue and Dispatch reads a cap of one.
+For the cap step, the fake GitHub requires the exact `merge-window` check and reports an empty queue, and Dispatch reads a cap of one.
 The evaluator and conflict worker are unchanged.
 
 The edit step waits for each issue update in its owning daemon's `processed_events`.
@@ -151,7 +166,7 @@ The steps of this change's checks, each a paragraph of its check block:
 | `c-no-setting-old-project` | S of the earlier Dispatch, its row of `project_rank_orders` deleted, as a project of a release before the setting's table has none; a branch process beside; the earlier process lapses | before: the earlier process answers S's decision (priority first); after the cutover, S's row holds `one_board_order` and the earlier process answers no decision |
 | `c-no-setting-window-stand-down` | W5 of P (P1, place 60) and W6 of Q (P3, place 40), their pull requests editing one line, the merge window on in the earlier process and the proof holding the `merge-window` lease; a branch process beside; the earlier process lapses; after the cutover the proof gives the lease back, and then the branch process's window is turned on | the earlier process's first pass after the cutover logs its stand-down and posts nothing; the branch's pass posts W5 `failure` `Held by #2` and W6 `success`, and no run at W5's head is a `success` |
 | `c-no-setting-window-in-flight` | X (P1, place 40) and Y (P3, place 30) of A, their pull requests editing one line, the merge window on in the earlier release with the proof's window hold (below); a branch process beside; the earlier process lapses and the cutover commits while the pass is held; then the hold lets go, and the branch's window is turned on | the held pass prepared X `success` and Y `Held by #1`, both the opposite of R1; after the cutover it posts only those, and its next pass stands down; the branch's first pass posts Y `success` and X `Held by #2` |
-| `c-no-setting-two-builds` | `go test -tags twobuild -run TestTheDeliveryRankCutoverWaitsForTheRollAndARollbackRanksByBoardRankAlone ./cmd/dispatch` with `DISPATCH_PREVIOUS_BUILD` at the earlier Dispatch's build; then a database the earlier release migrated, with A's daemon of the reader release's merge, the pre-deploy census (`envoy-dispatch census`, the branch's), the branch's stamped build, the migration's `.down.sql`, and the earlier release alone again | the two-build test passes with a previous build that ranks by the stored setting; the census refuses nothing and names no migration taking a lock on `projects` above ACCESS SHARE; the catalog of `projects` is the same before and after the cutover; after the rollback every row holds `board_rank_alone`, the earlier release answers A's decision `board_rank_alone`, and the daemon, never restarted (same boots and start time), reads it and says board rank alone |
+| `c-no-setting-two-builds` | the real cutover test and three migration controls, with `DISPATCH_PREVIOUS_BUILD` at the earlier Dispatch's build; the step reads both pending forward migrations' SQL and catalog foreign keys before the branch's actual store runner applies them under another session's EXCLUSIVE lock on `projects`; a separate database runs A's reader-release daemon, the branch's stamped build, the migration's `.down.sql`, and the earlier release alone again | both pending versions are applied and recorded exactly while the holder still owns its lock; neither forward file can use `projects` above ACCESS SHARE through a direct non-read touch or a foreign-key table; an altered migration produces a typed projects lock timeout, and the two data-dependent controls pass execution but fail the file read; the existing two-build roll, project reads, cutover, schema comparison and rollback assertions pass; after rollback every row holds `board_rank_alone`, the earlier release answers A's decision `board_rank_alone`, and the daemon, never restarted (same boots and start time), reads it and says board rank alone |
 
 The reader release's steps, on the one order:
 `c-event-upgrade` (a pre-reader daemon's durable consumer is kept by the branch daemon, which adds the project subject);
@@ -188,4 +203,20 @@ That copy must contain the required earlier commits and the helper's release-flo
 Apply only the change the control names with `git apply`.
 Run `bash <copy>/scripts/e2e/delivery-rank.sh` with `DELIVERY_RANK_STEPS` set to the check or exact step.
 Dispatch and the driver are built from that copy, with no fault switch in production code.
+
+The three permanent migration-control tests can also run on their own from `packages/envoy`, with `DISPATCH_TEST_DATABASE_URL` naming the loopback PostgreSQL:
+
+```sh
+go test -tags twobuild -count=1 -timeout 15m -v ./cmd/dispatch -run '^(TestTheDeliveryRankMigrationRunnerControlNamesTheProjectsLock|TestTheDeliveryRankForwardReadFindsAConditionalProjectsWrite|TestTheDeliveryRankForwardReadFindsAZeroRowForeignKeyWrite)$'
+```
+
+Each test passes only when its control is detected by the intended measurement.
+To run each control against the whole step, append just that control's SQL to either delivery-rank `.up.sql` in the patched copy, then run:
+
+```sh
+DELIVERY_RANK_STEPS=c-no-setting-two-builds LEGION_TEST_PG_DSN='<loopback PostgreSQL with pgvector>' bash scripts/e2e/delivery-rank.sh
+```
+
+Use `ALTER TABLE projects ADD COLUMN delivery_rank_lock_control boolean;` for the runner control, the conditional DO block from `TestTheDeliveryRankForwardReadFindsAConditionalProjectsWrite` for the first file-read control, and the zero-row insert above for the second.
+Each patched run must fail `c-no-setting-two-builds`: the ALTER at the runner's typed projects lock timeout, the other two at the forward-file read.
 

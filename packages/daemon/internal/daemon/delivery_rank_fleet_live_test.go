@@ -44,7 +44,7 @@ const rankEarlierDaemonCommit = "47a8e01774cf45e16632cd7156c2213f4b5af4bb"
 // change's additions, byte-for-byte in HEAD's text, since a release refuses a database whose
 // migration it holds in another text (cmd/dispatch/README.md, "The limit").
 // build-dispatch-build.sh also requires a commit no older than rankFloorTag.
-const rankEarlierDispatchDefault = "6ca92815b54f911aedaa2c14521377f41a752a48"
+const rankEarlierDispatchDefault = "abc7d87cc9895afeb52951022a883f3075caaa26"
 
 // rankFloorTag is the oldest release build-dispatch-build.sh builds, which it reads by its tag.
 const rankFloorTag = "legion-envoy-v30.11.0"

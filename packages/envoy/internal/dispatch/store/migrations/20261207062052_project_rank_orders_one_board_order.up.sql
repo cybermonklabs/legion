@@ -19,11 +19,10 @@
 -- writes no value (its create's row holds the column's default, null) and reads the two it knows,
 -- which this check still takes. It is dropped without `cascade` and added back `not valid`, which
 -- records the check for every row written from now on and reads no stored row: every stored row
--- was written under the narrower check, which no value of it can fail. Both subcommands are of
--- the census's catalog-only forms (pgmigrate's catalogOnlyAlterTable), so the migration is exempt
--- from the table size limit at any size. It names no table but project_rank_orders, so it takes
--- no lock on projects, and it holds ACCESS EXCLUSIVE on that small table for its catalogue write
--- alone, under the runner's lock_timeout. No row is refused or rewritten, so the census answers 0.
+-- was written under the narrower check, which no value of it can fail. Neither subcommand scans
+-- or rewrites the table. It names no table but project_rank_orders, so it takes no lock on
+-- projects, and it holds ACCESS EXCLUSIVE on that small table for its catalogue write alone,
+-- under the runner's lock_timeout. No row is refused or rewritten.
 --
 -- The rollback is this version's .down.sql, run by hand: it puts every project on
 -- 'board_rank_alone' and narrows the check.

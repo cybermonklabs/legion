@@ -809,12 +809,13 @@ one. Three things have to be true first; Dispatch checks the first for you.
   servers that are running in the database, with a fingerprint of each key that reveals nothing of
   it, and a server whose keys a running server does not share refuses to start: it logs why,
   naming the other server and the steps of [changing the session key](#changing-the-session-key),
-  and exits before it serves anything. Before it exits it waits up to 15 seconds and one more
-  report (5 seconds) for the other server to stop reporting in, so a server started right after
-  another was killed, which never removed itself from the database, starts once the killed
-  server's record lapses; a server that is running keeps reporting in and keeps it refused. A
-  rolling update to a changed key stalls the same way on the first new server while the old ones
-  keep serving. A server that stopped reporting in for longer than 15 seconds (frozen, or cut off
+  and exits before it serves anything.
+  Before it exits it waits up to the [registry's live window](/legion/dispatch/reference/limits/) and one more
+  [heartbeat interval](/legion/dispatch/reference/limits/) for the other server to stop reporting in,
+  so a server started right after another was killed, which never removed itself from the database, starts once the killed server's record lapses.
+  A server that is running keeps reporting in and keeps it refused.
+  A rolling update to a changed key stalls the same way on the first new server while the old ones keep serving.
+  A server that stopped reporting in for longer than the [registry's live window](/legion/dispatch/reference/limits/) (frozen, or cut off
   from the database) is not counted meanwhile, so it checks its keys again before it counts once
   more: beside a running server whose keys it does not share, it logs why, finishes the requests
   it is answering, and exits 1.
@@ -827,25 +828,22 @@ one. Three things have to be true first; Dispatch checks the first for you.
   ([Migrations](#migrations)), because a rolling update runs both versions against the one
   database while it lasts.
 
-A second server also costs connections, and Postgres counts them per server. Each server opens up
-to 64 connections for requests, up to 33 for the work it runs once across the servers, the
-intakes' holds and the keyword fill's hold, up to 8 for saving what people type in documents,
-up to 4 for loading
-documents, up to 2 for compacting documents, up to 2 for the background fill of documents'
-display trees, one for the health check, two for publishing
-notifications, up to 2 for reading where the event log is safe to stream from (the event horizon),
-and one for its entry in the list of running servers, which it renews every five seconds. It also
-holds up to five more open for as long as it runs. Four of them wait on Postgres notifications:
-one for delivery, one for the live socket's event-feed relay, one for publishing notifications,
-and one that the server shares for everything else, its document sessions and the waking of its
-background work when the rows that work reads change included. The other servers on the same
-database find each server by the name of that shared connection. The fifth sends the cursors of
-the server's document sessions and its questions and answers to the other servers about a
-document. It opens the first time the server has one to send. A document edit's own notification
-goes out in the transaction that writes the edit, and needs no connection of its own. That is 124
-connections for one server at its ceiling, and twice that for two, past a default Postgres's
-limit of 100. Check the database's connection limit before you start the second server: a limit
-sized for one server, with whatever else uses that database counted in, is the thing that runs
+A second server also costs connections, and Postgres counts them per server.
+Each server opens connections up to the [pool limits](/legion/dispatch/reference/limits/) for requests,
+for the work it runs once across the servers, the intakes' holds and the keyword fill's hold,
+for saving what people type in documents, for loading documents, for compacting documents,
+for the background fill of documents' display trees, for the health check, for publishing notifications,
+for reading where the event log is safe to stream from (the event horizon), and for its entry in the list of running servers,
+which it renews at the [registry heartbeat interval](/legion/dispatch/reference/limits/).
+It also holds [listener connections](/legion/dispatch/reference/limits/) open while it runs.
+The [connections that wait on Postgres notifications](/legion/dispatch/reference/limits/) are for delivery, the live socket's event-feed relay, publishing notifications,
+and one that the server shares for everything else, its document sessions and the waking of its background work when the rows that work reads change included.
+The other servers on the same database find each server by the name of that shared connection.
+A separate connection sends the cursors of the server's document sessions and its questions and answers to the other servers about a document.
+It opens the first time the server has one to send.
+A document edit's own notification goes out in the transaction that writes the edit, and needs no connection of its own.
+The [connection budgets for one server and for two servers](/legion/dispatch/reference/limits/) show why two servers at their ceiling exceed the default Postgres limit of 100.
+Check the database's connection limit before you start the second server: a limit sized for one server, with whatever else uses that database counted in, is the thing that runs
 out.
 
 What a reader sees while two servers are serving:
@@ -927,11 +925,60 @@ not as each one starts: a rollout announces once its last old server has stopped
 servers on the version already announced announces nothing, and rolling back announces the
 earlier version again.
 
+### Delivery-rank cutover
+
+The release that ranks the issues of every project by one board order across projects reads no
+project's delivery-rank setting: `deliveryrank`, the merge window and
+`POST /api/v2/delivery-rank` (the [HTTP API reference](/legion/dispatch/reference/api/)) all
+follow that one order. The release before it ranks each project by its row of
+`project_rank_orders` and refuses to rank a project whose value it does not know. While the
+release rolls, a server of each release answers by its own rule until the delivery-rank cutover
+(`api.DeliveryRankCutover`); from the cutover on, a server of the earlier release answers no
+rank.
+
+The startup announcer makes the cutover in the transaction of the pass that holds the announcer's
+lock and finds every live server process serving this release's own stamped commit
+(`startup.Deps.Agreed`), whether or not that pass inserts a `server.started` row, so the cutover
+waits for the last live server of the earlier release and commits with that agreement or not at
+all. Every later pass that finds the fleet agreeing on such a build reads that the cutover is made
+and writes nothing, and a process of an unstamped build, which serves no commit, never agrees and
+never makes it.
+
+The cutover stores `one_board_order` in every row of `project_rank_orders`, inserts a row holding
+it for each project that has none, and makes it the column's default, which the row of every
+project created after it takes, whichever release creates the project. It appends one
+`project.updated` to every project, with the project row as every `project.updated` carries it,
+whether or not the project has a Legion setting (`legion_settings`), as Dispatch's system actor
+`delivery-rank-cutover`, and the outbox publishes each under the summary `delivery rank: one board
+order across projects`. It reads the projects under the table lock its default takes, which waits
+for every project create in flight and holds the next one back until the cutover commits, so it
+sees every project created before the cutover, and it takes their owner locks then, before its
+first append. Those events move every project's `last_seq`, the cutover's one write of `projects`,
+so a Legion daemon that read a decision before the cutover discards it once it hears its project's
+event, since that decision read an earlier sequence of the project. The cutover waits for two
+kinds of lock, the table lock its default takes and then the owner lock of every project, and each
+wait is bounded at 500 ms, below Postgres's one-second `deadlock_timeout`, so in a lock cycle with
+a request the cutover gives up first and the announcer's next pass, five seconds later, tries it
+again.
+
+A server of the earlier release that serves after the cutover still answers its project reads,
+whose answers list `rank_order` as `one_board_order`. It answers
+`POST /api/v1|v2/projects/{key}/delivery-rank` with no decision, since it refuses a value it does
+not know, and its merge window evaluator stands down on every pass and posts nothing, so only this
+release posts verdicts. Like every decision over the fleet, the agreement counts a process silent
+past the [registry's live window](/legion/dispatch/reference/limits/) as gone, so a server of the
+earlier release that falls silent and serves again after the cutover answers no rank either.
+
+A rollback to the earlier release runs migration
+`20261207062052_project_rank_orders_one_board_order`'s rollback script first, which puts every
+project on `board_rank_alone` and narrows the check ([Migrations](#migrations)).
+
 ## Migrations
 
-Dispatch applies its database migrations every time it starts, before it serves anything. Servers
-starting together take turns, so a migration runs once. Each migration waits at most five seconds
-for a lock. When something holds the table longer, the start fails and names the migration and
+Dispatch applies its database migrations every time it starts, before it serves anything.
+Servers starting together take turns, so a migration runs once.
+Each migration waits for a lock up to the [default migration lock timeout](/legion/dispatch/reference/limits/).
+When something holds the table longer, the start fails and names the migration and
 what it waited on; end the holder, or let it finish, and start again.
 
 Dispatch records each migration it applies: the name and sha256 of the file the version first
@@ -965,21 +1012,18 @@ ran, as the auto-deployer does, which goes back to the image that was running. A
 database ran before this check is not detected: the first start records its own file. To see
 what a start would do, without changing the database, run
 `DATABASE_URL='<your database URL>' envoy-dispatch versions` with the image you mean to roll
-out, where the server would run, as you run its census. On the Kubernetes component
-(`packages/envoy/infra/README.md`, "The pods"), both run in a one-off pod of that image under the
+out, where the server would run. On the Kubernetes component
+(`packages/envoy/infra/README.md`, "The pods"), it runs in a one-off pod of that image under the
 app's account, with the app's Cloud SQL Auth Proxy sidecar and its `DATABASE_URL`; the README
 gives the commands.
 
-Before you roll a new version out, you can see what its migrations will touch:
-
-```sh
-DATABASE_URL='<your database URL>' envoy-dispatch census
-```
-
-It reads the database without changing it, and reports each pending migration's tables, their
-sizes, and any long-running transactions in the way. Run before a deploy, it is a gate: a census
-that refuses, such as one counting rows a migration would rewrite, should fail the deploy before
-any server moves. Dispatch repairs rows it already holds in code, at start, for that reason.
+Dispatch has no pre-deploy migration census: `envoy-dispatch census` with no flag exits 2. CI
+lints each migration a change adds with Squawk, a maintained PostgreSQL migration linter.
+Dispatch applies each migration at start under a lock timeout, with retries.
+Each transactional migration also runs under a five-minute statement timeout, which it can change
+with `SET LOCAL statement_timeout`. A concurrent index build or drop gets no runner-set statement
+timeout. A migration that exceeds its timeout fails that start.
+Dispatch repairs rows it already holds in code, at start, rather than in a migration.
 
 A new version rolls into the running one: every migration Dispatch ships is written to leave the
 version before it able to read and write the database, so both can run against it while the roll
@@ -1031,10 +1075,10 @@ The release that lets a project import its components from several repositories 
 before the new version starts, and never start a version older than it again. An older server
 cannot work with the new database: saving an architecture source fails with a server error, an
 import that changes a project's components fails, and an import of an empty architecture folder
-deletes the components of every source of the project. Its census refuses while any component
-belongs to a project with no architecture source, which only a change made directly in the
-database leaves behind; delete those rows on the version still running, then take the census
-again:
+deletes the components of every source of the project. That release's migration refuses while
+any component belongs to a project with no architecture source, which only a change made
+directly in the database leaves behind; delete those rows on the version still running, then
+start the new version again:
 
 ```sql
 delete from components c
@@ -1045,6 +1089,55 @@ The first `legion-envoy` release that carries pull request #4274 serves `/api/v2
 `/api/v1`, while the web app and the `dispatch` command stay on `/api/v1`. It needs no migration
 step of its own: the server serves both versions, so a page or a `dispatch` command of either
 release works against either while the release rolls.
+
+Migration `20261208135834_merge_window_stack_lending` creates `merge_window_stack_lending`, the
+stack lending each completed merge-window pass stores for each repository it judges: one row for
+each eligible ready upper layer that lends its delivery rank to an open lower pull request. Its
+index on `lower_issue` serves `POST /api/v2/delivery-rank`, which reads the lending of the issues
+it ranks. The table declares no foreign key, so a pass's write takes no lock on `issues` or
+`projects`, and the read answers a row only where the caller may read both of its issues. The
+earlier release neither reads nor writes the table, so the two roll side by side, and rolling
+back past it is an image rollback alone.
+
+Migration `20261207062052_project_rank_orders_one_board_order` widens the check on
+`project_rank_orders.rank_order` to take `one_board_order` beside `priority_first` and
+`board_rank_alone`: the value the delivery-rank cutover stores in every row
+([Delivery-rank cutover](#delivery-rank-cutover)), and a value the earlier release does not know,
+so from the cutover on that release answers no rank. This release reads `project_rank_orders` in
+the cutover's check, at each announcer pass that finds the fleet agreeing on its build, and writes
+the table in each project create, whose row names only the key and so holds the column's default,
+and in the cutover itself, so the table's drop ships no earlier than the release after the one
+that stops reading and writing it. The migration drops the check without `cascade` and adds the
+wider one back `not valid`, so neither operation scans or rewrites a stored row, each of which the
+narrower check took. It names no table but `project_rank_orders`, so it takes no lock on
+`projects`, and it holds ACCESS EXCLUSIVE on that small table for its catalog write alone, under
+the [default migration lock timeout](/legion/dispatch/reference/limits/). The check widens what
+the table takes and narrows nothing, so the earlier release serves beside this one while it
+rolls: that release writes no value, since its create's row holds the column's default, null, and
+reads the two values it knows, which the check still takes.
+
+Before rolling Dispatch back to the release before this one, run
+`20261207062052_project_rank_orders_one_board_order.down.sql` by hand. It is one statement, so one
+transaction, and it first takes ACCESS EXCLUSIVE on `project_rank_orders` under a five-second
+`lock_timeout`, so no project create inserts its row between its steps; a wait past that fails it,
+changing nothing, and it is run again. It drops the default the cutover set, so a project created
+after it holds null, as the earlier release creates it; stores `board_rank_alone` wherever a row
+holds `one_board_order`; inserts a row holding `board_rank_alone` for each project that has none,
+reading `projects` with a reader's ACCESS SHARE alone; narrows the check back to `priority_first`
+and `board_rank_alone`; and deletes the version's row. So the earlier release ranks every project
+that exists by board rank alone, within each project. The script does not undo the cutover: a
+project that ranked `priority_first` before the cutover ranks `board_rank_alone` after the
+rollback.
+
+A server of this release that still serves tries the cutover again at the announcer's next pass,
+every five seconds, and the narrowed check refuses it: the cutover reads the check from the
+catalog once it holds its lock, and its whole transaction rolls back, until a boot applies the
+migration again. The next boot of a release that carries the migration widens the check again, and
+the fleet's next agreement on such a build makes the cutover again. Since the script deletes the
+version's row, a server of this release that restarts after the script, and before the earlier
+release serves, applies the widening again at its boot and, while the fleet still agrees on this
+build, makes the cutover again. So no server of this release may restart between the script and
+the deploy of the earlier release, and if one does, run the script again.
 
 ## The HTTP API
 

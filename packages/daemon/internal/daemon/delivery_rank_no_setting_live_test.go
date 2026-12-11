@@ -805,10 +805,6 @@ func (p *deliveryRankProof) noSettingWindowInFlight() {
 	win.verdicts("Y not held, and X held by Y", func(v map[int]rankVerdict) bool { return v[2].free() && v[1].held(2) }, prX, prY)
 }
 
-// rankCensusTouches is a line of the census that names a table the migration locks above ACCESS
-// SHARE (pgmigrate's report): `census: <migration> touches <table>...`.
-var rankCensusTouches = regexp.MustCompile(`^census: (\S+) touches (\S+?)(:| through )`)
-
 // projectsSchema is the catalog of projects: its columns with their types, nullability and
 // defaults, its constraints, indexes and triggers.
 func (b *rankBoardRig) projectsSchema() string {
@@ -828,8 +824,14 @@ func (b *rankBoardRig) projectsSchema() string {
 	return schema
 }
 
-// rankTwoBuildsTest is the repository's two-build test of the cutover.
-const rankTwoBuildsTest = "TestTheDeliveryRankCutoverWaitsForTheRollAndARollbackRanksByBoardRankAlone"
+// rankTwoBuildsTest is the repository's two-build test of the cutover, and the next three are its
+// migration controls (cmd/dispatch/twobuild_delivery_rank_migrations_test.go).
+const (
+	rankTwoBuildsTest                = "TestTheDeliveryRankCutoverWaitsForTheRollAndARollbackRanksByBoardRankAlone"
+	rankMigrationRunnerControlTest   = "TestTheDeliveryRankMigrationRunnerControlNamesTheProjectsLock"
+	rankConditionalProjectsWriteTest = "TestTheDeliveryRankForwardReadFindsAConditionalProjectsWrite"
+	rankZeroRowForeignKeyWriteTest   = "TestTheDeliveryRankForwardReadFindsAZeroRowForeignKeyWrite"
+)
 
 // noSettingTwoBuilds is c-no-setting's "Two builds". The release before this change and the
 // release of this change serve one database side by side through the repository's two-build test
@@ -837,36 +839,46 @@ const rankTwoBuildsTest = "TestTheDeliveryRankCutoverWaitsForTheRollAndARollback
 // release (DISPATCH_PREVIOUS_BUILD): before the cutover the earlier release's project reads and
 // rank route keep working, after it its project reads still work and its rank route answers no
 // decision, and after the rollback script it serves alone and answers board_rank_alone. Then the
-// step's own database, migrated by the earlier release: the pre-deploy census (envoy-dispatch
-// census) over this change's pending migrations names no lock on projects above ACCESS SHARE, the
-// cutover changes no schema of projects, and after the rollback the earlier release's rank route
-// answers board_rank_alone for A and `legion state` of A, whose daemon of the reader release did
-// not restart, says board rank alone.
+// step's own database, migrated by the earlier release: the cutover changes no schema of projects,
+// and after the rollback the earlier release's rank route answers board_rank_alone for A and
+// `legion state` of A, whose daemon of the reader release did not restart, says board rank alone.
+// The two-build test also applies the actual pending migrations while another session holds
+// projects EXCLUSIVE, reads their forward files for data-dependent locks, and runs the three
+// controls that distinguish those checks.
 func (p *deliveryRankProof) noSettingTwoBuilds() {
 	t := p.t
 	dir := p.earlierBuild()
 	started := time.Now()
-	// The test database's DSN goes in the environment alone, so a failure line names no credential.
-	test := exec.CommandContext(t.Context(), "go", "test", "-tags", "twobuild", "-count=1", "-timeout", "15m", "-v", "-run", "^"+rankTwoBuildsTest+"$", "./cmd/dispatch")
+	tests := []string{
+		rankTwoBuildsTest,
+		rankMigrationRunnerControlTest,
+		rankConditionalProjectsWriteTest,
+		rankZeroRowForeignKeyWriteTest,
+	}
+	pattern := "^(" + strings.Join(tests, "|") + ")$"
+	test := exec.CommandContext(t.Context(), "go", "test", "-tags", "twobuild", "-count=1", "-timeout", "15m", "-v", "-run", pattern, "./cmd/dispatch")
 	test.Dir = filepath.Join(p.root, "packages/envoy")
+	// The test database's DSN goes in the environment alone, so a failure line names no credential.
 	test.Env = append(os.Environ(), "DISPATCH_PREVIOUS_BUILD="+dir, "DISPATCH_TEST_DATABASE_URL="+os.Getenv("LEGION_TEST_PG_DSN"))
 	raw, err := test.CombinedOutput()
 	out := string(raw)
 	if err != nil {
-		t.Fatalf("go test -tags twobuild -run %s ./cmd/dispatch with DISPATCH_PREVIOUS_BUILD=%s: %v\n%s", rankTwoBuildsTest, dir, err, out)
+		t.Fatalf("go test -tags twobuild -run %s ./cmd/dispatch with DISPATCH_PREVIOUS_BUILD=%s: %v\n%s", pattern, dir, err, out)
 	}
-	if !strings.Contains(out, "--- PASS: "+rankTwoBuildsTest+" (") {
-		t.Fatalf("the two-build test printed no PASS line:\n%s", out)
+	for _, name := range tests {
+		if !strings.Contains(out, "--- PASS: "+name+" (") {
+			t.Fatalf("the two-build run printed no PASS line for %s:\n%s", name, out)
+		}
 	}
 	if !strings.Contains(out, "ranks each project by its stored setting, which its project list shows as rank_order: true") {
 		t.Fatalf("the two-build test's previous build is not one that ranks by the stored setting:\n%s", out)
 	}
 	for line := range strings.SplitSeq(out, "\n") {
-		if strings.Contains(line, "twobuild_delivery_rank_cutover_test.go:") || strings.HasPrefix(line, "--- PASS") {
+		if strings.Contains(line, "twobuild_delivery_rank_") || strings.HasPrefix(line, "--- PASS") {
 			p.note("two-build test: %s", strings.TrimSpace(line))
 		}
 	}
-	p.note("go test -tags twobuild -run %s with DISPATCH_PREVIOUS_BUILD=%s passed in %s", rankTwoBuildsTest, dir, time.Since(started).Round(time.Millisecond))
+	p.note("go test -tags twobuild -run %s with DISPATCH_PREVIOUS_BUILD=%s passed in %s", pattern, dir, time.Since(started).Round(time.Millisecond))
 
 	board := p.earlierBoard()
 	binary, env := p.earlierServer()
@@ -877,32 +889,6 @@ func (p *deliveryRankProof) noSettingTwoBuilds() {
 	roots := a.newRoots()
 	a.priorityLine(roots.n1, roots.n2)
 	board.server.stop()
-	run := exec.CommandContext(t.Context(), p.unstampedBranch(), "census")
-	run.Dir = p.root
-	run.Env = append(os.Environ(), "DATABASE_URL="+board.server.database)
-	raw, err = run.CombinedOutput()
-	census := strings.TrimSpace(string(raw))
-	if err != nil {
-		t.Fatalf("envoy-dispatch census over the earlier release's database: %v\n%s", err, census)
-	}
-	pending := false
-	for line := range strings.SplitSeq(census, "\n") {
-		if strings.Contains(line, "REFUSED") {
-			t.Fatalf("the pre-deploy census refuses this change's migrations:\n%s", census)
-		}
-		if match := rankCensusTouches.FindStringSubmatch(line); match != nil && match[2] == "projects" {
-			t.Fatalf("a migration of this change takes a lock on projects above ACCESS SHARE: %s\n%s", line, census)
-		}
-		if strings.Contains(line, "20261207062052_project_rank_orders_one_board_order") {
-			pending = true
-		}
-		if strings.HasPrefix(line, "census: ") {
-			p.note("%s", line)
-		}
-	}
-	if !pending {
-		t.Fatalf("the census over the earlier release's database names no migration 20261207062052:\n%s", census)
-	}
 	schema := board.projectsSchema()
 	board.replace(p.branchStamped(), rankSigningKey)
 	board.cutover(a)

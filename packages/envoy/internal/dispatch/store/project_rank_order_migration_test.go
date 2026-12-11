@@ -22,22 +22,12 @@ const (
 	oneBoardOrderVersion  = 20261207062052
 )
 
-// rankOrderFiles, rankOrderCarryFiles and oneBoardOrderFiles are the files of each of the three, as
-// the embedded set names them, the forward migration first.
+// rankOrderFiles, rankOrderCarryFiles and oneBoardOrderFiles are the forward migration files
+// of the three, as the embedded set names them.
 var (
-	rankOrderFiles = []string{
-		"migrations/20261201141645_project_rank_order.up.sql",
-		"migrations/20261201141645_project_rank_order.census.sql",
-	}
-	rankOrderCarryFiles = []string{
-		"migrations/20261206233626_project_rank_orders_carry.up.sql",
-		"migrations/20261206233626_project_rank_orders_carry.census.sql",
-	}
-	oneBoardOrderFiles = []string{
-		"migrations/20261207062052_project_rank_orders_one_board_order.up.sql",
-		"migrations/20261207062052_project_rank_orders_one_board_order.census.sql",
-		"migrations/20261207062052_project_rank_orders_one_board_order.down.sql",
-	}
+	rankOrderFiles      = []string{"migrations/20261201141645_project_rank_order.up.sql"}
+	rankOrderCarryFiles = []string{"migrations/20261206233626_project_rank_orders_carry.up.sql"}
+	oneBoardOrderFiles  = []string{"migrations/20261207062052_project_rank_orders_one_board_order.up.sql"}
 )
 
 // oneBoardOrderDown is the rollback script of oneBoardOrderVersion, which an operator runs by hand.
@@ -415,7 +405,7 @@ func TestTheProjectRankOrderCarryKeepsEachSettingTheColumnHolds(t *testing.T) {
 // The widening keeps every row of project_rank_orders as the release before stored it,
 // priority_first, board_rank_alone and null alike, and a project with no row keeps none; it
 // writes no project row; and it takes one_board_order from then on, which the table refused before
-// it, while any other value is still refused. Its census counts no row.
+// it, while any other value is still refused.
 func TestTheOneBoardOrderMigrationKeepsEveryRowAndTakesTheCutoversValue(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -431,9 +421,6 @@ func TestTheOneBoardOrderMigrationKeepsEveryRowAndTakesTheCutoversValue(t *testi
 		t.Fatalf("store the projects as the release before holds them: %v", err)
 	}
 	requireRankOrderRefused(t, storeRankOrder(database, "UNSET", "one_board_order"), "one_board_order before the migration")
-	if got := censusCount(t, database, oneBoardOrderVersion); got != 0 {
-		t.Fatalf("census = %d, want 0: the migration refuses and rewrites no row", got)
-	}
 	projects := projectRowsAsStored(t, database)
 
 	if err := database.migrate(ctx, migrationsThrough(t, oneBoardOrderVersion)); err != nil {

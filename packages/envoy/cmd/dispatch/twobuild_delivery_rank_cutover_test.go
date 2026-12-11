@@ -36,11 +36,14 @@ var rankCutoverDownMigration = filepath.Join("..", "..", "internal", "dispatch",
 // The cutover waits for the roll, and the rollback script puts every project on board_rank_alone
 // and narrows the check. The row creates a project with a Legion setting and two issues through
 // the previous build and starts this tree's stamped build beside it. While both serve, the
-// previous build's project reads and its POST
-// /api/v2/projects/{key}/delivery-rank answer. Once the previous build's process goes, the cutover
-// is made: one_board_order is the default of project_rank_orders.rank_order and every project's
-// row holds it. A process of the previous build started after that still answers its project
-// reads. Then the rollback: this tree's process stops, the migration's down script runs, every
+// previous build's project reads and its POST /api/v2/projects/{key}/delivery-rank answer. Where
+// the previous build reads the setting (readsSetting), the row also runs
+// proveDeliveryRankMigrationLocks (twobuild_delivery_rank_migrations_test.go), which reads both
+// pending delivery-rank forward files for a lock of projects and then applies them with another
+// session holding projects EXCLUSIVE. Once the previous build's process goes, the cutover is made:
+// one_board_order is the default of project_rank_orders.rank_order and every project's row holds
+// it. A process of the previous build started after that still answers its project reads. Then the
+// rollback: this tree's process stops, the migration's down script runs, every
 // project has a row holding board_rank_alone, and the previous build serving alone answers
 // rank_order board_rank_alone. A process of this tree started again, whose boot applies the
 // migration again, makes the cutover again, which appends the project's project.updated, once
@@ -102,6 +105,10 @@ func TestTheDeliveryRankCutoverWaitsForTheRollAndARollbackRanksByBoardRankAlone(
 	}
 	if made := rankCutoverDefault(t, builds); readsSetting && made != "" {
 		t.Fatalf("while both builds serve, project_rank_orders.rank_order has the default %s, want none: no cutover while two builds serve", made)
+	}
+
+	if readsSetting {
+		proveDeliveryRankMigrationLocks(t, builds.build)
 	}
 
 	stop(t, previous)
