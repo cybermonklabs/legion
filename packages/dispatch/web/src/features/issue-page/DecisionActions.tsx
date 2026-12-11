@@ -40,6 +40,7 @@ import {
   decisionBlockId,
   keptDecisions,
 } from "../decision-card/change-anchor";
+import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
 import {
   fieldAfterChangeError,
   useChangeField,
@@ -406,7 +407,7 @@ function DecisionControls({
               type="button"
               {...pageChrome}
             >
-              {CONTROL_LABELS.send_change}
+              {pending ? DECISION_ACT_WORDS.sending_change : CONTROL_LABELS.send_change}
             </button>
           )}
           <button

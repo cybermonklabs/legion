@@ -381,6 +381,7 @@ test("unknown outcome: a kept Change's Send keeps the focus while its read is ou
       await waitFor(() => expect(documentText.mock.calls.length).toBe(reads + 1));
       await waitFor(() => expect(send).toHaveAttribute("aria-disabled", "true"));
       expect(send).toBeEnabled();
+      expect(send).toHaveAccessibleName(/Sending/);
       expect(send, "the kept Change's Send dropped the focus while its read was out").toHaveFocus();
       await user.keyboard("{Enter}");
       await user.click(send);
