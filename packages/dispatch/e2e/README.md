@@ -159,7 +159,8 @@ that refusal and the sheet's installation in the next document.
 
 `header-ask-card.e2e.ts`'s `title editing and its pull request keep separate press targets`
 checks the new issue header at 760, 761, 767, 768, 1279, 1280 and 1440 px, with a mouse and
-with touch.
+with touch, and at a 900 px window beside the document-comment drawer at its default 384 px width.
+The drawer case requires a 516 px page frame P before running the same press-target checks.
 It checks the Edit title box and its whole touch square against the PR anchor, then presses
 the anchor's top strip with real pointer input and observes native navigation.
 At 761 px the state controls precede the PR; that boundary case does not assume the link

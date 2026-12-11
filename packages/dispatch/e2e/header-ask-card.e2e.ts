@@ -106,6 +106,7 @@ import {
   seedGatedRequestOfTwo,
   seedGatedTree,
   seedHandOnInFlight,
+  seedHeaderDocumentComment,
   seedHeaderState,
   seedHoverRefs,
   seedInheritedRepository,
@@ -156,7 +157,14 @@ import {
 import { holdReadMarks, replyRowId } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
 import { issueSidebar, sidebarFold } from "./issue-page";
-import { focusRow, focusThePage, nodeRow, nodeRows, rowAct } from "./issue-page-g";
+import {
+  expectOpeningLanded,
+  focusRow,
+  focusThePage,
+  nodeRow,
+  nodeRows,
+  rowAct,
+} from "./issue-page-g";
 import { answerTo, keptAges, keptWrites, pendingWrites, watchWrites } from "./keyed-writes";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { settledState, settledValue } from "./settled";
@@ -13991,7 +13999,9 @@ test("a gate chip's advertised press square opens Reviews at every sampled point
 // is supplied locally. Its top two pixels are the strip a 36 px Edit title covered below a
 // one-line title in the narrow layout. At 761 px the state controls precede the PR, so the same
 // top-strip press also guards that boundary without assuming a horizontal overlap there.
-// SLOW(>=2s): two pointer contexts, seven widths, native link navigations and three title edits.
+// At 900 px the document-comment drawer at its default width leaves a 516 px page frame P.
+// SLOW(>=2s): a document and anchored comment seeded, then two pointer contexts, eight widths,
+// the drawer opened on both loads at 900 px, native link navigations and three title edits.
 test("title editing and its pull request keep separate press targets", async ({
   baseURL,
   browser,
@@ -14011,6 +14021,7 @@ test("title editing and its pull request keep separate press targets", async ({
   expect(href, "the stored link is the seeded GitHub pull request").toMatch(
     /^https:\/\/github\.com\/acme\/hac-ledger-[^/]+\/pull\/21$/
   );
+  const documentComment = await seedHeaderDocumentComment(seed.issueKey);
 
   for (const touch of [false, true]) {
     const context = await browser.newContext({ baseURL, hasTouch: touch });
@@ -14023,11 +14034,47 @@ test("title editing and its pull request keep separate press targets", async ({
         })
       );
       const page = await context.newPage();
-      for (const width of [760, 761, 767, 768, 1279, 1280, 1440]) {
+      for (const width of [760, 761, 767, 768, 900, 1279, 1280, 1440]) {
         const named = `${width} px with ${touch ? "touch" : "a mouse"}`;
-        const address = `/issues/${seed.issueKey}?issue_page=new`;
+        const address =
+          width === 900
+            ? `/issues/${seed.issueKey}/conversation?issue_page=new`
+            : `/issues/${seed.issueKey}?issue_page=new`;
+        const openPage = async () => {
+          await gotoIssuePage(page, address);
+          if (width !== 900) return;
+          // The document is drawn by editing its task, as in the layout routes' anchored-comment
+          // case. Press its persisted mark, not the property sidebar's fold, to open the drawer.
+          await expectOpeningLanded(page);
+          const row = await focusRow(page, documentComment.nodeId);
+          await page.keyboard.press("Enter");
+          const drawn = row.locator("[data-editor-box] [data-document-drawn]");
+          await expect(drawn, `${named}: editing the task draws its document`).toBeVisible();
+          const mark = drawn.locator(`[data-id="${documentComment.markId}"]`).first();
+          await expect(mark, `${named}: the comment's persisted mark is drawn`).toBeVisible();
+          if (touch) await mark.tap();
+          else await mark.click();
+          const drawer = page.getByTestId("desktop-margin-shell");
+          await expect(
+            drawer,
+            `${named}: the document mark opens the comment drawer`
+          ).toBeVisible();
+          await expect(
+            drawer.locator(`[data-margin-item="${documentComment.commentId}"]`),
+            `${named}: the drawer holds the anchored comment`
+          ).toBeVisible();
+          await page
+            .locator("[data-issue-header]")
+            .getByRole("heading", { level: 1 })
+            .scrollIntoViewIfNeeded();
+          await nextFrames(page);
+          const drawerBox = await boxOf(drawer, `${named}: the comment drawer`);
+          expect(drawerBox.width, `${named}: the drawer keeps its default 384 px width`).toBe(384);
+          const frame = await boxOf(page.locator("[data-page-frame]"), `${named}: page frame P`);
+          expect(frame.width, `${named}: the drawer leaves a 516 px page frame P`).toBe(516);
+        };
         await at(page, width);
-        await gotoIssuePage(page, address);
+        await openPage();
         await page.evaluate(() => document.fonts.ready.then(() => undefined));
         await nextFrames(page);
         const header = page.locator("[data-issue-header]");
@@ -14125,7 +14172,7 @@ test("title editing and its pull request keep separate press targets", async ({
         }
         // Reload even after a swallowed press, so the mutation cannot prevent the remaining
         // native mouse/touch and keyboard checks from running on the real issue page.
-        await gotoIssuePage(page, address);
+        await openPage();
         for (const activation of ["Edit title", "the title's words", "Enter"] as const) {
           if (activation === "Enter") {
             await edit.focus();
