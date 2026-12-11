@@ -41,12 +41,18 @@ func (c knownCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 
 // CompleteRead removes every record and chunk a whole read found no evidence of, and each record's
 // topics from the index: the bucket no longer holds that key. A resumed read removes nothing
-// (kvwatch.Copy.CompleteRead).
+// (kvwatch.Copy.CompleteRead). The first read that reaches here closes firstRead, which the sweep's
+// start pass waits for (awaitStart).
 func (c knownCache) CompleteRead(read kvwatch.Read) {
 	c.s.mu.Lock()
 	defer c.s.mu.Unlock()
 	c.s.records.CompleteRead(read)
 	c.s.chunks.CompleteRead(read)
+	select {
+	case <-c.s.firstRead:
+	default:
+		close(c.s.firstRead)
+	}
 }
 
 // CleanupFences forgets, in the copy of the records and the copy of the chunks, the fence of each

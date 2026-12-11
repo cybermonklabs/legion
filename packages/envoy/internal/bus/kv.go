@@ -416,12 +416,16 @@ func (kv KeyValue) write(key string) error {
 	return kv.check(key, watchOverhead(kv.Bucket()))
 }
 
+func (kv KeyValue) deleteCheck(key string) error {
+	return kv.check(key, putOverhead(kv.Bucket()))
+}
+
 // invalidKey names nats.go's refusal of a key outside its key alphabet (nats.ErrInvalidKey, or
 // jetstream.ErrInvalidKey on a watch through the jetstream handle) as the ErrInvalidKey it is,
 // naming key. nats.go checks the alphabet before it sends anything (an exact key on a read, write
 // or delete, a search key on a watch), so every call through the handle reads its answer rather
-// than repeat its check. RefusesRead and RefusesWrite are the exceptions: they answer without
-// calling nats.go, so they repeat the check as natsKeyValid, which must follow nats.go's validKeyRe
+// than repeat its check. RefusesRead, RefusesWrite and RefusesDelete are the exceptions: they answer
+// without calling nats.go, so they repeat the check as natsKeyValid, which must follow nats.go's validKeyRe
 // on every upgrade.
 func invalidKey(key any, err error) error {
 	if errors.Is(err, nats.ErrInvalidKey) || errors.Is(err, jetstream.ErrInvalidKey) {
@@ -809,6 +813,13 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 // when it comes before the watch sees the event. The context request is handed ends with ctx and
 // at that loss.
 //
+// request is made only once client's connection can take it: a request made while nats.go
+// reconnects that connection, or while the client replaces a closed one, waits for the connection
+// within ctx (Client.ensureConnWithContext) and goes out once it is back, and a ctx that ends in
+// that wait sends nothing and answers `bus: NATS is reconnecting` with ctx's error. A request
+// nats.go refuses while it reconnects the connection, which drops between that wait and the send,
+// sent nothing, and is made again the same way (sentNothingWhileDown).
+//
 // request is waited for within ctx as Bounded waits for a call on a nil conn.
 // After its context ends, a nats.go request takes the connection lock to remove its reply entry
 // (nats.go@v1.55.0 context.go:75-79). nats.go holds that lock during a reconnect's dial and
@@ -823,19 +834,48 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 // (watchConnectionWithin): a read ctx ends first sends nothing and answers as a wait for a
 // reconnecting connection that ctx ended.
 func RequestOnConnection[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
+	for {
+		if client.Connection() != nil {
+			if err := client.ensureConnWithContext(ctx); err != nil {
+				var zero T
+				return zero, err
+			}
+		}
+		value, err := RequestOnConnectionWithoutWait(ctx, client, request)
+		if !sentNothingWhileDown(ctx, err) || client.Connection() == nil {
+			return value, err
+		}
+	}
+}
+
+// RequestOnConnectionWithoutWait makes one request under the same pre-send connection watch as
+// RequestOnConnection, without its admission wait or retry of a send nats.go refused while
+// reconnecting. A caller holding a consumer lease uses it to release that lease at the refusal or
+// loss, before waiting for a reconnect outside the lease. The request's native reconnect refusal
+// is returned unchanged; a request lost in flight keeps RequestOnConnection's loss error.
+// Watch acquisition still reads nats.go's connection lock within ctx, so this is not a guarantee
+// of immediate return while a reconnect handshake holds that lock.
+func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
+	var zero T
 	watch, read := client.watchConnectionWithin(ctx)
 	if !read {
-		var zero T
 		return zero, reconnectWaitEnded(ctx)
 	}
 	if watch.conn == nil {
 		return request(ctx)
 	}
+	if client.beforeRequestSend != nil {
+		client.beforeRequestSend()
+	}
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
 	value, _, err := Bounded(ctx, nil, func() (T, error) { return request(requestCtx) })
+	// A request nats.go refused while reconnecting sent nothing, whatever the watch has seen of
+	// the drop since. Preserve that refusal: only RequestOnConnection makes it again.
+	if sentNothingWhileDown(ctx, err) {
+		return value, err
+	}
 	if err != nil && ctx.Err() == nil && lostWithConnection(requestCtx) {
-		var zero T
 		return zero, fmt.Errorf("bus: a JetStream call: %w", ErrRequestLostWithConnection)
 	}
 	return value, err
@@ -900,12 +940,29 @@ func (kv KeyValue) RefusesWrite(key string) error {
 	return nil
 }
 
+// RefusesDelete answers the refusal a Delete of key through this handle would answer before
+// anything is sent, and nil when a delete of key would reach the bucket. It sends nothing itself.
+//
+// A caller counting writes sent asks this before counting a delete, so a key refused locally takes
+// no count. A delete's bound (putOverhead) is wider than a write's (watchOverhead), so a key
+// RefusesWrite refuses may still be deleted. TestRefusesDeleteAnswersTheSameRefusalADeleteOfTheKeyAnswers
+// pins this answer against the refusal a real Delete answers, including nats.go's key alphabet.
+func (kv KeyValue) RefusesDelete(key string) error {
+	if err := kv.deleteCheck(key); err != nil {
+		return err
+	}
+	if !natsKeyValid(key) {
+		return invalidKey(key, nats.ErrInvalidKey)
+	}
+	return nil
+}
+
 // natsKeyValid copies nats.go's keyValid, which every KV call there runs on
 // an exact key, refusing it locally without sending anything: a key is valid when it is not empty,
 // neither starts nor ends in a dot, and holds only `-`, `/`, `_`, `=`, `.`, a letter or a digit
 // (its `validKeyRe`). The copy exists because keyValid is unexported, so a caller that asks
-// what a read or a write would be refused for (RefusesRead, RefusesWrite) cannot ask nats.go
-// itself.
+// what a read, write or delete would be refused for (RefusesRead, RefusesWrite, RefusesDelete)
+// cannot ask nats.go itself.
 func natsKeyValid(key string) bool {
 	if key == "" || key[0] == '.' || key[len(key)-1] == '.' {
 		return false
@@ -1002,7 +1059,7 @@ func IsCASConflict(err error) bool {
 var wrongLastSequenceReplicated = &nats.APIError{Code: 400, ErrorCode: nats.JSErrCodeStreamWrongLastSequenceConstant}
 
 func (kv KeyValue) Delete(key string, opts ...nats.DeleteOpt) error {
-	if err := kv.check(key, putOverhead(kv.Bucket())); err != nil {
+	if err := kv.deleteCheck(key); err != nil {
 		return err
 	}
 	_, err := refusedAfterOn(kv, kv.keySubjects(key), func() (struct{}, error) { return struct{}{}, kv.legacy.Delete(key, opts...) })

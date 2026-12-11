@@ -24,7 +24,8 @@ type NATSServiceKind string
 // The kinds of entry. Dispatch, a listener, the webhook listener, a Legion daemon, the measurement
 // job, the JetStream reader (natsgrant.JSRead), the leader step-down service (natsgrant.StepDown),
 // the OSS Verify find-index runner (natsgrant.OSSVFind), the Job that makes that runner's
-// durable (natsgrant.OSSVFindConsumers), an edge listener, the deployment's one operator identity
+// durable (natsgrant.OSSVFindConsumers), the provisioning Job that applies topology's public
+// table (natsgrant.Topology), an edge listener, the deployment's one operator identity
 // (natsgrant.Operator, of the writer hold's phase) and the writer hold's probe
 // (natsgrant.HoldProbe) are services the NATS auth service admits by their platform identity, each
 // answered with its kind's grant of natsgrant, an edge listener's built for the projects its entry
@@ -60,6 +61,14 @@ const (
 	NATSOperator          NATSServiceKind = "operator"
 	NATSProbe             NATSServiceKind = "probe"
 	NATSEdgeListener      NATSServiceKind = "edge-listener"
+	// NATSTopology is the topology service, the provisioning Job that applies topology's public
+	// table: its grant creates and updates only the declared streams and their declared consumers
+	// (natsgrant.Topology). A stream create or update carries a configuration of the caller's
+	// choosing, whose source or republish can read any stream of the account, so the deployment
+	// runs a topology entry's account only in that Job, an account of its own, since it can hold
+	// no other entry asked for with the CONNECT user service. Its entry takes no machine id and
+	// refuses -; a deployment may list one for each account of its provisioning Job.
+	NATSTopology NATSServiceKind = "topology"
 )
 
 // onlyOne reports whether a list may name kind once at most: the deployment has one operator
@@ -132,7 +141,7 @@ const (
 // refuses, naming the entry: an entry of none of these forms or of an unknown kind, one ending in
 // "=" with no issuer name after it among them; a dispatch, listener, webhook-listener or
 // edge-listener entry with no machine id, and a daemon, measure, jsread, stepdown, ossv-find,
-// ossv-find-consumers, operator or probe entry with one; an empty machine id, one holding a
+// ossv-find-consumers, topology, operator or probe entry with one; an empty machine id, one holding a
 // wildcard, a space or a control character (natsgrant.ServiceMachineID), and one the listener
 // refuses (bus.CheckListenerMachineID: one holding the escape character '%', or whose durable name
 // is too long), so the auth service takes every machine id a listener starts with, a dotted one
@@ -143,7 +152,8 @@ const (
 // -, since its grant holds the leader step-down of the notification stream, which serves every
 // project, and cannot be held to projects; an ossv-find or ossv-find-consumers entry with -, since
 // its grant names a consumer of the notification stream, which serves every project, and cannot be
-// held to projects; an operator or probe entry with -, since the writer hold and the buckets
+// held to projects; a topology entry with -, since its grant creates and updates streams, which no
+// project scope can hold; an operator or probe entry with -, since the writer hold and the buckets
 // command reach no project's messages and no project scope can hold a stream create; a second
 // operator or probe entry, since a deployment has one operator identity and one probe; an edge
 // listener's entry with * or -, or whose projects are no list of at most oauthwire.MaxProjects
@@ -181,7 +191,7 @@ func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, err
 
 func parseNATSService(text string, identities boot.Settings) (NATSService, error) {
 	form := func() error {
-		return fmt.Errorf("%s must be <kind>/<machine id or ->/<* or ->=<account> entries, an edge-listener entry's projects <KEY>[,<KEY>…] in place of * or -, the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, stepdown, ossv-find, ossv-find-consumers, operator or probe and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, text)
+		return fmt.Errorf("%s must be <kind>/<machine id or ->/<* or ->=<account> entries, an edge-listener entry's projects <KEY>[,<KEY>…] in place of * or -, the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, stepdown, ossv-find, ossv-find-consumers, topology, operator or probe and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, text)
 	}
 	withAccount, names, named := cutIssuerNames(text)
 	head, account, ok := strings.Cut(withAccount, "=")
@@ -206,7 +216,7 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 			return NATSService{}, fmt.Errorf("%s entry %q names a machine id that %w", NATSServicesVariable, text, err)
 		}
 		entry.MachineID = machineID
-	case NATSDaemon, NATSMeasure, NATSJSRead, NATSStepDown, NATSOSSVFind, NATSOSSVFindConsumers, NATSOperator, NATSProbe:
+	case NATSDaemon, NATSMeasure, NATSJSRead, NATSStepDown, NATSOSSVFind, NATSOSSVFindConsumers, NATSTopology, NATSOperator, NATSProbe:
 		if machineID != noMachineID {
 			return NATSService{}, fmt.Errorf("%s entry %q names a machine id, which a %s's grant does not take; write -", NATSServicesVariable, text, entry.Kind)
 		}
@@ -234,6 +244,8 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 			return NATSService{}, fmt.Errorf("%s entry %q holds the OSS Verify find-index runner to its exchange projects, which its grant cannot be held to: it names a consumer of the notification stream, which serves every project, so write *", NATSServicesVariable, text)
 		case NATSOSSVFindConsumers:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the Job that makes the OSS Verify find-index runner's durable to its exchange projects, which its grant cannot be held to: it names a consumer of the notification stream, which serves every project, so write *", NATSServicesVariable, text)
+		case NATSTopology:
+			return NATSService{}, fmt.Errorf("%s entry %q holds the topology service to its exchange projects, which its grant cannot be held to: it creates and updates streams, and no project scope can hold a stream create, so write *", NATSServicesVariable, text)
 		case NATSOperator, NATSProbe:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the %s to its exchange projects, which its grant cannot be held to: it reaches no project's messages and no project scope can hold a stream create, so write *", NATSServicesVariable, text, entry.Kind)
 		}

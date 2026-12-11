@@ -54,6 +54,7 @@ go_test(
         "known_move_run_over_test.go",
         "known_principal_test.go",
         "known_test.go",
+        "known_touch_test.go",
         "late_write_test.go",
         "legacy_keys_test.go",
         "parallel_rule_test.go",

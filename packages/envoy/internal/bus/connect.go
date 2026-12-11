@@ -17,15 +17,10 @@ import (
 	"github.com/sjawhar/envoy/natsconn"
 )
 
-// reconnectErrEvery is how often one connection reports a failed reconnect attempt. nats.go
-// retries about once a second forever (ReconnectWait, MaxReconnect -1), so an outage of an hour
-// would be thousands of identical lines; one a minute still names the outage in every log window
-// that matters.
-const reconnectErrEvery = time.Minute
-
 // reconnectErrThrottle lets the first failed reconnect attempt of an outage through and then one
-// per reconnectErrEvery of its clock. now is the clock so a test can pass a fake one: ./internal/bus
-// runs under -race with parallel tests, so there is no package-level clock any test could swap.
+// per natsconn.ReconnectErrorInterval of its clock. now is the clock so a test can pass a fake
+// one: ./internal/bus runs under -race with parallel tests, so there is no package-level clock any
+// test could swap.
 type reconnectErrThrottle struct {
 	mu   sync.Mutex
 	now  func() time.Time
@@ -33,12 +28,12 @@ type reconnectErrThrottle struct {
 }
 
 // allow reports whether this failure is logged: the first one is, and after it only one per
-// reconnectErrEvery.
+// natsconn.ReconnectErrorInterval.
 func (t *reconnectErrThrottle) allow() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	at := t.now()
-	if !t.last.IsZero() && at.Sub(t.last) < reconnectErrEvery {
+	if !t.last.IsZero() && at.Sub(t.last) < natsconn.ReconnectErrorInterval {
 		return false
 	}
 	t.last = at
@@ -198,10 +193,10 @@ func allOf(options ...nats.Option) nats.Option {
 // nats.go has sent the core subscriptions made before it.
 //
 // A refusal of the credential (authorizationRefusal) is logged at ERROR, at most once per
-// reconnectErrEvery of refusals: a refusal that lasts is a grant someone has to fix, and nats.go
-// retries it about once a second (every 1 to 2 s at WithPromptReconnect's cap, promptRedialWait).
-// Once the connection has connected, nats.go reports each refusal to the async error callback,
-// which takes the line here in place of its own; before then it reports none, and
+// natsconn.ReconnectErrorInterval of refusals: a refusal that lasts is a grant someone has to fix,
+// and nats.go retries it about once a second (every 1 to 2 s at WithPromptReconnect's cap,
+// promptRedialWait). Once the connection has connected, nats.go reports each refusal to the async
+// error callback, which takes the line here in place of its own; before then it reports none, and
 // reportRefusalsUntilConnected logs them on the same throttle.
 //
 // Its callbacks write no line on nats.go's callback goroutine, as none of options' does: each

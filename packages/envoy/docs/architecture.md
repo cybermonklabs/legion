@@ -1006,9 +1006,10 @@ the NATS headers `Envoy-Keep-For` and `Envoy-Keep-Key` (`bus.KeptKeepForHeader`,
 listener writes, and only after it proved Dispatch's principal, so every reader of the copy
 measures it by its own keep (`keptCopyWindow`). A holder's claim drains each of the role's lanes,
 the default lane and each keep-time lane the stream's subject list names for the role (`keptRoleLanes`;
-when the stream does not give that list - no answer within `roleKeepDrainWindow`, a lost
-connection or a stream error - a claim's handover drains only the default lane, and a sweep's
-handover the lanes on which the sweep found copies left, and the default lane),
+when the stream does not give that list - no answer within `roleKeepDrainWindow` (a lookup
+lost with its connection is sent again within that window) or a stream error - a claim's
+handover drains only the default lane, and a sweep's handover the lanes on which the sweep
+found copies left, and the default lane),
 under the role's guard, each from its own cursor under its own claims, in turns
 (`handOverKeptLanes`): each pass of a lane runs in turn, and a lane whose next pass must wait - a
 read or a walk that failed, on its own widening pauses, or the default lane under another walk's
