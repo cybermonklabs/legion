@@ -53,10 +53,12 @@ export interface Pointer extends Drawn {
   readonly kind: "link" | "title";
 }
 
-/** One observed drawing of the editor, timed by the page's `Date.now()`. */
+/** One observed drawing of the editor, timed by the page's `Date.now()`, with the review margin's
+ *  cards (`marginCardsIn`) where the recorder reads them, and null where it does not. */
 export interface EditorDrawing {
   readonly at: number;
   readonly links: DocLink[];
+  readonly margin: Record<string, MarginCard> | null;
   readonly pointers: Pointer[];
 }
 
@@ -79,8 +81,8 @@ export const POST_KINDS: readonly PostKind[] = ["comment", "ask", "message"];
 
 /** The document editor, including the mounted editor hidden behind the Conversation. Both live
  *  readers use the shared `EDITOR_SELECTOR`; evaluating its locator requires exactly one match.
- *  (6)'s recorder uses the same selector and strict count, but times drawings inside the page so
- *  waiting for a driver reading cannot move a drawing's time past its deadline. */
+ *  The recorder of (4) and (6) uses the same selector and strict count, but times drawings inside
+ *  the page so waiting for a driver reading cannot move a drawing's time past its deadline. */
 function mountedEditor(page: Page): Locator {
   return page.locator(EDITOR_SELECTOR);
 }
@@ -90,17 +92,23 @@ function mountedEditor(page: Page): Locator {
  *  element the editor cannot write into (`contenteditable="false"`), and is left out, as the
  *  editor root itself is not, whatever it says. */
 function docLinksIn(root: Element): DocLink[] {
-  const drawn = (element: Element): Drawn => ({
-    href: element.getAttribute("href"),
-    label: element.getAttribute("aria-label"),
-    missing: element.hasAttribute("data-dispatch-missing"),
-    target:
-      element.getAttribute("data-dispatch-href") ??
-      element.getAttribute("data-dispatch-ref") ??
-      element.getAttribute("data-dispatch-missing"),
-    text: (element.textContent ?? "").replace(/\s+/g, " ").trim(),
-    title: element.getAttribute("title"),
-  });
+  const drawn = (element: Element): Drawn => {
+    // This runs in the page, where `getAttribute` is the DOM's read, not Playwright's: the
+    // snapshot is one instant's drawing by design, and the caller settles the page first, polls
+    // it inside a bounded wait, or records a snapshot at each change.
+    const linkTarget = element.getAttribute("data-dispatch-href");
+    // The fallback reads the same element in the same synchronous call, so no drawing can land
+    // between this read and the one above: both answer for one instant.
+    const knownTarget = linkTarget ?? element.getAttribute("data-dispatch-ref");
+    return {
+      href: element.getAttribute("href"),
+      label: element.getAttribute("aria-label"),
+      missing: element.hasAttribute("data-dispatch-missing"),
+      target: knownTarget ?? element.getAttribute("data-dispatch-missing"),
+      text: (element.textContent ?? "").replace(/\s+/g, " ").trim(),
+      title: element.getAttribute("title"),
+    };
+  };
   const links: DocLink[] = [];
   for (const paragraph of Array.from(root.querySelectorAll("p"))) {
     const slot = paragraph.closest('[contenteditable="false"]');
@@ -133,15 +141,18 @@ function pointersIn(root: Element): Pointer[] {
     const slot = paragraph?.closest('[contenteditable="false"]') ?? null;
     const ownText = slot === null || slot === root;
     if (paragraph !== null && ownText && paragraph.querySelector(mark) !== null) continue;
+    // As in `docLinksIn`, this runs in the page and `getAttribute` is the DOM's read: each
+    // pointer is one instant's drawing, which the caller settles, polls, or records at a change.
+    const linkTarget = element.getAttribute("data-dispatch-href");
+    // Read in the same synchronous call as the line above, so no drawing can land between the
+    // two reads and the fallback answers for the same instant.
+    const knownTarget = linkTarget ?? element.getAttribute("data-dispatch-ref");
     found.push({
       href: element.getAttribute("href"),
       kind: element.classList.contains("dispatch-reference") ? "title" : "link",
       label: element.getAttribute("aria-label"),
       missing: element.hasAttribute("data-dispatch-missing"),
-      target:
-        element.getAttribute("data-dispatch-href") ??
-        element.getAttribute("data-dispatch-ref") ??
-        element.getAttribute("data-dispatch-missing"),
+      target: knownTarget ?? element.getAttribute("data-dispatch-missing"),
       text: (element.textContent ?? "").replace(/\s+/g, " ").trim(),
       title: element.getAttribute("title"),
     });
@@ -153,14 +164,21 @@ export function readPointers(page: Page): Promise<Pointer[]> {
   return mountedEditor(page).evaluate(pointersIn);
 }
 
-/** Records the editor before the writes start, including its drawing at installation, then each
- *  changed drawing in a frame after a mutation. Both readers go by their own source through
- *  Playwright, not through `eval` or `new Function` in the page, which would send CSP reports. */
-export async function recordDrawings(page: Page): Promise<DrawingRecorder> {
+/** Records the editor from before its step's cause: its drawing at installation, then each changed
+ *  drawing in the first frame after a mutation, and its drawing when it stops. With `margin`, each
+ *  drawing holds the review margin's cards too (`marginCardsIn`), and the margin and its parent
+ *  are observed beside the editor, as is each margin drawn in place of the one observed before.
+ *  The readers go by their own source through Playwright, not through `eval` or `new Function` in
+ *  the page, which would send CSP reports. */
+export async function recordDrawings(
+  page: Page,
+  { margin = false }: { readonly margin?: boolean } = {}
+): Promise<DrawingRecorder> {
   const key = "__cDocLinksDrawings_c3edb144";
   const install = (
     linksIn: typeof docLinksIn,
     refsIn: typeof pointersIn,
+    cardsIn: typeof marginCardsIn | null,
     selector: string,
     name: string
   ): number => {
@@ -174,20 +192,13 @@ export async function recordDrawings(page: Page): Promise<DrawingRecorder> {
       throw new Error(`the document editor matches ${roots.length} elements, not one`);
     }
     const root = roots.item(0);
+    const everything = { attributes: true, characterData: true, childList: true, subtree: true };
+    // The region `marginCardsIn` reads.
+    const sheet = 'aside[data-margin-sheet][aria-label="Review margin"]';
     const drawings: EditorDrawing[] = [];
     let previous = "";
     let frame: number | null = null;
-    const snapshot = () => {
-      const links = linksIn(root);
-      const pointers = refsIn(root);
-      const json = JSON.stringify({ links, pointers });
-      if (json === previous) return;
-      drawings.push({ at: Date.now(), links, pointers });
-      previous = json;
-    };
-    const pageAt = Date.now();
-    // This first snapshot also holds any title already drawn before observation starts.
-    snapshot();
+    let observedSheet: Element | null = null;
     const observer = new MutationObserver(() => {
       if (frame !== null) return;
       frame = requestAnimationFrame(() => {
@@ -195,12 +206,33 @@ export async function recordDrawings(page: Page): Promise<DrawingRecorder> {
         snapshot();
       });
     });
-    observer.observe(root, {
-      attributes: true,
-      characterData: true,
-      childList: true,
-      subtree: true,
-    });
+    const snapshot = () => {
+      if (cardsIn !== null) {
+        // A margin drawn in place of the one observed so far is observed from now on too.
+        const now = document.querySelector(sheet);
+        if (now !== null && now !== observedSheet) {
+          observer.observe(now, everything);
+          observedSheet = now;
+        }
+      }
+      const links = linksIn(root);
+      const pointers = refsIn(root);
+      const cards = cardsIn === null ? null : cardsIn();
+      const json = JSON.stringify({ links, margin: cards, pointers });
+      if (json === previous) return;
+      drawings.push({ at: Date.now(), links, margin: cards, pointers });
+      previous = json;
+    };
+    const pageAt = Date.now();
+    // This first snapshot also holds any title already drawn before observation starts, and
+    // observes the margin where the recorder reads it.
+    snapshot();
+    observer.observe(root, everything);
+    if (cardsIn !== null) {
+      // A margin drawn anew in place of this one changes its parent's children.
+      const parent = document.querySelector(sheet)?.parentElement ?? null;
+      if (parent !== null) observer.observe(parent, { childList: true });
+    }
     state[name] = () => {
       snapshot();
       observer.disconnect();
@@ -212,12 +244,15 @@ export async function recordDrawings(page: Page): Promise<DrawingRecorder> {
   };
   const processBefore = Date.now();
   const pageAt = await page.evaluate<number>(
-    `(${install})(${docLinksIn}, ${pointersIn}, ${JSON.stringify(EDITOR_SELECTOR)}, ` +
-      `${JSON.stringify(key)})`
+    `(${install})(${docLinksIn}, ${pointersIn}, ${margin ? marginCardsIn : null}, ` +
+      `${JSON.stringify(EDITOR_SELECTOR)}, ${JSON.stringify(key)})`
   );
   const processAfter = Date.now();
   let stopped: Promise<EditorDrawing[]> | undefined;
   const stop = () => {
+    // `??=` asks only whether this recording was collected already, never what the page shows:
+    // the first call takes the last snapshot, disconnects the observer and answers the history,
+    // and every later call answers that same promise, so the cleanup runs once.
     stopped ??= page.evaluate((name) => {
       const state = window as unknown as Record<string, (() => EditorDrawing[]) | undefined>;
       const recorder = state[name];
@@ -335,44 +370,51 @@ export interface MarginCard {
  *  list draws them; none where the page draws no review margin (`aside[data-margin-sheet]` named
  *  `Review margin`), which the caller's own check of the margin's state reports, so the read
  *  never waits on a region that is not there. */
-export function readMarginCards(page: Page): Promise<Record<string, MarginCard>> {
-  return page.evaluate((): Record<string, MarginCard> => {
-    const margin = document.querySelector('aside[data-margin-sheet][aria-label="Review margin"]');
-    if (margin === null) return {};
-    const words = (element: Element | null | undefined) =>
-      (element?.textContent ?? "").replace(/\s+/g, " ").trim();
-    const drawn = (element: Element): Drawn => ({
+function marginCardsIn(): Record<string, MarginCard> {
+  const margin = document.querySelector('aside[data-margin-sheet][aria-label="Review margin"]');
+  if (margin === null) return {};
+  const words = (element: Element | null | undefined) =>
+    (element?.textContent ?? "").replace(/\s+/g, " ").trim();
+  const drawn = (element: Element): Drawn => {
+    // This runs in the page, where `getAttribute` is the DOM's read, not Playwright's, and the
+    // fallback below reads the same element in the same synchronous call. The card is one
+    // instant's drawing by design; the caller settles the page, polls, or records each change.
+    const knownTarget = element.getAttribute("data-dispatch-ref");
+    return {
       href: element.getAttribute("href"),
       label: element.getAttribute("aria-label"),
       missing: element.hasAttribute("data-dispatch-missing"),
-      target:
-        element.getAttribute("data-dispatch-ref") ?? element.getAttribute("data-dispatch-missing"),
+      target: knownTarget ?? element.getAttribute("data-dispatch-missing"),
       text: words(element),
       title: element.getAttribute("title"),
+    };
+  };
+  const cards: Record<string, MarginCard> = {};
+  for (const card of Array.from(margin.querySelectorAll('[data-margin-section="needs-you"]'))) {
+    const id = card.getAttribute("data-margin-item") ?? "";
+    const rows = Array.from(card.querySelectorAll(`input[name="ask-${id}"]`)).flatMap((input) => {
+      const row = input.closest("label");
+      return row === null ? [] : [row];
     });
-    const cards: Record<string, MarginCard> = {};
-    for (const card of Array.from(margin.querySelectorAll('[data-margin-section="needs-you"]'))) {
-      const id = card.getAttribute("data-margin-item") ?? "";
-      const rows = Array.from(card.querySelectorAll(`input[name="ask-${id}"]`)).flatMap((input) => {
-        const row = input.closest("label");
-        return row === null ? [] : [row];
-      });
-      const thread = card.querySelector(`[data-testid="thread-${id}"]`);
-      const references = "[data-dispatch-ref], [data-dispatch-missing]";
-      cards[id] = {
-        optionTitles: rows.map((row) => Array.from(row.querySelectorAll(references)).map(drawn)),
-        options: rows.map((row) => words(row)),
-        question: words(card.querySelector("[data-ask-question]")),
-        thread:
-          thread === null
-            ? null
-            : Array.from(thread.querySelectorAll("li[data-reply]")).map((reply) =>
-                words(reply.firstElementChild)
-              ),
-      };
-    }
-    return cards;
-  });
+    const thread = card.querySelector(`[data-testid="thread-${id}"]`);
+    const references = "[data-dispatch-ref], [data-dispatch-missing]";
+    cards[id] = {
+      optionTitles: rows.map((row) => Array.from(row.querySelectorAll(references)).map(drawn)),
+      options: rows.map((row) => words(row)),
+      question: words(card.querySelector("[data-ask-question]")),
+      thread:
+        thread === null
+          ? null
+          : Array.from(thread.querySelectorAll("li[data-reply]")).map((reply) =>
+              words(reply.firstElementChild)
+            ),
+    };
+  }
+  return cards;
+}
+
+export function readMarginCards(page: Page): Promise<Record<string, MarginCard>> {
+  return page.evaluate(marginCardsIn);
 }
 
 /** Sets the page's `document.visibilityState`, as a tab put behind another and brought back,

@@ -98,5 +98,5 @@ Everything goes in `--out`.
   and the CPU the run had.
 
 The run prints one verdict line before its last: the steps as the ledger judged them, base's negative controls, and the single reads of each first load.
-It fails when the e2e run fails, and in head mode also when the first-load assertion fails.
+It fails when the e2e run fails or `tee` could not write all of the run's stdout to `run.stdout`, and in head mode also when the first-load assertion fails.
 The work directory, which holds the commit's tree with its `node_modules` and builds, is removed when the run passes and kept, with its path printed, when it fails.

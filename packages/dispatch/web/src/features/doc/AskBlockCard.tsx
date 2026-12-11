@@ -13,7 +13,7 @@ import { AskCard } from "../inbox/AskCard";
 import { blockFragment } from "../refs/block-reference";
 import { type DocumentOwner, parseNodeReference, referenceHref, shortForm } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
-import { textSourceOf } from "../refs/text-references";
+import { askTextSource } from "../refs/text-references";
 import {
   type AskBlockFacts,
   type AskBlockHost,
@@ -272,7 +272,7 @@ function AttributeRecord({
         options={facts.options}
         rowClassName={surfaceBg}
         selected={facts.selected}
-        source={textSourceOf("ask", ask?.id, ask?.issue_key, ask?.block_artifact?.id)}
+        source={ask === undefined ? undefined : askTextSource(ask)}
       />
       {otherText === "" ? null : (
         <p className={`text-sm font-medium ${textPrimaryOnSurface}`}>Other</p>

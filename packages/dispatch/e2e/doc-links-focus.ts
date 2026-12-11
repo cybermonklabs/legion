@@ -1,8 +1,10 @@
 /** The failed-reference focus check without a document or an open ask that can recover the
  * same query through the shared loader. Used by step (8) of c-doc-links. */
 import { createComment, createIssue } from "./api";
-import { failRequests, readKeys, recordLedger } from "./doc-links-network";
+import { type Entry, failRequests, readKeys, recordLedger } from "./doc-links-network";
 import { type Drawn, marginState, readPostLinks, same, setHidden } from "./doc-links-page";
+import type { ConversationPosts } from "./doc-links-seed";
+import { needsYouCards } from "./editor";
 import { conversationTurn, referenceAgent } from "./reference-surfaces";
 import { settledState } from "./settled";
 import { type Browser, expect } from "./test";
@@ -10,13 +12,15 @@ import { LOAD_QUIET_MS } from "./traffic";
 import { asUser } from "./users";
 
 /** Every post-reference family must recover through its own single read. A fresh issue has no
- * document links and no open asks, so no gathered observer can recover the same cache keys. */
+ * document links and no open asks, so no gathered observer can recover the same cache keys.
+ * `keep` is handed every request the ledger recorded, whether the check passes or throws. */
 export async function isolatedFocusRecovery(
   browser: Browser,
   target: string,
-  linked: { readonly ask: string; readonly comment: string; readonly message: string },
+  linked: ConversationPosts,
   expected: readonly unknown[],
-  normalize: (value: unknown) => unknown
+  normalize: (value: unknown) => unknown,
+  keep: (entries: readonly Entry[]) => void
 ): Promise<{ failures: string[]; reading: unknown }> {
   const issue = await createIssue({ project: "CORE", title: "Conversation-only focus recovery" });
   const references = [
@@ -62,10 +66,7 @@ export async function isolatedFocusRecovery(
     await card.scrollIntoViewIfNeeded();
     await expect(card).toBeInViewport();
     expect(await marginState(page), "the review margin stays open").toBe("open");
-    await expect(
-      page.locator('[data-margin-section="needs-you"]'),
-      "the isolated issue has no open-ask cards"
-    ).toHaveCount(0);
+    await expect(needsYouCards(page), "the isolated issue has no open-ask cards").toHaveCount(0);
     await expect
       .poll(
         async () =>
@@ -108,8 +109,10 @@ export async function isolatedFocusRecovery(
         async () => {
           if (Date.now() > shownAt + 15_000) return "expired";
           if (!recovered() || !same(normalize(await drawings()), expected)) return "waiting";
-          recovery.at = Date.now();
-          return recovery.at <= shownAt + 15_000 ? "recovered" : "expired";
+          const readAt = Date.now();
+          if (readAt > shownAt + 15_000) return "expired";
+          recovery.at = readAt;
+          return "recovered";
         },
         { timeout: 16_000, message: "single-reference focus recovery without a gathered observer" }
       )
@@ -154,6 +157,8 @@ export async function isolatedFocusRecovery(
       },
     };
   } finally {
+    await ledger.finished();
+    keep(ledger.entries);
     await context.close();
   }
 }

@@ -109,7 +109,7 @@ const NOISE_WRITER: Actor = {
 type LinkFamily = "ask" | "block" | "comment" | "document" | "message" | "summary";
 
 /** The kinds of post a link can name by its id. */
-type PostKind = "ask" | "comment" | "message";
+type PostKind = keyof ConversationPosts;
 
 /** One link a seeded document writes, in the order of its paragraphs. */
 interface SeededLink {
