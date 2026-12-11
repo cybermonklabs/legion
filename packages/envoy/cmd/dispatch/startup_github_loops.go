@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -140,7 +139,7 @@ func (startup *startupState) startGitHubLoops() {
 		evaluator := &mergewindow.Evaluator{
 			Pool:      database.Pool,
 			GitHub:    appCtx.GitHub(),
-			Worker:    conflicts.NewClient(boot.MergeWindowWorkerURL, nil),
+			Worker:    appCtx.ConflictWorker(),
 			Repos:     mergeWindow,
 			QueueCaps: boot.MergeWindowQueueCaps,
 			Log:       slog.Default(),

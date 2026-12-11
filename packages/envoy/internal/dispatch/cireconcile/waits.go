@@ -1,6 +1,10 @@
 package cireconcile
 
-import "time"
+import (
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
+)
 
 // What the pass remembers of a head it reads again on purpose, and when it reads it again beside
 // each of the two listeners it may run beside.
@@ -10,12 +14,15 @@ import "time"
 //   - its read failed for a reason a later read may mend (a 502, a token GitHub would not mint, a
 //     record write that did not land). The head is read again after verifyRetryAfter, the verify
 //     loop's own wait: 1 minute, doubled at each failure in a row up to 8 minutes.
-//   - its read left no record that carries the head on by itself (cistore's CarriesHead, which
-//     reads it under every case spelling of the repository's name within one RecordWait): no
-//     webhook has marked the record (cistore's State.Webhook), or it holds no check run and no
-//     suite that holds the head. A read never marks a record, so a head whose record no webhook
-//     marks stays unread after every read: a fork's head, whose check runs' webhooks name no pull
-//     request, so the listener makes it no record, never holds it, and never asks for a read of
+//   - its read left no records that carry the head on by itself (cistore's CarriesHead, which
+//     reads them under every case spelling of the repository's name and, for its fold, under each
+//     old name the process's writer has of a rename pair, within one RecordWait): no webhook has
+//     marked the record (cistore's State.Webhook), it holds no check run and no suite that holds
+//     the head, or the head's records, folded as the check states settler folds them, wait on an
+//     end and none of those records is both webhook-marked and itself waiting on an end. A read
+//     written into an unmarked record can leave that state. A read never marks a record, so a head
+//     whose record no webhook marks stays unread after every read: a fork's head, whose check runs'
+//     webhooks name no pull request, so the listener makes it no record, never holds it or asks for a read of
 //     it; a head whose every delivery was lost; and a head whose record a listener that does not
 //     mark records wrote last, until a webhook of the head marks it.
 //
@@ -26,8 +33,9 @@ import "time"
 //     Dispatch to read a head it holds on a run whose end may be lost (cistore's read requests),
 //     the pass reads such a head again after unrecordedRetryAfter: UnrecordedRetry, doubled at each
 //     such read in a row up to UnrecordedRetryMax, for as long as it stays open at that commit and
-//     its record carries nothing. Only a head whose record carries nothing waits so: one no webhook
-//     marked, and one whose marked record holds no check run and no suite that holds it.
+//     its records carry nothing. Only a head whose records carry nothing waits so: one no webhook
+//     marked, one whose marked record holds no check run and no suite that holds it, and one whose
+//     records' fold waits on an end and no webhook-marked record itself waits on one.
 //   - Beside a listener that writes no mark, which neither writes the mark nor keeps it, and asks
 //     Dispatch for no read, a held head whose end webhook was lost reaches its record only through
 //     the pass's own read, and only an overflowed record carries its head (carriesHead). The pass
@@ -43,15 +51,15 @@ import "time"
 //     reads the unread heads by that rule and no stamped head.
 //
 // Beside a listener that marks records, a head is stamped once a read, or the pass's look before
-// one, finds its record carrying it: a webhook marked it, and it holds a check run, finished or
-// not, or GitHub Actions' suite waiting for a person to approve its run; beside the older listener
-// only an overflowed record is stamped so. Its record then carries it on: it settles, or the
-// listener holds it and asks Dispatch to read it on the listener's own doubling wait (cistore's
-// read requests) until the run ends or is approved. A head the pass gives up, for a failure no
-// later read mends, is stamped too, and marked given up (ci_gave_up_sha): no pass takes it up again
+// one, finds its records carrying it (carriesHead), by the record and fold rules above. Beside the
+// older listener only an overflowed record is stamped so. Its records then carry it
+// on: it settles, or the listener holds it and asks Dispatch to read it on the listener's own
+// doubling wait (cistore's read requests) until the run ends or is approved. A head the pass
+// gives up, for a failure no later read mends, is stamped too, and marked given up
+// (ci_gave_up_sha): no pass takes it up again
 // at that commit, beside either listener, the older listener's round included. So the waits
-// here stand only for a head whose record carries nothing, and a restart that forgets them reads
-// each such head once more, since the next pass finds its record carrying nothing still, after the
+// here stand only for a head whose records carry nothing, and a restart that forgets them reads
+// each such head once more, since the next pass finds its records carrying nothing still, after the
 // heads pushed since, which the newest-first order takes first.
 //
 // A head the pass waits on is left out of its read of the heads (unreadHeadsQuery,
@@ -65,7 +73,9 @@ import "time"
 // so the round's order outlives a round of more than an hour.
 const (
 	// UnrecordedRetry is how long the pass waits, beside a listener that marks records, before it
-	// reads again, the first time, a head whose read left no record that carries it.
+	// reads again, the first time, a head whose read left no record that carries it
+	// (unrecordedBackoff). It bounds how long such a head, one whose every delivery was lost among
+	// them, stays unread after its first read, at the cost of one more read of each head that waits.
 	UnrecordedRetry = 10 * time.Minute
 	// UnrecordedRetryMax is the longest the pass waits, beside a listener that marks records,
 	// between two reads of such a head. Each head that waits, every open fork head among them,
@@ -86,6 +96,11 @@ const (
 	// the bound the server keeps a held head on the marking listener's wait after such a rollback.
 	MarkWindow = time.Hour
 )
+
+// unrecordedBackoff is the schedule of the pass's reads again of a head whose reads left no
+// record that carries it, read by the reads in a row (Ceiling): UnrecordedRetry doubling up to
+// UnrecordedRetryMax.
+var unrecordedBackoff = retry.Backoff{Base: UnrecordedRetry, Cap: UnrecordedRetryMax}
 
 // headKey is one head as the pass remembers it: the row's repository and number, and the commit.
 // A new commit of the pull request is another head, which waits on nothing.
@@ -129,13 +144,9 @@ func (w headWait) dueAt(marks bool) time.Time {
 
 // unrecordedRetryAfter is how long the pass waits after the reads-th read in a row of a head that
 // left no record that carries it: UnrecordedRetry, doubled at each read after the first, up to
-// UnrecordedRetryMax.
+// UnrecordedRetryMax (unrecordedBackoff).
 func unrecordedRetryAfter(reads int) time.Duration {
-	wait := UnrecordedRetry
-	for i := 1; i < reads && wait < UnrecordedRetryMax; i++ {
-		wait *= 2
-	}
-	return min(wait, UnrecordedRetryMax)
+	return unrecordedBackoff.Ceiling(reads)
 }
 
 // besideMarks reports whether the pass runs at now beside a listener that marks records rather

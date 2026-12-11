@@ -505,6 +505,71 @@ func TestTheFormsDrainDoesNotRereadALiveAheadDocumentUntilItMoves(t *testing.T) 
 	}
 }
 
+// A document the forms drain remembered live ahead and that is then retired is settled as gone by
+// the next pass with the same memo: the pass reads the retirement before the memo
+// (ReconcileRefsForms), so it counts the document gone, not live ahead, and settles its row of the
+// forms queue with no index (drainFormsDocument), and the row stays settled on a later pass. The
+// retirement leaves the document's pending settlement as it is (RetireDocument), so the document
+// still stands as the memo found it: at the same version, with the same settlement mark and no
+// room resident. Neither pass changes anything else of the document: its document_block_versions
+// row, its block rows and its block references stay as the retirement left them.
+func TestTheFormsDrainSettlesTheRowOfADocumentRetiredAfterItWasRememberedLiveAhead(t *testing.T) {
+	t.Parallel()
+	database, service := blockIndexService(t)
+	ctx := context.Background()
+	notes := createOwedDocument(t, database, service, "CORE-1", "", "notes", "The plan: dispatch://CORE-2/plan.\n", "Old text.\n")
+	closeDocumentRoom(t, service, notes)
+	liveAhead := newFormsLiveAhead()
+	pass := func() RefsFormsTick {
+		t.Helper()
+		tick, err := service.ReconcileRefsForms(ctx, refs.RefsFormsOwed, refs.Owed{}, liveAhead)
+		if err != nil {
+			t.Fatalf("forms drain pass: %v", err)
+		}
+		return tick
+	}
+	row := "artifact " + notes
+
+	if first := pass(); first.LiveAhead != 1 || first.Documents != 0 || len(liveAhead.documents) != 1 {
+		t.Fatalf("first pass = %#v remembering %v, want the notes live ahead and remembered", first, liveAhead.documents)
+	}
+	retireAsItStands(t, database, notes, "the notes")
+	listed, retired, err := service.latestDocumentVersion(ctx, notes)
+	if err != nil || !retired || !service.stillLiveAhead(liveAhead.documents, listed) {
+		t.Fatalf("after the retirement the notes read as %+v, retired %t (%v), against the memo %v; want them retired and as the memo found them: this test proves nothing of the memo",
+			listed, retired, err, liveAhead.documents)
+	}
+	stand := blockStandRow(t, database, notes)
+	held := indexHeldOf(t, database, notes)
+	assertNothingElseChanged := func(what string) {
+		t.Helper()
+		if after := blockStandRow(t, database, notes); after != stand {
+			t.Errorf("%s moved the notes' document_block_versions row from %s to %s, want it as the retirement left it", what, stand, after)
+		}
+		assertIndexHeldAsBefore(t, database, notes, held, what, "the notes'")
+	}
+
+	second := pass()
+	if second.Gone != 1 || second.LiveAhead != 0 || second.Documents != 0 || second.Unindexed != 0 || second.OwedTexts != 0 {
+		t.Errorf("the pass after the retirement = %#v, want the notes counted gone, not live ahead, and their row settled", second)
+	}
+	if _, owed := formsOwedRows(t, database)[row]; owed {
+		t.Errorf("after the pass that followed the retirement the forms queue still owes the notes")
+	}
+	if len(liveAhead.documents) != 0 || len(liveAhead.rows) != 0 {
+		t.Errorf("after the pass that followed the retirement the drain still remembers %v, want nothing", liveAhead.documents)
+	}
+	assertNothingElseChanged("the pass after the retirement")
+
+	if later := pass(); later.Gone != 0 || later.LiveAhead != 0 || later.Documents != 0 || later.Unindexed != 0 || later.OwedTexts != 0 {
+		t.Errorf("the later pass = %#v, want nothing owed and nothing drained", later)
+	}
+	if _, owed := formsOwedRows(t, database)[row]; owed {
+		t.Errorf("after the later pass the forms queue owes the notes again, want their row still settled")
+	}
+	assertNothingElseChanged("the later pass")
+}
+
 // A version's index whose block pass loses the revision fence writes no block of the version
 // (refs.BlockIndexing.Queue queues nothing for it), so its reconciliation settles nothing of the
 // forms queue either: the document's row stays owed for the next pass, as the block index's own
@@ -583,14 +648,12 @@ func TestABlockPassThatLosesTheFenceLeavesTheFormsRowOwed(t *testing.T) {
 
 // The duty runs under a lease of its own. An earlier build's forms duty holds its own lease for the
 // length of its pass, which takes nothing from this duty. Each row holds one earlier lease, and
-// leaves a comment owed where a settle of that build leaves it. An older build drains
-// refs_forms_owed alone under `refs-forms` and deletes the comment's row there. The relays owe
-// that row to the decisions queue and the store forms queue. The release before drains
-// refs_forms_owed and the Decisions page's queues under `refs-forms-decisions`. It clears the
-// decisions queue's row as well. Only the store forms queue then owes the comment, and that
-// release never drains it. The comment is re-indexed while the earlier lease is held. A duty under
-// the same name would find the lease held and skip until the earlier pass ended, in a period of
-// its own.
+// leaves a comment owed where a settle of that build leaves it. A build under refs-forms drains
+// refs_forms_owed alone; one under refs-forms-decisions clears the relayed decisions row too.
+// The release before runs under refs-forms-store and clears the relayed store row as well.
+// None clears refs_result_forms_owed. The comment is re-indexed while each earlier lease is held.
+// A duty under the same name would find the lease held and skip until the earlier pass ended,
+// in a period of its own.
 func TestTheFormsDutyDrainsWhileTheReleaseBeforeHoldsItsLease(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -602,7 +665,7 @@ func TestTheFormsDutyDrainsWhileTheReleaseBeforeHoldsItsLease(t *testing.T) {
 			"refs-forms",
 			[]string{`delete from refs_forms_owed where kind = 'comment' and id = $1::uuid`},
 			// kept for one release: decisions-ref-repair
-			[]string{"refs_decisions_forms_owed", "refs_store_forms_owed"},
+			[]string{"refs_decisions_forms_owed", "refs_store_forms_owed", "refs_result_forms_owed"},
 		},
 		{
 			"refs-forms-decisions",
@@ -611,7 +674,16 @@ func TestTheFormsDutyDrainsWhileTheReleaseBeforeHoldsItsLease(t *testing.T) {
 				// kept for one release: decisions-ref-repair
 				`delete from refs_decisions_forms_owed where kind = 'comment' and id = $1::uuid`,
 			},
-			[]string{"refs_store_forms_owed"},
+			[]string{"refs_store_forms_owed", "refs_result_forms_owed"},
+		},
+		{
+			"refs-forms-store",
+			[]string{
+				`delete from refs_forms_owed where kind = 'comment' and id = $1::uuid`,
+				`delete from refs_decisions_forms_owed where kind = 'comment' and id = $1::uuid`,
+				`delete from refs_store_forms_owed where kind = 'comment' and id = $1::uuid`,
+			},
+			[]string{"refs_result_forms_owed"},
 		},
 	} {
 		t.Run(row.lease, func(t *testing.T) {
@@ -625,7 +697,7 @@ func TestTheFormsDutyDrainsWhileTheReleaseBeforeHoldsItsLease(t *testing.T) {
 				}
 			}
 			// kept for one release: decisions-ref-repair
-			for _, queue := range []string{"refs_forms_owed", "refs_decisions_forms_owed", "refs_store_forms_owed"} {
+			for _, queue := range []string{"refs_forms_owed", "refs_decisions_forms_owed", "refs_store_forms_owed", "refs_result_forms_owed"} {
 				want := slices.Contains(row.owedIn, queue)
 				if _, owed := owedRowsOf(t, database, queue)["comment "+comment]; owed != want {
 					t.Fatalf("%s owes the comment = %t after the settle of the build under %s, want %t", queue, owed, row.lease, want)

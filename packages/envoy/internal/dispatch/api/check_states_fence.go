@@ -58,6 +58,15 @@ func (s *server) awaitCheckStatesSettled(ctx context.Context, issue string) erro
 		return unsettled()
 	}
 	told := false
+	// timer is the pause between asks, on the wall clock as the deadline is: made at the first
+	// pause, once that ask and its hook are done, and reset only after it has delivered, so each
+	// pause is a whole fencePoll after the work before it. It is stopped however the wait ends.
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 	for len(marks) > 0 {
 		var left bool
 		if err := pool.QueryRow(fenceCtx, `select exists (select 1 from check_states_owed where id = any($1))`, marks).Scan(&left); err != nil {
@@ -76,11 +85,18 @@ func (s *server) awaitCheckStatesSettled(ctx context.Context, issue string) erro
 				hook(issue)
 			}
 		}
-		if !waitFor(fenceCtx, schedule.fencePoll) {
+		if timer == nil {
+			timer = time.NewTimer(schedule.fencePoll)
+		} else {
+			timer.Reset(schedule.fencePoll)
+		}
+		select {
+		case <-fenceCtx.Done():
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			return unsettled()
+		case <-timer.C:
 		}
 	}
 	return nil

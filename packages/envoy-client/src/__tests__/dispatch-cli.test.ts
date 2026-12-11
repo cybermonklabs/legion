@@ -1129,8 +1129,8 @@ describe("the dispatch CLI", () => {
           result = answer;
         });
         await turnsUntil(
-          () => result !== undefined,
           `${command} to finish after the stored answer`,
+          () => result !== undefined,
           {
             each: () => {
               if (firstWriteAt !== undefined && !collected) jest.advanceTimersByTime(1_000);
@@ -1315,11 +1315,11 @@ describe("the dispatch CLI", () => {
       const call = run(argv, omp, '{"tested":"H1"}', { fetchImpl: scripted }).then((result) => {
         ended = result;
       });
-      await turnsUntil(() => keys.length === 1, "the first attempt to go out", {
+      await turnsUntil("the first attempt to go out", () => keys.length === 1, {
         each: () => jest.advanceTimersByTime(1),
       });
       jest.advanceTimersByTime(DISPATCH_WRITE_RETRY.silenceMs);
-      await turnsUntil(() => ended !== undefined, "the command to end", {
+      await turnsUntil("the command to end", () => ended !== undefined, {
         each: () => jest.advanceTimersByTime(100),
       });
       await call;

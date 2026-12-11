@@ -617,10 +617,15 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 type Writer struct {
 	store    *Store
 	requests *VerifyWatch
+	// aliases names a repository's other names, whose records of a head CarriesHead reads beside
+	// the asked repository's to judge whether the head's CI still waits (WithWriterAliases); nil
+	// names none.
+	aliases func(owner, repo string) []string
 }
 
 type writerOpts struct {
-	clock clock.Clock
+	clock   clock.Clock
+	aliases func(owner, repo string) []string
 }
 
 // WriterOption configures OpenWriter.
@@ -636,6 +641,18 @@ func WithWriterClock(c clock.Clock) WriterOption {
 		if c != nil {
 			o.clock = c
 		}
+	}
+}
+
+// WithWriterAliases gives CarriesHead a repository's other names, each `owner/name`, as
+// aliases(owner, repo) answers them, the aliases WithSettlerLookup gives a settler's Reader: a
+// record written before a rename stays under the old name. CarriesHead reads a head's records
+// under them beside the asked repository's only to judge whether the head's CI, as that Reader
+// folds it, still waits on a record no listener asks a read of; a record under an alias alone never
+// carries the head (CarriesHead). nil names none, as a writer opened without the option does.
+func WithWriterAliases(aliases func(owner, repo string) []string) WriterOption {
+	return func(o *writerOpts) {
+		o.aliases = aliases
 	}
 }
 
@@ -665,8 +682,9 @@ func WithWriterClock(c clock.Clock) WriterOption {
 // caller's context ends. The handle stays usable across a reconnect, since nats.go reconnects the
 // same *nats.Conn under it.
 //
-// Its options are WriterOptions alone (WithWriterClock): the bucket's copies and its TTL are the
-// listener's Open's, as are verify and the summary observer, so no Option of Open's reaches it.
+// Its options are WriterOptions alone (WithWriterClock, WithWriterAliases): the bucket's copies and
+// its TTL are the listener's Open's, as are verify and the summary observer, so no Option of Open's
+// reaches it.
 func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logger, requests *VerifyWatch, opts ...WriterOption) (*Writer, error) {
 	o := writerOpts{clock: clock.Real()}
 	for _, f := range opts {
@@ -685,7 +703,7 @@ func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logge
 	// One handle for the store's life: nothing moves it, since a writer has no watcher to
 	// rewatch. The cache stays its zero value, since nothing a writer calls reads or writes it.
 	s.kv = func() bus.KeyValue { return kv }
-	return &Writer{store: s, requests: requests}, nil
+	return &Writer{store: s, requests: requests, aliases: o.aliases}, nil
 }
 
 // RecordRuns folds every check run of one head into the head's record in one compare-and-swap
@@ -760,16 +778,23 @@ func (s *Store) marked(source writeSource, mutate func(*State) bool) func(*State
 }
 
 // Carriage is what the bucket's records of one head say to a reader deciding whether to read the
-// head from GitHub again (Writer.CarriesHead).
+// head from GitHub again: of every record of the head together (Writer.CarriesHead), or of one
+// record alone (HeadRecord, Writer.ReadHead).
 type Carriage struct {
-	// Carried says a record carries the head on by itself, with no one reading GitHub for it
-	// again (carries).
+	// Carried says the head is carried on with no one reading GitHub for it again. Of one record
+	// it is that record's own rule (carries): the record overflowed, or a webhook marked it and it
+	// holds a check run or a suite that holds the head. From CarriesHead it is the effective
+	// answer: a record under the asked repository's case spellings carries the head, unless the
+	// head's records folded together (MergeStates, an alias's included) wait on an end
+	// (waitsOnAnEnd) and none of them is a marked record that itself waits on one.
 	Carried bool
-	// Overflowed says a record overflowed (State.Overflowed), which no read mends.
+	// Overflowed says a record overflowed (State.Overflowed), which no read mends. From
+	// CarriesHead it is read of the asked repository's case spellings alone, never of an alias.
 	Overflowed bool
 	// Created is when the newest of the records that carry the head was put, the latest put of
-	// any of their keys, from which the bucket's MaxAge expires that key; zero where none carries
-	// it.
+	// any of their keys, from which the bucket's MaxAge expires that key; zero where Carried is
+	// false. From CarriesHead it is read of the carrying records under the asked repository's
+	// case spellings alone, never of an alias.
 	Created time.Time
 }
 
@@ -795,36 +820,104 @@ type Carriage struct {
 // a record may be deleted, after which the head must be read in full again. The scan and its reads
 // share one RecordWait on the writer's clock (Store.clock), so a read the bucket does not answer
 // ends with that wait's deadline rather than the handle's RequestTimeout for each key.
+//
+// Even where a record carries the head, CarriesHead answers nothing carried, with no time, when the
+// head's CI as a settler's Reader folds the head's records (MergeStates) waits on an end
+// (waitsOnAnEnd) and none of those records is one the listener asks Dispatch to read: a record with
+// the webhook mark that itself waits on an end (cachedRecord's waiting). Dispatch then reads the
+// head itself. A marked record whose run finished beside an unmarked record of a newer run of the
+// same check still running, as a read written under another spelling of the name leaves them, is
+// such a head: the fold holds the running run, and the listener asks no read of the unmarked
+// record. Whether the listener reads at once, or stops, retries or backs off first, changes nothing
+// here; a fold that holds an overflowed record waits on nothing a read could bring. The records
+// folded are those under every spelling of the asked repository's name and, for a writer opened
+// WithWriterAliases, under each alias too (headNames), the keys a settler's Reader given those
+// aliases folds. A record under an alias alone never carries the head, sets no Overflowed and
+// gives no Created: those fields still come only from the asked name's case spellings. CarriesHead
+// reads the aliases only where an asked-name record carries the head and none of those records
+// overflowed or is one the listener asks a read of. A lone record is judged by itself, with no fold.
 func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) {
 	ctx, cancel := w.store.clock.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
 	kv := w.store.kv()
-	scanned, err := headKeys(ctx, w.store.clock, kv, number, sha, []string{Key(owner, repo, number, sha)})
+	_, candidates := headNames(w.aliases, owner, repo, number, sha, false)
+	scanned, err := headKeys(ctx, w.store.clock, kv, number, sha, candidates)
 	if err != nil {
 		return Carriage{}, err
 	}
+	// The asked repository's key, in any case, is the one whose records may carry the head.
+	asked := candidates[0]
 	var carriage Carriage
+	var states []State
+	if len(scanned) > 1 {
+		states = make([]State, 0, len(scanned))
+	}
+	// listenerReads says a record read is one the listener asks Dispatch to read (cachedRecord's
+	// waiting), which leaves the carriage as the asked name's records decide it.
+	listenerReads := false
 	for _, found := range scanned {
-		entry, err := kv.GetFromLeader(ctx, found.Key())
-		if errors.Is(err, nats.ErrKeyNotFound) {
+		if !strings.EqualFold(found.Key(), asked) {
 			continue
 		}
+		st, created, held, err := leaderRecord(ctx, kv, found.Key())
 		if err != nil {
 			return Carriage{}, err
 		}
-		var st State
-		if err := json.Unmarshal(entry.Value(), &st); err != nil {
-			return Carriage{}, fmt.Errorf("cistore: the record of %s does not decode: %w", entry.Key(), err)
+		if !held {
+			continue
 		}
 		carriage.Overflowed = carriage.Overflowed || st.Overflowed
 		if carries(st) {
 			carriage.Carried = true
-			if entry.Created().After(carriage.Created) {
-				carriage.Created = entry.Created()
+			if created.After(carriage.Created) {
+				carriage.Created = created
 			}
 		}
+		listenerReads = listenerReads || (waitsOnAnEnd(st) && st.Webhook)
+		if len(scanned) > 1 {
+			states = append(states, st)
+		}
+	}
+	if !carriage.Carried || carriage.Overflowed || listenerReads {
+		return carriage, nil
+	}
+	for _, found := range scanned {
+		if strings.EqualFold(found.Key(), asked) {
+			continue
+		}
+		st, _, held, err := leaderRecord(ctx, kv, found.Key())
+		if err != nil {
+			return Carriage{}, err
+		}
+		if !held {
+			continue
+		}
+		if waitsOnAnEnd(st) && st.Webhook {
+			return carriage, nil
+		}
+		states = append(states, st)
+	}
+	if len(states) > 1 && waitsOnAnEnd(MergeStates(states...)) {
+		return Carriage{}, nil
 	}
 	return carriage, nil
+}
+
+// leaderRecord reads the record under a key a scan found (headKeys) from the stream's leader
+// within ctx, with when it was put, and answers false where the bucket removed the key since.
+func leaderRecord(ctx context.Context, kv bus.KeyValue, key string) (State, time.Time, bool, error) {
+	entry, err := kv.GetFromLeader(ctx, key)
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return State{}, time.Time{}, false, nil
+	}
+	if err != nil {
+		return State{}, time.Time{}, false, err
+	}
+	var st State
+	if err := json.Unmarshal(entry.Value(), &st); err != nil {
+		return State{}, time.Time{}, false, fmt.Errorf("cistore: the record of %s does not decode: %w", entry.Key(), err)
+	}
+	return st, entry.Created(), true, nil
 }
 
 // HeadRecord is what one read of the bucket's record of a head under one key says
@@ -868,9 +961,10 @@ func (r HeadRecord) WaitsOnAnEnd() bool {
 // whether it waits on an end (HeadRecord.WaitsOnAnEnd). Its Carriage is what that one record says
 // by CarriesHead's rule (carries), with the record's put as Created where it carries the head;
 // CarriesHead answers the same of the records under every spelling of the repository's name
-// together, so a record under another spelling may carry a head this one leaves uncarried. It
-// writes nothing. An error is a read that failed or a value that does not decode, never an absent
-// record.
+// together, so a record under another spelling may carry a head this one leaves uncarried, and
+// leaves a head uncarried where their fold waits on an end no listener asks a read for, though this
+// one record carries it. It writes nothing. An error is a read that failed or a value that does not
+// decode, never an absent record.
 func (w *Writer) ReadHead(owner, repo, number, sha string) (HeadRecord, error) {
 	key := Key(owner, repo, number, sha)
 	entry, err := w.store.kv().Get(key)

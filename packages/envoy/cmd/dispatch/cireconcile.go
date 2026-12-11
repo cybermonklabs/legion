@@ -99,10 +99,15 @@ func (r *registeredInstance) get() string {
 //
 // renames is the rename pairs the boot read. The pass and the verify loop read a pull request's
 // rows under every name of its repository and read GitHub under the canonical one
-// (cireconcile.Reconciler.Renames). After its heads, each pass reads the CI-results runs an event
-// missed with a reader of CI-results runs (delivery.NewCIResults) built here on the pass's own App
-// client, which reads each project's default repository under those pairs; the pass lists the
-// runs under the same pairs, which it reads from that reader.
+// (cireconcile.Reconciler.Renames). Each writer a pass binds reads a head's records under each
+// name renames gives the repository beside the name it is asked (cistore.WithWriterAliases,
+// refs.Renames.RepoAliases), as the check states settler's reader does (ciRecordReaders). The
+// carriage decision then uses the same effective waiting state and each record's eligibility for
+// the listener's read requests; aliases supply no carrier, put time or overflow flag
+// (cistore.Writer.CarriesHead). After its heads, each pass reads the CI-results runs an event missed
+// with a reader of CI-results runs (delivery.NewCIResults) built here on the pass's own App client,
+// which reads each project's default repository under those pairs; the pass lists the runs under
+// the same pairs, which it reads from that reader.
 func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, verdict string,
 	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, requests *cistore.VerifyWatch, renames refs.Renames) (*cireconcile.Reconciler, error) {
 	if natsClient == nil {
@@ -125,7 +130,7 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		// the context together when it reconnects a closed connection, which reading either field
 		// here would race. Every pass binds through this, so a pass after such a reconnect writes
 		// through the connection the client now holds.
-		writer, err := cistore.OpenWriter(natsClient.Connection(), natsClient.JS(), logger, requests)
+		writer, err := cistore.OpenWriter(natsClient.Connection(), natsClient.JS(), logger, requests, cistore.WithWriterAliases(renames.RepoAliases))
 		if err != nil {
 			return nil, err
 		}

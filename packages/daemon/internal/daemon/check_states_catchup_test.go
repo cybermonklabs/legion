@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,9 +34,8 @@ import (
 )
 
 // The heads the state events of these tests name, each a full commit id, as a check.state_changed
-// event names its head; the migrations whose ways back the rollback test runs as a block of their
-// header, as the failures of wayBackBlockOfTheHeader name them; and the migration whose header
-// ends with its way back (migrations.WayBack).
+// event names its head; the migrations whose complete rollback SQL the rollback test reads
+// through wayBackOf; and the migration whose header ends with its way back (migrations.WayBack).
 const (
 	statesHeadOne   = "1111111111111111111111111111111111111111"
 	statesHeadTwo   = "2222222222222222222222222222222222222222"
@@ -1145,8 +1145,8 @@ func TestTheCheckStatesCatchUpHoldsTheStatesAgainAfterTheWayBackAndTheRollForwar
 		t.Fatalf("run the way back of migration %d as the one transaction an operator runs: %v", checkStateSerialsVersion, err)
 	}
 	for _, file := range []string{checkStatesCursorMigrationFile, checkStatesMigrationFile} {
-		block := strings.Split(strings.TrimSuffix(wayBackBlockOfTheHeader(t, file), "\n"), "\n")
-		if _, err := pool.Exec(ctx, strings.Join(block[1:len(block)-1], "\n"), pgx.QueryExecModeSimpleProtocol); err != nil {
+		block := wayBackOf(t, filepath.Base(file))
+		if _, err := pool.Exec(ctx, block, pgx.QueryExecModeSimpleProtocol); err != nil {
 			t.Fatalf("run the way back's block of %s as the one transaction an operator runs: %v", file, err)
 		}
 	}

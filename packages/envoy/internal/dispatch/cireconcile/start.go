@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // RollupGraphQLTimePerMinute is the GraphQL processing time a process's first pass allows its read
@@ -65,10 +64,16 @@ const rollupsPerQuery = 100
 // record for head`, with repository, pr and sha, the head as its row names it, as the repair line
 // names it (noteRepair). Then one line sums the read, `ci reconcile start: records read`:
 // heads_inspected, the heads whose record it read and judged; records_missing, those of them the
-// bucket holds no record of; records_uncarried, those whose record exists and carries nothing on
-// by itself (cistore's Carriage.Carried, whichever listener the pass runs beside); and complete,
-// whether it judged every head. A read of the heads that found none logs that line with every
-// count at zero, complete.
+// bucket holds no record of; records_uncarried, those with a record found of which none carries
+// the head on by itself by its own rule (cistore's HeadRecord, whose Carriage.Carried judges that
+// one record, whichever listener the pass runs beside); and complete, whether it judged every
+// head. A read of the heads that found none logs that line with every count at zero, complete.
+// The counts judge records one at a time and fold none: a head the start read counts carried can
+// still be one the look before its read (carriesHead, cistore's Writer.CarriesHead) answers
+// uncarried, and that look, not this read, decides whether the pass reads it.
+//
+// The lookup first resolves the row's canonical repository and GitHub's spelling (recordName),
+// as take-up and expiry do. The row itself and the names in diagnostics stay unchanged.
 //
 // The bucket keys a record by the name GitHub gives its repository, in GitHub's letter case, and
 // also by a row's own lower-cased spelling where a pass wrote it before a read taught it GitHub's
@@ -79,9 +84,9 @@ const rollupsPerQuery = 100
 // carries the head: the head is missing where every one of them misses, or where the keys hold no
 // spelling of its repository at all, which then costs no read; its record carries it where one
 // found carries it, and carries nothing where none found does. Where the marks were not read
-// whole, no spelling is proven, and the read under the row's spelling alone, which is all it
-// makes, proves one thing only: a record found there that carries the head carries it, whatever
-// another spelling holds. Every other head is left unjudged, one that read missed and one whose
+// whole, no spelling is proven, and the read under the name recordName answers alone proves
+// one thing only: a record found there that carries the head carries it, whatever another
+// spelling holds. Every other head is left unjudged, one that read missed and one whose
 // record found there carries nothing alike, since a record under a spelling it cannot see may
 // carry the head. A head left unjudged, one with a read that failed and no record found that
 // carries it, one whose repository name GitHub does not allow and one the pass's end left unread
@@ -97,8 +102,8 @@ func (r *Reconciler) readStart(ctx context.Context, writer Writer, heads []unrea
 		if r.cutShort(ctx, c) {
 			break
 		}
-		rowOwner, rowName, err := refs.SplitGitHubRepo(head.repo)
-		if err != nil {
+		owner, name, ok := r.recordName(head)
+		if !ok {
 			continue
 		}
 		number := strconv.Itoa(head.number)
@@ -126,14 +131,14 @@ func (r *Reconciler) readStart(ctx context.Context, writer Writer, heads []unrea
 			}
 		}
 		if marks.Whole {
-			for owner, name := range marks.Spellings.Of(rowOwner, rowName) {
+			for owner, name := range marks.Spellings.Of(owner, name) {
 				read(owner, name)
 				if record.carried {
 					break
 				}
 			}
 		} else {
-			read(rowOwner, rowName)
+			read(owner, name)
 		}
 		switch {
 		case record.carried:
@@ -202,10 +207,12 @@ const (
 // read's alone: the heads with no record first, newest first, then the rest, newest first. Each
 // head is in it once.
 //
-// A carried head whose record waits on an end and whose rollup concluded is marked
-// (unreadHead.readCarried), so the pass reads it whole rather than stamping it, and records the end
-// GitHub says has come. Every later pass takes the heads up in the batch's own order and stamps
-// every carried head with no read.
+// A head the start read found carried, whose record waits on an end and whose rollup concluded, is
+// marked (unreadHead.readCarried), so the pass reads it whole rather than stamping it, and records
+// the end GitHub says has come. Every later pass takes the heads up in the batch's own order. In
+// every pass a head not so marked is stamped with no read only where the look before a read
+// (carriesHead) answers carried: the start read's record-level answer decides this order and the
+// rollups asked, not the stamp.
 func startOrder(heads []unreadHead, records []startRecord, classes []rollupClass) []unreadHead {
 	classOf := func(i int) rollupClass {
 		if classes == nil {
@@ -241,7 +248,7 @@ func startOrder(heads []unreadHead, records []startRecord, classes []rollupClass
 }
 
 // rollupHead is one head a read of the CI rollups asks about: its index in the batch, its
-// repository's owner and name as the pass spells them to GitHub (githubName), and its commit.
+// repository's canonical owner and name as the pass spells them to GitHub (recordName), and its commit.
 type rollupHead struct {
 	index            int
 	owner, name, sha string
@@ -262,8 +269,9 @@ func (read *rollupRead) fail(err error) {
 }
 
 // readRollups asks GitHub, on its GraphQL API, for the CI rollup (statusCheckRollup) of the
-// commit of each head of heads the start read did not find carried, and of each carried head
-// whose record waits on an end, and answers each head's class by its index in heads (startOrder),
+// commit of each head of heads the start read did not find carried, judging its records one at
+// a time (readStart), and of each carried head whose record waits on an end, and answers each
+// head's class by its index in heads (startOrder),
 // or nil where it asked about none. A head whose repository name GitHub does not allow is not
 // asked about. It asks about none where it has nothing to decide: no head, or one head whose
 // record does not carry it, which the pass reads whatever its rollup says. A lone carried head
@@ -295,8 +303,8 @@ func (r *Reconciler) readRollups(ctx context.Context, heads []unreadHead, record
 		if records[i].carried && !records[i].waits {
 			continue
 		}
-		owner, name, err := refs.SplitGitHubRepo(r.githubName(head.repo))
-		if err != nil {
+		owner, name, ok := r.recordName(head)
+		if !ok {
 			continue
 		}
 		asked = append(asked, rollupHead{index: i, owner: owner, name: name, sha: head.sha})

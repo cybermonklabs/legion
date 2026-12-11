@@ -10,17 +10,20 @@ import {
 import { join } from "node:path";
 import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { unrealReader } from "./proc-root";
 import { libRowBoundMs, rowWaits } from "./row-waits";
+import { plainPathDirectories, shellQuote } from "./script-functions";
 
 // claude-backend-tmux.sh's prerequisites on a box whose own `secrets` store holds no App credential
 // (the devbox once its local copies of another deployment's keys were removed): the run must reach
 // its two role Apps' credentials through the secrets broker's client, `agent-secrets`, and the
 // operator's own key command alone, and never ask the local store, or it can never pass there.
 // Every tool the prerequisites ask for is a stand-in, so the run touches nothing outside this
-// test's directory, and the stand-ins answer as far as read_app_logins, the last prerequisite that
-// reaches an App credential: a run that stopped before it would say nothing about where those
-// credentials came from. It stops soon after: `mise` resolves no real binary for the run's own
-// PATH, and then the stand-in `gh` acts as no account for the proof human, which ends the run.
+// test's own directories, and the stand-ins answer as far as read_app_logins, the last
+// prerequisite that reaches an App credential: a run that stopped before it would say nothing
+// about where those credentials came from. It stops soon after: `mise` resolves no real binary for
+// the run's own PATH, and then the stand-in `gh` acts as no account for the proof human, which
+// ends the run.
 const script = join(import.meta.dir, "..", "claude-backend-tmux.sh");
 const dir = temporaryDirectory("claude-backend-key-runner-test");
 // The row's one bound is the directory's (lib/row-waits.ts): the run below is killed at the end of
@@ -29,7 +32,19 @@ const dir = temporaryDirectory("claude-backend-key-runner-test");
 const waits = rowWaits(libRowBoundMs);
 
 const bin = join(dir, "bin");
-const scratch = join(dir, "tmp");
+// The run's TMPDIR, made in the row: claude-backend-tmux.sh makes its work directory there, whose
+// app-key it hands write_github_apps as --key-dir, and lib/github-apps.sh's app_token_dir_ok
+// refuses any character in that path but letters, digits and `_ . / -`. So it comes from a base
+// that holds no other (plainPathDirectories); every other path of this file stays under `dir`.
+const scratchDirectory = plainPathDirectories("claude-backend-key-runner-tmp");
+// The proc root refuse_leftovers reads in prerequisites (`${proc_root:-/proc}`). Over the host's
+// /proc it reads every process the host has, so the host's process count sets the row's time, and
+// a process an earlier run of the proof left anywhere on the host, its driver gone, fails the row.
+// Every process the run has started by then, such as the transcript's tee, belongs to its live
+// driver or names no run, so refuse_leftovers names none of them. No earlier run's process is the
+// row's: the root holds one unreal pid whose command line refuse_leftovers reads (unrealReader).
+// The teardown's stop_marked_processes reads the same root and finds no process naming this run.
+const proc = join(dir, "proc");
 // Where the stand-in `secrets` records that it was asked.
 const asked = join(dir, "secrets-asked");
 const keyFile = join(dir, "anthropic-key");
@@ -105,7 +120,8 @@ const tools = [
 // The gate is given every name: it walks each one and names the missing ones in its warning.
 // `found` is the run's own walk, whose real binaries the stand-in PATH below is built from.
 const found = new Map(tools.map((name) => [name, hostTool(name)] as const));
-const host = hostGate({ programs: tools });
+// mkfifo serves unrealReader only and is not part of the run's PATH.
+const host = hostGate({ programs: [...tools, "mkfifo"] });
 
 // Nothing below is read by a run that will not happen, so a host that skips builds none of it;
 // and it is built in a hook, below the one the reservation registered, so a run that selects no
@@ -113,7 +129,7 @@ const host = hostGate({ programs: tools });
 beforeAll(() => {
   if (host.missing) return;
   mkdirSync(bin);
-  mkdirSync(scratch);
+  mkdirSync(proc);
   // The stand-ins the prerequisites need only find: each prints nothing and exits 0.
   const quiet = ["go", "docker", "ss", "tmux", "mise", "gh", "jj", "pgrep", "claude", "python3"];
   for (const name of quiet) stub(name, "exit 0");
@@ -121,7 +137,10 @@ beforeAll(() => {
   // Anthropic accepts the model key.
   stub("curl", "printf 200");
   // The box's own store holds no App credential, and records that it was asked.
-  stub("secrets", `printf '%s\\n' "$*" >> '${asked}'\necho "no secret named $2" >&2\nexit 1`);
+  stub(
+    "secrets",
+    `printf '%s\\n' "$*" >> ${shellQuote(asked)}\necho "no secret named $2" >&2\nexit 1`
+  );
   // The broker's client the implement App's token comes through: it runs the command after `--`
   // with that secret's release in its environment, under whatever flags the token command gave.
   stub(
@@ -136,8 +155,8 @@ beforeAll(() => {
     "bun",
     `case $1 in --version) echo ${pinned}; exit 0 ;; esac
 for arg in "$@"; do case $arg in *github-apps.yaml) yaml=$arg ;; esac; done
-sh -c "$(sed -n 's/^    private_key_command: //p' "$yaml" | jq -r .)" >'${keyRead}'
-sh -c "$(sed -n 's/^    token_command: //p' "$yaml" | jq -r .)" >'${tokenRead}'
+sh -c "$(sed -n 's/^    private_key_command: //p' "$yaml" | jq -r .)" >${shellQuote(keyRead)}
+sh -c "$(sed -n 's/^    token_command: //p' "$yaml" | jq -r .)" >${shellQuote(tokenRead)}
 printf '{"implement":"example-implement[bot]","review":"example-review[bot]"}'`
   );
   for (const [name, path] of found) {
@@ -149,11 +168,14 @@ printf '{"implement":"example-implement[bot]","review":"example-review[bot]"}'`
 host.test(
   "the prerequisites reach both Apps' credentials and never ask the box's own secrets store",
   () => {
+    const scratch = scratchDirectory();
+    const walked = unrealReader(proc);
     const run = Bun.spawnSync(["bash", script], {
       env: {
         HOME: dir,
         PATH: bin,
         TMPDIR: scratch,
+        proc_root: proc,
         LEGION_E2E_MODEL_ROUTE: "key-file",
         LEGION_E2E_ANTHROPIC_KEY_FILE: keyFile,
         // The review App's key command, which prerequisites requires and has no default for
@@ -172,6 +194,10 @@ host.test(
       killSignal: "SIGKILL",
     });
     const output = run.stdout.toString() + run.stderr.toString();
+    expect(
+      walked(),
+      `refuse_leftovers read no entry of the proc root it was given:\n${output}`
+    ).toBe(true);
     // read_app_logins passed, so every assertion below is about a run that resolved both App
     // credentials rather than one a stand-in stopped before them.
     expect(output).toContain(

@@ -109,28 +109,48 @@ type headName struct {
 	owner, repo string
 }
 
-// settlerHead is Head for a reader opened WithSettlerLookup. Its names are the repository asked
-// and each of its aliases; it scans the head's keys (headKeys) for those of any of them, compared
-// without case, which has no shortcut through the one key the asked spelling builds, and reads each
-// key it finds from the stream's leader. Each record read must name the head and a repository of
-// those names, in any case, and the key it was read under must be the one its own identity builds;
-// any that does not is a failed read, as one that does not decode is. A key the bucket removed
-// between the scan and its read is no key. Where any record overflowed, the answer is an
-// *OverflowError. The keys' times are their puts' times (the newest message of each), from which
-// the bucket's MaxAge, read once from its status and kept, expires each.
-func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha string) (State, bool, error) {
-	names := []headName{{owner, repo}}
-	if r.aliases != nil {
-		for _, alias := range r.aliases(owner, repo) {
-			if aliasOwner, aliasRepo, ok := strings.Cut(alias, "/"); ok {
+// headNames answers the names a head's record may be keyed under, the repository asked first and
+// then each of aliases(owner, repo) that is an `owner/name`, and in the same order the key each
+// builds for the head (Key), which headKeys scans for. A nil aliases names none; otherwise it is
+// called once. A settler's Reader (settlerHead) and a writer's CarriesHead both build their keys
+// here, so a writer given the aliases a settler's Reader is opened with reads the keys that reader
+// folds. Only the Reader checks each record's identity against the names, so the names are built
+// only where withNames is set, and are nil otherwise; the keys are the same either way. Both slices
+// are sized once, for the asked repository and every alias.
+func headNames(aliases func(owner, repo string) []string, owner, repo, number, sha string, withNames bool) ([]headName, []string) {
+	var others []string
+	if aliases != nil {
+		others = aliases(owner, repo)
+	}
+	candidates := make([]string, 1, 1+len(others))
+	candidates[0] = Key(owner, repo, number, sha)
+	var names []headName
+	if withNames {
+		names = make([]headName, 1, 1+len(others))
+		names[0] = headName{owner, repo}
+	}
+	for _, alias := range others {
+		if aliasOwner, aliasRepo, ok := strings.Cut(alias, "/"); ok {
+			candidates = append(candidates, Key(aliasOwner, aliasRepo, number, sha))
+			if withNames {
 				names = append(names, headName{aliasOwner, aliasRepo})
 			}
 		}
 	}
-	candidates := make([]string, len(names))
-	for index, name := range names {
-		candidates[index] = Key(name.owner, name.repo, number, sha)
-	}
+	return names, candidates
+}
+
+// settlerHead is Head for a reader opened WithSettlerLookup. Its names are the repository asked
+// and each of its aliases (headNames); it scans the head's keys (headKeys) for those of any of
+// them, compared without case, which has no shortcut through the one key the asked spelling
+// builds, and reads each key it finds from the stream's leader. Each record read must name the head
+// and a repository of those names, in any case, and the key it was read under must be the one its
+// own identity builds; any that does not is a failed read, as one that does not decode is. A key
+// the bucket removed between the scan and its read is no key. Where any record overflowed, the
+// answer is an *OverflowError. The keys' times are their puts' times (the newest message of each),
+// from which the bucket's MaxAge, read once from its status and kept, expires each.
+func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha string) (State, bool, error) {
+	names, candidates := headNames(r.aliases, owner, repo, number, sha, true)
 	// A Reader holds no store clock, so its scan's RecordWait runs on the process clock.
 	scanned, err := headKeys(ctx, clock.Real(), r.bucket, number, sha, candidates)
 	if err != nil || len(scanned) == 0 {
