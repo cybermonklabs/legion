@@ -324,7 +324,7 @@ func TestBodyModeReachesReplySubjectsAndAmbiguousFirstLines(t *testing.T) {
 // they cut, rather than treating every first line as the start of its body.
 func TestFirstLineTreesRespectTheTextStart(t *testing.T) {
 	t.Parallel()
-	handler, database, _, _, _ := directConversationFrom(t, "alice")
+	handler, _, _, _, _ := directConversationFrom(t, "alice")
 	issue := createInteractionIssue(t, handler, "LINEEXT", "First-line extents", "A spec.")
 	const line = "\ufeff# Heading"
 	for _, row := range []struct{ name, body, markdown string }{
@@ -332,13 +332,9 @@ func TestFirstLineTreesRespectTheTextStart(t *testing.T) {
 		{"at the body's first byte", line, line},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "A thread root."}, "alice")
+			root := createThreadComment(t, handler, issue.Key, map[string]any{"body": row.body}, "alice")
 			createThreadComment(t, handler, issue.Key, map[string]any{"body": "A reply.", "reply_to": root.ID}, "bob")
-			agent, _ := agentThread(t, handler, "btw", "An agent thread.", "An agent reply.")
-			// Store the leading blank line byte for byte rather than letting a write's body
-			// normalization remove it before the readers see it.
-			seedExec(t, database, "the comment's body", `update comments set body = $2 where id = $1::uuid`, root.ID, row.body)
-			seedExec(t, database, "the agent thread's body", `update messages set body = $2 where id = $1::uuid`, agent.ID, row.body)
+			agent, _ := agentThread(t, handler, "btw", row.body, "An agent reply.")
 
 			answer := treesRequest(t, handler, "/api/v1/me/replies?kind=reply,agent", true)
 			page := decodeBody[displaymodel.MyRepliesResponse](t, answer)
@@ -400,13 +396,9 @@ func TestFirstLineTreesAreChosenPastTheMarkTheirTextStartsWith(t *testing.T) {
 					t.Errorf("%s draws\n\t%s\nwant one paragraph of %q", what, tree, row.paragraph)
 				}
 			}
-			root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "A thread root."}, "alice")
+			root := createThreadComment(t, handler, issue.Key, map[string]any{"body": row.body}, "alice")
 			createThreadComment(t, handler, issue.Key, map[string]any{"body": "A reply.", "reply_to": root.ID}, "bob")
-			agent, _ := agentThread(t, handler, "btw", "An agent thread.", "An agent reply.")
-			// Store the leading mark and blank line byte for byte rather than letting a write's body
-			// normalization change them before the readers see them.
-			seedExec(t, database, "the comment's body", `update comments set body = $2 where id = $1::uuid`, root.ID, row.body)
-			seedExec(t, database, "the agent thread's body", `update messages set body = $2 where id = $1::uuid`, agent.ID, row.body)
+			agent, _ := agentThread(t, handler, "btw", row.body, "An agent reply.")
 			for nth := 1; nth <= 2; nth++ {
 				seedExec(t, database, "a comment", `
 					insert into comments (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, $4)
