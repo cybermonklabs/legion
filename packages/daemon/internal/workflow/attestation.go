@@ -433,15 +433,48 @@ func (e *Engine) sourceHead(ctx context.Context, tx pgx.Tx, s TaskScope, task, i
 	return input.PassedHead, nil
 }
 
+// failedInput matches id's failure by task's step at its run entry and join attempt.
+func failedInput(evidence []record.Attestation, task record.PlanTask, entry int64, id string) bool {
+	a, ok := evidenceOf(evidence, id, task.Task, task.Place.Position)
+	return ok && a.Verdict == "fail" && a.Entry == entry && a.Attempt == task.JoinAttempt
+}
+
 func failedInputs(stored *record.StoredPlan, task record.PlanTask, entry int64, evidence []record.Attestation) []string {
 	var failed []string
 	for _, id := range stored.AttestedInputs(task.Task, task.Place.Position) {
-		a, ok := evidenceOf(evidence, id, task.Task, task.Place.Position)
-		if ok && a.Verdict == "fail" && a.Entry == entry && a.Attempt == task.JoinAttempt {
+		if failedInput(evidence, task, entry, id) {
 			failed = append(failed, id)
 		}
 	}
 	return failed
+}
+
+// pendingFailure is the entry of s's step's run and the first input it failed whose report has not
+// been given (reportGivenSource), on evidence the caller read in this transaction. keep, where not
+// nil, excludes inputs before any report-given read. The callers need only one pending input, so
+// the read stops there rather than allocating or reading the rest of the pending reports.
+func (e *Engine) pendingFailure(ctx context.Context, tx pgx.Tx, s TaskScope, task record.PlanTask, evidence []record.Attestation, keep func(string) bool) (int64, string, error) {
+	run, err := e.entryRunOn(ctx, tx, s.issue, s.walk, s.walk.endingRole(s.workPhase()))
+	if err != nil {
+		return 0, "", err
+	}
+	entry := run.Entry.Entry
+	for _, id := range s.plan.AttestedInputs(task.Task, task.Place.Position) {
+		if keep != nil && !keep(id) {
+			continue
+		}
+		if !failedInput(evidence, task, entry, id) {
+			continue
+		}
+		given, err := e.store.Processed(ctx, tx, reportGivenSource, reportGivenKey(s.issue, task, entry, id))
+		if err != nil {
+			return 0, "", err
+		}
+		if !given {
+			return entry, id, nil
+		}
+	}
+	return entry, "", nil
 }
 
 // returnAttested gives each input that s's task, a task that attests its inputs and implements
@@ -463,18 +496,11 @@ func failedInputs(stored *record.StoredPlan, task record.PlanTask, entry int64, 
 //     ends at the return as R16 ends a step (openStaleRerun, endStaleRerun), and each failure it
 //     held shares this return's rework (shareHeld).
 //
-// Every other input, one that stands stopped, is left as it stands.
-func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, row record.PhaseRow) error {
-	evidence, err := e.store.Attestations(ctx, tx, s.issue.Key, s.issue.Generation)
-	if err != nil {
-		return err
-	}
+// Every other input, one that stands stopped, is left as it stands. entry and evidence are the
+// step's run entry and attestations its caller read in this transaction, before any return.
+func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, row record.PhaseRow, entry int64, evidence []record.Attestation) error {
 	task, _ := s.plan.TaskOf(s.walk.Task)
-	run, err := e.entryRunOn(ctx, tx, s.issue, s.walk, s.walk.endingRole(s.workPhase()))
-	if err != nil {
-		return err
-	}
-	failed := failedInputs(s.plan, task, run.Entry.Entry, evidence)
+	failed := failedInputs(s.plan, task, entry, evidence)
 	if len(failed) == 0 {
 		return fmt.Errorf("return inputs of task %s: the failure identifies no failed input", task.Task)
 	}
@@ -501,7 +527,7 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		if input.State == record.TaskDone || !ok {
 			continue
 		}
-		given := reportGivenKey(*current, task, run.Entry.Entry, id)
+		given := reportGivenKey(*current, task, entry, id)
 		a, _ := evidenceOf(evidence, id, task.Task, task.Place.Position)
 		if !stored.PassedOwnSteps(input) && !passedSinceReturn(input, step) {
 			if input.State.RunningOrHeld() && input.Place.Kind == record.PlaceStep && input.Place.Position <= step.Position {
@@ -831,14 +857,15 @@ type heldFailure struct {
 // (waitAttestation), read input at that head (readHeadOf) and failed it in the run of its step. A
 // failure no run holds is given at once, where it lands (returnAttested), so each such failure is
 // one a run again held. A run that does not select task attestation records no attestation, so it
-// holds none, and neither does an input with no joined head.
-func (e *Engine) heldFailures(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, input record.PlanTask) ([]heldFailure, error) {
+// holds none, and neither does an input with no joined head. The returned evidence is the snapshot
+// used to find the failures, so a caller that also needs it reads it only once.
+func (e *Engine) heldFailures(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, input record.PlanTask) ([]heldFailure, []record.Attestation, error) {
 	if !stored.TaskAttestations || input.JoinedHead == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
 	evidence, err := e.store.Attestations(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var held []heldFailure
 	for _, attester := range stored.Tasks {
@@ -848,27 +875,20 @@ func (e *Engine) heldFailures(ctx context.Context, tx pgx.Tx, issue record.Issue
 		}
 		as, _ := scopeOn(issue, stored, attester.Task)
 		role := as.walk.endingRole(as.workPhase())
-		run, err := e.entryRunOn(ctx, tx, issue, as.walk, role)
+		entry, pending, err := e.pendingFailure(ctx, tx, as, attester, evidence, func(id string) bool { return id == input.Task })
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		if !slices.Contains(failedInputs(stored, attester, run.Entry.Entry, evidence), input.Task) {
-			continue
-		}
-		given, err := e.store.Processed(ctx, tx, reportGivenSource, reportGivenKey(issue, attester, run.Entry.Entry, input.Task))
-		if err != nil {
-			return nil, err
-		}
-		if given {
+		if pending == "" {
 			continue
 		}
 		row, err := e.phaseRowOn(ctx, tx, issue, as.walk, role)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		held = append(held, heldFailure{attester: attester, entry: run.Entry.Entry, row: row})
+		held = append(held, heldFailure{attester: attester, entry: entry, row: row})
 	}
-	return held, nil
+	return held, evidence, nil
 }
 
 // heldReturnReports is what the return that the failure of s's task's own step makes carries of the
@@ -879,7 +899,7 @@ func (e *Engine) heldFailures(ctx context.Context, tx pgx.Tx, issue record.Issue
 // earliest step any of the reports names. It is "" where no failure was held.
 func (e *Engine) heldReturnReports(ctx context.Context, tx pgx.Tx, s TaskScope) (string, error) {
 	input, _ := s.plan.TaskOf(s.walk.Task)
-	held, err := e.heldFailures(ctx, tx, s.issue, s.plan, input)
+	held, _, err := e.heldFailures(ctx, tx, s.issue, s.plan, input)
 	if err != nil {
 		return "", err
 	}
@@ -930,12 +950,8 @@ func (e *Engine) returnHeldReports(ctx context.Context, tx pgx.Tx, s TaskScope, 
 	if !ok || !implements || !input.RerunsStale {
 		return false, nil
 	}
-	held, err := e.heldFailures(ctx, tx, s.issue, s.plan, input)
+	held, evidence, err := e.heldFailures(ctx, tx, s.issue, s.plan, input)
 	if err != nil || len(held) == 0 {
-		return false, err
-	}
-	evidence, err := e.store.Attestations(ctx, tx, s.issue.Key, s.issue.Generation)
-	if err != nil {
 		return false, err
 	}
 	rerun, reruns, err := e.openStaleRerun(ctx, tx, s, evidence)
@@ -956,12 +972,8 @@ func (e *Engine) returnHeldReports(ctx context.Context, tx pgx.Tx, s TaskScope, 
 		reruns = false
 	}
 	as, _ := scopeOn(s.issue, s.plan, first.attester.Task)
-	trigger := TriggerTesterFailed
-	if as.walk.placePhase() == phase.Reviewing {
-		trigger = TriggerReviewRejected
-	}
 	a, _ := evidenceOf(evidence, input.Task, first.attester.Task, first.attester.Place.Position)
-	if err := e.returnInput(ctx, tx, as, trigger, first.row, s, step, a, rerun, reruns, carried, own); err != nil {
+	if err := e.returnInput(ctx, tx, as, failTrigger(as.walk), first.row, s, step, a, rerun, reruns, carried, own); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -980,7 +992,7 @@ func (e *Engine) heldAtStop(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if !ok || !stored.TaskAttestations {
 		return "", nil
 	}
-	held, err := e.heldFailures(ctx, tx, issue, stored, input)
+	held, _, err := e.heldFailures(ctx, tx, issue, stored, input)
 	if err != nil || len(held) == 0 {
 		return "", err
 	}
@@ -1015,12 +1027,8 @@ func (e *Engine) shareHeld(ctx context.Context, tx pgx.Tx, issue record.Issue, r
 		return err
 	}
 	input, _ := stored.TaskOf(rerun.run.Ref.Place().Task)
-	held, err := e.heldFailures(ctx, tx, issue, stored, input)
+	held, evidence, err := e.heldFailures(ctx, tx, issue, stored, input)
 	if err != nil || len(held) == 0 {
-		return err
-	}
-	evidence, err := e.store.Attestations(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
 		return err
 	}
 	for _, h := range held {
@@ -1047,35 +1055,22 @@ func (e *Engine) returnHeld(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		}
 		s, _ := scopeOn(issue, stored, attester.Task)
 		role := s.walk.endingRole(s.workPhase())
-		run, err := e.entryRunOn(ctx, tx, issue, s.walk, role)
+		entry, pending, err := e.pendingFailure(ctx, tx, s, attester, evidence, func(id string) bool {
+			input, _ := stored.TaskOf(id)
+			return input.State != record.TaskDone && !input.RerunsStale && stored.PassedOwnSteps(input) && input.JoinedHead != "" &&
+				readHeadOf(attester, id) == input.JoinedHead
+		})
 		if err != nil {
 			return false, err
 		}
-		owed := false
-		for _, id := range failedInputs(stored, attester, run.Entry.Entry, evidence) {
-			input, _ := stored.TaskOf(id)
-			if input.State == record.TaskDone || input.RerunsStale || !stored.PassedOwnSteps(input) || input.JoinedHead == "" ||
-				readHeadOf(attester, id) != input.JoinedHead {
-				continue
-			}
-			given, err := e.store.Processed(ctx, tx, reportGivenSource, reportGivenKey(issue, attester, run.Entry.Entry, id))
-			if err != nil {
-				return false, err
-			}
-			owed = owed || !given
-		}
-		if !owed {
+		if pending == "" {
 			continue
 		}
 		row, err := e.phaseRowOn(ctx, tx, issue, s.walk, role)
 		if err != nil {
 			return false, err
 		}
-		trigger := TriggerTesterFailed
-		if s.walk.placePhase() == phase.Reviewing {
-			trigger = TriggerReviewRejected
-		}
-		if err := e.returnAttested(ctx, tx, s, trigger, row); err != nil {
+		if err := e.returnAttested(ctx, tx, s, failTrigger(s.walk), row, entry, evidence); err != nil {
 			return false, err
 		}
 		gave = true
@@ -1138,6 +1133,15 @@ func (e *Engine) waitAttestation(ctx context.Context, tx pgx.Tx, s *TaskScope, t
 	s.walk.Wait, s.walk.WaitSince = record.StepWaitAttestation, &since
 	_, err := e.putScope(ctx, tx, s)
 	return err
+}
+
+// failTrigger keeps a review's request for changes distinct from every other attestation failure,
+// including a deployment-defined role that runs as step.
+func failTrigger(w Walk) TriggerKind {
+	if w.placePhase() == phase.Reviewing {
+		return TriggerReviewRejected
+	}
+	return TriggerTesterFailed
 }
 
 func passTrigger(w Walk) TriggerKind {
@@ -1480,28 +1484,14 @@ func (e *Engine) settleAttestations(ctx context.Context, tx pgx.Tx, keys []strin
 				passedOnDone = len(done) > 0
 			}
 			if !stored.Implements(task.Task) && rejected && !passedOnDone {
-				run, err := e.entryRunOn(ctx, tx, s.issue, s.walk, role)
+				_, pending, err := e.pendingFailure(ctx, tx, s, task, evidence, func(id string) bool { return !taskIsDone(stored, id) })
 				if err != nil {
 					return err
-				}
-				waiting := false
-				for _, id := range failedInputs(stored, task, run.Entry.Entry, evidence) {
-					if taskIsDone(stored, id) {
-						continue
-					}
-					given, err := e.store.Processed(ctx, tx, reportGivenSource, reportGivenKey(*issue, task, run.Entry.Entry, id))
-					if err != nil {
-						return err
-					}
-					if !given {
-						waiting = true
-						break
-					}
 				}
 				// PassedOwnSteps permits readers beside a rerun, but an external
 				// failure it holds must stay at this gate until its return is given.
 				// Rejoining now would erase the report's entry and join attempt.
-				if waiting {
+				if pending != "" {
 					continue
 				}
 			}

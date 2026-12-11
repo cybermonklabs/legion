@@ -4090,7 +4090,15 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// A task with no implementation step returns only the inputs its report failed.
 	if w.TaskAttestations && returnsWork(trigger) && !s.plan.Implements(w.Task) &&
 		len(s.plan.AttestedInputs(w.Task, w.Place.Position)) > 0 {
-		return e.returnAttested(ctx, tx, s, trigger, handoff)
+		evidence, err := e.store.Attestations(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return err
+		}
+		run, err := e.entryRunOn(ctx, tx, issue, w, w.endingRole(s.workPhase()))
+		if err != nil {
+			return err
+		}
+		return e.returnAttested(ctx, tx, s, trigger, handoff, run.Entry.Entry, evidence)
 	}
 	row, stops, err := w.returnOf(issue.Key, at, trigger, target, row, snapshot)
 	if err != nil {
