@@ -21,14 +21,18 @@ name: CI job envoy-infra-go
 # runs its unit tests under the race detector and proves its quoted GCP test fixtures with one
 # head-only sample per TMPDIR forcing (space, single quote, question mark).
 # A pull request runs this job.
-# envoy-infra-go runs the live tests against nats-server and Postgres, a slow suite.
+# envoy-infra-go runs two Bazel units, each on a row of its own: the live tests against
+# nats-server and Postgres (envoy-infra-go/envoy-infra-go), a slow suite, and the native clock
+# build (envoy-infra-go/native-clock). A row runs for each unit the plan's bazel_units selects,
+# both rows when it selects both, and both when changes did not succeed.
 # Its `envoy_infra_go` output is held back on a pull request without the label lane:envoy_infra_go,
 # so it runs in the merge queue
 # (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 #
-# Each share job's last step reports ci-ok for its caller: on a merge-group run the job's own result
-# decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
-# ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
+# Each share job's last step, on each row of envoy-infra-go, reports ci-ok for its caller: on a
+# merge-group run the row's own result decides, it posts the failing ci-ok at once
+# (.github/actions/ci-ok-report), as every job of ci.yaml ends. `ci-ok-changes` carries
+# `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
     inputs:
@@ -55,10 +59,42 @@ env:
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
+  # One row for each Bazel unit the plan selects, read off bazel_units with the same presence
+  # terms the unit's own steps read: the live tests (envoy-infra-go/envoy-infra-go) and the native
+  # clock build (envoy-infra-go/native-clock). Both rows run when both units are selected, and
+  # when changes did not succeed, which runs every unit whole
+  # (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken). The
+  # `if:` skips the job where no unit is selected, so the matrix is never expanded empty; where a
+  # unit is selected, the matrix lists it, so no selected unit is left without a row. Each row
+  # runs the shared setup and only its own unit's steps, each gated on the row's unit and on that
+  # unit's presence, and ends with its own ci-ok report. GitHub makes the caller's result, which
+  # ci-ok reads, out of every row: a row that failed or was cancelled fails it
+  # (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller).
   envoy-infra-go:
-    name: envoy-infra-go-share
-    if: inputs.job == 'envoy-infra-go'
+    # The name reads the row's unit, so GitHub appends no matrix value to it: the live row keeps
+    # the name envoy-infra-go-share, and only the native row adds (native-clock).
+    name: ${{ matrix.unit == 'native-clock' && 'envoy-infra-go-share (native-clock)' || 'envoy-infra-go-share' }}
+    if: >-
+      inputs.job == 'envoy-infra-go' && (fromJSON(inputs.ci-ok-changes || '{}').result != 'success'
+      || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-go']['envoy-infra-go'] != null
+      || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-go']['native-clock'] != null)
     runs-on: ubuntu-24.04-arm
+    strategy:
+      # One row's failure leaves the other running, so each reports its own unit.
+      fail-fast: false
+      matrix:
+        # Both units where changes did not succeed; otherwise exactly the units bazel_units lists,
+        # live first. Where it lists neither, the expression is no list, which GitHub refuses; the
+        # job's `if:` keeps that case from reaching it.
+        unit: >-
+          ${{ (fromJSON(inputs.ci-ok-changes || '{}').result != 'success'
+          || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-go']['envoy-infra-go'] != null
+          && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-go']['native-clock'] != null)
+          && fromJSON('["envoy-infra-go", "native-clock"]')
+          || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-go']['envoy-infra-go'] != null
+          && fromJSON('["envoy-infra-go"]')
+          || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-go']['native-clock'] != null
+          && fromJSON('["native-clock"]') }}
     # The limit the job ran under while it also held envoy-infra-build's steps: the worst job
     # measured plus half again. With no go-envoy-infra entry, as after an eviction or for a pull
     # request whose module files main has not filled, everything compiles: that job took 996 s,
@@ -67,7 +103,7 @@ jobs:
     # ubuntu-24.04, whose entry was eleven days old and held no darwin objects. 1059 s and the
     # 206 s the race compile added at most come to 1265 s, about 21 minutes, and half again is
     # 1898 s, the 32 minutes here. No run has measured this half alone yet, so the limit stays
-    # the one it ran under.
+    # the one it ran under. Each row holds this limit on its own.
     timeout-minutes: 32
     env:
       JOB_TIMEOUT_MINUTES: 32 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -104,8 +140,9 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum') }}
           restore-keys: ${{ format('go-envoy-infra-{0}-{1}-', runner.os, runner.arch) }}
+      # The live row's steps: the images its tests start, the natslive filter and the live tests.
       - name: Pull the NATS and Postgres test container images
-        if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-go']['envoy-infra-go'] != null
+        if: matrix.unit == 'envoy-infra-go' && (fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-go']['envoy-infra-go'] != null)
         uses: ./.github/actions/pull-test-images
         with:
           consts: |
@@ -121,14 +158,14 @@ jobs:
       # under -race, so the filter comes from go-tagged-tests.sh at run time.
       - name: List the natslive-tagged tests to run
         id: tagged-tests
-        if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-go']['envoy-infra-go'] != null
+        if: matrix.unit == 'envoy-infra-go' && (fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-go']['envoy-infra-go'] != null)
         run: |
           f1=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/infra/core)
           f2=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/infra/seed)
           f3=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/infra/gcp)
           echo "filter=$f1,$f2,$f3" >> "$GITHUB_OUTPUT"
       - name: Live tests of envoy-infra against nats-server (natslive)
-        if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-go']['envoy-infra-go'] != null
+        if: matrix.unit == 'envoy-infra-go' && (fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-go']['envoy-infra-go'] != null)
         # why: .github/ci-notes/ci.md#the-envoy-infra-module-its-workspace-and-its-live-tests
         uses: ./.github/actions/bazel-test
         with:
@@ -137,11 +174,12 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-infra-go
           flags: --config=natslive --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1500 --test_env=TESTCONTAINERS_RYUK_DISABLED
-      # Keep native compilation serial with the live work above, with no infra-only test filter.
+      # The native row's steps, with no infra-only test filter: the native clock unit runs on a
+      # row of its own, beside the live row rather than after it.
       # why: .github/ci-notes/ci.md#the-native-clock-build-in-the-slow-infra-job
       - name: Bound native clock work by the remaining job budget
         id: native-clock-budget
-        if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-go']['native-clock'] != null
+        if: matrix.unit == 'native-clock' && (fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-go']['native-clock'] != null)
         run: |
           source .github/scripts/gh-read.sh
           if ! limit=$(_gh_read_deadline); then
@@ -162,7 +200,7 @@ jobs:
           fi
           printf 'deadline=%s\ntimeout=%s\n' "$deadline" "$timeout" >> "$GITHUB_OUTPUT"
       - name: Build the complete transformed clock closure
-        if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-go']['native-clock'] != null
+        if: matrix.unit == 'native-clock' && (fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-go']['native-clock'] != null)
         env:
           CARRY_NATIVE_CLOCK_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
           CARRY_NATIVE_CLOCK_DEADLINE: ${{ steps.native-clock-budget.outputs.deadline }}
