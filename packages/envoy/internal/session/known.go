@@ -1489,11 +1489,8 @@ func (s *KnownSessions) recordLastHeartbeat(ctx context.Context, sessionID strin
 		return nil
 	}
 	written, attempted, err := s.rewriteLastSeen(ctx, watcher, sessionID, func(stored int64) (int64, bool) {
-		return heartbeat, stored < heartbeat
-	}, nil)
-	if attempted && sent != nil {
-		sent.Inc()
-	}
+		return heartbeat, false
+	}, sent)
 	switch {
 	case err != nil:
 		return fmt.Errorf("session: write the last heartbeat %d of %s to its known-session record: %w", heartbeat, sessionID, err)
