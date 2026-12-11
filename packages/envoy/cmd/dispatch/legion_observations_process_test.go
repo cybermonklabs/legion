@@ -102,6 +102,31 @@ func TestLegionObservationsProcess(t *testing.T) {
 			t.Fatalf("subnanosecond lower bound: %v", err)
 		}
 	}
+	t.Run("v2-conditional-read", func(t *testing.T) {
+		path := "/api/v2/projects/HISA/legion/observations?" + primary.query().Encode()
+		first := process.send(t, http.MethodGet, path, "", asUser(dispatchTestLogin))
+		tag := first.header.Get("ETag")
+		if first.status != http.StatusOK || tag == "" {
+			t.Fatalf("GET %s: %s with ETag %q; want 200 with a nonempty ETag", path, first, tag)
+		}
+		if err := compareObservationHistoryPage(first.body, primaryItems[:1000], len(primaryItems), 1000, 0); err != nil {
+			t.Fatalf("conditional read's first page: %v", err)
+		}
+		header := asUser(dispatchTestLogin)
+		header.Set("If-None-Match", tag)
+		again := process.send(t, http.MethodGet, path, "", header)
+		proof.keepJSON(t, "v2-conditional-read.json", map[string]any{
+			"method": http.MethodGet, "path": path,
+			"first_status": first.status, "first_etag": tag, "first_body_bytes": len(first.body),
+			"if_none_match": header.Get("If-None-Match"), "status": again.status,
+			"etag": again.header.Get("ETag"), "body_bytes": len(again.body),
+		})
+		if again.status != http.StatusNotModified || len(again.body) != 0 || again.header.Get("ETag") != tag {
+			t.Fatalf("GET %s with If-None-Match %s: %s with ETag %q and %d body bytes; want 304 with the same tag and no body",
+				path, tag, again, again.header.Get("ETag"), len(again.body))
+		}
+		t.Logf("v2 conditional read: %d ETag %s; If-None-Match returned %d with %d body bytes", first.status, tag, again.status, len(again.body))
+	})
 	proof.expectationControls(t, primaryItems, population)
 	proof.contracts(t)
 	proof.plans(t, database, primary, separate, population)
@@ -636,12 +661,11 @@ func (proof *observationHistoryProof) contracts(t *testing.T) {
 		if err != nil {
 			t.Fatalf("decode the real %s first-page response: %v", version, err)
 		}
-		directory := "dispatch-openapi"
+		path := api.OpenAPIDocumentPath
 		if version == "v2" {
-			directory += "-v2"
+			path = api.OpenAPIV2DocumentPath
 		}
-		path := filepath.Join(root, "packages", "contracts", "schemas", directory+".json")
-		raw, err := openapifiles.Read(path)
+		raw, err := openapifiles.Read(filepath.Join(root, path))
 		if err != nil {
 			t.Fatalf("read generated %s entries; run the OpenAPI producer before this scenario: %v", version, err)
 		}
@@ -693,7 +717,7 @@ func (proof *observationHistoryProof) contracts(t *testing.T) {
 		}
 		compiler := jsonschema.NewCompiler()
 		compiler.DefaultDraft(jsonschema.Draft2020)
-		location := "https://example.test/" + directory + ".json"
+		location := "https://example.test/" + filepath.Base(path)
 		if err := compiler.AddResource(location, document); err != nil {
 			t.Fatal(err)
 		}

@@ -7570,6 +7570,7 @@ Each item below names a status and code, then its meaning.
   On `/api/v2` but the rows of the INFRA-979 tree and the test hooks, and on the `/api/v1` path of a decoded row served in both versions, a query value outside what its key takes, named with the key and what it takes: a value no `enum` lists, a boolean that is not `true` or `false`, a time that is not RFC 3339, an integer outside its bounds, a `sort` field the route does not sort by, a key given twice that takes one value;
   a `limit` outside the route's bounds (`INVALID_LIMIT`, naming the bound), or an `offset` that is no integer of 0 or more (`INVALID_OFFSET`).
   A delivery read of the INFRA-979 tree answers `400 INVALID_QUERY` at both versions only for a time its own handler cannot take: a `from`, `to` or `at` that is not RFC 3339, or a window that is empty or longer than 84 days.
+  The [Legion observation history](#legion-observation-history) route answers `400 INVALID_QUERY`, `400 INVALID_LIMIT` or `400 INVALID_OFFSET` at both versions for invalid windows or paging, using its own validation.
 
 - `400 POSITION_INVALID`
 
@@ -7956,6 +7957,8 @@ Without that variable it uses a test-owned temporary directory, removed at teard
 
 The independent population includes two projects with history, a third without history, 1005 rows tied at the primary lower bound, rows around each window boundary, raw JSON values, project-level rows, and keys absent from the issues table.
 Both aliases read every page and compare every item, total, limit and offset with that population.
+The `/api/v2` primary-window read must return a nonempty `ETag`; repeating it with `If-None-Match` must return `304` with the same tag and no body.
+The credential-free `v2-conditional-read.json` evidence records both statuses and tags, the `If-None-Match` value and both body sizes.
 The scenario also covers exact filters, separate and overlapping unions, submicrosecond bounds, empty windows, invalid queries and paging, authentication, retained history after daemon-setting removal, and a restart that finds a late insert before a prior offset.
 Deliberately wrong expected populations delete a tied boundary row, replace a null with zero, or add a foreign row; each must fail comparison for its own reason.
 A scratch `observations`/`next` schema must reject the actual `items` response.
