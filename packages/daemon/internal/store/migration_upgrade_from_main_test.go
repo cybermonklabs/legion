@@ -739,7 +739,7 @@ func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing
 					}
 				},
 				check: func(t *testing.T, store *Store) {
-					kept := rowsAsText(t, store, `select kind from outbox order by kind`)
+					kept := rowsAsText(t, store, `select kind from outbox order by kind collate "C"`)
 					if want := slices.Sorted(slices.Values(seeded)); !slices.Equal(kept, want) {
 						t.Errorf("rows after the upgrade = %v, want the pending rows %v", kept, want)
 					}
