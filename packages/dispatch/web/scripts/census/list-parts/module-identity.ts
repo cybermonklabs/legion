@@ -4,7 +4,10 @@ import ts from "typescript";
 import { fieldOf, literal, unwrapped } from "./syntax";
 import type { Signal } from "./table";
 
-export type Origin = { module: string; name: string };
+/** A binding's written module and the name it has there. `mutable` marks a binding whose chain
+ *  passes a `let` or `var`, or a binding element of one: the file can write such a name again,
+ *  so where it is read it may hold something other than what the chain reaches. */
+export type Origin = { module: string; name: string; mutable?: true };
 export interface ModuleContext {
   sources: Map<string, ts.SourceFile>;
   canonical: Set<string>;
@@ -31,6 +34,18 @@ function resolved(file: string, specifier: string): string {
   return moduleKey(
     specifier.startsWith(".") ? posix.join(posix.dirname(file), specifier) : specifier
   );
+}
+/** Whether the file can write a variable again: any variable but a `const` (a `let`, a `var`, a
+ *  catch clause's). */
+function writable(declaration: ts.VariableDeclaration): boolean {
+  return !(
+    ts.isVariableDeclarationList(declaration.parent) &&
+    (declaration.parent.flags & ts.NodeFlags.Const) !== 0
+  );
+}
+/** `found`, marked mutable where the chain to it passed a variable the file can write again. */
+function carried(found: Origin | undefined, mutable: boolean | undefined): Origin | undefined {
+  return found && mutable ? { ...found, mutable: true } : found;
 }
 /** Resolve syntax bindings, not local spellings. The checker supplies lexical identity (so a
  *  shadowed parameter is not its file's import); this reader follows only written module paths. */
@@ -120,7 +135,9 @@ export function moduleIdentity({ sources, canonical }: ModuleContext): ModuleIde
       const name = ts.isPropertyAccessExpression(input)
         ? input.name.text
         : literal(input.argumentExpression);
-      return owner?.name === "*" && name ? imported(owner.module, name, seen) : owner;
+      return owner?.name === "*" && name
+        ? carried(imported(owner.module, name, seen), owner.mutable)
+        : owner;
     }
     if (
       ts.isCallExpression(input) &&
@@ -161,7 +178,8 @@ export function moduleIdentity({ sources, canonical }: ModuleContext): ModuleIde
     ) {
       const specifier = literal(declaration.moduleReference.expression);
       if (specifier) return { module: moduleOf(declaration, specifier), name: "*" };
-    } else if (ts.isVariableDeclaration(declaration)) return origin(declaration.initializer, seen);
+    } else if (ts.isVariableDeclaration(declaration))
+      return carried(origin(declaration.initializer, seen), writable(declaration));
     else if (ts.isBindingElement(declaration) && ts.isObjectBindingPattern(declaration.parent)) {
       const owner = declaration.parent.parent;
       if (ts.isVariableDeclaration(owner)) {
@@ -172,7 +190,8 @@ export function moduleIdentity({ sources, canonical }: ModuleContext): ModuleIde
           key && ts.isComputedPropertyName(key)
             ? literal(key.expression)
             : fieldOf(key ?? declaration.name);
-        if (found?.name === "*" && name) return imported(found.module, name, seen);
+        if (found?.name === "*" && name)
+          return carried(imported(found.module, name, seen), found.mutable || writable(owner));
       }
     }
     return undefined;

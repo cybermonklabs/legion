@@ -1,7 +1,7 @@
 /** Status-word positions: each source of a part's words must stand where the rules accept it,
  *  and a hit names where a source stands otherwise. */
 import ts from "typescript";
-import { type ModuleIdentity, named } from "./module-identity";
+import { type ModuleIdentity, named, type Origin } from "./module-identity";
 import type { FaultSink } from "./reporting";
 import { fieldOf, intrinsic, normal, primitive, reference, unwrapped, walk } from "./syntax";
 import type { Part, Signal } from "./table";
@@ -112,6 +112,14 @@ function discarded(value: ts.Node): boolean {
     ts.isExpressionStatement(parent)
   );
 }
+/** Whether a name a variable statement declares is exported by that statement
+ *  (`export const name = …`). */
+function exportedByStatement(name: ts.Identifier): boolean {
+  return (
+    ts.isVariableDeclaration(name.parent) &&
+    (ts.getCombinedModifierFlags(name.parent) & ts.ModifierFlags.Export) !== 0
+  );
+}
 /** A short name for the place a value stands when `parent` holds it as `child`, where no other
  *  wording names it. */
 function placeName(parent: ts.Node, child: ts.Node): string {
@@ -153,7 +161,7 @@ function placeName(parent: ts.Node, child: ts.Node): string {
   if (ts.isShorthandPropertyAssignment(parent)) return `the default of ${parent.name.text}`;
   if (ts.isComputedPropertyName(parent)) return "a computed key";
   if (ts.isElementAccessExpression(parent)) return "an index";
-  if (ts.isExportAssignment(parent)) return "an export";
+  if (ts.isExportAssignment(parent) || ts.isExportSpecifier(parent)) return "an export";
   return "an expression";
 }
 
@@ -167,13 +175,19 @@ export function statusWordRules({
 }: StatusWordContext): StatusWordRules {
   const symbols = new Map<ts.Identifier, ts.Symbol | undefined>();
   /** The symbol `name` stands for: for a shorthand property (`{label}`), the variable it reads,
-   *  never the property. Looked up once per identifier. */
+   *  never the property; for the local name of an `export {name}` that names no module, the
+   *  local it exports, never the export. Looked up once per identifier. */
   const symbolOf = (name: ts.Identifier): ts.Symbol | undefined => {
     if (symbols.has(name)) return symbols.get(name);
+    const parent = name.parent;
     const found =
-      ts.isShorthandPropertyAssignment(name.parent) && name.parent.name === name
-        ? checker.getShorthandAssignmentValueSymbol(name.parent)
-        : checker.getSymbolAtLocation(name);
+      ts.isShorthandPropertyAssignment(parent) && parent.name === name
+        ? checker.getShorthandAssignmentValueSymbol(parent)
+        : ts.isExportSpecifier(parent) &&
+            !parent.parent.parent.moduleSpecifier &&
+            (parent.propertyName ?? parent.name) === name
+          ? checker.getExportSpecifierLocalTargetSymbol(parent)
+          : checker.getSymbolAtLocation(name);
     symbols.set(name, found);
     return found;
   };
@@ -208,10 +222,13 @@ export function statusWordRules({
     usesMemo.set(symbol, found);
     return found;
   };
-  /** The other places of its file that stand for the local name `name` declares. */
+  /** The other places of its file that stand for the local name `name` declares, excluding
+   *  references inside type queries (including qualified names): they consume no runtime value. */
   const references = (name: ts.Identifier): ts.Identifier[] => {
     const symbol = symbolOf(name);
-    return symbol ? uses(symbol).filter((use) => use !== name) : [];
+    return symbol
+      ? uses(symbol).filter((use) => use !== name && !ts.findAncestor(use, ts.isTypeQueryNode))
+      : [];
   };
   /** The first declaration of the symbol a name stands for. */
   const declarationOf = (name: ts.Identifier): ts.Declaration | undefined =>
@@ -238,12 +255,19 @@ export function statusWordRules({
       ? declaration.name
       : undefined;
   };
+  /** The origin of a JSX tag, for the positions that accept a value by the element the tag
+   *  names: none where the tag's binding passes a `let` or `var`, which the file can write
+   *  again, so that its element may draw something other than what the binding first held. */
+  const fixedOrigin = (tag: ts.JsxTagNameExpression): Origin | undefined => {
+    const binding = origin(tag);
+    return binding?.mutable ? undefined : binding;
+  };
   const tagParts = new Map<ts.JsxTagNameExpression, string | undefined>();
-  /** Whether a JSX tag is a component that resolves to one of `part`'s files: a canonical mark
-   *  of the part. */
+  /** Whether a JSX tag is a component that resolves to one of `part`'s files through no `let`
+   *  or `var` (`fixedOrigin`): a canonical mark of the part. */
   const canonical = (tag: ts.JsxTagNameExpression, part: string): boolean => {
     if (!tagParts.has(tag)) {
-      const binding = origin(tag);
+      const binding = fixedOrigin(tag);
       tagParts.set(tag, binding && owner.get(binding.module));
     }
     return tagParts.get(tag) === part;
@@ -269,12 +293,33 @@ export function statusWordRules({
         return true;
     return false;
   };
+  /** The name of the import an `export {name}` hands on, where the clause names no module, does
+   *  not rename and names an import (named, default or namespace): the clause reads as that
+   *  import does. A local the clause names is already a reference of the local (`symbolOf`). */
+  const exportedImport = (name: ts.Identifier): ts.Identifier | undefined => {
+    const specifier = name.parent;
+    if (
+      !ts.isExportSpecifier(specifier) ||
+      specifier.propertyName ||
+      specifier.parent.parent.moduleSpecifier
+    )
+      return undefined;
+    const declaration = checker.getExportSpecifierLocalTargetSymbol(specifier)?.declarations?.[0];
+    return declaration &&
+      (ts.isImportSpecifier(declaration) ||
+        ts.isImportClause(declaration) ||
+        ts.isNamespaceImport(declaration))
+      ? declaration.name
+      : undefined;
+  };
   /** The positions of one part's words (`positions`), and the words of a hit. */
   const positions = (words: Signal[], part: string) => {
     /** Whether a node is a source of the words: a reference, outside imports, type queries and
-     *  the names declarations give, that resolves to one of the words' functions. A field read is
-     *  the reference, not its name. */
+     *  the names declarations give, that resolves to one of the words' functions; an
+     *  `export {name}` of an import resolves as the import does (`exportedImport`). A field read
+     *  is the reference, not its name. */
     const wordSource = (node: ts.Node): boolean => {
+      let read = node;
       if (ts.isIdentifier(node)) {
         const parent = node.parent;
         if (
@@ -292,9 +337,10 @@ export function statusWordRules({
           (ts.isBindingElement(parent) && parent.propertyName === node)
         )
           return false;
+        read = exportedImport(node) ?? node;
       } else if (!ts.isPropertyAccessExpression(node) && !ts.isElementAccessExpression(node))
         return false;
-      const binding = origin(node);
+      const binding = origin(read);
       return binding !== undefined && named(words, binding);
     };
     /** Whether `node` is the whole value of an attribute or spread attribute, or a whole child,
@@ -348,15 +394,20 @@ export function statusWordRules({
         )
       );
     };
+    const resolvedConsts = new Map<ts.VariableDeclaration, boolean>();
     /** Whether a value handed at an element is one this rule resolves locally, which holds no
      *  function and no object: a primitive literal, a template whose parts are such values, the
      *  result of an arithmetic operator, a comparison, `in` or `instanceof`, a call of one of the
-     *  words' functions (a string), or a `const` name whose value is such. */
-    const resolved = (node: ts.Expression, seen = new Set<ts.Node>()): boolean => {
+     *  words' functions (a string), or a `const` name whose value is such. Each `const` is read
+     *  once and its answer kept (`resolvedConsts`), so a name read twice resolves both times; a
+     *  name met again while its own initializer is read is a cycle, which resolves nothing. Every
+     *  answer is the conjunction of its parts, so one that met a cycle is false wherever it is
+     *  asked. */
+    const resolved = (node: ts.Expression): boolean => {
       const inner = unwrapped(node);
       if (primitive(inner)) return true;
       if (ts.isTemplateExpression(inner))
-        return inner.templateSpans.every((span) => resolved(span.expression, seen));
+        return inner.templateSpans.every((span) => resolved(span.expression));
       if (ts.isBinaryExpression(inner))
         return (
           arithmeticOperators.has(inner.operatorToken.kind) ||
@@ -364,20 +415,26 @@ export function statusWordRules({
         );
       if (ts.isCallExpression(inner)) return wordSource(unwrapped(inner.expression));
       const declaration = ts.isIdentifier(inner) ? constOf(inner) : undefined;
-      if (!declaration?.initializer || seen.has(declaration)) return false;
-      seen.add(declaration);
-      return resolved(declaration.initializer, seen);
+      if (!declaration?.initializer) return false;
+      const known = resolvedConsts.get(declaration);
+      if (known !== undefined) return known;
+      // False while its initializer is read: a name met again on that path is a cycle.
+      resolvedConsts.set(declaration, false);
+      const answer = resolved(declaration.initializer);
+      resolvedConsts.set(declaration, answer);
+      return answer;
     };
-    /** Whether `node` is the whole value of a prop of an element of an imported component at which
-     *  every other prop and every child is `resolved`: a words function there is the component's
-     *  choice-label callback. A spread, a function, JSX, a call result, a field read or any other
-     *  value there could carry a function or an object of the file, through which the component
-     *  could hand the callback, or a label it makes with it, back to the file's code. */
+    /** Whether `node` is the whole value of a prop of an element of an imported component
+     *  (`fixedOrigin`) at which every other prop and every child is `resolved`: a words function
+     *  there is the component's choice-label callback. A spread, a function, JSX, a call result,
+     *  a field read or any other value there could carry a function or an object of the file,
+     *  through which the component could hand the callback, or a label it makes with it, back to
+     *  the file's code. */
     const choiceLabel = (node: ts.Node): boolean => {
       const attribute = attributeOf(node);
       if (!attribute) return false;
       const element = attribute.parent.parent;
-      if (intrinsic(element.tagName.getText()) || origin(element.tagName) === undefined)
+      if (intrinsic(element.tagName.getText()) || fixedOrigin(element.tagName) === undefined)
         return false;
       for (const property of element.attributes.properties) {
         if (property === attribute) continue;
@@ -398,26 +455,28 @@ export function statusWordRules({
       );
     };
     /** Whether `node` is the whole child or the whole value of a prop of an element inside the
-     *  subtree of an element of the part's mark (`owned`), intrinsic or of an imported component,
-     *  that is handed no function of the file (`plainElement`): the drawing is the mark's, and
-     *  across the module boundary the component can hand the value back only to a function
-     *  handed at that element, of which there is none. */
+     *  subtree of an element of the part's mark (`owned`), intrinsic or of an imported component
+     *  (`fixedOrigin`), that is handed no function of the file (`plainElement`): the drawing is
+     *  the mark's, and across the module boundary the component can hand the value back only to
+     *  a function handed at that element, of which there is none. */
     const subtreeSink = (node: ts.Node): boolean => {
       const element = childOf(node)?.openingElement ?? attributeOf(node)?.parent.parent;
       if (!element || !owned(element, part)) return false;
       if (intrinsic(element.tagName.getText())) return true;
-      return origin(element.tagName) !== undefined && plainElement(element);
+      return fixedOrigin(element.tagName) !== undefined && plainElement(element);
     };
-    /** Whether `value` is the whole initializer of a `const` simple name whose every reference
-     *  stands where `acceptedAt` accepts it; a name met again while its references are read adds
-     *  no consumer. */
+    /** Whether `value` is the whole initializer of a `const` simple name the file does not
+     *  export whose every reference stands where `acceptedAt` accepts it; a name met again while
+     *  its references are read adds no consumer. Modules this rule does not read take an exported
+     *  name: an `export` on its statement refuses it here, and its `export {name}` or `export
+     *  default name` is a reference that no position accepts. */
     const constAccepted = (
       value: ts.Node,
       seen: Set<ts.Node>,
       acceptedAt: (node: ts.Node, seen: Set<ts.Node>) => boolean
     ): boolean => {
       const name = constHolding(value);
-      if (!name) return false;
+      if (!name || exportedByStatement(name)) return false;
       if (seen.has(name)) return true;
       seen.add(name);
       return references(name).every((use) => acceptedAt(use, seen));
@@ -461,7 +520,8 @@ export function statusWordRules({
      *  branches, transparent fragments, and the elements, spreads and property values of object
      *  and array literals, to the first other parent; from a callee on to its call's value; and
      *  through a `const` whose whole initializer it is, to the first reference that is not
-     *  accepted. */
+     *  accepted, or, where its statement exports it and every reference is accepted, to that
+     *  export. */
     const where = (file: string, source: ts.Node): string => {
       const seen = new Set<ts.Node>();
       const at = (node: ts.Node): string =>
@@ -533,6 +593,8 @@ export function statusWordRules({
           const accepted = called ? valueAccepted : functionAccepted;
           const use = references(name).find((reference) => !accepted(reference, new Set()));
           if (use) return placed(use, called);
+          if (exportedByStatement(name))
+            return `in the exported const ${name.text} at ${at(parent)}`;
         }
         if (ts.isJsxElement(parent)) return `drawn in <${parent.openingElement.tagName.getText()}>`;
         if (ts.isJsxExpression(parent)) {

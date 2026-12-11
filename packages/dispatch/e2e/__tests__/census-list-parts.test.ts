@@ -3293,6 +3293,70 @@ const cases: {
     source:
       'import {StatusPill} from "../../components/list/status"; import {statusLabel} from "../project/board-model"; export function Head({status}: {status: string}) { const words = statusLabel(status); return <StatusPill>{words}</StatusPill>; }',
   },
+  // Modules the status-word rule does not read take an exported const, so each form of its export
+  // refuses the words it holds, even where every reference of it in the file stands accepted.
+  ...[
+    ["a renaming export clause", "export {w as todoWord};"],
+    ["a default export", "export default w;"],
+  ].map(([form, exported]) => ({
+    name: `status words a const holds that ${form} names fail`,
+    file: "features/consumer/Consumer.tsx",
+    source: `import {statusLabel} from "../project/board-model"; const w = statusLabel("todo"); ${exported}`,
+    hits: ["outside-the-set status"],
+    outputHas:
+      "outside-the-set status: status words in an export at features/consumer/Consumer.tsx:3",
+  })),
+  {
+    name: "status words an exported const holds fail where its one reference is drawn in the status mark",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export const todoWord = statusLabel("todo"); export const Head = () => <StatusPill>{todoWord}</StatusPill>;',
+    hits: ["outside-the-set status"],
+    outputHas:
+      "outside-the-set status: status words in the exported const todoWord at features/consumer/Consumer.tsx:3",
+  },
+  // A tag held in a `let` can be written again, so its element is no imported component a
+  // choice-label callback may stand at; the same tag held in a `const` is one.
+  {
+    name: "a choice-label function at a let-held imported component that is reassigned to a local one fails",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import type {ElementType} from "react"; import {MultiSelect} from "../../components/MultiSelect"; import {statusText} from "../project/board-model"; function Local({optionLabel}: {optionLabel: (status: string) => string}) { return <span>{optionLabel("todo")}</span>; } export function StatusPick({plain}: {plain: boolean}) { let Pick: ElementType = MultiSelect; if (plain) Pick = Local; return <Pick label="Status" optionLabel={statusText} />; }',
+    hits: ["outside-the-set status"],
+    outputHas: "outside-the-set status: status words through an unread render of <Pick>",
+  },
+  {
+    name: "a choice-label function at a const-held imported component passes",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {MultiSelect} from "../../components/MultiSelect"; import {statusText} from "../project/board-model"; export function StatusPick() { const Pick = MultiSelect; return <Pick label="Status" optionLabel={statusText} />; }',
+  },
+  {
+    name: "a choice-label function beside two const aliases of one const in a template passes",
+    file: "features/consumer/Consumer.tsx",
+    source: `import {MultiSelect} from "../../components/MultiSelect"; import {statusText} from "../project/board-model"; const noun = "status"; const first = noun; const second = noun; export function Pick() { return <MultiSelect label={\`\${first} \${second}\`} optionLabel={statusText} />; }`,
+  },
+  {
+    name: "a choice-label function beside a template that reads one const twice and a const holding a function fails",
+    file: "features/consumer/Consumer.tsx",
+    source: `import {MultiSelect} from "../../components/MultiSelect"; import {statusText} from "../project/board-model"; const noun = "status"; const verb = () => "Pick"; export function Pick() { return <MultiSelect label={\`\${noun} \${verb} \${noun}\`} optionLabel={statusText} />; }`,
+    hits: ["outside-the-set status"],
+    outputHas: "outside-the-set status: status words through an unread render of <MultiSelect>",
+  },
+  {
+    name: "a words const with only a qualified type query and a status mark use passes",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export function Head({status}: {status: string}) { const words = statusLabel(status); type Width = typeof words.length; return <StatusPill>{words}</StatusPill>; }',
+  },
+  {
+    name: "a words const with a type query and a private span use fails",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export function Head({status}: {status: string}) { const words = statusLabel(status); type Label = typeof words; return <><StatusPill>{words}</StatusPill><span>{words}</span></>; }',
+    hits: ["outside-the-set status"],
+    outputHas: "outside-the-set status: status words drawn in <span>",
+  },
 ];
 for (const row of cases)
   test(

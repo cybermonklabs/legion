@@ -10,10 +10,11 @@
  *  In an inventory member held to a part whose drawing names `words` (the status mark), each
  *  source of that part's words must stand in an accepted position. A source is a reference,
  *  outside imports, type queries and the names declarations give, that resolves to one of the
- *  words' functions: each call of one, and each such function not called. A field read off a
- *  source is that source, not a second one. Every other source is one outside-the-set hit on
- *  its own line. A call of a source is judged where its value stands, a source not called where
- *  the reference stands, each up to parentheses. The accepted positions, and why each hands no
+ *  words' functions: each call of one, and each such function not called. An `export {name}`
+ *  that hands on an imported words function is such a reference. A field read off a source is
+ *  that source, not a second one. Every other source is one outside-the-set hit on its own
+ *  line. A call of a source is judged where its value stands, a source not called where the
+ *  reference stands, each up to parentheses. The accepted positions, and why each hands no
  *  words on:
  *  1. the whole value or child of an element of the part's mark: the mark's element is a module
  *     of the part, and its values are the mark's wherever it hands them on;
@@ -40,9 +41,12 @@
  *     JSX, a call result, a field read or any other value at that element could carry one, so
  *     there the callback is a hit; an element whose other props are read by hand and carry none
  *     back takes an exact exception, with its reason;
- *  6. the whole initializer of a `const` simple name every reference of which stands in an
- *     accepted position, recursively: a `const` cannot be written again, so its value reaches
- *     only where its references stand;
+ *  6. the whole initializer of a `const` simple name that the file does not export (by an
+ *     `export` on its statement, `export {name}` or `export default name`), every reference of
+ *     which stands in an accepted position, recursively. References in TypeScript type queries
+ *     are ignored because they consume no runtime value. A `const` cannot be written again, so
+ *     its value reaches only where its references stand, and an exported const is read by
+ *     modules this rule does not read;
  *  7. a direct operand of `==`, `===`, `!=` or `!==`: the result is a boolean;
  *  8. a direct operand of `<`, `<=`, `>` or `>=`: the result is a boolean;
  *  9. a direct operand of `in`: the result is a boolean;
@@ -52,6 +56,9 @@
  *  13. the operand of `void`: the result is undefined;
  *  14. a whole expression statement: the result is discarded.
  *  A call of a source stands accepted in positions 1-4 and 6-14, a source not called in 3-14.
+ *  Positions 1, 4 and 5 hold only for a tag whose binding passes through no `let` or `var`,
+ *  nor a binding element of one: such a name can be written again, so its element may draw
+ *  something else.
  *  A hit names where its source stands. From the source the climb passes parentheses, `as`,
  *  `satisfies` and non-null, template and concatenation pieces, conditional and logical
  *  branches, transparent fragments, and the elements, spreads and property values of object and
@@ -62,7 +69,9 @@
  *  component is `through an unread render of <Name>`; an argument of a call, `new` or tagged
  *  template, or the receiver of a called method, is `through an unread call of <callee>`; any
  *  other place is `in <the place> at <file>:<line>`: an assignment, a return, a `let`
- *  initializer, a literal a name holds (`in a literal in the initializer of box`), and so on.
+ *  initializer, an export, a literal a name holds (`in a literal in the initializer of box`),
+ *  an exported `const` whose references are all accepted (`in the exported const todoWord`),
+ *  and so on.
  *  It judges each source where it stands and reads no flow: no parameter, return, run, field,
  *  write or class is followed. So a value that leaves the accepted positions is a hit even where
  *  it would never be drawn (a field of a literal beside the field drawn, an argument of a
