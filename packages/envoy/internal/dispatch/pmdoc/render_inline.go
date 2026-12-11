@@ -26,6 +26,9 @@ type inlineContext struct {
 	// paragraph reports whether the run is a paragraph's text, each line of which the browser
 	// editor's reading refuses where it reads as a directive (paragraphDirectiveReason).
 	paragraph bool
+	// asIs reports whether a text of the run starts or ends with U+000B or U+0085 (endsAsIs), where
+	// orderMarks keeps a mark open across it (acrossAsIs); inlineWithEscapes sets it.
+	asIs bool
 }
 
 // setextInline writes a setext heading's children, each line of which may open a block.
@@ -482,7 +485,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			var common int
 			var flankFirst bool
 			for {
-				next, following = orderMarks(active, spelledMarks(n, escapePipes, bareHere, spelling), nodes, index, escapePipes, wwwBare, spelling)
+				next, following = orderMarks(active, spelledMarks(n, escapePipes, bareHere, spelling), nodes, index, escapePipes, wwwBare, spelling, context.asIs)
 				common = sharedMarks(active, next)
 				marksFrom := r.b.Len()
 				for i := len(active) - 1; i >= common; i-- {
@@ -551,7 +554,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				position.atLineStart, position.atTextStart, position.afterMarker = false, false, false
 				continue
 			}
-			flankLast, joins := flanksLast(nodes, index, next, following, escapePipes, wwwBare, spelling, true)
+			flankLast, joins := flanksLast(nodes, index, next, following, escapePipes, wwwBare, spelling, true, context.asIs)
 			if joins {
 				joinedAt = index
 			}
@@ -561,6 +564,8 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			if containsMark(next, "link") {
 				label = r.labelBrackets
 			}
+			// A spelling that writes every letter beside a run as a reference writes none beside a run
+			// with U+0085 beyond it, and a text of one character stands beside a run on each side.
 			text := escapeContext{
 				footnoteLabels: r.footnoteLabels,
 				tableCell:      escapePipes,
@@ -572,8 +577,8 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				marked:         len(next) > 0,
 				opener:         adjacentDelimiter(next[common:]),
 				closer:         adjacentDelimiter(next[sharedMarks(next, following):]),
-				flankFirst:     flankFirst,
-				flankLast:      flankLast,
+				flankFirst:     flankFirst && !r.asIsBeyondRuns(nodes, index, next, following, first.flankingAll || spelling.flankingAll),
+				flankLast:      flankLast && !r.asIsBeyondRuns(nodes, index, next, following, first.flankingAll || spelling.flankingAll),
 				cuts:           cuts,
 				segment:        textSegment,
 			}

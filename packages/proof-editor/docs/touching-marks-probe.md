@@ -27,7 +27,7 @@ The shapes are:
 
 The kinds are S\* and S\_ (strong held with `*` or `_`), E\* and E\_ (emphasis likewise) and D (strikethrough).
 The junction characters are the list `C` in the script.
-The random shapes draw from a copy of CPython's `random.Random(8766)`, so the trees are the ones the counts below were measured over.
+The random shapes draw from a copy of CPython's `random.Random(8766)`, so separate runs produce the same trees.
 
 `bun scripts/touching-marks-probe/gen-trees.ts <out>/trees.json`, run in `packages/proof-editor`, prints `24058`, and the file it writes has this sha256:
 
@@ -35,7 +35,7 @@ The random shapes draw from a copy of CPython's `random.Random(8766)`, so the tr
 848ee0ddbbabf9f5fbeb0cdfb54070344f5f5c4dd5f24e51d980395adc86854d
 ```
 
-A file with another sum holds other trees, and its counts do not compare with the ones below.
+A file with another sum holds other trees, so its counts cannot be compared tree for tree with this inventory.
 
 ## A scratch copy
 
@@ -125,35 +125,3 @@ The exceptions:
 - For the live and headless writers only, a reading whose one difference is a U+0020 at a mark's start or end that the reading leaves outside the mark, where Milkdown's serializer puts it.
   Go's writer keeps each mark's exact range.
 
-## Counts measured over all 24,058 trees
-
-These are the counts `compare.ts` prints with the writers of this commit (label `head`) and of `main`, and both readers of this commit.
-Each count cell is the number of trees that read back wrong, with the count that leaves out the trees holding U+000B or U+0085 in parentheses.
-"Fixed" counts the trees that read back wrong at `main` and read back at this commit, and "regressed" the reverse.
-
-| Writer and reader | This commit | `main` | Fixed | Regressed |
-| --- | --- | --- | --- | --- |
-| Go's writer, engine | 2860 (0) | 10402 (6797) | 7542 | 0 |
-| Go's writer, Go | 4012 (0) | 9136 (4778) | 5125 | 1 |
-| headless, engine | 2657 (0) | 11721 (7661) | 9064 | 0 |
-| headless, Go | 4795 (0) | 11916 (6773) | 7121 | 0 |
-| live, engine | 2657 (0) | 18844 (13742) | 16187 | 0 |
-| live, Go | 4795 (0) | 18689 (13181) | 13894 | 0 |
-
-At this commit every tree without U+000B or U+0085 reads back from every writer in both readers.
-The one regression, `F 5378` from Go's writer read by Go, holds U+0085.
-
-The check fails at this commit: `bun compare.ts <out> head main` exits 1.
-6,192 writings read back wrong outside the exceptions, each of them a tree holding U+000B or U+0085 that the first exception refuses.
-No tree reads back in both readers at `main` and not at this commit.
-
-| Writer and reader | With U+000B or U+0085: excused | refused |
-| --- | --- | --- |
-| Go's writer, engine | 2068 | 792 |
-| Go's writer, Go | 3100 | 912 |
-| headless, engine | 1863 | 794 |
-| headless, Go | 3345 | 1450 |
-| live, engine | 1863 | 794 |
-| live, Go | 3345 | 1450 |
-
-`F 5378` is one of them: Go's reader reads every writer's Markdown of it with its strikethrough cut short before the U+0085 and the rest of that strikethrough's delimiters as text, so a mark changes its range rather than being lost.

@@ -86,7 +86,7 @@ import (
 // run holds no space it can be cut at, the first writing is kept.
 func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlineContext) {
 	// A mark whose delimiter run cannot open or close beside U+000B or U+0085 is written as none.
-	nodes = withoutRunsBesideAsIs(nodes)
+	nodes, context.asIs = withoutRunsBesideAsIs(nodes)
 	from := r.b.Len()
 	fused := r.writeInlineRun(nodes, prefix, context, runSpelling{})
 	needs := runNeedsOf(nodes, context, fused, r.misflanked(from))
@@ -470,14 +470,17 @@ func finalResorts(needs runNeeds, nested bool) []runSpelling {
 // text shares with the one before and opens them again inside its new ones (reopening). following
 // is ordered with next as the marks written open before it, so next is ordered first, and each
 // order moves a code span's mark innermost itself (codeInnermost), since the ordering after it
-// reads its result that way.
-func orderMarks(active, next []Mark, nodes []*Node, index int, escapePipes, wwwBare bool, spelling runSpelling) ([]Mark, []Mark) {
+// reads its result that way. In a run with U+000B or U+0085 at a text's edge (asIs), each order
+// keeps a mark open across it (acrossAsIs).
+func orderMarks(active, next []Mark, nodes []*Node, index int, escapePipes, wwwBare bool, spelling runSpelling, asIs bool) ([]Mark, []Mark) {
 	var following []Mark
 	if index+1 < len(nodes) {
 		following = spelledMarks(nodes[index+1], escapePipes, wwwBare, spelling)
 	}
-	switch spelling.order {
-	case marksKeptOpen:
+	switch {
+	case asIs:
+		return acrossAsIs(active, next, following, nodes, index, escapePipes, wwwBare, spelling)
+	case spelling.order == marksKeptOpen:
 		next = keepingOpen(active, next, following)
 		if index+1 < len(nodes) {
 			var after []Mark
@@ -486,12 +489,12 @@ func orderMarks(active, next []Mark, nodes []*Node, index int, escapePipes, wwwB
 			}
 			following = keepingOpen(next, following, after)
 		}
-	case marksByReach:
+	case spelling.order == marksByReach:
 		next = byReach(active, next, nodes, index, escapePipes, wwwBare, spelling)
 		if index+1 < len(nodes) {
 			following = byReach(next, following, nodes, index+1, escapePipes, wwwBare, spelling)
 		}
-	case marksReopened:
+	case spelling.order == marksReopened:
 		next = reopening(active, next)
 		following = reopening(next, following)
 	}
@@ -891,14 +894,15 @@ const syntaxEdge = '['
 // one character alone, which the writer writes as a reference for the run beyond it
 // (loneReferenceAfter), counts as the punctuation it is written as, though that run is judged
 // only once this text is written; that counts only in a spelling that flanks the run or for a last
-// character outside ASCII, which is no more than every other spelling would write.
-func flanksLast(nodes []*Node, index int, next, following []Mark, escapePipes, wwwBare bool, spelling runSpelling, ahead bool) (flank, joins bool) {
+// character outside ASCII, which is no more than every other spelling would write. asIs is
+// orderMarks'.
+func flanksLast(nodes []*Node, index int, next, following []Mark, escapePipes, wwwBare bool, spelling runSpelling, ahead, asIs bool) (flank, joins bool) {
 	if index+1 >= len(nodes) || nodes[index+1].Type != "text" {
 		// No text follows to open a run, join one or stand alone.
 		return spelling.flankingAll && delimiterRunAfter(nodes, index, next, following) && flanksOutside(true, lastRune(nodes[index].Text)), false
 	}
 	last := lastRune(nodes[index].Text)
-	lone := ahead && (spelling.flanking || last >= utf8.RuneSelf) && loneReferenceAfter(nodes, index, next, escapePipes, wwwBare, spelling)
+	lone := ahead && (spelling.flanking || last >= utf8.RuneSelf) && loneReferenceAfter(nodes, index, next, escapePipes, wwwBare, spelling, asIs)
 	opensRun := opensBeforePunctuation(nodes, index, next, following, lone)
 	beforeRun := spelling.flanking && opensRun || spelling.flankingAll && delimiterRunAfter(nodes, index, next, following)
 	flank = (beforeRun || opensRun) && flanksOutside(beforeRun, last) && !apartAsIs(firstAfterDelimiters(nodes, index, next, following))
@@ -914,7 +918,7 @@ func flanksLast(nodes []*Node, index int, next, following []Mark, escapePipes, w
 // loneReferenceAfter reports whether the text after nodes[index], written under next, holds one
 // character alone that the writer writes as a reference for the run after it (flanksLast), so
 // that the run between the two stands beside punctuation as written.
-func loneReferenceAfter(nodes []*Node, index int, next []Mark, escapePipes, wwwBare bool, spelling runSpelling) bool {
+func loneReferenceAfter(nodes []*Node, index int, next []Mark, escapePipes, wwwBare bool, spelling runSpelling, asIs bool) bool {
 	if index+1 >= len(nodes) || nodes[index+1].Type != "text" {
 		return false
 	}
@@ -922,8 +926,8 @@ func loneReferenceAfter(nodes []*Node, index int, next []Mark, escapePipes, wwwB
 	if char := firstRune(text); utf8.RuneLen(char) != len(text) || !flanksAsReference(char) {
 		return false
 	}
-	lone, following := orderMarks(next, spelledMarks(nodes[index+1], escapePipes, wwwBare, spelling), nodes, index+1, escapePipes, wwwBare, spelling)
-	flank, _ := flanksLast(nodes, index+1, lone, following, escapePipes, wwwBare, spelling, false)
+	lone, following := orderMarks(next, spelledMarks(nodes[index+1], escapePipes, wwwBare, spelling), nodes, index+1, escapePipes, wwwBare, spelling, asIs)
+	flank, _ := flanksLast(nodes, index+1, lone, following, escapePipes, wwwBare, spelling, false, asIs)
 	return flank
 }
 

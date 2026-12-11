@@ -42,7 +42,12 @@ import (
 // U+0085, which it writes as they are: where the mark's first or last character is one, which
 // goldmark takes for whitespace, or where U+0085, a letter to the browser editor's engine, stands
 // right outside it beside a character inside it that the engine opens or closes no run beside,
-// with no other mark's run and no link's syntax written between (withoutRunsBesideAsIs).
+// with no other mark's run and no link's syntax written between (withoutRunsBesideAsIs). It keeps
+// open a strong, emphasis or strikethrough mark that goes on across U+000B or U+0085 at the joint
+// of two texts, rather than closing it and opening it again beside the character (keptAcrossAsIs),
+// and, in a final resort that writes every letter beside a run as its reference, writes the
+// character of a text that holds one alone as it is where either run beside it has U+0085 beyond
+// it (asIsBeyondRuns).
 //
 // Version 9 writes a lone carriage return in code, raw HTML and front matter as a line feed, where
 // every reader of stored text reads it as a line ending.

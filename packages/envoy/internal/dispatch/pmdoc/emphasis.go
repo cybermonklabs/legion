@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/yuin/goldmark/ast"
 	extensionast "github.com/yuin/goldmark/extension/ast"
@@ -209,10 +210,33 @@ func referenceDecodesBack(char rune) bool {
 // closes right before it, or opens right after it, for the engine only where the character on the
 // run's other side is no punctuation, and for goldmark wherever that character is no whitespace,
 // so the writer writes that character as it is there, never as a reference (writeInlineNodes'
-// flankFirst and flankLast, flanksJoinedRun): a reference would cost the engine the run, and
-// gains goldmark nothing.
+// flankFirst and flankLast, flanksJoinedRun, asIsBeyondRuns): a reference would cost the engine
+// the run, and gains goldmark nothing.
 func apartAsIs(char rune) bool {
 	return classifiedApart(char) && !referenceDecodesBack(char)
+}
+
+// asIsBeyondRuns reports whether, in a spelling that writes every letter beside a delimiter run as
+// a reference (flankingAll), the text nodes[index], written under next before the text after it,
+// written under following, holds one character alone and U+0085 (apartAsIs) stands on the far side
+// of a run right beside it: right before the runs the markdown written so far ends in
+// (beforeEndingRun), or right after the runs written after the text (delimiterRunAfter,
+// firstAfterDelimiters). Such a spelling writes no reference beside a run with U+0085 beyond it,
+// and a text of one character stands beside the run on each side of it: its reference, written
+// for the one run, costs the engine the other where that one has U+0085 beyond it, which no
+// read-back shows, since the readers a run is read back under classify as goldmark does
+// (readsBackUnder). So such a spelling writes that character as it is wherever this holds. Every
+// other spelling writes such a reference only where the flanking rules ask for it on that one side
+// (flanksOutside, flanksJoinedRun), whose run, with no U+0085 beyond it, needs it to open or close:
+// there the reference keeps that run and costs the engine the one beside U+0085.
+func (r *renderer) asIsBeyondRuns(nodes []*Node, index int, next, following []Mark, flankingAll bool) bool {
+	if !flankingAll || utf8.RuneLen(firstRune(nodes[index].Text)) != len(nodes[index].Text) {
+		return false
+	}
+	if before, ends := r.beforeEndingRun(); ends && apartAsIs(before) {
+		return true
+	}
+	return delimiterRunAfter(nodes, index, next, following) && apartAsIs(firstAfterDelimiters(nodes, index, next, following))
 }
 
 // asIsAround reports whether a character no reference both readers decode stands for
@@ -243,15 +267,16 @@ func asIsAround(nodes []*Node, left, right int) bool {
 // closes every mark, ends it. The marks goldmark cannot open or close (goldmarkHoldsRun) go first,
 // so that the engine's verdict (engineHoldsRun) counts only the runs the writer still writes. Each
 // condition reads a U+000B or U+0085 at the edge of a text, so a textblock with none there is
-// returned as it is after one look at each node (endsAsIs).
-func withoutRunsBesideAsIs(nodes []*Node) []*Node {
+// returned as it is after one look at each node (endsAsIs), which the second result reports: only
+// a run with one there is ordered across it (acrossAsIs).
+func withoutRunsBesideAsIs(nodes []*Node) ([]*Node, bool) {
 	if !slices.ContainsFunc(nodes, endsAsIs) {
-		return nodes
+		return nodes, false
 	}
 	kept, goldmarkDropped := withoutRunsFailing(nodes, goldmarkHoldsRun)
 	kept, engineDropped := withoutRunsFailing(kept, engineHoldsRun)
 	if !goldmarkDropped && !engineDropped {
-		return nodes
+		return nodes, true
 	}
 	joined := kept[:1]
 	for _, node := range kept[1:] {
@@ -262,7 +287,80 @@ func withoutRunsBesideAsIs(nodes []*Node) []*Node {
 		}
 		joined = append(joined, node)
 	}
-	return joined
+	return joined, true
+}
+
+// acrossAsIs is orderMarks' next and following, the marks of the text nodes[index] and of the text
+// after it, in a run with U+000B or U+0085 at a text's edge: each ordered as spelling orders it,
+// next first, then kept open across such a joint (keptAcrossAsIs), and following ordered with next
+// so kept as the marks written open before it. following comes in as the next text's marks as
+// written.
+func acrossAsIs(active, next, following []Mark, nodes []*Node, index int, escapePipes, wwwBare bool, spelling runSpelling) ([]Mark, []Mark) {
+	next, _ = orderMarks(active, next, nodes, index, escapePipes, wwwBare, spelling, false)
+	next = keptAcrossAsIs(active, next, nodes, index, escapePipes, wwwBare, spelling)
+	if index+1 >= len(nodes) {
+		return next, nil
+	}
+	following, _ = orderMarks(next, following, nodes, index+1, escapePipes, wwwBare, spelling, false)
+	return next, keptAcrossAsIs(next, following, nodes, index+1, escapePipes, wwwBare, spelling)
+}
+
+// keptAcrossAsIs is marks, the marks the text nodes[index] is written under as its spelling orders
+// them after active, the marks written open before it, ordered so that no strong, emphasis or
+// strikethrough mark is closed and opened again where U+000B or U+0085 stands at the joint of two
+// texts (asIsJoint). The writer writes either character as it is, so each run it closes and opens
+// again there that stands right beside it opens or closes nothing for goldmark, which takes both
+// for whitespace: it reads those runs as text and splits a mark that withoutRunsBesideAsIs keeps
+// as one mark written whole. So at such a joint before this text, the longest run of active from
+// the outermost whose every mark it carries stays open, as far as its last mark written with a
+// delimiter run, since a link or code span closed and opened again there writes its syntax and no
+// run (goldmarkHoldsRun); and at such a joint after it, the marks the text after it carries come
+// first, where one of them is written with a delimiter run, so that each stays open around the
+// marks that close there, each group in its order and a code span's mark innermost
+// (codeInnermost). A strong over `b` and a strikethrough, then U+0085 struck, then both over `c`,
+// is so written `~~**b**` U+0085 `**c**~~`, not `**~~b~~**~~` U+0085 `~~**~~c~~**`. Each joint is
+// judged by the characters at the two texts' edges alone, so a run with neither character there
+// is ordered as its spelling orders it.
+func keptAcrossAsIs(active, marks []Mark, nodes []*Node, index int, escapePipes, wwwBare bool, spelling runSpelling) []Mark {
+	before, after := asIsJoint(nodes, index-1), asIsJoint(nodes, index)
+	if !before && !after {
+		return marks
+	}
+	kept := 0
+	if before {
+		kept = sharedOpenMarks(active, marks)
+		for kept > 0 && markDelimiter(active[kept-1]) == 0 {
+			kept--
+		}
+	}
+	var later []Mark
+	if after {
+		later = spelledMarks(nodes[index+1], escapePipes, wwwBare, spelling)
+	}
+	if !slices.ContainsFunc(marks, func(mark Mark) bool { return markDelimiter(mark) != 0 && containsSameMark(later, mark) }) {
+		if kept == 0 {
+			return marks
+		}
+		later = nil
+	}
+	ordered := append(make([]Mark, 0, len(marks)), active[:kept]...)
+	for _, carried := range []bool{true, false} {
+		for _, mark := range marks {
+			if !containsSameMark(active[:kept], mark) && containsSameMark(later, mark) == carried {
+				ordered = append(ordered, mark)
+			}
+		}
+	}
+	return codeInnermost(ordered)
+}
+
+// asIsJoint reports whether U+000B or U+0085 (whitespaceAsIs) stands at the joint of the texts
+// nodes[left] and nodes[left+1], as the last character of the one or the first of the other outside
+// a code span (runSideChar), where the delimiter runs the writer writes between them stand beside
+// it. The writer closes every mark before any other node, and past either end.
+func asIsJoint(nodes []*Node, left int) bool {
+	return left >= 0 && left+1 < len(nodes) && nodes[left].Type == "text" && nodes[left+1].Type == "text" &&
+		(whitespaceAsIs(runSideChar(nodes, left, lastRune)) || whitespaceAsIs(runSideChar(nodes, left+1, firstRune)))
 }
 
 // delimitedMarks are the marks written with a delimiter run.
