@@ -637,7 +637,7 @@ function slashEdit(
  * popover takes one behaviour child, and that is the directive the session's own commands need,
  * so a mode row is this override's alone: it drops the `/name` the person typed and one space
  * after it, exactly as an action's `removeOnExecute` would, leaves whatever they had written
- * around it, and leaves the caret where the removed token began. Where
+ * around it, and leaves the caret at the end of the box, as the composer's own write does. Where
  * the browser makes no edit, the composer's text is written instead, the same splice noted as an
  * edit of the box's own (`replaceInTextareaOrNote`), which the box's history takes as one step.
  */
@@ -676,7 +676,8 @@ function SlashPicks({
           );
         }
         const resume = text[end] === " " ? end + 1 : end;
-        const settled = { end: offset, start: offset };
+        const last = text.length - (resume - offset);
+        const settled = { end: last, start: last };
         const edit = replaceInTextareaOrNote(box, offset, resume, "", settled, slashEdit);
         if (edit === "refused") return true;
         if (edit === "unavailable") {

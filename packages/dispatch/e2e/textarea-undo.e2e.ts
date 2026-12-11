@@ -1049,8 +1049,9 @@ async function withoutExecCommand(page: Page): Promise<() => Promise<void>> {
 }
 
 for (const command of ["native edit", "unavailable command"] as const) {
-  // A mode pick removes its token and one space, leaving the caret at the token's start even
-  // with text on both sides. Only the pick is claimed as one undo step, not the preceding typing.
+  // A mode pick removes its token and one space and leaves the caret at the end of the box, as the
+  // composer's own write does at `main`, also with text on both sides of the token. The pick alone
+  // is one undo step: its undo puts back the token and the caret after it, and its redo the end.
   // Native textarea editing and undo, including the host write when execCommand is unavailable.
   // SLOW(>=2s): opens the live composer, types around a mode trigger, then picks, undoes and redoes.
   test(`agent live composer: a mode pick between words undoes and redoes its caret through ${command} @webkit @firefox`, async ({
@@ -1084,9 +1085,9 @@ for (const command of ["native edit", "unavailable command"] as const) {
       }
       expect(readings).toEqual([
         at("hello /bt tail", 9),
-        at("hello tail", 6),
+        at("hello tail", 10),
         at("hello /bt tail", 9),
-        at("hello tail", 6),
+        at("hello tail", 10),
       ]);
     } finally {
       await restore();

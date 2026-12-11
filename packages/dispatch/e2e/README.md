@@ -837,7 +837,7 @@ Native textarea editing and undo: the tagged rows of `textarea-undo`, in which e
 They cover a typed run and what ends one, a pick, a list Tab over a selection, a quote, an attachment's reference, two boxes of one draft, a write of the whole draft, and a page that changes between two keys: a list, a refusal line, a reference, a read mark, a turn, or a read that folds, hides or moves a node.
 The undo of a pick, a list Tab, a quote into an already drawn box or an attachment's reference puts back the text and the selection the box held just before it.
 The redo of a pick with text after it, and of a list Tab, puts back the selection the step left, in its direction.
-A delivery-mode pick between words leaves the caret where its removed token began; undo and redo restore the pre-pick and post-pick carets, including when the native edit command is unavailable.
+A delivery-mode pick between words leaves the caret at the end of the box, as at `main`; undo puts back the token and the caret after it, and redo the end of the box, also when the native edit command is unavailable.
 After a write of the whole draft, such as Clear Other on an answer an undo had already emptied, neither undo nor redo changes the box.
 The row where a quote opens the box checks restored text only.
 A row that claims a typed run as one undo step times each input of its keys by the key's own event (`inputClock`) and plays again, on a newly seeded page or after a deletion of the box's text, until each input of the run came within 500 ms of the one before: `withinRunPause` plays at most three times, and `typeAcrossUpdate` tries at most five times.
@@ -1109,7 +1109,7 @@ Native textarea editing and undo: the tagged rows of `textarea-undo`, in which e
 They cover a typed run and what ends one, a pick, a list Tab over a selection, a quote, an attachment's reference, two boxes of one draft, a write of the whole draft, and a page that changes between two keys: a list, a refusal line, a reference, a read mark, a turn, or a read that folds, hides or moves a node.
 The undo of a pick, a list Tab, a quote into an already drawn box or an attachment's reference puts back the text and the selection the box held just before it.
 The redo of a pick with text after it, and of a list Tab, puts back the selection the step left, in its direction.
-A delivery-mode pick between words leaves the caret where its removed token began; undo and redo restore the pre-pick and post-pick carets, including when the native edit command is unavailable.
+A delivery-mode pick between words leaves the caret at the end of the box, as at `main`; undo puts back the token and the caret after it, and redo the end of the box, also when the native edit command is unavailable.
 After a write of the whole draft, such as Clear Other on an answer an undo had already emptied, neither undo nor redo changes the box.
 The row where a quote opens the box checks restored text only.
 A row that claims a typed run as one undo step times each input of its keys by the key's own event (`inputClock`) and plays again, on a newly seeded page or after a deletion of the box's text, until each input of the run came within 500 ms of the one before: `withinRunPause` plays at most three times, and `typeAcrossUpdate` tries at most five times.
