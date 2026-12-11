@@ -1,7 +1,6 @@
 package cistore
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/contracts/contractstest"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -618,7 +618,7 @@ func fillChecks(t *testing.T, s *Store, h head, from, room int) int {
 }
 
 // warnings returns the JSON lines logs holds whose message is msg.
-func warnings(logs *bytes.Buffer, msg string) []map[string]any {
+func warnings(logs *logtest.Buffer, msg string) []map[string]any {
 	var lines []map[string]any
 	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
 		var entry map[string]any
@@ -630,7 +630,7 @@ func warnings(logs *bytes.Buffer, msg string) []map[string]any {
 }
 
 // assertWarning fails unless logs holds exactly one WARN line msg naming h and each of fields.
-func assertWarning(t *testing.T, logs *bytes.Buffer, msg string, h head, fields map[string]any) {
+func assertWarning(t *testing.T, logs *logtest.Buffer, msg string, h head, fields map[string]any) {
 	t.Helper()
 	lines := warnings(logs, msg)
 	if len(lines) != 1 {
@@ -661,7 +661,7 @@ func TestAStatusPastTheRecordBoundLeavesTheChecksSettling(t *testing.T) {
 		conn, cleanup := connectNATS(t)
 		defer cleanup()
 		s := openStore(t, conn)
-		var logs bytes.Buffer
+		var logs logtest.Buffer
 		s.logger = logging.NewWithWriter("test", &logs)
 		pub := &recPub{}
 		h := statusHead
@@ -699,7 +699,7 @@ func TestAStatusPastTheRecordBoundLeavesTheChecksSettling(t *testing.T) {
 		conn, cleanup := connectNATS(t)
 		defer cleanup()
 		s := openStore(t, conn)
-		var logs bytes.Buffer
+		var logs logtest.Buffer
 		s.logger = logging.NewWithWriter("test", &logs)
 		pub := &recPub{}
 		h := statusHead
@@ -739,7 +739,7 @@ func TestAStatusPastTheRecordBoundLeavesTheChecksSettling(t *testing.T) {
 		// The store stands on a fake (onStandingFake), so no caller's record wait ends while the
 		// write the batch queues behind is held.
 		onStandingFake(s)
-		var logs bytes.Buffer
+		var logs logtest.Buffer
 		s.logger = logging.NewWithWriter("test", &logs)
 		h := statusHead
 		if err := recordBigCheck(s, h, 0); err != nil {
@@ -784,7 +784,7 @@ func TestAStatusPastTheRecordBoundLeavesTheChecksSettling(t *testing.T) {
 		// The store stands on a fake (onStandingFake), so no caller's record wait ends while the
 		// write the batch queues behind is held.
 		onStandingFake(s)
-		var logs bytes.Buffer
+		var logs logtest.Buffer
 		s.logger = logging.NewWithWriter("test", &logs)
 		h := statusHead
 		if err := recordBigCheck(s, h, 0); err != nil {

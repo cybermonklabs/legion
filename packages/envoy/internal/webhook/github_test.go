@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/contracts/contractstest"
 	"github.com/sjawhar/envoy/internal/contracts/fixturetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"log"
@@ -383,7 +384,7 @@ func TestGitHubHandler(t *testing.T) {
 // may on a redelivery. An envelope refused as too large never will, so it is logged as a refusal
 // and pages no one, while a publish that failed still logs the failure.
 func TestAPublishRefusedAsTooLargeIsNotLoggedAsAFailure(t *testing.T) {
-	var logged bytes.Buffer
+	var logged capturedLog
 	previous := log.Writer()
 	log.SetOutput(&logged)
 	t.Cleanup(func() { log.SetOutput(previous) })
@@ -417,7 +418,7 @@ func TestAPublishRefusedAsTooLargeIsNotLoggedAsAFailure(t *testing.T) {
 // `redelivery <delivery>: …`, which no alarm counts, while the answer stays the same. Another
 // delivery that fails the same way logs the counted line again.
 func TestARedeliveredGitHubFailureLogsTheCountedLineOnce(t *testing.T) {
-	var logged bytes.Buffer
+	var logged capturedLog
 	previous, flags := log.Writer(), log.Flags()
 	log.SetOutput(&logged)
 	log.SetFlags(log.LstdFlags)
@@ -536,7 +537,7 @@ func TestAnOverLongGitHubDeliveryIsNeverRememberedAsAFailure(t *testing.T) {
 	})
 
 	t.Run("the handler answers it as today and counts both failures", func(t *testing.T) {
-		var logged bytes.Buffer
+		var logged logtest.Buffer
 		previous, flags := log.Writer(), log.Flags()
 		log.SetOutput(&logged)
 		log.SetFlags(log.LstdFlags)
@@ -588,7 +589,7 @@ func TestADeliveryToAFullStreamIsAnswered503(t *testing.T) {
 		t.Fatalf("read the full stream: %v", err)
 	}
 
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	previous := log.Writer()
 	log.SetOutput(&logged)
 	t.Cleanup(func() { log.SetOutput(previous) })
@@ -653,7 +654,7 @@ func TestAGitHubDeliveryTheFullStreamRefusedIsStoredOnARedeliveryOnceTheStreamHa
 
 	bustest.FillStream(t, client)
 
-	var logged bytes.Buffer
+	var logged capturedLog
 	previous, flags := log.Writer(), log.Flags()
 	log.SetOutput(&logged)
 	log.SetFlags(log.LstdFlags)

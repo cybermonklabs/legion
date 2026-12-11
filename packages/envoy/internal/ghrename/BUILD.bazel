@@ -29,5 +29,6 @@ go_test(
         "//packages/envoy/internal/contracts/contractstest",
         "//packages/envoy/internal/contracts/fixturetest",
         "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/logtest",
     ],
 )
