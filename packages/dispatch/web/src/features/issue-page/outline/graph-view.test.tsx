@@ -174,10 +174,25 @@ describe("Graph's rows over the canonical answer", () => {
     for (const [id, rows] of model.placements) {
       for (const row of rows) expect(row.node).toBe(required(source.nodes.get(id)));
     }
-    const kinds = new Set([...model.placements.values()].flatMap((rows) => rows.map((row) => row.kind)));
+    const kinds = new Set(
+      [...model.placements.values()].flatMap((rows) => rows.map((row) => row.kind))
+    );
     for (const kind of [
-      "ask", "callout", "check", "comment", "constraint", "decision", "issue", "lens",
-      "lens_block", "message", "plan_task", "reading", "requirement", "result", "risk",
+      "ask",
+      "callout",
+      "check",
+      "comment",
+      "constraint",
+      "decision",
+      "issue",
+      "lens",
+      "lens_block",
+      "message",
+      "plan_task",
+      "reading",
+      "requirement",
+      "result",
+      "risk",
     ] as const) {
       expect(kinds.has(kind), `no ${kind} row`).toBe(true);
     }
@@ -214,8 +229,13 @@ describe("Graph's rows over the canonical answer", () => {
   test("GV-01: the memo the server marks is surface data and no row; any other callout is a whole row", () => {
     const page = read(GRAPH);
     // The capture is of an unconverted issue, whose answer marks no memo: unmarked, it is a row.
-    expect(projectGraphView(projectOutline([page], "graph")).placements.has("WIRE-1/spec#memo")).toBe(true);
-    const memo = { ...required(page.nodes.find((one) => one.id === "WIRE-1/spec#memo")), memo: true };
+    expect(
+      projectGraphView(projectOutline([page], "graph")).placements.has("WIRE-1/spec#memo")
+    ).toBe(true);
+    const memo = {
+      ...required(page.nodes.find((one) => one.id === "WIRE-1/spec#memo")),
+      memo: true,
+    };
     const marked = { ...page, nodes: page.nodes.map((one) => (one.id === memo.id ? memo : one)) };
     const model = projectGraphView(projectOutline([marked], "graph"));
     expect(model.memo).toBe(memo);
@@ -277,8 +297,11 @@ describe("Graph's rows over the canonical answer", () => {
     const overtaken = rowsOf(projectGraphView(captured), R2)[0];
     expect(overtaken?.node.state).toBe("overtaken");
     expect(overtaken?.node.text).toContain("Second requirement.");
-    expect(resolveNodeMarks(required(overtaken).node.state, required(overtaken).node.visibility)
-      .map((mark) => mark.word)).toEqual(["Overtaken"]);
+    expect(
+      resolveNodeMarks(required(overtaken).node.state, required(overtaken).node.visibility).map(
+        (mark) => mark.word
+      )
+    ).toEqual(["Overtaken"]);
     expect(projectGraphView(captured).firstFocusNodeId).not.toBe(R2);
     const addressed = projectGraphView(captured, { addressedNodeId: R2 });
     expect([addressed.addressedNodeId, addressed.firstFocusNodeId]).toEqual([R2, R2]);
@@ -301,12 +324,15 @@ describe("Graph's rows over the canonical answer", () => {
       expect([landing.addressedNodeId, landing.firstFocusNodeId]).toEqual([named, named]);
     }
     // With no open question the first row that is not overtaken takes the first focus.
-    expect(projectGraphView(graph([
-      node("a", "comment", ISSUE, { state: "overtaken" }),
-      node("b", "comment", ISSUE),
-    ])).firstFocusNodeId).toBe("b");
-    expect(projectGraphView(graph([node("a", "comment", ISSUE, { state: "overtaken" })]))
-      .firstFocusNodeId).toBeUndefined();
+    expect(
+      projectGraphView(
+        graph([node("a", "comment", ISSUE, { state: "overtaken" }), node("b", "comment", ISSUE)])
+      ).firstFocusNodeId
+    ).toBe("b");
+    expect(
+      projectGraphView(graph([node("a", "comment", ISSUE, { state: "overtaken" })]))
+        .firstFocusNodeId
+    ).toBeUndefined();
   });
 
   test("an address of a restating decision lands on the question it restates, and a block's address resolves by its document", () => {
@@ -317,16 +343,21 @@ describe("Graph's rows over the canonical answer", () => {
     expect(model.addressedNodeId).toBe(ask);
     expect(resolveGraphAddress(source, { id: ask, kind: "item" })).toBe(ask);
     expect(resolveGraphAddress(source, { id: "no-such-item", kind: "item" })).toBeUndefined();
-    expect(resolveGraphAddress(source, { document: "spec", id: "d1", kind: "block" })).toBe("WIRE-1/spec#d1");
-    expect(resolveGraphAddress(source, { document: "plan-md", id: "d1", kind: "block" })).toBeUndefined();
+    expect(resolveGraphAddress(source, { document: "spec", id: "d1", kind: "block" })).toBe(
+      "WIRE-1/spec#d1"
+    );
+    expect(
+      resolveGraphAddress(source, { document: "plan-md", id: "d1", kind: "block" })
+    ).toBeUndefined();
   });
 
   test("NS-14, NS-15: a reserved node is a row for its author and nothing at all for another reader", () => {
     const own = projectGraphView(projectOutline([read(AUTHOR_VISIBLE)], "graph"));
     const reserved = required(rowsOf(own, "WIRE-1/spec#not-memo")[0]);
     expect(reserved.node.visibility).toBe("author");
-    expect(resolveNodeMarks(reserved.node.state, reserved.node.visibility).map((mark) => mark.word))
-      .toEqual(["Only you"]);
+    expect(
+      resolveNodeMarks(reserved.node.state, reserved.node.visibility).map((mark) => mark.word)
+    ).toEqual(["Only you"]);
     const other = projectGraphView(projectOutline([read(AUTHOR_HIDDEN)], "graph"));
     expect(other.placements.has("WIRE-1/spec#not-memo")).toBe(false);
   });
@@ -355,32 +386,55 @@ describe("Graph's rows over the canonical answer", () => {
       "WIRE-1/verification-md#p1",
     ]);
     expect(serving("WIRE-1/spec#s1")).toEqual([]);
-    expect(serving("WIRE-1/spec#s2").map((row) => row.nodeId)).toEqual(["WIRE-1/verification-md#l1"]);
+    expect(serving("WIRE-1/spec#s2").map((row) => row.nodeId)).toEqual([
+      "WIRE-1/verification-md#l1",
+    ]);
     expect(isProposedServingActive({ state: "settled" })).toBe(true);
   });
 
   test("a node's children are drawn 50 at a time with the exact remaining count, and no row under a reader's fold", () => {
     const wide = Array.from({ length: 60 }, (_, at) => node(`reply-${at}`, "comment", "post"));
-    const source = graph([node("post", "comment", ISSUE), ...wide, node("under", "comment", "reply-0")]);
+    const source = graph([
+      node("post", "comment", ISSUE),
+      ...wide,
+      node("under", "comment", "reply-0"),
+    ]);
     const model = projectGraphView(source);
     const drawn = visibleGraphRows(model, { folds: createReaderFolds(), shown: new Map() });
     expect(drawn.filter((entry) => entry.kind === "row")).toHaveLength(52);
-    expect(drawn.at(-1)).toEqual({ kind: "more", level: 2, pageKey: "post", remaining: 10, shown: 50 });
+    expect(drawn.at(-1)).toEqual({
+      kind: "more",
+      level: 2,
+      pageKey: "post",
+      remaining: 10,
+      shown: 50,
+    });
     // A named node is drawn with every sibling before it.
     const named = visibleGraphRows(projectGraphView(source, { addressedNodeId: "reply-54" }), {
       folds: createReaderFolds(),
       revealNodeId: "reply-54",
       shown: new Map(),
     });
-    expect(named.at(-1)).toEqual({ kind: "more", level: 2, pageKey: "post", remaining: 5, shown: 55 });
-    const next = visibleGraphRows(model, { folds: createReaderFolds(), shown: new Map([["post", 100]]) });
+    expect(named.at(-1)).toEqual({
+      kind: "more",
+      level: 2,
+      pageKey: "post",
+      remaining: 5,
+      shown: 55,
+    });
+    const next = visibleGraphRows(model, {
+      folds: createReaderFolds(),
+      shown: new Map([["post", 100]]),
+    });
     expect(next.every((entry) => entry.kind === "row")).toBe(true);
     expect(next).toHaveLength(62);
     const folded = visibleGraphRows(model, {
       folds: foldNode(createReaderFolds(), "post"),
       shown: new Map(),
     });
-    expect(folded.map((entry) => (entry.kind === "row" ? entry.row.nodeId : entry.kind))).toEqual(["post"]);
+    expect(folded.map((entry) => (entry.kind === "row" ? entry.row.nodeId : entry.kind))).toEqual([
+      "post",
+    ]);
   });
 });
 
@@ -405,15 +459,21 @@ describe("the settle of a proposed node", () => {
       const refusal = settleRefusal(new ApiError(status, { code, error: "refused" }));
       expect([refusal.status, refusal.code, refusal.sentence]).toEqual([status, code, sentence]);
     }
-    expect(settleRefusal(new Error("the send was stopped")).sentence).toBe("Could not settle this.");
+    expect(settleRefusal(new Error("the send was stopped")).sentence).toBe(
+      "Could not settle this."
+    );
     expect(new Set(Object.values(SETTLE_REFUSAL_SENTENCES)).size).toBe(4);
   });
 
   test("the write is one POST of the node's store address as one path segment", async () => {
     expect(nodeStoreAddress({ id: R1, kind: "block" })).toBe(R1);
-    expect(nodeStoreAddress({ id: `lens/${LENS_ON_SPEC}#f1`, kind: "lens_block" })).toBe(`lens/${LENS_ON_SPEC}#f1`);
+    expect(nodeStoreAddress({ id: `lens/${LENS_ON_SPEC}#f1`, kind: "lens_block" })).toBe(
+      `lens/${LENS_ON_SPEC}#f1`
+    );
     expect(nodeStoreAddress({ id: APPROVAL, kind: "ask" })).toBe(`ask/${APPROVAL}`);
-    expect(nodeStoreAddress({ id: CONSTRAINT, kind: "constraint" })).toBe(`constraint/${CONSTRAINT}`);
+    expect(nodeStoreAddress({ id: CONSTRAINT, kind: "constraint" })).toBe(
+      `constraint/${CONSTRAINT}`
+    );
     const request = settleRequest(ISSUE, R1);
     expect(request.method).toBe("POST");
     expect(request.path).toBe(`/api/v1/issues/${ISSUE}/nodes/${encodeURIComponent(R1)}/settle`);
@@ -430,7 +490,9 @@ describe("the settle of a proposed node", () => {
       Promise.reject(new ApiError(500, { code: "INJECTED_SETTLE_FAILURE", error: "Injected." }));
     await expect(settleNode(ISSUE, R1, bounds, failing)).rejects.toBeInstanceOf(SettleFailedError);
     const refused = new ApiError(409, { code: "NODE_GONE", error: "gone" });
-    await expect(settleNode(ISSUE, R1, bounds, () => Promise.reject(refused))).rejects.toBe(refused);
+    await expect(settleNode(ISSUE, R1, bounds, () => Promise.reject(refused))).rejects.toBe(
+      refused
+    );
   });
 
   test("idle, settling, then settled or refused: a second press while the write is out changes nothing", () => {
@@ -445,10 +507,21 @@ describe("the settle of a proposed node", () => {
     expect(beginSettle(settled, R1)).toBe(settled);
     // The read answers the node at another state: it may be settled again once proposed again.
     expect(forgetSettled(settled, () => true)).toBe(settled);
-    expect(settlePhase(forgetSettled(settled, () => false), R1)).toBe("idle");
-    const refused = settleRefused(settling, R1, new ApiError(403, { code: "SETTLE_NOT_PERMITTED" }));
+    expect(
+      settlePhase(
+        forgetSettled(settled, () => false),
+        R1
+      )
+    ).toBe("idle");
+    const refused = settleRefused(
+      settling,
+      R1,
+      new ApiError(403, { code: "SETTLE_NOT_PERMITTED" })
+    );
     const held = refused.get(R1);
-    expect(held?.phase === "refused" ? held.refusal.sentence : undefined).toBe("You may not settle this.");
+    expect(held?.phase === "refused" ? held.refusal.sentence : undefined).toBe(
+      "You may not settle this."
+    );
     expect(maySettle(refused, R1)).toBe(true);
     // The reader's next act takes the sentence away, and leaves a write that is out alone.
     expect(settlePhase(clearSettleRefusals(refused), R1)).toBe("idle");
@@ -572,7 +645,10 @@ const CHECK = "WIRE-1/verification-md#k1";
 function everyKind(): OutlineSource {
   return graph(
     [
-      node("WIRE-1/spec#memo", "callout", ISSUE, { memo: true, text: "The memo's three sentences." }),
+      node("WIRE-1/spec#memo", "callout", ISSUE, {
+        memo: true,
+        text: "The memo's three sentences.",
+      }),
       node("WIRE-1/spec#note", "callout", ISSUE, { text: "A note that is not the memo." }),
       node(POST, "comment", ISSUE, { text: "A post on the issue." }),
       node(STATEMENT, "requirement", POST, { text: "A statement the post produced." }),
@@ -603,10 +679,20 @@ describe("Graph as drawn", () => {
       expect(memo.textContent).toBe("The memo's three sentences.");
       expect(rowsDrawn(view, "WIRE-1/spec#memo")).toEqual([]);
       const note = rowDrawn(view, "WIRE-1/spec#note");
-      expect(note.querySelector("[data-node-words]")?.textContent).toBe("A note that is not the memo.");
+      expect(note.querySelector("[data-node-words]")?.textContent).toBe(
+        "A note that is not the memo."
+      );
       expect(note.parentElement?.getAttribute("data-node-renderer")).toBe("callout-row");
       // Every kind Conversation leaves out is a row here, each one whole and unfolded.
-      for (const id of ["result-1", "WIRE-1/plan-md#t1", "constraint-1", "lens-1", "risk-1", "WIRE-1/spec#s2", "WIRE-2"]) {
+      for (const id of [
+        "result-1",
+        "WIRE-1/plan-md#t1",
+        "constraint-1",
+        "lens-1",
+        "risk-1",
+        "WIRE-1/spec#s2",
+        "WIRE-2",
+      ]) {
         expect(rowsDrawn(view, id).length, `${id} drew no row`).toBeGreaterThan(0);
       }
       for (const row of rowsDrawn(view)) {
@@ -623,7 +709,11 @@ describe("Graph as drawn", () => {
       expect(checks.map((row) => parentDrawn(view, row)).sort()).toEqual(
         [STATEMENT, "WIRE-1/spec#s2", null].sort()
       );
-      expect(rowsDrawn(view, "result-1").map((row) => parentDrawn(view, row))).toEqual([CHECK, CHECK, CHECK]);
+      expect(rowsDrawn(view, "result-1").map((row) => parentDrawn(view, row))).toEqual([
+        CHECK,
+        CHECK,
+        CHECK,
+      ]);
       // A child issue's row draws its key and no author line.
       const child = rowDrawn(view, "WIRE-2");
       expect(child.querySelector("[data-node-key]")?.textContent).toBe("WIRE-2");
@@ -682,14 +772,16 @@ describe("Graph as drawn", () => {
       // A row that holds nothing has nothing to zoom into.
       expect(rowDrawn(view, "risk-1").querySelector('[data-row-action="zoom"]')).toBeNull();
       await user.click(zoom);
-      const path = required(view.container.querySelector<HTMLElement>('nav[aria-label="Zoom path"]'));
+      const path = required(
+        view.container.querySelector<HTMLElement>('nav[aria-label="Zoom path"]')
+      );
       expect(path.hasAttribute("data-zoom-breadcrumbs")).toBe(true);
-      expect([...path.querySelectorAll("[data-zoom-crumb]")].map((crumb) => crumb.textContent)).toEqual([
-        "Views of one walk",
-        "A post on the issue.",
-        "A statement the post produced.",
-      ]);
-      expect(path.querySelector('[aria-current="location"]')?.textContent).toBe("A statement the post produced.");
+      expect(
+        [...path.querySelectorAll("[data-zoom-crumb]")].map((crumb) => crumb.textContent)
+      ).toEqual(["Views of one walk", "A post on the issue.", "A statement the post produced."]);
+      expect(path.querySelector('[aria-current="location"]')?.textContent).toBe(
+        "A statement the post produced."
+      );
       expect(rowsDrawn(view, POST)).toEqual([]);
       expect(rowDrawn(view, STATEMENT).getAttribute("aria-level")).toBe("1");
       expect(rowDrawn(view, "risk-1").getAttribute("aria-level")).toBe("3");
@@ -715,9 +807,13 @@ describe("Graph as drawn", () => {
       expect(overtaken.getAttribute("data-node-state")).toBe("overtaken");
       // Open and whole with its subtree, with its word and its shape on the state line.
       expect(overtaken.getAttribute("aria-expanded")).toBe("true");
-      expect(overtaken.querySelector("[data-node-words]")?.textContent).toBe("Maple overtaken post.");
+      expect(overtaken.querySelector("[data-node-words]")?.textContent).toBe(
+        "Maple overtaken post."
+      );
       expect(rowsDrawn(first.view, "reply-old")).toHaveLength(1);
-      const mark = required(overtaken.querySelector<HTMLElement>('[data-node-status] [data-node-state="overtaken"]'));
+      const mark = required(
+        overtaken.querySelector<HTMLElement>('[data-node-status] [data-node-state="overtaken"]')
+      );
       expect(mark.textContent).toBe("Overtaken");
       expect(mark.querySelector("svg")).not.toBeNull();
       expect(overtaken.querySelector("[data-gap]")).toBeNull();
@@ -750,7 +846,9 @@ describe("Graph as drawn", () => {
       const row = rowDrawn(view, STATEMENT);
       expect(row.getAttribute("data-node-state")).toBe("proposed");
       expect(row.getAttribute("data-node-visibility")).toBe("project");
-      const mark = required(row.querySelector<HTMLElement>('[data-node-status] [data-node-state="proposed"]'));
+      const mark = required(
+        row.querySelector<HTMLElement>('[data-node-status] [data-node-state="proposed"]')
+      );
       expect(mark.textContent).toBe("Proposed");
       expect(mark.querySelector("svg")).not.toBeNull();
       // Never between the bullet and the words, and with no gap.
@@ -850,7 +948,11 @@ describe("Graph as drawn", () => {
   test("NS-14, NS-17: Only you stands beside Proposed, each with its word and its shape, and no token is drawn", () => {
     const { close, view } = draw(
       graph([
-        node("post-1", "comment", ISSUE, { state: "proposed", text: "A reserved post.", visibility: "author" }),
+        node("post-1", "comment", ISSUE, {
+          state: "proposed",
+          text: "A reserved post.",
+          visibility: "author",
+        }),
       ])
     );
     try {
@@ -912,7 +1014,13 @@ describe("Graph as drawn", () => {
     const user = userEvent.setup();
     let retried = 0;
     const failure = failedOutlineRead(
-      { issue: ISSUE, retry: () => { retried += 1; }, view: "graph" },
+      {
+        issue: ISSUE,
+        retry: () => {
+          retried += 1;
+        },
+        view: "graph",
+      },
       new Error("Could not load the outline.")
     );
     const { close, redraw, view } = draw(undefined, { failure });

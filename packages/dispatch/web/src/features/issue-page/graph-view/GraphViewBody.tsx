@@ -222,7 +222,13 @@ export function GraphViewBody({
     const held = new Map<string, DecisionsEntry>();
     if (source === undefined) return held;
     const { parts } = projectDecisionsItems(source, reader);
-    for (const part of [parts.open_questions, parts.review, parts.yours, parts.others, parts.agents]) {
+    for (const part of [
+      parts.open_questions,
+      parts.review,
+      parts.yours,
+      parts.others,
+      parts.agents,
+    ]) {
       for (const entry of part) held.set(entry.node.id, entry);
     }
     return held;

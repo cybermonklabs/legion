@@ -430,9 +430,16 @@ export function DecisionCard({
               {...marks?.pageChrome}
             >
               {kindMark === undefined ? (
-                decision.kind === "person" ? DECISION_KIND_WORDS.person : DECISION_KIND_WORDS.agent
+                decision.kind === "person" ? (
+                  DECISION_KIND_WORDS.person
+                ) : (
+                  DECISION_KIND_WORDS.agent
+                )
               ) : (
-                <>{kindMark.shape}{kindMark.word}</>
+                <>
+                  {kindMark.shape}
+                  {kindMark.word}
+                </>
               )}
             </span>
             {author === undefined ? null : (

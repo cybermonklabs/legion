@@ -28,75 +28,223 @@ import { seedOutlinePaging } from "../fixtures/redesign/outline-paging";
 import { seedPerformance } from "../fixtures/redesign/perf-seed";
 import { seedResultPaging } from "../fixtures/redesign/result-paging";
 import {
-  asFixtureAgent, fixtureRequest, requirement, seedOwner, wordsAtLength,
+  asFixtureAgent,
+  fixtureRequest,
+  requirement,
+  seedOwner,
+  wordsAtLength,
 } from "../fixtures/redesign/shape";
 import { seedTaskGraph } from "../fixtures/redesign/task-graph";
 import { seedThreads } from "../fixtures/redesign/threads";
 import { seedVersions } from "../fixtures/redesign/versions";
 import {
-  type ExpectedLens, type ExpectedNode, type FixtureName, PendingCapability,
-  type ScenarioFixture, type ScenarioSource,
+  type ExpectedLens,
+  type ExpectedNode,
+  type FixtureName,
+  PendingCapability,
+  type ScenarioFixture,
+  type ScenarioSource,
 } from "./scenario-types";
 
 async function ordinary(): Promise<ScenarioFixture> {
   const statement = wordsAtLength(2_000, "Amber statement head", "Amber statement tail.");
-  const owner = await seedOwner("TABS", requirement("r-one", statement) + requirement("r-two", "Birch statement has no recorded decision."));
+  const owner = await seedOwner(
+    "TABS",
+    requirement("r-one", statement) +
+      requirement("r-two", "Birch statement has no recorded decision.")
+  );
   const reference = `dispatch://${owner.key}/spec#b-r-one`;
-  await editArtifact(owner.artifact.id, { ops: [{ after: "end", op: "insert", markdown:
-    `\n:::decision{#d-one shaped="${reference}" uncertainty="medium" uncertainty_reason="Synthetic measurement may change."}\nCedar recorded decision words.\n:::\n`,
-  }] }, asFixtureAgent);
-  const resource = (await createIssueArtifact(owner.key, { content: "# Synthetic notes\n\nDune document words.\n", name: "synthetic-notes.md" })).artifact;
-  const open = await createAsk(owner.key, { options: [{ label: "Amber" }, { label: "Birch" }], question: "Elm open question?", urgency: "med" }, asFixtureAgent);
-  const answered = await createAsk(owner.key, { question: "Fern answered question?", urgency: "med" }, asFixtureAgent);
-  await answerAsk(answered.id, { expected_edited_at: null, selected: [], text: "Grove recorded answer." });
-  const preview = await createAsk(owner.key, { question: "Synthetic preview limits: one-node editing comes with the node write path. Node operations, node anchors, criterion write, lens v2, size field, folder resource, the sliced renderer and page width are pending until their supported paths are ready.", urgency: "med" }, asFixtureAgent);
+  await editArtifact(
+    owner.artifact.id,
+    {
+      ops: [
+        {
+          after: "end",
+          op: "insert",
+          markdown: `\n:::decision{#d-one shaped="${reference}" uncertainty="medium" uncertainty_reason="Synthetic measurement may change."}\nCedar recorded decision words.\n:::\n`,
+        },
+      ],
+    },
+    asFixtureAgent
+  );
+  const resource = (
+    await createIssueArtifact(owner.key, {
+      content: "# Synthetic notes\n\nDune document words.\n",
+      name: "synthetic-notes.md",
+    })
+  ).artifact;
+  const open = await createAsk(
+    owner.key,
+    {
+      options: [{ label: "Amber" }, { label: "Birch" }],
+      question: "Elm open question?",
+      urgency: "med",
+    },
+    asFixtureAgent
+  );
+  const answered = await createAsk(
+    owner.key,
+    { question: "Fern answered question?", urgency: "med" },
+    asFixtureAgent
+  );
+  await answerAsk(answered.id, {
+    expected_edited_at: null,
+    selected: [],
+    text: "Grove recorded answer.",
+  });
+  const preview = await createAsk(
+    owner.key,
+    {
+      question:
+        "Synthetic preview limits: one-node editing comes with the node write path. Node operations, node anchors, criterion write, lens v2, size field, folder resource, the sliced renderer and page width are pending until their supported paths are ready.",
+      urgency: "med",
+    },
+    asFixtureAgent
+  );
   const post = await createComment(owner.key, { body: "Heath post words." });
-  const reply = await createComment(owner.key, { body: "Iris immediate reply words.", reply_to: post.id });
-  const nested = await createComment(owner.key, { body: "Jade deeper reply words.", reply_to: reply.id });
-  const anchored = await createComment(owner.key, { anchor: { artifact: owner.artifact.id, quote: "Amber statement head" }, body: "Kelp anchored comment words." });
-  const verification = (await createIssueArtifact(owner.key, { name: "verification.md", content:
-    `:::check{#c-one serves="${reference} dispatch://${owner.key}/spec#b-r-two" surface="browser" when="before_merge" run="synthetic-read"}\nLime shared check words.\n:::\n`,
-  })).artifact;
-  await recordCheckResult(owner.key, { check: "c-one", commit: "a".repeat(40), negative_control: "A mis-parented observation fails.", observed: "Moss first observation.", role: "tester", verdict: "pass" }, asFixtureAgent);
-  await recordCheckResult(owner.key, { check: "c-one", commit: "a".repeat(40), negative_control: "A dropped observation fails.", observed: "Nutmeg second observation.", role: "tester", verdict: "fail" }, asFixtureAgent);
-  const node = (id: string, kind: string, words: string, parent?: string): ExpectedNode => ({ id, kind, words, parent });
+  const reply = await createComment(owner.key, {
+    body: "Iris immediate reply words.",
+    reply_to: post.id,
+  });
+  const nested = await createComment(owner.key, {
+    body: "Jade deeper reply words.",
+    reply_to: reply.id,
+  });
+  const anchored = await createComment(owner.key, {
+    anchor: { artifact: owner.artifact.id, quote: "Amber statement head" },
+    body: "Kelp anchored comment words.",
+  });
+  const verification = (
+    await createIssueArtifact(owner.key, {
+      name: "verification.md",
+      content: `:::check{#c-one serves="${reference} dispatch://${owner.key}/spec#b-r-two" surface="browser" when="before_merge" run="synthetic-read"}\nLime shared check words.\n:::\n`,
+    })
+  ).artifact;
+  await recordCheckResult(
+    owner.key,
+    {
+      check: "c-one",
+      commit: "a".repeat(40),
+      negative_control: "A mis-parented observation fails.",
+      observed: "Moss first observation.",
+      role: "tester",
+      verdict: "pass",
+    },
+    asFixtureAgent
+  );
+  await recordCheckResult(
+    owner.key,
+    {
+      check: "c-one",
+      commit: "a".repeat(40),
+      negative_control: "A dropped observation fails.",
+      observed: "Nutmeg second observation.",
+      role: "tester",
+      verdict: "fail",
+    },
+    asFixtureAgent
+  );
+  const node = (id: string, kind: string, words: string, parent?: string): ExpectedNode => ({
+    id,
+    kind,
+    words,
+    parent,
+  });
   return {
-    key: owner.key, mode: "document", spec: { id: owner.artifact.id, slug: owner.artifact.slug },
+    key: owner.key,
+    mode: "document",
+    spec: { id: owner.artifact.id, slug: owner.artifact.slug },
     resource: { id: resource.id, name: resource.name, slug: resource.slug },
-    statements: [node(`${owner.artifact.slug}#b-r-one`, "requirement", statement), node(`${owner.artifact.slug}#b-r-two`, "requirement", "Birch statement has no recorded decision.")],
-    decisions: [{ ...node(`${owner.artifact.slug}#b-d-one`, "decision", "Cedar recorded decision words."), author: "Synthetic writer" }],
-    asks: [node(open.id, "ask", open.question), { ...node(answered.id, "ask", answered.question), answer: "Grove recorded answer." }],
-    comments: [node(post.id, "comment", post.body), node(reply.id, "comment", reply.body, post.id), node(nested.id, "comment", nested.body, reply.id)],
-    checks: [{ ...node(`${verification.slug}#b-c-one`, "check", "Lime shared check words."), block: "c-one", serves: [`${owner.artifact.slug}#b-r-one`, `${owner.artifact.slug}#b-r-two`], results: [] }],
+    statements: [
+      node(`${owner.artifact.slug}#b-r-one`, "requirement", statement),
+      node(
+        `${owner.artifact.slug}#b-r-two`,
+        "requirement",
+        "Birch statement has no recorded decision."
+      ),
+    ],
+    decisions: [
+      {
+        ...node(`${owner.artifact.slug}#b-d-one`, "decision", "Cedar recorded decision words."),
+        author: "Synthetic writer",
+      },
+    ],
+    asks: [
+      node(open.id, "ask", open.question),
+      { ...node(answered.id, "ask", answered.question), answer: "Grove recorded answer." },
+    ],
+    comments: [
+      node(post.id, "comment", post.body),
+      node(reply.id, "comment", reply.body, post.id),
+      node(nested.id, "comment", nested.body, reply.id),
+    ],
+    checks: [
+      {
+        ...node(`${verification.slug}#b-c-one`, "check", "Lime shared check words."),
+        block: "c-one",
+        serves: [`${owner.artifact.slug}#b-r-one`, `${owner.artifact.slug}#b-r-two`],
+        results: [],
+      },
+    ],
     anchored: { ...node(anchored.id, "comment", anchored.body), quote: "Amber statement head" },
-    previewQuestion: node(preview.id, "ask", preview.question), namedCommit: "a".repeat(40),
+    previewQuestion: node(preview.id, "ask", preview.question),
+    namedCommit: "a".repeat(40),
   };
 }
 
 async function refreshExpected(fixture: ScenarioFixture): Promise<ScenarioFixture> {
   const [comments, asks, results] = await Promise.all([
-    listComments(fixture.key), listIssueAsks(fixture.key), getIssueResults(fixture.key),
+    listComments(fixture.key),
+    listIssueAsks(fixture.key),
+    getIssueResults(fixture.key),
   ]);
   const checks = (results.checks ?? []).map((check) => ({
     id: check.ref.slice(check.ref.lastIndexOf("/") + 1),
-    block: check.block_id, kind: "check", words: check.text,
-    serves: fixture.checks.find((held) => held.block === check.block_id)?.serves ?? fixture.statements.map((item) => item.id),
-    results: (check.results ?? []).map((result) => ({ id: result.id, kind: "result", words: result.observed, time: result.created_at })),
+    block: check.block_id,
+    kind: "check",
+    words: check.text,
+    serves:
+      fixture.checks.find((held) => held.block === check.block_id)?.serves ??
+      fixture.statements.map((item) => item.id),
+    results: (check.results ?? []).map((result) => ({
+      id: result.id,
+      kind: "result",
+      words: result.observed,
+      time: result.created_at,
+    })),
     total: check.results?.length ?? 0,
   }));
   return {
-    ...fixture, checks,
-    comments: comments.filter((comment) => comment.anchor === null).map((comment) => ({ id: comment.id, kind: "comment", words: comment.body, parent: comment.answers ?? comment.reply_to ?? undefined, author: comment.author.id, time: comment.created_at })),
-    asks: asks.filter((ask) => ask.id !== fixture.previewQuestion?.id).map((ask) => ({ id: ask.id, kind: "ask", words: ask.question, answer: ask.answer?.text ?? undefined, state: ask.state, selected: ask.answer?.selected ?? [] })),
+    ...fixture,
+    checks,
+    comments: comments
+      .filter((comment) => comment.anchor === null)
+      .map((comment) => ({
+        id: comment.id,
+        kind: "comment",
+        words: comment.body,
+        parent: comment.answers ?? comment.reply_to ?? undefined,
+        author: comment.author.id,
+        time: comment.created_at,
+      })),
+    asks: asks
+      .filter((ask) => ask.id !== fixture.previewQuestion?.id)
+      .map((ask) => ({
+        id: ask.id,
+        kind: "ask",
+        words: ask.question,
+        answer: ask.answer?.text ?? undefined,
+        state: ask.state,
+        selected: ask.answer?.selected ?? [],
+      })),
   };
 }
 
 async function withPlan(fixture: ScenarioFixture): Promise<ScenarioFixture> {
   const graph = await seedTaskGraph(fixture.key, "TABS", async (issue, reference) => {
-    await fixtureRequest(
-      `/api/v1/issues/${issue}/nodes/${encodeURIComponent(reference)}/state`,
-      { state: "overtaken" }
-    );
+    await fixtureRequest(`/api/v1/issues/${issue}/nodes/${encodeURIComponent(reference)}/state`, {
+      state: "overtaken",
+    });
   });
   const id = (block: string) => `${graph.plan.slug}#b-${block}`;
   const descendant = {
@@ -130,13 +278,9 @@ async function withPlan(fixture: ScenarioFixture): Promise<ScenarioFixture> {
   };
 }
 
-async function withLenses(
-  fixture: ScenarioFixture,
-  chain: boolean
-): Promise<ScenarioFixture> {
-  const schema = await fixtureRequest<components["schemas"]["BlockSchemaRead"]>(
-    "/api/v1/schema/blocks"
-  );
+async function withLenses(fixture: ScenarioFixture, chain: boolean): Promise<ScenarioFixture> {
+  const schema =
+    await fixtureRequest<components["schemas"]["BlockSchemaRead"]>("/api/v1/schema/blocks");
   const kind = schema.lens_kinds?.find((item) => item.id === "pre-mortem");
   if (kind === undefined) throw new Error("the served catalogue has no pre-mortem kind");
   const first = fixture.statements[0];
@@ -239,14 +383,16 @@ async function withLenses(
     triggeredBy: [],
     triggered: [],
   });
-  const constraints = [{
-    id: constraint.id,
-    kind: "constraint",
-    words: constraint.standard ?? "",
-    reference: constraint.address,
-    author: constraint.author?.id,
-    time: constraint.created_at,
-  }];
+  const constraints = [
+    {
+      id: constraint.id,
+      kind: "constraint",
+      words: constraint.standard ?? "",
+      reference: constraint.address,
+      author: constraint.author?.id,
+      time: constraint.created_at,
+    },
+  ];
   let wholeChain: ExpectedLens[] | undefined;
   if (chain) {
     const seeded = await seedLensChain(fixture.key, targets[0] ?? "", kind.id);
@@ -261,7 +407,8 @@ async function withLenses(
       verdict: item.verdict,
       findings: [],
       triggeredBy: index === 0 ? [] : [seeded.lenses[index - 1]?.address ?? ""],
-      triggered: index === seeded.lenses.length - 1 ? [] : [seeded.lenses[index + 1]?.address ?? ""],
+      triggered:
+        index === seeded.lenses.length - 1 ? [] : [seeded.lenses[index + 1]?.address ?? ""],
     }));
   }
   return { ...fixture, lenses: { records, risks, constraints, chain: wholeChain } };
@@ -272,17 +419,19 @@ async function withCriteria(fixture: ScenarioFixture): Promise<ScenarioFixture> 
   await editArtifact(
     fixture.spec.id,
     {
-      ops: [{
-        after: "end",
-        op: "insert",
-        markdown:
-          `\n:::decision{#d-read shaped="${reference}" uncertainty="low" uncertainty_reason="Synthetic reading base."}\n` +
-          "Maple agent decision words.\n" +
-          ":::reading{#rd-one}\n" +
-          "Oak agent reading words.\n" +
-          ":::\n" +
-          ":::\n",
-      }],
+      ops: [
+        {
+          after: "end",
+          op: "insert",
+          markdown:
+            `\n:::decision{#d-read shaped="${reference}" uncertainty="low" uncertainty_reason="Synthetic reading base."}\n` +
+            "Maple agent decision words.\n" +
+            ":::reading{#rd-one}\n" +
+            "Oak agent reading words.\n" +
+            ":::\n" +
+            ":::\n",
+        },
+      ],
     },
     asFixtureAgent
   );
@@ -292,7 +441,12 @@ async function withCriteria(fixture: ScenarioFixture): Promise<ScenarioFixture> 
     ...fixture,
     decisions: [
       ...fixture.decisions,
-      { id: decisionId, kind: "decision", words: "Maple agent decision words.", author: "Synthetic writer" },
+      {
+        id: decisionId,
+        kind: "decision",
+        words: "Maple agent decision words.",
+        author: "Synthetic writer",
+      },
     ],
     readings: [
       {
@@ -350,10 +504,16 @@ async function withNodeStates(fixture: ScenarioFixture): Promise<ScenarioFixture
     body: "Oak whole child of overtaken words.",
     reply_to: overtakenComment.id,
   });
-  const overtakenDecision = (await createIssueArtifact(fixture.key, {
-    name: "overtaken-decision.md",
-    content: ":::decision{#overtaken}\nPine overtaken decision words.\n:::\n",
-  }, asFixtureAgent)).artifact;
+  const overtakenDecision = (
+    await createIssueArtifact(
+      fixture.key,
+      {
+        name: "overtaken-decision.md",
+        content: ":::decision{#overtaken}\nPine overtaken decision words.\n:::\n",
+      },
+      asFixtureAgent
+    )
+  ).artifact;
   const overtaken: ExpectedNode[] = [
     ask,
     { id: overtakenComment.id, kind: "comment", words: overtakenComment.body },
@@ -364,11 +524,16 @@ async function withNodeStates(fixture: ScenarioFixture): Promise<ScenarioFixture
       reference: `dispatch://${fixture.key}/artifact/${overtakenDecision.slug}#b-overtaken`,
     },
   ];
-  for (const [state, nodes] of [["proposed", proposed], ["overtaken", overtaken]] as const) {
+  for (const [state, nodes] of [
+    ["proposed", proposed],
+    ["overtaken", overtaken],
+  ] as const) {
     for (const node of nodes) {
-      const reference = node.reference ?? (node.id.includes("#")
-        ? `dispatch://${fixture.key}/artifact/${node.id}`
-        : `dispatch://${fixture.key}/${node.kind}/${node.id}`);
+      const reference =
+        node.reference ??
+        (node.id.includes("#")
+          ? `dispatch://${fixture.key}/artifact/${node.id}`
+          : `dispatch://${fixture.key}/${node.kind}/${node.id}`);
       await fixtureRequest(
         `/api/v1/issues/${fixture.key}/nodes/${encodeURIComponent(reference)}/state`,
         { state }
@@ -382,7 +547,7 @@ async function withNodeStates(fixture: ScenarioFixture): Promise<ScenarioFixture
   });
   await fixtureRequest(
     `/api/v1/issues/${fixture.key}/nodes/` +
-    `${encodeURIComponent(`dispatch://${fixture.key}/comment/${reserved.id}`)}/state`,
+      `${encodeURIComponent(`dispatch://${fixture.key}/comment/${reserved.id}`)}/state`,
     { state: "proposed" }
   );
   const visibleChild = await createComment(fixture.key, {
@@ -390,14 +555,21 @@ async function withNodeStates(fixture: ScenarioFixture): Promise<ScenarioFixture
     reply_to: reserved.id,
     visibility: "project",
   });
-  const liveDecision = (await createIssueArtifact(fixture.key, {
-    name: "live-state-decision.md",
-    content:
-      `:::decision{#live shaped="dispatch://${fixture.key}/spec#b-r-two"}\n` +
-      "Sage live decision waiting for review.\n:::\n",
-  }, asFixtureAgent)).artifact;
+  const liveDecision = (
+    await createIssueArtifact(
+      fixture.key,
+      {
+        name: "live-state-decision.md",
+        content:
+          `:::decision{#live shaped="dispatch://${fixture.key}/spec#b-r-two"}\n` +
+          "Sage live decision waiting for review.\n:::\n",
+      },
+      asFixtureAgent
+    )
+  ).artifact;
   await createComment(fixture.key, {
-    body: `Names dispatch://${fixture.key}/spec#b-r-one, ` +
+    body:
+      `Names dispatch://${fixture.key}/spec#b-r-one, ` +
       `dispatch://${fixture.key}/comment/${reserved.id}, ` +
       `dispatch://${fixture.key}/comment/${overtakenComment.id} and ` +
       `dispatch://${fixture.key}/ask/${ask.id}.`,
@@ -415,7 +587,12 @@ async function withNodeStates(fixture: ScenarioFixture): Promise<ScenarioFixture
     ],
     comments: [
       ...fixture.comments,
-      { id: overtakenReply.id, kind: "comment", words: overtakenReply.body, parent: overtakenComment.id },
+      {
+        id: overtakenReply.id,
+        kind: "comment",
+        words: overtakenReply.body,
+        parent: overtakenComment.id,
+      },
     ],
     nodeStates: {
       proposed: proposed.map((node) => ({ ...node, state: "proposed" })),
@@ -435,63 +612,98 @@ async function withDecisionNodes(
   const levels = ["high", "medium", "low"] as const;
   const answered = fixture.asks.find((item) => item.answer !== undefined);
   if (answered === undefined) throw new Error("decision fixture requires an answered ask");
-  const restated = (await createIssueArtifact(fixture.key, {
-    name: "restating-decision.md",
-    content:
-      `:::decision{#restated from_ask="dispatch://${fixture.key}/ask/${answered.id}"}\n` +
-      `${answered.answer}\n:::\n`,
-  }, asFixtureAgent)).artifact;
+  const restated = (
+    await createIssueArtifact(
+      fixture.key,
+      {
+        name: "restating-decision.md",
+        content:
+          `:::decision{#restated from_ask="dispatch://${fixture.key}/ask/${answered.id}"}\n` +
+          `${answered.answer}\n:::\n`,
+      },
+      asFixtureAgent
+    )
+  ).artifact;
   const comment = await createComment(fixture.key, {
     anchor: { artifact: restated.id, quote: answered.answer ?? "" },
     body: "Spruce comment on the restated answer.",
   });
-  const person = (await createIssueArtifact(fixture.key, {
-    name: "person-decision.md",
-    content:
-      `:::decision{#person shaped="dispatch://${fixture.key}/spec#b-r-one"}\n` +
-      "Tamarack person's whole decision.\n:::\n",
-  })).artifact;
-  const additional = (await createIssueArtifact(fixture.key, {
-    name: "additional-decision.md",
-    content:
-      `:::decision{#additional from_ask="dispatch://${fixture.key}/ask/${answered.id}" ` +
-      `shaped="dispatch://${fixture.key}/spec#b-r-two"}\n` +
-      "Umber independently shaping decision.\n:::\n",
-  }, asFixtureAgent)).artifact;
-  const loose = (await createIssueArtifact(fixture.key, {
-    name: "loose-decision.md",
-    content: ":::decision{#loose}\nWillow decision with no shaped statement.\n:::\n",
-  }, asFixtureAgent)).artifact;
-  const paged = (await createIssueArtifact(fixture.key, {
-    name: "paged-decisions.md",
-    content: Array.from({ length: count }, (_, index) =>
-      `:::decision{#paged-${index + 1} shaped="dispatch://${fixture.key}/spec#b-r-one" ` +
-      `uncertainty="${levels[index % 3]}" ` +
-      `uncertainty_reason="Synthetic ${levels[index % 3]} uncertainty reason."}\n` +
-      `Yarrow paged decision ${index + 1}.\n:::\n`
-    ).join("\n"),
-  }, asFixtureAgent)).artifact;
+  const person = (
+    await createIssueArtifact(fixture.key, {
+      name: "person-decision.md",
+      content:
+        `:::decision{#person shaped="dispatch://${fixture.key}/spec#b-r-one"}\n` +
+        "Tamarack person's whole decision.\n:::\n",
+    })
+  ).artifact;
+  const additional = (
+    await createIssueArtifact(
+      fixture.key,
+      {
+        name: "additional-decision.md",
+        content:
+          `:::decision{#additional from_ask="dispatch://${fixture.key}/ask/${answered.id}" ` +
+          `shaped="dispatch://${fixture.key}/spec#b-r-two"}\n` +
+          "Umber independently shaping decision.\n:::\n",
+      },
+      asFixtureAgent
+    )
+  ).artifact;
+  const loose = (
+    await createIssueArtifact(
+      fixture.key,
+      {
+        name: "loose-decision.md",
+        content: ":::decision{#loose}\nWillow decision with no shaped statement.\n:::\n",
+      },
+      asFixtureAgent
+    )
+  ).artifact;
+  const paged = (
+    await createIssueArtifact(
+      fixture.key,
+      {
+        name: "paged-decisions.md",
+        content: Array.from(
+          { length: count },
+          (_, index) =>
+            `:::decision{#paged-${index + 1} shaped="dispatch://${fixture.key}/spec#b-r-one" ` +
+            `uncertainty="${levels[index % 3]}" ` +
+            `uncertainty_reason="Synthetic ${levels[index % 3]} uncertainty reason."}\n` +
+            `Yarrow paged decision ${index + 1}.\n:::\n`
+        ).join("\n"),
+      },
+      asFixtureAgent
+    )
+  ).artifact;
   return {
     ...fixture,
     decisionNodes: {
       person: {
-        id: `${person.slug}#b-person`, kind: "decision", words: "Tamarack person's whole decision.",
+        id: `${person.slug}#b-person`,
+        kind: "decision",
+        words: "Tamarack person's whole decision.",
       },
       restating: {
-        id: `${restated.slug}#b-restated`, kind: "decision", words: answered.answer ?? "",
+        id: `${restated.slug}#b-restated`,
+        kind: "decision",
+        words: answered.answer ?? "",
         ask: answered.id,
         comment: { id: comment.id, kind: "comment", words: comment.body },
       },
       additional: {
-        id: `${additional.slug}#b-additional`, kind: "decision",
+        id: `${additional.slug}#b-additional`,
+        kind: "decision",
         words: "Umber independently shaping decision.",
       },
       loose: {
-        id: `${loose.slug}#b-loose`, kind: "decision",
+        id: `${loose.slug}#b-loose`,
+        kind: "decision",
         words: "Willow decision with no shaped statement.",
       },
       paged: Array.from({ length: count }, (_, index) => ({
-        id: `${paged.slug}#b-paged-${index + 1}`, kind: "decision",
+        id: `${paged.slug}#b-paged-${index + 1}`,
+        kind: "decision",
         words: `Yarrow paged decision ${index + 1}.`,
       })),
     },
@@ -502,36 +714,49 @@ async function withOutline(fixture: ScenarioFixture): Promise<ScenarioFixture> {
   await seedOutlinePaging(fixture.key, "TABS");
   fixture = await withPlan(fixture);
   await editArtifact(fixture.spec.id, {
-    ops: [{
-      after: "end",
-      op: "insert",
-      markdown:
-        "\n:::callout{#memo kind=\"note\"}\nAmber memo sentence. Birch memo sentence. " +
-        "Cedar memo sentence.\n:::\n" +
-        Array.from({ length: 63 }, (_, index) =>
-          requirement(`outline-${index + 1}`, `Synthetic paged requirement ${index + 1}.`)
-        ).join("\n"),
-    }],
+    ops: [
+      {
+        after: "end",
+        op: "insert",
+        markdown:
+          '\n:::callout{#memo kind="note"}\nAmber memo sentence. Birch memo sentence. ' +
+          "Cedar memo sentence.\n:::\n" +
+          Array.from({ length: 63 }, (_, index) =>
+            requirement(`outline-${index + 1}`, `Synthetic paged requirement ${index + 1}.`)
+          ).join("\n"),
+      },
+    ],
   });
   await createIssueArtifact(fixture.key, {
     name: "outline-checks.md",
-    content: Array.from({ length: 63 }, (_, index) =>
-      `:::check{#outline-check-${index + 1} serves="dispatch://${fixture.key}/spec#b-r-one ` +
-      `dispatch://${fixture.key}/spec#b-r-two" surface="browser" ` +
-      `when="before_merge" run="synthetic-outline"}\nSynthetic paged check ${index + 1}.\n:::\n`
+    content: Array.from(
+      { length: 63 },
+      (_, index) =>
+        `:::check{#outline-check-${index + 1} serves="dispatch://${fixture.key}/spec#b-r-one ` +
+        `dispatch://${fixture.key}/spec#b-r-two" surface="browser" ` +
+        `when="before_merge" run="synthetic-outline"}\nSynthetic paged check ${index + 1}.\n:::\n`
     ).join("\n"),
   });
-  await createIssueArtifact(fixture.key, {
-    name: "outline-decisions.md",
-    content: Array.from({ length: 63 }, (_, index) =>
-      `:::decision{#outline-decision-${index + 1}}\n` +
-      `Synthetic paged decision ${index + 1}.\n:::\n`
-    ).join("\n"),
-  }, asFixtureAgent);
-  for (const [block, state] of [["outline-1", "proposed"], ["outline-2", "overtaken"]] as const) {
+  await createIssueArtifact(
+    fixture.key,
+    {
+      name: "outline-decisions.md",
+      content: Array.from(
+        { length: 63 },
+        (_, index) =>
+          `:::decision{#outline-decision-${index + 1}}\n` +
+          `Synthetic paged decision ${index + 1}.\n:::\n`
+      ).join("\n"),
+    },
+    asFixtureAgent
+  );
+  for (const [block, state] of [
+    ["outline-1", "proposed"],
+    ["outline-2", "overtaken"],
+  ] as const) {
     await fixtureRequest(
       `/api/v1/issues/${fixture.key}/nodes/` +
-      `${encodeURIComponent(`dispatch://${fixture.key}/spec#b-${block}`)}/state`,
+        `${encodeURIComponent(`dispatch://${fixture.key}/spec#b-${block}`)}/state`,
       { state }
     );
   }
@@ -542,11 +767,14 @@ async function withThreads(fixture: ScenarioFixture, paging: boolean): Promise<S
   fixture = await withPlan(fixture);
   const document = await seedThreads(fixture.key);
   const deep = await seedDeepThread(fixture.key, fixture.spec.id, fixture.anchored.quote);
-  const deepWords = "Amber thread level 1. [Synthetic notes](/issues/" +
-    `${fixture.key}/documents).`;
+  const deepWords =
+    "Amber thread level 1. [Synthetic notes](/issues/" + `${fixture.key}/documents).`;
   await editComment(deep.root.id, { body: deepWords });
   const asNode = (item: { id: string; body: string; created_at: string }): ExpectedNode => ({
-    id: item.id, kind: "comment", words: item.body, time: item.created_at,
+    id: item.id,
+    kind: "comment",
+    words: item.body,
+    time: item.created_at,
   });
   const first = fixture.statements[0];
   const post = fixture.comments[0];
@@ -556,31 +784,52 @@ async function withThreads(fixture: ScenarioFixture, paging: boolean): Promise<S
   const block = blocks.blocks?.[0];
   if (!block) throw new Error("quoted reply fixture has no real block");
   const reply = await createComment(fixture.key, {
-    body: "Larch quoted reply thread.", reply_to: post.id, reply_to_block: block.id,
-    quote: post.words, occurrence: 0,
+    body: "Larch quoted reply thread.",
+    reply_to: post.id,
+    reply_to_block: block.id,
+    quote: post.words,
+    occurrence: 0,
   });
   const replyBlocks = await getCommentBlocks(reply.id);
   const replyBlock = replyBlocks.blocks?.[0];
   if (!replyBlock) throw new Error("reply-rooted fixture has no real block");
   const nested = await createComment(fixture.key, {
-    body: "Maple thread rooted in a reply.", reply_to: reply.id,
-    reply_to_block: replyBlock.id, quote: reply.body, occurrence: 0,
+    body: "Maple thread rooted in a reply.",
+    reply_to: reply.id,
+    reply_to_block: replyBlock.id,
+    quote: reply.body,
+    occurrence: 0,
   });
-  const message = await createMessage(fixture.key, {
-    body: "Oak message words with a quoted passage.",
-  }, asFixtureAgent);
+  const message = await createMessage(
+    fixture.key,
+    {
+      body: "Oak message words with a quoted passage.",
+    },
+    asFixtureAgent
+  );
   const messageBlocks = await getMessageBlocks(message.id);
   const messageBlock = messageBlocks.blocks?.[0];
   if (!messageBlock) throw new Error("message-rooted fixture has no real block");
-  const messageReply = await createMessage(fixture.key, {
-    body: "Pine quoted message reply.", in_reply_to: message.id,
-    in_reply_to_block: messageBlock.id, quote: "quoted passage", occurrence: 0,
-  }, asFixtureAgent);
-  const agent = await createComment(fixture.key, {
-    anchor: { artifact: fixture.spec.id, quote: "Birch statement" },
-    body: "Quartz agent thread.",
-    mentions: [{ target: "session:synthetic-reviewer" }],
-  }, asFixtureAgent);
+  const messageReply = await createMessage(
+    fixture.key,
+    {
+      body: "Pine quoted message reply.",
+      in_reply_to: message.id,
+      in_reply_to_block: messageBlock.id,
+      quote: "quoted passage",
+      occurrence: 0,
+    },
+    asFixtureAgent
+  );
+  const agent = await createComment(
+    fixture.key,
+    {
+      anchor: { artifact: fixture.spec.id, quote: "Birch statement" },
+      body: "Quartz agent thread.",
+      mentions: [{ target: "session:synthetic-reviewer" }],
+    },
+    asFixtureAgent
+  );
   const resolved = await createComment(fixture.key, {
     anchor: { artifact: fixture.spec.id, quote: "Amber statement tail." },
     body: "Reed resolved statement thread.",
@@ -588,15 +837,23 @@ async function withThreads(fixture: ScenarioFixture, paging: boolean): Promise<S
   await resolveComment(resolved.id);
   const suggestion = await createComment(fixture.key, {
     anchor: { artifact: fixture.spec.id, quote: "Birch statement" },
-    body: "Sage proposed replacement.", suggestion: { replace_with: "Willow statement" },
+    body: "Sage proposed replacement.",
+    suggestion: { replace_with: "Willow statement" },
   });
   const repeatedWords = "Yarrow repeats here.\n\nYarrow repeats here.";
-  await editArtifact(fixture.spec.id, { ops: [{
-    after: "end", op: "insert", markdown: requirement("thread-repeat", repeatedWords),
-  }] });
+  await editArtifact(fixture.spec.id, {
+    ops: [
+      {
+        after: "end",
+        op: "insert",
+        markdown: requirement("thread-repeat", repeatedWords),
+      },
+    ],
+  });
   const repeated = {
     node: { id: `${fixture.spec.slug}#b-thread-repeat`, kind: "requirement", words: repeatedWords },
-    quote: "Yarrow repeats here.", occurrence: 1,
+    quote: "Yarrow repeats here.",
+    occurrence: 1,
   };
   const decision = fixture.decisions[0];
   const task = fixture.plan?.tasks[0];
@@ -617,14 +874,19 @@ async function withThreads(fixture: ScenarioFixture, paging: boolean): Promise<S
     const lateBlock = lateBlocks.blocks?.[0];
     if (!lateBlock) throw new Error("later-page thread has no block");
     await createComment(fixture.key, {
-      reply_to: late.id, reply_to_block: lateBlock.id, quote: late.body,
-      occurrence: 0, body: "Zinnia later-page quoted thread.",
+      reply_to: late.id,
+      reply_to_block: lateBlock.id,
+      quote: late.body,
+      occurrence: 0,
+      body: "Zinnia later-page quoted thread.",
     });
   }
   const thread = {
     root: { ...asNode(deep.root), words: "Amber thread level 1. Synthetic notes." },
     replies: deep.entries.slice(1).map(asNode),
-    node: first.id, quote: deep.quote, state: "unresolved" as const,
+    node: first.id,
+    quote: deep.quote,
+    state: "unresolved" as const,
   };
   return {
     ...fixture,
@@ -633,38 +895,79 @@ async function withThreads(fixture: ScenarioFixture, paging: boolean): Promise<S
       deep: thread,
       records: [
         thread,
-        { root: asNode(resolved), replies: [], node: first.id,
-          quote: "Amber statement tail.", state: "resolved" },
+        {
+          root: asNode(resolved),
+          replies: [],
+          node: first.id,
+          quote: "Amber statement tail.",
+          state: "resolved",
+        },
         ...document.roots.map((entry) => ({
-          root: asNode(entry.root), replies: [asNode(entry.reply)],
-          node: entry.root.anchor?.block_id ?? "", quote: entry.quote, state: entry.state,
+          root: asNode(entry.root),
+          replies: [asNode(entry.reply)],
+          node: entry.root.anchor?.block_id ?? "",
+          quote: entry.quote,
+          state: entry.state,
         })),
       ],
       views: {
-        conversation: { root: asNode(reply), replies: [], node: post.id,
-          quote: post.words, state: "unresolved" },
+        conversation: {
+          root: asNode(reply),
+          replies: [],
+          node: post.id,
+          quote: post.words,
+          state: "unresolved",
+        },
         spec: thread,
         verification: thread,
         graph: thread,
-        decisions: { root: asNode(decisionThread), replies: [], node: decision.id,
-          quote: decision.words, state: "unresolved" },
-        plan: { root: asNode(planThread), replies: [], node: task.id,
-          quote: task.words, state: "unresolved" },
+        decisions: {
+          root: asNode(decisionThread),
+          replies: [],
+          node: decision.id,
+          quote: decision.words,
+          state: "unresolved",
+        },
+        plan: {
+          root: asNode(planThread),
+          replies: [],
+          node: task.id,
+          quote: task.words,
+          state: "unresolved",
+        },
       },
-      document: { id: document.artifact.id, slug: document.artifact.slug,
-        name: document.artifact.name },
+      document: {
+        id: document.artifact.id,
+        slug: document.artifact.slug,
+        name: document.artifact.name,
+      },
       repeated,
-      reply: { root: { ...asNode(reply), parent: post.id }, quoted: asNode(nested),
-        quote: reply.body, block: replyBlock.id },
+      reply: {
+        root: { ...asNode(reply), parent: post.id },
+        quoted: asNode(nested),
+        quote: reply.body,
+        block: replyBlock.id,
+      },
       message: {
         root: { id: message.id, kind: "message", words: message.body },
         reply: { id: messageReply.id, kind: "message", words: messageReply.body },
-        quote: "quoted passage", block: messageBlock.id,
+        quote: "quoted passage",
+        block: messageBlock.id,
       },
-      agent: { root: asNode(agent), replies: [], node: fixture.statements[1]?.id ?? "",
-        quote: "Birch statement", state: "unresolved" },
-      suggestion: { root: asNode(suggestion), replies: [], node: fixture.statements[1]?.id ?? "",
-        quote: "Birch statement", state: "unresolved" },
+      agent: {
+        root: asNode(agent),
+        replies: [],
+        node: fixture.statements[1]?.id ?? "",
+        quote: "Birch statement",
+        state: "unresolved",
+      },
+      suggestion: {
+        root: asNode(suggestion),
+        replies: [],
+        node: fixture.statements[1]?.id ?? "",
+        quote: "Birch statement",
+        state: "unresolved",
+      },
     },
   };
 }
@@ -673,12 +976,25 @@ export function publicSource(page: Page, info: TestInfo): ScenarioSource {
   const cache = new Map<FixtureName, Promise<ScenarioFixture>>();
   const source: ScenarioSource = {
     mode: process.env.PLAYWRIGHT_BASE_URL ? "production" : "isolated",
-    surface: info.project.name === "iphone" ? { width: 390, height: 844, hasTouch: true } : { width: 1440, height: 900, hasTouch: false },
+    surface:
+      info.project.name === "iphone"
+        ? { width: 390, height: 844, hasTouch: true }
+        : { width: 1440, height: 900, hasTouch: false },
     capabilities: {},
-    async record(name, value) { await info.attach(name, { body: JSON.stringify(value, null, 2), contentType: "application/json" }); },
+    async record(name, value) {
+      await info.attach(name, {
+        body: JSON.stringify(value, null, 2),
+        contentType: "application/json",
+      });
+    },
     async request<T>(method: string, path: string, body?: object): Promise<T> {
-      const response = await page.request.fetch(path, { method, data: body, headers: { Origin: new URL(page.url()).origin } });
-      if (!response.ok()) throw new Error(`${method} ${path}: ${response.status()} ${await response.text()}`);
+      const response = await page.request.fetch(path, {
+        method,
+        data: body,
+        headers: { Origin: new URL(page.url()).origin },
+      });
+      if (!response.ok())
+        throw new Error(`${method} ${path}: ${response.status()} ${await response.text()}`);
       return (response.status() === 204 ? undefined : await response.json()) as T;
     },
     load(name) {
@@ -690,8 +1006,21 @@ export function publicSource(page: Page, info: TestInfo): ScenarioSource {
         if (name === "performance") {
           const perf = await seedPerformance();
           return {
-            key: perf.key, mode: "document" as const, spec: { id: perf.artifact.id, slug: perf.artifact.slug }, resource: { id: perf.artifact.id, slug: perf.artifact.slug, name: perf.artifact.name },
-            statements: [], decisions: [], asks: [], comments: [], checks: [], anchored: { id: perf.onText.id, kind: "comment", words: perf.onText.body, quote: "Amber statement 1 keeps every word." },
+            key: perf.key,
+            mode: "document" as const,
+            spec: { id: perf.artifact.id, slug: perf.artifact.slug },
+            resource: { id: perf.artifact.id, slug: perf.artifact.slug, name: perf.artifact.name },
+            statements: [],
+            decisions: [],
+            asks: [],
+            comments: [],
+            checks: [],
+            anchored: {
+              id: perf.onText.id,
+              kind: "comment",
+              words: perf.onText.body,
+              quote: "Amber statement 1 keeps every word.",
+            },
           };
         }
         let fixture = await ordinary();
@@ -734,17 +1063,40 @@ export function publicSource(page: Page, info: TestInfo): ScenarioSource {
           const at = boundary.resources[0];
           const over = boundary.resources[1];
           if (at === undefined || over === undefined) throw new Error("missing address boundaries");
-          fixture = { ...fixture, boundary: { at: at.id, over: over.id, long: boundary.longKeyResource.id } };
+          fixture = {
+            ...fixture,
+            boundary: { at: at.id, over: over.id, long: boundary.longKeyResource.id },
+          };
         }
         if (name === "paging") {
           const paging = await seedOutlinePaging(fixture.key, "TABS");
           const exchange = await seedLongExchange(fixture.key);
           const branch = exchange.boundaries.find((item) => item.remaining === 147);
-          if (branch?.parent === undefined) throw new Error("exchange shape lost its 197-child parent");
-          fixture = { ...fixture, branch: { root: branch.parent, children: exchange.entries.filter((_, index) => exchange.parents[index] === 1).map((entry) => ({ id: entry.id, kind: "comment", words: entry.body, parent: branch.parent })) } };
-          await source.record("paging-shape", { comments: paging.comments.length, exchange: exchange.entries.length });
+          if (branch?.parent === undefined)
+            throw new Error("exchange shape lost its 197-child parent");
+          fixture = {
+            ...fixture,
+            branch: {
+              root: branch.parent,
+              children: exchange.entries
+                .filter((_, index) => exchange.parents[index] === 1)
+                .map((entry) => ({
+                  id: entry.id,
+                  kind: "comment",
+                  words: entry.body,
+                  parent: branch.parent,
+                })),
+            },
+          };
+          await source.record("paging-shape", {
+            comments: paging.comments.length,
+            exchange: exchange.entries.length,
+          });
         }
-        if (name === "results") { await seedResultPaging(fixture.key); fixture = { ...fixture, namedCommit: "a".repeat(40) }; }
+        if (name === "results") {
+          await seedResultPaging(fixture.key);
+          fixture = { ...fixture, namedCommit: "a".repeat(40) };
+        }
         if (name === "missing") await seedMissingEvidence(fixture.key);
         return refreshExpected(fixture);
       })();

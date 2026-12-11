@@ -317,7 +317,12 @@ test("D4: the named commit is the newest eligible result's, never a newer withdr
     expect(standing.stands?.id, `${name}: the result the check stands on`).toBe(eligible.id);
     expect(stateAtCommit(standing, namedCommit([read])), name).toBe("passed");
     expect(
-      stateAtCommit(checkStanding(check({ block_id: "c-one", pass_stands: { answer: "no" }, results: [newer] })), withdrawnCommit),
+      stateAtCommit(
+        checkStanding(
+          check({ block_id: "c-one", pass_stands: { answer: "no" }, results: [newer] })
+        ),
+        withdrawnCommit
+      ),
       `${name}: a check whose only result is ${name} reads Passed at its commit`
     ).not.toBe("passed");
   }

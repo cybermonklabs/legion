@@ -155,8 +155,7 @@ export function projectGraphView(
       ];
     });
   const whole = rowsUnder(null, null, 1, new Set());
-  const path =
-    options.zoomRootId === undefined ? undefined : pathTo(whole, options.zoomRootId);
+  const path = options.zoomRootId === undefined ? undefined : pathTo(whole, options.zoomRootId);
   const zoomed = path?.at(-1);
   const rows = zoomed === undefined ? whole : [relevel(zoomed, zoomed.level - 1)];
   const placements = new Map<string, GraphRow[]>();
@@ -182,8 +181,10 @@ export function projectGraphView(
             nodeId: row.nodeId,
           })),
         ];
-  const addressed = [options.addressedNodeId, source.restated.get(options.addressedNodeId ?? "")]
-    .find((id) => id !== undefined && placements.has(id));
+  const addressed = [
+    options.addressedNodeId,
+    source.restated.get(options.addressedNodeId ?? ""),
+  ].find((id) => id !== undefined && placements.has(id));
   return {
     addressedNodeId: addressed,
     breadcrumbs,

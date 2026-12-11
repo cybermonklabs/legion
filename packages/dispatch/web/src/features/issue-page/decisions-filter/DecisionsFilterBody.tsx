@@ -13,10 +13,7 @@ import { useNavigate } from "react-router-dom";
 
 import type { Artifact, IssueDetails } from "../../../api/types";
 import { textMutedOnCanvas } from "../../../theme/classes";
-import {
-  pageInkText,
-  pageQuietText,
-} from "../../../theme/shell-classes";
+import { pageInkText, pageQuietText } from "../../../theme/shell-classes";
 import { useAgentText } from "../../refs/AgentName";
 import {
   PublishedReferenceNames,
@@ -29,9 +26,8 @@ import { useSetFocusedNode } from "../focused-node";
 import { focusedNodeOf, type OutlineRequest, useReleaseFocus } from "../IssueTree";
 import { documentOfNode } from "../issue-artifacts";
 import type { TreeNode } from "../issue-tree";
-import type { OutlineReads } from "../outline-reads";
 import type { OutlineSource } from "../outline/outline-source";
-import { ShowNext } from "../threads/ShowNext";
+import type { OutlineReads } from "../outline-reads";
 import { useTakeOutlineRequest } from "../outline-request";
 import { threadMarks } from "../outline-thread-read";
 import { useOutlineWriter } from "../outline-writer";
@@ -46,6 +42,7 @@ import {
 } from "../page-words";
 import { usePressFocus } from "../press-focus";
 import { FAILED_READ_RETRY, FailedReadLine } from "../slots/failed-read-line";
+import { ShowNext } from "../threads/ShowNext";
 import type { DrawnRow } from "../tree-fold";
 import { nodesInOrder, rowKeyOf } from "../tree-keys";
 import { useTreeKeymap } from "../useTreeKeymap";
@@ -62,7 +59,13 @@ import {
 import { entryStanding } from "./entry-standing";
 
 /** These five parts share one paging and focus rule; the agents' foot starts unfolded. */
-const HEADED = ["open_questions", "review", "yours", "others", "agents"] as const satisfies readonly DecisionsPart[];
+const HEADED = [
+  "open_questions",
+  "review",
+  "yours",
+  "others",
+  "agents",
+] as const satisfies readonly DecisionsPart[];
 
 /** What a key that folds, zooms or opens a branch does here, where the list holds none. */
 const NOTHING = (): void => {};
@@ -155,7 +158,8 @@ export function DecisionsFilterBody({
     const names = new Map<string, string>();
     if (source !== undefined) {
       for (const node of source.nodes.values()) {
-        if (node.supertag === "requirement" || node.supertag === "criterion") names.set(node.id, node.text);
+        if (node.supertag === "requirement" || node.supertag === "criterion")
+          names.set(node.id, node.text);
       }
       return names;
     }
@@ -191,7 +195,9 @@ export function DecisionsFilterBody({
   const drawn = useMemo<readonly (DecisionsEntry | NamedEntry)[]>(
     () => [
       ...parts.named,
-      ...HEADED.flatMap((part) => decisionsWindow<DecisionsEntry>(parts[part], shown[part]).entries),
+      ...HEADED.flatMap(
+        (part) => decisionsWindow<DecisionsEntry>(parts[part], shown[part]).entries
+      ),
     ],
     [parts, shown]
   );
@@ -265,7 +271,10 @@ export function DecisionsFilterBody({
       if (part !== undefined) {
         const index = parts[part].findIndex((entry) => entry.node.id === id);
         const extent = Math.ceil((index + 1) / DECISIONS_PAGE_SIZE) * DECISIONS_PAGE_SIZE;
-        setShown((held) => ({ ...held, [part]: Math.max(held[part] ?? DECISIONS_PAGE_SIZE, extent) }));
+        setShown((held) => ({
+          ...held,
+          [part]: Math.max(held[part] ?? DECISIONS_PAGE_SIZE, extent),
+        }));
       }
       setWanted(id);
     },
@@ -330,13 +339,10 @@ export function DecisionsFilterBody({
     onRevealDrawn(true);
   }, [drawn, onRevealDrawn, reveal, writeUps]);
 
-  const passFocus = useCallback(
-    (event: FocusEvent<HTMLDivElement>) => {
-      if (event.target === event.currentTarget)
-        body.current?.querySelector<HTMLElement>(STOP_ROW)?.focus();
-    },
-    []
-  );
+  const passFocus = useCallback((event: FocusEvent<HTMLDivElement>) => {
+    if (event.target === event.currentTarget)
+      body.current?.querySelector<HTMLElement>(STOP_ROW)?.focus();
+  }, []);
 
   // Keep focus on an entry that moves after a read. A confirmed review made on this row
   // advances to its next review neighbour, then its previous neighbour, then its new part.
@@ -439,8 +445,10 @@ export function DecisionsFilterBody({
     zoom: undefined,
   });
 
-  const first = drawn.find((entry) => entry.kind !== "named" && entryIsWaiting(entry))?.node.id
-    ?? drawn.find((entry) => entry.life !== "overtaken")?.node.id ?? drawn[0]?.node.id;
+  const first =
+    drawn.find((entry) => entry.kind !== "named" && entryIsWaiting(entry))?.node.id ??
+    drawn.find((entry) => entry.life !== "overtaken")?.node.id ??
+    drawn[0]?.node.id;
   const tabStop =
     stop !== undefined && drawn.some((entry) => entry.node.id === stop) ? stop : first;
   const rowFor = (entry: DecisionsEntry | NamedEntry, part: DecisionsPart): ReactNode => {
@@ -565,7 +573,9 @@ export function DecisionsFilterBody({
                   {...pageChrome}
                 >
                   {part === "agents"
-                    ? entries.length === 1 ? DECISIONS_WORDS.agents_one : DECISIONS_WORDS.agents_many
+                    ? entries.length === 1
+                      ? DECISIONS_WORDS.agents_one
+                      : DECISIONS_WORDS.agents_many
                     : DECISIONS_WORDS.parts[part]}
                 </h2>
                 <span
@@ -574,7 +584,8 @@ export function DecisionsFilterBody({
                   {...authorText}
                 >
                   {part === "open_questions" || part === "review"
-                    ? entries.filter(entryIsWaiting).length : entries.length}
+                    ? entries.filter(entryIsWaiting).length
+                    : entries.length}
                 </span>
               </div>
               {page.entries.map((entry) => rowFor(entry, part))}

@@ -8,15 +8,23 @@ export const vt01: Scenario = async (page, source) => {
   await source.request("GET", `/api/v1/issues/${fixture.key}/results`);
   await openView(page, fixture, "verification");
   for (const check of fixture.checks) {
-    expect(check.results.length, "fixture includes multiple immutable observations").toBeGreaterThan(1);
+    expect(
+      check.results.length,
+      "fixture includes multiple immutable observations"
+    ).toBeGreaterThan(1);
     for (const statement of check.serves) {
-      const placed = row(page, check.id).filter({ has: page.locator(`[data-node-parent-line] [href*="${statement.split("#")[1]}"]`) });
+      const placed = row(page, check.id).filter({
+        has: page.locator(`[data-node-parent-line] [href*="${statement.split("#")[1]}"]`),
+      });
       await expect(row(page, statement)).toHaveCount(1);
       await expect(row(page, check.id)).toHaveCount(check.serves.length);
       await expect(placed.or(row(page, check.id)).first()).toContainText(check.words);
     }
     for (const result of check.results) {
-      await expect(row(page, result.id), "every result is present under each placement of its check").toHaveCount(check.serves.length);
+      await expect(
+        row(page, result.id),
+        "every result is present under each placement of its check"
+      ).toHaveCount(check.serves.length);
       await expect.poll(() => parentOf(page, result.id)).toBe(check.id);
     }
   }
@@ -28,13 +36,22 @@ export const vt02: Scenario = async (page, source) => {
   const statement = fixture.statements[0];
   const check = fixture.checks[0];
   const result = check?.results[0];
-  if (statement === undefined || check === undefined || result === undefined) throw new Error("nested-flow fixture lacks a complete evidence chain");
+  if (statement === undefined || check === undefined || result === undefined)
+    throw new Error("nested-flow fixture lacks a complete evidence chain");
   await wholeText(words(row(page, statement.id)), statement.words);
-  const boxes = await Promise.all([statement, check, result].map((node) => words(row(page, node.id).first()).boundingBox()));
+  const boxes = await Promise.all(
+    [statement, check, result].map((node) => words(row(page, node.id).first()).boundingBox())
+  );
   const [requirementBox, checkBox, resultBox] = boxes;
-  expect(requirementBox).not.toBeNull(); expect(checkBox).not.toBeNull(); expect(resultBox).not.toBeNull();
-  if (!requirementBox || !checkBox || !resultBox) throw new Error("evidence text has no visible box");
-  expect(checkBox.y, "check text follows requirement text, never a parallel column").toBeGreaterThanOrEqual(requirementBox.y + requirementBox.height);
+  expect(requirementBox).not.toBeNull();
+  expect(checkBox).not.toBeNull();
+  expect(resultBox).not.toBeNull();
+  if (!requirementBox || !checkBox || !resultBox)
+    throw new Error("evidence text has no visible box");
+  expect(
+    checkBox.y,
+    "check text follows requirement text, never a parallel column"
+  ).toBeGreaterThanOrEqual(requirementBox.y + requirementBox.height);
   expect(checkBox.x).toBeGreaterThan(requirementBox.x);
   expect(resultBox.y).toBeGreaterThanOrEqual(checkBox.y + checkBox.height);
   expect(resultBox.x).toBeGreaterThanOrEqual(checkBox.x);
@@ -43,8 +60,13 @@ export const vt02: Scenario = async (page, source) => {
 export const vt03: Scenario = async (page, source) => {
   const fixture = await source.load("ordinary");
   await openView(page, fixture, "verification");
-  await expect(root(page).locator("[data-verification-card]")).toHaveCount(fixture.statements.length);
-  await expect(root(page).locator("[data-verification-head], [data-spec-cell], [data-spec-head]"), "Verification has no parallel content/provenance columns").toHaveCount(0);
+  await expect(root(page).locator("[data-verification-card]")).toHaveCount(
+    fixture.statements.length
+  );
+  await expect(
+    root(page).locator("[data-verification-head], [data-spec-cell], [data-spec-head]"),
+    "Verification has no parallel content/provenance columns"
+  ).toHaveCount(0);
   await expect(root(page).getByText("Decided by", { exact: true })).toHaveCount(0);
 };
 
@@ -53,20 +75,33 @@ export const vt04: Scenario = async (page, source) => {
   await openView(page, fixture, "verification");
   for (const statement of fixture.statements) {
     const context = row(page, statement.id);
-    await expect(context.getByRole("link", { name: "Open in Spec", exact: true }), "proof context links to the same node in Spec").toHaveAttribute("href", /.+/);
-    await expect(context.getByRole("button", { name: /^(?:Edit statement|Keep|Change)$/ })).toHaveCount(0);
+    await expect(
+      context.getByRole("link", { name: "Open in Spec", exact: true }),
+      "proof context links to the same node in Spec"
+    ).toHaveAttribute("href", /.+/);
+    await expect(
+      context.getByRole("button", { name: /^(?:Edit statement|Keep|Change)$/ })
+    ).toHaveCount(0);
   }
 };
 
 export const vt05: Scenario = async (page, source) => {
   const fixture = await source.load("ordinary");
-  const coverage = await source.request<{ requirements?: { block_id: string; checks: number }[] }>("GET", `/api/v1/issues/${fixture.key}/coverage`);
+  const coverage = await source.request<{ requirements?: { block_id: string; checks: number }[] }>(
+    "GET",
+    `/api/v1/issues/${fixture.key}/coverage`
+  );
   await openView(page, fixture, "verification");
-  for (const check of fixture.checks) await expect(row(page, check.id)).toHaveCount(check.serves.length);
+  for (const check of fixture.checks)
+    await expect(row(page, check.id)).toHaveCount(check.serves.length);
   for (const statement of fixture.statements) {
-    const expected = coverage.requirements?.find((item) => statement.id.endsWith(`#b-${item.block_id}`));
+    const expected = coverage.requirements?.find((item) =>
+      statement.id.endsWith(`#b-${item.block_id}`)
+    );
     expect(expected).toBeDefined();
-    await expect(row(page, statement.id).getByText(new RegExp(`${expected?.checks} check`))).toHaveCount(1);
+    await expect(
+      row(page, statement.id).getByText(new RegExp(`${expected?.checks} check`))
+    ).toHaveCount(1);
   }
 };
 
@@ -75,7 +110,13 @@ export const vt06: Scenario = async (page, source) => {
   await openView(page, fixture, "verification");
   for (const check of fixture.checks) {
     await expect(row(page, check.id).first()).toHaveCount(1);
-    await expect(row(page, check.id).first().locator("[data-node-state]").filter({ hasText: /^Passed$/ }), "missing, historical, changed or retracted evidence is never Passed").toHaveCount(0);
+    await expect(
+      row(page, check.id)
+        .first()
+        .locator("[data-node-state]")
+        .filter({ hasText: /^Passed$/ }),
+      "missing, historical, changed or retracted evidence is never Passed"
+    ).toHaveCount(0);
   }
   const pattern = `**/api/v*/issues/${fixture.key}/results*`;
   await page.route(pattern, (route) => route.abort("failed"));
@@ -83,7 +124,10 @@ export const vt06: Scenario = async (page, source) => {
   await expect(root(page).getByRole("button", { name: "Retry", exact: true })).toBeVisible();
   await expect(root(page).locator('[data-node-state="passed"]')).toHaveCount(0);
   await page.unroute(pattern);
-  const version = await source.request<{ versions?: { number: number }[] }>("GET", `/api/v1/artifacts/${fixture.spec.id}`);
+  const version = await source.request<{ versions?: { number: number }[] }>(
+    "GET",
+    `/api/v1/artifacts/${fixture.spec.id}`
+  );
   const cut = version.versions?.at(-1)?.number;
   expect(cut, "historical evidence case uses an actual stored cut").toBeDefined();
   await page.goto(`/issues/${fixture.key}/verification?v=${cut}&issue_page=new`);
@@ -96,12 +140,20 @@ export const vt07: Scenario = async (page, source) => {
   for (const check of fixture.checks) {
     const total = check.total ?? check.results.length;
     const visible = check.results.slice(0, 50);
-    for (const result of visible) await expect(row(page, result.id), "the first 50 results start unfolded").toHaveCount(check.serves.length);
+    for (const result of visible)
+      await expect(row(page, result.id), "the first 50 results start unfolded").toHaveCount(
+        check.serves.length
+      );
     if (total > 50) {
-      const more = root(page).getByRole("button", { name: new RegExp(`(?:next 50|50 more).*${total - 50}.*(?:left|remain)`, "i") }).first();
+      const more = root(page)
+        .getByRole("button", {
+          name: new RegExp(`(?:next 50|50 more).*${total - 50}.*(?:left|remain)`, "i"),
+        })
+        .first();
       await press(source, more);
     }
-    for (const result of check.results) await expect(row(page, result.id)).toHaveCount(check.serves.length);
+    for (const result of check.results)
+      await expect(row(page, result.id)).toHaveCount(check.serves.length);
   }
 };
 
@@ -109,11 +161,14 @@ export const vt08: Scenario = async (page, source) => {
   const fixture = await source.load("results");
   const namedCommit = fixture.namedCommit;
   expect(namedCommit).toBe("a".repeat(40));
-  if (namedCommit === undefined) throw new Error("selector fixture has no independently expected eligible commit");
+  if (namedCommit === undefined)
+    throw new Error("selector fixture has no independently expected eligible commit");
   const canonical = await source.request("GET", `/api/v1/issues/${fixture.key}/results`);
   await source.record("eligible-result-selector-input", canonical);
   await openView(page, fixture, "verification");
-  await expect(root(page).locator("[data-verification-commit]")).toContainText(namedCommit.slice(0, 8));
+  await expect(root(page).locator("[data-verification-commit]")).toContainText(
+    namedCommit.slice(0, 8)
+  );
   await expect(root(page).locator("[data-verification-commit]")).not.toContainText("bbbbbbbb");
 };
 

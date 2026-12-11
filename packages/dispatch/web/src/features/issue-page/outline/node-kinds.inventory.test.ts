@@ -14,14 +14,44 @@ import {
 // store/migrations/20261109051232_graph_supertags.up.sql and the lens catalogue migration.
 // They include schema and resource kinds even when their explicit rule is "no row".
 const NON_BLOCK_KINDS = [
-  "issue", "artifact", "ask", "comment", "message", "component", "block", "ask_block",
-  "comment_block", "message_block", "person", "session", "role", "page", "lens_kind",
-  "constraint", "lens", "lens_block", "risk", "interaction", "supertag", "attribute",
-  "document", "document version", "result", "criterion", "delivery_attempt",
+  "issue",
+  "artifact",
+  "ask",
+  "comment",
+  "message",
+  "component",
+  "block",
+  "ask_block",
+  "comment_block",
+  "message_block",
+  "person",
+  "session",
+  "role",
+  "page",
+  "lens_kind",
+  "constraint",
+  "lens",
+  "lens_block",
+  "risk",
+  "interaction",
+  "supertag",
+  "attribute",
+  "document",
+  "document version",
+  "result",
+  "criterion",
+  "delivery_attempt",
 ] as const;
 
 const BLOCK_KINDS = [
-  "callout", "ask", "requirement", "plan_task", "check", "decision", "reading", "plan_role",
+  "callout",
+  "ask",
+  "requirement",
+  "plan_task",
+  "check",
+  "decision",
+  "reading",
+  "plan_role",
 ] as const;
 const INVENTORY = new Set<string>([...NON_BLOCK_KINDS, ...BLOCK_KINDS]);
 const schema = compiledBlockSchema as typeof compiledBlockSchema & {

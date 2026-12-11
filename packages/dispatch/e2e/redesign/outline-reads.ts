@@ -43,18 +43,21 @@ const NO_ROW: Readonly<Record<string, true>> = {
 };
 
 function members(answer: OutlineRead) {
-  return answer.nodes.filter((node) =>
-    node.role !== "context" && !node.memo && !NO_ROW[node.supertag]
+  return answer.nodes.filter(
+    (node) => node.role !== "context" && !node.memo && !NO_ROW[node.supertag]
   );
 }
 
 function nextPage(page: Page) {
-  return root(page).getByRole("button", { name: /(?:next 50|50 more).*?(?:left|remain)/i }).first();
+  return root(page)
+    .getByRole("button", { name: /(?:next 50|50 more).*?(?:left|remain)/i })
+    .first();
 }
 
 function readLog(page: Page, key: string) {
-  return watchRequests(page, (request, url) =>
-    request.method() === "GET" && outlinePattern(key).test(url.href)
+  return watchRequests(
+    page,
+    (request, url) => request.method() === "GET" && outlinePattern(key).test(url.href)
   );
 }
 
@@ -81,36 +84,49 @@ export const or01: Scenario = async (page, source) => {
       await wholeText(words(packet), expected.words);
       if (node.supertag !== "issue") {
         for (const author of node.author) {
-          await expect(packet.locator("[data-node-author]"))
-            .toContainText(expected.author ?? author.id);
+          await expect(packet.locator("[data-node-author]")).toContainText(
+            expected.author ?? author.id
+          );
         }
       }
       if (node.made_at !== null) {
         await expect(packet.locator("time").first()).toHaveAttribute("datetime", node.made_at);
       }
       for (const key of [
-        "run", "surface", "when", "size", "title", "standard", "measurement",
-        "taken_where", "early_warning", "prevention", "uncertainty_reason",
+        "run",
+        "surface",
+        "when",
+        "size",
+        "title",
+        "standard",
+        "measurement",
+        "taken_where",
+        "early_warning",
+        "prevention",
+        "uncertainty_reason",
       ]) {
         const value = node.attributes[key];
         if (typeof value === "string" && value !== "") {
           const displayed = value.replaceAll("_", " ").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-          await expect(packet, `${node.id} draws canonical ${key}`)
-            .toContainText(new RegExp(displayed, "i"));
+          await expect(packet, `${node.id} draws canonical ${key}`).toContainText(
+            new RegExp(displayed, "i")
+          );
         }
       }
       const position = ordered.indexOf(node.id);
       expect(position, `${node.id} retains server order`).toBeGreaterThan(previous);
       previous = position;
       if (!["check", "plan_task"].includes(node.supertag)) {
-        await expect.poll(() => parentOf(page, node.id)).toBe(
-          node.parent?.id === fixture.key ? null : node.parent?.id ?? null
-        );
+        await expect
+          .poll(() => parentOf(page, node.id))
+          .toBe(node.parent?.id === fixture.key ? null : (node.parent?.id ?? null));
       }
-      for (const tuple of answer.tuples.filter((item) =>
-        item.from.id === node.id && [
-          "serves", "needs", "shaped", "constrained_by", "prevented_by", "triggered_by",
-        ].includes(item.kind)
+      for (const tuple of answer.tuples.filter(
+        (item) =>
+          item.from.id === node.id &&
+          ["serves", "needs", "shaped", "constrained_by", "prevented_by", "triggered_by"].includes(
+            item.kind
+          )
       )) {
         await expect(packet.locator(`[data-to=${JSON.stringify(tuple.to.id)}]`)).not.toHaveCount(0);
       }
@@ -130,9 +146,11 @@ export const or02: Scenario = async (page, source) => {
     const parents = [...new Set(node.serves)];
     await expect(row(page, node.id)).toHaveCount(parents.length);
     for (const parent of parents) {
-      await expect(row(page, node.id).filter({
-        has: page.locator(`[data-node-parent-line] [data-to=${JSON.stringify(parent)}]`),
-      })).toHaveCount(1);
+      await expect(
+        row(page, node.id).filter({
+          has: page.locator(`[data-node-parent-line] [data-to=${JSON.stringify(parent)}]`),
+        })
+      ).toHaveCount(1);
     }
     const first = row(page, node.id).first();
     await first.focus();
@@ -143,8 +161,11 @@ export const or02: Scenario = async (page, source) => {
     await page.keyboard.press("ArrowRight");
   }
   for (const child of canonical.childChecks) {
-    await expect(root(page).locator(`[data-child-row=${JSON.stringify(child.issue)}]`)
-      .locator(`[data-node-id=${JSON.stringify(child.id)}]`)).toHaveCount(0);
+    await expect(
+      root(page)
+        .locator(`[data-child-row=${JSON.stringify(child.issue)}]`)
+        .locator(`[data-node-id=${JSON.stringify(child.id)}]`)
+    ).toHaveCount(0);
   }
 };
 
@@ -152,12 +173,14 @@ export const or03: Scenario = async (page, source) => {
   await requireCapability(page, source, 1);
   const fixture = await source.load("native");
   const produced = fixture.produced;
-  if (produced === undefined) throw new Error("native capture must contain X and exchanges A and B");
+  if (produced === undefined)
+    throw new Error("native capture must contain X and exchanges A and B");
   expect(fixture.mode).toBe("node");
   expect(produced.node.words).toContain(produced.b);
   const canonical = canonicalFixture(fixture);
   const y = canonical.members.find((node) => node.variant === "case-y");
-  if (y === undefined) throw new Error("native capture must independently identify producer-less Y");
+  if (y === undefined)
+    throw new Error("native capture must independently identify producer-less Y");
   for (const view of ["conversation", "graph"] as const) {
     const answer = await readOutline(source, fixture.key, view);
     expect(answer.nodes.find((node) => node.id === produced.node.id)?.parent?.id).toBe(produced.a);
@@ -179,7 +202,9 @@ export const or04: Scenario = async (page, source) => {
   await openView(page, fixture, "plan");
   for (const role of roles) {
     await expect(row(page, role.id)).toHaveCount(0);
-    await expect(root(page).locator("[data-plan-step]").filter({ hasText: role.words })).not.toHaveCount(0);
+    await expect(
+      root(page).locator("[data-plan-step]").filter({ hasText: role.words })
+    ).not.toHaveCount(0);
   }
 };
 
@@ -201,12 +226,17 @@ export const or06: Scenario = async (page, source) => {
   const fixture = await source.load("native");
   const canonical = canonicalFixture(fixture);
   await openView(page, fixture, "conversation");
-  for (const node of [canonical.memo, fixture.anchored, canonical.daemonMessage,
-    ...canonical.members.filter((node) => node.variant === "restating-block")]) {
+  for (const node of [
+    canonical.memo,
+    fixture.anchored,
+    canonical.daemonMessage,
+    ...canonical.members.filter((node) => node.variant === "restating-block"),
+  ]) {
     await expect(row(page, node.id)).toHaveCount(0);
   }
   await expect(page.locator("[data-memo-surface]")).toHaveAttribute(
-    "data-memo-node-id", canonical.memo.id
+    "data-memo-node-id",
+    canonical.memo.id
   );
   await openView(page, fixture, "graph");
   await expect(row(page, canonical.daemonMessage.id)).toHaveCount(1);
@@ -252,31 +282,45 @@ export async function coldFilterFrames(
       const cold = await context.newPage();
       const reads = readLog(cold, fixture.key);
       await openView(cold, fixture, view);
-      const first = view === "spec" ? spec
-        : await readOutline(source, fixture.key, view, { frame: "1" });
+      const first =
+        view === "spec" ? spec : await readOutline(source, fixture.key, view, { frame: "1" });
       const walk = await readOutlineWalk(source, fixture.key, view);
-      const kinds = view === "spec" ? ["requirement", "criterion"]
-        : view === "verification" ? ["check"]
-          : view === "decisions" ? ["ask", "decision"] : ["plan_task"];
-      const independent = new Set(walk.flatMap((answer) => answer.nodes)
-        .filter((node) => node.role === "query" && kinds.includes(node.supertag) && !node.memo)
-        .map((node) => node.id)).size;
+      const kinds =
+        view === "spec"
+          ? ["requirement", "criterion"]
+          : view === "verification"
+            ? ["check"]
+            : view === "decisions"
+              ? ["ask", "decision"]
+              : ["plan_task"];
+      const independent = new Set(
+        walk
+          .flatMap((answer) => answer.nodes)
+          .filter((node) => node.role === "query" && kinds.includes(node.supertag) && !node.memo)
+          .map((node) => node.id)
+      ).size;
       expect(first.counts?.[view]).toBe(independent);
       if (fixture.outlineTotals && view !== "plan") {
         expect(first.counts?.[view]).toBe(fixture.outlineTotals[view]);
       }
-      await expect(cold.locator(`[data-filter-count=${JSON.stringify(view)}]`))
-        .toHaveText(String(independent));
+      await expect(cold.locator(`[data-filter-count=${JSON.stringify(view)}]`)).toHaveText(
+        String(independent)
+      );
       await expect(cold.getByTestId("issue-outline-sheet")).toHaveCount(0);
       expect(reads).toHaveLength(1);
       expect(new URL(reads[0]?.url() ?? "http://invalid").searchParams.get("frame")).toBe("1");
-      expect(reads.map((request) => new URL(request.url()).searchParams.get("view"))).toEqual([view]);
+      expect(reads.map((request) => new URL(request.url()).searchParams.get("view"))).toEqual([
+        view,
+      ]);
       if (spec.counts?.plan == null) {
         await expect(root(cold).getByRole("button", { name: /^Plan(?: |$)/ })).toHaveCount(0);
         await expect(cold.locator('[data-filter-count="plan"]')).toHaveText(/unavailable/i);
       }
       if (observe) await observe(cold, view, first);
-      await source.record(`cold-${view}-frame`, { requests: reads.map((request) => request.url()), first });
+      await source.record(`cold-${view}-frame`, {
+        requests: reads.map((request) => request.url()),
+        first,
+      });
     } finally {
       await context.close();
     }
@@ -290,24 +334,39 @@ export const or08: Scenario = async (page, source) => {
   const pageCounts = async (cold: Page, view: View, first: OutlineRead) => {
     const before = await cold.locator(`[data-filter-count=${JSON.stringify(view)}]`).innerText();
     const control = nextPage(cold);
-    await expect(control, "the controlled filter exposes more than fifty main-kind rows").toBeVisible();
+    await expect(
+      control,
+      "the controlled filter exposes more than fifty main-kind rows"
+    ).toBeVisible();
     const coldSource: ScenarioSource = {
-      ...source, surface: { width: 390, height: 844, hasTouch: true },
+      ...source,
+      surface: { width: 390, height: 844, hasTouch: true },
     };
     await press(coldSource, control);
     await expect(cold.locator(`[data-filter-count=${JSON.stringify(view)}]`)).toHaveText(before);
-    await expect(cold.locator(`[data-filter-count=${JSON.stringify(view)}]`))
-      .toHaveText(String(first.counts?.[view]));
+    await expect(cold.locator(`[data-filter-count=${JSON.stringify(view)}]`)).toHaveText(
+      String(first.counts?.[view])
+    );
   };
   await coldFilterFrames(page, source, fixture, pageCounts);
   await source.request("POST", `/api/v1/artifacts/${fixture.spec.id}/edits`, {
-    ops: [{ after: "end", op: "insert", markdown:
-      "\n:::requirement{#after-write}\nZinnia changes the exact Spec total.\n:::\n" }],
+    ops: [
+      {
+        after: "end",
+        op: "insert",
+        markdown: "\n:::requirement{#after-write}\nZinnia changes the exact Spec total.\n:::\n",
+      },
+    ],
   });
-  await coldFilterFrames(page, source, {
-    ...fixture,
-    outlineTotals: fixture.outlineTotals && { ...fixture.outlineTotals, spec: 66 },
-  }, pageCounts);
+  await coldFilterFrames(
+    page,
+    source,
+    {
+      ...fixture,
+      outlineTotals: fixture.outlineTotals && { ...fixture.outlineTotals, spec: 66 },
+    },
+    pageCounts
+  );
 };
 
 export const or09: Scenario = async (page, source) => {
@@ -320,7 +379,9 @@ export const or09: Scenario = async (page, source) => {
   await openView(page, fixture, "plan");
   const expected = answer.nodes.filter((node) => tasks.some((task) => task.id === node.id));
   const ids = await drawnIds(page);
-  expect(ids.filter((id) => expected.some((node) => node.id === id))).toEqual(expected.map((node) => node.id));
+  expect(ids.filter((id) => expected.some((node) => node.id === id))).toEqual(
+    expected.map((node) => node.id)
+  );
   for (const task of tasks) await expect(row(page, task.id)).toContainText(task.issue);
 };
 
@@ -330,7 +391,8 @@ export const or10: Scenario = async (page, source) => {
   const statement = fixture.statements[0];
   if (statement === undefined) throw new Error("historical fixture has no statement");
   const document = await source.request<{ versions: { number: number }[] }>(
-    "GET", `/api/v1/artifacts/${fixture.spec.id}`
+    "GET",
+    `/api/v1/artifacts/${fixture.spec.id}`
   );
   const version = document.versions.at(-1)?.number;
   if (version === undefined) throw new Error("historical fixture has no version");
@@ -351,11 +413,15 @@ export const or11: Scenario = async (page, source) => {
   await requireCapability(page, source, 1);
   const fixture = await source.load("ordinary");
   const reads = readLog(page, fixture.key);
-  const extraNodeReads = watchRequests(page, (request, url) =>
-    request.method() === "GET" && url.pathname.includes(`/issues/${fixture.key}/nodes/`)
+  const extraNodeReads = watchRequests(
+    page,
+    (request, url) =>
+      request.method() === "GET" && url.pathname.includes(`/issues/${fixture.key}/nodes/`)
   );
-  const commentReads = watchRequests(page, (request, url) =>
-    request.method() === "GET" && url.pathname.endsWith(`/issues/${fixture.key}/comments`)
+  const commentReads = watchRequests(
+    page,
+    (request, url) =>
+      request.method() === "GET" && url.pathname.endsWith(`/issues/${fixture.key}/comments`)
   );
   for (const view of ["conversation", "graph", "spec", "verification", "decisions"] as const) {
     reads.length = 0;
@@ -366,8 +432,10 @@ export const or11: Scenario = async (page, source) => {
     expect(reads).toHaveLength(1);
     expect(new URL(reads[0]?.url() ?? "http://invalid").searchParams.get("view")).toBe(view);
     expect(extraNodeReads, "held canonical nodes need no per-node reads").toHaveLength(0);
-    expect(commentReads.length, "the newest comment page is not requested twice")
-      .toBeLessThanOrEqual(1);
+    expect(
+      commentReads.length,
+      "the newest comment page is not requested twice"
+    ).toBeLessThanOrEqual(1);
   }
   for (const host of ["dashboard", "threads", "documents"]) {
     reads.length = 0;
@@ -399,7 +467,9 @@ export const or12: Scenario = async (page, source) => {
   const reads = readLog(page, fixture.key);
   await openView(page, fixture, "conversation");
   await expect(nextPage(page)).toBeVisible();
-  expect(reads.filter((request) => new URL(request.url()).searchParams.has("cursor"))).toHaveLength(0);
+  expect(reads.filter((request) => new URL(request.url()).searchParams.has("cursor"))).toHaveLength(
+    0
+  );
   const target = branch.children.at(-1);
   if (target === undefined) throw new Error("paging fixture has no unloaded target");
   await page.goto(`/issues/${fixture.key}/comments/${target.id}?issue_page=new`);
@@ -414,26 +484,41 @@ export const or13: Scenario = async (page, source) => {
   if (branch === undefined) throw new Error("paging fixture has no wide branch");
   await openView(page, fixture, "conversation");
   for (let loaded = 50; loaded < branch.children.length; loaded += 50) {
-    for (const child of branch.children.slice(0, loaded)) await expect(row(page, child.id)).toHaveCount(1);
+    for (const child of branch.children.slice(0, loaded))
+      await expect(row(page, child.id)).toHaveCount(1);
     const control = root(page).getByRole("button", {
-      name: new RegExp(`(?:next 50|50 more).*${branch.children.length - loaded}.*(?:left|remain)`, "i"),
+      name: new RegExp(
+        `(?:next 50|50 more).*${branch.children.length - loaded}.*(?:left|remain)`,
+        "i"
+      ),
     });
     await press(source, control);
     const first = branch.children[loaded];
     if (first === undefined) throw new Error("next child page has no first row");
     await onScreen(page, row(page, first.id));
   }
-  const olderReads = watchRequests(page, (request, url) => request.method() === "GET" &&
-    (url.searchParams.has("comments_before") || url.pathname.endsWith("/comments") &&
-      (url.searchParams.has("before") || url.searchParams.has("offset")))
+  const olderReads = watchRequests(
+    page,
+    (request, url) =>
+      request.method() === "GET" &&
+      (url.searchParams.has("comments_before") ||
+        (url.pathname.endsWith("/comments") &&
+          (url.searchParams.has("before") || url.searchParams.has("offset"))))
   );
-  await press(source, root(page).getByRole("button", { name: /older.*200/i }).first());
+  await press(
+    source,
+    root(page)
+      .getByRole("button", { name: /older.*200/i })
+      .first()
+  );
   expect(olderReads).toHaveLength(1);
   if (source.surface.width === 390) {
     await press(source, root(page).getByRole("button", { name: "Outline", exact: true }));
   }
-  const contents = source.surface.width === 390
-    ? page.getByTestId("issue-outline-sheet") : page.getByTestId("issue-contents");
+  const contents =
+    source.surface.width === 390
+      ? page.getByTestId("issue-outline-sheet")
+      : page.getByTestId("issue-contents");
   const beforeFoot = olderReads.length;
   await press(source, contents.getByRole("button", { name: /older.*200/i }));
   await expect.poll(() => olderReads.length).toBe(beforeFoot + 1);
@@ -453,7 +538,10 @@ export const or15InitialReadFailed: Scenario = async (page, source) => {
   await requireCapability(page, source, 1);
   const fixture = await source.load("ordinary");
   const canonical = await readOutline(source, fixture.key, "conversation");
-  expect(canonical.nodes.length, "the failed browser read hides real nonempty rows").toBeGreaterThan(0);
+  expect(
+    canonical.nodes.length,
+    "the failed browser read hides real nonempty rows"
+  ).toBeGreaterThan(0);
   const pattern = outlinePattern(fixture.key);
   const failed = (route: Route) => route.abort("failed");
   const held = await holdRequest(page, pattern, "GET", failed);
@@ -520,8 +608,10 @@ async function laterPage(page: Page, source: ScenarioSource, success: boolean): 
     const request = await held.arrived;
     expect(held.requests).toHaveLength(1);
     await keepPlaces(page, before);
-    const answer = await source.request<OutlineRead>("GET", new URL(request.url()).pathname +
-      new URL(request.url()).search);
+    const answer = await source.request<OutlineRead>(
+      "GET",
+      new URL(request.url()).pathname + new URL(request.url()).search
+    );
     held.release();
     if (success) {
       const added = members(answer).filter((node) => !before.some((item) => item.id === node.id));
@@ -552,38 +642,54 @@ export const or16: Scenario = async (page, source) => {
   await press(source, target.getByRole("button", { name: "Reply", exact: true }));
   const draft = "Zinnia writes after loading a later page.";
   await root(page).getByRole("textbox").last().fill(draft);
-  await press(source, root(page).getByRole("button", { name: /Send|Reply/i }).last());
-  await expect.poll(async () => JSON.stringify(await source.request(
-    "GET", `/api/v1/issues/${fixture.key}/comments`
-  ))).toContain(draft);
+  await press(
+    source,
+    root(page)
+      .getByRole("button", { name: /Send|Reply/i })
+      .last()
+  );
+  await expect
+    .poll(async () =>
+      JSON.stringify(await source.request("GET", `/api/v1/issues/${fixture.key}/comments`))
+    )
+    .toContain(draft);
   await expect(root(page)).toContainText(draft);
   await expect.poll(() => reads.length).toBeGreaterThan(0);
   expect(new URL(reads[0]?.url() ?? "http://invalid").searchParams.has("cursor")).toBe(false);
-  await expect.poll(async () => (await drawnIds(page)).filter((id) => before.includes(id)))
+  await expect
+    .poll(async () => (await drawnIds(page)).filter((id) => before.includes(id)))
     .toEqual(before);
   await expect(page).toHaveURL(/\/conversation(?:[?#]|$)/);
 };
 
 async function mark(source: ScenarioSource, key: string): Promise<number> {
-  const state = await source.request<Record<string, { last_read_seq: number }>>("GET", "/api/v1/me/state");
+  const state = await source.request<Record<string, { last_read_seq: number }>>(
+    "GET",
+    "/api/v1/me/state"
+  );
   return state[key]?.last_read_seq ?? 0;
 }
 
 async function openDwellHost(page: Page, key: string, host: string): Promise<void> {
   await page.goto(`/issues/${key}/${host}?issue_page=new`);
-  await expect.poll(async () => {
-    // React Query delivers its answers on a zero-delay page timer, even with the dwell paused.
-    await page.clock.runFor(1);
-    return page.getByTestId("issue-column").isVisible();
-  }).toBe(true);
+  await expect
+    .poll(async () => {
+      // React Query delivers its answers on a zero-delay page timer, even with the dwell paused.
+      await page.clock.runFor(1);
+      return page.getByTestId("issue-column").isVisible();
+    })
+    .toBe(true);
 }
 
 async function dwellSetup(page: Page, source: ScenarioSource) {
   const fixture = await source.load("ordinary");
   await source.request("PUT", `/api/v1/me/issues/${fixture.key}/state`, { last_read_seq: 0 });
-  const writes = watchRequests(page, (request, url) => request.method() === "PUT" &&
-    url.pathname === `/api/v1/me/issues/${fixture.key}/state` &&
-    Object.hasOwn(request.postDataJSON() ?? {}, "last_read_seq")
+  const writes = watchRequests(
+    page,
+    (request, url) =>
+      request.method() === "PUT" &&
+      url.pathname === `/api/v1/me/issues/${fixture.key}/state` &&
+      Object.hasOwn(request.postDataJSON() ?? {}, "last_read_seq")
   );
   await page.clock.install();
   await page.clock.pauseAt(Date.now() + 1_000);
@@ -595,13 +701,18 @@ async function showEndShare(page: Page, share: number): Promise<number> {
     let scroller: HTMLElement | null = element.parentElement;
     while (scroller !== null) {
       const style = getComputedStyle(scroller);
-      if (/(auto|scroll|hidden|clip)/.test(style.overflowY) &&
-        scroller.scrollHeight > scroller.clientHeight) break;
+      if (
+        /(auto|scroll|hidden|clip)/.test(style.overflowY) &&
+        scroller.scrollHeight > scroller.clientHeight
+      )
+        break;
       scroller = scroller.parentElement;
     }
     const rect = element.getBoundingClientRect();
-    const bottom = scroller === null ? innerHeight
-      : Math.min(innerHeight, scroller.getBoundingClientRect().bottom);
+    const bottom =
+      scroller === null
+        ? innerHeight
+        : Math.min(innerHeight, scroller.getBoundingClientRect().bottom);
     const offset = rect.top - (bottom - rect.height * fraction);
     if (scroller === null) window.scrollBy({ top: offset, behavior: "instant" });
     else scroller.scrollTop += offset;
@@ -614,10 +725,12 @@ async function showEndShare(page: Page, share: number): Promise<number> {
 export const or17ReadDwellBoundary: Scenario = async (page, source) => {
   const { fixture, writes } = await dwellSetup(page, source);
   await openDwellHost(page, fixture.key, "conversation");
-  await expect.poll(async () => {
-    await page.clock.runFor(1);
-    return rows(page).first().isVisible();
-  }).toBe(true);
+  await expect
+    .poll(async () => {
+      await page.clock.runFor(1);
+      return rows(page).first().isVisible();
+    })
+    .toBe(true);
   const end = page.locator("[data-outline-end]");
   await expect(end).toHaveCount(1);
   // Give the real marker a measurable box; neither IntersectionObserver nor useDwell is replaced.
@@ -633,9 +746,11 @@ export const or17ReadDwellBoundary: Scenario = async (page, source) => {
   await expect(end).toBeInViewport({ ratio: 0.99 });
   await page.clock.runFor(DWELL_MS - 1);
   expect(writes).toHaveLength(0);
-  await rows(page).first().evaluate((element) => {
-    (element as HTMLElement).style.minHeight = "200vh";
-  });
+  await rows(page)
+    .first()
+    .evaluate((element) => {
+      (element as HTMLElement).style.minHeight = "200vh";
+    });
   await page.keyboard.press("ControlOrMeta+Home");
   await rows(page).first().focus();
   await expect(end).not.toBeInViewport();
@@ -649,10 +764,12 @@ export const or17ReadDwellSuccess: Scenario = async (page, source) => {
   const held = await holdRequest(page, `**/api/v1/me/issues/${fixture.key}/state`, "PUT");
   try {
     await openDwellHost(page, fixture.key, "conversation");
-    await expect.poll(async () => {
-      await page.clock.runFor(1);
-      return rows(page).first().isVisible();
-    }).toBe(true);
+    await expect
+      .poll(async () => {
+        await page.clock.runFor(1);
+        return rows(page).first().isVisible();
+      })
+      .toBe(true);
     const end = page.locator("[data-outline-end]");
     await expect(end).toHaveCount(1);
     await end.scrollIntoViewIfNeeded();
@@ -663,7 +780,8 @@ export const or17ReadDwellSuccess: Scenario = async (page, source) => {
     expect(writes).toHaveLength(1);
     expect(sent.headers()["idempotency-key"]).toBeTruthy();
     const events = await source.request<{ seq: number }[]>(
-      "GET", `/api/v1/issues/${fixture.key}/events?limit=1&order=desc`
+      "GET",
+      `/api/v1/issues/${fixture.key}/events?limit=1&order=desc`
     );
     const head = events[0]?.seq;
     expect(head).toBeGreaterThan(0);
@@ -700,7 +818,15 @@ export const or17MissingRead: Scenario = async (page, source) => {
 
 export const or17HostInventory: Scenario = async (page, source) => {
   const { fixture, writes } = await dwellSetup(page, source);
-  for (const view of ["graph", "spec", "verification", "plan", "decisions", "documents", "threads"]) {
+  for (const view of [
+    "graph",
+    "spec",
+    "verification",
+    "plan",
+    "decisions",
+    "documents",
+    "threads",
+  ]) {
     await openDwellHost(page, fixture.key, view);
     await expect(page.locator("[data-outline-end]")).toHaveCount(0);
     await page.keyboard.press("ControlOrMeta+End");
@@ -726,16 +852,56 @@ export const outlineReadCases: readonly ScenarioCase[] = [
   { id: "OR-11", run: or11, base: "pending capability row 1" },
   { id: "OR-12", run: or12, base: "pending capability row 1" },
   { id: "OR-13", run: or13, base: "pending capability row 1" },
-  { id: "OR-13", state: "outline/later-page-success", run: or13LaterPageSuccess, base: "pending capability row 1" },
+  {
+    id: "OR-13",
+    state: "outline/later-page-success",
+    run: or13LaterPageSuccess,
+    base: "pending capability row 1",
+  },
   { id: "OR-14", run: or14, base: "pending capability row 1" },
   { id: "OR-15", run: or15, base: "pending capability row 1" },
-  { id: "OR-15", state: "outline/initial-read-failed", run: or15InitialReadFailed, base: "pending capability row 1" },
-  { id: "OR-15", state: "outline/later-page-failed", run: or15LaterPageFailed, base: "pending capability row 1" },
+  {
+    id: "OR-15",
+    state: "outline/initial-read-failed",
+    run: or15InitialReadFailed,
+    base: "pending capability row 1",
+  },
+  {
+    id: "OR-15",
+    state: "outline/later-page-failed",
+    run: or15LaterPageFailed,
+    base: "pending capability row 1",
+  },
   { id: "OR-16", run: or16, base: "pending capability row 1" },
-  { id: "OR-16", state: "outline/later-page-pending", run: or16LaterPagePending, base: "pending capability row 1" },
+  {
+    id: "OR-16",
+    state: "outline/later-page-pending",
+    run: or16LaterPagePending,
+    base: "pending capability row 1",
+  },
   { id: "OR-17", run: or17, base: "passes as retained dwell and keyed write" },
-  { id: "OR-17", state: "outline/read-dwell-boundary", run: or17ReadDwellBoundary, base: "passes as retained dwell threshold and time" },
-  { id: "OR-17", state: "outline/read-dwell-success", run: or17ReadDwellSuccess, base: "passes as retained dwell and keyed write" },
-  { id: "OR-17", state: "outline/read-dwell-missing-read", run: or17MissingRead, base: "passes as retained required-read guard" },
-  { id: "OR-17", state: "outline/read-mark-host-inventory", run: or17HostInventory, base: "passes as retained Conversation-only writer" },
+  {
+    id: "OR-17",
+    state: "outline/read-dwell-boundary",
+    run: or17ReadDwellBoundary,
+    base: "passes as retained dwell threshold and time",
+  },
+  {
+    id: "OR-17",
+    state: "outline/read-dwell-success",
+    run: or17ReadDwellSuccess,
+    base: "passes as retained dwell and keyed write",
+  },
+  {
+    id: "OR-17",
+    state: "outline/read-dwell-missing-read",
+    run: or17MissingRead,
+    base: "passes as retained required-read guard",
+  },
+  {
+    id: "OR-17",
+    state: "outline/read-mark-host-inventory",
+    run: or17HostInventory,
+    base: "passes as retained Conversation-only writer",
+  },
 ];

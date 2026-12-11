@@ -2,15 +2,32 @@ import { describe, expect, test } from "bun:test";
 import { createKeymap } from "../../shell/keymap";
 import type { TreeNode } from "../issue-tree";
 import {
-  createReaderFolds, foldNode, foldPreview, heldChildrenSummary, readerFoldBindings,
-  readerFoldKey, readerTreeRows, unfoldAll, unfoldNode,
+  createReaderFolds,
+  foldNode,
+  foldPreview,
+  heldChildrenSummary,
+  readerFoldBindings,
+  readerFoldKey,
+  readerTreeRows,
+  unfoldAll,
+  unfoldNode,
 } from "./reader-fold";
 
 function node(id: string, children: readonly TreeNode[] = [], replaced = false): TreeNode {
   return {
-    id, children, replaced, alsoUnder: [], chips: [], facts: [], gaps: [], text: id,
+    id,
+    children,
+    replaced,
+    alsoUnder: [],
+    chips: [],
+    facts: [],
+    gaps: [],
+    text: id,
     held: children.reduce((count, child) => count + child.held + 1, 0),
-    question: false, transcluded: false, type: "requirement", waiting: false,
+    question: false,
+    transcluded: false,
+    type: "requirement",
+    waiting: false,
   };
 }
 
@@ -21,13 +38,23 @@ function keyHarness() {
   const pop = keymap.pushScope("issue");
   return {
     folds: () => folds,
-    focus: (value: boolean) => { hasFocus = value; },
+    focus: (value: boolean) => {
+      hasFocus = value;
+    },
     close: pop,
     press: (key: string, target?: HTMLElement) => {
-      const remove = keymap.register("issue", readerFoldBindings({
-        folds, nodeId: "shared", hasChildren: true, hasRowFocus: () => hasFocus,
-        onChange: (next) => { folds = next; },
-      }));
+      const remove = keymap.register(
+        "issue",
+        readerFoldBindings({
+          folds,
+          nodeId: "shared",
+          hasChildren: true,
+          hasRowFocus: () => hasFocus,
+          onChange: (next) => {
+            folds = next;
+          },
+        })
+      );
       const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
       if (target !== undefined) Object.defineProperty(event, "target", { value: target });
       keymap.handleKeyDown(event);
@@ -44,7 +71,9 @@ describe("UT-04 reader folds belong to the current load", () => {
     for (let depth = 0; depth < 34; depth += 1) root = node(`parent-${depth}`, [root], true);
     const rows = readerTreeRows(root);
     expect(rows).toHaveLength(35);
-    expect(rows.every((row) => row.kind === "node" && row.expanded !== false && row.folded === undefined)).toBe(true);
+    expect(
+      rows.every((row) => row.kind === "node" && row.expanded !== false && row.folded === undefined)
+    ).toBe(true);
     expect(createReaderFolds().size).toBe(0);
   });
 
@@ -59,7 +88,9 @@ describe("UT-04 reader folds belong to the current load", () => {
       expect(keys.folds().has("shared")).toBe(true);
       keys.press("o");
       expect(keys.folds().size).toBe(0);
-    } finally { keys.close(); }
+    } finally {
+      keys.close();
+    }
   });
 
   test("z unfolds all reader folds, and a fresh load retains none", () => {
@@ -73,7 +104,9 @@ describe("UT-04 reader folds belong to the current load", () => {
       keys.press("o");
       expect(keys.press("z")).toBe(true);
       expect(keys.folds().size).toBe(0);
-    } finally { keys.close(); }
+    } finally {
+      keys.close();
+    }
   });
 
   test("fold keys do nothing without a row focus or inside text and popups", () => {
@@ -90,7 +123,9 @@ describe("UT-04 reader folds belong to the current load", () => {
       panel.append(button);
       expect(keys.press("o", button)).toBe(false);
       expect(keys.folds().size).toBe(0);
-    } finally { keys.close(); }
+    } finally {
+      keys.close();
+    }
   });
 
   test("all placements of one nodeId share fold state without sharing placement keys", () => {
@@ -100,10 +135,20 @@ describe("UT-04 reader folds belong to the current load", () => {
     const rows = readerTreeRows(root, folds);
     const placements = rows.filter((row) => row.kind === "node" && row.node.id === shared.id);
     expect(placements).toHaveLength(2);
-    expect(placements.map((row) => row.kind === "node" && [row.expanded, row.folded])).toEqual([[false, 1], [false, 1]]);
-    expect(placements.map((row) => row.trail)).toEqual([["root", "first"], ["root", "second"]]);
+    expect(placements.map((row) => row.kind === "node" && [row.expanded, row.folded])).toEqual([
+      [false, 1],
+      [false, 1],
+    ]);
+    expect(placements.map((row) => row.trail)).toEqual([
+      ["root", "first"],
+      ["root", "second"],
+    ]);
     expect(rows.some((row) => row.kind === "node" && row.node.id === "held")).toBe(false);
-    expect(readerTreeRows(root, unfoldNode(folds, shared.id)).filter((row) => row.kind === "node" && row.node.id === "held")).toHaveLength(2);
+    expect(
+      readerTreeRows(root, unfoldNode(folds, shared.id)).filter(
+        (row) => row.kind === "node" && row.node.id === "held"
+      )
+    ).toHaveLength(2);
   });
 
   test("fold transitions preserve immutable input and ignore unrelated keys", () => {
@@ -120,7 +165,9 @@ describe("UT-04 reader folds belong to the current load", () => {
 
 describe("UT-04 folded words and held counts", () => {
   test("the first sentence retains its closing punctuation, not later sentences", () => {
-    expect(foldPreview('She said “Keep it.” Another sentence follows.')).toBe('She said “Keep it.”');
+    expect(foldPreview("She said “Keep it.” Another sentence follows.")).toBe(
+      "She said “Keep it.”"
+    );
     expect(foldPreview("Which option? Keep the rest whole when unfolded.")).toBe("Which option?");
     expect(foldPreview("No. 3 stays here. Another sentence.")).toBe("No. 3 stays here.");
   });

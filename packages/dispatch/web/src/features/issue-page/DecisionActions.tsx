@@ -185,9 +185,11 @@ export function DecisionActions({
 }): ReactNode {
   const issueKey = suppliedIssueKey ?? document?.issue_key ?? "";
   const decisions = useQuery({
-    ...issueDecisionsQuery(issueKey, supplied === undefined && issueKey !== ""), ...EVENT_FRESH,
+    ...issueDecisionsQuery(issueKey, supplied === undefined && issueKey !== ""),
+    ...EVENT_FRESH,
   });
-  const decision = supplied ?? (decisions.data?.entries ?? []).find((row) => row.ref === nodeReference);
+  const decision =
+    supplied ?? (decisions.data?.entries ?? []).find((row) => row.ref === nodeReference);
   const blockId = decision === undefined ? undefined : decisionBlockId(decision);
   const documentId = decision?.document?.artifact_id ?? document?.id;
   if (decision === undefined || blockId === undefined || documentId === undefined || isClosed) {

@@ -1,17 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync, readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { z } from "zod";
 import {
+  type CanonicalTreeRead,
   CHILDREN_INITIAL_WINDOW,
   COMMENT_PAGE_SIZE,
-  type CanonicalTreeRead,
-  type OutlineNode,
-  type OutlineReadResult,
-  type OutlineReadState,
-  type OutlineTuple,
-  type OutlineView,
   decodeOutlineResponse,
   failedOutlineRead,
   filterOutlineCount,
@@ -19,6 +14,11 @@ import {
   loadedOutlineCount,
   nextChildrenWindow,
   nextCommentWindow,
+  type OutlineNode,
+  type OutlineReadResult,
+  type OutlineReadState,
+  type OutlineTuple,
+  type OutlineView,
   openOutline,
   outlinePageKey,
   projectOutline,
@@ -28,11 +28,16 @@ import {
 } from "./outline-source";
 
 const FIXTURES = join(import.meta.dir, "fixtures/tree-read");
-const provenance = z.object({
-  files: z.array(z.object({ path: z.string(), kind: z.string(), rows: z.array(z.string()).optional() })),
-}).parse(JSON.parse(readFileSync(join(FIXTURES, "provenance.json"), "utf8")));
-const responses = provenance.files.filter((entry) =>
-  entry.kind === "response" && entry.path.startsWith("answers/"));
+const provenance = z
+  .object({
+    files: z.array(
+      z.object({ path: z.string(), kind: z.string(), rows: z.array(z.string()).optional() })
+    ),
+  })
+  .parse(JSON.parse(readFileSync(join(FIXTURES, "provenance.json"), "utf8")));
+const responses = provenance.files.filter(
+  (entry) => entry.kind === "response" && entry.path.startsWith("answers/")
+);
 
 function capture(path: string): { status: number; body: Record<string, unknown> } {
   const bytes = readFileSync(join(FIXTURES, path));
@@ -41,13 +46,20 @@ function capture(path: string): { status: number; body: Record<string, unknown> 
   if (separator === null) throw new Error(`Missing HTTP body: ${path}`);
   return {
     status: Number(/^HTTP\/1\.1 (\d+)/.exec(http)?.[1]),
-    body: z.record(z.string(), z.unknown()).parse(JSON.parse(http.slice(separator.index + separator[0].length))),
+    body: z
+      .record(z.string(), z.unknown())
+      .parse(JSON.parse(http.slice(separator.index + separator[0].length))),
   };
 }
 
 function retryRecorder() {
   let calls = 0;
-  return { retry: () => { calls += 1; }, calls: () => calls };
+  return {
+    retry: () => {
+      calls += 1;
+    },
+    calls: () => calls,
+  };
 }
 
 function read(path: string): CanonicalTreeRead {
@@ -80,14 +92,28 @@ function receive(state: OutlineReadState, page: CanonicalTreeRead): OutlineReadS
 
 const VERIFICATION = "answers/ru2-client/0028-verification-0.http";
 const DEFAULT = "answers/ru2-tree/0037-head.http";
-const CHAIN = ["0061-paged-verification-0.http", "0062-paged-verification-1.http", "0063-paged-verification-2.http"]
-  .map((path) => `answers/ru2-client/${path}`);
+const CHAIN = [
+  "0061-paged-verification-0.http",
+  "0062-paged-verification-1.http",
+  "0063-paged-verification-2.http",
+].map((path) => `answers/ru2-client/${path}`);
 
 /** These are controlled projection/state inputs, NOT server responses or API fixtures.
  * Uncaptured scope, memo/count and X wire forms remain the catalog's W-01/W-02/W-04/W-16 waits. */
-function domainPage(nodes: readonly OutlineNode[], fields: Partial<CanonicalTreeRead> = {}): CanonicalTreeRead {
+function domainPage(
+  nodes: readonly OutlineNode[],
+  fields: Partial<CanonicalTreeRead> = {}
+): CanonicalTreeRead {
   const base = read(VERIFICATION);
-  return { ...base, nodes, tuples: [], cursor: null, remaining: null, comments_before: null, ...fields };
+  return {
+    ...base,
+    nodes,
+    tuples: [],
+    cursor: null,
+    remaining: null,
+    comments_before: null,
+    ...fields,
+  };
 }
 
 function ownCheck(page: CanonicalTreeRead): OutlineNode {
@@ -100,9 +126,13 @@ function requirement(page: CanonicalTreeRead, suffix: string): OutlineNode {
 
 describe("UT-02 complete real-server legacy response catalog", () => {
   test("the catalog covers every committed answer, including compressed answers, and C-01..C-28", () => {
-    const walk = (path: string): string[] => readdirSync(join(FIXTURES, path), { withFileTypes: true })
-      .flatMap((entry) => entry.isDirectory() ? walk(`${path}/${entry.name}`) : [`${path}/${entry.name}`]);
-    const files = walk("answers").filter((path) => /\.http(?:\.gz)?$/.test(path) && !path.endsWith(".request.http"));
+    const walk = (path: string): string[] =>
+      readdirSync(join(FIXTURES, path), { withFileTypes: true }).flatMap((entry) =>
+        entry.isDirectory() ? walk(`${path}/${entry.name}`) : [`${path}/${entry.name}`]
+      );
+    const files = walk("answers").filter(
+      (path) => /\.http(?:\.gz)?$/.test(path) && !path.endsWith(".request.http")
+    );
     expect(responses).toHaveLength(81);
     expect(responses.map((entry) => entry.path).sort()).toEqual(files.sort());
     const rows = new Set(responses.flatMap((entry) => entry.rows ?? []));
@@ -120,9 +150,14 @@ describe("UT-02 complete real-server legacy response catalog", () => {
       const url = new URL(required(/^GET (\S+)/.exec(request)?.[1]), "https://dispatch.example");
       const view = url.searchParams.get("view");
       const retry = retryRecorder();
-      const result = decodeOutlineResponse(answer.body, {
-        ...retry, ...(view === null ? {} : { view: view as OutlineView }),
-      }, answer.status);
+      const result = decodeOutlineResponse(
+        answer.body,
+        {
+          ...retry,
+          ...(view === null ? {} : { view: view as OutlineView }),
+        },
+        answer.status
+      );
       if (answer.status === 200) {
         expect(result.kind).toBe("loaded");
         if (result.kind !== "loaded") throw new Error(result.message);
@@ -151,10 +186,16 @@ describe("UT-02 complete real-server legacy response catalog", () => {
   }
 
   test("seed and store oracles keep full own/descendant identities and result payloads", () => {
-    const seed = JSON.parse(readFileSync(join(FIXTURES, "oracles/ru2-client/seed-oracle.json"), "utf8")) as {
-      checks: string[]; two_served_requirements: string[]; results: { id: string }[];
+    const seed = JSON.parse(
+      readFileSync(join(FIXTURES, "oracles/ru2-client/seed-oracle.json"), "utf8")
+    ) as {
+      checks: string[];
+      two_served_requirements: string[];
+      results: { id: string }[];
     };
-    const store = JSON.parse(readFileSync(join(FIXTURES, "oracles/ru2-client/store-oracle.json"), "utf8")) as {
+    const store = JSON.parse(
+      readFileSync(join(FIXTURES, "oracles/ru2-client/store-oracle.json"), "utf8")
+    ) as {
       blocks: { node_id: string }[];
     };
     const source = projectOutline([read(VERIFICATION)]);
@@ -177,7 +218,11 @@ describe("UT-02 placement identity and returned-parent truth", () => {
     const check = ownCheck(page);
     const source = projectOutline([page]);
     const placements = source.placements.filter((row) => row.nodeId === check.id);
-    expect(placements.map((row) => row.parentId)).toEqual(["WIRE-1", "WIRE-1/spec#r1", "WIRE-1/spec#r2"]);
+    expect(placements.map((row) => row.parentId)).toEqual([
+      "WIRE-1",
+      "WIRE-1/spec#r1",
+      "WIRE-1/spec#r2",
+    ]);
     expect(new Set(placements.map((row) => row.placementKey)).size).toBe(3);
     expect(placements.every((row) => row.node === check && row.nodeId === check.id)).toBe(true);
     // Fold/focus are keyed by the stored identity, not by either placement.
@@ -189,7 +234,9 @@ describe("UT-02 placement identity and returned-parent truth", () => {
     const page = read(VERIFICATION);
     const target = requirement(page, "#r1");
     const check = { ...ownCheck(page), parent: identity(target.id) };
-    const source = projectOutline([domainPage([target, check], { tuples: [serves(check, target), serves(check, target)] })]);
+    const source = projectOutline([
+      domainPage([target, check], { tuples: [serves(check, target), serves(check, target)] }),
+    ]);
     expect(source.placements.filter((row) => row.nodeId === check.id)).toHaveLength(1);
     expect(source.nodes.get(check.id)?.parent).toBe(check.parent);
   });
@@ -198,20 +245,27 @@ describe("UT-02 placement identity and returned-parent truth", () => {
     const page = read(VERIFICATION);
     const targets = [requirement(page, "#r1"), requirement(page, "#r2")];
     const task = required(read(DEFAULT).nodes.find((node) => node.supertag === "plan_task"));
-    const source = projectOutline([domainPage([...targets, task], { tuples: targets.map((target) => serves(task, target)) })]);
-    expect(source.placements.filter((row) => row.nodeId === task.id).map((row) => row.parentId))
-      .toEqual([task.parent?.id ?? null, ...targets.map((target) => target.id)]);
+    const source = projectOutline([
+      domainPage([...targets, task], { tuples: targets.map((target) => serves(task, target)) }),
+    ]);
+    expect(
+      source.placements.filter((row) => row.nodeId === task.id).map((row) => row.parentId)
+    ).toEqual([task.parent?.id ?? null, ...targets.map((target) => target.id)]);
     expect(source.nodes.get(task.id)).toBe(task);
   });
 
   test("a descendant serving check stands ONLY under the opened issue's served statements", () => {
     const page = read(VERIFICATION);
-    const child = required(page.nodes.find((node) => node.supertag === "check" && node.issue === "WIRE-2"));
+    const child = required(
+      page.nodes.find((node) => node.supertag === "check" && node.issue === "WIRE-2")
+    );
     const source = projectOutline([page]);
     const placements = source.placements.filter((row) => row.nodeId === child.id);
     expect(placements.map((row) => row.parentId)).toEqual(["WIRE-1/spec#r1", "WIRE-1/spec#r2"]);
     expect(placements.every((row) => row.node === child)).toBe(true);
-    expect(source.childrenByParent.get("WIRE-2")?.some((row) => row.nodeId === child.id) ?? false).toBe(false);
+    expect(
+      source.childrenByParent.get("WIRE-2")?.some((row) => row.nodeId === child.id) ?? false
+    ).toBe(false);
     expect(child.parent?.id).toBe("WIRE-2");
     expect(source.nodes.get("WIRE-1/verification-md#c1")).not.toBe(child);
   });
@@ -228,7 +282,9 @@ describe("UT-02 placement identity and returned-parent truth", () => {
     });
     for (const view of ["conversation", "graph"] as const) {
       const source = projectOutline([input], view);
-      expect(source.placements.filter((row) => row.nodeId === x.id).map((row) => row.parentId)).toEqual([a.id]);
+      expect(
+        source.placements.filter((row) => row.nodeId === x.id).map((row) => row.parentId)
+      ).toEqual([a.id]);
       expect(source.nodes.get(x.id)).toBe(x);
     }
   });
@@ -240,16 +296,28 @@ describe("UT-02 placement identity and returned-parent truth", () => {
     const exchange = required(page.nodes.find((node) => node.kind === "message"));
     const controlledY = { ...y, text: `A statement naming ${exchange.id}.` };
     const input = domainPage([exchange, controlledY], { issue: page.issue });
-    expect(projectOutline([input], "graph").placements.filter((row) => row.nodeId === y.id)
-      .map((row) => row.parentId)).toEqual([page.issue]);
-    expect(projectOutline([input], "conversation").placements.some((row) => row.nodeId === y.id)).toBe(false);
+    expect(
+      projectOutline([input], "graph")
+        .placements.filter((row) => row.nodeId === y.id)
+        .map((row) => row.parentId)
+    ).toEqual([page.issue]);
+    expect(
+      projectOutline([input], "conversation").placements.some((row) => row.nodeId === y.id)
+    ).toBe(false);
   });
 });
 
 describe("UT-02 scope guards and no-row data", () => {
   test("a missing view echo fails every named view with Retry, never a default fallback", () => {
     const page = read(DEFAULT);
-    for (const view of ["conversation", "graph", "spec", "verification", "decisions", "plan"] as const) {
+    for (const view of [
+      "conversation",
+      "graph",
+      "spec",
+      "verification",
+      "decisions",
+      "plan",
+    ] as const) {
       const retry = retryRecorder();
       const result = decodeOutlineResponse(page, { view, ...retry });
       expect(result.kind).toBe("failed");
@@ -265,19 +333,27 @@ describe("UT-02 scope guards and no-row data", () => {
     const wrong = decodeOutlineResponse(read(VERIFICATION), { view: "graph", ...retryRecorder() });
     expect(wrong).toMatchObject({ kind: "failed", retryable: true, code: "OUTLINE_VIEW_MISMATCH" });
     const refused = capture("answers/ru2-client/0053-plan-not-served.http");
-    expect(decodeOutlineResponse(refused.body, { view: "plan", ...retryRecorder() }, refused.status))
-      .toMatchObject({ kind: "failed", retryable: true, code: "INVALID_QUERY" });
+    expect(
+      decodeOutlineResponse(refused.body, { view: "plan", ...retryRecorder() }, refused.status)
+    ).toMatchObject({ kind: "failed", retryable: true, code: "INVALID_QUERY" });
     expect("read" in wrong).toBe(false);
   });
 
   test("structural faults are failed reads rather than default-filled nodes", () => {
     const page = read(VERIFICATION);
-    const invalid = [null, { ...page, tuples: null }, { ...page, documents: [] },
+    const invalid = [
+      null,
+      { ...page, tuples: null },
+      { ...page, documents: [] },
       { ...page, nodes: [{ ...page.nodes[0], parent: "invented" }] },
       { ...page, nodes: [{ ...page.nodes[0], author: null }] },
-      { ...page, nodes: [page.nodes[0], page.nodes[0]] }];
+      { ...page, nodes: [page.nodes[0], page.nodes[0]] },
+    ];
     for (const body of invalid) {
-      expect(decodeOutlineResponse(body, retryRecorder())).toMatchObject({ kind: "failed", retryable: true });
+      expect(decodeOutlineResponse(body, retryRecorder())).toMatchObject({
+        kind: "failed",
+        retryable: true,
+      });
     }
   });
 
@@ -291,13 +367,25 @@ describe("UT-02 scope guards and no-row data", () => {
     expect(legacy.placements.some((row) => row.nodeId === callout.id)).toBe(true);
     const memo = { ...unmarked, memo: true };
     const lenses = read("answers/ru2-client/0038-kind-lens-0.http");
-    const lens = { ...required(lenses.nodes.find((node) => node.kind === "lens")), parent: identity(memo.id) };
-    for (const view of ["conversation", "graph", "spec", "verification", "decisions", "plan"] as const) {
+    const lens = {
+      ...required(lenses.nodes.find((node) => node.kind === "lens")),
+      parent: identity(memo.id),
+    };
+    for (const view of [
+      "conversation",
+      "graph",
+      "spec",
+      "verification",
+      "decisions",
+      "plan",
+    ] as const) {
       const source = projectOutline([domainPage([memo, callout, lens])], view);
       expect(source.memo).toBe(memo);
       expect(source.noRowNodes.get(memo.id)).toBe(memo);
       expect(source.noRowNodes.get(lens.id)).toBe(lens);
-      expect(source.placements.some((row) => row.nodeId === memo.id || row.nodeId === lens.id)).toBe(false);
+      expect(
+        source.placements.some((row) => row.nodeId === memo.id || row.nodeId === lens.id)
+      ).toBe(false);
     }
   });
 
@@ -308,10 +396,15 @@ describe("UT-02 scope guards and no-row data", () => {
     const anchored = required(page.tuples.find((tuple) => tuple.kind === "anchored_to"));
     expect(source.documents.get(document.id)).toBe(document);
     expect(source.noRowNodes.get(anchored.from.id)).toBe(source.nodes.get(anchored.from.id));
-    expect(source.placements.some((row) => row.nodeId === anchored.from.id || row.nodeId === document.id)).toBe(false);
+    expect(
+      source.placements.some((row) => row.nodeId === anchored.from.id || row.nodeId === document.id)
+    ).toBe(false);
     expect(source.documentNodes).toEqual(page.document_nodes);
     const verification = read(VERIFICATION);
-    const result = { ...required(verification.nodes.find((node) => node.kind === "result")), kind: "check_result" };
+    const result = {
+      ...required(verification.nodes.find((node) => node.kind === "result")),
+      kind: "check_result",
+    };
     const results = projectOutline([domainPage([result])]);
     expect(results.noRowNodes.get(result.id)).toBe(result);
     expect(results.resultsByTarget.get(required(result.parent?.id))).toEqual([result]);
@@ -343,16 +436,30 @@ describe("UT-02 page/count arithmetic and read state", () => {
     const source = projectOutline([read(required(CHAIN[0]))]);
     expect(source.pages[0]?.remaining).toBe(6);
     expect(filterOutlineCount(source, "verification")).toBeUndefined();
-    expect(loadedOutlineCount(source.nodes.size, source.nextCursor))
-      .toEqual({ value: 5, provisional: true, label: "more may follow" });
+    expect(loadedOutlineCount(source.nodes.size, source.nextCursor)).toEqual({
+      value: 5,
+      provisional: true,
+      label: "more may follow",
+    });
     const complete = projectOutline(CHAIN.map(read));
-    expect(loadedOutlineCount(complete.nodes.size, complete.nextCursor))
-      .toEqual({ value: 11, provisional: false, label: undefined });
-    expect(loadedOutlineCount(11, null, "older-window"))
-      .toEqual({ value: 11, provisional: true, label: "more may follow" });
+    expect(loadedOutlineCount(complete.nodes.size, complete.nextCursor)).toEqual({
+      value: 11,
+      provisional: false,
+      label: undefined,
+    });
+    expect(loadedOutlineCount(11, null, "older-window")).toEqual({
+      value: 11,
+      provisional: true,
+      label: "more may follow",
+    });
     const check = ownCheck(read(VERIFICATION));
     // Four totals on a controlled domain input do not claim a captured counts wire form.
-    const framed = projectOutline([domainPage([check], { counts: { spec: 19, verification: 7, decisions: 3, plan: null }, cursor: "next" })]);
+    const framed = projectOutline([
+      domainPage([check], {
+        counts: { spec: 19, verification: 7, decisions: 3, plan: null },
+        cursor: "next",
+      }),
+    ]);
     expect(filterOutlineCount(framed, "verification")).toBe(7);
     expect(filterOutlineCount(framed, "spec")).toBe(19);
     expect(filterOutlineCount(framed, "decisions")).toBe(3);
@@ -365,13 +472,34 @@ describe("UT-02 page/count arithmetic and read state", () => {
       expect(viewNeedsOutlineRead(view)).toBe(false);
       expect(openOutline("WIRE-1", view)).toBeUndefined();
     }
-    for (const view of ["conversation", "graph", "spec", "verification", "decisions", "plan"] as const) {
+    for (const view of [
+      "conversation",
+      "graph",
+      "spec",
+      "verification",
+      "decisions",
+      "plan",
+    ] as const) {
       expect(viewNeedsOutlineRead(view)).toBe(true);
       const state = required(openOutline("WIRE-1", view, 4));
       const request = required(state.request);
-      expect(request).toMatchObject({ view, cursor: null, commentsBefore: null,
-        frame: view !== "conversation" && view !== "graph", version: 4 });
-      expect(outlinePageKey(request)).toEqual(["issue", "WIRE-1", "tree", view, 4, null, null, request.frame]);
+      expect(request).toMatchObject({
+        view,
+        cursor: null,
+        commentsBefore: null,
+        frame: view !== "conversation" && view !== "graph",
+        version: 4,
+      });
+      expect(outlinePageKey(request)).toEqual([
+        "issue",
+        "WIRE-1",
+        "tree",
+        view,
+        4,
+        null,
+        null,
+        request.frame,
+      ]);
       expect(requestOutlinePage(state, "press")).toBe(state);
     }
   });
@@ -393,8 +521,13 @@ describe("UT-02 page/count arithmetic and read state", () => {
   test("an initial failure stays unknown, not an empty outline, and Retry is the real action", () => {
     const initial = required(openOutline("WIRE-1", "verification"));
     let state = initial;
-    const retry = () => { state = requestOutlinePage(state, "retry"); };
-    const failure = failedOutlineRead({ view: "verification", retry }, new Error("Connection ended."));
+    const retry = () => {
+      state = requestOutlinePage(state, "retry");
+    };
+    const failure = failedOutlineRead(
+      { view: "verification", retry },
+      new Error("Connection ended.")
+    );
     state = receiveOutlinePage(state, required(state.request), failure);
     expect(state.source).toBeUndefined();
     expect(state.failure).toBe(failure);
@@ -408,7 +541,15 @@ describe("UT-02 page/count arithmetic and read state", () => {
     const source = state.source;
     const pages = state.pages;
     state = requestOutlinePage(state, "press");
-    const failure = failedOutlineRead({ view: "verification", retry: () => { state = requestOutlinePage(state, "retry"); } }, new Error("Offline."));
+    const failure = failedOutlineRead(
+      {
+        view: "verification",
+        retry: () => {
+          state = requestOutlinePage(state, "retry");
+        },
+      },
+      new Error("Offline.")
+    );
     state = receiveOutlinePage(state, required(state.request), failure);
     expect(state.source).toBe(source);
     expect(state.pages).toBe(pages);
@@ -419,7 +560,9 @@ describe("UT-02 page/count arithmetic and read state", () => {
     const request = required(requestOutlinePage(state, "press").request);
     // The same reply cannot be applied twice after its outstanding request has settled.
     expect(receiveOutlinePage(state, request, loaded(read(required(CHAIN[1]))))).toBe(state);
-    expect(new Set(state.source?.placements.map((row) => row.placementKey)).size).toBe(state.source?.placements.length);
+    expect(new Set(state.source?.placements.map((row) => row.placementKey)).size).toBe(
+      state.source?.placements.length
+    );
   });
 
   test("writes restart page one, hold old rows until extent and focus return, and reject stale answers", () => {
@@ -429,10 +572,17 @@ describe("UT-02 page/count arithmetic and read state", () => {
     const focus = ownCheck(read(VERIFICATION)).id;
     const stale = requestOutlinePage(state, "press");
     state = invalidateOutline(stale, focus);
-    expect(state.request).toMatchObject({ cursor: null, commentsBefore: null, generation: 1, frame: true });
+    expect(state.request).toMatchObject({
+      cursor: null,
+      commentsBefore: null,
+      generation: 1,
+      frame: true,
+    });
     expect(state.source).toBe(oldSource);
     expect(state.focusedNodeId).toBe(focus);
-    expect(receiveOutlinePage(state, required(stale.request), loaded(read(required(CHAIN[2]))))).toBe(state);
+    expect(
+      receiveOutlinePage(state, required(stale.request), loaded(read(required(CHAIN[2]))))
+    ).toBe(state);
     state = receive(state, read(required(CHAIN[0])));
     expect(state.source).toBe(oldSource);
     expect(state.rebuilding).toHaveLength(1);
@@ -440,7 +590,9 @@ describe("UT-02 page/count arithmetic and read state", () => {
     state = receive(state, read(required(CHAIN[1])));
     expect(state.rebuilding).toBeUndefined();
     expect(state.source?.nodes.size).toBe(oldSource.nodes.size);
-    expect(state.source?.placements.map((row) => row.placementKey)).toEqual(oldSource.placements.map((row) => row.placementKey));
+    expect(state.source?.placements.map((row) => row.placementKey)).toEqual(
+      oldSource.placements.map((row) => row.placementKey)
+    );
     expect(state.focusedNodeId).toBe(focus);
     expect(state.source?.nodes.has(focus)).toBe(true);
     expect(state.request).toBeUndefined();
@@ -449,7 +601,10 @@ describe("UT-02 page/count arithmetic and read state", () => {
   test("named unloaded nodes keep walking, while held nodes require no new read", () => {
     for (const reason of ["address", "chip", "key", "write"] as const) {
       const target = required(read(required(CHAIN[2])).nodes.at(-1)).id;
-      let state = receive(required(openOutline("WIRE-1", "verification")), read(required(CHAIN[0])));
+      let state = receive(
+        required(openOutline("WIRE-1", "verification")),
+        read(required(CHAIN[0]))
+      );
       state = requestOutlinePage(state, reason, target);
       state = receive(state, read(required(CHAIN[1])));
       expect(state.request).toBeDefined();
@@ -465,7 +620,11 @@ describe("UT-02 page/count arithmetic and read state", () => {
     let state = receive(required(openOutline("WIRE-1", "verification")), read(required(CHAIN[0])));
     state = requestOutlinePage(state, "press");
     const stale = capture("answers/ru2-tree/0216-head.http");
-    const failure = decodeOutlineResponse(stale.body, { view: "verification", ...retryRecorder() }, stale.status);
+    const failure = decodeOutlineResponse(
+      stale.body,
+      { view: "verification", ...retryRecorder() },
+      stale.status
+    );
     state = receiveOutlinePage(state, required(state.request), failure);
     expect(state.request?.cursor).toBeNull();
     expect(state.pages).toHaveLength(1);

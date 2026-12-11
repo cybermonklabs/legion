@@ -232,7 +232,8 @@ function checkReading(
   block: CheckBlock | undefined,
   commit: string | undefined
 ): CheckReading {
-  if (block === undefined) return { atBasis: false, earlier: [], node, records: new Map(), results: [] };
+  if (block === undefined)
+    return { atBasis: false, earlier: [], node, records: new Map(), results: [] };
   const standing = checkStanding(block);
   const { state, stands } = standing;
   const results = newestFirst(block.results ?? []);

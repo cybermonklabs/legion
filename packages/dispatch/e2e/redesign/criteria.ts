@@ -21,7 +21,10 @@ export const cr01: Scenario = async (page, source) => {
   await requireCapability(page, source, 5);
   const fixture = await source.load("native");
   const canonical = canonicalFixture(fixture);
-  expect(canonical.criteria.length, "native fixture holds criteria under exchanges").toBeGreaterThan(0);
+  expect(
+    canonical.criteria.length,
+    "native fixture holds criteria under exchanges"
+  ).toBeGreaterThan(0);
   for (const view of ["conversation", "graph"] as const) {
     await openView(page, fixture, view);
     for (const criterion of canonical.criteria) {
@@ -71,7 +74,8 @@ export const cr03: Scenario = async (page, source) => {
   }
   const total = fixture.statements.length + canonical.criteria.length;
   await expect(
-    root(page).getByRole("button", { name: new RegExp(`^Spec\\b.*\\b${total}\\b`) })
+    root(page)
+      .getByRole("button", { name: new RegExp(`^Spec\\b.*\\b${total}\\b`) })
       .or(root(page).locator("[data-spec-count]"))
       .first(),
     "Spec count includes criteria beside requirements"
@@ -91,7 +95,9 @@ export const cr04: Scenario = async (page, source) => {
     if (reading.parent !== undefined) {
       await expect.poll(() => parentOf(page, reading.id)).toBe(reading.parent);
     }
-    await expect(target.locator("[data-node-author]")).toContainText(reading.author ?? "Synthetic writer");
+    await expect(target.locator("[data-node-author]")).toContainText(
+      reading.author ?? "Synthetic writer"
+    );
     await expect(target.locator("[data-node-author]")).not.toContainText("alice");
   }
 };
@@ -104,7 +110,9 @@ export const cr05: Scenario = async (page, source) => {
     throw new Error("Decisions reading fixture requires a decision reading and an answered ask");
   }
   await openView(page, fixture, "decisions");
-  await expect(row(page, reading.id), "agent decision keeps its reading in Decisions").toHaveCount(1);
+  await expect(row(page, reading.id), "agent decision keeps its reading in Decisions").toHaveCount(
+    1
+  );
   if (reading.parent !== undefined) {
     await expect.poll(() => parentOf(page, reading.id)).toBe(reading.parent);
   }
@@ -124,10 +132,9 @@ export const cr06: Scenario = async (page, source) => {
   if (childCheck === undefined) throw new Error("native fixture has no child check");
   await openView(page, fixture, "verification");
   const placements = row(page, childCheck.id);
-  await expect(
-    placements,
-    "child check stands once under each served statement"
-  ).toHaveCount(childCheck.serves.length);
+  await expect(placements, "child check stands once under each served statement").toHaveCount(
+    childCheck.serves.length
+  );
   for (let index = 0; index < childCheck.serves.length; index += 1) {
     const card = placements.nth(index);
     await expect(card).toContainText(childCheck.issue);
@@ -153,11 +160,17 @@ export const cr07: Scenario = async (page, source) => {
     throw new Error("native fixture requires a child check with a result");
   }
   await openView(page, fixture, "conversation");
-  await expect(row(page, childResult.id), "Conversation draws no result for child check").toHaveCount(0);
+  await expect(
+    row(page, childResult.id),
+    "Conversation draws no result for child check"
+  ).toHaveCount(0);
   for (const view of ["verification", "graph"] as const) {
     await openView(page, fixture, view);
     await expect(row(page, childCheck.id).first()).toBeVisible();
-    await expect(row(page, childResult.id).first(), `${view} draws child check results`).toBeVisible();
+    await expect(
+      row(page, childResult.id).first(),
+      `${view} draws child check results`
+    ).toBeVisible();
   }
 };
 
@@ -179,7 +192,9 @@ export const cr08: Scenario = async (page, source) => {
     await expect(row(page, served)).toContainText(new RegExp(`${expected?.checks} check`));
   }
   const childSection = root(page).locator(`[data-child-row=${JSON.stringify(childCheck.issue)}]`);
-  await expect(childSection.locator(`[data-node-id=${JSON.stringify(childCheck.id)}]`)).toHaveCount(0);
+  await expect(childSection.locator(`[data-node-id=${JSON.stringify(childCheck.id)}]`)).toHaveCount(
+    0
+  );
 };
 
 export const cr09: Scenario = async (page, source) => {
@@ -235,7 +250,12 @@ export const cr11: Scenario = async (page, source) => {
   await target.focus();
   await press(source, target.getByRole("button", { name: "Write a criterion", exact: true }));
   await root(page).getByRole("textbox").last().fill(draft);
-  await press(source, root(page).getByRole("button", { name: /Send|Write|Save/i }).last());
+  await press(
+    source,
+    root(page)
+      .getByRole("button", { name: /Send|Write|Save/i })
+      .last()
+  );
   await expect
     .poll(async () => JSON.stringify(await readProperty(source, canonical.nodes)))
     .toContain(draft);
@@ -262,7 +282,9 @@ export const cr11WritePending: Scenario = async (page, source) => {
     await target.focus();
     await press(source, target.getByRole("button", { name: "Write a criterion", exact: true }));
     await root(page).getByRole("textbox").last().fill(draft);
-    const submit = root(page).getByRole("button", { name: /Send|Write|Save/i }).last();
+    const submit = root(page)
+      .getByRole("button", { name: /Send|Write|Save/i })
+      .last();
     await press(source, submit);
     const sent = await held.arrived;
     expect(sent.postData() ?? "", "write carries exact draft words").toContain(draft);
@@ -290,7 +312,12 @@ export const cr12: Scenario = async (page, source) => {
   await target.focus();
   await press(source, target.getByRole("button", { name: "Write a criterion", exact: true }));
   await root(page).getByRole("textbox").last().fill(draft);
-  await press(source, root(page).getByRole("button", { name: /Send|Write|Save/i }).last());
+  await press(
+    source,
+    root(page)
+      .getByRole("button", { name: /Send|Write|Save/i })
+      .last()
+  );
   const created = rows(page)
     .and(page.locator('[data-node-type="criterion"]'))
     .filter({ hasText: draft });
@@ -322,7 +349,12 @@ export const cr13WriteSuccess: Scenario = async (page, source) => {
     await target.focus();
     await press(source, target.getByRole("button", { name: "Write a criterion", exact: true }));
     await root(page).getByRole("textbox").last().fill(draft);
-    await press(source, root(page).getByRole("button", { name: /Send|Write|Save/i }).last());
+    await press(
+      source,
+      root(page)
+        .getByRole("button", { name: /Send|Write|Save/i })
+        .last()
+    );
     await held.arrived;
     held.release();
   } finally {
@@ -332,7 +364,9 @@ export const cr13WriteSuccess: Scenario = async (page, source) => {
     .poll(async () => Number(await readProperty(source, canonical.version)))
     .toBeGreaterThan(beforeVersion);
   await expect(
-    root(page).getByText(/changed since/i).first(),
+    root(page)
+      .getByText(/changed since/i)
+      .first(),
     "earlier approval reads changed since after criterion creation"
   ).toBeVisible();
   const approval = await readProperty(source, canonical.approval);
@@ -370,7 +404,12 @@ export const cr14WriteRefused: Scenario = async (page, source) => {
     await press(source, target.getByRole("button", { name: "Write a criterion", exact: true }));
     const textbox = root(page).getByRole("textbox").last();
     await textbox.fill(draft);
-    await press(source, root(page).getByRole("button", { name: /Send|Write|Save/i }).last());
+    await press(
+      source,
+      root(page)
+        .getByRole("button", { name: /Send|Write|Save/i })
+        .last()
+    );
     await expect(root(page).locator('[role="alert"], [role="status"]').first()).toContainText(
       "Synthetic criterion refusal."
     );
@@ -451,5 +490,9 @@ export const criteriaCases: readonly ScenarioCase[] = [
     run: cr14WriteRefused,
     base: "pending capability row 5",
   },
-  { id: "CR-15", run: cr15, base: "fails on Conversation exchange row proving D1 read-only criterion" },
+  {
+    id: "CR-15",
+    run: cr15,
+    base: "fails on Conversation exchange row proving D1 read-only criterion",
+  },
 ];

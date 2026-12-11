@@ -17,8 +17,8 @@ import {
   applyRemoteEdit,
   beginRecovery,
   beginSave,
-  canEditNodeInPlace,
   type CaretRequest,
+  canEditNodeInPlace,
   closeEditor,
   completeRead,
   completeRecovery,
@@ -29,9 +29,9 @@ import {
   NODE_EDITOR_WORDS,
   type NodeEditGate,
   type NodeEditorState,
-  nodeEditorStatus,
   type NodeEditorTransport,
   type NodeText,
+  nodeEditorStatus,
   type OwnerMode,
   openEditor,
   refuseEntry,
@@ -197,7 +197,10 @@ function OneNodeEditor({
       } else if (kind === "insertParagraph" || kind === "insertLineBreak") {
         event.preventDefault();
         actions.insert("\n", null);
-      } else if ((kind === "insertFromPaste" || kind === "insertFromDrop") && event.dataTransfer !== null) {
+      } else if (
+        (kind === "insertFromPaste" || kind === "insertFromDrop") &&
+        event.dataTransfer !== null
+      ) {
         event.preventDefault();
         const ranges = typeof event.getTargetRanges === "function" ? event.getTargetRanges() : [];
         actions.insert(event.dataTransfer.getData("text/plain"), ranges[0] ?? null);
@@ -487,7 +490,11 @@ function offsetsIn(
   element: HTMLElement,
   range: AbstractRange | null
 ): { readonly from: number; readonly to: number } | null {
-  if (range === null || !element.contains(range.startContainer) || !element.contains(range.endContainer)) {
+  if (
+    range === null ||
+    !element.contains(range.startContainer) ||
+    !element.contains(range.endContainer)
+  ) {
     return null;
   }
   return {

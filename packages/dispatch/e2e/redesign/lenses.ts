@@ -100,7 +100,9 @@ export const li02: Scenario = async (page, source) => {
   ).toHaveCount(0);
 
   await openView(page, fixture, "graph");
-  await expect(row(page, onStatement.id), "Graph draws lens on unproduced requirement").toHaveCount(1);
+  await expect(row(page, onStatement.id), "Graph draws lens on unproduced requirement").toHaveCount(
+    1
+  );
   await expect(row(page, onConstraint.id), "Graph draws lens on constraint").toHaveCount(1);
 };
 
@@ -175,7 +177,11 @@ export const li06: Scenario = async (page, source) => {
   const chainReads: string[] = [];
   page.on("request", (request) => {
     const url = new URL(request.url());
-    if (request.method() === "GET" && url.pathname === "/api/v2/lenses" && url.searchParams.has("chain")) {
+    if (
+      request.method() === "GET" &&
+      url.pathname === "/api/v2/lenses" &&
+      url.searchParams.has("chain")
+    ) {
       chainReads.push(url.href);
     }
   });
@@ -191,7 +197,9 @@ export const li06: Scenario = async (page, source) => {
   await expect(chainPanel).toBeVisible();
   for (const item of chain) {
     await expect(
-      chainPanel.locator(`[data-lens-id=${JSON.stringify(item.id)}], [data-node-id=${JSON.stringify(item.id)}]`),
+      chainPanel.locator(
+        `[data-lens-id=${JSON.stringify(item.id)}], [data-node-id=${JSON.stringify(item.id)}]`
+      ),
       `whole chain draws lens ${item.id} including tail past 50`
     ).toHaveCount(1);
   }
@@ -206,7 +214,10 @@ export const li07: Scenario = async (page, source) => {
   )[0];
   if (onAnchored === undefined) throw new Error("fixture has no lens on anchored comment");
   await openView(page, fixture, "conversation");
-  await expect(row(page, onAnchored.id), "lens on text comment never becomes an outline row").toHaveCount(0);
+  await expect(
+    row(page, onAnchored.id),
+    "lens on text comment never becomes an outline row"
+  ).toHaveCount(0);
   const thread = page.locator(`[data-margin-item=${JSON.stringify(fixture.anchored.id)}]`);
   await expect(thread).toContainText(onAnchored.kindWords);
 };
@@ -221,7 +232,10 @@ export const li08: Scenario = async (page, source) => {
     ).toHaveCount(0);
   }
   await openView(page, fixture, "spec");
-  await expect(row(page, fixture.statements[0]?.id ?? ""), "Spec draws its own statements").toHaveCount(1);
+  await expect(
+    row(page, fixture.statements[0]?.id ?? ""),
+    "Spec draws its own statements"
+  ).toHaveCount(1);
 };
 
 export const li09: Scenario = async (page, source) => {
@@ -252,7 +266,8 @@ export const li10: Scenario = async (page, source) => {
     await openView(page, fixture, view);
     const target = row(page, statement.id);
     await expect(target).toContainText("Constrained by");
-    const chip = target.getByRole("link", { name: new RegExp(constraint.words.slice(0, 12), "i") })
+    const chip = target
+      .getByRole("link", { name: new RegExp(constraint.words.slice(0, 12), "i") })
       .or(target.getByRole("button", { name: new RegExp(constraint.words.slice(0, 12), "i") }))
       .first();
     await expect(chip, `Constrained by chip appears on ${view}`).toBeVisible();
@@ -277,7 +292,18 @@ export const li11: Scenario = async (page, source) => {
   const risk = lenses.risks[0];
   const constraint = lenses.constraints[0];
   await openView(page, fixture, "graph");
-  for (const node of [statement, check, result, decision, ask, comment, lens, finding, risk, constraint]) {
+  for (const node of [
+    statement,
+    check,
+    result,
+    decision,
+    ask,
+    comment,
+    lens,
+    finding,
+    risk,
+    constraint,
+  ]) {
     if (node === undefined) continue;
     const target = row(page, node.id).first();
     await target.focus();
@@ -324,7 +350,9 @@ export const li12CatalogueLoading: Scenario = async (page, source) => {
     await held.arrived;
     const menu = page.getByRole("menu");
     await expect(menu).toBeVisible();
-    await expect(menu, "held catalogue shows loading, never an empty menu").toContainText(/Loading/i);
+    await expect(menu, "held catalogue shows loading, never an empty menu").toContainText(
+      /Loading/i
+    );
     held.release();
     await expect(menu.getByRole("menuitem").first()).toBeVisible();
     await page.keyboard.press("Escape");
@@ -362,7 +390,10 @@ export const li13: Scenario = async (page, source) => {
   const beforeSpec = await source.request("GET", `/api/v1/artifacts/${fixture.spec.id}/text`);
   const invokes: string[] = [];
   page.on("request", (request) => {
-    if (request.method() === "POST" && /\/api\/v2\/issues\/[^/]+\/lenses$/.test(new URL(request.url()).pathname)) {
+    if (
+      request.method() === "POST" &&
+      /\/api\/v2\/issues\/[^/]+\/lenses$/.test(new URL(request.url()).pathname)
+    ) {
       invokes.push(request.url());
     }
   });
@@ -376,7 +407,10 @@ export const li13: Scenario = async (page, source) => {
       "GET",
       `/api/v2/lenses?on=${encodeURIComponent(target.reference)}`
     );
-    expect((read.lenses ?? []).length, `invoked lens reads back for kind ${target.kind}`).toBeGreaterThan(0);
+    expect(
+      (read.lenses ?? []).length,
+      `invoked lens reads back for kind ${target.kind}`
+    ).toBeGreaterThan(0);
   }
   expect(invokes.length).toBeGreaterThanOrEqual(canonical.lensTargets.length);
   expect(
@@ -436,7 +470,10 @@ export const li15: Scenario = async (page, source) => {
   await target.focus();
   await press(source, lensButton(target));
   await press(source, page.getByRole("menuitem").first());
-  const status = target.locator('[role="status"]').or(root(page).locator('[role="status"]')).first();
+  const status = target
+    .locator('[role="status"]')
+    .or(root(page).locator('[role="status"]'))
+    .first();
   await expect(status, "filter shows one status sentence with a link to Graph").toBeVisible();
   await expect(status.getByRole("link")).toHaveAttribute("href", /\/graph/);
   await expect(target, "focus stays on the origin row in a filter").toBeFocused();
@@ -529,9 +566,9 @@ export const li16GoneTarget: Scenario = async (page, source) => {
       /gone|deleted|removed/i
     );
     await expect(root(page)).not.toContainText(/Examining/i);
-    await expect(
-      rows(page).and(page.locator('[data-node-type="lens"]'))
-    ).toHaveCount(expectedBefore);
+    await expect(rows(page).and(page.locator('[data-node-type="lens"]'))).toHaveCount(
+      expectedBefore
+    );
     expect(page.url(), "reader stays in the same view after gone target").toBe(beforeUrl);
   } finally {
     await held.dispose();
@@ -579,8 +616,14 @@ export const li18: Scenario = async (page, source) => {
   await recordInput(page, source);
   const details = page.getByTestId("desktop-margin-shell").or(page.getByRole("complementary"));
   await expect(details.first(), "Details sidebar stands beside the issue").toBeVisible();
-  const references = details.locator("[data-references], section").filter({ hasText: /Referenced by|References/i }).first();
-  await expect(references, "Details shows references for lenses, findings, risks and constraints").toBeVisible();
+  const references = details
+    .locator("[data-references], section")
+    .filter({ hasText: /Referenced by|References/i })
+    .first();
+  await expect(
+    references,
+    "Details shows references for lenses, findings, risks and constraints"
+  ).toBeVisible();
   const text = (await references.innerText()).trim();
   for (const raw of RAW_REFERENCE_TOKENS) {
     expect(text, `Details references must not expose raw token ${raw.source}`).not.toMatch(raw);
@@ -589,7 +632,9 @@ export const li18: Scenario = async (page, source) => {
     const box = await details.first().boundingBox();
     expect(box).not.toBeNull();
     if (box !== null) {
-      expect(Math.abs(box.width - (fixture.detailsBaseline[0]?.width ?? box.width))).toBeLessThanOrEqual(2);
+      expect(
+        Math.abs(box.width - (fixture.detailsBaseline[0]?.width ?? box.width))
+      ).toBeLessThanOrEqual(2);
     }
   }
 };
@@ -626,7 +671,10 @@ export const li20: Scenario = async (page, source) => {
     await memo.focus();
     await press(source, lensButton(memo));
     await press(source, page.getByRole("menuitem").first());
-    const status = memo.locator('[role="status"]').or(root(page).locator('[role="status"]')).first();
+    const status = memo
+      .locator('[role="status"]')
+      .or(root(page).locator('[role="status"]'))
+      .first();
     await expect(status).toBeVisible();
     await expect(status.getByRole("link")).toHaveAttribute("href", /\/graph/);
     await expect(memo, "focus remains on memo in a filter").toBeFocused();
@@ -638,15 +686,27 @@ export const li20: Scenario = async (page, source) => {
 export const lensCases: readonly ScenarioCase[] = [
   { id: "LI-01", run: li01, base: "fails on lenses drawn under target node in invocation order" },
   { id: "LI-02", run: li02, base: "fails on lens membership in Conversation vs Graph" },
-  { id: "LI-03", run: li03, base: "fails on whole lens kind words, verdict or No verdict yet, author and time" },
+  {
+    id: "LI-03",
+    run: li03,
+    base: "fails on whole lens kind words, verdict or No verdict yet, author and time",
+  },
   { id: "LI-04", run: li04, base: "fails on findings nested under their lens" },
-  { id: "LI-05", run: li05, base: "fails on risks with warning, prevention and Prevented by nothing" },
+  {
+    id: "LI-05",
+    run: li05,
+    base: "fails on risks with warning, prevention and Prevented by nothing",
+  },
   { id: "LI-06", run: li06, base: "pending capability row 6" },
   { id: "LI-07", run: li07, base: "fails on lens on text comment standing in margin thread" },
   { id: "LI-08", run: li08, base: "passes as retained" },
   { id: "LI-09", run: li09, base: "fails on top-level constraint rows in Graph" },
   { id: "LI-10", run: li10, base: "fails on Constrained by chips on bound statements" },
-  { id: "LI-11", run: li11, base: "fails on Lens control across every drawn kind and margin thread" },
+  {
+    id: "LI-11",
+    run: li11,
+    base: "fails on Lens control across every drawn kind and margin thread",
+  },
   { id: "LI-12", run: li12, base: "pending capability row 6" },
   {
     id: "LI-12",
@@ -695,7 +755,11 @@ export const lensCases: readonly ScenarioCase[] = [
     run: li17InvokePending,
     base: "pending capability row 6",
   },
-  { id: "LI-18", run: li18, base: "fails on plain-word Details references for lens/finding/risk/constraint" },
+  {
+    id: "LI-18",
+    run: li18,
+    base: "fails on plain-word Details references for lens/finding/risk/constraint",
+  },
   { id: "LI-19", run: li19, base: "pending capability rows 1 and 6" },
   { id: "LI-20", run: li20, base: "pending capability rows 1 and 6" },
 ];

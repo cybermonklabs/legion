@@ -14,9 +14,9 @@ import type { TextSource } from "../../refs/text-references";
 import { type ChangeComment, inReviewList } from "../decision-review";
 import { presetPath } from "../issue-address";
 import { type ParentLine, parentLineOf, type TreeAsk, type TreeNode } from "../issue-tree";
+import type { OutlineNode } from "../outline/outline-source";
 import { type DecisionState, isReader } from "../page-words";
 import { deciderOf } from "../tree-drafts";
-import type { OutlineNode } from "../outline/outline-source";
 
 /**
  * The Decisions filter's parts, read from the tree, the decisions read, the issue's asks and its
@@ -312,8 +312,8 @@ export function decisionsParts({
       const shapes = shapesOf({ shaped }, nodeIdOf, placed);
       const closing = closings.get(askId);
       const question = questions.get(askId);
-      const shared = question !== undefined && "question" in question
-        ? { ask: question as TreeAsk } : {};
+      const shared =
+        question !== undefined && "question" in question ? { ask: question as TreeAsk } : {};
       // `question` is the ask's own `state === "open"` (`tree-drafts.ts`'s `addAsks`).
       if (node.question) {
         open.push({ ...base, ...shared, ...timeOf(node.at), kind: "ask", shapes });
@@ -391,7 +391,8 @@ export function decisionsParts({
       // time it was made. It waits for no review, and the foot holds the agents' decisions alone.
       const { change: _change, keptBy: _keptBy, standing: _standing, ...personal } = entry;
       decidedBy(decider).push({
-        ...personal, ...(row.replaced ? { standing: "replaced" as const } : {}),
+        ...personal,
+        ...(row.replaced ? { standing: "replaced" as const } : {}),
       });
     } else if (row.replaced || shapes.length === 0) {
       agents.push(entry);
@@ -399,8 +400,10 @@ export function decisionsParts({
       // The reader asked for a change: the decision waits on its agent, and stands with the
       // decisions of whoever asked, by the time they did.
       decidedBy(asked.author).push({ ...entry, ...timeOf(asked.created_at) });
-    } else if (inReviewList(row, isStatement) ||
-      (row.state === "overtaken" && row.kept === null && shapes.length > 0)) {
+    } else if (
+      inReviewList(row, isStatement) ||
+      (row.state === "overtaken" && row.kept === null && shapes.length > 0)
+    ) {
       review.push(entry);
     } else {
       // An agent's decision a statement rests on that does not wait: a person kept it as it

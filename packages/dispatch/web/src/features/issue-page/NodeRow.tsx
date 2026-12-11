@@ -58,13 +58,13 @@ import { NodeGlyph } from "./NodeGlyph";
 import { DeletedLine, FirstLine, NodeParentLine } from "./node-line";
 import { chipWords, documentWord } from "./node-row-chip";
 import { shortDay } from "./node-time";
-import { type ThreadMark, ThreadReadMark } from "./outline-thread-read";
 import {
   type NeutralKindMark,
   type NodeMark,
   type NodeMarkPlace,
   usesReservedLines,
 } from "./outline/node-marks";
+import { type ThreadMark, ThreadReadMark } from "./outline-thread-read";
 import { type OutlineWriter, replyItemOf, takesAnswer, useOutlineWriter } from "./outline-writer";
 import { authorText, freeze, pageChrome } from "./page-structure";
 import {
@@ -1721,7 +1721,9 @@ export function SharedNodeRow({
   const row = useRef<HTMLDivElement | null>(null);
   const press = useRowOnScreen(row, focused);
   const reserved = usesReservedLines(allocatedFrameWidthPx);
-  const bullet = <span aria-hidden="true" className={`size-1.5 rounded-full bg-current ${pageMutedText}`} />;
+  const bullet = (
+    <span aria-hidden="true" className={`size-1.5 rounded-full bg-current ${pageMutedText}`} />
+  );
   return (
     <div
       aria-expanded={fold === undefined ? undefined : !fold.folded}
@@ -1740,7 +1742,10 @@ export function SharedNodeRow({
       tabIndex={tabStop ? 0 : -1}
     >
       {fold === undefined ? (
-        <span className="col-start-1 row-start-1 flex size-6 items-center justify-center" data-node-bullet="">
+        <span
+          className="col-start-1 row-start-1 flex size-6 items-center justify-center"
+          data-node-bullet=""
+        >
           {bullet}
         </span>
       ) : (
@@ -1768,7 +1773,11 @@ export function SharedNodeRow({
           className={`m-0 flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs leading-4 ${reserved ? "" : "col-start-2 row-start-1 self-start"} ${pageMutedText}`}
           data-node-attribution=""
         >
-          <span className={`inline-flex items-center gap-1 ${kind.className}`} data-node-kind="" {...pageChrome}>
+          <span
+            className={`inline-flex items-center gap-1 ${kind.className}`}
+            data-node-kind=""
+            {...pageChrome}
+          >
             <NodeGlyph token={kind.glyph} />
             {kind.word}
           </span>
@@ -1779,7 +1788,11 @@ export function SharedNodeRow({
           data-node-context-lines=""
         >
           {contextLines}
-          {fold?.folded === true ? <span data-node-count="" {...pageChrome}>{fold.summary}</span> : null}
+          {fold?.folded === true ? (
+            <span data-node-count="" {...pageChrome}>
+              {fold.summary}
+            </span>
+          ) : null}
         </div>
         <div
           className={`flex min-w-0 flex-wrap items-start gap-x-2 text-xs leading-4 ${reserved ? "min-h-10" : "col-span-2 row-start-3"}`}
@@ -1790,7 +1803,10 @@ export function SharedNodeRow({
           {status}
         </div>
       </div>
-      <div className="col-start-3 row-start-1 flex flex-wrap items-start gap-2 self-start" data-node-actions="">
+      <div
+        className="col-start-3 row-start-1 flex flex-wrap items-start gap-2 self-start"
+        data-node-actions=""
+      >
         {actions}
       </div>
     </div>

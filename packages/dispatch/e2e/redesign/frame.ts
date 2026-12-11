@@ -15,8 +15,12 @@ async function frameReading(page: Parameters<Scenario>[0]) {
       frame: rect(document.querySelector('[data-testid="issue-column"]')),
       contents: rect(document.querySelector('[data-testid="issue-contents"]')),
       details: rect(document.querySelector('[data-testid="desktop-margin-shell"]:not([hidden])')),
-      words: rect(firstWords), fontSize: getComputedStyle(document.documentElement).fontSize,
-      threadPlacement: document.querySelector("[data-margin-item]")?.closest("[data-node-row]") === null ? "side" : "inline",
+      words: rect(firstWords),
+      fontSize: getComputedStyle(document.documentElement).fontSize,
+      threadPlacement:
+        document.querySelector("[data-margin-item]")?.closest("[data-node-row]") === null
+          ? "side"
+          : "inline",
     };
   });
 }
@@ -30,18 +34,27 @@ export const bf01: Scenario = async (page, source) => {
     const wide = await frameReading(page);
     await page.setViewportSize({ width: 928, height: 900 });
     let narrow = await frameReading(page);
-    if (wide.frame === null || narrow.frame === null) throw new Error("equal-frame pair has no allocated body frame");
+    if (wide.frame === null || narrow.frame === null)
+      throw new Error("equal-frame pair has no allocated body frame");
     const adjusted = Math.round(928 + wide.frame.width - narrow.frame.width);
     if (adjusted !== 928) {
       await page.setViewportSize({ width: adjusted, height: 900 });
       narrow = await frameReading(page);
     }
     await source.record(`equal-frame-${view}`, { wide, narrow, adjusted });
-    expect(wide.fontSize).toBe("16px"); expect(narrow.fontSize).toBe("16px");
+    expect(wide.fontSize).toBe("16px");
+    expect(narrow.fontSize).toBe("16px");
     expect(Math.abs((wide.frame?.width ?? 0) - (narrow.frame?.width ?? 0))).toBeLessThanOrEqual(1);
-    expect(wide.contents?.width ?? null, "equal allocated frames keep the same Contents layout").toEqual(narrow.contents?.width ?? null);
-    expect(wide.threadPlacement, "equal allocated frames keep the same thread placement across the window gate").toEqual(narrow.threadPlacement);
-    if (wide.words && narrow.words) expect(Math.abs(wide.words.width - narrow.words.width)).toBeLessThanOrEqual(1);
+    expect(
+      wide.contents?.width ?? null,
+      "equal allocated frames keep the same Contents layout"
+    ).toEqual(narrow.contents?.width ?? null);
+    expect(
+      wide.threadPlacement,
+      "equal allocated frames keep the same thread placement across the window gate"
+    ).toEqual(narrow.threadPlacement);
+    if (wide.words && narrow.words)
+      expect(Math.abs(wide.words.width - narrow.words.width)).toBeLessThanOrEqual(1);
   }
 };
 
@@ -81,13 +94,27 @@ export const bf04: Scenario = async (page, source) => {
   for (const view of VIEWS) {
     await openView(page, fixture, view);
     await recordInput(page, source);
-    const overflowing = await page.evaluate(() => [...document.querySelectorAll("[data-issue-page] *")].filter((element) => {
-      if (element.closest("pre, [data-permitted-scroller]")) return false;
-      const rect = element.getBoundingClientRect();
-      return rect.width > 0 && getComputedStyle(element).visibility !== "hidden" && (rect.left < -1 || rect.right > innerWidth + 1);
-    }).map((element) => ({ tag: element.tagName, text: element.textContent?.slice(0, 80), right: element.getBoundingClientRect().right })));
+    const overflowing = await page.evaluate(() =>
+      [...document.querySelectorAll("[data-issue-page] *")]
+        .filter((element) => {
+          if (element.closest("pre, [data-permitted-scroller]")) return false;
+          const rect = element.getBoundingClientRect();
+          return (
+            rect.width > 0 &&
+            getComputedStyle(element).visibility !== "hidden" &&
+            (rect.left < -1 || rect.right > innerWidth + 1)
+          );
+        })
+        .map((element) => ({
+          tag: element.tagName,
+          text: element.textContent?.slice(0, 80),
+          right: element.getBoundingClientRect().right,
+        }))
+    );
     expect(overflowing, `${view} contains its horizontal layout`).toEqual([]);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(source.surface.width);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      source.surface.width
+    );
   }
 };
 

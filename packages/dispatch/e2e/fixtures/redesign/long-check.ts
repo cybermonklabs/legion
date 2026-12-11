@@ -16,6 +16,9 @@ export function longCheck(serves: string) {
 
 export async function seedLongCheck(key: string) {
   const shape = longCheck(`dispatch://${key}/spec#b-r-one`);
-  const created = await createIssueArtifact(key, { content: shape.markdown, name: "verification.md" });
+  const created = await createIssueArtifact(key, {
+    content: shape.markdown,
+    name: "verification.md",
+  });
   return { ...shape, artifact: created.artifact, key };
 }

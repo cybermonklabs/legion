@@ -1,11 +1,5 @@
 import { expect } from "@playwright/test";
-import {
-  baseUrl,
-  createIssue,
-  createProject,
-  getArtifact,
-  userHeaders,
-} from "../../api";
+import { baseUrl, createIssue, createProject, getArtifact, userHeaders } from "../../api";
 
 export const fixtureActor = {
   id: "synthetic-outline-writer",
@@ -26,9 +20,17 @@ export function requirement(id: string, text: string): string {
   return `:::requirement{#${id}}\n${text}\n:::\n`;
 }
 
-export async function seedOwner(project: string, spec = requirement("r-one", "Amber stays whole.")) {
+export async function seedOwner(
+  project: string,
+  spec = requirement("r-one", "Amber stays whole.")
+) {
   await createProject({ key: project, name: "Synthetic shapes" });
-  const issue = await createIssue({ force: true, project, spec, title: "Synthetic outline shapes" });
+  const issue = await createIssue({
+    force: true,
+    project,
+    spec,
+    title: "Synthetic outline shapes",
+  });
   const artifact = await getArtifact(issue.primary_artifact_id);
   return { artifact, issue, key: issue.key, project };
 }
@@ -44,6 +46,9 @@ export async function fixtureRequest<T>(
     headers: { ...(await userHeaders()), "Content-Type": "application/json" },
     method,
   });
-  expect(response.ok, `${method} ${path}: ${response.status} ${await response.clone().text()}`).toBe(true);
+  expect(
+    response.ok,
+    `${method} ${path}: ${response.status} ${await response.clone().text()}`
+  ).toBe(true);
   return (response.status === 204 ? undefined : await response.json()) as T;
 }

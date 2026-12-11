@@ -1,7 +1,22 @@
 import type { Page } from "@playwright/test";
 
-export type View = "conversation" | "spec" | "verification" | "plan" | "decisions" | "graph" | "documents";
-export const VIEWS: readonly View[] = ["conversation", "spec", "verification", "plan", "decisions", "graph", "documents"];
+export type View =
+  | "conversation"
+  | "spec"
+  | "verification"
+  | "plan"
+  | "decisions"
+  | "graph"
+  | "documents";
+export const VIEWS: readonly View[] = [
+  "conversation",
+  "spec",
+  "verification",
+  "plan",
+  "decisions",
+  "graph",
+  "documents",
+];
 export type FixtureName =
   | "ordinary"
   | "paging"
@@ -328,7 +343,12 @@ export interface ScenarioFixture {
   children?: {
     direct: readonly { key: string; title: string; status: string }[];
     otherKey: string;
-    progress: { directDone: number; directTotal: number; subtreeDone: number; subtreeTotal: number };
+    progress: {
+      directDone: number;
+      directTotal: number;
+      subtreeDone: number;
+      subtreeTotal: number;
+    };
   };
   nodeStates?: {
     proposed: readonly ExpectedNode[];

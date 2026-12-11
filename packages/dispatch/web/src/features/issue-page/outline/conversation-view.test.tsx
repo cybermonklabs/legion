@@ -14,7 +14,11 @@ import { CONTROL_LABELS, DASHBOARD_WORDS, GAP_WORDS } from "../page-words";
 import { presetView } from "../presets";
 import { reachPart } from "../useIssueKeymap";
 import { CHILDREN_SECTION_PAGE, ChildrenSection } from "./ChildrenSection";
-import { namedNodeLine, projectConversation, resolveConversationTarget } from "./conversation-model";
+import {
+  namedNodeLine,
+  projectConversation,
+  resolveConversationTarget,
+} from "./conversation-model";
 import { MemoSurface } from "./MemoSurface";
 import {
   type CanonicalTreeRead,
@@ -92,7 +96,12 @@ describe("Conversation's rows over the canonical answer", () => {
     // Controlled: a criterion with no producer, one written under the question, and a statement
     // under the issue whose words name the question - words never move a node.
     const loose = block("WIRE-1/spec#c-loose", "criterion", issue, "A criterion nobody asked for.");
-    const produced = block("WIRE-1/spec#c-asked", "criterion", ask, "A criterion the question wrote.");
+    const produced = block(
+      "WIRE-1/spec#c-asked",
+      "criterion",
+      ask,
+      "A criterion the question wrote."
+    );
     const naming = block("WIRE-1/spec#r-naming", "requirement", issue, `Answers ${ASK}.`);
     const withControls = { ...page, nodes: [...page.nodes, loose, produced, naming] };
     for (const view of [undefined, "conversation"] as const) {
@@ -138,7 +147,9 @@ describe("Conversation's rows over the canonical answer", () => {
     const message = nodeIn(page, MESSAGE);
     expect(projectConversation(projectOutline([page])).placements.has(MESSAGE)).toBe(false);
     const product = block("WIRE-1/spec#r-from-message", "requirement", message, "A statement.");
-    const model = projectConversation(projectOutline([{ ...page, nodes: [...page.nodes, product] }]));
+    const model = projectConversation(
+      projectOutline([{ ...page, nodes: [...page.nodes, product] }])
+    );
     const row = model.placements.get(MESSAGE)?.[0];
     expect(row?.level).toBe(1);
     expect(row?.children.map((child) => child.nodeId)).toEqual([product.id]);
@@ -182,7 +193,7 @@ describe("Conversation's rows over the canonical answer", () => {
     expect(model.placements.has(memo.id)).toBe(false);
   });
 
-  test("\"Sources disagree\" is drawn nowhere in Conversation", () => {
+  test('"Sources disagree" is drawn nowhere in Conversation', () => {
     const statement = treeNode("spec#b-r1", "requirement", { gaps: ["shaped_disagreement"] });
     const root = treeNode("CORE-1", "issue", { children: [statement] });
     const view = presetView(root, "conversation", "");
@@ -190,7 +201,9 @@ describe("Conversation's rows over the canonical answer", () => {
     expect(gaps).not.toContain("shaped_disagreement");
     // The canonical rows carry no gap at all, so nothing can draw the words.
     const rows = projectConversation(projectOutline([read(KINDS)])).rows;
-    expect(JSON.stringify(rows.map((row) => row.node))).not.toContain(GAP_WORDS.shaped_disagreement);
+    expect(JSON.stringify(rows.map((row) => row.node))).not.toContain(
+      GAP_WORDS.shaped_disagreement
+    );
   });
 });
 
@@ -389,12 +402,14 @@ describe("the children's section", () => {
         );
         await user.click(more);
         await waitFor(() =>
-          expect(document.activeElement?.closest("[data-child-row]")?.getAttribute("data-child-row")).toBe(
-            all[shown]?.key
-          )
+          expect(
+            document.activeElement?.closest("[data-child-row]")?.getAttribute("data-child-row")
+          ).toBe(all[shown]?.key)
         );
       }
-      expect(view.queryByRole("button", { name: new RegExp(DASHBOARD_WORDS.next_twenty) })).toBeNull();
+      expect(
+        view.queryByRole("button", { name: new RegExp(DASHBOARD_WORDS.next_twenty) })
+      ).toBeNull();
     } finally {
       view.unmount();
     }

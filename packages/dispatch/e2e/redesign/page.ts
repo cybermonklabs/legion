@@ -24,11 +24,17 @@ export async function openView(page: Page, fixture: ScenarioFixture, view: View)
 }
 
 /** Runtime failures are errors; a genuinely absent capability is explicitly pending, never passed. */
-export async function requireCapability(page: Page, source: ScenarioSource, number: number): Promise<void> {
+export async function requireCapability(
+  page: Page,
+  source: ScenarioSource,
+  number: number
+): Promise<void> {
   const evidence = source.capabilities[number];
   const probe = await page.request.get(evidence?.path ?? "/api/v1/schema/blocks");
   if (probe.status() >= 500 || probe.status() === 401 || probe.status() === 403) {
-    throw new Error(`capability row ${number} probe failed: ${probe.status()} ${await probe.text()}`);
+    throw new Error(
+      `capability row ${number} probe failed: ${probe.status()} ${await probe.text()}`
+    );
   }
   let ready = evidence !== undefined && probe.ok();
   if (ready && evidence !== undefined) {
@@ -39,17 +45,26 @@ export async function requireCapability(page: Page, source: ScenarioSource, numb
     for (const key of evidence.property) {
       value = typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
     }
-    ready = JSON.stringify(value) === JSON.stringify(evidence.expected)
-      && served.commit === evidence.testedHead
-      && evidence.carryingCommits.length > 0 && evidence.readyCases.length > 0;
+    ready =
+      JSON.stringify(value) === JSON.stringify(evidence.expected) &&
+      served.commit === evidence.testedHead &&
+      evidence.carryingCommits.length > 0 &&
+      evidence.readyCases.length > 0;
   }
-  await source.record(`capability-${number}`, { evidence: evidence ?? null, ready, status: probe.status() });
+  await source.record(`capability-${number}`, {
+    evidence: evidence ?? null,
+    ready,
+    status: probe.status(),
+  });
   if (!ready) throw new PendingCapability(number);
 }
 
 /** Both contexts are configured explicitly by the caller; one trusted input is witnessed here. */
 export async function recordInput(page: Page, source: ScenarioSource): Promise<void> {
-  expect(page.viewportSize()).toEqual({ width: source.surface.width, height: source.surface.height });
+  expect(page.viewportSize()).toEqual({
+    width: source.surface.width,
+    height: source.surface.height,
+  });
   const capability = await page.evaluate(() => ({
     coarse: matchMedia("(pointer: coarse)").matches,
     fine: matchMedia("(pointer: fine)").matches,
@@ -59,16 +74,25 @@ export async function recordInput(page: Page, source: ScenarioSource): Promise<v
   expect(capability.fine).toBe(!source.surface.hasTouch);
   expect(capability.maxTouchPoints > 0).toBe(source.surface.hasTouch);
   await page.evaluate(() => {
-    document.addEventListener("pointerdown", (event) => {
-      document.documentElement.dataset.redesignInput = JSON.stringify({ trusted: event.isTrusted, pointer: event.pointerType });
-    }, { once: true, capture: true });
+    document.addEventListener(
+      "pointerdown",
+      (event) => {
+        document.documentElement.dataset.redesignInput = JSON.stringify({
+          trusted: event.isTrusted,
+          pointer: event.pointerType,
+        });
+      },
+      { once: true, capture: true }
+    );
   });
   // The header is `display: contents` and has no box to press. The column's top-left inset
   // (10 px down, 14 px across at 390 px and 28 px from 768 px) holds no control at any width.
   const surface = page.getByTestId("issue-column");
   if (source.surface.hasTouch) await surface.tap({ position: { x: 4, y: 4 } });
   else await surface.click({ position: { x: 4, y: 4 } });
-  const input = await page.evaluate(() => JSON.parse(document.documentElement.dataset.redesignInput ?? "null"));
+  const input = await page.evaluate(() =>
+    JSON.parse(document.documentElement.dataset.redesignInput ?? "null")
+  );
   expect(input).toEqual({ trusted: true, pointer: source.surface.hasTouch ? "touch" : "mouse" });
   await source.record("input-capability", { ...capability, ...source.surface, input });
 }
@@ -86,7 +110,8 @@ export async function parentOf(page: Page, id: string): Promise<string | null | 
     const level = Number(node.getAttribute("aria-level"));
     for (let before = index - 1; before >= 0; before -= 1) {
       const candidate = nodes[before];
-      if (Number(candidate?.getAttribute("aria-level")) === level - 1) return candidate?.getAttribute("data-node-id");
+      if (Number(candidate?.getAttribute("aria-level")) === level - 1)
+        return candidate?.getAttribute("data-node-id");
     }
     return null;
   }, id);
@@ -96,13 +121,21 @@ export async function wholeText(target: Locator, expected: string): Promise<void
   await expect(target).toHaveText(expected.replace(/\s+/g, " ").trim(), { useInnerText: true });
   const clipped = await target.evaluate((element) => {
     const style = getComputedStyle(element);
-    return { clamp: style.webkitLineClamp, height: element.clientHeight, scroll: element.scrollHeight };
+    return {
+      clamp: style.webkitLineClamp,
+      height: element.clientHeight,
+      scroll: element.scrollHeight,
+    };
   });
   expect(clipped.clamp).toMatch(/^(none|0)$/);
   expect(clipped.scroll).toBeLessThanOrEqual(clipped.height + 1);
 }
 
-export async function openActualDocument(page: Page, source: ScenarioSource, fixture: ScenarioFixture): Promise<void> {
+export async function openActualDocument(
+  page: Page,
+  source: ScenarioSource,
+  fixture: ScenarioFixture
+): Promise<void> {
   await openView(page, fixture, "documents");
   const link = root(page).getByRole("link", { name: fixture.resource.name, exact: true });
   await expect(link, "Documents lists the actual resource").toHaveCount(1);
@@ -110,18 +143,36 @@ export async function openActualDocument(page: Page, source: ScenarioSource, fix
   await expect(page.locator('[contenteditable="true"]')).toHaveCount(1);
 }
 
-export async function chooseAnswer(page: Page, source: ScenarioSource, askId: string): Promise<void> {
+export async function chooseAnswer(
+  page: Page,
+  source: ScenarioSource,
+  askId: string
+): Promise<void> {
   const packet = row(page, askId);
-  await expect(packet.getByRole("radio", { name: "Amber", exact: true }), "the shared ask offers its actual options").toBeVisible();
+  await expect(
+    packet.getByRole("radio", { name: "Amber", exact: true }),
+    "the shared ask offers its actual options"
+  ).toBeVisible();
   await press(source, packet.getByRole("radio", { name: "Amber", exact: true }));
   await press(source, packet.getByRole("button", { name: "Answer", exact: true }));
 }
 
-export async function expectInboxAsk(page: Page, fixture: ScenarioFixture, askId: string, selected: string): Promise<void> {
+export async function expectInboxAsk(
+  page: Page,
+  fixture: ScenarioFixture,
+  askId: string,
+  selected: string
+): Promise<void> {
   await page.goto("/");
-  await expect(page.locator(`[data-inbox-row="${askId}"]`), "answered ask leaves the open Inbox list").toHaveCount(0);
+  await expect(
+    page.locator(`[data-inbox-row="${askId}"]`),
+    "answered ask leaves the open Inbox list"
+  ).toHaveCount(0);
   await page.goto("/answers");
-  await expect(page.getByRole("main"), "Inbox Answered-by-you view shows the same answered item").toContainText(selected);
+  await expect(
+    page.getByRole("main"),
+    "Inbox Answered-by-you view shows the same answered item"
+  ).toContainText(selected);
   const asks = await page.request.get(`/api/v1/issues/${fixture.key}/asks`);
   expect(asks.ok()).toBe(true);
 }
@@ -167,10 +218,7 @@ export async function holdRequest(
   };
 }
 
-export async function readProperty(
-  source: ScenarioSource,
-  read: Readback
-): Promise<unknown> {
+export async function readProperty(source: ScenarioSource, read: Readback): Promise<unknown> {
   let value = await source.request<unknown>("GET", read.path);
   for (const key of read.property) {
     if (typeof value !== "object" || value === null || !Reflect.has(value, key)) {
@@ -181,9 +229,7 @@ export async function readProperty(
   return value;
 }
 
-export function canonicalFixture(
-  fixture: ScenarioFixture
-): CanonicalFixture {
+export function canonicalFixture(fixture: ScenarioFixture): CanonicalFixture {
   if (fixture.canonical === undefined) {
     throw new Error("ready canonical capability requires its real captured fixture manifest");
   }
@@ -256,13 +302,15 @@ export async function drawnIds(page: Page): Promise<(string | null)[]> {
 
 export async function rowPlaces(page: Page): Promise<readonly { id: string; top: number }[]> {
   return rows(page).evaluateAll((nodes) =>
-    nodes.filter((node) => {
-      const rect = node.getBoundingClientRect();
-      return rect.height > 0 && rect.bottom > 0 && rect.top < innerHeight;
-    }).map((node) => ({
-      id: node.getAttribute("data-node-id") ?? "",
-      top: node.getBoundingClientRect().top + window.scrollY,
-    }))
+    nodes
+      .filter((node) => {
+        const rect = node.getBoundingClientRect();
+        return rect.height > 0 && rect.bottom > 0 && rect.top < innerHeight;
+      })
+      .map((node) => ({
+        id: node.getAttribute("data-node-id") ?? "",
+        top: node.getBoundingClientRect().top + window.scrollY,
+      }))
   );
 }
 
@@ -275,7 +323,8 @@ export async function keepPlaces(
     const next = after.find((candidate) => candidate.id === item.id);
     expect(next, `loaded row ${item.id} stays drawn`).toBeDefined();
     expect(
-      Math.abs((next?.top ?? Infinity) - item.top), `${item.id} keeps its place`
+      Math.abs((next?.top ?? Infinity) - item.top),
+      `${item.id} keeps its place`
     ).toBeLessThanOrEqual(1);
   }
 }
@@ -294,36 +343,41 @@ export async function selectNodeText(
   occurrence = 0
 ): Promise<void> {
   await expect(target).toBeVisible();
-  await target.evaluate((element, wanted) => {
-    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-    const runs: { node: Node; start: number; end: number }[] = [];
-    let text = "";
-    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-      const start = text.length;
-      text += node.textContent ?? "";
-      runs.push({ node, start, end: text.length });
-    }
-    let at = -1;
-    for (let match = 0; match <= wanted.occurrence; match += 1) {
-      at = text.indexOf(wanted.quote, at + 1);
-      if (at < 0) throw new Error("selected quote is absent from this node");
-    }
-    const first = runs.find((run) => run.start <= at && at < run.end);
-    const end = at + wanted.quote.length;
-    const last = runs.find((run) => run.start < end && end <= run.end);
-    if (first === undefined || last === undefined) throw new Error("quote has no text range");
-    const range = document.createRange();
-    range.setStart(first.node, at - first.start);
-    range.setEnd(last.node, end - last.start);
-    const selection = window.getSelection();
-    selection?.removeAllRanges();
-    selection?.addRange(range);
-    document.dispatchEvent(new Event("selectionchange"));
-  }, { quote, occurrence });
+  await target.evaluate(
+    (element, wanted) => {
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      const runs: { node: Node; start: number; end: number }[] = [];
+      let text = "";
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        const start = text.length;
+        text += node.textContent ?? "";
+        runs.push({ node, start, end: text.length });
+      }
+      let at = -1;
+      for (let match = 0; match <= wanted.occurrence; match += 1) {
+        at = text.indexOf(wanted.quote, at + 1);
+        if (at < 0) throw new Error("selected quote is absent from this node");
+      }
+      const first = runs.find((run) => run.start <= at && at < run.end);
+      const end = at + wanted.quote.length;
+      const last = runs.find((run) => run.start < end && end <= run.end);
+      if (first === undefined || last === undefined) throw new Error("quote has no text range");
+      const range = document.createRange();
+      range.setStart(first.node, at - first.start);
+      range.setEnd(last.node, end - last.start);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      document.dispatchEvent(new Event("selectionchange"));
+    },
+    { quote, occurrence }
+  );
 }
 
 export function requireIsolatedStack(source: ScenarioSource): void {
   if (source.mode !== "isolated") {
-    throw new Error("This scenario injects a fault. It requires an explicitly isolated test stack.");
+    throw new Error(
+      "This scenario injects a fault. It requires an explicitly isolated test stack."
+    );
   }
 }

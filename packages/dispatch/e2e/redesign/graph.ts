@@ -36,9 +36,15 @@ export const gv01: Scenario = async (page, source) => {
       Math.max(1, member.parents.length)
     );
   }
-  await expect(row(page, canonical.callout.id), "non-memo callout stays a whole Graph row").toHaveCount(1);
+  await expect(
+    row(page, canonical.callout.id),
+    "non-memo callout stays a whole Graph row"
+  ).toHaveCount(1);
   await wholeText(words(row(page, canonical.callout.id)), canonical.callout.words);
-  await expect(row(page, canonical.memo.id), "memo block produces no Graph outline row").toHaveCount(0);
+  await expect(
+    row(page, canonical.memo.id),
+    "memo block produces no Graph outline row"
+  ).toHaveCount(0);
   const memoSurface = page.locator("[data-memo-surface]");
   await expect(memoSurface, "memo feeds the three-sentence memo surface").toBeVisible();
   await expect(memoSurface).toHaveAttribute("data-memo-node-id", canonical.memo.id);
@@ -56,12 +62,15 @@ export const gv02: Scenario = async (page, source) => {
   await press(source, target.getByRole("button", { name: "Reply", exact: true }));
   const box = root(page).getByRole("textbox").last();
   await box.fill(replyWords);
-  await press(source, root(page).getByRole("button", { name: /Send|Reply/i }).last());
+  await press(
+    source,
+    root(page)
+      .getByRole("button", { name: /Send|Reply/i })
+      .last()
+  );
   await expect
     .poll(async () =>
-      JSON.stringify(
-        await source.request("GET", `/api/v1/issues/${fixture.key}/comments`)
-      )
+      JSON.stringify(await source.request("GET", `/api/v1/issues/${fixture.key}/comments`))
     )
     .toContain(replyWords);
   await openView(page, fixture, "conversation");
@@ -99,9 +108,10 @@ export const gv04: Scenario = async (page, source) => {
   }
   await openView(page, fixture, "graph");
   await wholeText(words(row(page, statement.id)), statement.words);
-  await expect(row(page, check.id), "shared check stands under every served requirement").toHaveCount(
-    check.serves.length
-  );
+  await expect(
+    row(page, check.id),
+    "shared check stands under every served requirement"
+  ).toHaveCount(check.serves.length);
   const reply = fixture.comments[1];
   if (reply !== undefined && reply.parent !== undefined) {
     await expect.poll(() => parentOf(page, reply.id)).toBe(reply.parent);
@@ -111,7 +121,9 @@ export const gv04: Scenario = async (page, source) => {
   });
   await expect(more, "Graph pages wide branches 50 at a time with exact remainder").toHaveCount(1);
   await press(source, more);
-  const foldToggle = row(page, branch.root).getByRole("button", { name: /collapse|fold/i }).first();
+  const foldToggle = row(page, branch.root)
+    .getByRole("button", { name: /collapse|fold/i })
+    .first();
   await expect(foldToggle, "reader can fold a branch explicitly").toBeVisible();
   await press(source, foldToggle);
   await expect(row(page, branch.children[0]?.id ?? "")).toHaveCount(0);
@@ -133,7 +145,9 @@ export const gv05: Scenario = async (page, source) => {
   const breadcrumbs = root(page).locator('[aria-label="Breadcrumb"], [data-zoom-breadcrumbs]');
   await expect(breadcrumbs, "zoom displays ancestor breadcrumbs").toBeVisible();
   await expect(breadcrumbs).toContainText(rootPost.words.slice(0, 12));
-  await expect(row(page, nested.id), "descendant stays visible inside zoomed branch").toHaveCount(1);
+  await expect(row(page, nested.id), "descendant stays visible inside zoomed branch").toHaveCount(
+    1
+  );
   await press(source, breadcrumbs.getByRole("button").first());
   await expect(row(page, rootPost.id), "breadcrumb returns to the ancestor scope").toHaveCount(1);
 
@@ -162,7 +176,9 @@ export const gv06: Scenario = async (page, source) => {
   const statement = fixture.statements[0];
   if (statement === undefined) throw new Error("Graph read-only fixture has no statement");
   const target = row(page, statement.id);
-  await expect(target, "Graph draws the statement before checking structural controls").toHaveCount(1);
+  await expect(target, "Graph draws the statement before checking structural controls").toHaveCount(
+    1
+  );
   await target.focus();
   await page.keyboard.press("m");
   for (const name of STRUCTURAL_ACTIONS) {
@@ -181,7 +197,8 @@ export const gv06: Scenario = async (page, source) => {
 export const gv07: Scenario = async (page, source) => {
   const fixture = await source.load("plan");
   const absent = fixture.statements[1];
-  if (absent === undefined) throw new Error("Graph integrity fixture has no provenance-free statement");
+  if (absent === undefined)
+    throw new Error("Graph integrity fixture has no provenance-free statement");
   await openView(page, fixture, "graph");
   for (const node of [
     ...fixture.statements,
@@ -191,7 +208,10 @@ export const gv07: Scenario = async (page, source) => {
     ...fixture.checks,
     ...(fixture.plan?.tasks.slice(0, 5) ?? []),
   ]) {
-    await expect(row(page, node.id).first(), `Graph retains canonical node ${node.id}`).toBeVisible();
+    await expect(
+      row(page, node.id).first(),
+      `Graph retains canonical node ${node.id}`
+    ).toBeVisible();
   }
   await expect(
     row(page, absent.id).locator("[data-spec-because] a, [data-decision-card]"),
@@ -211,9 +231,7 @@ export const gv08: Scenario = async (page, source) => {
       `${view} never draws a document artifact as an outline row`
     ).toHaveCount(0);
     await expect(
-      rows(page).and(
-        page.locator('[data-node-type="artifact"], [data-node-origin="daemon-root"]')
-      ),
+      rows(page).and(page.locator('[data-node-type="artifact"], [data-node-origin="daemon-root"]')),
       `${view} excludes artifacts and daemon-rooted messages`
     ).toHaveCount(0);
   }
@@ -225,7 +243,19 @@ export const graphCases: readonly ScenarioCase[] = [
   { id: "GV-03", run: gv03, base: "fails on results and plan tasks drawn in Graph" },
   { id: "GV-04", run: gv04, base: "fails on Graph parents, multi-parent checks, paging and folds" },
   { id: "GV-05", run: gv05, base: "fails on Graph zoom breadcrumbs and direct node links" },
-  { id: "GV-06", run: gv06, base: "fails on Graph drawing statement with read-only structural controls" },
-  { id: "GV-07", run: gv07, base: "fails on retaining all canonical nodes without invented provenance" },
-  { id: "GV-08", run: gv08, base: "fails on Graph drawing admitted rows while excluding artifacts" },
+  {
+    id: "GV-06",
+    run: gv06,
+    base: "fails on Graph drawing statement with read-only structural controls",
+  },
+  {
+    id: "GV-07",
+    run: gv07,
+    base: "fails on retaining all canonical nodes without invented provenance",
+  },
+  {
+    id: "GV-08",
+    run: gv08,
+    base: "fails on Graph drawing admitted rows while excluding artifacts",
+  },
 ];

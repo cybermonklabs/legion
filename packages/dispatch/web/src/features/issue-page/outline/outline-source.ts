@@ -5,13 +5,7 @@ import type { FailedRead } from "../tree-read-state";
 export const CHILDREN_INITIAL_WINDOW = 50;
 export const COMMENT_PAGE_SIZE = 200;
 
-export type OutlineView =
-  | "conversation"
-  | "graph"
-  | "spec"
-  | "verification"
-  | "decisions"
-  | "plan";
+export type OutlineView = "conversation" | "graph" | "spec" | "verification" | "decisions" | "plan";
 export type OutlineHost = OutlineView | "dashboard" | "threads" | "documents";
 export type FilterView = Extract<OutlineView, "spec" | "verification" | "decisions" | "plan">;
 
@@ -92,10 +86,25 @@ export type OutlineReadResult =
 
 const FILTER_VIEWS: readonly FilterView[] = ["spec", "verification", "decisions", "plan"];
 const NO_ROW_KINDS: Readonly<Record<string, true>> = {
-  artifact: true, document: true, "document version": true, memo: true, check_result: true,
-  plan_role: true, ask_block: true, comment_block: true, message_block: true,
-  interaction: true, lens_kind: true, person: true, role: true, session: true,
-  component: true, page: true, supertag: true, attribute: true, delivery_attempt: true,
+  artifact: true,
+  document: true,
+  "document version": true,
+  memo: true,
+  check_result: true,
+  plan_role: true,
+  ask_block: true,
+  comment_block: true,
+  message_block: true,
+  interaction: true,
+  lens_kind: true,
+  person: true,
+  role: true,
+  session: true,
+  component: true,
+  page: true,
+  supertag: true,
+  attribute: true,
+  delivery_attempt: true,
 };
 
 const referenceSchema = z.looseObject({ kind: z.string(), id: z.string() });
@@ -116,31 +125,50 @@ const nodeSchema = z.looseObject({
   memo: z.boolean().optional(),
 });
 const totalSchema = z.number().int().nonnegative().nullable().optional();
-const treeSchema: z.ZodType<CanonicalTreeRead> = z.looseObject({
-  issue: z.string(),
-  converted: z.boolean(),
-  view: z.enum(["conversation", "graph", "spec", "verification", "decisions", "plan"]).optional(),
-  documents: z.record(z.string(), z.string().nullable()),
-  nodes: z.array(nodeSchema),
-  document_nodes: z.array(z.looseObject({
-    artifact_id: z.string(), slug: z.string(), block_count: z.number().int().nonnegative(),
-  })),
-  tuples: z.array(z.looseObject({ kind: z.string(), from: referenceSchema, to: referenceSchema })),
-  cursor: z.string().nullable().optional(),
-  next_cursor: z.string().nullable().optional(),
-  remaining: z.number().int().nonnegative().nullable(),
-  comments_before: z.string().nullable(),
-  counts: z.strictObject({
-    spec: totalSchema, verification: totalSchema, decisions: totalSchema, plan: totalSchema,
-  }).optional(),
-}).refine((value) =>
-  (value.cursor !== undefined || value.next_cursor !== undefined) &&
-  (value.cursor === undefined || value.next_cursor === undefined || value.cursor === value.next_cursor) &&
-  new Set(value.nodes.map((item) => item.id)).size === value.nodes.length);
+const treeSchema: z.ZodType<CanonicalTreeRead> = z
+  .looseObject({
+    issue: z.string(),
+    converted: z.boolean(),
+    view: z.enum(["conversation", "graph", "spec", "verification", "decisions", "plan"]).optional(),
+    documents: z.record(z.string(), z.string().nullable()),
+    nodes: z.array(nodeSchema),
+    document_nodes: z.array(
+      z.looseObject({
+        artifact_id: z.string(),
+        slug: z.string(),
+        block_count: z.number().int().nonnegative(),
+      })
+    ),
+    tuples: z.array(
+      z.looseObject({ kind: z.string(), from: referenceSchema, to: referenceSchema })
+    ),
+    cursor: z.string().nullable().optional(),
+    next_cursor: z.string().nullable().optional(),
+    remaining: z.number().int().nonnegative().nullable(),
+    comments_before: z.string().nullable(),
+    counts: z
+      .strictObject({
+        spec: totalSchema,
+        verification: totalSchema,
+        decisions: totalSchema,
+        plan: totalSchema,
+      })
+      .optional(),
+  })
+  .refine(
+    (value) =>
+      (value.cursor !== undefined || value.next_cursor !== undefined) &&
+      (value.cursor === undefined ||
+        value.next_cursor === undefined ||
+        value.cursor === value.next_cursor) &&
+      new Set(value.nodes.map((item) => item.id)).size === value.nodes.length
+  );
 
 const failureSchema = z.looseObject({
-  code: z.string().optional(), error: z.string().optional(),
-  status: z.number().optional(), cursor: z.string().optional(),
+  code: z.string().optional(),
+  error: z.string().optional(),
+  status: z.number().optional(),
+  cursor: z.string().optional(),
 });
 
 /** A failed canonical read uses the same Retry line as the existing outline, including when
@@ -154,20 +182,35 @@ export function failedOutlineRead(
   const failure = failureSchema.safeParse(cause);
   const detail = failure.success ? failure.data : undefined;
   const failureCode = typeof detail?.code === "string" ? detail.code : code;
-  const message = typeof detail?.error === "string" ? detail.error :
-    cause instanceof Error ? cause.message : "Could not load the outline.";
+  const message =
+    typeof detail?.error === "string"
+      ? detail.error
+      : cause instanceof Error
+        ? cause.message
+        : "Could not load the outline.";
   const httpStatus = status ?? (typeof detail?.status === "number" ? detail.status : undefined);
-  const continuation = httpStatus === 413 &&
+  const continuation =
+    httpStatus === 413 &&
     (failureCode === "TREE_NODE_TOO_LARGE" || failureCode === "TREE_NODE_CONTEXT_TOO_LARGE") &&
-    typeof detail?.cursor === "string" ? detail.cursor : undefined;
+    typeof detail?.cursor === "string"
+      ? detail.cursor
+      : undefined;
   return {
-    kind: "failed", retryable: true, code: failureCode, status: httpStatus, cause,
+    kind: "failed",
+    retryable: true,
+    code: failureCode,
+    status: httpStatus,
+    cause,
     continuation,
     restart: httpStatus === 400 && failureCode === "INVALID_QUERY" && /cursor/i.test(message),
     bringsQuestions: context.view === "conversation" || context.view === "decisions",
     failure: context.failure ?? 1,
     key: `outline:${context.issue ?? ""}:${context.view ?? "legacy"}`,
-    message, placesRows: true, retry: context.retry, retrying: false, speaks: true,
+    message,
+    placesRows: true,
+    retry: context.retry,
+    retrying: false,
+    speaks: true,
   };
 }
 
@@ -179,18 +222,29 @@ export function decodeOutlineResponse(
   status = 200
 ): OutlineReadResult {
   if (status < 200 || status >= 300) return failedOutlineRead(context, body, status);
-  if (context.view !== undefined && (body === null || typeof body !== "object" ||
-    !("view" in body) || body.view !== context.view)) {
-    return failedOutlineRead(context, {
-      code: "OUTLINE_VIEW_MISMATCH",
-      error: `Could not load ${context.view}: the response did not echo that view.`,
-    }, status);
+  if (
+    context.view !== undefined &&
+    (body === null || typeof body !== "object" || !("view" in body) || body.view !== context.view)
+  ) {
+    return failedOutlineRead(
+      context,
+      {
+        code: "OUTLINE_VIEW_MISMATCH",
+        error: `Could not load ${context.view}: the response did not echo that view.`,
+      },
+      status
+    );
   }
   const decoded = treeSchema.safeParse(body);
   if (!decoded.success || (context.issue !== undefined && decoded.data.issue !== context.issue)) {
-    return failedOutlineRead(context, {
-      code: "OUTLINE_RESPONSE_INVALID", error: "Could not read the outline response.",
-    }, status);
+    return failedOutlineRead(
+      context,
+      {
+        code: "OUTLINE_RESPONSE_INVALID",
+        error: "Could not read the outline response.",
+      },
+      status
+    );
   }
   // Validation succeeded; return the original objects rather than Zod's projected copies.
   const read = body as CanonicalTreeRead;
@@ -247,8 +301,17 @@ export function projectOutline(
       if (previous === undefined || item.role !== "context") nodes.set(item.id, item);
     }
     for (const tuple of page.tuples) {
-      const key = JSON.stringify([tuple.kind, tuple.from.kind, tuple.from.id, tuple.to.kind, tuple.to.id]);
-      if (!tupleKeys.has(key)) { tupleKeys.add(key); tuples.push(tuple); }
+      const key = JSON.stringify([
+        tuple.kind,
+        tuple.from.kind,
+        tuple.from.id,
+        tuple.to.kind,
+        tuple.to.id,
+      ]);
+      if (!tupleKeys.has(key)) {
+        tupleKeys.add(key);
+        tuples.push(tuple);
+      }
     }
     for (const document of page.document_nodes) {
       documentNodes.set(String(document.artifact_id), document);
@@ -279,8 +342,13 @@ export function projectOutline(
     if (item.memo === true) memo = item;
     const askId = fromAsk.get(item.id);
     const ask = askId === undefined ? undefined : nodes.get(askId);
-    const restates = kind === "decision" && ask !== undefined && ask.ask !== null &&
-      typeof ask.ask === "object" && "answer_state" in ask.ask && ask.ask.answer_state === "answered" &&
+    const restates =
+      kind === "decision" &&
+      ask !== undefined &&
+      ask.ask !== null &&
+      typeof ask.ask === "object" &&
+      "answer_state" in ask.ask &&
+      ask.ask.answer_state === "answered" &&
       (shaped.get(item.id) ?? []).every((id) => (shaped.get(ask.id) ?? []).includes(id));
     if (restates) restated.set(item.id, ask.id);
     if (Object.hasOwn(NO_ROW_KINDS, kind) || item.memo === true || item.id === issue || restates) {
@@ -292,9 +360,11 @@ export function projectOutline(
     }
   }
   // Lenses and replies on a memo or a margin thread belong to that surface, not the outline.
-  const surfaceNodes = new Set([...noRowNodes.values()]
-    .filter((item) => item.memo === true || item.kind === "memo" || item.kind === "comment")
-    .map((item) => item.id));
+  const surfaceNodes = new Set(
+    [...noRowNodes.values()]
+      .filter((item) => item.memo === true || item.kind === "memo" || item.kind === "comment")
+      .map((item) => item.id)
+  );
   // Set iteration includes descendants added during the walk, including out-of-order pages.
   for (const id of surfaceNodes) {
     for (const child of nodesByParent.get(id) ?? []) {
@@ -307,9 +377,14 @@ export function projectOutline(
   for (const item of nodes.values()) {
     if (noRowNodes.has(item.id)) continue;
     const kind = item.kind === "block" ? item.supertag : item.kind;
-    if (view === "conversation" && (kind === "result" ||
-      (item.kind === "block" && item.parent?.id === issue &&
-        !["check", "plan_task"].includes(kind)))) continue;
+    if (
+      view === "conversation" &&
+      (kind === "result" ||
+        (item.kind === "block" &&
+          item.parent?.id === issue &&
+          !["check", "plan_task"].includes(kind)))
+    )
+      continue;
     let parents: (string | null)[] = [item.parent?.id ?? null];
     if (kind === "check" || kind === "plan_task") {
       const served = (serves.get(item.id) ?? []).filter((id) => {
@@ -320,21 +395,38 @@ export function projectOutline(
         const target = nodes.get(id);
         return target?.issue === undefined || target.issue === issue;
       });
-      parents = kind === "check" && item.issue !== undefined && item.issue !== issue &&
-        ownStatements.length > 0 ? ownStatements : [...parents, ...served];
+      parents =
+        kind === "check" &&
+        item.issue !== undefined &&
+        item.issue !== issue &&
+        ownStatements.length > 0
+          ? ownStatements
+          : [...parents, ...served];
     }
     for (const parentId of new Set(parents)) {
       const placement = {
-        placementKey: JSON.stringify([parentId, item.id]), nodeId: item.id, parentId, node: item,
+        placementKey: JSON.stringify([parentId, item.id]),
+        nodeId: item.id,
+        parentId,
+        node: item,
       };
-      placements.push(placement); addToMap(childrenByParent, parentId, placement);
+      placements.push(placement);
+      addToMap(childrenByParent, parentId, placement);
     }
   }
   const last = pages.at(-1);
   return {
-    pages, nodes, placements, childrenByParent, memo, noRowNodes, restated, resultsByTarget,
+    pages,
+    nodes,
+    placements,
+    childrenByParent,
+    memo,
+    noRowNodes,
+    restated,
+    resultsByTarget,
     documents,
-    documentNodes: [...documentNodes.values()], tuples,
+    documentNodes: [...documentNodes.values()],
+    tuples,
     counts: pages.find((page) => page.counts !== undefined)?.counts,
     nextCursor: last?.next_cursor ?? last?.cursor ?? null,
     nextCommentsBefore: last?.comments_before ?? null,
@@ -349,7 +441,9 @@ export interface OutlineCount {
 
 /** A loaded prefix is not a filter total. `remaining` is deliberately not an input. */
 export function loadedOutlineCount(
-  value: number, nextCursor: string | null, nextCommentsBefore: string | null = null
+  value: number,
+  nextCursor: string | null,
+  nextCommentsBefore: string | null = null
 ): OutlineCount {
   const provisional = nextCursor !== null || nextCommentsBefore !== null;
   return { value, provisional, label: provisional ? "more may follow" : undefined };
@@ -360,7 +454,10 @@ export function filterOutlineCount(source: OutlineSource, view: FilterView): num
 }
 
 export function nextChildrenWindow(loaded: number, shown = 0) {
-  const visible = Math.min(loaded, shown === 0 ? CHILDREN_INITIAL_WINDOW : shown + CHILDREN_INITIAL_WINDOW);
+  const visible = Math.min(
+    loaded,
+    shown === 0 ? CHILDREN_INITIAL_WINDOW : shown + CHILDREN_INITIAL_WINDOW
+  );
   return { shown: visible, remaining: Math.max(0, loaded - visible) };
 }
 
@@ -386,8 +483,16 @@ export interface OutlinePageRequest {
 
 /** Literal arrays give the eventual shared client and every consumer one cache identity. */
 export function outlinePageKey(request: OutlinePageRequest) {
-  return ["issue", request.issue, "tree", request.view, request.version ?? null,
-    request.commentsBefore, request.cursor, request.frame] as const;
+  return [
+    "issue",
+    request.issue,
+    "tree",
+    request.view,
+    request.version ?? null,
+    request.commentsBefore,
+    request.cursor,
+    request.frame,
+  ] as const;
 }
 
 interface RestoreExtent {
@@ -414,30 +519,64 @@ export interface OutlineReadState {
   readonly restore: RestoreExtent | undefined;
 }
 
-function pageRequest(state: Pick<OutlineReadState, "issue" | "view" | "version" | "generation">,
-  cursor: string | null, commentsBefore: string | null): OutlinePageRequest {
-  return { issue: state.issue, view: state.view, version: state.version, generation: state.generation,
-    cursor, commentsBefore, frame: cursor === null && FILTER_VIEWS.includes(state.view as FilterView) };
+function pageRequest(
+  state: Pick<OutlineReadState, "issue" | "view" | "version" | "generation">,
+  cursor: string | null,
+  commentsBefore: string | null
+): OutlinePageRequest {
+  return {
+    issue: state.issue,
+    view: state.view,
+    version: state.version,
+    generation: state.generation,
+    cursor,
+    commentsBefore,
+    frame: cursor === null && FILTER_VIEWS.includes(state.view as FilterView),
+  };
 }
 
 /** One first-page request also selects the newest comment window. No separate decisions,
  * Contents or per-node read is scheduled. Hosts without an outline have no state or request. */
 export function openOutline(
-  issue: string, view: OutlineHost, version?: number
+  issue: string,
+  view: OutlineHost,
+  version?: number
 ): OutlineReadState | undefined {
   if (!viewNeedsOutlineRead(view)) return undefined;
-  const state = { issue, view, version, generation: 0, pages: [], source: undefined,
-    focusedNodeId: undefined, failure: undefined, failedRequest: undefined,
-    rebuilding: undefined, restore: undefined, commentsBefore: null, seekingNodeId: undefined };
+  const state = {
+    issue,
+    view,
+    version,
+    generation: 0,
+    pages: [],
+    source: undefined,
+    focusedNodeId: undefined,
+    failure: undefined,
+    failedRequest: undefined,
+    rebuilding: undefined,
+    restore: undefined,
+    commentsBefore: null,
+    seekingNodeId: undefined,
+  };
   return { ...state, request: pageRequest(state, null, null) };
 }
 
-export type OutlinePageReason = "press" | "address" | "chip" | "key" | "write" | "older-comments" | "retry" | "continuation";
+export type OutlinePageReason =
+  | "press"
+  | "address"
+  | "chip"
+  | "key"
+  | "write"
+  | "older-comments"
+  | "retry"
+  | "continuation";
 
 /** An outstanding request consumes repeated input. Later reads require a reader event or a
  * named unloaded node, rather than an effect that eagerly drains the server's walk. */
 export function requestOutlinePage(
-  state: OutlineReadState, reason: OutlinePageReason, focusedNodeId = state.focusedNodeId
+  state: OutlineReadState,
+  reason: OutlinePageReason,
+  focusedNodeId = state.focusedNodeId
 ): OutlineReadState {
   if (state.request !== undefined) return state;
   const seeking = ["address", "chip", "key", "write"].includes(reason);
@@ -458,36 +597,63 @@ export function requestOutlinePage(
     if (cursor !== null || last?.comments_before === null || last === undefined) return state;
     commentsBefore = last.comments_before;
   } else if (last !== undefined && cursor === null && reason !== "retry") return state;
-  return { ...state, focusedNodeId, commentsBefore,
+  return {
+    ...state,
+    focusedNodeId,
+    commentsBefore,
     seekingNodeId: seeking ? focusedNodeId : state.seekingNodeId,
-    failure: undefined, failedRequest: undefined, request: pageRequest(state, cursor, commentsBefore) };
+    failure: undefined,
+    failedRequest: undefined,
+    request: pageRequest(state, cursor, commentsBefore),
+  };
 }
 
 /** A write discards revision-bound cursors, not drawn rows. Old in-flight answers cannot enter
  * the new generation, and the focused node keeps the same stored identity. */
 export function invalidateOutline(
-  state: OutlineReadState, focusedNodeId = state.focusedNodeId
+  state: OutlineReadState,
+  focusedNodeId = state.focusedNodeId
 ): OutlineReadState {
   const restore = state.restore ?? {
     loadedNodes: state.source?.nodes.size ?? 0,
-    commentWindows: Math.max(1, state.pages.filter((_, index) =>
-      index === 0 || (state.pages[index - 1]?.next_cursor ?? state.pages[index - 1]?.cursor ?? null) === null).length),
+    commentWindows: Math.max(
+      1,
+      state.pages.filter(
+        (_, index) =>
+          index === 0 ||
+          (state.pages[index - 1]?.next_cursor ?? state.pages[index - 1]?.cursor ?? null) === null
+      ).length
+    ),
     focusedNodeId,
   };
-  const next = { ...state, generation: state.generation + 1, focusedNodeId,
-    commentsBefore: null, seekingNodeId: undefined, failedRequest: undefined,
-    rebuilding: [], restore: { ...restore, focusedNodeId }, failure: undefined };
+  const next = {
+    ...state,
+    generation: state.generation + 1,
+    focusedNodeId,
+    commentsBefore: null,
+    seekingNodeId: undefined,
+    failedRequest: undefined,
+    rebuilding: [],
+    restore: { ...restore, focusedNodeId },
+    failure: undefined,
+  };
   return { ...next, request: pageRequest(next, null, null) };
 }
 
 /** Accepts only the outstanding request. A failure retains every page and row; a stale cursor
  * starts at page one, while a 413 keeps its explicit continuation available to a press. */
 export function receiveOutlinePage(
-  state: OutlineReadState, request: OutlinePageRequest, result: OutlineReadResult
+  state: OutlineReadState,
+  request: OutlinePageRequest,
+  result: OutlineReadResult
 ): OutlineReadState {
   if (request !== state.request) return state;
-  const idle = { ...state, request: undefined, failedRequest: undefined,
-    commentsBefore: request.commentsBefore };
+  const idle = {
+    ...state,
+    request: undefined,
+    failedRequest: undefined,
+    commentsBefore: request.commentsBefore,
+  };
   if (result.kind === "failed") {
     if (result.restart) return { ...invalidateOutline(idle), failure: result };
     return { ...idle, failure: result, failedRequest: request };
@@ -495,25 +661,49 @@ export function receiveOutlinePage(
   const pages = [...(state.rebuilding ?? state.pages), result.read];
   const source = projectOutline(pages, state.view);
   if (state.restore !== undefined) {
-    const windows = pages.filter((page, index) =>
-      index === 0 || (pages[index - 1]?.next_cursor ?? pages[index - 1]?.cursor ?? null) === null).length;
+    const windows = pages.filter(
+      (page, index) =>
+        index === 0 || (pages[index - 1]?.next_cursor ?? pages[index - 1]?.cursor ?? null) === null
+    ).length;
     const needsExtent = source.nodes.size < state.restore.loadedNodes;
-    const needsFocus = state.restore.focusedNodeId !== undefined && !source.nodes.has(state.restore.focusedNodeId);
+    const needsFocus =
+      state.restore.focusedNodeId !== undefined && !source.nodes.has(state.restore.focusedNodeId);
     const needsWindows = windows < state.restore.commentWindows;
     const cursor = source.nextCursor;
     if (cursor !== null && (needsExtent || needsFocus || needsWindows)) {
-      return { ...idle, rebuilding: pages, failure: undefined,
-        request: pageRequest(state, cursor, request.commentsBefore) };
+      return {
+        ...idle,
+        rebuilding: pages,
+        failure: undefined,
+        request: pageRequest(state, cursor, request.commentsBefore),
+      };
     }
-    if (cursor === null && source.nextCommentsBefore !== null && (needsExtent || needsWindows || needsFocus)) {
-      return { ...idle, rebuilding: pages, failure: undefined,
-        request: pageRequest(state, null, source.nextCommentsBefore) };
+    if (
+      cursor === null &&
+      source.nextCommentsBefore !== null &&
+      (needsExtent || needsWindows || needsFocus)
+    ) {
+      return {
+        ...idle,
+        rebuilding: pages,
+        failure: undefined,
+        request: pageRequest(state, null, source.nextCommentsBefore),
+      };
     }
   }
-  const seekingNodeId = state.seekingNodeId !== undefined && !source.nodes.has(state.seekingNodeId)
-    ? state.seekingNodeId : undefined;
-  const next = { ...idle, pages, source, seekingNodeId, failure: undefined,
-    rebuilding: undefined, restore: undefined };
+  const seekingNodeId =
+    state.seekingNodeId !== undefined && !source.nodes.has(state.seekingNodeId)
+      ? state.seekingNodeId
+      : undefined;
+  const next = {
+    ...idle,
+    pages,
+    source,
+    seekingNodeId,
+    failure: undefined,
+    rebuilding: undefined,
+    restore: undefined,
+  };
   if (seekingNodeId !== undefined) {
     if (source.nextCursor !== null) {
       return { ...next, request: pageRequest(state, source.nextCursor, request.commentsBefore) };

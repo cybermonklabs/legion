@@ -5,11 +5,32 @@ import { resultFacts } from "../check-node-facts";
 import type { NodeFact, TreeNode } from "../issue-tree";
 import { namedNodeLine } from "../outline/conversation-model";
 import { outlineKind } from "../outline/node-kind-tables";
-import { neutralKindMark, resolveNodeMarks, type NeutralKindMark, type NodeMark } from "../outline/node-marks";
-import { nextChildrenWindow, type OutlineNode, type OutlineSource } from "../outline/outline-source";
-import { CHECK_WHEN_WORDS, type CheckState, type NodeType, type StatementState } from "../page-words";
+import {
+  type NeutralKindMark,
+  type NodeMark,
+  neutralKindMark,
+  resolveNodeMarks,
+} from "../outline/node-marks";
+import {
+  nextChildrenWindow,
+  type OutlineNode,
+  type OutlineSource,
+} from "../outline/outline-source";
+import {
+  CHECK_WHEN_WORDS,
+  type CheckState,
+  type NodeType,
+  type StatementState,
+} from "../page-words";
 import { withoutDirectiveLines } from "../RowText";
-import { checkStanding, namedCommit, standsAsEvidence, standsAtBasis, stateAtCommit, statementState } from "../statement-rules";
+import {
+  checkStanding,
+  namedCommit,
+  standsAsEvidence,
+  standsAtBasis,
+  stateAtCommit,
+  statementState,
+} from "../statement-rules";
 import type { CheckReading, VerificationReading } from "./statement-state";
 
 export type VerificationStatementKind = "requirement" | "criterion";
@@ -72,10 +93,17 @@ export const verificationWindow = nextChildrenWindow;
 export function verificationResultRecord(node: OutlineNode): CheckResult | undefined {
   const value = node.result;
   if (value === null || typeof value !== "object") return undefined;
-  if (!("id" in value) || typeof value.id !== "string" ||
-      !("created_at" in value) || typeof value.created_at !== "string" ||
-      !("commit_sha" in value) || typeof value.commit_sha !== "string" ||
-      !("verdict" in value) || typeof value.verdict !== "string") return undefined;
+  if (
+    !("id" in value) ||
+    typeof value.id !== "string" ||
+    !("created_at" in value) ||
+    typeof value.created_at !== "string" ||
+    !("commit_sha" in value) ||
+    typeof value.commit_sha !== "string" ||
+    !("verdict" in value) ||
+    typeof value.verdict !== "string"
+  )
+    return undefined;
   return value as CheckResult;
 }
 
@@ -83,8 +111,13 @@ function passStanding(node: OutlineNode): CheckBlock["pass_stands"] | undefined 
   const check = node.check;
   if (check === null || typeof check !== "object" || !("pass_stands" in check)) return undefined;
   const value = check.pass_stands;
-  if (value === null || typeof value !== "object" || !("answer" in value) ||
-      !["yes", "no", "unknown"].includes(String(value.answer))) return undefined;
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    !("answer" in value) ||
+    !["yes", "no", "unknown"].includes(String(value.answer))
+  )
+    return undefined;
   return value as CheckBlock["pass_stands"];
 }
 
@@ -96,35 +129,68 @@ export function projectVerificationItems(source: OutlineSource): VerificationIte
   const issueKey = source.pages[0]?.issue;
   const statementNodes = [...source.nodes.values()].filter((node) => {
     const kind = outlineKind(node);
-    return (kind === "requirement" || kind === "criterion") &&
-      (node.issue ?? issueKey) === issueKey && !source.noRowNodes.has(node.id);
+    return (
+      (kind === "requirement" || kind === "criterion") &&
+      (node.issue ?? issueKey) === issueKey &&
+      !source.noRowNodes.has(node.id)
+    );
   });
   const statementIds = new Set(statementNodes.map((node) => node.id));
-  const resultsRead = source.nextCursor === null && source.pages.some((page) =>
-    page.view === "verification" || page.view === "graph" ||
-    page.nodes.some((node) => outlineKind(node) === "result"));
+  const resultsRead =
+    source.nextCursor === null &&
+    source.pages.some(
+      (page) =>
+        page.view === "verification" ||
+        page.view === "graph" ||
+        page.nodes.some((node) => outlineKind(node) === "result")
+    );
   const resultsByCheck = new Map<string, readonly VerificationResultItem[]>();
   for (const [check, results] of source.resultsByTarget) {
-    resultsByCheck.set(check, results.map((node) => ({
-      node, nodeId: node.id, record: verificationResultRecord(node),
-    })).sort((a, b) => newestTimeFirst(
-      a.record?.created_at ?? a.node.made_at ?? "", b.record?.created_at ?? b.node.made_at ?? ""
-    )));
+    resultsByCheck.set(
+      check,
+      results
+        .map((node) => ({
+          node,
+          nodeId: node.id,
+          record: verificationResultRecord(node),
+        }))
+        .sort((a, b) =>
+          newestTimeFirst(
+            a.record?.created_at ?? a.node.made_at ?? "",
+            b.record?.created_at ?? b.node.made_at ?? ""
+          )
+        )
+    );
   }
-  const reads = new Map([...source.nodes.values()].filter((node) => outlineKind(node) === "check")
-    .map((node) => [node.id, {
-      results: (resultsByCheck.get(node.id) ?? []).flatMap((result) => result.record === undefined ? [] : [result.record]),
-      pass_stands: passStanding(node),
-    }]));
+  const reads = new Map(
+    [...source.nodes.values()]
+      .filter((node) => outlineKind(node) === "check")
+      .map((node) => [
+        node.id,
+        {
+          results: (resultsByCheck.get(node.id) ?? []).flatMap((result) =>
+            result.record === undefined ? [] : [result.record]
+          ),
+          pass_stands: passStanding(node),
+        },
+      ])
+  );
   // D4 names a commit from this issue's results, as main's results read does. A descendant's
   // own comparison basis does not replace the parent's named-commit context.
-  const commit = resultsRead ? namedCommit([...reads].flatMap(([id, read]) =>
-    (source.nodes.get(id)?.issue ?? issueKey) === issueKey ? [read] : [])) : undefined;
+  const commit = resultsRead
+    ? namedCommit(
+        [...reads].flatMap(([id, read]) =>
+          (source.nodes.get(id)?.issue ?? issueKey) === issueKey ? [read] : []
+        )
+      )
+    : undefined;
   const parentsByCheck = new Map<string, Set<string>>();
   for (const placement of source.placements) {
-    if (outlineKind(placement.node) !== "check" || !statementIds.has(placement.parentId ?? "")) continue;
+    if (outlineKind(placement.node) !== "check" || !statementIds.has(placement.parentId ?? ""))
+      continue;
     const held = parentsByCheck.get(placement.nodeId);
-    if (held === undefined) parentsByCheck.set(placement.nodeId, new Set([placement.parentId as string]));
+    if (held === undefined)
+      parentsByCheck.set(placement.nodeId, new Set([placement.parentId as string]));
     else held.add(placement.parentId as string);
   }
   const checkOf = (node: OutlineNode, parentId: string | null): VerificationCheckItem => {
@@ -143,35 +209,64 @@ export function projectVerificationItems(source: OutlineSource): VerificationIte
     if (parentId !== null) parents.delete(parentId);
     return {
       atCommit: standing === undefined ? undefined : stateAtCommit(standing, commit),
-      childIssue: child ? { issueKey: ownIssue, href: buildIssuePath({ key: ownIssue, kind: "issue" }) } : undefined,
-      issueKey: ownIssue, kindMark: neutralKindMark("check"),
-      marks: resolveNodeMarks(node.state, node.visibility), node, nodeId: node.id,
+      childIssue: child
+        ? { issueKey: ownIssue, href: buildIssuePath({ key: ownIssue, kind: "issue" }) }
+        : undefined,
+      issueKey: ownIssue,
+      kindMark: neutralKindMark("check"),
+      marks: resolveNodeMarks(node.state, node.visibility),
+      node,
+      nodeId: node.id,
       otherParents: [...parents].map((id) => ({
-        nodeId: id, name: source.nodes.has(id) ? namedNodeLine(source.nodes.get(id) as OutlineNode) :
-          node.parent?.id === id && typeof node.parent.first_line === "string" ? node.parent.first_line : id,
+        nodeId: id,
+        name: source.nodes.has(id)
+          ? namedNodeLine(source.nodes.get(id) as OutlineNode)
+          : node.parent?.id === id && typeof node.parent.first_line === "string"
+            ? node.parent.first_line
+            : id,
       })),
-      parentId, placementKey: JSON.stringify([parentId, node.id]), results,
-      standsOn: standing?.stands?.id, state: standing?.state,
+      parentId,
+      placementKey: JSON.stringify([parentId, node.id]),
+      results,
+      standsOn: standing?.stands?.id,
+      state: standing?.state,
     };
   };
   const statements = statementNodes.map((node): VerificationStatementItem => {
     const checks = (source.childrenByParent.get(node.id) ?? []).flatMap((placement) =>
-      outlineKind(placement.node) === "check" ? [checkOf(placement.node, node.id)] : []);
+      outlineKind(placement.node) === "check" ? [checkOf(placement.node, node.id)] : []
+    );
     const kind = outlineKind(node) as VerificationStatementKind;
     return {
-      checkCount: checks.length, checks, kind, kindMark: neutralKindMark(kind),
-      marks: resolveNodeMarks(node.state, node.visibility), node, nodeId: node.id,
+      checkCount: checks.length,
+      checks,
+      kind,
+      kindMark: neutralKindMark(kind),
+      marks: resolveNodeMarks(node.state, node.visibility),
+      node,
+      nodeId: node.id,
       state: statementState(checks),
     };
   });
   const loose = [...source.nodes.values()].flatMap((node) =>
-    outlineKind(node) === "check" && (node.issue ?? issueKey) === issueKey &&
-    !source.noRowNodes.has(node.id) && !parentsByCheck.has(node.id) ? [checkOf(node, null)] : []);
+    outlineKind(node) === "check" &&
+    (node.issue ?? issueKey) === issueKey &&
+    !source.noRowNodes.has(node.id) &&
+    !parentsByCheck.has(node.id)
+      ? [checkOf(node, null)]
+      : []
+  );
   return {
-    checkCount: new Set([...statements.flatMap((statement) => statement.checks), ...loose]
-      .map((check) => check.nodeId)).size,
-    commit, covered: statements.filter((statement) => statement.checkCount > 0).length,
-    issueKey, loose, statements,
+    checkCount: new Set(
+      [...statements.flatMap((statement) => statement.checks), ...loose].map(
+        (check) => check.nodeId
+      )
+    ).size,
+    commit,
+    covered: statements.filter((statement) => statement.checkCount > 0).length,
+    issueKey,
+    loose,
+    statements,
   };
 }
 
@@ -180,17 +275,32 @@ export function projectVerificationItems(source: OutlineSource): VerificationIte
  * A canonical source replaces, rather than merges with, the legacy tree. */
 export function verificationItemsReading(model: VerificationItemsModel): VerificationReading {
   const check = (item: VerificationCheckItem): CheckReading => {
-    const results = item.results.map((result) => canonicalNode(result.node, "result",
-      result.record === undefined ? [] : resultFacts(result.record)));
-    const records = new Map(item.results.flatMap((result) =>
-      result.record === undefined ? [] : [[result.nodeId, result.record] as const]));
-    const eligible = item.results.find((result) => result.record !== undefined && standsAsEvidence(result.record));
+    const results = item.results.map((result) =>
+      canonicalNode(
+        result.node,
+        "result",
+        result.record === undefined ? [] : resultFacts(result.record)
+      )
+    );
+    const records = new Map(
+      item.results.flatMap((result) =>
+        result.record === undefined ? [] : [[result.nodeId, result.record] as const]
+      )
+    );
+    const eligible = item.results.find(
+      (result) => result.record !== undefined && standsAsEvidence(result.record)
+    );
     const latest = results.find((node) => node.id === eligible?.nodeId) ?? results[0];
     const attrs = item.node.attributes;
-    const attribute = (name: string): string => typeof attrs[name] === "string" ? attrs[name] as string : "";
+    const attribute = (name: string): string =>
+      typeof attrs[name] === "string" ? (attrs[name] as string) : "";
     const when = attribute("when");
     const facts: NodeFact[] = [
-      { draw: "word", name: "when", value: CHECK_WHEN_WORDS[when as keyof typeof CHECK_WHEN_WORDS] ?? "" },
+      {
+        draw: "word",
+        name: "when",
+        value: CHECK_WHEN_WORDS[when as keyof typeof CHECK_WHEN_WORDS] ?? "",
+      },
       { draw: "text", name: "surface", value: attribute("surface") },
       { draw: "command", name: "run", value: attribute("run") },
       { draw: "text", name: "negative_control", value: attribute("negative_control") },
@@ -200,43 +310,71 @@ export function verificationItemsReading(model: VerificationItemsModel): Verific
     return {
       atBasis: stands !== undefined && standsAtBasis(stands),
       ...(item.atCommit === undefined ? {} : { atCommit: item.atCommit }),
-      canonical: item, earlier: results.filter((node) => node.id !== latest?.id),
-      ...(latest === undefined ? {} : { latest }), node, records, results,
+      canonical: item,
+      earlier: results.filter((node) => node.id !== latest?.id),
+      ...(latest === undefined ? {} : { latest }),
+      node,
+      records,
+      results,
       ...(item.standsOn === undefined ? {} : { standsOn: item.standsOn }),
       ...(item.state === undefined ? {} : { state: item.state }),
     };
   };
   return {
     ...(model.commit === undefined ? {} : { commit: model.commit }),
-    covered: model.covered, loose: model.loose.map(check), others: [],
+    covered: model.covered,
+    loose: model.loose.map(check),
+    others: [],
     statements: model.statements.map((item) => ({
       checks: item.checks.map(check),
       node: {
         ...canonicalNode(item.node, item.kind),
-        counts: { checks: item.checkCount, planTasks: 0 }, statement: true,
+        counts: { checks: item.checkCount, planTasks: 0 },
+        statement: true,
       },
       state: item.state,
     })),
   };
 }
 
-function canonicalNode(node: OutlineNode, type: NodeType, facts: readonly NodeFact[] = []): TreeNode {
+function canonicalNode(
+  node: OutlineNode,
+  type: NodeType,
+  facts: readonly NodeFact[] = []
+): TreeNode {
   const author = node.author[0];
-  const actor = author !== undefined && (author.kind === "user" || author.kind === "session")
-    ? author as unknown as Actor : undefined;
+  const actor =
+    author !== undefined && (author.kind === "user" || author.kind === "session")
+      ? (author as unknown as Actor)
+      : undefined;
   const document = node.document;
-  const slug = document !== null && typeof document === "object" && "slug" in document
-    ? document.slug : undefined;
+  const slug =
+    document !== null && typeof document === "object" && "slug" in document
+      ? document.slug
+      : undefined;
   const blockId = node.block_id;
   const issue = node.issue ?? node.id.split("/")[0];
-  const reference = typeof slug === "string" && typeof blockId === "string"
-    ? `dispatch://${issue}/${slug === "spec" ? "spec" : `artifact/${slug}`}#b-${blockId}` : undefined;
+  const reference =
+    typeof slug === "string" && typeof blockId === "string"
+      ? `dispatch://${issue}/${slug === "spec" ? "spec" : `artifact/${slug}`}#b-${blockId}`
+      : undefined;
   return {
-    alsoUnder: [], ...(node.made_at === null ? {} : { at: node.made_at }),
-    ...(actor === undefined ? {} : { author: actor }), children: [], chips: [], facts,
-    gaps: [], held: 0, id: node.id, question: false,
-    ...(reference === undefined ? {} : { reference }), replaced: false,
-    text: withoutDirectiveLines(node.text), transcluded: false, type, waiting: false,
+    alsoUnder: [],
+    ...(node.made_at === null ? {} : { at: node.made_at }),
+    ...(actor === undefined ? {} : { author: actor }),
+    children: [],
+    chips: [],
+    facts,
+    gaps: [],
+    held: 0,
+    id: node.id,
+    question: false,
+    ...(reference === undefined ? {} : { reference }),
+    replaced: false,
+    text: withoutDirectiveLines(node.text),
+    transcluded: false,
+    type,
+    waiting: false,
     ...(node.text_tree === undefined ? {} : { tree: node.text_tree as DisplayTree }),
   };
 }

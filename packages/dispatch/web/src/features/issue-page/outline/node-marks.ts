@@ -1,7 +1,7 @@
 import { pageFailedText, pageStatusProgressText } from "../../../theme/classes";
 import { pageMutedText, pageQuietText } from "../../../theme/shell-classes";
 import { OUTLINE_GLYPH_NAMES } from "../page-words";
-import { nodeRenderers, type NodeMarkWord, type OutlineKind } from "./node-kind-tables";
+import { type NodeMarkWord, nodeRenderers, type OutlineKind } from "./node-kind-tables";
 
 export interface NeutralKindMark {
   readonly word: string;
@@ -24,19 +24,33 @@ export interface NodeMark {
 }
 
 const PROPOSED: NodeMark = {
-  word: OUTLINE_GLYPH_NAMES.proposed, glyph: "proposed", tone: "progress", className: pageStatusProgressText,
+  word: OUTLINE_GLYPH_NAMES.proposed,
+  glyph: "proposed",
+  tone: "progress",
+  className: pageStatusProgressText,
 };
 const OVERTAKEN: NodeMark = {
-  word: OUTLINE_GLYPH_NAMES.overtaken, glyph: "overtaken", tone: "muted", className: pageMutedText,
+  word: OUTLINE_GLYPH_NAMES.overtaken,
+  glyph: "overtaken",
+  tone: "muted",
+  className: pageMutedText,
 };
 const ONLY_YOU: NodeMark = {
-  word: OUTLINE_GLYPH_NAMES["only-you"], glyph: "only-you", tone: "private", className: pageQuietText,
+  word: OUTLINE_GLYPH_NAMES["only-you"],
+  glyph: "only-you",
+  tone: "private",
+  className: pageQuietText,
 };
 const GONE: NodeMark = {
-  word: OUTLINE_GLYPH_NAMES.gone, glyph: "gone", tone: "danger", className: pageFailedText,
+  word: OUTLINE_GLYPH_NAMES.gone,
+  glyph: "gone",
+  tone: "danger",
+  className: pageFailedText,
 };
 const LIFE_MARKS: Readonly<Record<string, NodeMark>> = {
-  proposed: PROPOSED, overtaken: OVERTAKEN, gone: GONE,
+  proposed: PROPOSED,
+  overtaken: OVERTAKEN,
+  gone: GONE,
 };
 const NO_MARKS: readonly NodeMark[] = [];
 

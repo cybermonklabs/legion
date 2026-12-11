@@ -112,7 +112,9 @@ export function ChildIssueFacts({
           <span {...pageChrome}> · </span>
           <span {...pageChrome}>{PROPERTY_LABELS.claim}</span>{" "}
           {claim == null ? (
-            <span data-child-holder="" {...pageChrome}>{CONTROL_LABELS.none}</span>
+            <span data-child-holder="" {...pageChrome}>
+              {CONTROL_LABELS.none}
+            </span>
           ) : (
             <span data-child-holder="" {...authorText}>
               <AgentName actor={claim.actor} author kind="static" />

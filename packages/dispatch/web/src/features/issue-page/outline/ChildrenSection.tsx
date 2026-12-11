@@ -118,8 +118,7 @@ export function ChildrenSection({
                 data-child-row={child.key}
                 key={child.key}
               >
-                <ChildIssueTag child={child} tabStops />{" "}
-                <span {...authorText}>{child.title}</span>
+                <ChildIssueTag child={child} tabStops /> <span {...authorText}>{child.title}</span>
                 <ChildIssueFacts child={child} tabStops whole />
               </li>
             ))}

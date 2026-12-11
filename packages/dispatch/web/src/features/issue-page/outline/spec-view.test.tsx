@@ -309,10 +309,13 @@ describe("Spec's items over the canonical answer", () => {
     const retry = () => {
       asked += 1;
     };
-    const failure = failedOutlineRead({ issue: "NVIEWS-1", retry, view: "spec" }, {
-      code: "OUTLINE_READ_FAILED",
-      error: "Could not load this issue's decisions.",
-    });
+    const failure = failedOutlineRead(
+      { issue: "NVIEWS-1", retry, view: "spec" },
+      {
+        code: "OUTLINE_READ_FAILED",
+        error: "Could not load this issue's decisions.",
+      }
+    );
     const line = specFailedRead(failure);
     expect(line?.message).toBe(STATE_LINES.statements_unreadable);
     expect(line?.key).toBe(failure.key);
@@ -564,7 +567,11 @@ describe("the Spec body", () => {
   });
 
   test("SP-04: the item says no decision shaped it only once what shaped it is read", async () => {
-    for (const states of [{ decisions: "out" }, { asks: "out" }, { decisions: "failed" }] as const) {
+    for (const states of [
+      { decisions: "out" },
+      { asks: "out" },
+      { decisions: "failed" },
+    ] as const) {
       const { done, view } = drawSpec(issueTree([statement("r1")]), [], states);
       try {
         if (Object.values(states).includes("failed")) {

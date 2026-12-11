@@ -309,13 +309,23 @@ function withSession(state: NodeEditorState, session: EditSession): NodeEditorSt
 }
 
 /** The phase after the editor's text changed by the reader's hand (an edit or an undo). */
-function afterOwnChange(session: EditSession, text: string, undo: readonly UndoEntry[]): EditSession {
+function afterOwnChange(
+  session: EditSession,
+  text: string,
+  undo: readonly UndoEntry[]
+): EditSession {
   if (session.pending !== null) return { ...session, text, undo, phase: "saving" };
   if (session.phase === "revision-conflict" || session.phase === "recovering") {
     return { ...session, text, undo };
   }
   if (text === session.persisted.content) {
-    return { ...session, text, undo, phase: session.phase === "saved" ? "saved" : "ready", reason: null };
+    return {
+      ...session,
+      text,
+      undo,
+      phase: session.phase === "saved" ? "saved" : "ready",
+      reason: null,
+    };
   }
   return { ...session, text, undo, phase: "local-dirty", reason: null };
 }
@@ -361,7 +371,14 @@ export function completeRead(
   return {
     mode: "editing",
     caret: state.caret,
-    session: { phase: "ready", text: answer.content, persisted, pending: null, undo: [], reason: null },
+    session: {
+      phase: "ready",
+      text: answer.content,
+      persisted,
+      pending: null,
+      undo: [],
+      reason: null,
+    },
   };
 }
 
@@ -540,7 +557,13 @@ export function nodeEditorStatus(state: NodeEditorState, gate: NodeEditGate): No
     };
   }
   if (state.mode === "opening") {
-    return { phase: "opening", words: NODE_EDITOR_WORDS.loading, reason: null, failed: false, merge: false };
+    return {
+      phase: "opening",
+      words: NODE_EDITOR_WORDS.loading,
+      reason: null,
+      failed: false,
+      merge: false,
+    };
   }
   if (state.mode === "open-refused") {
     return {
@@ -552,7 +575,8 @@ export function nodeEditorStatus(state: NodeEditorState, gate: NodeEditGate): No
     };
   }
   const { session } = state;
-  if (session === null) return { phase: "reading", words: "", reason: null, failed: false, merge: false };
+  if (session === null)
+    return { phase: "reading", words: "", reason: null, failed: false, merge: false };
   const failed = session.phase === "save-refused" || session.phase === "revision-conflict";
   return {
     phase: state.mode === "editing" ? session.phase : "reading",

@@ -5,15 +5,15 @@ import { NodeGlyph } from "../NodeGlyph";
 import { SharedNodeRow, type SharedNodeRowProps } from "../NodeRow";
 import { authorText } from "../page-structure";
 import {
-  nodeRenderers,
   type NodeDispositionContext,
+  nodeRenderers,
   type OutlineKind,
   type RowRendererFamily,
   resolveNodeDisposition,
 } from "./node-kind-tables";
 import { neutralKindMark, resolveNodeMarks } from "./node-marks";
 import type { OutlineNode } from "./outline-source";
-import { foldPreview, heldChildrenSummary, readerFoldKey, type ReaderFolds } from "./reader-fold";
+import { foldPreview, heldChildrenSummary, type ReaderFolds, readerFoldKey } from "./reader-fold";
 
 /** Hosts pass the existing components' real read/write adapters, never replacement card bodies. */
 export type SharedNodeContent =
@@ -21,12 +21,16 @@ export type SharedNodeContent =
   | { readonly kind: "decision"; readonly card: Omit<DecisionCardProps, "authorLine" | "kindMark"> }
   | { readonly kind: "text"; readonly renderText: (text: string) => ReactNode };
 
-export function sharedNodeRenderer(kind: OutlineKind, content: SharedNodeContent): RowRendererFamily {
+export function sharedNodeRenderer(
+  kind: OutlineKind,
+  content: SharedNodeContent
+): RowRendererFamily {
   const renderer = nodeRenderers[kind];
   if (renderer.family === "ask-card") {
     if (content.kind !== "ask") throw new Error("A question requires the shared AskBody adapter.");
   } else if (renderer.family === "decision-card") {
-    if (content.kind !== "decision") throw new Error("A decision requires its recorded decision maker.");
+    if (content.kind !== "decision")
+      throw new Error("A decision requires its recorded decision maker.");
     if (content.card.decision.kind === "person") return "node-row";
   } else if (content.kind !== "text") {
     throw new Error("A text row requires its whole-text renderer.");
@@ -34,7 +38,8 @@ export function sharedNodeRenderer(kind: OutlineKind, content: SharedNodeContent
   return renderer.family;
 }
 
-export interface SharedNodeItemProps extends Omit<SharedNodeRowProps, "nodeId" | "kind" | "marks" | "words" | "fold"> {
+export interface SharedNodeItemProps
+  extends Omit<SharedNodeRowProps, "nodeId" | "kind" | "marks" | "words" | "fold"> {
   readonly node: OutlineNode;
   readonly content: SharedNodeContent;
   readonly disposition: NodeDispositionContext;
@@ -58,12 +63,17 @@ export function SharedNodeItem({
   if (resolved.surface !== "row") return null;
   const family = sharedNodeRenderer(resolved.kind, content);
   const kind = neutralKindMark(resolved.kind);
-  const marks = resolveNodeMarks(node.state, node.visibility)
-    .filter((mark) => resolved.marks.includes(mark.word));
+  const marks = resolveNodeMarks(node.state, node.visibility).filter((mark) =>
+    resolved.marks.includes(mark.word)
+  );
   const folded = folds.has(node.id);
   let words: ReactNode;
   if (folded) {
-    words = <p data-node-fold-preview="" {...authorText}>{foldPreview(node.text)}</p>;
+    words = (
+      <p data-node-fold-preview="" {...authorText}>
+        {foldPreview(node.text)}
+      </p>
+    );
   } else if (content.kind === "ask") {
     words = <AskBody {...content.body} frame="card" />;
   } else if (content.kind === "decision" && family === "decision-card") {
@@ -89,11 +99,15 @@ export function SharedNodeItem({
     >
       <SharedNodeRow
         {...row}
-        fold={heldChildren > 0 ? {
-          folded,
-          summary: heldChildrenSummary(heldChildren),
-          onToggle: () => onFoldsChange(readerFoldKey(folds, node.id, "o")),
-        } : undefined}
+        fold={
+          heldChildren > 0
+            ? {
+                folded,
+                summary: heldChildrenSummary(heldChildren),
+                onToggle: () => onFoldsChange(readerFoldKey(folds, node.id, "o")),
+              }
+            : undefined
+        }
         kind={kind}
         marks={marks}
         nodeId={node.id}

@@ -31,8 +31,14 @@ async function listFolders(source: ScenarioSource, key: string): Promise<FolderR
   return Array.isArray(answer) ? answer : answer.folders;
 }
 
-async function folderOfArtifact(source: ScenarioSource, artifactId: string): Promise<string | null> {
-  const answer = await source.request<PlacementRead>("GET", `/api/v2/artifacts/${artifactId}/folder`);
+async function folderOfArtifact(
+  source: ScenarioSource,
+  artifactId: string
+): Promise<string | null> {
+  const answer = await source.request<PlacementRead>(
+    "GET",
+    `/api/v2/artifacts/${artifactId}/folder`
+  );
   return answer.folder_id ?? null;
 }
 
@@ -51,9 +57,16 @@ async function createFolderThroughUI(
   const control = root(page).getByRole("button", { name: /New folder|Create folder/i });
   await expect(control).toBeVisible();
   await press(source, control);
-  const input = root(page).getByRole("textbox", { name: /folder name|name/i }).last();
+  const input = root(page)
+    .getByRole("textbox", { name: /folder name|name/i })
+    .last();
   await input.fill(name);
-  await press(source, root(page).getByRole("button", { name: /Create|Save/i }).last());
+  await press(
+    source,
+    root(page)
+      .getByRole("button", { name: /Create|Save/i })
+      .last()
+  );
 }
 
 async function createFolderViaApi(
@@ -88,7 +101,10 @@ export const dv01: Scenario = async (page, source) => {
     DOCUMENT_PAGE_SIZE
   );
   const firstEntry = entries.first();
-  await expect(firstEntry.locator("time").first(), "resource row carries last change time").toBeVisible();
+  await expect(
+    firstEntry.locator("time").first(),
+    "resource row carries last change time"
+  ).toBeVisible();
   await expect(
     firstEntry.getByRole("link").first(),
     "resource row carries stable link"
@@ -108,7 +124,9 @@ export const dv02: Scenario = async (page, source) => {
   if (fixture.mode === "document") {
     for (const name of ["spec", "plan.md", "verification.md"]) {
       await expect(
-        root(page).getByRole("link", { name: new RegExp(name, "i") }).first(),
+        root(page)
+          .getByRole("link", { name: new RegExp(name, "i") })
+          .first(),
         `unconverted document-mode issue lists ${name} as an actual document`
       ).toBeVisible();
     }
@@ -132,7 +150,10 @@ export const dv03: Scenario = async (page, source) => {
     "opened document keeps version controls"
   ).toBeVisible();
   await expect(
-    page.getByRole("region", { name: /comments/i }).or(page.locator("[data-document-comments]")).first(),
+    page
+      .getByRole("region", { name: /comments/i })
+      .or(page.locator("[data-document-comments]"))
+      .first(),
     "opened document keeps comments surface"
   ).toBeVisible();
 };
@@ -161,28 +182,52 @@ export const dv05: Scenario = async (page, source) => {
   await openView(page, fixture, "documents");
   await recordInput(page, source);
   await createFolderThroughUI(page, source, "Amber folder");
-  await expect.poll(async () => (await listFolders(source, fixture.key)).some((f) => f.name === "Amber folder")).toBe(true);
+  await expect
+    .poll(async () =>
+      (await listFolders(source, fixture.key)).some((f) => f.name === "Amber folder")
+    )
+    .toBe(true);
   await createFolderThroughUI(page, source, "Birch folder");
-  await expect.poll(async () => (await listFolders(source, fixture.key)).some((f) => f.name === "Birch folder")).toBe(true);
+  await expect
+    .poll(async () =>
+      (await listFolders(source, fixture.key)).some((f) => f.name === "Birch folder")
+    )
+    .toBe(true);
 
   // Rename Amber folder -> Cedar folder.
   const amber = folderRow(page, "Amber folder");
   await press(source, amber.getByRole("button", { name: /Rename/i }));
   const renameInput = root(page).getByRole("textbox", { name: /name/i }).last();
   await renameInput.fill("Cedar folder");
-  await press(source, root(page).getByRole("button", { name: /Save|Rename/i }).last());
-  await expect.poll(async () => (await listFolders(source, fixture.key)).some((f) => f.name === "Cedar folder")).toBe(true);
+  await press(
+    source,
+    root(page)
+      .getByRole("button", { name: /Save|Rename/i })
+      .last()
+  );
+  await expect
+    .poll(async () =>
+      (await listFolders(source, fixture.key)).some((f) => f.name === "Cedar folder")
+    )
+    .toBe(true);
 
   // Move Birch folder inside Cedar folder (nested folders).
   const birch = folderRow(page, "Birch folder");
   await press(source, birch.getByRole("button", { name: /Move/i }));
-  await press(source, page.getByRole("menuitem", { name: "Cedar folder", exact: true }).or(page.getByRole("option", { name: "Cedar folder", exact: true })));
-  await expect.poll(async () => {
-    const folders = await listFolders(source, fixture.key);
-    const cedar = folders.find((f) => f.name === "Cedar folder");
-    const moved = folders.find((f) => f.name === "Birch folder");
-    return cedar !== undefined && moved?.parent_id === cedar.id;
-  }).toBe(true);
+  await press(
+    source,
+    page
+      .getByRole("menuitem", { name: "Cedar folder", exact: true })
+      .or(page.getByRole("option", { name: "Cedar folder", exact: true }))
+  );
+  await expect
+    .poll(async () => {
+      const folders = await listFolders(source, fixture.key);
+      const cedar = folders.find((f) => f.name === "Cedar folder");
+      const moved = folders.find((f) => f.name === "Birch folder");
+      return cedar !== undefined && moved?.parent_id === cedar.id;
+    })
+    .toBe(true);
 
   await page.reload();
   await expect(folderRow(page, "Cedar folder")).toBeVisible();
@@ -200,7 +245,9 @@ export const dv05WritePending: Scenario = async (page, source) => {
     await press(source, target.getByRole("button", { name: /Rename/i }));
     const input = root(page).getByRole("textbox", { name: /name/i }).last();
     await input.fill("Aspen renamed");
-    const confirm = root(page).getByRole("button", { name: /Save|Rename/i }).last();
+    const confirm = root(page)
+      .getByRole("button", { name: /Save|Rename/i })
+      .last();
     await press(source, confirm);
     await held.arrived;
     await expect(
@@ -227,15 +274,27 @@ export const dv05WriteSuccess: Scenario = async (page, source) => {
   try {
     await press(source, folderRow(page, "Alder before").getByRole("button", { name: /Rename/i }));
     await root(page).getByRole("textbox", { name: /name/i }).last().fill("Aspen after");
-    await press(source, root(page).getByRole("button", { name: /Save|Rename/i }).last());
+    await press(
+      source,
+      root(page)
+        .getByRole("button", { name: /Save|Rename/i })
+        .last()
+    );
     await held.arrived;
     await expect(folderRow(page, "Aspen after")).toHaveCount(0);
     held.release();
-    await expect(folderRow(page, "Aspen after"), "re-read updates list after server answer").toBeVisible();
+    await expect(
+      folderRow(page, "Aspen after"),
+      "re-read updates list after server answer"
+    ).toBeVisible();
   } finally {
     await held.dispose();
   }
-  await expect.poll(async () => (await listFolders(source, fixture.key)).find((f) => f.id === created.id)?.name).toBe("Aspen after");
+  await expect
+    .poll(
+      async () => (await listFolders(source, fixture.key)).find((f) => f.id === created.id)?.name
+    )
+    .toBe("Aspen after");
   await page.reload();
   await expect(folderRow(page, "Aspen after")).toBeVisible();
 };
@@ -255,9 +314,16 @@ export const dv06: Scenario = async (page, source) => {
   });
   await page.reload();
   await press(source, folderRow(page, "Folder one"));
-  const docRow = root(page).locator("[data-document-row]").filter({ hasText: fixture.resource.name });
+  const docRow = root(page)
+    .locator("[data-document-row]")
+    .filter({ hasText: fixture.resource.name });
   await press(source, docRow.getByRole("button", { name: /Move/i }));
-  await press(source, page.getByRole("menuitem", { name: "Folder two", exact: true }).or(page.getByRole("option", { name: "Folder two", exact: true })));
+  await press(
+    source,
+    page
+      .getByRole("menuitem", { name: "Folder two", exact: true })
+      .or(page.getByRole("option", { name: "Folder two", exact: true }))
+  );
   await expect.poll(() => folderOfArtifact(source, fixture.resource.id)).toBe(second.id);
   const after = await source.request<{ ref_key: string; versions: { number: number }[] }>(
     "GET",
@@ -282,14 +348,17 @@ export const dv07: Scenario = async (page, source) => {
   await press(source, folderRow(page, "Parent folder"));
   await press(source, folderRow(page, "Middle folder").getByRole("button", { name: /Delete/i }));
   await press(source, page.getByRole("button", { name: /Confirm|Delete/i }).last());
-  await expect.poll(async () => {
-    const folders = await listFolders(source, fixture.key);
-    return !folders.some((f) => f.id === doomed.id);
-  }).toBe(true);
+  await expect
+    .poll(async () => {
+      const folders = await listFolders(source, fixture.key);
+      return !folders.some((f) => f.id === doomed.id);
+    })
+    .toBe(true);
   const folders = await listFolders(source, fixture.key);
-  expect(folders.find((f) => f.id === child.id)?.parent_id, "direct child folder moves to parent").toBe(
-    parent.id
-  );
+  expect(
+    folders.find((f) => f.id === child.id)?.parent_id,
+    "direct child folder moves to parent"
+  ).toBe(parent.id);
   expect(folders.find((f) => f.id === grand.id)?.parent_id, "deeper folder keeps its parent").toBe(
     child.id
   );
@@ -307,7 +376,10 @@ export const dv07WritePending: Scenario = async (page, source) => {
   await page.reload();
   const held = await holdRequest(page, new RegExp(`/api/v2/folders/${doomed.id}$`), "DELETE");
   try {
-    await press(source, folderRow(page, "Delete pending folder").getByRole("button", { name: /Delete/i }));
+    await press(
+      source,
+      folderRow(page, "Delete pending folder").getByRole("button", { name: /Delete/i })
+    );
     const confirm = page.getByRole("button", { name: /Confirm|Delete/i }).last();
     await press(source, confirm);
     await held.arrived;
@@ -335,7 +407,10 @@ export const dv07WriteSuccess: Scenario = async (page, source) => {
   await page.reload();
   const held = await holdRequest(page, new RegExp(`/api/v2/folders/${doomed.id}$`), "DELETE");
   try {
-    await press(source, folderRow(page, "Delete success folder").getByRole("button", { name: /Delete/i }));
+    await press(
+      source,
+      folderRow(page, "Delete success folder").getByRole("button", { name: /Delete/i })
+    );
     await press(source, page.getByRole("button", { name: /Confirm|Delete/i }).last());
     await held.arrived;
     await expect(folderRow(page, "Delete success folder")).toBeVisible();
@@ -347,7 +422,9 @@ export const dv07WriteSuccess: Scenario = async (page, source) => {
   expect(await folderOfArtifact(source, fixture.resource.id)).toBeNull();
   await page.reload();
   await expect(folderRow(page, "Delete success folder")).toHaveCount(0);
-  await expect(root(page).getByRole("link", { name: fixture.resource.name, exact: true })).toBeVisible();
+  await expect(
+    root(page).getByRole("link", { name: fixture.resource.name, exact: true })
+  ).toBeVisible();
 };
 
 export const dv08: Scenario = async (page, source) => {
@@ -359,11 +436,20 @@ export const dv08: Scenario = async (page, source) => {
     await reader.goto(viewPath(fixture.key, "documents"));
     await expect(root(reader)).toHaveCount(1);
     const created = await createFolderViaApi(source, fixture.key, "Live event folder");
-    await expect(folderRow(reader, "Live event folder"), "create arrives live with no reload").toBeVisible();
+    await expect(
+      folderRow(reader, "Live event folder"),
+      "create arrives live with no reload"
+    ).toBeVisible();
     await source.request("PATCH", `/api/v2/folders/${created.id}`, { name: "Live renamed folder" });
-    await expect(folderRow(reader, "Live renamed folder"), "rename arrives live with no reload").toBeVisible();
+    await expect(
+      folderRow(reader, "Live renamed folder"),
+      "rename arrives live with no reload"
+    ).toBeVisible();
     await source.request("DELETE", `/api/v2/folders/${created.id}`);
-    await expect(folderRow(reader, "Live renamed folder"), "delete arrives live with no reload").toHaveCount(0);
+    await expect(
+      folderRow(reader, "Live renamed folder"),
+      "delete arrives live with no reload"
+    ).toHaveCount(0);
   } finally {
     await reader.close();
   }
@@ -464,7 +550,9 @@ export const dv10WriteRefused: Scenario = async (page, source) => {
     );
     await held.arrived;
     held.release();
-    const alert = root(page).locator('[role="alert"], [role="status"]').filter({ hasText: /1,?024/ });
+    const alert = root(page)
+      .locator('[role="alert"], [role="status"]')
+      .filter({ hasText: /1,?024/ });
     await expect(alert, "server refusal names the 1,024 bound and the document").toBeVisible();
   } finally {
     await held.dispose();
@@ -536,9 +624,10 @@ export const dv13: Scenario = async (page, source) => {
   if (use === undefined) throw new Error("missing folderUse record");
   expect(use.parentRecord.trim().length).toBeGreaterThan(0);
   expect(use.ownerRecord.trim().length).toBeGreaterThan(0);
-  expect(use.resources, "largest-issue prototype covers at least 704 resources").toBeGreaterThanOrEqual(
-    704
-  );
+  expect(
+    use.resources,
+    "largest-issue prototype covers at least 704 resources"
+  ).toBeGreaterThanOrEqual(704);
   expect(
     Date.parse(use.parentUsedAt),
     "parent use record strictly precedes owner use record"
@@ -549,21 +638,67 @@ export const dv13: Scenario = async (page, source) => {
 export const documentCases: readonly ScenarioCase[] = [
   { id: "DV-01", run: dv01, base: "fails on 20-resource paging with exact remainder" },
   { id: "DV-02", run: dv02, base: "fails on redesigned Documents listing actual documents" },
-  { id: "DV-03", run: dv03, base: "fails on opening actual document in main column with versions and comments" },
+  {
+    id: "DV-03",
+    run: dv03,
+    base: "fails on opening actual document in main column with versions and comments",
+  },
   { id: "DV-04", run: dv04, base: "fails on returning to Documents list and direct document link" },
   { id: "DV-05", run: dv05, base: "pending capability row 14" },
-  { id: "DV-05", state: "folder/write-pending", run: dv05WritePending, base: "pending capability row 14" },
-  { id: "DV-05", state: "folder/write-success", run: dv05WriteSuccess, base: "pending capability row 14" },
+  {
+    id: "DV-05",
+    state: "folder/write-pending",
+    run: dv05WritePending,
+    base: "pending capability row 14",
+  },
+  {
+    id: "DV-05",
+    state: "folder/write-success",
+    run: dv05WriteSuccess,
+    base: "pending capability row 14",
+  },
   { id: "DV-06", run: dv06, base: "pending capability row 14" },
   { id: "DV-07", run: dv07, base: "pending capability row 14" },
-  { id: "DV-07", state: "folder/write-pending", run: dv07WritePending, base: "pending capability row 14" },
-  { id: "DV-07", state: "folder/write-success", run: dv07WriteSuccess, base: "pending capability row 14" },
+  {
+    id: "DV-07",
+    state: "folder/write-pending",
+    run: dv07WritePending,
+    base: "pending capability row 14",
+  },
+  {
+    id: "DV-07",
+    state: "folder/write-success",
+    run: dv07WriteSuccess,
+    base: "pending capability row 14",
+  },
   { id: "DV-08", run: dv08, base: "pending capability row 14" },
-  { id: "DV-08", state: "folder/live-event", run: dv08LiveEvent, base: "pending capability row 14" },
+  {
+    id: "DV-08",
+    state: "folder/live-event",
+    run: dv08LiveEvent,
+    base: "pending capability row 14",
+  },
   { id: "DV-09", run: dv09, base: "pending capability row 3" },
   { id: "DV-10", run: dv10, base: "pending capability row 14" },
-  { id: "DV-10", state: "folder/write-refused", run: dv10WriteRefused, base: "pending capability row 14" },
-  { id: "DV-11", run: dv11, base: "fails on redesigned Documents upload/create and version byte verification" },
-  { id: "DV-12", run: dv12, base: "pending capability row 14 (non-browser merge audit record check)" },
-  { id: "DV-13", run: dv13, base: "pending capability row 14 (non-browser parent-before-owner use record)" },
+  {
+    id: "DV-10",
+    state: "folder/write-refused",
+    run: dv10WriteRefused,
+    base: "pending capability row 14",
+  },
+  {
+    id: "DV-11",
+    run: dv11,
+    base: "fails on redesigned Documents upload/create and version byte verification",
+  },
+  {
+    id: "DV-12",
+    run: dv12,
+    base: "pending capability row 14 (non-browser merge audit record check)",
+  },
+  {
+    id: "DV-13",
+    run: dv13,
+    base: "pending capability row 14 (non-browser parent-before-owner use record)",
+  },
 ];

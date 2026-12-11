@@ -40,7 +40,9 @@ export function MemoSurface({
       // biome-ignore lint/a11y/noNoninteractiveTabindex: the memo is a node the reader's focus rests on, as a row's is, so its acts can appear.
       tabIndex={0}
     >
-      <div className="min-w-0" data-node-words="">{children}</div>
+      <div className="min-w-0" data-node-words="">
+        {children}
+      </div>
       {focused && focusedActs !== undefined ? (
         <div className="mt-1 flex flex-wrap items-center gap-2" data-memo-acts="">
           {focusedActs}

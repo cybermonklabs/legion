@@ -1,4 +1,10 @@
-import { expect, type Locator, type Page, type Request, type WebSocketRoute } from "@playwright/test";
+import {
+  expect,
+  type Locator,
+  type Page,
+  type Request,
+  type WebSocketRoute,
+} from "@playwright/test";
 import { baseUrl } from "../api";
 import { withIssuePage } from "../issue-page-option";
 import { signIn } from "../users";
@@ -18,12 +24,7 @@ import {
   watchRequests,
   words,
 } from "./page";
-import type {
-  NodeEditorFixture,
-  Scenario,
-  ScenarioCase,
-  ScenarioSource,
-} from "./scenario-types";
+import type { NodeEditorFixture, Scenario, ScenarioCase, ScenarioSource } from "./scenario-types";
 
 function editable(page: Page): Locator {
   return page.locator('[data-node-editor] [contenteditable="true"]');
@@ -62,9 +63,11 @@ async function openEditor(page: Page, id: string): Promise<Locator> {
 /** Read the mounted editor's document, including marks and atoms, without changing editor state. */
 async function editorContent(box: Locator): Promise<unknown> {
   return box.evaluate((element) => {
-    const description = (element as Element & {
-      pmViewDesc?: { node?: { toJSON(): unknown } };
-    }).pmViewDesc;
+    const description = (
+      element as Element & {
+        pmViewDesc?: { node?: { toJSON(): unknown } };
+      }
+    ).pmViewDesc;
     if (!description?.node) throw new Error("mounted node editor has no document model");
     return description.node.toJSON();
   });
@@ -142,7 +145,9 @@ async function heldWrite(page: Page, editor: NodeEditorFixture) {
     frames,
     request: () => httpRequest,
     response: () => ({ status: httpStatus, body: httpAnswer }),
-    arm() { armed = true; },
+    arm() {
+      armed = true;
+    },
     forward() {
       forwarded = true;
       http?.release();
@@ -173,10 +178,14 @@ export const ne01KeyboardEntry: Scenario = async (page, source) => {
   const places = await rowPlaces(page);
   const scroll = await page.evaluate(() => ({ x: scrollX, y: scrollY }));
   await openEditor(page, editor.target.id);
-  await keepPlaces(page, places.filter((place) => place.id !== editor.target.id));
+  await keepPlaces(
+    page,
+    places.filter((place) => place.id !== editor.target.id)
+  );
   expect(await page.evaluate(() => ({ x: scrollX, y: scrollY }))).toEqual(scroll);
-  await expect(page.locator('[data-staged-document], [data-node-editor] [data-document]'))
-    .toHaveCount(0);
+  await expect(
+    page.locator("[data-staged-document], [data-node-editor] [data-document]")
+  ).toHaveCount(0);
 };
 export const ne01: Scenario = ne01KeyboardEntry;
 
@@ -205,15 +214,18 @@ export const ne02ReadCompletes: Scenario = async (page, source) => {
     await box.press("ControlOrMeta+End");
     expect(await caret(box)).toBeGreaterThan(0);
     const outer = await page.evaluate(() => scrollY);
-    await box.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+    await box.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
     expect(await page.evaluate(() => scrollY)).toBe(outer);
     write.arm();
     await box.pressSequentially(" Amber canonical revision.");
     const sent = await write.arrived;
     if (editor.transport.kind === "http") {
       if (!sent) throw new Error("HTTP native save has no request");
-      expect(sent.headers()[editor.transport.revisionHeader.toLowerCase()]?.replaceAll('"', ""))
-        .toBe(String(revision).replaceAll('"', ""));
+      expect(
+        sent.headers()[editor.transport.revisionHeader.toLowerCase()]?.replaceAll('"', "")
+      ).toBe(String(revision).replaceAll('"', ""));
     }
     write.forward();
     await write.answered;
@@ -234,22 +246,30 @@ export const ne03PointerCaretBoundaries: Scenario = async (page, source) => {
   for (const edge of ["words", "before", "after"] as const) {
     await openView(page, fixture, "graph");
     const target = row(page, editor.target.id);
-    const point = edge === "words"
-      ? await words(target).evaluate((element) => {
-        const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-        const text = walker.nextNode();
-        if (!text || (text.textContent?.length ?? 0) < 6) throw new Error("caret fixture is too short");
-        const range = document.createRange();
-        range.setStart(text, 5);
-        range.setEnd(text, 6);
-        const rect = range.getBoundingClientRect();
-        return { x: rect.left + 1, y: rect.top + rect.height / 2, offset: 5 };
-      })
-      : await target.locator(editor.atom.selector).evaluate((element, args) => {
-        const rect = element.getBoundingClientRect();
-        return { x: args.edge === "before" ? rect.left - 1 : rect.right + 1,
-          y: rect.top + rect.height / 2, offset: args.offset };
-      }, { edge, offset: edge === "before" ? editor.atom.before : editor.atom.after });
+    const point =
+      edge === "words"
+        ? await words(target).evaluate((element) => {
+            const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+            const text = walker.nextNode();
+            if (!text || (text.textContent?.length ?? 0) < 6)
+              throw new Error("caret fixture is too short");
+            const range = document.createRange();
+            range.setStart(text, 5);
+            range.setEnd(text, 6);
+            const rect = range.getBoundingClientRect();
+            return { x: rect.left + 1, y: rect.top + rect.height / 2, offset: 5 };
+          })
+        : await target.locator(editor.atom.selector).evaluate(
+            (element, args) => {
+              const rect = element.getBoundingClientRect();
+              return {
+                x: args.edge === "before" ? rect.left - 1 : rect.right + 1,
+                y: rect.top + rect.height / 2,
+                offset: args.offset,
+              };
+            },
+            { edge, offset: edge === "before" ? editor.atom.before : editor.atom.after }
+          );
     if (source.surface.hasTouch) await page.touchscreen.tap(point.x, point.y);
     else await page.mouse.click(point.x, point.y);
     const box = editable(page);
@@ -291,13 +311,18 @@ async function save(page: Page, source: ScenarioSource, observePending: boolean)
     await expect(status(page)).not.toContainText(/pending|saving/i);
     const persisted = await readProperty(source, editor.revision);
     expect(persisted).not.toEqual(revision);
-    await expect(page.locator("[data-node-editor]"))
-      .toHaveAttribute("data-persisted-revision", String(persisted));
+    await expect(page.locator("[data-node-editor]")).toHaveAttribute(
+      "data-persisted-revision",
+      String(persisted)
+    );
     expect(JSON.stringify(await readProperty(source, editor.content))).toContain(text.trim());
     expect(await neighbors(source, editor)).toEqual(before);
     await source.record("native-node-acknowledgment", {
-      transport: editor.transport, response: write.response(), frames: write.frames,
-      readRevision: revision, persistedRevision: persisted,
+      transport: editor.transport,
+      response: write.response(),
+      frames: write.frames,
+      readRevision: revision,
+      persistedRevision: persisted,
     });
     await page.reload();
     await expect(row(page, editor.target.id)).toContainText(text.trim());
@@ -341,9 +366,12 @@ export const ne05TwoClientAndUndo: Scenario = async (page, source) => {
       await expect(box).not.toContainText("Cedar own edit.");
       await expect(box).toContainText("Dune remote edit.");
     }
-    await expect.poll(async () => JSON.stringify(await readProperty(source, editor.content)))
+    await expect
+      .poll(async () => JSON.stringify(await readProperty(source, editor.content)))
       .toContain("Dune remote edit.");
-    expect(JSON.stringify(await readProperty(source, editor.content))).not.toContain("Cedar own edit.");
+    expect(JSON.stringify(await readProperty(source, editor.content))).not.toContain(
+      "Cedar own edit."
+    );
   } finally {
     await context.close();
   }
@@ -367,16 +395,21 @@ async function refusedSave(page: Page, source: ScenarioSource, conflict: boolean
     await write.answered;
     write.release();
     await expect(box).toContainText("Elm local words stay.");
-    const reason = page.locator('[data-node-editor] [role="alert"], [data-node-editor] [role="status"]')
+    const reason = page
+      .locator('[data-node-editor] [role="alert"], [data-node-editor] [role="status"]')
       .filter({ hasText: conflict ? editor.conflictReason : editor.saveReason });
     await expect(reason).toBeVisible();
     await expect(status(page)).not.toContainText(/Saved/i);
-    expect(JSON.stringify(await readProperty(source, editor.content)))
-      .not.toContain("Elm local words stay.");
+    expect(JSON.stringify(await readProperty(source, editor.content))).not.toContain(
+      "Elm local words stay."
+    );
     if (conflict) {
-      await expect(page.locator("[data-node-editor]").getByRole("button", {
-        name: editor.conflictAction, exact: true,
-      })).toBeVisible();
+      await expect(
+        page.locator("[data-node-editor]").getByRole("button", {
+          name: editor.conflictAction,
+          exact: true,
+        })
+      ).toBeVisible();
     }
     const answer = write.response();
     if (answer.status !== undefined) {
@@ -398,8 +431,11 @@ export const ne06: Scenario = ne06SaveRefused;
 
 export const ne07: Scenario = async (page, source) => {
   const { fixture, editor } = await setup(page, source);
-  const writes = watchRequests(page, (request, url) => !["GET", "HEAD"].includes(request.method()) &&
-    /\/(nodes|operations|edits|text)(\/|$)/.test(url.pathname)
+  const writes = watchRequests(
+    page,
+    (request, url) =>
+      !["GET", "HEAD"].includes(request.method()) &&
+      /\/(nodes|operations|edits|text)(\/|$)/.test(url.pathname)
   );
   await openView(page, fixture, "graph");
   const before = await neighbors(source, editor);
@@ -445,7 +481,12 @@ export const ne09: Scenario = async (page, source) => {
     write.arm();
     await box.dispatchEvent("compositionstart", { data: "" });
     await box.dispatchEvent("compositionupdate", { data: "あ" });
-    await box.dispatchEvent("keydown", { key: "Enter", code: "Enter", isComposing: true, keyCode: 229 });
+    await box.dispatchEvent("keydown", {
+      key: "Enter",
+      code: "Enter",
+      isComposing: true,
+      keyCode: 229,
+    });
     await expect(box).toHaveCount(1);
     expect(await readProperty(source, editor.revision)).toEqual(revision);
     expect(write.request()).toBeUndefined();
@@ -465,11 +506,16 @@ export const ne10OpenRefused: Scenario = async (page, source) => {
   await target.focus();
   const places = await rowPlaces(page);
   const scroll = await page.evaluate(() => scrollY);
-  const writes = watchRequests(page, (request, url) => !["GET", "HEAD"].includes(request.method()) &&
-    /\/(nodes|operations|edits|text)(\/|$)/.test(url.pathname)
+  const writes = watchRequests(
+    page,
+    (request, url) =>
+      !["GET", "HEAD"].includes(request.method()) &&
+      /\/(nodes|operations|edits|text)(\/|$)/.test(url.pathname)
   );
-  const refused = page.waitForResponse((response) =>
-    new URL(response.url()).pathname === editor.refusedRead.path && response.request().method() === "GET"
+  const refused = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === editor.refusedRead.path &&
+      response.request().method() === "GET"
   );
   await target.press("Enter");
   const response = await refused;
@@ -480,17 +526,26 @@ export const ne10OpenRefused: Scenario = async (page, source) => {
   await keepPlaces(page, places);
   expect(await page.evaluate(() => scrollY)).toBe(scroll);
   expect(writes).toHaveLength(0);
-  const reads = watchRequests(page, (request, url) => request.method() === "GET" &&
-    /\/(text|head|snapshot)(\/|$)/.test(url.pathname)
+  const reads = watchRequests(
+    page,
+    (request, url) =>
+      request.method() === "GET" && /\/(text|head|snapshot)(\/|$)/.test(url.pathname)
   );
-  await source.request(editor.authorizeRead.method, editor.authorizeRead.path, editor.authorizeRead.body);
+  await source.request(
+    editor.authorizeRead.method,
+    editor.authorizeRead.path,
+    editor.authorizeRead.body
+  );
   await openEditor(page, editor.refusedRead.node.id);
   expect(reads.length).toBeGreaterThan(0);
-  expect(reads.every((request) => new URL(request.url()).pathname === editor.refusedRead.path)).toBe(true);
+  expect(
+    reads.every((request) => new URL(request.url()).pathname === editor.refusedRead.path)
+  ).toBe(true);
 };
 export const ne10: Scenario = ne10OpenRefused;
 
-const PENDING = "pending capability row 3 (real node-mode owner, text read, write and live transport)";
+const PENDING =
+  "pending capability row 3 (real node-mode owner, text read, write and live transport)";
 
 export const nodeEditorCases: readonly ScenarioCase[] = [
   { id: "NE-01", run: ne01, base: PENDING },
@@ -498,7 +553,12 @@ export const nodeEditorCases: readonly ScenarioCase[] = [
   { id: "NE-02", run: ne02, base: PENDING },
   { id: "NE-02", state: "node-edit/read-completes", run: ne02ReadCompletes, base: PENDING },
   { id: "NE-03", run: ne03, base: PENDING },
-  { id: "NE-03", state: "node-edit/pointer-caret-boundaries", run: ne03PointerCaretBoundaries, base: PENDING },
+  {
+    id: "NE-03",
+    state: "node-edit/pointer-caret-boundaries",
+    run: ne03PointerCaretBoundaries,
+    base: PENDING,
+  },
   { id: "NE-04", run: ne04, base: PENDING },
   { id: "NE-04", state: "node-edit/acknowledged-save", run: ne04AcknowledgedSave, base: PENDING },
   { id: "NE-05", run: ne05, base: PENDING },

@@ -57,18 +57,31 @@ export function readerFoldBindings(options: ReaderFoldBindingOptions): readonly 
   const rowHasChildren = () => nodeId !== undefined && options.hasChildren && options.hasRowFocus();
   return [
     {
-      id: "reader-fold", keys: ["ArrowLeft", "o"], label: CONTROL_LABELS.fold,
-      effect: "moves nothing", when: () => rowHasChildren() && !folds.has(nodeId ?? ""),
-      run: () => { if (nodeId !== undefined) onChange(foldNode(folds, nodeId)); },
+      id: "reader-fold",
+      keys: ["ArrowLeft", "o"],
+      label: CONTROL_LABELS.fold,
+      effect: "moves nothing",
+      when: () => rowHasChildren() && !folds.has(nodeId ?? ""),
+      run: () => {
+        if (nodeId !== undefined) onChange(foldNode(folds, nodeId));
+      },
     },
     {
-      id: "reader-unfold", keys: ["ArrowRight", "o"], label: CONTROL_LABELS.unfold,
-      effect: "moves nothing", when: () => rowHasChildren() && folds.has(nodeId ?? ""),
-      run: () => { if (nodeId !== undefined) onChange(unfoldNode(folds, nodeId)); },
+      id: "reader-unfold",
+      keys: ["ArrowRight", "o"],
+      label: CONTROL_LABELS.unfold,
+      effect: "moves nothing",
+      when: () => rowHasChildren() && folds.has(nodeId ?? ""),
+      run: () => {
+        if (nodeId !== undefined) onChange(unfoldNode(folds, nodeId));
+      },
     },
     {
-      id: "reader-unfold-all", keys: "z", label: CONTROL_LABELS.unfold,
-      effect: "moves nothing", when: () => folds.size > 0 && options.hasRowFocus(),
+      id: "reader-unfold-all",
+      keys: "z",
+      label: CONTROL_LABELS.unfold,
+      effect: "moves nothing",
+      when: () => folds.size > 0 && options.hasRowFocus(),
       run: () => onChange(unfoldAll(folds)),
     },
   ];
@@ -77,19 +90,28 @@ export function readerFoldBindings(options: ReaderFoldBindingOptions): readonly 
 export function useReaderFolds(options: Omit<ReaderFoldBindingOptions, "folds" | "onChange">) {
   const [folds, setFolds] = useState(createReaderFolds);
   useKeymap("issue", readerFoldBindings({ ...options, folds, onChange: setFolds }));
-  return { folds, setFolds, toggle: (nodeId: string) => setFolds((held) => readerFoldKey(held, nodeId, "o")) };
+  return {
+    folds,
+    setFolds,
+    toggle: (nodeId: string) => setFolds((held) => readerFoldKey(held, nodeId, "o")),
+  };
 }
 
 /** The legacy tree adapter retains TreeRows' row shape, without frontier or depth auto-folds. */
 export function readerTreeRows(
-  root: TreeNode, folds: ReaderFolds = createReaderFolds(), above: readonly string[] = []
+  root: TreeNode,
+  folds: ReaderFolds = createReaderFolds(),
+  above: readonly string[] = []
 ): DrawnRow[] {
   const rows: DrawnRow[] = [];
   const walk = (node: TreeNode, level: number, trail: readonly string[]): void => {
     const holds = node.children.length > 0;
     const folded = folds.has(node.id);
     rows.push({
-      kind: "node", node, level, trail,
+      kind: "node",
+      node,
+      level,
+      trail,
       ...(holds ? { expanded: !folded } : {}),
       ...(holds && folded ? { folded: node.held } : {}),
     });

@@ -55,7 +55,10 @@ async function orderedTaskIds(page: Page): Promise<string[]> {
     .locator("[data-plan-step], [data-node-row][data-node-type='plan_task'], [data-plan-bar-row]")
     .evaluateAll((elements) =>
       elements
-        .map((element) => element.getAttribute("data-node-id") ?? element.getAttribute("data-task-id") ?? "")
+        .map(
+          (element) =>
+            element.getAttribute("data-node-id") ?? element.getAttribute("data-task-id") ?? ""
+        )
         .filter((id) => id !== "")
     );
 }
@@ -95,7 +98,9 @@ export const pl01: Scenario = async (page, source) => {
     }
     const stepRecord = steps.tasks.find((item) => item.task === task.block);
     if (stepRecord === undefined || (stepRecord.steps?.length ?? 0) === 0) {
-      await expect(target.locator('[data-plan-state="running"], [data-plan-state="passed"]')).toHaveCount(0);
+      await expect(
+        target.locator('[data-plan-state="running"], [data-plan-state="passed"]')
+      ).toHaveCount(0);
     }
   }
 };
@@ -135,7 +140,9 @@ export const pl03: Scenario = async (page, source) => {
     .locator("[data-plan-step], [data-node-row]")
     .filter({ hasText: plan.descendant.issue })
     .filter({ hasText: plan.descendant.words });
-  await expect(childRow, "child-issue task stands in Plan marked with its issue key").toHaveCount(1);
+  await expect(childRow, "child-issue task stands in Plan marked with its issue key").toHaveCount(
+    1
+  );
   await expect(childRow).toContainText(plan.descendant.issue);
 };
 
@@ -219,7 +226,9 @@ export const pl07ReadOrder: Scenario = async (page, source) => {
   const plan = planData(fixture);
   const held = await holdRequest(
     page,
-    new RegExp(`/api/v[12]/(?:artifacts/${plan.artifact.id}|issues/${fixture.key}/artifacts/[^/]+)/blocks`),
+    new RegExp(
+      `/api/v[12]/(?:artifacts/${plan.artifact.id}|issues/${fixture.key}/artifacts/[^/]+)/blocks`
+    ),
     "GET"
   );
   try {
@@ -251,28 +260,30 @@ export const pl08: Scenario = async (page, source) => {
   });
   const start = new Date(Date.now() - 3_600_000).toISOString();
   const end = new Date(Date.now() - 1_800_000).toISOString();
-  await source.request(
-    "PUT",
-    `/api/v1/issues/${fixture.key}/steps/${crypto.randomUUID()}`,
-    {
-      actor: { id: `legion-daemon:${fixture.key.slice(0, fixture.key.indexOf("-"))}`, kind: "session" },
-      agent: "synthetic-worker",
-      ended_at: end,
-      generation: 1,
-      kind: "step",
-      model: "synthetic/model",
-      result: "passed",
-      role: "implementer",
-      started_at: start,
-      step: 1,
-      task: first.block,
-      type: "implementation",
-    }
-  );
+  await source.request("PUT", `/api/v1/issues/${fixture.key}/steps/${crypto.randomUUID()}`, {
+    actor: {
+      id: `legion-daemon:${fixture.key.slice(0, fixture.key.indexOf("-"))}`,
+      kind: "session",
+    },
+    agent: "synthetic-worker",
+    ended_at: end,
+    generation: 1,
+    kind: "step",
+    model: "synthetic/model",
+    result: "passed",
+    role: "implementer",
+    started_at: start,
+    step: 1,
+    task: first.block,
+    type: "implementation",
+  });
   await page.reload();
   const target = row(page, first.id).or(stepRow(page, first)).first();
   await expect(target).toContainText("Estimated 2h.");
-  await expect(plannedBar(target), "prose estimate and actual times give no planned bar").toHaveCount(0);
+  await expect(
+    plannedBar(target),
+    "prose estimate and actual times give no planned bar"
+  ).toHaveCount(0);
   await expect(target).toContainText(/No estimate/i);
 };
 
@@ -427,7 +438,9 @@ export const pl12: Scenario = async (page, source) => {
   const ordinary = await source.load("ordinary");
   await openView(page, ordinary, "plan");
   await expect(
-    root(page).getByText(/no plan|no tasks|empty/i).first(),
+    root(page)
+      .getByText(/no plan|no tasks|empty/i)
+      .first(),
     "empty plan explains that no tasks are recorded"
   ).toBeVisible();
 };
@@ -445,8 +458,16 @@ export const pl13: Scenario = async (page, source) => {
   await openView(page, fixture, "plan");
   await source.request("POST", `/api/v1/artifacts/${plan.artifact.id}/edits`, {
     ops: [
-      { find: `:::plan_task{#${blocker.block}`, op: "replace", with: `:::plan_task{#${blocker.block} size="1h"` },
-      { find: `:::plan_task{#${dependent.block}`, op: "replace", with: `:::plan_task{#${dependent.block} size="30m"` },
+      {
+        find: `:::plan_task{#${blocker.block}`,
+        op: "replace",
+        with: `:::plan_task{#${blocker.block} size="1h"`,
+      },
+      {
+        find: `:::plan_task{#${dependent.block}`,
+        op: "replace",
+        with: `:::plan_task{#${dependent.block} size="30m"`,
+      },
     ],
   });
   await page.reload();
@@ -473,8 +494,14 @@ export const pl14: Scenario = async (page, source) => {
     .locator("[data-plan-step], [data-node-row]")
     .filter({ hasText: plan.descendant.issue });
   await expect(childRow).toHaveCount(1);
-  await expect(plannedBar(childRow), "child task with unavailable timing draws no planned bar").toHaveCount(0);
-  await expect(actualBar(childRow), "child task with unavailable timing draws no invented actual bar").toHaveCount(0);
+  await expect(
+    plannedBar(childRow),
+    "child task with unavailable timing draws no planned bar"
+  ).toHaveCount(0);
+  await expect(
+    actualBar(childRow),
+    "child task with unavailable timing draws no invented actual bar"
+  ).toHaveCount(0);
   await expect(childRow, "child task names its issue key as the reason").toContainText(
     plan.descendant.issue
   );
@@ -486,10 +513,14 @@ export const pl15: Scenario = async (page, source) => {
   const fixture = await source.load("plan");
   const plan = planData(fixture);
   await openView(page, fixture, "plan");
-  const targets = plan.tasks.filter((task) => task.needs.length === 0 || task.block === "t1").slice(0, 1);
+  const targets = plan.tasks
+    .filter((task) => task.needs.length === 0 || task.block === "t1")
+    .slice(0, 1);
   const extra = plan.tasks.slice(46, 51);
   const seeded = [...targets, ...extra];
-  expect(seeded.length, "need six tasks for the six accepted size bounds").toBe(ACCEPTED_SIZES.length);
+  expect(seeded.length, "need six tasks for the six accepted size bounds").toBe(
+    ACCEPTED_SIZES.length
+  );
   await source.request("POST", `/api/v1/artifacts/${plan.artifact.id}/edits`, {
     ops: ACCEPTED_SIZES.map((entry, index) => {
       const task = seeded[index];
@@ -534,36 +565,43 @@ export const pl16: Scenario = async (page, source) => {
   if (first === undefined) throw new Error("plan fixture has no first task");
   await openView(page, fixture, "plan");
   await source.request("POST", `/api/v1/artifacts/${plan.artifact.id}/edits`, {
-    ops: [{ find: `:::plan_task{#${first.block}`, op: "replace", with: `:::plan_task{#${first.block} size="45m"` }],
+    ops: [
+      {
+        find: `:::plan_task{#${first.block}`,
+        op: "replace",
+        with: `:::plan_task{#${first.block} size="45m"`,
+      },
+    ],
   });
   const startMs = Date.now() - 7_200_000;
   const endMs = startMs + 7_200_000;
-  await source.request(
-    "PUT",
-    `/api/v1/issues/${fixture.key}/steps/${crypto.randomUUID()}`,
-    {
-      actor: { id: `legion-daemon:${fixture.key.slice(0, fixture.key.indexOf("-"))}`, kind: "session" },
-      agent: "synthetic-worker",
-      ended_at: new Date(endMs).toISOString(),
-      generation: 1,
-      kind: "merge",
-      model: "synthetic/model",
-      result: "passed",
-      role: "merger",
-      started_at: new Date(startMs).toISOString(),
-      step: 1,
-      task: first.block,
-      type: "merge",
-    }
-  );
+  await source.request("PUT", `/api/v1/issues/${fixture.key}/steps/${crypto.randomUUID()}`, {
+    actor: {
+      id: `legion-daemon:${fixture.key.slice(0, fixture.key.indexOf("-"))}`,
+      kind: "session",
+    },
+    agent: "synthetic-worker",
+    ended_at: new Date(endMs).toISOString(),
+    generation: 1,
+    kind: "merge",
+    model: "synthetic/model",
+    result: "passed",
+    role: "merger",
+    started_at: new Date(startMs).toISOString(),
+    step: 1,
+    task: first.block,
+    type: "merge",
+  });
   await page.reload();
   const target = row(page, first.id).or(stepRow(page, first)).first();
   const planned = plannedBar(target);
   const actual = actualBar(target);
   await expect(planned, "sized task draws its planned bar").toHaveCount(1);
   await expect(actual, "task with step records draws its separate actual bar").toHaveCount(1);
-  const plannedSpan = Number(await planned.getAttribute("data-to")) - Number(await planned.getAttribute("data-from"));
-  const actualSpan = Number(await actual.getAttribute("data-to")) - Number(await actual.getAttribute("data-from"));
+  const plannedSpan =
+    Number(await planned.getAttribute("data-to")) - Number(await planned.getAttribute("data-from"));
+  const actualSpan =
+    Number(await actual.getAttribute("data-to")) - Number(await actual.getAttribute("data-from"));
   expect(plannedSpan, "planned bar equals recorded 45m estimate").toBe(45);
   expect(actualSpan, "actual bar equals recorded 2h merge span").toBe(120);
 };
@@ -578,27 +616,32 @@ export const pl17: Scenario = async (page, source) => {
   if (own === undefined) throw new Error("plan fixture lacks same-id task for descendant identity");
   await openView(page, fixture, "plan");
   await source.request("POST", `/api/v1/artifacts/${plan.artifact.id}/edits`, {
-    ops: [{ find: `:::plan_task{#${own.block}`, op: "replace", with: `:::plan_task{#${own.block} size="45m"` }],
+    ops: [
+      {
+        find: `:::plan_task{#${own.block}`,
+        op: "replace",
+        with: `:::plan_task{#${own.block} size="45m"`,
+      },
+    ],
   });
   const startMs = Date.now() - 3_600_000;
-  await source.request(
-    "PUT",
-    `/api/v1/issues/${fixture.key}/steps/${crypto.randomUUID()}`,
-    {
-      actor: { id: `legion-daemon:${fixture.key.slice(0, fixture.key.indexOf("-"))}`, kind: "session" },
-      agent: "synthetic-worker",
-      ended_at: new Date(startMs + 3_600_000).toISOString(),
-      generation: 1,
-      kind: "step",
-      model: "synthetic/model",
-      result: "passed",
-      role: "implementer",
-      started_at: new Date(startMs).toISOString(),
-      step: 1,
-      task: own.block,
-      type: "implementation",
-    }
-  );
+  await source.request("PUT", `/api/v1/issues/${fixture.key}/steps/${crypto.randomUUID()}`, {
+    actor: {
+      id: `legion-daemon:${fixture.key.slice(0, fixture.key.indexOf("-"))}`,
+      kind: "session",
+    },
+    agent: "synthetic-worker",
+    ended_at: new Date(startMs + 3_600_000).toISOString(),
+    generation: 1,
+    kind: "step",
+    model: "synthetic/model",
+    result: "passed",
+    role: "implementer",
+    started_at: new Date(startMs).toISOString(),
+    step: 1,
+    task: own.block,
+    type: "implementation",
+  });
   await page.reload();
   const ownRow = root(page)
     .locator("[data-plan-step], [data-node-row]")
@@ -610,8 +653,13 @@ export const pl17: Scenario = async (page, source) => {
   await expect(descendantRow).toHaveCount(1);
   await expect(plannedBar(ownRow)).toHaveCount(1);
   await expect(actualBar(ownRow)).toHaveCount(1);
-  await expect(plannedBar(descendantRow), "descendant never inherits own task's size").toHaveCount(0);
-  await expect(actualBar(descendantRow), "descendant never inherits own task's actual bar").toHaveCount(0);
+  await expect(plannedBar(descendantRow), "descendant never inherits own task's size").toHaveCount(
+    0
+  );
+  await expect(
+    actualBar(descendantRow),
+    "descendant never inherits own task's actual bar"
+  ).toHaveCount(0);
   await expect(descendantRow).toContainText(plan.descendant.issue);
 };
 
@@ -629,7 +677,11 @@ export const planCases: readonly ScenarioCase[] = [
     run: pl07ReadOrder,
     base: "fails on holding No estimate until plan blocks read answers",
   },
-  { id: "PL-08", run: pl08, base: "fails on prose estimate and actual times giving no planned bar" },
+  {
+    id: "PL-08",
+    run: pl08,
+    base: "fails on prose estimate and actual times giving no planned bar",
+  },
   { id: "PL-09", run: pl09, base: "pending capability row 8" },
   { id: "PL-10", run: pl10, base: "pending capability row 8" },
   { id: "PL-11", run: pl11, base: "fails on one-press step open and visual/keyboard order" },

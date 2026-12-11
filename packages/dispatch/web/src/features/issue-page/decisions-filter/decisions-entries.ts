@@ -7,16 +7,11 @@ import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { EVENT_FRESH, standsFailed } from "../../refs/reference-target";
 import { changeDocumentIds, decisionChanges } from "../decision-review";
 import type { DocumentBlocks, TreeNode } from "../issue-tree";
+import type { OutlineSource } from "../outline/outline-source";
 import { treeContext } from "../target-naming";
 import { issueCommentsQuery, treeDocumentIds } from "../useIssueTree";
-import type { OutlineSource } from "../outline/outline-source";
 import { projectDecisionsItems } from "./decisions-items";
-import {
-  askIdOf,
-  type DecisionsParts,
-  decisionsParts,
-  placements,
-} from "./decisions-parts";
+import { askIdOf, type DecisionsParts, decisionsParts, placements } from "./decisions-parts";
 
 /**
  * The one seam between today's reads and the Decisions view: it turns the decisions read's
@@ -141,7 +136,11 @@ export function useDecisionsEntries({
   const asks = asksRead.data;
   // The issue's comments, which hold the changes a person asked of a decision
   // (`decision-review.ts`), under the key the tree reads them by (`issueCommentsQuery`).
-  const comments = useQuery({ ...issueCommentsQuery(issue.key), ...EVENT_FRESH, enabled: legacy }).data;
+  const comments = useQuery({
+    ...issueCommentsQuery(issue.key),
+    ...EVENT_FRESH,
+    enabled: legacy,
+  }).data;
   // The blocks of each document the tree reads that a decision's block stands in, which name the
   // decision whose block holds each Change's anchor and so the decision it changes, under the
   // key the tree reads them by, as the header's count reads them (`IssuePropertiesRow.tsx`). A
@@ -211,7 +210,8 @@ export function useDecisionsEntries({
   // tree places it (`placements`), under an ask that holds an answer, the ask the decisions read
   // names it a reading of (`tree-drafts.ts`'s `addReadingParents`).
   const restating = useMemo(() => {
-    if (source !== undefined) return new Map([...source.restated].map(([id, ask]) => [id, new Set([ask])]));
+    if (source !== undefined)
+      return new Map([...source.restated].map(([id, ask]) => [id, new Set([ask])]));
     const placed = placements(root);
     const found = new Map<string, ReadonlySet<string>>();
     for (const { node, parent } of placed.values()) {
@@ -248,9 +248,9 @@ export function useDecisionsEntries({
   // Until the asks read and the decisions read have answered, or stand refused, the tree may not
   // yet place a reading under the answered ask it reads, so no write-up is told yet.
   const writeUps =
-    legacy && ((asks === undefined && !asksRefused) || (decisions === undefined && !decisionsRefused))
+    legacy &&
+    ((asks === undefined && !asksRefused) || (decisions === undefined && !decisionsRefused))
       ? undefined
       : restating;
   return { failures, parts, readsHeld, retry, retrying, unreadable, writeUps };
 }
-

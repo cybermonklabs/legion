@@ -24,8 +24,14 @@ export async function seedAddressBounds(key: string) {
   const resources = [];
   for (const address of [shape.at, shape.over]) {
     const slug = address.slice(address.lastIndexOf("/") + 1);
-    resources.push((await createIssueArtifact(key, { content: "Synthetic boundary words.\n", name: slug })).artifact);
+    resources.push(
+      (await createIssueArtifact(key, { content: "Synthetic boundary words.\n", name: slug }))
+        .artifact
+    );
   }
-  const longKeyResource = await createIssueArtifact(key, { content: "Synthetic long-key resource.\n", name: shape.longArtifactKey });
+  const longKeyResource = await createIssueArtifact(key, {
+    content: "Synthetic long-key resource.\n",
+    name: shape.longArtifactKey,
+  });
   return { ...shape, key, longKeyResource: longKeyResource.artifact, resources };
 }

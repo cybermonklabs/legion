@@ -214,19 +214,33 @@ export function VerificationFilterBody({
   // given, and the two are one reading.
   const issueId = source?.pages[0]?.issue ?? view.id;
   const queried = whole !== undefined && source === undefined;
-  const evidence = useMemo(() => historical ? [] : checks, [checks, historical]);
-  const read = useMemo(() => source === undefined ? verificationReading({ checks: evidence, view }) :
-    verificationItemsReading(projectVerificationItems(source)), [evidence, source, view]);
+  const evidence = useMemo(() => (historical ? [] : checks), [checks, historical]);
+  const read = useMemo(
+    () =>
+      source === undefined
+        ? verificationReading({ checks: evidence, view })
+        : verificationItemsReading(projectVerificationItems(source)),
+    [evidence, source, view]
+  );
   const issue = useMemo(
-    () => (!queried || whole === undefined ? read : verificationReading({ checks: evidence, view: whole })),
+    () =>
+      !queried || whole === undefined
+        ? read
+        : verificationReading({ checks: evidence, view: whole }),
     [evidence, queried, read, whole]
   );
   const statements = useMemo(() => drawnStatements(read, issue, queried), [issue, queried, read]);
   const table = useMemo(() => drawnTable(read, issue, queried), [issue, queried, read]);
-  const matchedResults = useMemo(() => new Set([
-    ...statements.flatMap((statement) => [...statement.kept.values()].flatMap((ids) => [...ids])),
-    ...[...table.kept.values()].flatMap((ids) => [...ids]),
-  ]), [statements, table]);
+  const matchedResults = useMemo(
+    () =>
+      new Set([
+        ...statements.flatMap((statement) =>
+          [...statement.kept.values()].flatMap((ids) => [...ids])
+        ),
+        ...[...table.kept.values()].flatMap((ids) => [...ids]),
+      ]),
+    [statements, table]
+  );
   // Which state the reader narrowed the body to, as the picture's chips do; nothing is
   // narrowed until they press one.
   const [only, setOnly] = useState<StatementState | undefined>(undefined);
@@ -246,22 +260,32 @@ export function VerificationFilterBody({
   const matched = read.statements.length > 0 || read.loose.length > 0 || read.others.length > 0;
   // A stored check has one page extent across all its placements.
   const [windows, setWindows] = useState<ReadonlyMap<string, number>>(() => new Map());
-  const shownResults = (check: CheckReading): number => check.results.reduce(
-    (extent, result, index) => result.id === reveal || matchedResults.has(result.id)
-      ? Math.max(extent, index + 1) : extent, windows.get(check.node.id) ?? 50
-  );
-  const shownChecks = (statement: StatementReading): number => statement.checks.reduce(
-    (extent, check, index) => check.node.id === reveal || check.results.some((result) => result.id === reveal)
-      ? Math.max(extent, index + 1) : extent, windows.get(`checks ${statement.node.id}`) ?? 50
-  );
-  const moreResults = (id: string) => setWindows((held) => {
-    const next = new Map(held);
-    next.set(id, (held.get(id) ?? 50) + 50);
-    return next;
-  });
+  const shownResults = (check: CheckReading): number =>
+    check.results.reduce(
+      (extent, result, index) =>
+        result.id === reveal || matchedResults.has(result.id)
+          ? Math.max(extent, index + 1)
+          : extent,
+      windows.get(check.node.id) ?? 50
+    );
+  const shownChecks = (statement: StatementReading): number =>
+    statement.checks.reduce(
+      (extent, check, index) =>
+        check.node.id === reveal || check.results.some((result) => result.id === reveal)
+          ? Math.max(extent, index + 1)
+          : extent,
+      windows.get(`checks ${statement.node.id}`) ?? 50
+    );
+  const moreResults = (id: string) =>
+    setWindows((held) => {
+      const next = new Map(held);
+      next.set(id, (held.get(id) ?? 50) + 50);
+      return next;
+    });
   // The rows are drawn once all three reads hold an answer, and not while one is out or failed.
   const answered = reads.state === "answered";
-  const rows = answered && holds ? treeRows(issueId, shown, loose, others, shownResults, shownChecks) : [];
+  const rows =
+    answered && holds ? treeRows(issueId, shown, loose, others, shownResults, shownChecks) : [];
   // The lines the body says over the tree: each read that failed before it first answered, by
   // its name with the press that asks it alone again and whether it runs again, in the body's
   // own order (`VERIFICATION_READS`) whatever order the reads are given in, then the names' line
@@ -289,8 +313,11 @@ export function VerificationFilterBody({
   useLayoutEffect(() => {
     if (!answered || addressed === undefined) return;
     const readings = [...shown.flatMap((statement) => statement.checks), ...loose];
-    const nodes = [...shown.map(({ node }) => node),
-      ...readings.flatMap(({ node, results }) => [node, ...results]), ...others];
+    const nodes = [
+      ...shown.map(({ node }) => node),
+      ...readings.flatMap(({ node, results }) => [node, ...results]),
+      ...others,
+    ];
     addressed.tell(nodes.some(({ id }) => addressed.named.has(id)));
   }, [addressed, answered, loose, others, shown]);
   // Each statement of the issue by its address, named as every chip of the page names a block
@@ -340,8 +367,10 @@ export function VerificationFilterBody({
   // the focus, as the Spec view keeps the row the reader moved to first (`SpecFilterBody`'s
   // `stop`).
   const { acted, following } = useAddressActed(addressActs);
-  const addressRow = readsSettled && reveal !== undefined
-    ? rows.find((row) => row === reveal || row.endsWith(` ${reveal}`)) : undefined;
+  const addressRow =
+    readsSettled && reveal !== undefined
+      ? rows.find((row) => row === reveal || row.endsWith(` ${reveal}`))
+      : undefined;
   const [stopGiven, setStopGiven] = useState<string | undefined>(undefined);
   const [keyMovedIn, setKeyMovedIn] = useState<string | undefined>(undefined);
   if (addressRow !== undefined && stopGiven !== `${following}:${addressRow}`) {
@@ -352,7 +381,12 @@ export function VerificationFilterBody({
   // An address that names a row puts the focus on it once every read the page's tree is built
   // from has settled, as the Spec view's does (`useAddressLanding`).
   const tree = useRef<HTMLDivElement>(null);
-  useAddressLanding({ acts: addressActs, drawn: rows.join(" "), id: addressRow === undefined ? undefined : reveal, tree });
+  useAddressLanding({
+    acts: addressActs,
+    drawn: rows.join(" "),
+    id: addressRow === undefined ? undefined : reveal,
+    tree,
+  });
   // Each drawn check's press, by its row's id in `rows`: true where the reader pressed its facts
   // open, false where they pressed them shut while the focus held them open, and no entry where
   // the focus alone decides. It is held here rather than in each check so the tree's keys and a
@@ -383,9 +417,7 @@ export function VerificationFilterBody({
         : [];
     return reached.flatMap((check) => {
       const id = check.dataset.verificationRow;
-      return id === undefined
-        ? []
-        : [{ drawn: check.dataset.factsOpen === "true", id }];
+      return id === undefined ? [] : [{ drawn: check.dataset.factsOpen === "true", id }];
     });
   };
   /** Enter on a check's row or a statement's, and a pointer's press on a statement's words: each
@@ -471,7 +503,11 @@ export function VerificationFilterBody({
         </div>
       ))}
       {!historical || source !== undefined ? null : (
-        <p className={`mb-3 text-sm leading-5 ${pageQuietText}`} data-verification-historical="" {...pageChrome}>
+        <p
+          className={`mb-3 text-sm leading-5 ${pageQuietText}`}
+          data-verification-historical=""
+          {...pageChrome}
+        >
           {VERIFICATION_WORDS.historical_results}
         </p>
       )}
@@ -728,11 +764,18 @@ function treeRows(
       statement.node.id,
       ...statement.checks.slice(0, shownChecks(statement)).flatMap((check) => {
         const row = checkRowId(statement.node.id, check.node.id);
-        return [row, ...check.results.slice(0, shownResults(check)).map((result) => `${row} ${result.id}`)];
+        return [
+          row,
+          ...check.results.slice(0, shownResults(check)).map((result) => `${row} ${result.id}`),
+        ];
       }),
     ]),
-    ...loose.flatMap((check) => [check.node.id,
-      ...check.results.slice(0, shownResults(check)).map((result) => `${check.node.id} ${result.id}`)]),
+    ...loose.flatMap((check) => [
+      check.node.id,
+      ...check.results
+        .slice(0, shownResults(check))
+        .map((result) => `${check.node.id} ${result.id}`),
+    ]),
     ...others.map((node) => node.id),
   ];
 }
@@ -926,8 +969,7 @@ function Summary({
             />
             <span className={pageInkText} {...authorText}>
               {counts[state]}
-            </span>
-            {" "}
+            </span>{" "}
             <span {...pageChrome}>{VERIFICATION_WORDS.states[state]}</span>
           </span>
         ))}
@@ -948,8 +990,7 @@ function Summary({
             />
             <span className={pageInkText} {...authorText}>
               {inState.get(state) ?? 0}
-            </span>
-            {" "}
+            </span>{" "}
             <span {...pageChrome}>{NODE_STATE_WORDS.check[state]}</span>
           </span>
         ))}
@@ -1013,8 +1054,17 @@ function Chips({
 
 /** Whole proof context, with no statement-edit or shaping-decision controls. */
 function Statement({
-  context, onPress, onPressChecks, presses, statement, statementNames, tabIndexFor,
-  shownResults, moreResults, shownChecks, moreChecks,
+  context,
+  onPress,
+  onPressChecks,
+  presses,
+  statement,
+  statementNames,
+  tabIndexFor,
+  shownResults,
+  moreResults,
+  shownChecks,
+  moreChecks,
 }: {
   context: boolean;
   onPress: (row: string, pressed: boolean | undefined) => void;
@@ -1032,8 +1082,10 @@ function Statement({
   const count = node.counts?.checks ?? statement.checks.length;
   const route = node.reference === undefined ? undefined : parseNodeReference(node.reference);
   const block = route !== undefined && "block" in route ? route.block : undefined;
-  const spec = route !== undefined && "key" in route && block !== undefined
-    ? `${presetPath(route.key, "spec")}${blockFragment(block.id)}` : undefined;
+  const spec =
+    route !== undefined && "key" in route && block !== undefined
+      ? `${presetPath(route.key, "spec")}${blockFragment(block.id)}`
+      : undefined;
   return (
     <div
       aria-expanded={statement.checks.length === 0 ? undefined : true}
@@ -1050,22 +1102,43 @@ function Statement({
       tabIndex={tabIndexFor(node.id)}
     >
       {/* biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: a pointer's way to the row's Enter action; links keep their own press. */}
-      <div className={CELL} onClick={(event) => {
-        if (!pressIsOwn(event)) onPressChecks(event.currentTarget.parentElement as HTMLElement);
-      }}>
+      <div
+        className={CELL}
+        onClick={(event) => {
+          if (!pressIsOwn(event)) onPressChecks(event.currentTarget.parentElement as HTMLElement);
+        }}
+      >
         <div className={`text-[15px] leading-6 break-words ${pageWordsText}`} data-node-words="">
           <RowText markdown={node.text} source={node.source} tabStops tree={node.tree} />
         </div>
         <Attribution node={node} />
-        {node.parentLine === undefined ? null : <NodeParentLine line={node.parentLine} spaced tabStops />}
+        {node.parentLine === undefined ? null : (
+          <NodeParentLine line={node.parentLine} spaced tabStops />
+        )}
         <p className={`mt-1 text-xs leading-5 ${pageQuietText}`} data-verification-coverage="">
           <span {...authorText}>{count}</span>{" "}
-          <span {...pageChrome}>{count === 1 ? VERIFICATION_WORDS.check_one : VERIFICATION_WORDS.check_many}</span>
-          {spec === undefined ? null : <>{" · "}<Link className="dispatch-inline-link" to={spec} {...pageChrome}>{VERIFICATION_WORDS.open_in_spec}</Link></>}
+          <span {...pageChrome}>
+            {count === 1 ? VERIFICATION_WORDS.check_one : VERIFICATION_WORDS.check_many}
+          </span>
+          {spec === undefined ? null : (
+            <>
+              {" · "}
+              <Link className="dispatch-inline-link" to={spec} {...pageChrome}>
+                {VERIFICATION_WORDS.open_in_spec}
+              </Link>
+            </>
+          )}
         </p>
-        <p className={`mt-1 flex items-center gap-1.5 text-xs leading-5 ${STATEMENT_TONES[statement.state]}`}>
-          <NodeGlyph className="size-3.5 shrink-0" token={GLYPH_TOKENS.statements[statement.state]} />
-          <span data-statement-state={statement.state} {...pageChrome}>{VERIFICATION_WORDS.states[statement.state]}</span>
+        <p
+          className={`mt-1 flex items-center gap-1.5 text-xs leading-5 ${STATEMENT_TONES[statement.state]}`}
+        >
+          <NodeGlyph
+            className="size-3.5 shrink-0"
+            token={GLYPH_TOKENS.statements[statement.state]}
+          />
+          <span data-statement-state={statement.state} {...pageChrome}>
+            {VERIFICATION_WORDS.states[statement.state]}
+          </span>
         </p>
         <Gaps node={node} />
       </div>
@@ -1074,26 +1147,50 @@ function Statement({
         <div className={`${CHILD_GROUP} mr-3 mb-3`} role="group">
           {statement.checks.slice(0, shownChecks).map((check) => {
             const row = checkRowId(node.id, check.node.id);
-            return <Check
-              check={check}
-              key={row} loose={false} onPress={onPress} pressed={presses.get(row)}
-              row={row} statementNames={statementNames} tabIndex={tabIndexFor(row)}
-              moreResults={() => moreResults(check.node.id)} shown={shownResults(check)}
-              tabIndexFor={tabIndexFor}
-            />;
+            return (
+              <Check
+                check={check}
+                key={row}
+                loose={false}
+                onPress={onPress}
+                pressed={presses.get(row)}
+                row={row}
+                statementNames={statementNames}
+                tabIndex={tabIndexFor(row)}
+                moreResults={() => moreResults(check.node.id)}
+                shown={shownResults(check)}
+                tabIndexFor={tabIndexFor}
+              />
+            );
           })}
           {statement.checks.length <= shownChecks ? null : (
-            <button className={`dispatch-inline-link self-start text-xs leading-5 ${pageQuietText}`}
-              data-verification-more-checks="" onClick={moreChecks} type="button" {...pageChrome}>
-              <span>{VERIFICATION_WORDS.next_results}{" · "}<span {...authorText}>{statement.checks.length - shownChecks}</span>{" "}{VERIFICATION_WORDS.results_left}</span>
+            <button
+              className={`dispatch-inline-link self-start text-xs leading-5 ${pageQuietText}`}
+              data-verification-more-checks=""
+              onClick={moreChecks}
+              type="button"
+              {...pageChrome}
+            >
+              <span>
+                {VERIFICATION_WORDS.next_results}
+                {" · "}
+                <span {...authorText}>{statement.checks.length - shownChecks}</span>{" "}
+                {VERIFICATION_WORDS.results_left}
+              </span>
             </button>
           )}
         </div>
       )}
       {statement.elsewhere <= 0 ? null : (
-        <p className={`${CELL} text-xs leading-5 ${pageQuietText}`} data-verification-elsewhere="" {...pageChrome}>
+        <p
+          className={`${CELL} text-xs leading-5 ${pageQuietText}`}
+          data-verification-elsewhere=""
+          {...pageChrome}
+        >
           <span {...authorText}>{statement.elsewhere.toLocaleString()}</span>{" "}
-          {statement.elsewhere === 1 ? VERIFICATION_WORDS.elsewhere_one : VERIFICATION_WORDS.elsewhere_many}
+          {statement.elsewhere === 1
+            ? VERIFICATION_WORDS.elsewhere_one
+            : VERIFICATION_WORDS.elsewhere_many}
         </p>
       )}
     </div>
@@ -1103,7 +1200,16 @@ function Statement({
 /** One check placement, its actual standing, and its results as nested rows. A page extent is
  * shared by stored check id; row keys remain distinct under each served statement. */
 function Check({
-  check, loose, onPress, pressed, row, statementNames, tabIndex, shown, moreResults, tabIndexFor,
+  check,
+  loose,
+  onPress,
+  pressed,
+  row,
+  statementNames,
+  tabIndex,
+  shown,
+  moreResults,
+  tabIndexFor,
 }: {
   check: CheckReading;
   loose: boolean;
@@ -1143,11 +1249,17 @@ function Check({
       data-verification-loose={loose ? "" : undefined}
       data-verification-row={row}
       onBlur={(event) => {
-        if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+        if (
+          event.relatedTarget instanceof Node &&
+          event.currentTarget.contains(event.relatedTarget)
+        )
+          return;
         setFocusInside(false);
         if (pressed === false) onPress(row, undefined);
       }}
-      onFocus={(event) => setFocusInside((event.target as Element).closest(TREE_ROW) === event.currentTarget)}
+      onFocus={(event) =>
+        setFocusInside((event.target as Element).closest(TREE_ROW) === event.currentTarget)
+      }
       role="treeitem"
       tabIndex={tabIndex}
     >
@@ -1158,57 +1270,103 @@ function Check({
           data-verification-check-words=""
           onClick={pointerPress}
           onKeyDown={(event: KeyboardEvent<HTMLElement>) => {
-            if (event.target !== event.currentTarget || event.altKey || event.ctrlKey || event.metaKey) return;
+            if (
+              event.target !== event.currentTarget ||
+              event.altKey ||
+              event.ctrlKey ||
+              event.metaKey
+            )
+              return;
             if (event.key !== "Enter" && event.key !== " ") return;
             event.preventDefault();
             onPress(row, !opened);
           }}
-          onMouseDown={() => { drawnAtPress.current = opened; }}
+          onMouseDown={() => {
+            drawnAtPress.current = opened;
+          }}
           // biome-ignore lint/a11y/noNoninteractiveTabindex: the words retain their keyboard facts action.
           tabIndex={0}
         >
-          <div data-node-words=""><RowText markdown={node.text} source={node.source} tabStops tree={node.tree} /></div>
+          <div data-node-words="">
+            <RowText markdown={node.text} source={node.source} tabStops tree={node.tree} />
+          </div>
         </div>
         <Attribution node={node} />
         {canonical?.childIssue === undefined ? null : (
           <p className={`mt-1 text-xs leading-5 ${pageQuietText}`} data-verification-child-check="">
-            <Link className="dispatch-inline-link font-semibold" to={canonical.childIssue.href} {...authorText}>{canonical.childIssue.issueKey}</Link>
+            <Link
+              className="dispatch-inline-link font-semibold"
+              to={canonical.childIssue.href}
+              {...authorText}
+            >
+              {canonical.childIssue.issueKey}
+            </Link>
           </p>
         )}
-        {canonical === undefined ? <AlsoUnder chips={node.alsoUnder} names={statementNames} /> :
-          canonical.otherParents.length === 0 ? null : (
-            <p className={`mt-1 text-xs leading-5 ${pageQuietText}`} data-node-parent-line="">
-              <span {...pageChrome}>{CONTROL_LABELS.also_under} </span>
-              {canonical.otherParents.map((parent, index) => <span key={parent.nodeId} {...authorText}>
-                {index === 0 ? "" : ", "}{parent.name}
-              </span>)}
-            </p>
-          )}
+        {canonical === undefined ? (
+          <AlsoUnder chips={node.alsoUnder} names={statementNames} />
+        ) : canonical.otherParents.length === 0 ? null : (
+          <p className={`mt-1 text-xs leading-5 ${pageQuietText}`} data-node-parent-line="">
+            <span {...pageChrome}>{CONTROL_LABELS.also_under} </span>
+            {canonical.otherParents.map((parent, index) => (
+              <span key={parent.nodeId} {...authorText}>
+                {index === 0 ? "" : ", "}
+                {parent.name}
+              </span>
+            ))}
+          </p>
+        )}
         {canonical === undefined ? null : <NodeMarks marks={canonical.marks} place="state-line" />}
         <Gaps node={node} />
         {check.state === undefined ? null : (
-          <p className={`mt-1 flex items-center gap-1.5 text-xs leading-5 ${checkTone(check.state)}`}>
-            <NodeGlyph className="size-3.5 shrink-0" token={GLYPH_TOKENS.states.check[check.state]} />
-            <span data-node-state={check.state} {...pageChrome}>{NODE_STATE_WORDS.check[check.state]}</span>
+          <p
+            className={`mt-1 flex items-center gap-1.5 text-xs leading-5 ${checkTone(check.state)}`}
+          >
+            <NodeGlyph
+              className="size-3.5 shrink-0"
+              token={GLYPH_TOKENS.states.check[check.state]}
+            />
+            <span data-node-state={check.state} {...pageChrome}>
+              {NODE_STATE_WORDS.check[check.state]}
+            </span>
           </p>
         )}
-        {opened ? <div className="mt-1 min-w-0" data-node-body=""><NodeFacts facts={node.facts} tabStops /></div> : null}
+        {opened ? (
+          <div className="mt-1 min-w-0" data-node-body="">
+            <NodeFacts facts={node.facts} tabStops />
+          </div>
+        ) : null}
       </div>
       {results.length === 0 ? null : (
         // biome-ignore lint/a11y/useSemanticElements: results are the check treeitem's own child rows.
         <div className={CHILD_GROUP} role="group">
-          {results.map((result) => <Result
-            key={`${row} ${result.id}`} level={level + 1} opened={opened}
-            record={check.records.get(result.id)} result={result}
-            row={`${row} ${result.id}`} stands={check.standsOn === result.id}
-            tabIndex={tabIndexFor(`${row} ${result.id}`)}
-          />)}
+          {results.map((result) => (
+            <Result
+              key={`${row} ${result.id}`}
+              level={level + 1}
+              opened={opened}
+              record={check.records.get(result.id)}
+              result={result}
+              row={`${row} ${result.id}`}
+              stands={check.standsOn === result.id}
+              tabIndex={tabIndexFor(`${row} ${result.id}`)}
+            />
+          ))}
         </div>
       )}
       {remaining <= 0 ? null : (
-        <button className={`dispatch-inline-link mt-2 self-start text-xs leading-5 ${pageQuietText}`}
-          data-verification-earlier="" onClick={moreResults} type="button" {...pageChrome}>
-          <span>{VERIFICATION_WORDS.next_results}{" · "}<span {...authorText}>{remaining}</span>{" "}{VERIFICATION_WORDS.results_left}</span>
+        <button
+          className={`dispatch-inline-link mt-2 self-start text-xs leading-5 ${pageQuietText}`}
+          data-verification-earlier=""
+          onClick={moreResults}
+          type="button"
+          {...pageChrome}
+        >
+          <span>
+            {VERIFICATION_WORDS.next_results}
+            {" · "}
+            <span {...authorText}>{remaining}</span> {VERIFICATION_WORDS.results_left}
+          </span>
         </button>
       )}
     </div>
@@ -1216,7 +1374,15 @@ function Check({
 }
 
 /** Each immutable observation is its own third-level tree row, not a latest-result column. */
-function Result({ opened, record, result, stands, row, tabIndex, level }: {
+function Result({
+  opened,
+  record,
+  result,
+  stands,
+  row,
+  tabIndex,
+  level,
+}: {
   opened: boolean;
   record: CheckResult | undefined;
   result: TreeNode;
@@ -1227,30 +1393,61 @@ function Result({ opened, record, result, stands, row, tabIndex, level }: {
 }): ReactNode {
   const [focused, setFocused] = useState(false);
   return (
-    <div aria-level={level} className="min-w-0 pb-4" data-node-id={result.id} data-node-row=""
-      data-node-type={result.type} data-result-stands={stands ? "" : undefined}
-      data-verification-result="" data-verification-row={row} role="treeitem" tabIndex={tabIndex}
+    <div
+      aria-level={level}
+      className="min-w-0 pb-4"
+      data-node-id={result.id}
+      data-node-row=""
+      data-node-type={result.type}
+      data-result-stands={stands ? "" : undefined}
+      data-verification-result=""
+      data-verification-row={row}
+      role="treeitem"
+      tabIndex={tabIndex}
       onFocus={() => setFocused(true)}
       onBlur={(event) => {
-        if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+        if (
+          event.relatedTarget instanceof Node &&
+          event.currentTarget.contains(event.relatedTarget)
+        )
+          return;
         setFocused(false);
-      }}>
+      }}
+    >
       <div className={`text-sm leading-6 break-words ${pageWordsText}`} data-node-words="">
         <RowText markdown={result.text} tabStops tree={result.tree} />
       </div>
       <Attribution node={result} />
-      <div className={`mt-1 text-xs leading-5 break-words ${pageQuietText}`} data-verification-result-context="">
+      <div
+        className={`mt-1 text-xs leading-5 break-words ${pageQuietText}`}
+        data-verification-result-context=""
+      >
         {record === undefined ? null : (
           <>
-            <span {...pageChrome}>{record.retracted === undefined ? RESULT_VERDICT_WORDS[record.verdict as keyof typeof RESULT_VERDICT_WORDS] : NODE_STATE_WORDS.check.retracted}</span>
-            {record.commit_sha === "" ? null : <>{" · "}<code {...authorText}>{record.commit_sha}</code></>}
+            <span {...pageChrome}>
+              {record.retracted === undefined
+                ? RESULT_VERDICT_WORDS[record.verdict as keyof typeof RESULT_VERDICT_WORDS]
+                : NODE_STATE_WORDS.check.retracted}
+            </span>
+            {record.commit_sha === "" ? null : (
+              <>
+                {" · "}
+                <code {...authorText}>{record.commit_sha}</code>
+              </>
+            )}
             {(record.not_counted ?? "") === "" ? null : <p {...authorText}>{record.not_counted}</p>}
-            {record.retracted === undefined ? null : <p {...authorText}>{record.retracted.reason}</p>}
+            {record.retracted === undefined ? null : (
+              <p {...authorText}>{record.retracted.reason}</p>
+            )}
           </>
         )}
         {stands ? <p {...pageChrome}>{VERIFICATION_WORDS.stands}</p> : null}
       </div>
-      {opened || focused ? <div className={RESULT_FACTS} data-node-body=""><NodeFacts facts={result.facts} tabStops /></div> : null}
+      {opened || focused ? (
+        <div className={RESULT_FACTS} data-node-body="">
+          <NodeFacts facts={result.facts} tabStops />
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -1259,12 +1456,24 @@ function Result({ opened, record, result, stands, row, tabIndex, level }: {
 function Attribution({ node }: { node: TreeNode }): ReactNode {
   const kind = isOutlineKind(node.type) ? neutralKindMark(node.type) : neutralKindMark("block");
   return (
-    <p className={`mt-0.5 flex flex-wrap items-center gap-x-2 text-xs leading-5 ${pageQuietText}`} data-node-attribution="">
-      <span className={`inline-flex items-center gap-1 ${kind.className}`} data-node-kind="" {...pageChrome}>
-        <NodeGlyph className="size-3 shrink-0" token={kind.glyph} />{kind.word}
+    <p
+      className={`mt-0.5 flex flex-wrap items-center gap-x-2 text-xs leading-5 ${pageQuietText}`}
+      data-node-attribution=""
+    >
+      <span
+        className={`inline-flex items-center gap-1 ${kind.className}`}
+        data-node-kind=""
+        {...pageChrome}
+      >
+        <NodeGlyph className="size-3 shrink-0" token={kind.glyph} />
+        {kind.word}
       </span>
       <Author actor={node.author} />
-      {node.at === undefined ? null : <span data-node-time="" {...authorText}>{shortDay(node.at)}</span>}
+      {node.at === undefined ? null : (
+        <span data-node-time="" {...authorText}>
+          {shortDay(node.at)}
+        </span>
+      )}
     </p>
   );
 }

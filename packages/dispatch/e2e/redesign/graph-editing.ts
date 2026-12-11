@@ -30,8 +30,15 @@ import type {
 } from "./scenario-types";
 
 const ACTIONS = [
-  "New node below", "New node under", "Retype", "Indent", "Outdent",
-  "Move up", "Move down", "Delete", "Lens",
+  "New node below",
+  "New node under",
+  "Retype",
+  "Indent",
+  "Outdent",
+  "Move up",
+  "Move down",
+  "Delete",
+  "Lens",
 ] as const;
 
 function menu(page: Page): Locator {
@@ -101,8 +108,8 @@ async function confirm(page: Page, source: ScenarioSource) {
 
 function placement(request: Request): unknown {
   const body: unknown = request.postData() === null ? {} : request.postDataJSON();
-  const value = typeof body === "object" && body !== null
-    ? Reflect.get(body, "placement_seq") : undefined;
+  const value =
+    typeof body === "object" && body !== null ? Reflect.get(body, "placement_seq") : undefined;
   return request.headers()["if-match"] ?? value;
 }
 
@@ -124,14 +131,16 @@ async function treeMatches(
   }
   for (const node of stored.filter((entry) => entry.state !== "gone")) {
     if (drawn.includes(node.id)) {
-      await expect.poll(() => parentOf(page, node.id)).toBe(
-        node.parent?.kind === "issue" ? null : node.parent?.id ?? null
-      );
+      await expect
+        .poll(() => parentOf(page, node.id))
+        .toBe(node.parent?.kind === "issue" ? null : (node.parent?.id ?? null));
     }
   }
   for (const id of drawn) {
-    expect(stored.some((node) => node.id === id && node.state !== "gone"), `${id} is stored`)
-      .toBe(true);
+    expect(
+      stored.some((node) => node.id === id && node.state !== "gone"),
+      `${id} is stored`
+    ).toBe(true);
   }
 }
 
@@ -157,8 +166,11 @@ export const ge02: Scenario = async (page, source) => {
   const { graph } = await native(page, source);
   await openMenu(page, graph.prose.id);
   for (const [key, label] of [
-    ["Home", "New node below"], ["ArrowDown", "New node under"],
-    ["ArrowUp", "New node below"], ["End", "Lens"], ["Home", "New node below"],
+    ["Home", "New node below"],
+    ["ArrowDown", "New node under"],
+    ["ArrowUp", "New node below"],
+    ["End", "Lens"],
+    ["Home", "New node below"],
   ] as const) {
     await page.keyboard.press(key);
     await expect(item(page, label)).toBeFocused();
@@ -185,8 +197,11 @@ export const ge03: Scenario = async (page, source) => {
   await openView(page, fixture, "graph");
   const statement = fixture.statements[0];
   if (!statement) throw new Error("document menu fixture has no statement");
-  const writes = watchRequests(page, (request, url) =>
-    !["GET", "HEAD"].includes(request.method()) && /\/(nodes|operations|edits)(\/|$)/.test(url.pathname)
+  const writes = watchRequests(
+    page,
+    (request, url) =>
+      !["GET", "HEAD"].includes(request.method()) &&
+      /\/(nodes|operations|edits)(\/|$)/.test(url.pathname)
   );
   await openMenu(page, statement.id);
   await expect(menu(page).getByRole("menuitem")).toHaveText(["Lens"]);
@@ -197,8 +212,9 @@ export const ge03: Scenario = async (page, source) => {
   const { graph } = await native(page, source);
   await openMenu(page, graph.target.id);
   const labels = await menu(page).getByRole("menuitem").allTextContents();
-  expect(labels.map((label) => label.replace(/\s+/g, " ").trim()))
-    .toEqual(ACTIONS.map((name) => name === "Delete" ? expect.stringMatching(/^Delete/) : name));
+  expect(labels.map((label) => label.replace(/\s+/g, " ").trim())).toEqual(
+    ACTIONS.map((name) => (name === "Delete" ? expect.stringMatching(/^Delete/) : name))
+  );
 };
 
 export const ge04: Scenario = async (page, source) => {
@@ -214,7 +230,9 @@ export const ge04: Scenario = async (page, source) => {
       expect((box?.x ?? Infinity) + (box?.width ?? 0)).toBeLessThanOrEqual(width + 1);
       expect(await panel.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
     }
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      width
+    );
     await page.keyboard.press("Escape");
     await page.keyboard.press("Escape");
   }
@@ -222,8 +240,11 @@ export const ge04: Scenario = async (page, source) => {
 
 export const ge05: Scenario = async (page, source) => {
   const { graph } = await native(page, source);
-  const writes = watchRequests(page, (request, url) =>
-    !["GET", "HEAD"].includes(request.method()) && /\/(nodes|operations|edits)(\/|$)/.test(url.pathname)
+  const writes = watchRequests(
+    page,
+    (request, url) =>
+      !["GET", "HEAD"].includes(request.method()) &&
+      /\/(nodes|operations|edits)(\/|$)/.test(url.pathname)
   );
   for (const node of graph.menuNodes) {
     await openMenu(page, node.id);
@@ -242,7 +263,9 @@ export const ge05: Scenario = async (page, source) => {
     }
     await page.keyboard.press("Escape");
   }
-  expect(graph.menuNodes.some((node) => node.author !== graph.target.author && !node.reason)).toBe(true);
+  expect(graph.menuNodes.some((node) => node.author !== graph.target.author && !node.reason)).toBe(
+    true
+  );
   expect(graph.menuNodes.some((node) => node.reason === "edited on its own issue")).toBe(true);
   expect(writes).toHaveLength(0);
 };
@@ -256,9 +279,11 @@ export const ge06: Scenario = async (page, source) => {
     } else {
       await expect(item(page, "New node under")).toHaveAttribute("aria-disabled", "true");
     }
-    const below = ["criterion", "requirement", "check", "plan_task", "block"].includes(node.kind)
-      && node.reason === undefined;
-    if (below) await expect(item(page, "New node below")).not.toHaveAttribute("aria-disabled", "true");
+    const below =
+      ["criterion", "requirement", "check", "plan_task", "block"].includes(node.kind) &&
+      node.reason === undefined;
+    if (below)
+      await expect(item(page, "New node below")).not.toHaveAttribute("aria-disabled", "true");
     else await expect(item(page, "New node below")).toHaveAttribute("aria-disabled", "true");
     await page.keyboard.press("Escape");
   }
@@ -315,8 +340,11 @@ export const ge08EmptyCancel: Scenario = async (page, source) => {
 
 export const ge08FirstCharacter: Scenario = async (page, source) => {
   const { graph } = await native(page, source);
-  const writes = watchRequests(page, (request, url) =>
-    !["GET", "HEAD"].includes(request.method()) && /\/(nodes|operations|edits)(\/|$)/.test(url.pathname)
+  const writes = watchRequests(
+    page,
+    (request, url) =>
+      !["GET", "HEAD"].includes(request.method()) &&
+      /\/(nodes|operations|edits)(\/|$)/.test(url.pathname)
   );
   for (const action of ["New node under", "New node below", "Enter at end"]) {
     const before = await nodes(source, graph);
@@ -341,13 +369,17 @@ export const ge08FirstCharacter: Scenario = async (page, source) => {
       const after = await nodes(source, graph);
       const created = after.find((node) => !before.some((old) => old.id === node.id));
       if (!created) throw new Error("atomic create made no node");
-      const parent = action === "New node under" ? graph.target.id
-        : before.find((node) => node.id === graph.target.id)?.parent?.id;
+      const parent =
+        action === "New node under"
+          ? graph.target.id
+          : before.find((node) => node.id === graph.target.id)?.parent?.id;
       expect(created.parent?.id).toBe(parent);
       const siblings = after.filter((node) => node.parent?.id === parent);
       if (action === "New node under") expect(siblings[0]?.id).toBe(created.id);
-      else expect(siblings[siblings.findIndex((node) => node.id === graph.target.id) + 1]?.id)
-        .toBe(created.id);
+      else
+        expect(siblings[siblings.findIndex((node) => node.id === graph.target.id) + 1]?.id).toBe(
+          created.id
+        );
       expect(created.author.map((author) => author.id)).toContain("alice");
       expect(created.text).toContain("A");
       await expect(row(page, created.id)).toBeVisible();
@@ -405,8 +437,11 @@ export const ge09: Scenario = async (page, source) => {
       continue;
     }
     await press(source, control);
-    await expect.poll(async () => (await nodes(source, graph))
-      .find((node) => node.id === entry.node.id)?.supertag).toBe(entry.kind);
+    await expect
+      .poll(
+        async () => (await nodes(source, graph)).find((node) => node.id === entry.node.id)?.supertag
+      )
+      .toBe(entry.kind);
     const after = await nodes(source, graph);
     expect(after.map((node) => node.id).sort()).toEqual(before.map((node) => node.id).sort());
     const changed = after.find((node) => node.id === entry.node.id);
@@ -464,8 +499,9 @@ export const ge12First: Scenario = async (page, source) => {
     held.release();
     await expect.poll(() => parentOf(page, graph.target.id)).toBe(graph.parent.id);
     await expect(row(page, graph.parent.id)).toHaveAttribute("aria-expanded", "true");
-    expect((await nodes(source, graph)).find((node) => node.id === graph.target.id)?.parent?.id)
-      .toBe(graph.parent.id);
+    expect(
+      (await nodes(source, graph)).find((node) => node.id === graph.target.id)?.parent?.id
+    ).toBe(graph.parent.id);
   } finally {
     await held.dispose();
   }
@@ -484,14 +520,18 @@ export const ge13: Scenario = async (page, source) => {
     await row(page, graph.target.id).press("Alt+Shift+ArrowDown");
     await held.arrived;
     held.release();
-    await expect(row(page, graph.target.id).getByRole("button", { name: "Retry", exact: true }))
-      .toBeVisible();
+    await expect(
+      row(page, graph.target.id).getByRole("button", { name: "Retry", exact: true })
+    ).toBeVisible();
     await prepare(source, graph.preparations.changedPlacement);
     expect(await readProperty(source, graph.placement)).not.toEqual(original);
     fail = false;
     await page.reload();
     const answered = page.waitForResponse((response) => matches(response.request(), graph.move));
-    await press(source, row(page, graph.target.id).getByRole("button", { name: "Retry", exact: true }));
+    await press(
+      source,
+      row(page, graph.target.id).getByRole("button", { name: "Retry", exact: true })
+    );
     const response = await answered;
     await precondition(response.request(), original);
     expect(response.status()).toBe(412);
@@ -512,7 +552,7 @@ async function moves(page: Page, source: ScenarioSource, mode: "ordered" | "adva
   const answers: { status: number; placement_seq: number }[] = [];
   const held = await holdRequest(page, `**${graph.move.path}`, graph.move.method, async (route) => {
     const response = await route.fetch();
-    const body = await response.json() as { placement_seq: number };
+    const body = (await response.json()) as { placement_seq: number };
     const index = answers.length;
     answers.push({ status: response.status(), placement_seq: body.placement_seq });
     await acknowledgments[index]?.promise;
@@ -529,7 +569,9 @@ async function moves(page: Page, source: ScenarioSource, mode: "ordered" | "adva
     if (mode === "refuse") await prepare(source, graph.preparations.changedPlacement);
     held.release();
     await expect.poll(() => answers.length).toBe(1);
-    expect(held.requests, "no queued request starts before the first acknowledgment").toHaveLength(1);
+    expect(held.requests, "no queued request starts before the first acknowledgment").toHaveLength(
+      1
+    );
     if (mode === "refuse") {
       expect(answers[0]?.status).toBe(412);
       acknowledgments[0]?.resolve();
@@ -546,8 +588,9 @@ async function moves(page: Page, source: ScenarioSource, mode: "ordered" | "adva
         expect(answer.status).toBeLessThan(300);
         if (index > 0) await precondition(request, answers[index - 1]?.placement_seq);
         const stored = await nodes(source, graph);
-        expect(stored.findIndex((node) => node.id === graph.target.id))
-          .toBe(oldIndex + (index === 2 ? 1 : index + 1));
+        expect(stored.findIndex((node) => node.id === graph.target.id)).toBe(
+          oldIndex + (index === 2 ? 1 : index + 1)
+        );
         expect(held.requests).toHaveLength(index + 1);
         acknowledgments[index]?.resolve();
       }
@@ -569,8 +612,9 @@ export const ge12: Scenario = ge12First;
 
 export const ge15OpenAndCount: Scenario = async (page, source) => {
   const { graph } = await native(page, source);
-  const reads = watchRequests(page, (request, url) =>
-    request.method() === "GET" && url.pathname.startsWith("/api/")
+  const reads = watchRequests(
+    page,
+    (request, url) => request.method() === "GET" && url.pathname.startsWith("/api/")
   );
   const held = await holdRequest(page, `**${graph.dryRun.path}`, graph.dryRun.method);
   try {
@@ -583,9 +627,11 @@ export const ge15OpenAndCount: Scenario = async (page, source) => {
     held.release();
     const response = await answered;
     expect(response.ok()).toBe(true);
-    const answer = await response.json() as { count: number };
+    const answer = (await response.json()) as { count: number };
     expect(answer.count).toBeGreaterThan(0);
-    await expect(menu(page).getByRole("menuitem", { name: /^Delete/ })).toContainText(String(answer.count));
+    await expect(menu(page).getByRole("menuitem", { name: /^Delete/ })).toContainText(
+      String(answer.count)
+    );
     for (const key of ["ArrowUp", "ArrowDown", "Home", "End"]) await page.keyboard.press(key);
     expect(held.requests).toHaveLength(1);
   } finally {
@@ -605,7 +651,11 @@ export const ge15: Scenario = async (page, source) => {
   await expect(control).toContainText(/result/i);
 };
 
-async function deleteRace(page: Page, source: ScenarioSource, kind: "count" | "placement" | "result" | "container") {
+async function deleteRace(
+  page: Page,
+  source: ScenarioSource,
+  kind: "count" | "placement" | "result" | "container"
+) {
   const { graph } = await native(page, source);
   const counted = await source.request<{ count: number }>(graph.dryRun.method, graph.dryRun.path);
   await openMenu(page, graph.target.id);
@@ -615,9 +665,16 @@ async function deleteRace(page: Page, source: ScenarioSource, kind: "count" | "p
   const dialog = page.getByRole("dialog");
   await expect(dialog).toContainText(/\d/);
   const oldCount = await dialog.innerText();
-  await prepare(source, kind === "count" ? [graph.preparations.changedCount]
-    : kind === "placement" ? graph.preparations.changedPlacement
-      : kind === "result" ? [graph.preparations.addResult] : [graph.preparations.emptyContainer]);
+  await prepare(
+    source,
+    kind === "count"
+      ? [graph.preparations.changedCount]
+      : kind === "placement"
+        ? graph.preparations.changedPlacement
+        : kind === "result"
+          ? [graph.preparations.addResult]
+          : [graph.preparations.emptyContainer]
+  );
   if (kind === "count" || kind === "placement") {
     const current = await source.request<{ count: number }>(graph.dryRun.method, graph.dryRun.path);
     if (kind === "placement") expect(current.count).toBe(counted.count);
@@ -630,7 +687,7 @@ async function deleteRace(page: Page, source: ScenarioSource, kind: "count" | "p
   await confirm(page, source);
   const response = await answered;
   expect(response.ok()).toBe(false);
-  const answer = await response.json() as { code: string; count?: number; error: string };
+  const answer = (await response.json()) as { code: string; count?: number; error: string };
   expect(await state(source, graph)).toEqual(before);
   if (kind === "count") {
     await expect(dialog).toBeVisible();
@@ -647,17 +704,19 @@ async function deleteRace(page: Page, source: ScenarioSource, kind: "count" | "p
     if (kind === "placement") expect(response.status()).toBe(412);
     if (kind === "container") {
       expect(answer.code).toBe("CONTAINER_WOULD_EMPTY");
-      await expect(root(page).getByRole("link", { name: graph.container.words, exact: true }))
-        .toHaveAttribute("href", graph.container.href);
+      await expect(
+        root(page).getByRole("link", { name: graph.container.words, exact: true })
+      ).toHaveAttribute("href", graph.container.href);
     }
     await expect(row(page, graph.target.id)).toContainText(answer.error);
     await expect(row(page, graph.target.id)).toBeFocused();
     await treeMatches(page, source, graph, beforeDrawn);
   }
-};
+}
 
 export const ge16ChangedCount: Scenario = (page, source) => deleteRace(page, source, "count");
-export const ge17SameCountNewRevision: Scenario = (page, source) => deleteRace(page, source, "placement");
+export const ge17SameCountNewRevision: Scenario = (page, source) =>
+  deleteRace(page, source, "placement");
 export const ge20ResultHolder: Scenario = (page, source) => deleteRace(page, source, "result");
 export const ge20Container: Scenario = (page, source) => deleteRace(page, source, "container");
 export const ge16: Scenario = ge16ChangedCount;
@@ -670,14 +729,18 @@ export const ge18: Scenario = async (page, source) => {
   await pick(page, source, graph.target.id, "Delete");
   await confirm(page, source);
   await expect(row(page, graph.target.id)).toHaveCount(0);
-  expect((await nodes(source, graph)).find((node) => node.id === graph.target.id)?.state).toBe("gone");
+  expect((await nodes(source, graph)).find((node) => node.id === graph.target.id)?.state).toBe(
+    "gone"
+  );
   const nearest = before[at + 1] ?? before[at - 1];
   if (!nearest) throw new Error("delete fixture has no neighboring row");
   await onScreen(page, row(page, nearest));
-  for (const node of graph.retained) await expect(row(page, node.id).first()).toContainText(node.words);
+  for (const node of graph.retained)
+    await expect(row(page, node.id).first()).toContainText(node.words);
   const fixture = await source.load("native");
-  await expect(page.locator(`[data-margin-item=${JSON.stringify(fixture.anchored.id)}]`))
-    .toContainText(fixture.anchored.quote);
+  await expect(
+    page.locator(`[data-margin-item=${JSON.stringify(fixture.anchored.id)}]`)
+  ).toContainText(fixture.anchored.quote);
 };
 
 export const ge19: Scenario = async (page, source) => {
@@ -716,7 +779,9 @@ export const ge19: Scenario = async (page, source) => {
     expect(JSON.stringify(hidden)).not.toContain("last_held");
     await other.goto(graph.history.hiddenHref);
     await expect(root(other)).not.toContainText(graph.history.hiddenNode.words);
-    await expect(root(other).getByRole("link", { name: graph.history.hiddenNode.words })).toHaveCount(0);
+    await expect(
+      root(other).getByRole("link", { name: graph.history.hiddenNode.words })
+    ).toHaveCount(0);
   } finally {
     await context.close();
   }
@@ -729,7 +794,8 @@ export const ge20: Scenario = async (page, source) => {
   const sentences: string[] = [];
   const unknown = await holdRequest(page, `**${graph.move.path}`, graph.move.method, (route) =>
     route.fulfill({
-      status: 400, contentType: "application/json",
+      status: 400,
+      contentType: "application/json",
       body: JSON.stringify({ code: "UNRECOGNIZED_OPERATION", error: "Synthetic unknown refusal." }),
     })
   );
@@ -739,8 +805,9 @@ export const ge20: Scenario = async (page, source) => {
     await unknown.arrived;
     unknown.release();
     await expect(row(page, graph.target.id)).toContainText(/not made.*UNRECOGNIZED_OPERATION/i);
-    await expect(row(page, graph.target.id).getByRole("button", { name: "Retry", exact: true }))
-      .toBeVisible();
+    await expect(
+      row(page, graph.target.id).getByRole("button", { name: "Retry", exact: true })
+    ).toBeVisible();
     expect(await state(source, graph)).toEqual(before);
     await source.record("injected-unknown-structural-refusal", { code: "UNRECOGNIZED_OPERATION" });
   } finally {
@@ -785,7 +852,7 @@ export const ge21FirstWriteRefused: Scenario = async (page, source) => {
     held.release();
     const response = await answered;
     expect(response.ok()).toBe(false);
-    const answer = await response.json() as { error: string };
+    const answer = (await response.json()) as { error: string };
     await expect(editor).toContainText("Aspen refused create words.");
     await expect(editor.locator("xpath=..")).toContainText(answer.error);
     expect(await state(source, graph)).toEqual(before);
@@ -797,16 +864,19 @@ export const ge21FirstWriteRefused: Scenario = async (page, source) => {
 export const ge21: Scenario = async (page, source) => {
   const { fixture, graph } = await native(page, source);
   expect(graph.refusedMoves.some((entry) => entry.status === 412)).toBe(true);
-  expect(graph.refusedMoves.some((entry) => entry.status === 404 || entry.code === "NODE_GONE"))
-    .toBe(true);
+  expect(
+    graph.refusedMoves.some((entry) => entry.status === 404 || entry.code === "NODE_GONE")
+  ).toBe(true);
   for (const entry of graph.refusedMoves) {
     const held = await holdRequest(page, `**${entry.endpoint.path}`, entry.endpoint.method);
     try {
       await pick(page, source, entry.node.id, "Move down");
       const request = await held.arrived;
       await prepare(source, entry.prepare);
-      const reads = watchRequests(page, (sent, url) => sent.method() === "GET" &&
-        url.pathname.endsWith(`/issues/${fixture.key}/tree`)
+      const reads = watchRequests(
+        page,
+        (sent, url) =>
+          sent.method() === "GET" && url.pathname.endsWith(`/issues/${fixture.key}/tree`)
       );
       const answered = page.waitForResponse((response) => response.request() === request);
       held.release();
@@ -831,10 +901,15 @@ export const ge22DryRunFailed: Scenario = async (page, source) => {
   const { graph } = await native(page, source);
   requireIsolatedStack(source);
   let fail = true;
-  const held = await holdRequest(page, `**${graph.dryRun.path}`, graph.dryRun.method, async (route) => {
-    if (fail) await route.abort("failed");
-    else await route.continue();
-  });
+  const held = await holdRequest(
+    page,
+    `**${graph.dryRun.path}`,
+    graph.dryRun.method,
+    async (route) => {
+      if (fail) await route.abort("failed");
+      else await route.continue();
+    }
+  );
   try {
     await openMenu(page, graph.target.id);
     await held.arrived;
@@ -857,17 +932,27 @@ export const ge22: Scenario = ge22DryRunFailed;
 
 export const ge23: Scenario = async (page, source) => {
   const { fixture, graph } = await native(page, source);
-  expect(graph.versioned.map((entry) => entry.node.kind).sort())
-    .toEqual(["check", "criterion", "plan_task", "requirement"]);
-  const more = root(page).getByRole("button", { name: /(?:next 50|50 more).*?(?:left|remain)/i }).first();
+  expect(graph.versioned.map((entry) => entry.node.kind).sort()).toEqual([
+    "check",
+    "criterion",
+    "plan_task",
+    "requirement",
+  ]);
+  const more = root(page)
+    .getByRole("button", { name: /(?:next 50|50 more).*?(?:left|remain)/i })
+    .first();
   await expect(more).toBeVisible();
   await press(source, more);
   const loaded = await drawnIds(page);
-  const reads = watchRequests(page, (request, url) => request.method() === "GET" &&
-    url.pathname.endsWith(`/issues/${fixture.key}/tree`)
+  const reads = watchRequests(
+    page,
+    (request, url) =>
+      request.method() === "GET" && url.pathname.endsWith(`/issues/${fixture.key}/tree`)
   );
   let navigations = 0;
-  page.on("framenavigated", (frame) => { if (frame === page.mainFrame()) navigations += 1; });
+  page.on("framenavigated", (frame) => {
+    if (frame === page.mainFrame()) navigations += 1;
+  });
   for (const entry of graph.versioned) {
     const before = await readProperty(source, entry.version);
     const readCount = reads.length;
@@ -875,8 +960,9 @@ export const ge23: Scenario = async (page, source) => {
     await expect.poll(() => readProperty(source, entry.version)).not.toEqual(before);
     await expect.poll(() => reads.length).toBeGreaterThanOrEqual(readCount + 2);
     await treeMatches(page, source, graph, loaded);
-    await expect(root(page).getByRole("button", { name: /approval|approve/i }))
-      .toContainText(/changed since/i);
+    await expect(root(page).getByRole("button", { name: /approval|approve/i })).toContainText(
+      /changed since/i
+    );
     expect(JSON.stringify(await readProperty(source, entry.approval))).toMatch(/changed/i);
   }
   expect(navigations).toBe(0);
@@ -884,8 +970,9 @@ export const ge23: Scenario = async (page, source) => {
 
 export const ge24: Scenario = async (page, source) => {
   const { graph } = await native(page, source);
-  const reads = watchRequests(page, (request, url) => request.method() === "GET" &&
-    url.pathname.startsWith("/api/")
+  const reads = watchRequests(
+    page,
+    (request, url) => request.method() === "GET" && url.pathname.startsWith("/api/")
   );
   await openMenu(page, graph.foreign.id);
   expect(reads).toHaveLength(0);
@@ -912,11 +999,14 @@ export const ge25DryRunAnswer: Scenario = async (page, source) => {
     held.release();
     const response = await answered;
     expect(response.ok()).toBe(true);
-    const answer = await response.json() as { count: number; placement_seq: number };
+    const answer = (await response.json()) as { count: number; placement_seq: number };
     expect(answer.count).toBeGreaterThan(50);
-    await press(source, menu(page).getByRole("menuitem", {
-      name: new RegExp(`^Delete.*${answer.count}`),
-    }));
+    await press(
+      source,
+      menu(page).getByRole("menuitem", {
+        name: new RegExp(`^Delete.*${answer.count}`),
+      })
+    );
     await expect(page.getByRole("dialog")).toContainText(String(answer.count));
     await confirm(page, source);
     await expect.poll(() => writes.length).toBe(1);
@@ -924,8 +1014,11 @@ export const ge25DryRunAnswer: Scenario = async (page, source) => {
     if (!write) throw new Error("confirmed delete sent no operation");
     expect(write.postDataJSON().expected_count).toBe(answer.count);
     await precondition(write, answer.placement_seq);
-    await expect.poll(async () => (await nodes(source, graph))
-      .find((node) => node.id === graph.paged.id)?.state).toBe("gone");
+    await expect
+      .poll(
+        async () => (await nodes(source, graph)).find((node) => node.id === graph.paged.id)?.state
+      )
+      .toBe("gone");
     await expect(row(page, graph.paged.id)).toHaveCount(0);
   } finally {
     await held.dispose();
@@ -938,7 +1031,11 @@ const PENDING = "pending capability row 2; node-mode owner/editor also requires 
 export const graphEditingCases: readonly ScenarioCase[] = [
   { id: "GE-01", run: ge01, base: PENDING },
   { id: "GE-02", run: ge02, base: PENDING },
-  { id: "GE-03", run: ge03, base: "document-mode D5 menu asserts Lens alone at base; native order pending rows 2 and 3" },
+  {
+    id: "GE-03",
+    run: ge03,
+    base: "document-mode D5 menu asserts Lens alone at base; native order pending rows 2 and 3",
+  },
   { id: "GE-04", run: ge04, base: PENDING },
   { id: "GE-05", run: ge05, base: PENDING },
   { id: "GE-06", run: ge06, base: PENDING },
@@ -954,20 +1051,45 @@ export const graphEditingCases: readonly ScenarioCase[] = [
   { id: "GE-13", run: ge13, base: PENDING },
   { id: "GE-14", run: ge14, base: PENDING },
   { id: "GE-14", state: "graph-move/ordered-queue", run: ge14OrderedQueue, base: PENDING },
-  { id: "GE-14", state: "graph-move/refusal-drops-queue", run: ge14RefusalDropsQueue, base: PENDING },
+  {
+    id: "GE-14",
+    state: "graph-move/refusal-drops-queue",
+    run: ge14RefusalDropsQueue,
+    base: PENDING,
+  },
   { id: "GE-15", run: ge15, base: PENDING },
   { id: "GE-15", state: "graph-menu/open-and-count", run: ge15OpenAndCount, base: PENDING },
   { id: "GE-16", run: ge16, base: PENDING },
   { id: "GE-16", state: "graph-delete/changed-count", run: ge16ChangedCount, base: PENDING },
   { id: "GE-17", run: ge17, base: PENDING },
-  { id: "GE-17", state: "graph-delete/same-count-new-revision", run: ge17SameCountNewRevision, base: PENDING },
+  {
+    id: "GE-17",
+    state: "graph-delete/same-count-new-revision",
+    run: ge17SameCountNewRevision,
+    base: PENDING,
+  },
   { id: "GE-18", run: ge18, base: PENDING },
   { id: "GE-19", run: ge19, base: PENDING },
   { id: "GE-20", run: ge20, base: PENDING },
-  { id: "GE-20", state: "graph-delete/protected-subtree, result holder", run: ge20ResultHolder, base: PENDING },
-  { id: "GE-20", state: "graph-delete/protected-subtree, container", run: ge20Container, base: PENDING },
+  {
+    id: "GE-20",
+    state: "graph-delete/protected-subtree, result holder",
+    run: ge20ResultHolder,
+    base: PENDING,
+  },
+  {
+    id: "GE-20",
+    state: "graph-delete/protected-subtree, container",
+    run: ge20Container,
+    base: PENDING,
+  },
   { id: "GE-21", run: ge21, base: PENDING },
-  { id: "GE-21", state: "graph-create/first-write-refused", run: ge21FirstWriteRefused, base: PENDING },
+  {
+    id: "GE-21",
+    state: "graph-create/first-write-refused",
+    run: ge21FirstWriteRefused,
+    base: PENDING,
+  },
   { id: "GE-22", run: ge22, base: PENDING },
   { id: "GE-22", state: "graph-delete/dry-run-failed", run: ge22DryRunFailed, base: PENDING },
   { id: "GE-23", run: ge23, base: PENDING },

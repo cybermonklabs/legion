@@ -11,14 +11,21 @@ import type { OutlineNode, OutlinePlacement, OutlineSource } from "./outline-sou
  * stands in its own view and in Graph.
  */
 const TOP_KINDS: Readonly<Partial<Record<OutlineKind, true>>> = {
-  ask: true, comment: true, decision: true, issue: true, message: true,
+  ask: true,
+  comment: true,
+  decision: true,
+  issue: true,
+  message: true,
 };
 
 /** Kinds that are no Conversation row anywhere: results and plan tasks stand in Verification,
  *  Plan and Graph (C09), and a constraint is one of Graph's top rows and a line on the
  *  statements it binds (C02). */
 const NOT_DRAWN: Readonly<Partial<Record<OutlineKind, true>>> = {
-  check_result: true, constraint: true, plan_task: true, result: true,
+  check_result: true,
+  constraint: true,
+  plan_task: true,
+  result: true,
 };
 
 /** One placement Conversation draws: a stored node under the drawn row its read returned as its
