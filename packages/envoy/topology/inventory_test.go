@@ -359,8 +359,9 @@ func ownerFaults(files map[string]*ast.File) (faults []string, counts map[string
 }
 
 // Each row sits in its owner's file, rows_<owner key in lower case>.go, with that key as its
-// Owner, and every row of the table is one such literal. The control moves one row's owner, and
-// the check names its file.
+// Owner, and every row of the table, and each fixed declaration its owner keeps outside the table
+// until it supplies the store's capacity (MailboxFixedSettings, TransfersFixedSettings), is one
+// such literal. The control moves one row's owner, and the check names its file.
 func TestEachRowSitsInItsOwnersFile(t *testing.T) {
 	t.Parallel()
 	files := map[string]*ast.File{}
@@ -384,7 +385,7 @@ func TestEachRowSitsInItsOwnersFile(t *testing.T) {
 		t.Fatalf("rows outside their owners' files: %v", faults)
 	}
 	declared := map[string]int{}
-	for _, store := range topology.Declared() {
+	for _, store := range append(topology.Declared(), topology.MailboxFixedSettings(), topology.TransfersFixedSettings()) {
 		declared[store.Owner]++
 	}
 	if len(declared) != len(counts) {
@@ -392,7 +393,7 @@ func TestEachRowSitsInItsOwnersFile(t *testing.T) {
 	}
 	for owner, n := range declared {
 		if counts[owner] != n {
-			t.Errorf("the table holds %d rows of %s, its file %d literals", n, owner, counts[owner])
+			t.Errorf("the table and the fixed declarations hold %d rows of %s, its file %d literals", n, owner, counts[owner])
 		}
 	}
 
