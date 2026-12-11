@@ -229,8 +229,6 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [lib/row-waits.ts](docs/lib/row-waits.md)
 
-## [lib/arg-max-force.sh](docs/lib/arg-max-force.md)
-
 ## [lib/proc-root.ts](docs/lib/proc-root.md)
 
 ## [lib/process-tree.sh](docs/lib/process-tree.md)
