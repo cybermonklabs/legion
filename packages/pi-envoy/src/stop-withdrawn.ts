@@ -14,8 +14,10 @@ export interface StopWithdrawn {
 }
 
 /** Whether the session holds another attempt of the message `messageId` than the attempts a Stop
- *  withdrew of it (`withdrawn`), by a record of the session's other than a tagged user row: one
- *  the session wrote, whose outcome Dispatch holds, or that the plugin holds for the host. */
+ *  withdrew of it (`withdrawn`), by a record of the session's other than a tagged user row: a take
+ *  it recorded of the message, which names no attempt but is never recorded for an attempt a Stop
+ *  withdrew, or a receipt of an attempt the session wrote, whose outcome Dispatch holds, or that
+ *  the plugin holds for the host. */
 export type OtherAttemptHeld = (messageId: string, withdrawn: ReadonlySet<number>) => boolean;
 
 /** The attempts `data` names beside `messageIds`, one positive integer per id, or undefined for an
@@ -39,9 +41,10 @@ function withdrawnAttempts(data: object, messageIds: readonly string[]): number[
  *  A Stop's entry (`STOP_WITHDRAWN_ENTRY`) names the attempt of each message it withdrew, and a
  *  Stop never withdraws an attempt the host wrote. So such a message stays listed where another
  *  attempt of it reached the session: the branch holds a tagged user row of the message, before
- *  the entry or after it, or `otherAttemptHeld` says so. An entry with no attempts, which a plugin
- *  before this one wrote, keeps its message out until a tagged user row of it comes after the
- *  entry, as that release read it.
+ *  the entry or after it, or `otherAttemptHeld` says so, from a take the session recorded of the
+ *  message or another attempt's receipts. An entry with no attempts, which a plugin before this
+ *  one wrote, keeps its message out until a tagged user row of it comes after the entry, as that
+ *  release read it.
  *
  *  The branch is the durable source, so this set belongs to one decision, never the process. */
 export function withdrawnMessages(

@@ -32,7 +32,7 @@ import {
 } from "./dispatch-command-receipts";
 import { NATIVE_WRITE_RECEIPT_ENTRY, parseNativeWriteReceipt } from "./native-write-receipts";
 import { withdrawnMessages } from "./stop-withdrawn";
-import { newInputMessages, type SessionTakes } from "./untaken-messages";
+import { newInputMessages, type SessionTakes, takeEntryMessages } from "./untaken-messages";
 
 /** The first line of Oh My Pi's side-turn notice (`side-channel-no-tools.md`): the `developer`
  *  message `AgentSession.runEphemeralTurn` puts after the conversation, before the side prompt. */
@@ -526,7 +526,9 @@ function withoutPlacedLists(
  *  native receipt says: Pi never handed that command to the host, so nothing cancelled the
  *  receipt its accept saved `accepted`. An attempt whose latest command receipt says Dispatch
  *  holds its reply (`answered`) and whose outcome is `ran` or `refused` reached the session. A
- *  command with no outcome yet counts by its native receipt alone. */
+ *  command with no outcome yet counts by its native receipt alone, and so does one whose final
+ *  reply named none: the take the session recorded once Dispatch held that reply proves it reached
+ *  the session (`stopWithdrawn`). */
 function receiptsReached(entries: readonly unknown[]): Map<string, Map<number, boolean>> {
   const held = new Map<string, Map<number, boolean>>();
   const attemptsOf = (messageId: string): Map<number, boolean> => {
@@ -565,14 +567,19 @@ function receiptsReached(entries: readonly unknown[]): Map<string, Map<number, b
 }
 
 /** The messages a Stop withdrew among the session's `entries` that every automatic reference list
- *  leaves out (`withdrawnMessages`). A message stays listed where the saved receipts of an
- *  attempt of it the Stop did not withdraw say it reached the session (`receiptsReached`).
- *  `withdrawnMessages` asks of a message only while it is still withdrawn, so the receipts are
- *  read at its first question, from the same `entries`, which nothing changes in between: a
- *  branch with no Stop entry reads none. */
+ *  leaves out (`withdrawnMessages`). A message stays listed where a take entry recorded in
+ *  `entries` names it (`takeEntryMessages`), as a BTW's answer or a command's final reply that
+ *  names no outcome leaves one, or where the saved receipts of an attempt of it the Stop did not
+ *  withdraw say it reached the session (`receiptsReached`). `withdrawnMessages` asks of a message
+ *  only while it is still withdrawn, so the take entries and the receipts are read at its first
+ *  question, from the same `entries`, which nothing changes in between: a branch with no Stop
+ *  entry reads none. */
 function stopWithdrawn(entries: readonly unknown[]): ReadonlySet<string> {
+  let taken: ReadonlySet<string> | undefined;
   let held: Map<string, Map<number, boolean>> | undefined;
   return withdrawnMessages(entries, (messageId, withdrawn) => {
+    taken ??= takeEntryMessages(entries);
+    if (taken.has(messageId)) return true;
     held ??= receiptsReached(entries);
     for (const [attempt, reached] of held.get(messageId) ?? []) {
       if (reached && !withdrawn.has(attempt)) return true;

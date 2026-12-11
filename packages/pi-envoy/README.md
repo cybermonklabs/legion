@@ -446,10 +446,12 @@ Sends the plugin held (below). Neither path waits on the promise returned by abo
 Automatic reference context also excludes those messages, including fresh reads, cached lists
 and lists rebuilt after a restart, while no other attempt of a message reached the session.
 A message stays in that context where another attempt of it did: the session's branch holds its
-tagged user row, before the stop or after it; another attempt's saved write receipt says the
-session wrote it, Dispatch holds its outcome, or the plugin holds it accepted for the host; or
-another attempt's saved command receipt says Dispatch holds the command's reply and that the
-command ran or Pi refused it.
+tagged user row, before the stop or after it; a take entry (below) names it; another attempt's
+saved write receipt says the session wrote it, Dispatch holds its outcome, or the plugin holds it
+accepted for the host; or another attempt's saved command receipt says Dispatch holds the
+command's reply and that the command ran or Pi refused it.
+A take entry names no attempt, but no attempt a Stop withdrew gets one, so a BTW the session
+answered, or a command whose final reply named no outcome, keeps its message in that context.
 A command Pi never sent keeps no message in that context once a command receipt in the session's
 branch says so.
 While the session's transcript is open, Pi appends that receipt as it refuses the command, before

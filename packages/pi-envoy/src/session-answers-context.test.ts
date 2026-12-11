@@ -2042,6 +2042,14 @@ function commandRetried(...receipts: readonly unknown[]): readonly unknown[] {
   return [...commandAccepted(...receipts), retryReceipt(2, "cancelled")];
 }
 
+/** The take entry (`MESSAGE_TAKEN_ENTRY`) the session records of the retried message once Dispatch
+ *  holds the reply of an attempt whose conversation message names it nowhere. */
+const retriedTake = {
+  type: "custom",
+  customType: MESSAGE_TAKEN_ENTRY,
+  data: messageTaken("ses_a", retried.id),
+};
+
 /** The list the next request appends after the session's branch `entries`, then the question. */
 async function retryList(entries: readonly unknown[]): Promise<string> {
   const result = await withSessionAnswers(
@@ -2077,6 +2085,18 @@ for (const [evidence, entries] of [
   [
     "Pi refused attempt 2's command and Dispatch holds that outcome",
     commandRetried(retryCommand(2, { state: "answered", command_outcome: "refused" })),
+  ],
+  [
+    "attempt 2 ran as a command whose final reply names no outcome and the session recorded its take",
+    commandRetried(
+      retryCommand(2, { state: "reply-pending", body: "Model picker shown." }),
+      retriedTake,
+      retryCommand(2, { state: "answered" })
+    ),
+  ],
+  [
+    "attempt 2 was a BTW the session answered and recorded its take",
+    [retryReceipt(1, "accepted"), retryReceipt(1, "withdrawn"), retryStop([1]), retriedTake],
   ],
 ] as const) {
   test(`a Stop's withdrawal of one attempt of a message keeps the message in the agent's list where ${evidence}`, async () => {
