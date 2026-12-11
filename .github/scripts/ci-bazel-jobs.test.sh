@@ -181,7 +181,7 @@ def tracked():
 
 @cache
 def shell_pins():
-    return [".github/ci-tools.yaml", ".github/ci-images.yaml", ".omp-pin", ".claude-code-pin"] + sorted(
+    return [".github/ci-tools.yaml", ".github/ci-images.yaml", ".omp-pin", ".claude-code-pin", ".codex-pin"] + sorted(
         path for path in tracked() if path == "lean-toolchain" or path.endswith("/lean-toolchain")
     )
 
@@ -794,7 +794,6 @@ def pin_inputs():
 # itself, each with that job and the file its step names: lint runs them on every change, so no
 # unit needs to.
 ALWAYS_RUN_STEPS = {
-    "//scripts/e2e/lib:bun_test_nats_image": ("lint", "scripts/e2e/lib/nats-image.test.ts"),
     "//scripts/e2e/lib:bun_test_worker_tar": ("lint", "scripts/e2e/lib/worker-tar.test.ts"),
 }
 

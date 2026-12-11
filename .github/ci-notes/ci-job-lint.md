@@ -8,8 +8,7 @@ The harness pool itself, its wait and its record, is .github/ci-notes/ci.md#the-
 
 ## Which steps run in the pool, and in which group
 
-lint queues its twenty-seven independent check commands through the harness pool, longest first,
-each multi-line script an exported shell function as in envoy-go-build, in two groups.
+lint queues its twenty-six independent check commands through the harness pool, longest first, each multi-line script an exported shell function as in envoy-go-build, in two groups.
 Twenty-one are queued after checkout, Setup Bun, `bun install`, the bun.lock check, the base step
 and the base-commit fetch: the install gives them node_modules; the bun.lock check rewrites
 bun.lock, which check-playwright-version.sh and the tree-wide scans read; on a merge group the base
@@ -17,14 +16,16 @@ step finds main's commit under the group and fetches it; and the fetch step fetc
 the daemon API contract check, ShellCheck and the quality report compare with that the checkout
 lacks. Those two steps are the job's only fetches with a depth, and they run one after the other, so
 no pooled command fetches with a depth.
-Six are queued after setup-go, the `go-notices` restore and `bun run contracts`: four use host Go, while the image-input check and worker-tar test read generated contracts or the root freshness preload.
+Five are queued after setup-go, the `go-notices` restore and `bun run contracts`.
+Three use host Go: `go-release-notices`, `check-legion-release-paths` and `gofmt`.
+The image-input check reads generated contracts, and the worker-tar test loads the root freshness preload.
 The generation step runs after the restore because it also writes the Go cache.
 The daemon API contract
 check and ShellCheck share one pooled command: the contract check runs only while `JOB_STATUS` is
 `success`, then ShellCheck whatever the contract check did, and the command fails when either
 failed.
 
-The steps after those six are queued are plain steps, and they run while the pool works.
+The steps after those five are queued are plain steps, and they run while the pool works.
 The boundary step, the quality report's build and the report's worktree step come next, and the
 report runs in a second pool of its own (`$RUNNER_TEMP/harness-pool/quality`, `--minutes 15`) with
 its own `continue-on-error` wait after the job pool's wait, so it overlaps the required checks

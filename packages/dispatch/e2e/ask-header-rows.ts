@@ -56,51 +56,25 @@ export function containerWidth(name: string, rem = DEFAULT_FONT): number {
 /** From this width a read-only decision block's header is one line, below it rows
  *  (`--container-ask-block-line`, 36rem). */
 const ASK_BLOCK_LINE = containerWidth("ask-block-line");
-/** From this width of the ask body the time on its first line says its long form ("59 minutes
- *  ago", `Timestamp`'s `shortUnder`), and where nothing leads the line (a decision block's card)
- *  its end stands alone at the row's right, at most three quarters of it; below it the time says
- *  its short form ("59m ago") and that end takes the row's width from its left. The body is the
- *  container (`@container/ask-body` on `web/src/features/ask-body/AskBody.tsx`'s root), and both
- *  switch at `@max-[32rem]/ask-body`: the time in `web/src/features/refs/Timestamp.tsx`'s
- *  `SHORT_FORM_UNDER`, the end in `AskHeader.tsx`'s `UNLED`. Where something leads (the kind),
- *  the line keeps one layout on both sides of it, above the question's words. */
+/** From this width of the ask body, the time says its long form ("59 minutes ago",
+ *  `Timestamp`'s `shortUnder`); below it, its short form ("59m ago"). The body is the container
+ *  (`@container/ask-body` on `web/src/features/ask-body/AskBody.tsx`'s root). Below this width,
+ *  provenance always starts below kind/state/copy, including before Rewrite; a decision block's
+ *  card omits the kind. From this width, a card keeps the wide layout where the line holds the
+ *  kind, who asked and when at its least width, the widest badge state and the label/copy group
+ *  at their real sizes. Otherwise provenance starts below kind/state/copy at this width too.
+ *  Wherever provenance cannot hold its parts with the widest badge, time and badge take its
+ *  next line, chosen before any badge shows. A card handed no badge, an approval request's,
+ *  keeps the wide layout, wrapping where it does not fit. */
 export const ASK_BODY_WIDE = 32 * DEFAULT_FONT;
-/** Under this width of the ask body, where something leads the end of its first line (the kind),
- *  who asked and when stand beside the kind where every part fits on the line with the asker's
- *  name whole, and on a line of their own under it where they do not, the name whole on up to two
- *  lines; the kind's line keeps the label and the copy control (`@max-[20rem]/ask-body` in
- *  `CardAskHeader`, whose comment says why the width is there). */
-export const ASK_BODY_STACKED = 20 * DEFAULT_FONT;
 
-/** The end of the ask body's first line (`CardAskHeader`) where a kind leads it, whose label and
- *  copy control hold the end of its first line at every width, so neither takes a line under who
- *  asked and when: the reader holds the copy control to the line of the end's first part.
- *
- *  Under `ASK_BODY_STACKED` it is one line where every part fits on it with the asker's name
- *  whole, and two where they do not: the kind's, with the label and the copy control, and who
- *  asked and when's, the name whole on it, on up to two lines of its own text. The long-titled
- *  session's name never fits beside the kind there, so its sweeps read two lines; which width
- *  holds a short name on one line is the margin card's narrowed row's to say
- *  (`ask-header-sweep.e2e.ts`), from what each part is measured to take.
- *
- *  From `ASK_BODY_STACKED` it is one line where its parts fit, the asker's name cut first, and
- *  two where even the name's floor leaves the time no room beside it, which moves under the
- *  name, or where even who asked and when's least leaves them no room beside the kind, which
- *  moves them under it across the header's width. The desktop's boxes do that only with the
- *  wider "Answered" label, up to about 344 px of body: the margin card's header is two lines
- *  while a reader changes an answer ("Answered"), with the label and the copy control on the
- *  first line. A phone's 44 px touch boxes do it up to about 364 px (392 with "Answered"). From
- *  `ASK_BODY_WIDE`, where the time says its long form, it is one line with either label.
- *
- *  That is what every sweep of a card measured, on `chromium` and `iphone` and at the 16 px and
- *  20 px default fonts, but a card whose agent asker acts for a person: with the ` (for alice)`
- *  suffix it draws up to three lines under 260 px of body, and is held to its own lines
- *  (`ask-header-sweep.e2e.ts`'s `OWNED_CARD`). The counts are the reader's (`readHeader`): a
- *  part opens a line only below the foot of every part but the copy control on the line above,
- *  so the asker's name on two lines of its own text, which stand beside the time on one line of
- *  the header, counts once. A card whose end nothing leads - a decision block's, whose frame
- *  draws the kind - is held to its own lines too (`BLOCK_CARD`). */
-const CARD_LINES: Lines = [[0, 1, 2]];
+/** Kind/state/copy first, then provenance on a narrow body or where the wide group cannot fit.
+ *  Only time and badge may add a line after the one-line asker and its session controls.
+ *  The reader checks these groups geometrically as well as counting the lines. */
+const CARD_LINES: Lines = [
+  [ASK_BODY_WIDE, 1, 3],
+  [0, 2, 3],
+];
 
 /** A read-only decision block's header (`BlockAskHeader`): from `ASK_BLOCK_LINE` one line, with
  *  "Answered by" on it or on the next; below, the urgency, `Decision` and the label - in two
@@ -111,8 +85,8 @@ const ANSWERED_BLOCK_LINES: Lines = [
   [0, 3, 4],
 ];
 
-/** The header's own parts on an open ask's first line, at each place a card is drawn: the
- *  header is the row holding the line and the question's words under it (`[data-ask-card-row]`),
+/** The header's own parts on an open ask's top row, at each place a card is drawn: the
+ *  header holds its line groups and the question's words under them (`[data-ask-card-row]`),
  *  its row (`Drawn.row`) the line's end, and its layout follows the ask body's width, which the
  *  sweeps size. The urgency notch, the anchor and whose turn it is stand outside it, on the card
  *  and under the words. */
@@ -120,6 +94,7 @@ export const CARD_HEADER: Drawn = {
   fields: {
     asked: "[data-ask-card-asked]",
     asker: "[data-ask-card-asked] [data-ask-asker-name]",
+    "asker group": "[data-ask-card-asked] > span:last-child > :first-child",
     copy: "[data-copy-ref] button",
     label: "[data-ask-state-label]",
     "live link": '[data-ask-card-asked] a[aria-label^="Open live conversation"]',

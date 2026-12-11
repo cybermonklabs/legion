@@ -2,31 +2,24 @@ load("//bazel/bun:defs.bzl", "GENERATE_CONTRACTS", "bun_script_test", "bun_test"
 
 # Job test (unit test/test): the live proofs' libraries, the root manifest's test:e2e-lib script
 # (`bun test --parallel=8 --timeout 200000 scripts/e2e/lib`) from the root, without
-# nats-image.test.ts and worker-tar.test.ts, which are lint's (bun_test_nats_image,
-# bun_test_worker_tar). Eight workers. tar-pin-verdict.test.ts parses the worker image's
-# Dockerfile; claude-backend-choices.test.ts reads testnats.HubImage from nats.go.
-# unread-proc.test.ts uses sudo to make mount and PID namespaces, so the target stays outside the
-# sandbox. source-scan.ts builds its parser with the host go: a `go install` of the shfmt module
-# version it pins, which the checksum database verifies. That go reads the job's module and build
-# caches and fetches what they lack (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY), so
-# source-scan.test.ts and start-settings.test.ts need the host go and the module proxy, which also
-# keeps the target outside the sandbox. They also read the shell libraries the e2e scripts source
-# from other packages (exec-env.sh, clients.sh).
+# worker-tar.test.ts, which is lint's (bun_test_worker_tar). Eight workers. tar-pin-verdict.test.ts
+# parses the worker image's Dockerfile. unread-proc.test.ts uses sudo to make mount and PID
+# namespaces, so the target stays outside the sandbox. source-scan.ts builds its parser with the
+# host go: a `go install` of the shfmt module version it pins, which the checksum database
+# verifies. That go reads the job's module and build caches and fetches what they lack
+# (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY), so source-scan.test.ts and
+# start-settings.test.ts need the host go and the module proxy, which also keeps the target outside
+# the sandbox. They also read the shell libraries the e2e scripts source from other packages
+# (exec-env.sh, clients.sh).
 # The public script generates the document its route-answer helper reads.
 bun_test(
     name = "bun_test",
     timeout = "long",
     srcs = glob(
         ["**/*.test.ts"],
-        exclude = [
-            "nats-image.test.ts",
-            "worker-tar.test.ts",
-        ],
+        exclude = ["worker-tar.test.ts"],
     ),
-    bun_args = [
-        "--path-ignore-patterns=scripts/e2e/lib/nats-image.test.ts",
-        "--path-ignore-patterns=scripts/e2e/lib/worker-tar.test.ts",
-    ],
+    bun_args = ["--path-ignore-patterns=scripts/e2e/lib/worker-tar.test.ts"],
     data = glob(
         ["**"],
         exclude = ["**/*.test.ts"],
@@ -40,7 +33,6 @@ bun_test(
         # dispatch-keyed-comment.test.ts runs the Dispatch CLI's entry.
         "//packages/envoy-client:dispatch_cli",
         "//packages/envoy-client:test_support",
-        "//packages/envoy/internal/testnats:nats.go",
         "//packages/envoy/scripts:reads_scripts_e2e_lib",
         "//packages/pi-envoy:reads_scripts_e2e_lib_shell",
         "//packages/pi-legion:reads_scripts_e2e_lib",
@@ -56,47 +48,25 @@ bun_test(
     ],
 )
 
-# Job lint: "Check every NATS server a script starts or installs is one the floor takes" (`bun
-# test scripts/e2e/lib/nats-image.test.ts` from the root). The test scans every tracked shell
-# script and text file (git ls-files) and builds natsversion's natsfloor with the host go, so it
-# runs in the checkout itself, outside the sandbox, and reads the whole tree, on every change, as
-# lint's own step runs the file. It imports node: and bun: alone.
-bun_test(
-    name = "bun_test_nats_image",
-    srcs = ["nats-image.test.ts"],
-    before = GENERATE_CONTRACTS,
-    bun_args = ["scripts/e2e/lib/nats-image.test.ts"],
-    checkout = True,
-    data = ["//:tree"],
-    directory = "",
-    install = False,
-    script = None,
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
-)
-
-# Job lint: "Check the worker image's tar sources and that every tar option called has a
-# tar-options.sh case" (`bun test scripts/e2e/lib/worker-tar.test.ts` from the root). The test
-# reads the image's tar sources (packages/daemon/docker/tar) and its Dockerfile, and runs git grep
-# over the tracked files for every call of tar, so it runs in the checkout itself, outside the
-# sandbox, and reads the whole tree, on every change, as lint's own step runs the file, with the
-# checkout's node_modules, which lint's install fills (it imports @legion/test-fixtures).
+# Job lint: "Test the worker image's tar patch applier and tar-check.sh" (`bun test
+# scripts/e2e/lib/worker-tar.test.ts` from the root). The test runs apply-patches.sh's header
+# check and its application of Ubuntu's series over this directory's testdata/worker-tar, and
+# tar-check.sh's ELF and jail checks over stand-ins and the host's tar, readelf and nm. It reads
+# those sources (//packages/daemon:reads_scripts_e2e_lib) and script-functions.ts, and imports
+# @legion/test-fixtures.
 bun_test(
     name = "bun_test_worker_tar",
     srcs = ["worker-tar.test.ts"],
     before = GENERATE_CONTRACTS,
     bun_args = ["scripts/e2e/lib/worker-tar.test.ts"],
-    checkout = True,
-    data = ["//:tree"],
-    directory = "",
-    install = False,
-    script = None,
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    data = glob(["testdata/worker-tar/**"]) + [
+        "script-functions.ts",
+        "//:contracts_generation_inputs",
+        "//packages/daemon:reads_scripts_e2e_lib",
+        "//packages/test-fixtures:srcs",
     ],
+    directory = "",
+    script = None,
 )
 
 # Job tooling-checks (unit tooling-checks/tooling-checks): the typecheck of the e2e scripts and
