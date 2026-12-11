@@ -6658,6 +6658,29 @@ where started_at >= current_date and started_at < current_date + interval '1 day
 order by started_at;
 ```
 
+### Define completion and recovery
+
+A Define ends in the web app's popover within 150 s of the press, with its definition or with its failure and the failure's reason in the popover's text.
+The page's own bound is 145 s, leaving time to draw that end, and it sends nothing more for the Define after its answer or bound.
+A second press of the same words in the same place and document version joins the Define still pending instead of sending another write.
+
+A `5xx` carrying Dispatch's `INTERNAL` or `DEFINE_NO_MODEL` code ends the Define with that refusal, so the page does not repeat its model call.
+An unknown or uncoded proxy `5xx` does not establish that Dispatch refused the Define: its process may have committed the definition before its answer was lost.
+After such an answer, a send that got no answer, a `408`, a `429` or a `409 KEY_IN_FLIGHT`, the page sends the Define again under the same `Idempotency-Key`, within the original page bound.
+
+The server gives Define a 150 s request context (`defineBound`, on the server's clock), instead of the keyed layer's ten minutes (Keyed writes, below).
+Its reads, model call, transaction, listener send and answer read use that context.
+An expired uncommitted transaction rolls back and answers `500`, and `statement_timeout` ends a transaction statement that exceeds the time left when the transaction began.
+Post-commit side-question settlement uses the server's lifetime instead, so a request timeout cannot prevent the record of a confirmed delivery or failed send.
+
+A keyed Define commits its definition's id as its key's recovery point, in the transaction that commits the definition and its Define use.
+A repeat under the same key whose first answer was lost, its process stopped after the commit or its answer never delivered, is answered `201` with that definition, read now: no second model call, no second definition and no second Define use.
+A repeat of a Define whose answer the key kept is answered that answer.
+Once Define has called its model, a `5xx` it answers is its key's answer: a repeat under the key is answered that `5xx`, replayed (`Idempotency-Replayed: ?1`), or the definition where it committed before the `5xx`, and the model is not called again.
+
+A model call that ends with a provider error status gives the failure `the model gave no definition: the model's provider answered <status> <words>`, such as `429 Too Many Requests` or `500 Internal Server Error`: the final status's number and its HTTP words, and never the provider's own text, which can hold its address or a credential.
+Any other failed call gives `the model gave no definition: ` and the reason a failed rewrite gives (`modelFailure`), such as `provider_error` for a provider failure that came with no error status: a transport error, or a stream that broke after the provider answered.
+
 ### One pacer per deployment
 
 Every caller of a model deployment in one process charges one token limiter (`internal/dispatch/modelpace`), keyed by the caller's kind, the endpoint's host and the deployment's name or model id.
@@ -6725,7 +6748,7 @@ its body is read off the connection and discarded, hashed on the way, and once i
 The first still running is `KEY_IN_FLIGHT`;
 a different body is `KEY_REUSED`, whether the first has answered or not;
 a first that answered meanwhile is replayed;
-one that committed and lost its answer is `KEY_COMMITTED` unless the route kept a recovery point, as the upload routes do;
+one that committed and lost its answer is `KEY_COMMITTED` unless the route kept a recovery point, as the upload routes and Define do;
 and one that gave the key up meanwhile is `KEY_IN_FLIGHT` with `Retry-After: 1`, whose retry runs the request.
 An `Expect: 100-continue` repeat is `KEY_IN_FLIGHT` at once, with nothing read.
 The key is claimed, and its answer recorded, on a context the client's leaving does not end, bounded at 10 s.
@@ -6786,6 +6809,7 @@ Each item below names a status and code, then its meaning.
 
 A 5xx, a 401, a 408 and a 429 are not stored:
 the key is released and the next attempt runs the request again, unless the request had already committed a write.
+Define is the one exception, for a 5xx it answers once it has called its model: that 5xx is stored as its key's answer and replayed, so a repeat does not call the model again (Define completion and recovery, above).
 A repeat of a write that committed can answer from its recovery point; if the key holds neither a recovery point nor an answer, the repeat answers `409 KEY_COMMITTED`.
 Four kinds of write that deliver to sessions keep their own recovery point beside the key, so a repeat of `POST /api/v1/agents/{session_id}/messages`, `POST /api/v1/broadcasts`, `POST /api/v1/issues/{key}/messages`, or a comment (`POST /api/v1/issues/{key}/comments`, `POST /api/v1/artifacts/{id}/comments`), and of the same paths under `/api/v2`, answers what it made as it stands now, under the first's `201`, however the first request ended, and puts on its way whatever delivery a dead process left owed;
 a broadcast's repeat answers at once and sends what it owes behind the answer.
@@ -6795,6 +6819,9 @@ Neither send route takes a body `idempotency_key` any more.
 The issue, project and agent upload routes (`POST /api/v1/issues/{key}/artifacts`, `/projects/{key}/artifacts` and `/agents/{session_id}/artifacts`, and the same paths under `/api/v2`) keep the artifact id and version number in their recovery point.
 A repeat answers `201` with `Idempotency-Replayed: ?1` and the kept body byte for byte, or reads the stored artifact and version without write advice if the answer is unavailable.
 A key committed before these routes kept recovery points still answers `409 KEY_COMMITTED` if its answer was lost and the key is within its 24-hour window.
+
+Define (`POST /api/v1/definitions`, and the same path under `/api/v2`) keeps the definition's id in its recovery point, in the transaction that commits the definition (Rewrite and Define, above).
+A repeat answers `201` with `Idempotency-Replayed: ?1` and the kept body byte for byte, or reads the definition if the answer was lost, with no second model call and no second definition.
 
 A status change (`POST /api/v1/issues/{key}/status-change`) keeps a recovery point beside its key as well (see the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
 A repeat of one that finished answers its `200` from the point, with each entry's `issue`, and the answer's `issue`, as its step's write answered it.
