@@ -31,6 +31,7 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/metrics/metricstest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",

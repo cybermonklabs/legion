@@ -35,6 +35,8 @@ go_library(
         "listener_durable_names.go",
         "main.go",
         "nats_start.go",
+        "observation_api.go",
+        "observation_api_control.go",
         "observation_barriers.go",
         "observation_hooks.go",
         "observation_hooks_control.go",

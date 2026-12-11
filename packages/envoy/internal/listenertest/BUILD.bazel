@@ -5,6 +5,8 @@ go_library(
     srcs = [
         "census.go",
         "control.go",
+        "jsapi.go",
+        "jsapi_control.go",
         "listenertest.go",
         "standin.go",
     ],
@@ -13,6 +15,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testcheckout",
@@ -25,6 +28,7 @@ go_test(
     name = "listenertest_test",
     srcs = [
         "control_test.go",
+        "jsapi_test.go",
         "listenertest_test.go",
     ],
     data = [
@@ -47,6 +51,7 @@ go_test(
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
