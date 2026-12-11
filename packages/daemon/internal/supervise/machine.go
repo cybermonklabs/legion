@@ -312,10 +312,13 @@ type Claim struct {
 	// no start has run for. A stop from an older row is one the newer start superseded: it was
 	// written to end a run that is over, and acting on it would stop the run that start began.
 	LastStartRow int64
-	// Start is the work of the workflow start the claim's launch was raised for (StartWork), read
-	// back with its row (internal/store's claims.start_phase and claims.start_generation), so the
-	// end of every wait of that launch judges it again (startLeftWhileParked), a daemon restart and
-	// a rebuild after a refused claim write among them. The rule of its value is stated here alone:
+	// Start is the work of the workflow start the claim's launch was raised for (StartWork), so the
+	// end of every wait of that launch judges it again (startLeftWhileParked). Only its phase and
+	// run are read back with its row (internal/store's claims.start_phase and claims.start_generation),
+	// so a wait across a daemon restart or a rebuild after a refused claim write is judged by those
+	// two. Its Fix is kept in memory alone (StartWork); after a reload, the claim's pending delivery
+	// or the start's owed outbox row carries the fix, as StartWork states in lifecycle.go. The rule of
+	// its value is stated here alone:
 	//   - Every revive sets it, written with the claim's admission: a workflow start's spawn, rule
 	//     resume or retry to the work its row was queued for, the boot's relaunch of a launch the
 	//     previous daemon left to the claim's own (RequestSpawn.Unfinished), and every operator's

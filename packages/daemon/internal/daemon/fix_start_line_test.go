@@ -147,11 +147,11 @@ func (r *fixLineRig) readJob() {
 }
 
 // owe queues the start of role in the line of starts that wait for a slot, as a phase's start is
-// queued (record.Store.EnqueueStart): at phase p, for entry entry of its row.
+// queued (record.Store.EnqueueStart): on the plan's task a, at phase p, for entry entry of its row.
 func (r *fixLineRig) owe(role claim.Role, p phase.Phase, entry int64) {
 	r.t.Helper()
 	start := record.SuperviseRequest{Op: "start", Tree: fixLineIssue, Role: role, Generation: 1, Phase: p, Entry: entry,
-		Task: "the " + string(role) + "'s step again", NeedsSlot: true}
+		Task: "the " + string(role) + "'s step again", PlanTask: "a", NeedsSlot: true}
 	row := mustOutboxRow(r.t, fixLineIssue, start, time.Now())
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.EnqueueStart(ctx, tx, row)

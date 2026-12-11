@@ -24,9 +24,9 @@ import (
 // whose process a retirement already stopped (relaunchRefused); the start that met it retries once
 // the cleanup confirmed and a fresh admission opened the next epoch.
 
-// StartWork is the work a workflow start brings its claim back for: the phase and the run its
-// outbox row was queued for (record.SuperviseRequest's Phase and Generation), which the spawn, the
-// rule's resume and the retry it asks for carry (RequestSpawn, RequestRuleResume, RequestRetry).
+// StartWork is the work a workflow start brings its claim back for: the phase, the run and the fix
+// its outbox row was queued for (record.SuperviseRequest's Phase, Generation and Fix), which the
+// spawn, the rule's resume and the retry carry (RequestSpawn, RequestRuleResume, RequestRetry).
 // The start's runner judges it on its own read of the issue, which the workflow's move of the
 // issue does not wait on: a move that commits after that read and before the claim is brought back
 // would leave a process started for work the issue has left, which nothing then stops, since no
@@ -36,19 +36,26 @@ import (
 // keeps it, written with its launching write (Claim.Start). The zero StartWork — an operator's
 // request, a start of no phase — is judged by nothing.
 //
+// Fix is 0 for a phase's task and positive for the fix that runs beside it. The admission and
+// each in-memory launch wait judge that fix rather than the issue's phase. The claim store keeps
+// only the start's phase and run; after a reload, a launch continues for its pending fix task
+// (pendingWorkHolds), whose stored delivery carries the fix. If the start recorded no task before
+// the reload, its outbox row is still owed and retries with the fix.
+//
 // Agent is the agent of the step the start is a run of (record.SuperviseRequest.Agent,
 // plan.Agent.ID), "" for a start of no step's agent. The admission that brings the claim back
 // leaves the claim's session behind first where it is another agent's, and records Agent as the
 // agent of the session it begins or takes (Claim.SessionAgent, revive). The claim keeps the
-// start's phase and run (Claim.Start) and not its agent, which that record holds: a launch's wait
-// judges the work, and the session's agent is decided at the admission alone.
+// start without its agent (Claim.Start): a launch's wait judges the work, and the session's agent
+// is decided at the admission alone.
 type StartWork struct {
 	Phase      phase.Phase
 	Generation uint64
+	Fix        int
 	Agent      plan.AgentID
 }
 
-// kept is start as the claim keeps it (Claim.Start): its phase and run, with no agent.
+// kept is start as the machine keeps it (Claim.Start), with no agent.
 func (start StartWork) kept() StartWork {
 	start.Agent = ""
 	return start
@@ -66,7 +73,7 @@ var ErrStartLeft = errors.New("the issue has left the phase or the run this star
 // it is or names none, and the read's error where the record could not be read. It runs under the
 // machine's lock, before anything of the claim changes.
 func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
-	holds, err := m.phaseHolds(ctx, Delivery{Phase: start.Phase, Generation: start.Generation})
+	holds, err := m.phaseHolds(ctx, Delivery{Phase: start.Phase, Generation: start.Generation, Fix: start.Fix})
 	if err != nil {
 		return err
 	}

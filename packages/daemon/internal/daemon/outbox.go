@@ -4257,9 +4257,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if err != nil {
 			return err
 		}
-		// The work this start brings its claim back for: the phase and run it was queued for, and
-		// the agent of its step (supervise.StartWork).
-		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, Agent: agent}
+		// The work this start brings its claim back for: the phase, run and fix it was queued for,
+		// and the agent of its step (supervise.StartWork).
+		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, Fix: payload.Fix, Agent: agent}
 		// The claim is readied for the start before anything brings it back (prepareClaimForStep):
 		// its process stops where its session is another agent's, so the steps of one key, one
 		// claim, can follow one another across agents. The start then waits for that suspension to

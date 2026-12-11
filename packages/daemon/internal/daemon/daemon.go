@@ -4340,14 +4340,15 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 //
 // It is also where the outbox learns of its rows: every write that makes a row due — Enqueue,
 // EnqueueID, EnqueueStart, EnqueueFixStart, EnqueueReadPrompt, EnqueueDesignGates,
-// NameUndeliveredHookPrompt where it opens a message, and ExpediteOutbox — wakes the row's lane
-// (outbox.wake) once the transaction has committed, through the transaction's commit hooks
-// (store.OnCommit), so no lane runs a row it cannot yet read, and no lane polls for one. A state
-// row the store queues itself — the write of an issue, a slot or the admission block that moved
-// what Dispatch observes — wakes the project's state lane the same way, through the call the store
-// makes once it has queued the row (publishRecordStates). wake is nil where there is no workflow
-// to wake, or where the writer wakes its own lanes once it commits: the API-only daemon, the state
-// route's reads, the stranded report and the project's pause (projectPause.stopped).
+// EnqueueProjectController, NameUndeliveredHookPrompt where it opens a message, and
+// ExpediteOutbox — wakes the row's lane (outbox.wake) once the transaction has committed, through
+// the transaction's commit hooks (store.OnCommit), so no lane runs a row it cannot yet read, and
+// no lane polls for one. A state row the store queues itself — the write of an issue, a slot or
+// the admission block that moved what Dispatch observes — wakes the project's state lane the same
+// way, through the call the store makes once it has queued the row (publishRecordStates). wake is
+// nil where there is no workflow to wake, or where the writer wakes its own lanes once it commits:
+// the API-only daemon, the state route's reads, the stranded report and the project's pause
+// (projectPause.stopped).
 //
 // And it is where the refresher learns that the live records may have changed: each write that can
 // add a record to the live set or take one out of it — PutIssue, which writes an issue's phase and

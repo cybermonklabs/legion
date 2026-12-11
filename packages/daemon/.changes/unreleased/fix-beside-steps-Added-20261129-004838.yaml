@@ -20,6 +20,8 @@ body: |-
   last step passed, is held before its merge and its retro while a fix of it runs (`fix`), and
   until each check a CI job runs passes at its head (`ci`); an unmarked run takes no fix
   and is held for neither.
+  The supervisor's launch and delivery-entry fences judge a fix's start against the running fix
+  too, so the implementer can start beside another phase or while the issue is held for that fix.
   `retry_or_escalate` and `legion claims retry` answer either hold
   `409 FIX_RUNNING` or `409 CI_PENDING` and change nothing. On a task that takes a fix and has an
   implementation step, a check that fails at the task's end starts a fix where none ran for it at
@@ -41,6 +43,8 @@ body: |-
   runs, the fix's implementer and the owner in `accepting` a prompt to read Dispatch (outbox kind
   `ci_news`). On every task, a settlement that comes while Legion itself acts next, such as a
   testing step that waits for Dispatch's states, names that act in such a report and asks nothing.
+  In a run with no stored plan, CI reports and prompts check the issue's own pull request while
+  keeping the legacy task's reader fences.
   A settlement still commits when the plan holds no one task that merges. An unmarked run keeps
   its ordinary wakes and messages; a marked run queues ordinary worker messages reporting new
   runs and statuses and that Legion starts no fix because no one task merges. At a head with a

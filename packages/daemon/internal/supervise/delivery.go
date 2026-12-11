@@ -822,7 +822,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 	id := request.ID
 	queued := m.given(request)
 	if !queued && request.Entry > 0 {
-		holds, err := m.phaseHolds(ctx, Delivery{Phase: request.Phase, Generation: request.Generation, Entry: request.Entry})
+		holds, err := m.phaseHolds(ctx, Delivery{Phase: request.Phase, Generation: request.Generation, Entry: request.Entry, Fix: request.Fix})
 		if err != nil {
 			return err
 		}

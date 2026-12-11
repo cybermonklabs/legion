@@ -86,6 +86,9 @@ func TestEveryOutboxRowTheWorkflowsStoreQueuesWakesItsLane(t *testing.T) {
 		"EnqueueGatedSteps": {func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 			return records.EnqueueGatedSteps(ctx, tx, record.GatedStepsPublish{Project: "LEGION", Steps: []record.DesignStep{record.DesignStepSpec}}, now)
 		}, nil},
+		"EnqueueProjectController": {func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+			return records.EnqueueProjectController(ctx, tx, "LEGION", now)
+		}, []string{"LEGION:" + string(record.OutboxKindProjectControllerPublish)}},
 		"ExpediteOutbox": {func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 			later := message("LEGION-308", now.Add(time.Hour))
 			id, err := base.EnqueueID(ctx, tx, later)

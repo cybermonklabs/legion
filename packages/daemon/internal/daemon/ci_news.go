@@ -98,7 +98,10 @@ func (r *outbox) ciNews(ctx context.Context, row record.OutboxRow, payload recor
 // row's phase with the phases-row entry the row names, the owner in accepting with none; a fix's
 // reader runs the row's fix at the row's entry; and a report or a prompt is of the head and the
 // repository of the task's open pull request. These are the members EnqueueReadPrompt joins a
-// prompt by. token is the actual claim, whose role can differ from its agent name.
+// prompt by. token is the actual claim, whose role can differ from its agent name. A run with no
+// plan rows is on task planwords.DefaultTask, as its rows say, while its pull request is the
+// issue's own, which record.Store.PullRequestOfTask reads under the task "", as the workflow's
+// reads of a task's pull request do (TaskScope.pullRequestTask).
 func (r *outbox) ciNewsStale(ctx context.Context, key string, token claim.Token, payload record.CINews) (string, error) {
 	var why string
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -114,7 +117,7 @@ func (r *outbox) ciNewsStale(ctx context.Context, key string, token claim.Token,
 			why = fmt.Sprintf("the issue's run is generation %d, not %d", issue.Generation, payload.Generation)
 			return nil
 		}
-		task := planwords.DefaultTask
+		task, pullRequestTask := planwords.DefaultTask, ""
 		stored, err := r.records.Plan(ctx, tx, key, issue.Generation)
 		if err != nil {
 			return err
@@ -124,7 +127,7 @@ func (r *outbox) ciNewsStale(ctx context.Context, key string, token claim.Token,
 			if err != nil {
 				return err
 			}
-			task = running.Task
+			task, pullRequestTask = running.Task, running.Task
 		}
 		if task != payload.Task {
 			why = fmt.Sprintf("the issue's run is on task %s, not %s", task, payload.Task)
@@ -171,7 +174,7 @@ func (r *outbox) ciNewsStale(ctx context.Context, key string, token claim.Token,
 		if payload.Purpose != record.CINewsRuns && payload.Purpose != record.CINewsState {
 			return nil
 		}
-		pr, err := r.records.PullRequestOfTask(ctx, tx, key, task)
+		pr, err := r.records.PullRequestOfTask(ctx, tx, key, pullRequestTask)
 		if err != nil {
 			return err
 		}
