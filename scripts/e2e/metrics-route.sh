@@ -171,7 +171,7 @@ await_start daemon "$daemon_pid" 180 'daemon readiness' curl -fsS --max-time 2 "
 # A Dispatch issue's own event must reach the daemon's database through NATS.
 check=nats-delivery
 issue=$(curl -fsS --max-time 15 -H 'X-Dispatch-User: smoke' -H 'Content-Type: application/json' -d '{"project":"METRICS","title":"Metrics smoke proof"}' "$dispatch_url/api/v1/issues" | jq -er '.key') || fail 'cannot create issue'
-curl -fsS --max-time 15 -H "Authorization: Bearer $(<"$work/dispatch-token")" "$dispatch_url/api/v1/issues/$issue/events?limit=200" >"$work/events.json" || fail 'cannot read event feed'
+printf 'Authorization: Bearer %s\n' "$(<"$work/dispatch-token")" | curl -fsS --max-time 15 -H @- "$dispatch_url/api/v1/issues/$issue/events?limit=200" >"$work/events.json" || fail 'cannot read event feed'
 event=$(jq -er '[.[] | select(.type == "issue.created") | .id] | if length == 1 then .[0] else error("expected one issue.created") end' "$work/events.json") || fail 'no unique issue-created event'
 [[ $event =~ ^[1-9][0-9]*$ ]] || fail 'invalid event id'
 processed() {
