@@ -301,10 +301,9 @@ actions/cache/restore: go-daemon (typecheck, daemon-go, plugin-pack — which co
 test binary with no race detector — step-models-chain, which compiles that
 package's test binary under the `e2e` tag, and pi-legion; the test job restored
 it while it ran the daemon's Go suite and does not now), go-docs (docs, and the build job
-of docs-pages.yaml, which saves it), go-envoy (envoy-e2e-local, envoy-session-stall and
-envoy-refill, which build the same listener and natsd, listener-server-change and
-envoy-go-build, which build the listener, and envoy-go-checks, whose script tests run under the
-setup they had in envoy-go-build's job, whose readme-guard job builds the Dispatch server
+of docs-pages.yaml, which saves it), go-envoy (envoy-e2e-local and envoy-session-stall, which
+build the same listener and natsd, listener-server-change and envoy-go-build, which build the
+listener, and envoy-go-build's readme-guard job, which builds the Dispatch server
 twice), go-envoy-test (envoy-go, whose Bazel tests start host go
 builds, the multiprocess
 and visual jobs of dispatch-browser.yaml, which build the Dispatch server with cgo on out of
@@ -320,12 +319,9 @@ other keys, and on a go-envoy-test entry 427 of the 1,034 packages they build we
 (envoy-smoke, whose smoke test, envoy-infra live tests and plugin build no other family holds
 together; .github/ci-notes/ci-caches.md#the-envoy-smoke-family), go-envoy-race (every leg of
 envoy-go-race, envoy-go-race-api and envoy-go-race-docs, the envoy race lane, whose race objects
-no other family holds; .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family), go-envoy-darwin-vet
-(envoy-go-build's darwin vet, whose step's env gives it a build cache directory of its own,
-so the standard library and the envoy module's dependencies compiled for darwin ride in
-neither the go-envoy nor the
-go-envoy-test entry, which the other envoy jobs download), go-envoy-infra (envoy-infra-build
-and envoy-infra-go) and go-notices (lint's notices step). Every family but go-docs is filled by
+no other family holds; .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family), go-envoy-infra
+(envoy-infra-build and envoy-infra-go) and go-notices (lint's notices step).
+Every family but go-docs is filled by
 .github/workflows/ci-caches.yaml, which builds those sets on a push to main and saves them;
 go-docs stays with docs-pages.yaml, which saves it on that same push. Each family is kept per
 runner architecture, keyed on the runner's architecture and on the Go version its job's
@@ -336,7 +332,7 @@ go-notices puts the architecture before the OS in its key and the other families
 its entry holds go-licenses, a program lint's notices step runs, and a run of a workflow file
 older than the architecture in the key restores by go-notices-<os>-, which an <os>-<arch> key
 starts with (ci-job-lint.yaml's restore step says what that did). go-daemon, go-notices,
-go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race, go-envoy-darwin-vet and go-browser-binaries are filled on every push to main: the fill
+go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race and go-browser-binaries are filled on every push to main: the fill
 restores the newest entry
 of the family, runs on it the build the job runs, which compiles only what changed since, deletes
 from the build cache every entry that build did not use (.github/scripts/go-cache-working-set.sh;
@@ -361,7 +357,8 @@ only when that key is missing, and ci-caches.yaml deletes the entry each such fi
 envoy-infra job says how); its save takes the key its lookup computed, since a hash of the module
 files taken after the build drifted from the lookup's and made every push build it again (run
 45088325195). What changed under it in eleven days had cost its linux vet 83 to 85%
-of what the same vet for darwin took with nothing cached. Since no entry of the eight refilled
+of what the same vet for darwin took with nothing cached.
+Since no entry of the seven refilled
 families carries a job's key itself, every restore of them takes the newest entry by prefix, on
 main too: the key is a prefix of the fill's keys, so the dispatch-browser.yaml jobs that hold
 their restore-keys off main still find the last fill's entry. Those restore-keys were held off
@@ -2424,7 +2421,7 @@ The secrets broker's TypeScript client likewise has no build because its consume
 test and tooling-checks call ci-job-test.yaml,
 pi-legion and pi-legion-build call ci-job-pi-legion.yaml, envoy-infra-go and envoy-infra-build
 call ci-job-envoy-infra-go.yaml,
-envoy-e2e-local and envoy-refill, which build the same listener and natsd, call
+envoy-e2e-local and envoy-refill, which both run the listener and natsd, call
 ci-job-envoy-e2e-local.yaml, and plugin-pack and step-models-chain call ci-job-plugin-pack.yaml.
 Such a file holds one job per caller and takes a `job` input. Each of its jobs carries exactly
 `if: inputs.job == '<its id>'`, and each caller passes `job: <its own id>`. Each job ends with the
@@ -2898,8 +2895,9 @@ The guard tests use `testcheckout` for Git access to the real checkout and run o
 envoy's script tests: the bash harnesses of packages/envoy (scripts/, loadtest/, deploy/scripts/
 and infra/scripts/), over fakes. They are a slow suite the merge queue runs, and envoy-go-build's
 build and checks run on the pull request.
-The job sets up what they read (Bun, the workspace install, Go and the go-envoy restore), so no
-harness lacks a tool it reads. Each harness is a Bazel target of the job's one unit
+The job sets up Bun and the workspace install, the setup these tests ran under in envoy-go-build's job.
+A harness that runs go or helm declares it, and the job's Bazel step runs under `--run_under=//bazel/tools:with_tools`, which puts each declared tool first on PATH, with Go module and build caches of the test's own (bazel/tools/with-tools.sh).
+Each harness is a Bazel target of the job's one unit
 (`envoy-go-checks/envoy-go-checks`), and its step "Run the reached envoy script harnesses with
 Bazel" runs the reached ones beside each other and is their verdict. The minter check's harness
 (packages/envoy/infra/scripts/operator-token-minters.test.sh) is one target in eight shards, each
@@ -3257,9 +3255,8 @@ too, with `continue-on-error: true`, so it fails neither the job nor its ci-ok r
 `timeout-minutes: 2`. The start's `timeout-minutes: 1` bounds its probe, which hashes 256 MiB once
 and once on each CPU, and its `continue-on-error: true` keeps a start that runs past that minute
 from failing the job or its tests, since no test result may depend on the record. Each job's
-`timeout-minutes` and `JOB_TIMEOUT_MINUTES` include those 3. envoy-go-checks, which runs no go
-test, runs the same two steps, its report printing the usage line alone (`rows: "false"`, with no
-Postgres and no upload).
+`timeout-minutes` and `JOB_TIMEOUT_MINUTES` include those 3.
+envoy-go-checks, which runs no go test and restores no Go cache, runs the same two steps, its report printing the usage line alone (`rows: "false"`, with no Postgres and no upload).
 
 ## Why envoy-go-alone pulls no test image
 

@@ -806,15 +806,14 @@ check "a head that changes another file, over a base that pins the same Bazel: t
   "$(is "$(plan_value mode)/$(plan_value query)" query/true)"
 check "  which runs the daemon's job on the tests it reached" "$(is "$(value daemon_go_tests)/$(value selector_failed)" true/false)"
 
-echo "case: a change to .github/actions/install-helm/ reaches the _steps target of each job that uses it, and each runs whole"
+echo "case: a change to .github/actions/install-helm/ reaches the _steps target of tool-fallback, which uses it, and that job runs whole"
 root=$(repo action)
 change "$root" README.md
 run_select "$root" merge_group "$MERGE_GROUP" install-helm
 check "exits 0" "$(is "$status" 0)"
-check "envoy-go-checks runs whole" "$(file_is "$reached/envoy-go-checks/envoy-go-checks.1.txt" 'whole
-//.github/ci/jobs:envoy-go-checks_steps
-//packages/envoy/scripts/...')"
-check "tool-fallback runs whole" "$(contains "$(units)" '"tool-fallback":{"tool-fallback":\[1\]}')"
+check "tool-fallback runs whole" "$(file_is "$reached/tool-fallback/tool-fallback.1.txt" 'whole
+//.github/ci/jobs:tool-fallback_steps')"
+check "bazel_units lists tool-fallback's one leg" "$(contains "$(units)" '"tool-fallback":{"tool-fallback":\[1\]}')"
 check "tool_fallback, which both tool-fallback jobs read, is true" "$(is "$(value tool_fallback)" true)"
 check "tool-fallback-arm, whose own step files the change did not reach, has no unit listed" \
   "$(is "$(grep -c '"tool-fallback-arm"' <<<"$(units)")" 0)"

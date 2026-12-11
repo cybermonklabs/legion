@@ -22,7 +22,7 @@ and toolchain names decide every answer. This script only reads which names a co
 (constraint_names) and which of those are tags (is_tag). The vets that loop over the sets it
 prints, so that a tag a file is built under is a set they vet, are the go_vet_darwin targets of
 bazel/go/defs.bzl (in packages/daemon, packages/envoy and packages/envoy/infra) and the
-envoy-darwin-vet, envoy-infra and envoy-linux-vet fills of .github/workflows/ci-caches.yaml.
+envoy-infra and envoy-linux-vet fills of .github/workflows/ci-caches.yaml.
 
 With --race first, it prints instead the -race vets the module needs beside those of the sets:
 race is the toolchain's to set (NOT_TAGS), so no set compiles a file only a -race build compiles,

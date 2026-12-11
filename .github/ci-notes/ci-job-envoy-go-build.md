@@ -9,7 +9,7 @@ The harness pool itself, its wait and its record, is .github/ci-notes/ci.md#the-
 The job's tests, its service and helper builds and its darwin vet are the targets of its three Bazel units (`envoy-go-build`, `services` and `vet-darwin`), and each Bazel step runs its unit's reached targets beside each other.
 Four commands run in the harness pool, beside each other and beside the Bazel steps: the pack of the release's listener archives, the format check, the pmdoc differential and the migration lint (the first two also have a Bazel target each, [below](#the-bazel-targets-of-four-plain-steps)).
 Each is the body of an exported shell function, `pooled_<entry>`, that `bash -e -c` runs where its script is more than one command (.github/ci-notes/ci.md#the-harness-pool says why).
-The pack and the format check are queued right after the go-envoy, go-envoy-darwin-vet and go-envoy-linux-vet cache restores, longest first: the pack builds `./cmd/listener` for each release architecture with the host go, which reads the go-envoy entry, and no pooled command may write a path a restore extracts into.
+The pack and the format check are queued right after the go-envoy and go-envoy-linux-vet cache restores, longest first: the pack builds `./cmd/listener` for each release architecture with the host go, which reads the go-envoy entry, and no pooled command may write a path a restore extracts into.
 The operating-limits link gate, `.github/scripts/check-operating-limits-linked.sh`, runs next as a plain step.
 It compares the tracked operating-limit declarations with the packages envoy-dispatch imports, as the host go lists them.
 The plain step that runs `.github/scripts/edited-migrations-base.sh` and writes its `base` output follows it.

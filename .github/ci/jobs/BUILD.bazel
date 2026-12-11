@@ -843,11 +843,9 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_go_cpu_report",
         ":action_go_cpu_start",
-        ":action_install_helm",
         ":action_setup_bazel",
         ":action_setup_bun",
         "//:.github/workflows/ci-job-envoy-go-checks.yaml",
-        "//packages/envoy:go.mod",
         "//packages/envoy/deploy/scripts:compose-2.12.2_test.sh",
     ],
 )

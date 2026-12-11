@@ -600,16 +600,17 @@ tools:
     second_url: https://github.com/pulumi/pulumi/releases/download/v3.268.0/pulumi-v3.268.0-linux-x64.tar.gz
     second_member: ""
 
-  # helm, which .github/actions/install-helm installs for the envoy-go-checks job, whose cluster
-  # suite renders the load test's NATS manifests with
-  # packages/envoy/loadtest/cluster/render-nats.sh. That render runs an installed helm only where
-  # it answers the version the script's `HELM=` line names, and builds helm with `go run`
-  # otherwise, so this row's version is that line's.
+  # helm, which the envoy-go-checks job's cluster suite (//packages/envoy/loadtest:cluster_test)
+  # declares: MODULE.bazel's ci_tool `helm` fetches this row, and the suite renders the load test's
+  # NATS manifests with packages/envoy/loadtest/cluster/render-nats.sh. That render runs the helm
+  # on PATH only where it answers the version the script's `HELM=` line names, and builds helm with
+  # `go run` otherwise, so this row's version is that line's.
   # get.helm.sh is the one publisher of these bytes, so the second source is a copy, filled from
   # the primary itself; the digest is the one get.helm.sh publishes in the .sha256sum file beside
   # this tarball, and the tarball holds the binary at linux-amd64/helm. The envoy-go-checks job
-  # and the `tool-fallback` job, which proves this row's two sources, both run on ubuntu-24.04,
-  # so no job installs an arm64 build and this row has no -aarch64 row beside it.
+  # and the `tool-fallback` job, whose .github/actions/install-helm steps prove this row's two
+  # sources, both run on ubuntu-24.04, so no job installs an arm64 build and this row has no
+  # -aarch64 row beside it.
   - name: helm
     version: 3.20.2
     digest: 258e830a9e613c8a7a302d6059b4bb3b9758f2f3e1bb8ea0d707ce10a9a72fea

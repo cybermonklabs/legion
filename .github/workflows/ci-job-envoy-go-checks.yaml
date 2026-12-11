@@ -58,10 +58,12 @@ jobs:
     # ubuntu-24.04, the runner these script tests ran on when they shared a job with the pack step,
     # which needed it; that step is envoy-go-build's now.
     runs-on: ubuntu-24.04
-    # The setup below (Bun, the workspace install, Go and the go-envoy restore) is the one these
-    # tests ran under in that job, kept whole so that no test loses a tool it reads. Their steps took
-    # 15.8 min at the median and 21.4 at most over 695 pull-request runs of 2026-11-22; 30 minutes
-    # for them, and the CPU record's 3 (its start's 1 and its report's 2), make 33.
+    # Bun and the workspace install below are the setup these tests ran under in that job. A
+    # harness that runs go or helm declares it, and the Bazel step's
+    # --run_under=//bazel/tools:with_tools puts each declared tool first on PATH, with Go module
+    # and build caches of the test's own. These tests' steps took 15.8 min at the median and 21.4
+    # at most over 695 pull-request runs of 2026-11-22; 30 minutes for them, and the CPU record's 3
+    # (its start's 1 and its report's 2), make 33.
     timeout-minutes: 33
     env:
       JOB_TIMEOUT_MINUTES: 33 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -93,32 +95,11 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile --ignore-scripts
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ format('go-envoy-{0}-{1}-', runner.os, runner.arch) }}
       # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Record the runner's facts and start its CPU sample
         continue-on-error: true
         timeout-minutes: 1
         uses: ./.github/actions/go-cpu-start
-
-      # The cluster suite's render of nats.yaml runs this helm, the version render-nats.sh pins,
-      # instead of building helm with `go run`, which downloads and compiles it first: the render
-      # took 40.6 s, 60.0 s and 52.1 s that way in three jobs. It is a step before Bazel's, whose
-      # tests take the PATH the steps before them left (.bazelrc's --test_env=PATH).
-      - uses: ./.github/actions/install-helm
       # The deploy tests' URL cases run under en_US.UTF-8, where bash's [[ =~ ]] ranges reach past
       # ASCII, to hold the deployer's URL grammar to ASCII; their groups refuse to run without that
       # locale.
@@ -138,7 +119,6 @@ jobs:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
-          export-go-env: 'true'
       # Runs the reached script harnesses of packages/envoy (loadtest, deploy/scripts,
       # infra/scripts, scripts) and the approve-check scan Bun suite.
       - name: Run the reached envoy script harnesses with Bazel
