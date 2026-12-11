@@ -59,8 +59,8 @@ import { TYPED_OPENING } from "./paragraph-lines.js";
 import { applyParseRemarkPlugins } from "./remark-plugins.js";
 
 // mdast's node types as the handlers take them; this package does not depend on @types/mdast.
-type Parent = NonNullable<Parameters<Handle>[1]>;
-type Phrasing = Parent["children"][number];
+export type Parent = NonNullable<Parameters<Handle>[1]>;
+export type Phrasing = Parent["children"][number];
 type Break = Parameters<typeof defaultHandlers.break>[0];
 type Html = Parameters<typeof defaultHandlers.html>[0];
 type Root = Parameters<typeof defaultHandlers.root>[0];

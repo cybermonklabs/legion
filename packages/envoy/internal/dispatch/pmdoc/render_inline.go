@@ -519,7 +519,8 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 					r.closeInlineMark(active[i], escapePipes)
 				}
 				closed := r.b.Len()
-				if fusesRuns(active, next, common) {
+				fuses := fusesRuns(active, next, common)
+				if fuses {
 					fused = true
 					r.segments.fuse(textSegment)
 				}
@@ -527,9 +528,8 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				// before this text's first character; so does a fused one that opens only marks
 				// written with its character, which joins this text to the one before it.
 				closesRun := len(active) != common && len(next) == common
-				afterRun := closesRun && first.flanking
-				flankFirst = closesRun && r.closesAfterPunctuation() && flanksOutside(afterRun, firstRune(n.Text))
-				if fusesRuns(active, next, common) && writtenWith(next[common:], markDelimiter(next[common])) {
+				flankFirst = closesRun && r.closesAfterPunctuation() && flanksOutside(first.flanking, firstRune(n.Text))
+				if fuses && writtenWith(next[common:], markDelimiter(next[common])) {
 					before, _ := r.beforeEndingRun()
 					flankFirst = flanksJoinedRun(first.flankingFused, firstRune(n.Text), before)
 				}

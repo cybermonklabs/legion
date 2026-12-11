@@ -142,7 +142,8 @@ bun_test(
         "//:biome_config",
         "//packages/envoy/internal/dispatch/pmdoc/gen:tsconfig.json",
         # Its Playwright listings load e2e/inline-writer-boundaries.e2e.ts, which reads the inventory
-        # and the inline writer trees.
+        # of inline marks beside Unicode whitespace, the inline writer trees and the trees of
+        # touching and nested marks.
         "//packages/proof-editor:tests/fixtures/inline-touching-edges.json",
         "//packages/proof-editor:tests/fixtures/inline-unicode-boundaries.json",
         "//packages/proof-editor:tests/fixtures/inline-writer-trees.json",

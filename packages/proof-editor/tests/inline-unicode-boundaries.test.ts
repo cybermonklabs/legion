@@ -328,13 +328,12 @@ function expectRowsReadBack(rows: readonly WriterTree[], set: string): void {
 
   const inputs = built.flatMap(({ name, block, runs, doc, declared }) => {
     const reading = readingOf(doc, block);
+    if (Bun.deepEquals(reading, declared, true)) return [];
     const moved = readingOf(
       documentFromJSON(engine.schema, paragraphDocument(spacesOutsideMarks(runs), block)),
       block
     );
-    return Bun.deepEquals(reading, declared, true) || Bun.deepEquals(moved, declared, true)
-      ? []
-      : [{ name, reading }];
+    return Bun.deepEquals(moved, declared, true) ? [] : [{ name, reading }];
   });
   expect(inputs, `the input trees of ${set} that are not their declared paragraphs`).toEqual([]);
 
@@ -405,7 +404,7 @@ test("characters that decode as U+FFFD are written raw", () => {
   // written as references.
   const rows = trees.replaced.map(({ name, character, runs, reading }) => ({
     name,
-    char: character,
+    character,
     declared: reading,
     doc: documentFromJSON(engine.schema, paragraphDocument(runs)),
   }));
@@ -420,13 +419,13 @@ test("characters that decode as U+FFFD are written raw", () => {
 
   // The mark may be lost: beside such a character as it is, a run may open or close for neither
   // reader, or for one alone.
-  const changed = rows.flatMap(({ name, char, doc }) => {
+  const changed = rows.flatMap(({ name, character, doc }) => {
     const written = engine.serializeMarkdown(doc);
     const reading = readingOf(engine.parseMarkdown(written));
     const text = typeof reading === "string" ? "" : reading.text;
     const held = {
       reference: holdsReplacedReference(written),
-      character: [...text].filter((one) => one === char).length,
+      character: [...text].filter((one) => one === character).length,
       replacement: text.includes("\uFFFD"),
     };
     return Bun.deepEquals(held, { reference: false, character: 1, replacement: false }, true)

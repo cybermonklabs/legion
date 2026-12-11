@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
@@ -1043,6 +1044,14 @@ type treeMark struct {
 	Marker string `json:"marker"`
 }
 
+// treeRow is a row of the shared trees: its name, the block its paragraph stands in
+// (paragraphBlocks) and the paragraph's runs.
+type treeRow struct {
+	Name  string    `json:"name"`
+	Block string    `json:"block"`
+	Runs  []treeRun `json:"runs"`
+}
+
 // paragraphBlocks is the blocks, outermost first, that a paragraph of the shared trees stands in,
 // by the block its row names: none, a bullet list's one list item (`list_item`) or a quote
 // (`blockquote`).
@@ -1106,11 +1115,7 @@ func TestRenderTouchingEdges(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the trees: %v", err)
 	}
-	var rows []struct {
-		Name  string    `json:"name"`
-		Block string    `json:"block"`
-		Runs  []treeRun `json:"runs"`
-	}
+	var rows []treeRow
 	if err := json.Unmarshal(raw, &rows); err != nil {
 		t.Fatalf("decode the trees: %v", err)
 	}
@@ -1243,10 +1248,7 @@ func paragraphReadingOf(doc *Node, block string) (paragraphReading, bool) {
 	}
 	reading.text = text.String()
 	slices.SortStableFunc(reading.marks, func(one, other readingMark) int {
-		if one.from != other.from {
-			return one.from - other.from
-		}
-		return strings.Compare(one.markType, other.markType)
+		return cmp.Or(cmp.Compare(one.from, other.from), strings.Compare(one.markType, other.markType))
 	})
 	return reading, true
 }
@@ -1348,9 +1350,8 @@ func TestRenderWritesNoReplacementReference(t *testing.T) {
 	}
 	var shared struct {
 		Replaced []struct {
-			Name      string    `json:"name"`
-			Character string    `json:"character"`
-			Runs      []treeRun `json:"runs"`
+			treeRow
+			Character string `json:"character"`
 		} `json:"replaced"`
 	}
 	if err := json.Unmarshal(raw, &shared); err != nil {

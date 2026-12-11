@@ -90,7 +90,7 @@ import {
   unicodeWhitespace,
 } from "micromark-util-character";
 import { decodeNumericCharacterReference } from "micromark-util-decode-numeric-character-reference";
-import { indexIn } from "./hard-break-before-html.js";
+import { indexIn, type Parent, type Phrasing } from "./hard-break-before-html.js";
 
 declare module "mdast-util-to-markdown" {
   interface ConstructNameMap {
@@ -100,9 +100,6 @@ declare module "mdast-util-to-markdown" {
   }
 }
 
-// mdast's node types as the handlers take them; this package does not depend on @types/mdast.
-type Parent = NonNullable<Parameters<Handle>[1]>;
-type Phrasing = Parent["children"][number];
 /** A strong or emphasis node, the two marks whose run may be `*`. */
 type StrongOrEmphasis = Extract<Phrasing, { type: "strong" | "emphasis" }>;
 
@@ -147,6 +144,11 @@ function goldmarkKind(code: number): Kind {
   return code === 0xfeff ? "other" : engineKind(code);
 }
 
+/** Whether both readers take the character `code` for punctuation. */
+function punctuationToBoth(code: number): boolean {
+  return engineKind(code) === "punctuation" && goldmarkKind(code) === "punctuation";
+}
+
 /**
  * Which characters beside a run of `marker`, as one reader classifies them, keep it from opening
  * or closing, and are written as references: the rule of mdast-util-to-markdown's `encodeInfo`
@@ -170,10 +172,9 @@ function sidesUnder(outside: Kind, inside: Kind, marker: string): EncodeSides {
 
 /** Which of `outside` and `inside`, the characters on either side of a run of `marker`, are
  *  written as references: each side the engine's classification or goldmark's asks for
- *  (`sidesUnder`), save a line ending outside, beside which the run forms as it is, and save a
- *  character whose reference a reader decodes as U+FFFD (`decodesAsReplacement`). The line feed
- *  and carriage return are tested as code points: micromark-util-character's
- *  `markdownLineEnding` takes micromark's own codes for them. */
+ *  (`sidesUnder`), save a character inside whose reference a reader decodes as U+FFFD
+ *  (`decodesAsReplacement`), and save a character outside that stays as it is (`staysAsItIs`): a
+ *  line ending, beside which the run forms as it is, or one whose reference decodes as U+FFFD. */
 function encodeSides(outside: number, inside: number, marker: string): EncodeSides {
   const engine = sidesUnder(engineKind(outside), engineKind(inside), marker);
   const goldmark = sidesUnder(goldmarkKind(outside), goldmarkKind(inside), marker);
@@ -181,11 +182,7 @@ function encodeSides(outside: number, inside: number, marker: string): EncodeSid
   if (encodeInside && decodesAsReplacement(inside)) return NEITHER;
   return {
     inside: encodeInside,
-    outside:
-      (engine.outside || goldmark.outside) &&
-      outside !== 10 &&
-      outside !== 13 &&
-      !decodesAsReplacement(outside),
+    outside: (engine.outside || goldmark.outside) && !staysAsItIs(outside),
   };
 }
 
@@ -202,6 +199,15 @@ export function decodesAsReplacement(code: number): boolean {
     (code < 0xd800 || code > 0xdfff) &&
     decodeNumericCharacterReference(code.toString(16), 16) === "\uFFFD"
   );
+}
+
+/** Whether the character `code` beside a run stays as it is where a rule would write it as a
+ *  reference: a line feed or a carriage return, whose reference would end a hard break (after its
+ *  backslash, `\&#xA;` reads as an escaped `&`), and a character whose reference the readers
+ *  decode as U+FFFD (`decodesAsReplacement`). The line feed and carriage return are tested as code
+ *  points: micromark-util-character's `markdownLineEnding` takes micromark's own codes for them. */
+function staysAsItIs(code: number): boolean {
+  return code === 10 || code === 13 || decodesAsReplacement(code);
 }
 
 /** The character of `text` that ends right before its code unit `at`, NaN where there is none:
@@ -253,20 +259,48 @@ function isStrongOrEmphasis(node: Phrasing | undefined): node is StrongOrEmphasi
   return node?.type === "strong" || node?.type === "emphasis";
 }
 
-/** Whether a strong or emphasis written with `*` touches `parent`'s child at `index`: the child
- *  right before it is a strong or emphasis whose writing, which `info.before` ends, ends in a run
- *  of `*`, as one held with `_` does where it was written with `*`; or the child right after it is
- *  a strong or emphasis held with `*`, which is written so. */
-function touchesStarredMark(parent: Parent, index: number, state: State, info: Info): boolean {
+/** Whether `node`, a strong or emphasis that `parent` holds, holds the marker `*` (`heldMarker`),
+ *  with which it is written. */
+function heldWithStar(node: StrongOrEmphasis, parent: Parent, state: State, info: Info): boolean {
+  return HELD_MARKER[node.type](node, parent, state, info) === "*";
+}
+
+/** The child right before `parent`'s child at `index` where it is a strong or emphasis whose
+ *  writing, which `info.before` ends, ends in a run of `*`, as one held with `_` does where it was
+ *  written with `*`; else undefined. */
+function starredBefore(parent: Parent, index: number, info: Info): StrongOrEmphasis | undefined {
+  const prior = parent.children[index - 1];
+  return isStrongOrEmphasis(prior) && info.before.endsWith("*") ? prior : undefined;
+}
+
+/** The child right after `parent`'s child at `index` where it is a strong or emphasis held with
+ *  `*`, which is written so (`heldWithStar`); else undefined. */
+function starredAfter(
+  parent: Parent,
+  index: number,
+  state: State,
+  info: Info
+): StrongOrEmphasis | undefined {
   const next = parent.children[index + 1];
+  return isStrongOrEmphasis(next) && heldWithStar(next, parent, state, info) ? next : undefined;
+}
+
+/** Whether a strong or emphasis written with `*` touches `parent`'s child at `index`: right before
+ *  it (`starredBefore`) or right after it (`starredAfter`). */
+function touchesStarredMark(parent: Parent, index: number, state: State, info: Info): boolean {
   return (
-    (isStrongOrEmphasis(parent.children[index - 1]) && info.before.endsWith("*")) ||
-    (isStrongOrEmphasis(next) && HELD_MARKER[next.type](next, parent, state, info) === "*")
+    starredBefore(parent, index, info) !== undefined ||
+    starredAfter(parent, index, state, info) !== undefined
   );
 }
 
 /** An edge of a mark's words: its start, where its opening run stands, or its end. */
 type Edge = "start" | "end";
+
+/** The child at the `edge` of `node`'s words, undefined where `node` has none. */
+function edgeChild(node: StrongOrEmphasis, edge: Edge): Phrasing | undefined {
+  return node.children[edge === "start" ? 0 : node.children.length - 1];
+}
 
 /** Stands for the edge of a node other than text, strong, emphasis and strikethrough, which is
  *  written with punctuation there: a code span's backtick, a link's or an image's brackets,
@@ -291,21 +325,16 @@ function beyondRun(
   state: State,
   info: Info
 ): number | undefined {
-  const child = node.children[edge === "start" ? 0 : node.children.length - 1];
+  const child = edgeChild(node, edge);
   if (child === undefined) return undefined;
   if (isStrongOrEmphasis(child)) {
-    return HELD_MARKER[child.type](child, node, state, info) === "*"
-      ? beyondRun(child, edge, state, info)
-      : undefined;
+    return heldWithStar(child, node, state, info) ? beyondRun(child, edge, state, info) : undefined;
   }
   if (child.type === "delete") return 0x7e;
   if (child.type !== "text") return PUNCTUATION_EDGE;
   const { value } = child;
   const code = edge === "start" ? (value.codePointAt(0) ?? Number.NaN) : lastCodePoint(value);
-  return value.length > (code > 0xffff ? 2 : 1) ||
-    (engineKind(code) === "punctuation" && goldmarkKind(code) === "punctuation")
-    ? code
-    : undefined;
+  return value.length > (code > 0xffff ? 2 : 1) || punctuationToBoth(code) ? code : undefined;
 }
 
 /** How one reader takes the character `code` right inside a run of `*`: whitespace there is
@@ -331,7 +360,7 @@ function joinedRunTurns(left: number, right: number): boolean {
  *  the strong and emphasis marks nested at that edge, each written with `*`, past the first
  *  `depth`. */
 function nestedStarRuns(node: StrongOrEmphasis, words: string, edge: Edge, depth = 0): number {
-  const child = node.children[edge === "start" ? 0 : node.children.length - 1];
+  const child = edgeChild(node, edge);
   if (!isStrongOrEmphasis(child)) return depth;
   const run = child.type === "strong" ? "**" : "*";
   const from = edge === "start" ? depth : words.length - depth - run.length;
@@ -347,7 +376,7 @@ function nestedStarRuns(node: StrongOrEmphasis, words: string, edge: Edge, depth
  * (`joinedRunTurns`) and the character is not punctuation to both: `first`'s words at their end,
  * `second`'s at their start. A reference is punctuation to both readers, and the run turns between
  * two punctuation characters. A line ending stays as it is, and so does a character whose reference
- * decodes as U+FFFD (`decodesAsReplacement`).
+ * decodes as U+FFFD (`staysAsItIs`).
  *
  * Both marks' handlers judge the run from the same two characters of the tree (`beyondRun`), so
  * they agree whether it turns, and each writes its own side. Where the tree does not tell one of
@@ -373,15 +402,7 @@ function turnJoinedRun(
   const at = edge === "start" ? depth : words.length - depth;
   const code =
     edge === "start" ? (words.codePointAt(at) ?? Number.NaN) : codePointBefore(words, at);
-  if (
-    Number.isNaN(code) ||
-    code === 10 ||
-    code === 13 ||
-    decodesAsReplacement(code) ||
-    (engineKind(code) === "punctuation" && goldmarkKind(code) === "punctuation")
-  ) {
-    return words;
-  }
+  if (Number.isNaN(code) || staysAsItIs(code) || punctuationToBoth(code)) return words;
   const width = code > 0xffff ? 2 : 1;
   const from = edge === "start" ? at : at - width;
   return words.slice(0, from) + characterReference(code) + words.slice(from + width);
@@ -409,12 +430,12 @@ function turnJoinedRun(
  *
  * Where a strong or emphasis written with `*` touches this mark, written with `*` too, their two
  * runs are one, which must close the first and open the second for both readers, and turns only
- * between two letters or two punctuation characters, or right after a `*`, `_` or `~`
- * (`joinedRunTurns`): each of the two handlers writes the character on its own side of that run
- * as a reference where the run does not turn and the character is not punctuation to both readers
- * (`turnJoinedRun`), the first at its closing run and the second at its opening run. A strong or
- * emphasis whose held marker is `*` is written so, and one held with `_` beside it keeps `_`, so
- * the next sibling is written with `*` where it is held with `*`.
+ * between two letters or two punctuation characters (`joinedRunTurns`), or right after a `*`, `_`
+ * or `~` (`turnJoinedRun`): each of the two handlers writes the character on its own side of that
+ * run as a reference where the run does not turn and the character is not punctuation to both
+ * readers, the first at its closing run and the second at its opening run. A strong or emphasis
+ * whose held marker is `*` is written so, and one held with `_` beside it keeps `_`, so the next
+ * sibling is written with `*` where it is held with `*`.
  */
 function attentionHandler({ construct, length, marker }: DelimiterRun): Handle & { peek: Handle } {
   /** The mark written with `char`: its opening run, its words and its closing run. */
@@ -477,14 +498,10 @@ function attentionHandler({ construct, length, marker }: DelimiterRun): Handle &
     // A joined run's reference goes first: where it is the words' only character, it stands at
     // the other run too, which the rule below then judges beside it.
     if (char === "*" && parent !== undefined && index >= 0) {
-      const prior = parent.children[index - 1];
-      if (isStrongOrEmphasis(prior) && info.before.endsWith("*")) {
-        between = turnJoinedRun(prior, node, between, "start", state, info);
-      }
-      const next = parent.children[index + 1];
-      if (isStrongOrEmphasis(next) && HELD_MARKER[next.type](next, parent, state, info) === "*") {
-        between = turnJoinedRun(node, next, between, "end", state, info);
-      }
+      const prior = starredBefore(parent, index, info);
+      if (prior !== undefined) between = turnJoinedRun(prior, node, between, "start", state, info);
+      const next = starredAfter(parent, index, state, info);
+      if (next !== undefined) between = turnJoinedRun(node, next, between, "end", state, info);
     }
     const head = between.codePointAt(0) ?? Number.NaN;
     const open = encodeSides(outsideBefore, head, char);

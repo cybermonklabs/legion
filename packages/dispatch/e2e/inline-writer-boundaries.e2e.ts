@@ -436,11 +436,9 @@ function holdsReplacedReference(markdown: string): boolean {
 const ASTRAL_DOCUMENT = treesDocument(ASTRAL_PASTED);
 
 /** Each paragraph of `ASTRAL_PASTED` as a reader must read it back, its reading, and as the editor
- *  draws it: the reading of `ASTRAL_DOCUMENT`. */
+ *  draws it: the reading its runs build (`builtReadings`). */
 const ASTRAL_DECLARED = declaredReadings(ASTRAL_PASTED);
-const ASTRAL_DRAWN = documentReadings(ASTRAL_DOCUMENT).map(
-  (reading, at): Expected => ({ name: ASTRAL_PASTED[at].name, reading })
-);
+const ASTRAL_DRAWN = builtReadings(ASTRAL_PASTED);
 
 /** What the person types into a new paragraph of an issue's document: two U+0020 and a word. */
 const SPACED_WORD = "  Zed";
@@ -610,17 +608,18 @@ async function pasteRows(
   await expectDrawn(editor.locator("p"), declared, "as pasted");
 }
 
-/** Builds `trees` (`treesDocument`) as the whole document `editor` holds, through the editor's
- *  test handle (`window.__dispatchEditorHandles`, `web/src/features/doc/editor.ts`, which
- *  `withPriority` registers), where typing or an HTML paste cannot build the tree: a mark held
- *  with `_` over words U+00A0 leads, a tab, a list item. Reads the tree the editor then holds and
- *  the live writer's Markdown of it (`getMarkdown()`) in the task that builds it, so nothing the
- *  page does after the edit, such as the save it schedules, comes between. Holds that tree to the
- *  reading each tree's runs build (`builtReadings`) before it answers both, so a row judges no
- *  writer by a tree the editor does not hold. */
+/** Builds `document`, which is `trees` as a document's JSON (`treesDocument`), as the whole
+ *  document `editor` holds, through the editor's test handle (`window.__dispatchEditorHandles`,
+ *  `web/src/features/doc/editor.ts`, which `withPriority` registers), where typing or an HTML paste
+ *  cannot build the tree: a mark held with `_` over words U+00A0 leads, a tab, a list item. Reads
+ *  the tree the editor then holds and the live writer's Markdown of it (`getMarkdown()`) in the
+ *  task that builds it, so nothing the page does after the edit, such as the save it schedules,
+ *  comes between. Holds that tree to the reading each tree's runs build (`builtReadings`) before it
+ *  answers both, so a row judges no writer by a tree the editor does not hold. */
 async function buildTrees(
   editor: Locator,
-  trees: readonly WriterTree[]
+  trees: readonly WriterTree[],
+  document: DocumentJSON
 ): Promise<{ readonly held: DocumentJSON; readonly live: string }> {
   const built = await editor.evaluate((dom, tree) => {
     const handle = window.__dispatchEditorHandles?.get(dom);
@@ -628,7 +627,7 @@ async function buildTrees(
     handle.setDocumentJSON(tree);
     const held: DocumentJSON = handle.view.state.doc.toJSON();
     return { held, live: handle.getMarkdown() };
-  }, treesDocument(trees));
+  }, document);
   expect(
     documentReadings(built.held).map(
       (reading, at): Expected => ({ name: trees[at]?.name ?? `block ${at + 1}`, reading })
@@ -822,6 +821,7 @@ test("inline Unicode boundary fixtures preserve live text and marks", async ({ b
   expect(BOUNDARIES, "the shared inventory's members").toHaveLength(MEMBERS);
   expect(UNICODE_TREES, "the shared trees' unicode set").toHaveLength(1);
   const paragraphs = [...DECLARED, LAST_PARAGRAPH];
+  const document = treesDocument(UNICODE_TREES);
   await withPriority(
     browser,
     "Inline boundaries written live",
@@ -852,12 +852,12 @@ test("inline Unicode boundary fixtures preserve live text and marks", async ({ b
       expectReadings(engine, paragraphs, "the engine's reading of the live writer's Markdown");
       expectReadings(go, paragraphs, "Go's reading of the live writer's Markdown");
 
-      const tab = await buildTrees(editor, UNICODE_TREES);
+      const tab = await buildTrees(editor, UNICODE_TREES, document);
       await attach("the tree the editor holds as built from the unicode set", tab.held);
       await attach(
         "each writer's Markdown and readings of the unicode set",
         await expectBothWriters(
-          engineDocumentWriting(treesDocument(UNICODE_TREES)),
+          engineDocumentWriting(document),
           tab.live,
           declaredReadings(UNICODE_TREES)
         )
@@ -1085,16 +1085,13 @@ test("characters that decode as U+FFFD are written raw", async ({ browser }) => 
 // and five bun runs.
 test("touching underscore marks keep both marks", async ({ browser }) => {
   const document = treesDocument(TOUCHING_TREES);
-  expect(documentReadings(document), "the headless writer's input trees").toEqual(
-    builtReadings(TOUCHING_TREES).map(({ reading }) => reading)
-  );
   await withPriority(
     browser,
     "Touching underscore marks written",
     `${WORD}\n`,
     [LAST_PARAGRAPH],
     async (_page, editor) => {
-      const { held, live } = await buildTrees(editor, TOUCHING_TREES);
+      const { held, live } = await buildTrees(editor, TOUCHING_TREES, document);
       await attach("the tree the editor holds as built", held);
       const records = await expectBothWriters(
         engineDocumentWriting(document),
@@ -1129,7 +1126,7 @@ test("touching and nested marks keep their marks at any junction", async ({ brow
     `${WORD}\n`,
     [LAST_PARAGRAPH],
     async (_page, editor) => {
-      const { live } = await buildTrees(editor, TOUCHING_EDGES);
+      const { live } = await buildTrees(editor, TOUCHING_EDGES, document);
       const records = await expectBothWriters(engineDocumentWriting(document), live, declared);
       await attach("each writer's Markdown and readings", records);
       await attach(
