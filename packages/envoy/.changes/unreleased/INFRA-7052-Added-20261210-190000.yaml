@@ -10,7 +10,11 @@ body: |-
   measurement. The backup takes the stream, the topology service's grant makes, changes and
   restores it, and the held operator's grant holds its info, create and update and its restore
   with the restore's chunks (`$JS.API.STREAM.RESTORE.ENVOY_CI_EVENTS`,
-  `$JS.SNAPSHOT.RESTORE.ENVOY_CI_EVENTS.*`), and no snapshot of it. The table's byte limits now need
+  `$JS.SNAPSHOT.RESTORE.ENVOY_CI_EVENTS.*`). As for every backed-up store, the held operator also
+  holds its snapshot by exact backing-stream name (`$JS.API.STREAM.SNAPSHOT.ENVOY_CI_EVENTS`) and
+  its snapshot chunks' acknowledgements (`$JS.SNAPSHOT.ACK.ENVOY_CI_EVENTS.>`) for post-restore
+  verification. These operator snapshot and snapshot-ACK rights apply only while held, never in
+  prepare or released. The table's byte limits now need
   a file store of 471,008,070,861 bytes on each hub server (`internal/topology.FileStore`), and the
   single-node compose file's `max_file_store` is that.
 time: 2026-12-10T19:00:00Z

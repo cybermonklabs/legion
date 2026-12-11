@@ -737,6 +737,181 @@ func TestBackupPreflightFailsWithoutAResultOrLongFill(t *testing.T) {
 	}
 }
 
+func TestPublishAllCancellationStopsPendingAndRetryAcknowledgements(t *testing.T) {
+	t.Parallel()
+	for _, stage := range []string{"pending", "retry"} {
+		t.Run(stage, func(t *testing.T) {
+			t.Parallel()
+			_, url := testnats.Start(t)
+			js, err := jetstream.New(testnats.Connect(t, url), testnats.RequestTimeout(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := testwait.Context(t)
+			stream, err := js.CreateStream(ctx, jetstream.StreamConfig{
+				Name: "PUBLISH", Subjects: []string{"write"}, NoAck: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			relay := testnats.StartUnansweredRelayOn(t, url, "write")
+			redirected := 0
+			if stage == "retry" {
+				// Exhaust nats.go's no-responder retries so the rig retries synchronously.
+				redirected = jetstream.DefaultPubRetryAttempts + 1
+				relay.Misdirect(0, redirected, "unbound")
+			}
+			r := &rig{cfg: Config{PublishWindow: 1}, nc: testnats.Connect(t, relay.URL()), js: js}
+			runCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				done <- r.publishAll(runCtx, 1, func(int) (*nats.Msg, []jetstream.PublishOpt) {
+					return &nats.Msg{
+						Subject: "write",
+						Data:    payloadBytes(128, 0),
+						Header:  nats.Header{jetstream.MsgIDHeader: []string{messageID(1, 36)}},
+					}, nil
+				})
+			}()
+			// This is a real stored publish whose ACK will never arrive, not a slow server.
+			// In the retry row, only the rig's synchronous retry can reach this stream.
+			testwait.Until(t, "the publish stored without an acknowledgement", func() (uint64, bool) {
+				info, err := stream.Info(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return info.State.Msgs, info.State.Msgs == 1
+			})
+			cancel()
+			if err := testwait.Receive(t, "the cancelled fill's shutdown", done); !errors.Is(err, context.Canceled) {
+				t.Fatalf("cancelled fill returned %v, want cancellation rather than a successful fill", err)
+			}
+			if got := relay.Sent(); got != redirected+1 {
+				t.Errorf("sent %d publishes, want %d before cancellation", got, redirected+1)
+			}
+			if err := r.expectStored(ctx, "PUBLISH", 1, 1); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestPublishAllTransientRetryKeepsStoreRefusals(t *testing.T) {
+	t.Parallel()
+	for _, full := range []bool{false, true} {
+		t.Run(fmt.Sprintf("full=%t", full), func(t *testing.T) {
+			t.Parallel()
+			_, url := testnats.Start(t)
+			js, err := jetstream.New(testnats.Connect(t, url), testnats.RequestTimeout(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := testwait.Context(t)
+			stream, err := js.CreateStream(ctx, jetstream.StreamConfig{
+				Name: "PUBLISH", Subjects: []string{"write"}, MaxMsgs: 1, Discard: jetstream.DiscardNew,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := payloadBytes(128, 1)
+			if full {
+				want = payloadBytes(128, 0)
+				if _, err := js.Publish(ctx, "write", want); err != nil {
+					t.Fatal(err)
+				}
+			}
+			relay := testnats.StartUnansweredRelayOn(t, url, "write")
+			redirected := jetstream.DefaultPubRetryAttempts + 1
+			relay.Misdirect(0, redirected, "unbound")
+			r := &rig{cfg: Config{PublishWindow: 1}, nc: testnats.Connect(t, relay.URL()), js: js}
+			err = r.publishAll(ctx, 1, func(int) (*nats.Msg, []jetstream.PublishOpt) {
+				return &nats.Msg{
+					Subject: "write",
+					Data:    payloadBytes(128, 1),
+					Header:  nats.Header{jetstream.MsgIDHeader: []string{messageID(1, 36)}},
+				}, nil
+			})
+			if full {
+				var refusal *jetstream.APIError
+				if !errors.As(err, &refusal) || !strings.Contains(refusal.Description, "maximum messages exceeded") {
+					t.Fatalf("full stream returned %v, want its store refusal", err)
+				}
+			} else if err != nil {
+				t.Fatalf("transient publish failure was not retried: %v", err)
+			}
+			if got := relay.Sent(); got != redirected+1 {
+				t.Errorf("sent %d publishes, want %d: a store refusal must end the retry", got, redirected+1)
+			}
+			if err := r.expectStored(ctx, "PUBLISH", 1, 1); err != nil {
+				t.Fatal(err)
+			}
+			stored, err := stream.GetMsg(ctx, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(stored.Data, want) {
+				t.Fatal("the fill replaced the stored message or failed to store its successful retry")
+			}
+		})
+	}
+}
+
+func TestPaceWindowEndDrainsIssuedPublishes(t *testing.T) {
+	t.Parallel()
+	for _, full := range []bool{false, true} {
+		t.Run(fmt.Sprintf("full=%t", full), func(t *testing.T) {
+			t.Parallel()
+			_, url := testnats.Start(t)
+			js, err := jetstream.New(testnats.Connect(t, url), testnats.RequestTimeout(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := testwait.Context(t)
+			config := jetstream.StreamConfig{Name: "PACE", Subjects: []string{"pace"}}
+			if full {
+				config.MaxMsgs, config.Discard = 1, jetstream.DiscardNew
+			}
+			if _, err := js.CreateStream(ctx, config); err != nil {
+				t.Fatal(err)
+			}
+			if full {
+				if _, err := js.Publish(ctx, "pace", payloadBytes(128, 0)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			relay := testnats.StartUnansweredRelayOn(t, url, "pace")
+			release := make(chan struct{})
+			unhold := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(unhold)
+			relay.HoldNext(release)
+			r := &rig{
+				cfg: Config{PublishWindow: 1, Raft: RaftConfig{Rate: 100}},
+				nc:  testnats.Connect(t, relay.URL()),
+			}
+			writing, stop := context.WithCancel(ctx)
+			defer stop()
+			done := make(chan error, 1)
+			go func() { done <- r.pace(ctx, writing, "pace", 128) }()
+			testwait.Until(t, "the pacing publish held before its ACK", func() (int, bool) {
+				sent := relay.Sent()
+				return sent, sent > 0
+			})
+			stop()
+			unhold()
+			err = testwait.Receive(t, "the pacing window's drain", done)
+			if full {
+				var refusal *jetstream.APIError
+				if !errors.As(err, &refusal) || !strings.Contains(refusal.Description, "maximum messages exceeded") {
+					t.Fatalf("window end hid its issued publish's store refusal: %v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("ordinary pacing window end failed: %v", err)
+			}
+		})
+	}
+}
+
 func TestPayloadsAreDeterministicAndIncompressible(t *testing.T) {
 	t.Parallel()
 	if !bytes.Equal(payloadBytes(4096, 7), payloadBytes(4096, 7)) || bytes.Equal(payloadBytes(4096, 7), payloadBytes(4096, 8)) {

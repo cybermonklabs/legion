@@ -54,6 +54,12 @@ recovery mode" below).
 The row's phase is `released` (no hold), `prepare` (a hold being prepared, with its cohort
 record) or `held`.
 
+If the broker answers `no_row`, `status` prints UNKNOWN and exits 2.
+It infers no phase, including `released`, and changes nothing.
+A row below the broker's floor or one that does not verify also remains UNKNOWN.
+Writing a row is a separate operation: `hold restore` writes a lost row back, and
+`hold restore --bootstrap` writes the first one (see "Restore").
+
 ## The commands
 
 | Command | What it does |
@@ -540,8 +546,8 @@ The setup depends on neither stream placement order nor a system-account stepdow
 - 1: refused, naming what. Examples: "no command has stopped"; a claim not on its expected disk;
   "the hold has ended".
 - 2: a usage error, or UNKNOWN, a reading that is not whole, which is never a pass. Examples: a
-  record the broker answers below its floor; a daemon store left unreconciled; a monitoring page
-  missing.
+  record the broker answers below its floor; no hold row for `hold status` to verify; a daemon
+  store left unreconciled; a monitoring page missing.
 
 The operator's grant per phase is `natsgrant.Operator(phase)`. Only the clustered hub is built: no
 VM hub path, no `compute.instances.*` read, and no IAP forwarding.

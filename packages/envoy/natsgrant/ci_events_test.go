@@ -14,8 +14,9 @@ import (
 
 // ciEventsCall is one call a client can send on the CI events stream (topology.CIEventsStream):
 // its name in the rows of ciEventsRows, and each subject nats-server sees for it, with a concrete
-// token where the call names a consumer, a chunk or a stored subject, so a grant reaches the call
-// when it may publish any of them.
+// token where the call names a consumer, a chunk or a stored subject, and a snapshot chunk's answer
+// at the depth nats-server gives it (snapshotAck), so a grant reaches the call when it may publish
+// any of them.
 type ciEventsCall struct {
 	name     string
 	subjects []string
@@ -25,10 +26,11 @@ type ciEventsCall struct {
 // no stream or name it in a token of their own, so they reach every stream; the stream's info, its
 // stored-message get, its direct get by sequence and by a stored subject under
 // topology.CIEventsSubjectPrefix, a stored message's delete, its snapshot and the acknowledgement of
-// a snapshot's chunk, its restore and a restore's chunk, its create, update, delete and purge, its
-// leader step-down and peer removal; and every consumer call on it: names, list, info, create with
-// no name, with a name and with a filter subject, the durable create of nats-server's older API,
-// delete, pull, leader step-down, pause, unpin, an acknowledgement and a flow-control reply.
+// a snapshot's chunk (snapshotAck), its restore and a restore's chunk, its create, update, delete
+// and purge, its leader step-down and peer removal; and every consumer call on it: names, list,
+// info, create with no name, with a name and with a filter subject, the durable create of
+// nats-server's older API, delete, pull, leader step-down, pause, unpin, an acknowledgement and a
+// flow-control reply.
 func ciEventsCalls() []ciEventsCall {
 	stream := topology.CIEventsStream
 	stored := topology.CIEventsSubjectPrefix + "acme.widget.workflow_job"
@@ -42,7 +44,7 @@ func ciEventsCalls() []ciEventsCall {
 		call("DIRECT.GET", "$JS.API.DIRECT.GET."+stream, "$JS.API.DIRECT.GET."+stream+"."+stored),
 		call("STREAM.MSG.DELETE", "$JS.API.STREAM.MSG.DELETE."+stream),
 		call("STREAM.SNAPSHOT", "$JS.API.STREAM.SNAPSHOT."+stream),
-		call("SNAPSHOT.ACK", "$JS.SNAPSHOT.ACK."+stream+".chunk"),
+		call("SNAPSHOT.ACK", snapshotAck(stream)),
 		call("STREAM.RESTORE", "$JS.API.STREAM.RESTORE."+stream),
 		call("SNAPSHOT.RESTORE", "$JS.SNAPSHOT.RESTORE."+stream+".chunk"),
 		call("STREAM.CREATE", "$JS.API.STREAM.CREATE."+stream),
@@ -101,17 +103,18 @@ type ciEventsRow struct {
 // and so reaches it only before the cut: through ForCallout, after it, it keeps the info and the
 // chunk subject, which carries nothing without the restore. Backup keeps the stream's info, its
 // snapshot and the snapshot's acknowledgements, the row being marked for backup. The held operator
-// keeps and reaches the census's lists, the delete of every stream and of every consumer, and the
-// stream's info, create, update and restore with a restore's chunks, and no snapshot: after the cut
-// it is the provisioning step, and its create and update name the stream exactly. INFRA-8063's CI
-// reader is no grant of this package yet: the change that adds it adds its row, the stream's info
-// and stored-message get.
+// keeps and reaches the census's lists, the delete of every stream and of every consumer, the
+// stream's info, create, update and restore with a restore's chunks, and its snapshot with the
+// snapshot's acknowledgements, which a store restore takes of the stream it restored to check it:
+// after the cut it is the provisioning step, and its create, update and snapshot name the stream
+// exactly. INFRA-8063's CI reader is no grant of this package yet: the change that adds it adds its
+// row, the stream's info and stored-message get.
 func ciEventsRows() map[string]ciEventsRow {
 	lists := []string{"STREAM.NAMES", "STREAM.LIST", "CONSUMER.LIST"}
 	jsread := append(slices.Clone(lists), "STREAM.INFO", "CONSUMER.NAMES", "CONSUMER.INFO")
 	measure := append(slices.Clone(lists), "CONSUMER.NAMES", "CONSUMER.INFO")
 	backup := []string{"STREAM.INFO", "STREAM.SNAPSHOT", "SNAPSHOT.ACK"}
-	held := append(slices.Clone(lists), "STREAM.DELETE", "CONSUMER.DELETE", "STREAM.INFO", "STREAM.CREATE", "STREAM.UPDATE", "STREAM.RESTORE", "SNAPSHOT.RESTORE")
+	held := append(slices.Clone(lists), "STREAM.DELETE", "CONSUMER.DELETE", "STREAM.INFO", "STREAM.CREATE", "STREAM.UPDATE", "STREAM.RESTORE", "SNAPSHOT.RESTORE", "STREAM.SNAPSHOT", "SNAPSHOT.ACK")
 	return map[string]ciEventsRow{
 		"JSRead()":               {keeps: jsread, holds: jsread},
 		"ForCallout(JSRead())":   {keeps: jsread, holds: jsread},
@@ -177,10 +180,14 @@ func ciEventsReachFaults(grants map[string]natsgrant.Permissions, rows map[strin
 // once streams are operator-made (withCalloutAnswers). For each it resolves every wildcard allow
 // and every deny against each call on the stream (ciEventsCalls) and fails on a call outside the
 // grant's row, or on one of its row's held calls it does not reach: the held operator reaches each
-// call its row keeps, the stream's create, update and restore among them, by the stream's exact
-// name. The controls are the plants that must each fail the inventory, naming only what was
-// planted: the Listener set given the stream's stored-message get, Measure without its deny of the
-// stream's info, and the prepare operator given the stream's info, then its update.
+// call its row keeps, the stream's create, update, snapshot and restore among them, by the stream's
+// exact name, and acknowledges a snapshot's chunk on the reply subject nats-server gives the chunk
+// (snapshotAck), which an entry ending in * after the stream's name does not reach. The controls
+// are the plants that must each fail the inventory, naming only what was planted: the Listener set
+// given the stream's stored-message get, Measure without its deny of the stream's info, the
+// prepare operator given the stream's info, then its update, then its snapshot, the held operator
+// given the stream's direct get, and the held operator whose acknowledgement entry for the
+// stream's snapshot chunks ends in * rather than >.
 func TestNoGrantButTopologyJSReadAndBackupReachesTheCIEventsStream(t *testing.T) {
 	require.Equal(t, "ENVOY_CI_EVENTS", topology.CIEventsStream)
 	require.Equal(t, "notifications.ci.", topology.CIEventsSubjectPrefix)
@@ -227,6 +234,32 @@ func TestNoGrantButTopologyJSReadAndBackupReachesTheCIEventsStream(t *testing.T)
 				p.Publish = append(slices.Clone(p.Publish), "$JS.API.STREAM.UPDATE."+stream)
 			},
 			[]string{"Operator(prepare) reaches STREAM.UPDATE"},
+		},
+		{
+			"control: the prepare operator given the stream's snapshot", "Operator(prepare)",
+			func(p *natsgrant.Permissions) {
+				p.Publish = append(slices.Clone(p.Publish), "$JS.API.STREAM.SNAPSHOT."+stream)
+			},
+			[]string{"Operator(prepare) reaches STREAM.SNAPSHOT"},
+		},
+		{
+			"control: the held operator given the stream's direct get", "Operator(held)",
+			func(p *natsgrant.Permissions) {
+				p.Publish = append(slices.Clone(p.Publish), "$JS.API.DIRECT.GET."+stream)
+			},
+			[]string{"Operator(held) reaches DIRECT.GET"},
+		},
+		{
+			"control: the held operator acknowledging the stream's snapshot chunks on one token", "Operator(held)",
+			func(p *natsgrant.Permissions) {
+				p.Publish = slices.Clone(p.Publish)
+				for at, entry := range p.Publish {
+					if entry == "$JS.SNAPSHOT.ACK."+stream+".>" {
+						p.Publish[at] = "$JS.SNAPSHOT.ACK." + stream + ".*"
+					}
+				}
+			},
+			[]string{"Operator(held) does not reach SNAPSHOT.ACK, which its row holds"},
 		},
 	} {
 		t.Run(plant.name, func(t *testing.T) {

@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  The held operator's grant (`natsgrant.Operator(natsgrant.OperatorPhaseHeld)`) now holds the
+  snapshot of every store the topology table marks for backup, each by its exact stream name
+  (`$JS.API.STREAM.SNAPSHOT.<stream>`), with the acknowledgement of each of its chunks
+  (`$JS.SNAPSHOT.ACK.<stream>.>`). nats-server sends each chunk with the reply subject
+  `$JS.SNAPSHOT.ACK.<stream>.<id>.<length>.<index>`, which an entry ending in `.*` does not reach.
+  A store restore needs the snapshot to compare the stream it restored with the archive. Of the
+  stores the table marks for backup, only the CI events stream, `ENVOY_CI_EVENTS`, gains the two
+  subjects: the grant already held them for the others. The released and prepare operators, the
+  topology service, the backup service and every serving grant are unchanged, and no grant gains a
+  stored-message get or a direct get.
+time: 2026-12-11T03:44:48Z
+custom:
+    Issue: held-operator-snapshots-backed-up-stores

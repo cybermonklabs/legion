@@ -1,0 +1,31 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "archivecheck",
+    srcs = [
+        "compare.go",
+        "snapshot.go",
+        "ttl.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/infra/archivecheck",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@com_github_klauspost_compress//s2",
+        "@com_github_nats_io_nats_server_v2//server/archive",
+    ],
+)
+
+go_test(
+    name = "archivecheck_test",
+    srcs = [
+        "compare_test.go",
+        "format_test.go",
+        "streaming_test.go",
+        "ttl_test.go",
+    ],
+    embed = [":archivecheck"],
+    deps = [
+        "@com_github_klauspost_compress//s2",
+        "@com_github_nats_io_nats_server_v2//server/archive",
+    ],
+)

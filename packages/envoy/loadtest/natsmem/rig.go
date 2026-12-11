@@ -496,7 +496,7 @@ func (r *rig) raftUnderWrite(ctx context.Context, res *Result) error {
 	defer stop()
 	writers, wctx := errgroup.WithContext(writing)
 	for _, subject := range subjects {
-		writers.Go(func() error { return r.pace(wctx, subject, payloadSize) })
+		writers.Go(func() error { return r.pace(ctx, wctx, subject, payloadSize) })
 	}
 	var groupsAfter census
 	var after []Reading
@@ -512,8 +512,8 @@ func (r *rig) raftUnderWrite(ctx context.Context, res *Result) error {
 		return err
 	}()
 	stop()
-	// A writer returns no error for the end of its context, so an error here is a publish the
-	// stream refused, which also ended the read.
+	// Ending the writing window is no error; each writer still drains its issued publishes
+	// under the run's context, so a refusal also fails a window that has already ended.
 	if err := writers.Wait(); err != nil {
 		return err
 	}
@@ -530,10 +530,10 @@ func (r *rig) raftUnderWrite(ctx context.Context, res *Result) error {
 	return r.deleteAndQuiesce(ctx, streams, &res.Raft.StreamUnderWrite.Cost)
 }
 
-// pace publishes payload on subject at Raft.Rate until ctx ends, and returns the first publish its
-// stream refused or did not acknowledge; the end of ctx is no error.
-func (r *rig) pace(ctx context.Context, subject string, payloadSize int) (err error) {
-	p, err := r.newPublisher()
+// pace publishes payload on subject at Raft.Rate until writing ends, and drains already-issued
+// publishes until ctx ends. The writing window's end is no error; a publish refusal is.
+func (r *rig) pace(ctx, writing context.Context, subject string, payloadSize int) (err error) {
+	p, err := r.newPublisher(ctx)
 	if err != nil {
 		return err
 	}
@@ -544,13 +544,13 @@ func (r *rig) pace(ctx context.Context, subject string, payloadSize int) (err er
 	sent := 0
 	for {
 		select {
-		case <-ctx.Done():
+		case <-writing.Done():
 			return nil
 		case now := <-tick.C:
 			due := int(r.cfg.Raft.Rate*now.Sub(start).Seconds()) - sent
 			for range due {
-				if err := p.publish(ctx, &nats.Msg{Subject: subject, Data: payloadBytes(payloadSize, sent)}); err != nil {
-					if ctx.Err() != nil {
+				if err := p.publish(writing, &nats.Msg{Subject: subject, Data: payloadBytes(payloadSize, sent)}); err != nil {
+					if errors.Is(err, writing.Err()) {
 						return nil
 					}
 					return err
@@ -828,7 +828,7 @@ func (r *rig) subjectStream(ctx context.Context, stream string, fill SubjectInde
 // publishAll publishes count messages, the i'th of them msg(i), and waits for every
 // acknowledgement.
 func (r *rig) publishAll(ctx context.Context, count int, msg func(i int) (*nats.Msg, []jetstream.PublishOpt)) (err error) {
-	p, err := r.newPublisher()
+	p, err := r.newPublisher(ctx)
 	if err != nil {
 		return err
 	}

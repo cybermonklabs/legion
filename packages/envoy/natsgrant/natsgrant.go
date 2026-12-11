@@ -1448,16 +1448,27 @@ func declaredStoreCalls() []string {
 	return calls
 }
 
-// backedUpRestoreCalls are the restore and the restore's chunks ($JS.SNAPSHOT.RESTORE.<stream>.*)
-// of every row topology.Declared() marks for backup (topology.Store.BackedUp), by its exact
-// backing stream, in the table's order: the calls a restore of an archive the backup took sends
-// (envoy-infra store restore). They hold no snapshot, whose requester chooses where its chunks go.
-func backedUpRestoreCalls() []string {
+// backedUpRecoveryCalls are, for every row topology.Declared() marks for backup
+// (topology.Store.BackedUp), by its exact backing stream and in the table's order, the calls a
+// recovery of that row from an archive the backup took sends (envoy-infra store restore): the
+// stream's snapshot with the flow-control answers its chunks ask for
+// ($JS.SNAPSHOT.ACK.<stream>.>), which the recovery takes of the stream it restored to compare it
+// with the archive, and the restore with the restore's chunks ($JS.SNAPSHOT.RESTORE.<stream>.*).
+// nats-server puts $JS.SNAPSHOT.ACK.<stream>.<id>.<length>.<index> on each chunk of a snapshot
+// (jetstream_api.go), so the acknowledgement's entry ends in >: one that ends in * reaches no
+// chunk's answer. None names a wildcard stream, since a snapshot's requester chooses where its
+// chunks go.
+func backedUpRecoveryCalls() []string {
 	var calls []string
 	for _, store := range topology.Declared() {
 		if store.BackedUp {
 			stream := store.Name()
-			calls = append(calls, jsAPI+"STREAM.RESTORE."+stream, "$JS.SNAPSHOT.RESTORE."+stream+".*")
+			calls = append(calls,
+				jsAPI+"STREAM.SNAPSHOT."+stream,
+				"$JS.SNAPSHOT.ACK."+stream+".>",
+				jsAPI+"STREAM.RESTORE."+stream,
+				"$JS.SNAPSHOT.RESTORE."+stream+".*",
+			)
 		}
 	}
 	return calls
@@ -1471,12 +1482,13 @@ func backedUpRestoreCalls() []string {
 // updates of every protected stream; the info, create and update of every store topology.Declared()
 // names, by exact name, each call an earlier entry does not hold already (declaredStoreCalls, in
 // the table's order); the census's removals of every undeclared stream and consumer; the snapshot
-// and restore of every other protected stream; and the restore with its chunks of every row the
-// table marks for backup that an earlier entry does not hold already (backedUpRestoreCalls), the
-// CI events stream's (topology.CIEventsStream) among them, with no snapshot of it. Every snapshot
-// is here, since its requester chooses where its chunks go. The stores of internal/bus's lists are
-// named here by their internal/bus names for their snapshot, restore and delete calls, which the
-// table does not give.
+// and restore of every other protected stream; and the snapshot with its chunks' acknowledgements
+// and the restore with its chunks of every row the table marks for backup, each call an earlier
+// entry does not hold already (backedUpRecoveryCalls), the CI events stream's
+// (topology.CIEventsStream) among them, whose snapshot a store restore takes to check the stream it
+// restored. Every snapshot is here, since its requester chooses where its chunks go. The stores of
+// internal/bus's lists are named here by their internal/bus names for their snapshot, restore and
+// delete calls, which the table does not give.
 func operatorHeld() []string {
 	publish := append(operatorPrepare(),
 		jsAPI+"STREAM.CREATE."+HoldBarrierStream,
@@ -1523,7 +1535,7 @@ func operatorHeld() []string {
 			"$JS.SNAPSHOT.RESTORE."+stream+".*",
 		)
 	}
-	return union(publish, backedUpRestoreCalls())
+	return union(publish, backedUpRecoveryCalls())
 }
 
 // Operator is the grant of the deployment's one operator identity (the BROKER_NATS_SERVICES entry

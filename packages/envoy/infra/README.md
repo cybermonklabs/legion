@@ -6140,9 +6140,14 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   `KV_envoy_webhook_redelivery`; the updates of `ENVOY_MEASURE` and of the Legion task bucket,
   `STREAM.UPDATE.KV_legion_tasks`; every stream's and consumer's delete; the snapshot and
   restore of `ENVOY_NOTIFICATIONS`, `KV_legion_agents`, `KV_envoy_dpop_proofs` and
-  `KV_envoy_webhook_redelivery`; and the restore with its chunks, and no snapshot, of every other
-  row `topology.Declared()` marks for backup, `ENVOY_CI_EVENTS`'s. Every snapshot, and so every
-  backup of a copied bucket (`envoy-infra buckets backup`), is taken under a hold.
+  `KV_envoy_webhook_redelivery`; and the restore with its chunks of every other row
+  `topology.Declared()` marks for backup, `ENVOY_CI_EVENTS` among them.
+  The held operator also snapshots every backed-up store for post-restore verification, by its
+  exact backing-stream name (`$JS.API.STREAM.SNAPSHOT.<stream>`), and acknowledges snapshot chunks
+  with `$JS.SNAPSHOT.ACK.<stream>.>`.
+  Released and prepare hold neither snapshot nor snapshot-ACK rights.
+  Every operator snapshot, and so every backup of a copied bucket (`envoy-infra buckets backup`),
+  is taken under a hold.
 
 No phase names a `$SYS` subject or the retired hold bucket `KV_envoy_maintenance`.
 `natsgrant.HoldProbe()` is the hold probe's grant: publish and subscribe `_ENVOY_HOLD_PROBE.none`,
