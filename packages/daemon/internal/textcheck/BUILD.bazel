@@ -32,6 +32,7 @@ go_test(
         "cap_prompt_way_back_doc_test.go",
         "check_look_way_back_doc_test.go",
         "claim_launch_failure_times_way_back_doc_test.go",
+        "claim_launched_definition_way_back_doc_test.go",
         "claims_matcher_test.go",
         "claims_statements_test.go",
         "claims_walk_embed_test.go",

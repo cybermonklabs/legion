@@ -518,6 +518,18 @@ type Claim struct {
 	LastStartFailure   string
 	LastStartFailureAt time.Time
 	LastReady          time.Time
+	// LaunchedDefinition is the definition of a plan's role that the launch of the process the
+	// claim records was built for (runtime.SpawnSpec.RoleDefinition), "" for a launch of a role no
+	// plan defines, and LaunchedGeneration is the generation that launch ran at. The write that
+	// records that process writes both (launchTries), letGo clears both with the process it lets
+	// go, and the store keeps them, so the start of a later step can compare the definition with
+	// the definition of the plan in force after a restart as well as before one (internal/daemon's
+	// roleDefinitionChanged). The definition is the process's only while the claim's generation is
+	// LaunchedGeneration: a release that keeps neither, run in between after a rollback that skipped
+	// the way back, launches at a later generation and leaves both as they stood. A claim a release
+	// before this one launched holds "" and 0: no such release kept the definition of its launch.
+	LaunchedDefinition string
+	LaunchedGeneration uint64
 	// BootTokenHash is the hash of the current launch's boot token, which the shim's hello and the
 	// agent's registration are resolved by. CapabilityHash is the hash of the secret the agent's
 	// registration was issued.
@@ -2099,6 +2111,13 @@ type Machine struct {
 	// it, and the reason the claim stores with the abandoned session (Claim.Abandoned) still tells
 	// the fresh agent at its first task.
 	lostCause SessionLoss
+	// builtDefinition is the definition of a plan's role the newest spec this machine built was
+	// for (runtime.SpawnSpec.RoleDefinition, spawnSpec). The write that records that launch's
+	// process copies it onto the claim (Claim.LaunchedDefinition, launchTries). A launch that started
+	// nothing copies nothing: the claim it leaves records no process, and letGo cleared the
+	// definition of the one it let go. A rebuild keeps it (rebuild), so a rebuild between the build
+	// of a spec and the write of its process records the definition that process runs.
+	builtDefinition string
 	// reviewRaising is whether a relaunch this machine raised for a reviewer's head
 	// (raiseReviewRelaunch, ReviewHeadMoved) is still to be decided, so a send that finds the
 	// heads apart again meanwhile raises none of its own; the decision of the relaunch's event
@@ -4692,12 +4711,15 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			// longer what anyone must be told of.
 			m.stopUnconfirmed = false
 			// The mark of a start that had Oh My Pi resume the session by its id, which start set
-			// (Claim.AgentResumeGeneration), and the repository the process works reach the store in
-			// this one write with the process they name, so a claim that records that process always
-			// records them with it. The start's work is done with once its process runs: no later
-			// launch of the claim is that start's (Claim.Start).
+			// (Claim.AgentResumeGeneration), the repository the process works, and the definition of
+			// a plan's role its spec was built for with the generation it ran at
+			// (Claim.LaunchedDefinition, LaunchedGeneration) reach the store in this one write with
+			// the process they name, so a claim that records that process always records them with
+			// it. The start's work is done with once its process runs: no later launch of the claim
+			// is that start's (Claim.Start).
 			m.claim.Locator, m.claim.Start = &loc, StartWork{}
 			m.claim.WorkingRepository = m.workingRepository(starting, loc, specRepository)
+			m.claim.LaunchedDefinition, m.claim.LaunchedGeneration = m.builtDefinition, m.claim.Generation
 			m.leftPodRoundAt(loc)
 			m.armBoot()
 			m.log.Info("supervise: launched", "generation", m.claim.Generation, "incarnation", loc.Incarnation,
@@ -5347,6 +5369,7 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 		return runtime.SpawnSpec{}, fmt.Errorf("build the launch of %s: %w", m.claim.Token, err)
 	}
 	spec.Claim, spec.Project, spec.Tree, spec.Issue, spec.Role = m.claim.Token, m.claim.Project, m.claim.Tree, m.claim.Issue, m.claim.Role
+	m.builtDefinition = spec.RoleDefinition
 	spec.Generation, spec.BootToken = m.claim.Generation, token
 	spec.ResumeSessionFile, spec.ResumeSessionID = "", ""
 	spec.ResumeSession, spec.ResumeByAgent = "", false
@@ -6303,10 +6326,14 @@ const (
 // too, and what was charged for its death with that (processGone, Claim.DeathCharged): the claim
 // records no process for a report to be about, and the one the next launch starts has been
 // reported nothing and charged nothing. So does the repository that process works
-// (Claim.WorkingRepository), which describes no process once the claim records none. The clear
-// of the charge and of that repository reaches the store with the write every caller of this
-// makes of the claim it leaves — the launch that records the new process, the suspension, the
-// retirement, the failure — so neither outlives in the store the process it was made for.
+// (Claim.WorkingRepository), which describes no process once the claim records none, and so does
+// the definition of a plan's role that process was launched with, and the generation it ran at
+// (Claim.LaunchedDefinition, LaunchedGeneration): a claim that records no process records no
+// definition, so internal/daemon's helper roleDefinitionChanged has none to compare. The clear of
+// the charge, of that repository and of the definition reaches the store with the write every
+// caller of this makes of the claim it leaves — the launch that records the new process, the
+// suspension, the retirement, the failure — so none of them outlives in the store the process it
+// was made for.
 //
 // Before any of that, what the process ended is recorded for cause, the caller's reading of why
 // it lets the process go (recordEnd): the turn it was in, whether that turn was the pending
@@ -6389,6 +6416,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 		m.previous, m.claim.Locator = m.claim.Locator, nil
 	}
 	m.claim.WorkingRepository = nil
+	m.claim.LaunchedDefinition, m.claim.LaunchedGeneration = "", 0
 	return after
 }
 

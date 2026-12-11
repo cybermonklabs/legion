@@ -287,6 +287,17 @@ func (s specs) resolveRole(ctx context.Context, c supervise.Claim) (claimRole, e
 	return resolved, nil
 }
 
+// roleDefinition is the fingerprint of the plan-role definition a launch of c would run now,
+// or "" for a role its plan does not define. outbox.roleDefinitionChanged compares this resolution
+// with the definition the claim's process launched with (supervise.Claim.LaunchedDefinition).
+func (s specs) roleDefinition(ctx context.Context, c supervise.Claim) (string, error) {
+	resolved, err := s.resolveRole(ctx, c)
+	if err != nil {
+		return "", err
+	}
+	return resolved.fingerprint(), nil
+}
+
 // OwnsPlan is whether the claim's launch is an owner's, which claim.OwnsPlan decides from its
 // role. It is the one test of an owner's launch: the deployment's plan guidance reaches an owner's
 // prompt and no other. A release whose owner is no longer told by its role alone (an owner that
@@ -298,14 +309,15 @@ func OwnsPlan(c supervise.Claim) bool {
 
 // workerSpawnSpec is SpawnSpec's own build for every claim but the controller's. It resolves the
 // claim's role once (resolveClaimRole) and derives from that one answer the role prompt, the
-// model, the harness, and the App its git identity and its addressing name: a role the plan of
-// the claim's issue defines runs the plan's prompt and model, a role the deployment defines its
-// prompt's copy and its model, and one of Legion's roles the parts boot snapshotted, with the
-// model "" that is the profile's own (runtime.SpawnSpec.Model). It is the one launch that may run
-// in an experiment: the arms the claim's unit was drawn into (variants), which decide both the
-// overlays each runtime names last in PI_CONFIG_FILES (runtime.SpawnSpec.Variants) and the
-// instructions its prompt ends with. It is the one launch that may stamp an issue key into its
-// commits too (issueTrailer), since it is the one that works a repository.
+// model, the harness, the App its git identity and its addressing name, and the definition the
+// supervisor keeps (runtime.SpawnSpec.RoleDefinition): a role the plan of the claim's issue defines
+// runs the plan's prompt and model, a role the deployment defines its prompt's copy and its model,
+// and one of Legion's roles the parts boot snapshotted, with the model "" that is the profile's own
+// (runtime.SpawnSpec.Model). It is the one launch that may run in an experiment: the arms the
+// claim's unit was drawn into (variants), which decide both the overlays each runtime names last
+// in PI_CONFIG_FILES (runtime.SpawnSpec.Variants) and the instructions its prompt ends with. It is
+// the one launch that may stamp an issue key into its commits too (issueTrailer), since it is the
+// one that works a repository.
 func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
 	resolved, err := s.resolveRole(ctx, c)
 	if err != nil {
@@ -318,13 +330,16 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	// A role the deployment or the claim's issue's plan defines runs the model its definition gives
 	// it; Legion's roles name none and run the profile's own (runtime.SpawnSpec.Model). A role the
 	// plan defines runs on Oh My Pi and takes none of the settings the deployment keys by its name
-	// (runtime.SpawnSpec.PlanRole).
+	// (runtime.SpawnSpec.PlanRole), and its launch carries the fingerprint of its definition, from
+	// the same resolution roleDefinition answers, so a later start can compare the two (the helper
+	// outbox.roleDefinitionChanged).
 	spec := runtime.SpawnSpec{
-		Env:      map[string]string{},
-		Secrets:  maps.Clone(s.secrets),
-		Model:    resolved.def.Model,
-		Backend:  runtime.Backend(resolved.def.Backend),
-		PlanRole: resolved.source == stepplan.SourcePlan,
+		Env:            map[string]string{},
+		Secrets:        maps.Clone(s.secrets),
+		Model:          resolved.def.Model,
+		Backend:        runtime.Backend(resolved.def.Backend),
+		PlanRole:       resolved.source == stepplan.SourcePlan,
+		RoleDefinition: resolved.fingerprint(),
 	}
 	// One read of the record, for the repository the launch works, its default branch and the
 	// correction the next task names beside it (addressingFragment): the three are of one row,

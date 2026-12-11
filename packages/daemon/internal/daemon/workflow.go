@@ -2906,7 +2906,8 @@ func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, tr
 // which also drops that repository (podEndsOn). The outbox judges each queued merge-forward
 // message by the deployment this runtime's running engine holds (workflow.Engine.Deployment),
 // whichever daemon wrote the row; a runtime a test builds with no engine leaves the outbox the
-// zero deployment.
+// zero deployment. The outbox reads the definition of a plan's role a launch would run now
+// through supervision's spec builder (supervision.roleDefinition), the one that builds each launch.
 func (w *workflowRuntime) attach(supervision *supervision) {
 	w.log.Info("legion workflow boot stage", "stage", "outbox")
 	w.outbox = w.newOutbox(supervision.plan.listener.publisher(supervision.cfg.EnvoyURL),
@@ -2915,6 +2916,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.hold, w.outbox.beforeStartTask = supervision.plan.holdOutbox, supervision.plan.beforeStartTask
 	w.outbox.beforeStatusWrite, w.outbox.failFinish = supervision.plan.beforeOutboxStatusWrite, supervision.plan.failOutboxFinish
 	w.outbox.issueLocks = w.issueLocks
+	w.outbox.roleDefinition = supervision.roleDefinition
 	w.dropConsumedEvent = supervision.plan.dropConsumedEvent
 	w.outbox.readPullRequest, w.outbox.applyMergeability, w.outbox.mergeStateWait = w.readPullRequest, w.applyMergeability, w.mergeStateWait
 	w.outbox.queueMergeStateFollow = w.queueMergeStateFollow

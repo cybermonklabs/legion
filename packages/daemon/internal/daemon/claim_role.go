@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -129,6 +131,17 @@ func resolveClaimRole(ctx context.Context, read planRoleReader, roleOf func(clai
 		resolved.app = app
 	}
 	return resolved, nil
+}
+
+// fingerprint hashes the resolved plan role's type, model and prompt, the definition the
+// supervisor keeps with its process (runtime.SpawnSpec.RoleDefinition). Resolving the same
+// definition again gives the same hash; a role no plan defines gives "".
+func (r claimRole) fingerprint() string {
+	if r.source != stepplan.SourcePlan {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(string(r.def.Type) + "\x00" + r.def.Model + "\x00" + r.prompt))
+	return hex.EncodeToString(sum[:])
 }
 
 // roleApps is what every reader of a claim's App asks (appauth.RoleApps): deployed, the App of each

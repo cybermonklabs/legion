@@ -337,6 +337,9 @@ func (m *Machine) giveBackHeld() {
 //     there by unlock against the rebuilt claim (giveBackHeld, endLoggedWake).
 //   - askDelivered: a publish of an update round's ask that happened and whose mark the store
 //     refused (PublishUpdateAsk), which the row read again does not hold.
+//   - builtDefinition: the definition the newest spawnSpec built for the launch in flight, which
+//     launchTries writes onto the claim with the process it records; a rebuild between the two
+//     that dropped it would record no definition for a plan role's process.
 //
 // Set by the rebuild, the state of the rule itself: refusal, cleared as the rebuild begins
 // (settleRefusal); rereadOwed and rereadDropped, set while no read of the row has landed and

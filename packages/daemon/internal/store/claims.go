@@ -74,6 +74,7 @@ const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.gener
 	c.last_death_cause, c.last_death_at, c.last_death_digest,
 	c.last_start_failure, c.last_start_failure_at, c.last_start_failure_digest, c.last_ready,
 	c.turn_outcomes, c.abandoned_session, c.ended_work, c.session_run,
+	c.launched_definition, c.launched_generation,
 	c.update_round, c.update_reasons, c.update_repository, c.update_repository_round,
 	c.update_opened_at, c.update_tasked_at, c.update_signalled_at, c.update_head, c.update_told_at,
 	c.update_left_round, c.provider_error_run, c.death_charged,
@@ -521,6 +522,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		{"handshake's generation", c.Handshake.Generation},
 		{"generation of its resume by Oh My Pi's own lookup", c.AgentResumeGeneration},
 		{"generation of its reviewer's launch head", c.ReviewLaunchGeneration},
+		{"generation of its launched definition", c.LaunchedGeneration},
 		{"serving retro run", uint64(c.ServingRetroRun)},
 		{"start's run", c.Start.Generation},
 	} {
@@ -632,13 +634,14 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		last_death_at, last_start_failure_at, last_death_digest, last_start_failure_digest, session_run,
 		review_launch_head, review_launch_generation,
 		start_phase, start_generation, session_agent, step_suspended, launch_failure_times, readmissions,
+		launched_definition, launched_generation,
 		retired_at_write_mark, stopped_at, starting_since)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
 		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54,
-		$55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75, $76, $77,
+		$55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75, $76, $77, $78, $79,
 		case when $11 = 'retired' then nextval('outbox_write_mark_seq') else 0 end,
 		case when $11 in ('suspended', 'retired') then now() end,
-		case when $11 = any($78::text[]) then now() end)
+		case when $11 = any($80::text[]) then now() end)
 		on conflict (token) do update set
 		-- The five columns an index of claims reads keep their stored datum where the write sends
 		-- the same value: PostgreSQL makes an update HOT only where each indexed column's stored
@@ -675,8 +678,8 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		-- agent's ready (record.HolderClaim.StartingSince): this write's own time on the move into
 		-- one of them from a state that is none of them, the moment already held on a move between
 		-- two of them, and nothing once it is ready, in a turn or stopped (this function's doc).
-		starting_since = case when excluded.state <> all($78::text[]) then null
-			when claims.state = any($78::text[]) then claims.starting_since else now() end,
+		starting_since = case when excluded.state <> all($80::text[]) then null
+			when claims.state = any($80::text[]) then claims.starting_since else now() end,
 		serving_generation = excluded.serving_generation,
 		given_entry = excluded.given_entry,
 		served_entry = excluded.served_entry,
@@ -694,9 +697,9 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		message_mark_at = case when excluded.state = 'retired' then null else claims.message_mark_at end,
 		-- The row stays as the tombstone of an ended mark, which no retry of that row marks again
 		-- (markClaimSignOffTx). The time ends on the move into retired, and where the machine ended
-		-- the mark of the row the store still holds ($79): never a newer mark it has not read.
+		-- the mark of the row the store still holds ($81): never a newer mark it has not read.
 		sign_off_mark_at = case when excluded.state = 'retired' and claims.state <> 'retired'
-			or claims.sign_off_mark_row = nullif($79::bigint, 0) then null else claims.sign_off_mark_at end,
+			or claims.sign_off_mark_row = nullif($81::bigint, 0) then null else claims.sign_off_mark_at end,
 		last_death_cause = excluded.last_death_cause, last_death_at = excluded.last_death_at,
 		last_death_digest = excluded.last_death_digest,
 		last_start_failure = excluded.last_start_failure, last_start_failure_at = excluded.last_start_failure_at,
@@ -733,6 +736,8 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		step_suspended = excluded.step_suspended,
 		launch_failure_times = excluded.launch_failure_times,
 		readmissions = excluded.readmissions,
+		launched_definition = excluded.launched_definition,
+		launched_generation = excluded.launched_generation,
 		-- The four activity columns (activity_at, activity_background, activity_kinds,
 		-- activity_next_reminder_at) and the eight step columns (step_at, turn_started_at,
 		-- step_tool, step_call_id, step_args_bytes, step_args_hash, step_started_at,
@@ -778,7 +783,9 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		causeDigest(c.LastDeathCause, c.LastDeathAt), causeDigest(c.LastStartFailure, c.LastStartFailureAt), sessionRun,
 		c.ReviewLaunchHead, int64(c.ReviewLaunchGeneration),
 		string(c.Start.Phase), int64(c.Start.Generation), string(c.SessionAgent), c.StepSuspended,
-		launchFailureTimes, readmissions, unreadyStates(), endedSignOff,
+		launchFailureTimes, readmissions,
+		c.LaunchedDefinition, int64(c.LaunchedGeneration),
+		unreadyStates(), endedSignOff,
 	)
 	if err != nil {
 		return fmt.Errorf("put claim %s: %w", c.Token, err)
@@ -1537,6 +1544,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		generation, treeEpoch       int64
 		agentResumeGeneration       int64
 		reviewLaunchGeneration      int64
+		launchedGeneration          int64
 		locator                     []byte
 		working                     *string
 		workingIncarnation          string
@@ -1605,6 +1613,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&turnStart, &turnEnd, &messageMark, &c.SignOffMarkRow, &signOffMark, &c.SignOffMarkEntry,
 		&c.LastDeathCause, &deathAt, &deathDigest, &c.LastStartFailure, &startFailureAt, &failureDigest, &lastReady,
 		&outcomes, &abandoned, &endedWork, &sessionRun,
+		&c.LaunchedDefinition, &launchedGeneration,
 		&c.UpdateRound, &c.UpdateReasons, &repository, &repositoryRound, &updateOpened, &updateTasked, &updateSignalled,
 		&c.UpdateHead, &updateTold,
 		&c.UpdateLeftRound, &c.ProviderErrorRun, &c.DeathCharged,
@@ -1644,6 +1653,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	c.Generation, c.TreeEpoch, c.ServingGeneration = uint64(generation), uint64(treeEpoch), uint64(servingGeneration)
 	c.AgentResumeGeneration = uint64(agentResumeGeneration)
 	c.ReviewLaunchGeneration = uint64(reviewLaunchGeneration)
+	c.LaunchedGeneration = uint64(launchedGeneration)
 	c.ServingCheckLook = supervise.CheckLook{Look: servingCheckLook, OpenedAt: orZero(servingCheckOpened)}
 	c.ServingRetroRun = supervise.RetroRun(servingRetroRun)
 	// The handshake's two moments are nullable (20261114020537_claim_entry_handshake): a claim queued

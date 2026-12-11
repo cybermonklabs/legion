@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+    A claim records the plan-role definition its process launched with. Migration
+    `20261211010000_claim_launched_definition` adds the two columns: `claims.launched_definition`, a
+    hash of the role's type, model and prompt, empty for a role no plan defines, and
+    `claims.launched_generation`, the claim's generation at that launch. Every existing claim takes
+    the empty string and 0. The daemon writes both with the process a claim records and clears both
+    when the claim records none. This release only records the definition: no start compares it yet,
+    and nothing suspends or relaunches a process whose role's definition changed. A rollback runs
+    this migration's way back (`docs/rollbacks/20261211010000_claim_launched_definition.md`) first,
+    before the older releases' ways back, each where the store recorded it and the target release
+    does not hold it.
+time: 2026-12-11T01:45:48Z
+custom:
+    Issue: claim-launched-definition

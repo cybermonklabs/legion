@@ -91,6 +91,11 @@ const (
 // work (outbox_lanes.go). Claiming and finishing have separate transactions so a slow external
 // service never holds an issue transition lock.
 type outbox struct {
+	// roleDefinition resolves the definition a plan-role launch would run now through
+	// specs.roleDefinition. roleDefinitionChanged compares it with the recorded process's
+	// definition. attach sets the reader from supervision; nil compares nothing.
+	roleDefinition func(ctx context.Context, c supervise.Claim) (string, error)
+
 	// pool is the daemon's guarded pool (store.Pool): each lane opens its transactions on it
 	// under a hold mark of the lane's own (runLane), so a row's work that asks for a second
 	// connection while its transaction holds one is refused at that call

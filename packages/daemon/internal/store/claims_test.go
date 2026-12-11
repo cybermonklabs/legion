@@ -745,6 +745,29 @@ func TestAReviewersLaunchHeadRoundTrips(t *testing.T) {
 	sameClaim(t, onlyClaim(t, store), want)
 }
 
+// The definition belongs to the recorded process, not the claim forever: a later launch replaces
+// it, and letting the process go writes neither a definition nor a launch generation. A restart
+// must read the same pair, including a stale generation left by a release that writes neither.
+func TestAClaimsLaunchedDefinitionRoundTrips(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	want := tmuxClaim("legion-LEGION-209-implementer")
+	for _, launched := range []struct {
+		definition string
+		generation uint64
+	}{{"definition-one", 4}, {"definition-two", 3}, {"", 0}} {
+		want.LaunchedDefinition, want.LaunchedGeneration = launched.definition, launched.generation
+		if launched.definition == "" {
+			want.State, want.Locator = supervise.StateSuspended, nil
+		}
+		if err := store.PutClaim(ctx, want); err != nil {
+			t.Fatalf("put claim with definition %q at generation %d: %v", launched.definition, launched.generation, err)
+		}
+		sameClaim(t, onlyClaim(t, store), want)
+	}
+}
+
 // The work of the workflow start a claim's launch is for (supervise.Claim.Start) is two columns of
 // the claim's own, written with its launching write: a daemon restarted while the launch waited,
 // and a machine rebuilt over its row after a refused write, read it back and judge the launch by

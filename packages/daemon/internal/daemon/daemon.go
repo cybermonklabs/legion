@@ -2491,6 +2491,10 @@ type supervision struct {
 	// and the pod-update walk for a start that waits in a slot of another name (readPodPlanRoles);
 	// nil in a supervision a test builds by hand reads no plan.
 	planRole planRoleReader
+	// roleDefinition resolves the definition a plan-role launch would run now through the same
+	// specs that builds each launch. attach gives it to outbox.roleDefinitionChanged to compare
+	// with the recorded process's definition; nil in a test's supervision compares nothing.
+	roleDefinition func(ctx context.Context, c supervise.Claim) (string, error)
 	// afterRefreshAdmit is a test's seam between Admit and supervisor.post in
 	// refreshStalePlugins, run for each admitted claim with no lock held; nil runs nothing. A
 	// test sets it on the supervision it builds by hand, and no production path sets it.
@@ -2861,11 +2865,12 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	// The launch's one resolution of a claim's role (resolveClaimRole), the stall backstop and a
 	// role's harness (roleBackends) read the plan through planRole alike.
 	backends := roleBackends(cfg.BackendFor, planRole)
+	launches := launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole)
 	sup.deps = supervise.Deps{
 		Runtime:                   rt,
 		Conns:                     listener,
 		Store:                     pruning(gateLaunch(tokens.Recording(st), p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
-		Specs:                     launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
+		Specs:                     launches,
 		Identity:                  adoptIdentity(p.identity, p.repository),
 		IssueInTurn:               sup.claimInTurn,
 		ReviewHead:                p.reviewHead,
@@ -2949,7 +2954,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	supervisionOf.refreshGate = refreshGate
 	supervisionOf.cancel, supervisionOf.draining, supervisionOf.endDrain, supervisionOf.decided = cancel, draining, endDrain, api.NewRouteDecisions()
 	supervisionOf.stopping, supervisionOf.beginStop, supervisionOf.sessionStops = stopping, beginStop, &sessionStops
-	supervisionOf.backends, supervisionOf.planRole = backends, planRole
+	supervisionOf.backends, supervisionOf.planRole, supervisionOf.roleDefinition = backends, planRole, launches.roleDefinition
 	// The machines' report of a stalled turn they ended goes to supervision, which is built
 	// after their deps: the one callback whose receiver is supervision itself, set here before
 	// any machine exists, as every answer the workflow lends supervision is on the plan built

@@ -766,6 +766,7 @@ go_test(
         "rig_notices_test.go",
         "rig_runtime_live_test.go",
         "rig_smoke_live_test.go",
+        "role_definition_test.go",
         "role_holder_publish_test.go",
         "role_holders_queued_again_test.go",
         "role_holders_real_sessions_live_test.go",

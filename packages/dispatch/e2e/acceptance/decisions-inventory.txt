@@ -2223,3 +2223,4 @@ docs/rollbacks/20261205174728_release_cyber_policy_holds.md	no
 docs/rollbacks/20261204085751_cap_prompt.md	no
 docs/rollbacks/20261205150814_plan_roles.md	no
 docs/rollbacks/20261205150818_merge_forward_own.md	no
+docs/rollbacks/20261211010000_claim_launched_definition.md	no

@@ -1114,6 +1114,11 @@ func (k Known) Validate() error {
 // A runtime.PodWorkspaceReader receives them before replacing the issue pod, so its
 // workspace-taken notice does not count merged heads as work taken by the replacement.
 // Other runtimes carry none.
+// RoleDefinition is the fingerprint of the definition of a role the plan in force of Issue
+// defines that this launch runs (its type, its model and its prompt), and "" for every other role.
+// No runtime reads it: the claim keeps it with the process this launch starts, over a restart too
+// (supervise.Claim.LaunchedDefinition), so the start of a later step can tell a process that runs
+// an earlier definition of its role from one that runs the plan in force.
 type SpawnSpec struct {
 	Claim             claim.Token
 	Project           string
@@ -1139,6 +1144,7 @@ type SpawnSpec struct {
 	Model             string
 	MergedHeads       []string
 	PlanRole          bool
+	RoleDefinition    string
 }
 
 // OhMyPiDefaultModel is `@default`, Oh My Pi's own name for its `default` model role: the model an

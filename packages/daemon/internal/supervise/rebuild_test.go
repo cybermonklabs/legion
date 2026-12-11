@@ -334,6 +334,7 @@ var rebuildFields = map[string]string{
 	"helloKey":               "kept: where the row records its process",
 	"podLoad":                "kept: where the row records its process, since a load has a bound once started",
 	"askDelivered":           "kept: a publish of an update round's ask that happened and whose mark the store refused (D9)",
+	"builtDefinition":        "kept: the definition the newest spawnSpec built for the launch in flight, which launchTries writes onto the claim with the process it records; a rebuild between the two that dropped it would record no definition for a plan role's process",
 	"adoptionBackgroundHold": "kept: a refused claim write must not repeat an adoption hold log or notice",
 	"adoptionTurnHold":       "kept: a refused claim write must neither restart the delivery's turn wait nor repeat its notice",
 	"refusal":                "set by the rebuild: the state of the rule itself, cleared as the rebuild begins",

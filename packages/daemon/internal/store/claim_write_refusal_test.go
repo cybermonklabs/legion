@@ -95,6 +95,9 @@ func TestTheStoresOwnRefusalsCarryTheRefusalType(t *testing.T) {
 		{"a reviewer's launch head generation no bigint holds", func() error {
 			return st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.ReviewLaunchGeneration = math.MaxUint64 }))
 		}, supervise.RuleBigintFit},
+		{"a launched definition's generation no bigint holds", func() error {
+			return st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.LaunchedGeneration = math.MaxUint64 }))
+		}, supervise.RuleBigintFit},
 		{"a serving retro run no bigint holds", func() error {
 			return st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.ServingRetroRun = math.MaxUint64 }))
 		}, supervise.RuleBigintFit},
