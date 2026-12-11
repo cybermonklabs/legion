@@ -32,6 +32,7 @@ import {
 } from "../src/legion-inbox"
 import { modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
+import type { TakenMessage } from "../src/taken-messages"
 import {
   createUserTurnRouter,
   NATIVE_WRITE_UNKNOWN_REPLY,
@@ -299,8 +300,8 @@ type DispatchFake = ReturnType<typeof dispatchFake>
  * file there, reading Claude Code's transcript there first (`nativeUserRows`), and hands every
  * line, a person's Send or a card, to `bridge` through the server's own inbox notifier made for
  * `inboxRows` (`InboxRows`), or, where none is given, records each line in `lines` and answers
- * it taken. Its router reads the bridge's answers under the same `inboxRows`. `logs` hears the
- * channel's stderr.
+ * it taken. Its router reads the bridge's answers under the same `inboxRows`, and records each
+ * take in `takes`. `logs` hears the channel's stderr.
  */
 async function paneProcess(input: {
   readonly directory: string
@@ -312,6 +313,7 @@ async function paneProcess(input: {
   const config = join(input.directory, "claude-config")
   const lines: ChannelNotification[] = []
   const logs: string[] = []
+  const takes: TakenMessage[] = []
   const notifier = input.bridge?.notifier(input.inboxRows)
   const notification = async (line: ChannelNotification): Promise<ChannelNotificationOutcome> => {
     if (notifier !== undefined) return await notifier.notification(line)
@@ -324,7 +326,9 @@ async function paneProcess(input: {
       nativeUserRows: () => readClaudeNativeUserRows(config, SESSION),
       router: (state) => {
         const router = createUserTurnRouter({
-          taken: () => undefined,
+          taken: (take) => {
+            takes.push(take)
+          },
           state,
           reply: async (delivery, result) => {
             const key = `${delivery.id}#${delivery.attempt}`
@@ -366,6 +370,7 @@ async function paneProcess(input: {
     channel,
     lines,
     logs,
+    takes,
     identity,
     /** The Dispatch message the session tells the live view a row is (`ChannelSession`). */
     messageOf: (row: string) => session.messageOf(row),
@@ -747,8 +752,9 @@ test("a miss on the attempt's own row id beside an ambiguous earlier release's r
 })
 
 // Dispatch's thread holds Z/1 alone, so an earlier release's row of the message can be no other
-// attempt's: it is Z/1's write. Nothing is handed to the bridge under Z/1's new id, a frame of Z/1
-// hands nothing over, and recovery confirms the write once Dispatch authorizes Z/1.
+// attempt's: it is Z/1's write, and Z's take is recorded once. Nothing is handed to the bridge
+// under Z/1's new id, a frame of Z/1 hands nothing over, and recovery confirms the write once
+// Dispatch authorizes Z/1.
 test("an earlier release's row of a message whose thread holds one attempt is that attempt's write: no handoff under the new id, and its receipt is confirmed", async () => {
   const fake = dispatchFake({ accepted: [[Z, 1]], threads: [[Z, [1]]] })
   const pane = await restoredPane({
@@ -763,9 +769,11 @@ test("an earlier release's row of a message whose thread holds one attempt is th
     await router.recover()
     expect(state.receiptConfirmed(Z1)).toBe(true)
     expect(fake.requests).toContain(`written ${Z1}`)
+    expect(pane.takes).toEqual([{ sessionId: SESSION, messageId: Z }])
     expect(await pane.channel.enqueue(personSend(Z, 1), openDelivery)).toBe(true)
     expect(pane.bridge?.lines).toEqual([])
     expect(fake.replies).toEqual([])
+    expect(pane.takes).toEqual([{ sessionId: SESSION, messageId: Z }])
   } finally {
     await pane.close()
   }
@@ -795,6 +803,7 @@ test("an earlier release's row of a message whose thread holds only another atte
     expect(pane.bridge?.lines).toEqual([])
     expect(fake.writes()).toEqual([])
     expect(fake.replies).toEqual([{ key: Z2, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false }])
+    expect(pane.takes).toEqual([])
   } finally {
     gate.resolve()
     await pane.close()
@@ -981,8 +990,8 @@ for (const old of ["still queued", "written after the restore's read"] as const)
 
 // The same hold, and then the earlier release's queued line is written and Claude Code appends its
 // row, which the router hears. That row, unlike the hold, is message-scoped evidence of a write:
-// with Dispatch's thread holding Z/1 alone it is Z/1's write, so recovery confirms it once, and
-// no error reply is posted.
+// with Dispatch's thread holding Z/1 alone it is Z/1's write, so Z's take is recorded once,
+// recovery confirms the write once, and no error reply is posted.
 test("on a guarded bridge a held-back Send whose earlier release's line is then written counts written once its row appears and Dispatch's thread holds that one attempt", async () => {
   const { pane, bridge, fake, transcript } = await behindQueuedLine({
     guarded: true,
@@ -995,10 +1004,12 @@ test("on a guarded bridge a held-back Send whose earlier release's line is then 
     bridge.release()
     router.observe(liveRow(inboxUserUUID(Z)))
     expect(state.nativeWritten(Z1)).toBe(false)
+    expect(pane.takes).toEqual([])
     await router.recover()
     await waitFor(async () => state.receiptConfirmed(Z1), "Z/1's write receipt")
     expect(fake.writes()).toEqual([`written ${Z1}`])
     expect(fake.replies).toEqual([])
+    expect(pane.takes).toEqual([{ sessionId: SESSION, messageId: Z }])
     expect(rowIds(transcript)).toEqual([inboxUserUUID(Z)])
   } finally {
     await pane.close()
@@ -1253,7 +1264,8 @@ test("a pending guarded Send ignores another message's same-text row, which the 
 // Fixed UUID vectors of the XOR encoding: these rows came from another process, with
 // no awaited handoff here. The publisher-facing lookup must derive their message from restored
 // exact candidates. Neither another attempt's row nor a message-only tag proves the reserved
-// attempt written, and a tag names only the message.
+// attempt written, and a tag names only the message. Each exact row records its message's take
+// once, the restored one at the restore and the late one when it is appended.
 test("the live view maps a restored exact row and a late exact append with no awaited handoff to their messages, without taking another attempt's row as proof", async () => {
   const z1 = "77777777-7777-4777-8777-777777777776"
   const z2 = "77777777-7777-4777-8777-777777777775"
@@ -1285,6 +1297,7 @@ test("the live view maps a restored exact row and a late exact append with no aw
     expect(router.holdsAttempt(Y1)).toBe(false)
     expect(pane.messageOf(y1)).toBe(Y)
     expect(state.nativeWritten(Y1)).toBe(true)
+    expect(pane.takes).toEqual([{ sessionId: SESSION, messageId: Y }])
     expect(pane.messageOf(unrelated)).toBeUndefined()
     router.observe(liveRow(z2))
     expect(pane.messageOf(z2)).toBeUndefined()
@@ -1292,9 +1305,14 @@ test("the live view maps a restored exact row and a late exact append with no aw
     router.observe(liveRow(inboxUserUUID(Z)))
     expect(pane.messageOf(inboxUserUUID(Z))).toBe(Z)
     expect(state.nativeWritten(Z1)).toBe(false)
+    expect(pane.takes).toEqual([{ sessionId: SESSION, messageId: Y }])
     router.observe(liveRow(z1))
     expect(pane.messageOf(z1)).toBe(Z)
     expect(state.nativeWritten(Z1)).toBe(true)
+    expect(pane.takes).toEqual([
+      { sessionId: SESSION, messageId: Y },
+      { sessionId: SESSION, messageId: Z },
+    ])
     expect(pane.messageOf(unrelated)).toBeUndefined()
   } finally {
     gate.resolve()
@@ -1375,6 +1393,8 @@ for (const path of ["a legacy ACK", "recovery"] as const) {
         expect(fake.writes()).toEqual([])
         expect(fake.replies).toEqual([])
         expect(pane.bridge?.lines).toHaveLength(path === "recovery" ? 0 : 1)
+        // A thread proof that came too late records no take of the restored row's message.
+        if (path === "recovery") expect(pane.takes).toEqual([])
       } finally {
         gate.resolve()
         ownerRelease.resolve()

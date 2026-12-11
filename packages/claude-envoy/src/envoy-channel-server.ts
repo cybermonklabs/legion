@@ -2387,7 +2387,9 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
    * host's transcript is read first (`nativeUserRows`), so no Stop withdraws a Send Claude Code
    * already has. A read that fails proves neither way: the router is built all the same, only
    * those restored Sends wait (`UserTurnState.nativeUnknown`), and each recovery pass reads the
-   * transcript of this same session id again until a read succeeds (`readNativeWrites`).
+   * transcript of this same session id again until a read succeeds (`readNativeWrites`). The
+   * router records the take of each restored Send a read counts written
+   * (`UserTurnState.newRestoredWrites`), beside the takes of the saved rows recorded here.
    */
   const restoreTurns = async (): Promise<void> => {
     routing = undefined

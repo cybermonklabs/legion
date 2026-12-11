@@ -78,6 +78,8 @@ message from Dispatch's Agents page as that person's own turn.
   Each confirmed terminal row also writes a marker, so the rows list's size bound loses no take.
   On restoration the server also copies retained legacy row ids into markers.
   The pane writes a take after the bridge reports that Claude Code took the step.
+  After a restart, the pane writes a restored Send's take once Claude Code's transcript holds that
+  attempt's own row, or a row under its message's id while Dispatch's thread holds that one attempt.
   Message cards count after the mod confirms its row or taken prompt, or the pane confirms its step.
   A BTW counts only after its side answer is posted, not after a failed question's error reply.
   A command counts after its final reply is posted, never at a still-running notice.

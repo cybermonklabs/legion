@@ -670,6 +670,19 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     )
   }
 
+  /** Records the take of each restored Send the state counted written since it last did
+   *  (`UserTurnState.newRestoredWrites`), under the session whose record restored it, as `record`
+   *  records one after a saved row: Claude Code has the Send. No row is saved for it: the answers
+   *  hook lists a message by its take, and a restore reads saved rows only to record their takes
+   *  (`../hooks/session-hook.ts`, `./envoy-channel-server`). */
+  const takeRestoredWrites = (): void => {
+    for (const key of state.newRestoredWrites()) {
+      const parsed = parseAttemptKey(key)
+      if (parsed === undefined) continue
+      options.taken({ sessionId: rowRecipient, messageId: parsed.messageId })
+    }
+  }
+
   /** Records that a Stop withdrew the write of the attempt `key` names, for a frame of it that
    *  comes back (`prepare`). A failed record is a warning: the Stop withdrew the Send either way. */
   const recordWithdrawal = (messageId: string, key: string, reason: string): Promise<void> =>
@@ -1187,10 +1200,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
 
   /** Takes Dispatch's thread, which the session `actorId` read holding the attempt `key` names
    *  alone, as proof that the attempt's message-scoped evidence is its write (`acceptLegacyRow`),
-   *  as one action on the attempt (`actOnAttempt`). The read waited outside it, so the evidence,
-   *  the session and every outcome saved meanwhile are read again first. Answers whether it took
-   *  the proof: a Stop's mark with no row or answer under the message's tag beside it is no
-   *  evidence the thread can prove. */
+   *  as one action on the attempt (`actOnAttempt`), and records the take of a restored Send it
+   *  proves (`takeRestoredWrites`). The read waited outside it, so the evidence, the session and
+   *  every outcome saved meanwhile are read again first. Answers whether it took the proof: a
+   *  Stop's mark with no row or answer under the message's tag beside it is no evidence the
+   *  thread can prove. */
   const acceptThreadProof = (key: string, actorId: string): Promise<boolean> =>
     actOnAttempt(key, () => {
       if (
@@ -1200,7 +1214,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       ) {
         return false
       }
-      return state.acceptLegacyRow(key)
+      if (!state.acceptLegacyRow(key)) return false
+      takeRestoredWrites()
+      return true
     })
 
   /**
@@ -1538,6 +1554,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
               warn(nativeWritesUnread(error))
             })
           }
+          // Each restored Send that read, or the restore's own, counted written gets its take.
+          takeRestoredWrites()
           // A restore of a file an earlier release wrote gave its withdrawals the restore's time;
           // until that time is saved they are owed nothing, so the pass saves it first.
           const saving = state.saveRestoredTimes()
@@ -1674,9 +1692,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       // `./envoy-channel-server`): its turn tracking must not depend on a router existing.
       if (event.kind !== "append") return
       // A restored Send's own native row is evidence for that attempt at once, even if it was
-      // appended after the restore read. A message-tag-only row instead leaves the attempt
-      // unknown until Dispatch's thread proves which attempt it was (`UserTurnState.nativeRow`).
-      if (event.message.type === "user") state.nativeRow(event.uuid)
+      // appended after the restore read, and records its take. A message-tag-only row instead
+      // leaves the attempt unknown until Dispatch's thread proves which attempt it was
+      // (`UserTurnState.nativeRow`).
+      if (event.message.type === "user") {
+        state.nativeRow(event.uuid)
+        takeRestoredWrites()
+      }
       if (event.dispatchMessageId !== undefined) {
         record(event.uuid, event.dispatchMessageId)
         return
