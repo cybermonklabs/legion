@@ -1,5 +1,3 @@
-20261127171352_production_check_look_id, of dispatch://INFRA-3518, adds `production_checks.look_id`, `production_checks.look_id_look`, `production_checks.look_id_opened_at`, `production_checks.opened_generation` and `pending_task_deliveries.look_id`, null on every row it finds, and touches none of the six, so the block holds over it and leaves the five columns standing, which the earlier release names in no statement; a rollback to a release before it takes the steps of its own section first, with every daemon of the database stopped: [Rolling back the release whose look report gives its look id](#rolling-back-the-release-whose-look-report-gives-its-look-id) says what that section's block does and why, and the migration's own header carries that block.
-
 # Rolling back the release whose look report gives its look id
 
 This release gives each look of a production check a secret look id, which only the task of that look gives the checking role.
@@ -42,38 +40,15 @@ At the roll forward this release sends a look's task only while the look id its 
 The operator's claim view withholds the look id of each look-id line of a task's text, whatever look id the delivery holds, so a delivery that holds no look id shows none.
 
 Stop every daemon of the database.
-Then run the block below in one `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1` session ([Reaching the daemon's database by hand](../kubernetes.md#reaching-the-daemons-database-by-hand)), once for each project that rolls back, with `<PROJECT>` replaced by the project's key: `project` in its `legion.yaml`, the part of each of its issue keys before the hyphen, such as `LEGION`.
+Then run the way back in the header of `20261127171352_production_check_look_id.up.sql`, in its place among [the ways back of the rollback](../kubernetes.md#the-ways-back-a-rollback-runs), once for each project that rolls back, with `<PROJECT>` replaced by that project's key.
 Then pin the earlier daemon, with its matching plugin and worker image, for each project that rolls back, and start the daemon of every other project of the database again on this release.
-A rollback past the release whose check report names its check runs this block first, then that section's reset.
-
-```sql
-begin;
--- The look id and the reissue mark on each supervise row one project still has queued.
-update outbox set payload = payload - 'lookId' - 'lookReissue'
-where kind = 'supervise' and (payload ? 'lookId' or payload ? 'lookReissue')
-  and split_part(issue, '-', 1) = '<PROJECT>';
--- The end of a look's task, on each supervise row one project still has queued.
-delete from outbox where kind = 'supervise' and payload->>'op' = 'retire_look'
-  and split_part(issue, '-', 1) = '<PROJECT>';
--- The open check of each child of one project that runs again.
-update production_checks as c set closed_at = now(), outcome = 'not_run', look_open = false
-from issues as i
-where c.issue = i.key and c.closed_at is null
-  and i.project = '<PROJECT>' and i.key <> i.tree
-  and i.phase <> 'done' and i.status not in ('triage', 'icebox', 'backlog', 'done');
--- The generation each check of one project opened in.
-update production_checks set opened_generation = null
-where opened_generation is not null and project = '<PROJECT>';
-commit;
-```
+A rollback past the release whose check report names its check runs this migration's header way back first, then that section's reset.
 
 A child that runs again is an issue that is not the root of its tree (`key <> tree`) and that is in the workflow (`record.InWorkflow`): its status is none of `record.OutOfWorkflowStatuses`, and its phase is short of `done`.
 A root in the workflow keeps its open check, as it does under the release before, and so do a done issue and a parked one.
 The outbox and the production checks are one table each for every project's daemon on the database, so each statement takes the rows of the project that rolls back alone: `split_part(issue, '-', 1)` is a queued row's project, since a project key holds no hyphen, and a check carries its project.
 A daemon that stays on this release keeps its own look ids, reissue marks, `retire_look` rows and generations.
 A second run of the block changes nothing.
-
-The header of `20261127171352_production_check_look_id.up.sql` carries this same block.
 
 The block drops none of the five columns and deletes no version row, so the roll forward applies nothing.
 The release before names none of the five columns in a statement, so it writes none of them.
@@ -83,4 +58,3 @@ Until then, the release before takes a report's look from the turn the claim is 
 
 `internal/store`'s `TestTheWayBackStripsTheLookIDRowsAndClosesTheChecksOfChildrenThatRunAgain` runs the header's block over queued rows of two projects with and without the two keys, `retire_look` rows, and the checks, each with a look id, of a child that runs again, of a done child, of a parked child, of a root in the workflow, of a child whose check closed already, of a done root whose check is open, of a done root whose check closed, and of another project's done root and child.
 It holds that the block keeps the look id of every check of both projects, open or closed, the done and parked issues' among them.
-`internal/textcheck`'s `TestTheLookIDWayBackIsOneTextInTheHeaderAndTheGuide` holds the header's block to this block, so change the two in one commit.

@@ -11,6 +11,8 @@
 --
 -- The check is one list, so the migration that sets it names every kind, as 0030 and
 -- 20261101222956 did: whichever of two open branches merges last admits both their kinds.
+--
+-- It carries no way back.
 alter table outbox drop constraint outbox_kind_check;
 alter table outbox add constraint outbox_kind_check check (kind in (
   'dispatch_status', 'dispatch_message', 'notice', 'controller_notice', 'supervise', 'gate_seed',
