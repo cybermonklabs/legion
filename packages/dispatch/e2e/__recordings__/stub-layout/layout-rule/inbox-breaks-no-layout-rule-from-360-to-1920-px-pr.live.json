@@ -1,0 +1,1633 @@
+{
+  "subscriptions": [
+    {
+      "frames": [
+        {
+          "type": "snapshot",
+          "seq": "1",
+          "changed_at": null,
+          "body": {
+            "agents": [
+              {
+                "session_id": "019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01",
+                "title": "Planner",
+                "dir": "/workspaces/planner",
+                "machine_id": "build-host",
+                "host": "build-host",
+                "roles": [
+                  "planner"
+                ],
+                "capabilities": [
+                  "aside",
+                  "btw",
+                  "steer"
+                ],
+                "state": "live",
+                "last_seen": null
+              },
+              {
+                "session_id": "019a1c02-1e9c-7b3b-9f74-3b6c0d3e4f02",
+                "title": "Tester",
+                "dir": "/workspaces/tester",
+                "machine_id": "build-host",
+                "host": "build-host",
+                "roles": [
+                  "tester"
+                ],
+                "capabilities": [
+                  "aside",
+                  "btw",
+                  "steer"
+                ],
+                "state": "live",
+                "last_seen": null
+              },
+              {
+                "session_id": "019a1c03-2f0d-7c4c-ab85-0c7d1e4f5a03",
+                "title": "Reviewer",
+                "dir": "/workspaces/reviewer",
+                "machine_id": "review-host",
+                "host": "review-host",
+                "roles": [
+                  "reviewer"
+                ],
+                "capabilities": [
+                  "aside"
+                ],
+                "state": "live",
+                "last_seen": null
+              },
+              {
+                "session_id": "019a5200-0002-7a00-8000-000000000002",
+                "title": "Legion architect · INFRA-5201 · Dispatch layout rule and its stress seed",
+                "dir": "/workspaces/legion/INFRA-5200-layout-rule-worktree-2",
+                "machine_id": "build-host",
+                "host": "build-host",
+                "roles": [
+                  "legion-architect-core-2"
+                ],
+                "capabilities": [
+                  "aside",
+                  "btw",
+                  "steer"
+                ],
+                "state": "live",
+                "last_seen": null
+              },
+              {
+                "session_id": "019a5200-0003-7a00-8000-000000000003",
+                "title": "Legion architect · INFRA-5202 · Dispatch layout rule and its stress seed",
+                "dir": "/workspaces/legion/INFRA-5200-layout-rule-worktree-3",
+                "machine_id": "build-host",
+                "host": "build-host",
+                "roles": [
+                  "legion-architect-core-3"
+                ],
+                "capabilities": [
+                  "aside",
+                  "btw",
+                  "steer"
+                ],
+                "state": "live",
+                "last_seen": null
+              },
+              {
+                "session_id": "019a5200-0004-7a00-8000-000000000004",
+                "title": "Legion architect · INFRA-5203 · Dispatch layout rule and its stress seed",
+                "dir": "/workspaces/legion/INFRA-5200-layout-rule-worktree-4",
+                "machine_id": "build-host",
+                "host": "build-host",
+                "roles": [
+                  "legion-architect-core-4"
+                ],
+                "capabilities": [
+                  "aside",
+                  "btw",
+                  "steer"
+                ],
+                "state": "live",
+                "last_seen": null
+              },
+              {
+                "session_id": "019a5200-0005-7a00-8000-000000000005",
+                "title": "Legion architect · INFRA-5204 · Dispatch layout rule and its stress seed",
+                "dir": "/workspaces/legion/INFRA-5200-layout-rule-worktree-5",
+                "machine_id": "build-host",
+                "host": "build-host",
+                "roles": [
+                  "legion-architect-core-5"
+                ],
+                "capabilities": [
+                  "aside",
+                  "btw",
+                  "steer"
+                ],
+                "state": "live",
+                "last_seen": null
+              },
+              {
+                "session_id": "019a5200-0006-7a00-8000-000000000006",
+                "title": "Legion architect · INFRA-5205 · Dispatch layout rule and its stress seed",
+                "dir": "/workspaces/legion/INFRA-5200-layout-rule-worktree-6",
+                "machine_id": "build-host",
+                "host": "build-host",
+                "roles": [
+                  "legion-architect-core-6"
+                ],
+                "capabilities": [
+                  "aside",
+                  "btw",
+                  "steer"
+                ],
+                "state": "live",
+                "last_seen": null
+              },
+              {
+                "session_id": "019a5200-0007-7a00-8000-000000000007",
+                "title": "Legion architect · INFRA-5206 · Dispatch layout rule and its stress seed",
+                "dir": "/workspaces/legion/INFRA-5200-layout-rule-worktree-7",
+                "machine_id": "build-host",
+                "host": "build-host",
+                "roles": [
+                  "legion-architect-core-7"
+                ],
+                "capabilities": [
+                  "aside",
+                  "btw",
+                  "steer"
+                ],
+                "state": "live",
+                "last_seen": null
+              }
+            ],
+            "total": 9,
+            "complete": true,
+            "listener": "answered",
+            "last_seen": {},
+            "last_activity": {},
+            "open_asks": {},
+            "tmux_place": {}
+          },
+          "revs": {
+            "items": {
+              "agents": {
+                "019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01": "bf9b09030f207417",
+                "019a1c02-1e9c-7b3b-9f74-3b6c0d3e4f02": "6434b6c731b786e8",
+                "019a1c03-2f0d-7c4c-ab85-0c7d1e4f5a03": "fbb90556a6fc9d3d",
+                "019a5200-0002-7a00-8000-000000000002": "359eca193cab8f93",
+                "019a5200-0003-7a00-8000-000000000003": "399f31d66e39aa2a",
+                "019a5200-0004-7a00-8000-000000000004": "19041c80e29c43f1",
+                "019a5200-0005-7a00-8000-000000000005": "0ad4d40a6b6b4470",
+                "019a5200-0006-7a00-8000-000000000006": "a7244b7ab0c9db37",
+                "019a5200-0007-7a00-8000-000000000007": "b4e883557990c03e"
+              }
+            },
+            "maps": {
+              "last_activity": {},
+              "last_seen": {},
+              "open_asks": {},
+              "tmux_place": {}
+            },
+            "counts": {},
+            "fields": {
+              "complete": "5b5c98ef514dbfa5",
+              "listener": "4539379743e73c34",
+              "total": "af63b44c8601a894"
+            }
+          }
+        }
+      ],
+      "view": {
+        "kind": "agents",
+        "query": "id=019a5200-0005-7a00-8000-000000000005&id=019a5200-0007-7a00-8000-000000000007&id=019a5200-0006-7a00-8000-000000000006&id=019a5200-0004-7a00-8000-000000000004&id=019a5200-0003-7a00-8000-000000000003&id=019a5200-0002-7a00-8000-000000000002&id=019a1c02-1e9c-7b3b-9f74-3b6c0d3e4f02&id=019a1c03-2f0d-7c4c-ab85-0c7d1e4f5a03&id=019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "snapshot",
+          "seq": "1",
+          "changed_at": null,
+          "body": {
+            "pending": [],
+            "total": 0,
+            "broker": "answered"
+          },
+          "revs": {
+            "items": {
+              "pending": {}
+            },
+            "maps": {},
+            "counts": {},
+            "fields": {
+              "broker": "4539379743e73c34",
+              "total": "af63ad4c86019caf"
+            }
+          }
+        }
+      ],
+      "view": {
+        "kind": "credential_requests"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "events_start",
+          "since": "192",
+          "replay_complete": false
+        }
+      ],
+      "view": {
+        "kind": "events"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "events_start",
+          "since": "192",
+          "replay_complete": true
+        }
+      ],
+      "resume": {
+        "since": "192"
+      },
+      "view": {
+        "kind": "events"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "snapshot",
+          "seq": "1",
+          "changed_at": null,
+          "body": {
+            "asks": [
+              {
+                "id": "bb0fb0fa-1813-4562-bc39-78240b014efb",
+                "issue_key": "CORE-1",
+                "artifact_id": null,
+                "block_id": "9b957d3e-4902-45e2-917c-042b2828ea62",
+                "block_artifact": {
+                  "id": "e431bd5e-713e-47f8-8850-c15e419b2a61",
+                  "slug": "spec",
+                  "primary": true
+                },
+                "author": {
+                  "kind": "user",
+                  "id": "alice",
+                  "proven": true
+                },
+                "kind": "question",
+                "question": "Which sign-in path?",
+                "multiple": false,
+                "urgency": "high",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 7,
+                "created_at": "2026-12-11T07:14:12.658769Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Which sign-in path?"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [
+                  {
+                    "id": "b2",
+                    "label": "Cookie",
+                    "description": "the production identity, issued by the sign-in pool",
+                    "label_tree": {
+                      "type": "doc",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Cookie"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    "description_tree": {
+                      "type": "doc",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "the production identity, issued by the sign-in pool"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "id": "b3",
+                    "label": "Header",
+                    "description": "a test/local harness identity",
+                    "label_tree": {
+                      "type": "doc",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Header"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    "description_tree": {
+                      "type": "doc",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "a test/local harness identity"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                ],
+                "answer": null,
+                "issue": {
+                  "key": "CORE-1",
+                  "title": "Local testing workflow for Dispatch, with every header property production holds - measured on production at every width from 360 to 1920 pixels, where a row of elements",
+                  "assignee": "alice"
+                },
+                "priority": 1,
+                "resolved_priority": 1,
+                "priority_from": null,
+                "last_reply": null,
+                "approval_gate": [
+                  {
+                    "artifact_id": "e431bd5e-713e-47f8-8850-c15e419b2a61",
+                    "approval": {
+                      "state": "draft",
+                      "latest_version": 1,
+                      "carries_version": null
+                    }
+                  }
+                ],
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [],
+                  "claimant": "019a5200-0001-7a00-8000-000000000001",
+                  "route": "role:layout-stress-reviewer",
+                  "route_status": "no_holder",
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              },
+              {
+                "id": "1df638f2-373d-4d83-a98b-770aeb3acbeb",
+                "issue_key": "CORE-6229",
+                "artifact_id": null,
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "019a5200-0005-7a00-8000-000000000005",
+                  "origin": {
+                    "session_title": "Legion architect · INFRA-5204 · Dispatch layout rule and its stress seed"
+                  }
+                },
+                "kind": "approval",
+                "question": "Approve spec.md (version 1) and verification.md (version 1)?",
+                "multiple": false,
+                "urgency": "high",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 192,
+                "created_at": "2026-12-11T07:14:17.929856Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "approval": {
+                  "artifact_id": "1c90aa8e-f29a-487b-8c67-85c372dbfd6d",
+                  "name": "spec.md",
+                  "version": 1,
+                  "requested_version": 1,
+                  "documents": [
+                    {
+                      "artifact_id": "1c90aa8e-f29a-487b-8c67-85c372dbfd6d",
+                      "name": "spec.md",
+                      "version": 1,
+                      "requested_version": 1
+                    },
+                    {
+                      "artifact_id": "06ac00c0-9cbb-4baf-a49b-cea9e79a74ab",
+                      "name": "verification.md",
+                      "version": 1,
+                      "requested_version": 1
+                    }
+                  ]
+                },
+                "approval_artifact": {
+                  "project": "CORE",
+                  "slug": "spec",
+                  "name": "spec.md",
+                  "primary": true
+                },
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Approve spec.md (version 1) and verification.md (version 1)?"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [
+                  {
+                    "id": "b2",
+                    "label": "Approve",
+                    "description": "Approve this version of the document.",
+                    "label_tree": {
+                      "type": "doc",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Approve"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    "description_tree": {
+                      "type": "doc",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Approve this version of the document."
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "id": "b3",
+                    "label": "Request changes",
+                    "description": "Say what must change before it can be approved.",
+                    "label_tree": {
+                      "type": "doc",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Request changes"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    "description_tree": {
+                      "type": "doc",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Say what must change before it can be approved."
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                ],
+                "answer": null,
+                "issue": {
+                  "key": "CORE-6229",
+                  "title": "The layout rule's spec and its checks, for the reader's approval - measured on production at every width from",
+                  "assignee": "alice"
+                },
+                "priority": null,
+                "resolved_priority": null,
+                "priority_from": null,
+                "last_reply": null,
+                "approval_gate": [
+                  {
+                    "artifact_id": "1c90aa8e-f29a-487b-8c67-85c372dbfd6d",
+                    "approval": {
+                      "state": "awaiting",
+                      "latest_version": 1,
+                      "ask_id": "1df638f2-373d-4d83-a98b-770aeb3acbeb",
+                      "requested_by": {
+                        "kind": "session",
+                        "id": "019a5200-0005-7a00-8000-000000000005",
+                        "origin": {
+                          "session_title": "Legion architect · INFRA-5204 · Dispatch layout rule and its stress seed"
+                        }
+                      },
+                      "waiting_on": "human",
+                      "carries_version": null,
+                      "documents": [
+                        {
+                          "artifact_id": "1c90aa8e-f29a-487b-8c67-85c372dbfd6d",
+                          "name": "spec.md",
+                          "version": 1,
+                          "requested_version": 1
+                        },
+                        {
+                          "artifact_id": "06ac00c0-9cbb-4baf-a49b-cea9e79a74ab",
+                          "name": "verification.md",
+                          "version": 1,
+                          "requested_version": 1
+                        }
+                      ]
+                    }
+                  }
+                ],
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "019a5200-0005-7a00-8000-000000000005",
+                      "since": "2026-12-11T07:14:17.929856Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              },
+              {
+                "id": "9bad7803-0652-436f-9bd5-8b30af380a7f",
+                "issue_key": "CORE-6227",
+                "artifact_id": null,
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "019a5200-0007-7a00-8000-000000000007",
+                  "origin": {
+                    "session_title": "Legion architect · INFRA-5206 · Dispatch layout rule and its stress seed"
+                  }
+                },
+                "kind": "question",
+                "question": "Question 6: should the header fold its labels after ten entries - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width fr",
+                "multiple": false,
+                "urgency": "med",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 181,
+                "created_at": "2026-12-11T07:14:17.562835Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Question 6: should the header fold its labels after ten entries - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width fr"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [
+                  {
+                    "id": "b2",
+                    "label": "Move the claim chip into Details and keep its warning in the header - measured on production at every width from 360 to 1920 pixels, where a row of el",
+                    "label_tree": {
+                      "type": "doc",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Move the claim chip into Details and keep its warning in the header - measured on production at every width from 360 to 1920 pixels, where a row of el"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "id": "b3",
+                    "label": "Keep the claim chip in the header and fold the route beside it - measured on production at every width from 360 to 1920 pixels, where a row of element",
+                    "label_tree": {
+                      "type": "doc",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Keep the claim chip in the header and fold the route beside it - measured on production at every width from 360 to 1920 pixels, where a row of element"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                ],
+                "answer": null,
+                "issue": {
+                  "key": "CORE-6227",
+                  "title": "Inbox stress 6: a question production holds - measured on production at every width from 360 to 1920 pixels, where a row of elements either",
+                  "assignee": "alice"
+                },
+                "priority": null,
+                "resolved_priority": null,
+                "priority_from": null,
+                "last_reply": null,
+                "approval_gate": [
+                  {
+                    "artifact_id": "ff7c84a4-23f6-4d66-92f3-f5442bf7cd8f",
+                    "approval": {
+                      "state": "draft",
+                      "latest_version": 1,
+                      "carries_version": null
+                    }
+                  }
+                ],
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "019a5200-0007-7a00-8000-000000000007",
+                      "since": "2026-12-11T07:14:17.562835Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              },
+              {
+                "id": "5d89ff47-433d-4428-8390-6be4a4ebe6ef",
+                "issue_key": "CORE-6226",
+                "artifact_id": null,
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "019a5200-0006-7a00-8000-000000000006",
+                  "origin": {
+                    "session_title": "Legion architect · INFRA-5205 · Dispatch layout rule and its stress seed"
+                  }
+                },
+                "kind": "question",
+                "question": "Question 5: should the header fold its labels after ten entries - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width fr",
+                "multiple": false,
+                "urgency": "low",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 179,
+                "created_at": "2026-12-11T07:14:17.486537Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Question 5: should the header fold its labels after ten entries - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width fr"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [],
+                "answer": null,
+                "issue": {
+                  "key": "CORE-6226",
+                  "title": "Inbox stress 5: a question production holds - measured on production at every width from 360 to 1920 pixels, where a row of elements either",
+                  "assignee": "alice"
+                },
+                "priority": null,
+                "resolved_priority": null,
+                "priority_from": null,
+                "last_reply": null,
+                "approval_gate": [
+                  {
+                    "artifact_id": "b88dd155-996e-415e-b68e-5ab951546017",
+                    "approval": {
+                      "state": "draft",
+                      "latest_version": 1,
+                      "carries_version": null
+                    }
+                  }
+                ],
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "019a5200-0006-7a00-8000-000000000006",
+                      "since": "2026-12-11T07:14:17.486537Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              },
+              {
+                "id": "a2217cc9-67ac-4088-a876-5f1bf606de5f",
+                "issue_key": "CORE-6225",
+                "artifact_id": null,
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "019a5200-0005-7a00-8000-000000000005",
+                  "origin": {
+                    "session_title": "Legion architect · INFRA-5204 · Dispatch layout rule and its stress seed"
+                  }
+                },
+                "kind": "question",
+                "question": "Question 4: should the header fold its labels after ten entries - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width fr",
+                "multiple": false,
+                "urgency": "med",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 177,
+                "created_at": "2026-12-11T07:14:17.418053Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Question 4: should the header fold its labels after ten entries - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width fr"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [],
+                "answer": null,
+                "issue": {
+                  "key": "CORE-6225",
+                  "title": "Inbox stress 4: a question production holds - measured on production at every width from 360 to 1920 pixels, where a row of elements either",
+                  "assignee": "alice"
+                },
+                "priority": null,
+                "resolved_priority": null,
+                "priority_from": null,
+                "last_reply": null,
+                "approval_gate": [
+                  {
+                    "artifact_id": "8cc25c93-38ad-4fbf-b1fd-6f3b78a98f94",
+                    "approval": {
+                      "state": "draft",
+                      "latest_version": 1,
+                      "carries_version": null
+                    }
+                  }
+                ],
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "019a5200-0005-7a00-8000-000000000005",
+                      "since": "2026-12-11T07:14:17.418053Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              },
+              {
+                "id": "4e3e37d9-f756-4c6f-a9df-6e107ae99fca",
+                "issue_key": "CORE-6224",
+                "artifact_id": null,
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "019a5200-0004-7a00-8000-000000000004",
+                  "origin": {
+                    "session_title": "Legion architect · INFRA-5203 · Dispatch layout rule and its stress seed"
+                  }
+                },
+                "kind": "question",
+                "question": "Question 3: should the header fold its labels after ten entries - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width fr",
+                "multiple": false,
+                "urgency": "low",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 175,
+                "created_at": "2026-12-11T07:14:17.314275Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Question 3: should the header fold its labels after ten entries - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width fr"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [
+                  {
+                    "id": "b2",
+                    "label": "Move the claim chip into Details and keep its warning in the header - measured on production at every width from 360 to 1920 pixels, where a row of el",
+                    "label_tree": {
+                      "type": "doc",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Move the claim chip into Details and keep its warning in the header - measured on production at every width from 360 to 1920 pixels, where a row of el"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "id": "b3",
+                    "label": "Keep the claim chip in the header and fold the route beside it - measured on production at every width from 360 to 1920 pixels, where a row of element",
+                    "label_tree": {
+                      "type": "doc",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Keep the claim chip in the header and fold the route beside it - measured on production at every width from 360 to 1920 pixels, where a row of element"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                ],
+                "answer": null,
+                "issue": {
+                  "key": "CORE-6224",
+                  "title": "Inbox stress 3: a question production holds - measured on production at every width from 360 to 1920 pixels, where a row of elements either",
+                  "assignee": "alice"
+                },
+                "priority": null,
+                "resolved_priority": null,
+                "priority_from": null,
+                "last_reply": null,
+                "approval_gate": [
+                  {
+                    "artifact_id": "e09bc155-2ae8-42b5-9c6d-cfc4ce71b4cc",
+                    "approval": {
+                      "state": "draft",
+                      "latest_version": 1,
+                      "carries_version": null
+                    }
+                  }
+                ],
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "019a5200-0004-7a00-8000-000000000004",
+                      "since": "2026-12-11T07:14:17.314275Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              },
+              {
+                "id": "c3a4e5a9-84fb-49ff-a9b7-db07b0986b35",
+                "issue_key": "CORE-6223",
+                "artifact_id": null,
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "019a5200-0003-7a00-8000-000000000003",
+                  "origin": {
+                    "session_title": "Legion architect · INFRA-5202 · Dispatch layout rule and its stress seed"
+                  }
+                },
+                "kind": "question",
+                "question": "Question 2: should the header fold its labels after ten entries - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width fr",
+                "multiple": false,
+                "urgency": "med",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 172,
+                "created_at": "2026-12-11T07:14:17.232597Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Question 2: should the header fold its labels after ten entries - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width fr"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [],
+                "answer": null,
+                "issue": {
+                  "key": "CORE-6223",
+                  "title": "Inbox stress 2: a question production holds - measured on production at every width from 360 to 1920 pixels, where a row of elements either",
+                  "assignee": "alice"
+                },
+                "priority": null,
+                "resolved_priority": null,
+                "priority_from": null,
+                "last_reply": {
+                  "author": {
+                    "kind": "session",
+                    "id": "019a5200-0001-7a00-8000-000000000001",
+                    "origin": {
+                      "session_title": "Legion implementer · INFRA-5200 · the layout rule's browser test"
+                    }
+                  },
+                  "created_at": "2026-12-11T07:14:17.271263Z"
+                },
+                "approval_gate": [
+                  {
+                    "artifact_id": "6b82c423-66ab-4683-bddb-6bb356d28176",
+                    "approval": {
+                      "state": "draft",
+                      "latest_version": 1,
+                      "carries_version": null
+                    }
+                  }
+                ],
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [
+                    {
+                      "id": "753b7e18-7c6f-4b0e-bccc-bf798b9cf140",
+                      "issue_key": "CORE-6223",
+                      "artifact_id": null,
+                      "author": {
+                        "kind": "session",
+                        "id": "019a5200-0001-7a00-8000-000000000001",
+                        "origin": {
+                          "session_title": "Legion implementer · INFRA-5200 · the layout rule's browser test"
+                        }
+                      },
+                      "body": "The header still scrolls sideways at 400 pixels on production - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the wid",
+                      "anchor": null,
+                      "reply_to": null,
+                      "answers": null,
+                      "ask_id": "c3a4e5a9-84fb-49ff-a9b7-db07b0986b35",
+                      "turn": "human",
+                      "resolved": false,
+                      "resolved_by": null,
+                      "resolved_at": null,
+                      "edited_at": null,
+                      "deleted_at": null,
+                      "deleted_by": null,
+                      "suggestion": null,
+                      "created_at": "2026-12-11T07:14:17.271263Z",
+                      "mentions": [],
+                      "deliveries": [],
+                      "body_tree": {
+                        "type": "doc",
+                        "content": [
+                          {
+                            "type": "paragraph",
+                            "content": [
+                              {
+                                "type": "text",
+                                "text": "The header still scrolls sideways at 400 pixels on production - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the wid"
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      "reply_block": null
+                    }
+                  ],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "019a5200-0003-7a00-8000-000000000003",
+                      "since": "2026-12-11T07:14:17.232597Z"
+                    },
+                    {
+                      "session_id": "019a5200-0001-7a00-8000-000000000001",
+                      "since": "2026-12-11T07:14:17.267439Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              },
+              {
+                "id": "6c75735e-8f44-4bf7-a916-4bc9a616eda0",
+                "issue_key": "CORE-6222",
+                "artifact_id": null,
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "019a5200-0002-7a00-8000-000000000002",
+                  "origin": {
+                    "session_title": "Legion architect · INFRA-5201 · Dispatch layout rule and its stress seed"
+                  }
+                },
+                "kind": "question",
+                "question": "Question 1: should the header fold its labels after ten entries - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width fr",
+                "multiple": false,
+                "urgency": "low",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 169,
+                "created_at": "2026-12-11T07:14:17.152308Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Question 1: should the header fold its labels after ten entries - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width fr"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [],
+                "answer": null,
+                "issue": {
+                  "key": "CORE-6222",
+                  "title": "Inbox stress 1: a question production holds - measured on production at every width from 360 to 1920 pixels, where a row of elements either",
+                  "assignee": "alice"
+                },
+                "priority": null,
+                "resolved_priority": null,
+                "priority_from": null,
+                "last_reply": {
+                  "author": {
+                    "kind": "session",
+                    "id": "019a5200-0001-7a00-8000-000000000001",
+                    "origin": {
+                      "session_title": "Legion implementer · INFRA-5200 · the layout rule's browser test"
+                    }
+                  },
+                  "created_at": "2026-12-11T07:14:17.184915Z"
+                },
+                "approval_gate": [
+                  {
+                    "artifact_id": "42870c06-a9f7-4d84-b444-2363c8a71ffc",
+                    "approval": {
+                      "state": "draft",
+                      "latest_version": 1,
+                      "carries_version": null
+                    }
+                  }
+                ],
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [
+                    {
+                      "id": "664ebd5d-95da-47f7-87f0-374ae7c1bc0d",
+                      "issue_key": "CORE-6222",
+                      "artifact_id": null,
+                      "author": {
+                        "kind": "session",
+                        "id": "019a5200-0001-7a00-8000-000000000001",
+                        "origin": {
+                          "session_title": "Legion implementer · INFRA-5200 · the layout rule's browser test"
+                        }
+                      },
+                      "body": "The header still scrolls sideways at 400 pixels on production - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the wid",
+                      "anchor": null,
+                      "reply_to": null,
+                      "answers": null,
+                      "ask_id": "6c75735e-8f44-4bf7-a916-4bc9a616eda0",
+                      "turn": "human",
+                      "resolved": false,
+                      "resolved_by": null,
+                      "resolved_at": null,
+                      "edited_at": null,
+                      "deleted_at": null,
+                      "deleted_by": null,
+                      "suggestion": null,
+                      "created_at": "2026-12-11T07:14:17.184915Z",
+                      "mentions": [],
+                      "deliveries": [],
+                      "body_tree": {
+                        "type": "doc",
+                        "content": [
+                          {
+                            "type": "paragraph",
+                            "content": [
+                              {
+                                "type": "text",
+                                "text": "The header still scrolls sideways at 400 pixels on production - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the wid"
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      "reply_block": null
+                    }
+                  ],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "019a5200-0002-7a00-8000-000000000002",
+                      "since": "2026-12-11T07:14:17.152308Z"
+                    },
+                    {
+                      "session_id": "019a5200-0001-7a00-8000-000000000001",
+                      "since": "2026-12-11T07:14:17.18279Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              },
+              {
+                "id": "aa790f51-63c5-4050-b303-7910048711ca",
+                "issue_key": null,
+                "artifact_id": "e8886eaa-c7e0-42b6-8ac8-839fd6a9fc82",
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "019a1c02-1e9c-7b3b-9f74-3b6c0d3e4f02",
+                  "origin": {
+                    "session_title": "Tester"
+                  }
+                },
+                "kind": "question",
+                "question": "Keep the runbook in the repository?",
+                "multiple": false,
+                "urgency": "med",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 26,
+                "created_at": "2026-12-11T07:14:13.269064Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Keep the runbook in the repository?"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [],
+                "answer": null,
+                "document": {
+                  "project": "CORE",
+                  "slug": "runbook",
+                  "name": "Runbook"
+                },
+                "priority": null,
+                "resolved_priority": null,
+                "priority_from": null,
+                "last_reply": null,
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "019a1c02-1e9c-7b3b-9f74-3b6c0d3e4f02",
+                      "since": "2026-12-11T07:14:13.269064Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              },
+              {
+                "id": "cfd3c92e-a118-4db8-934f-915ae23b1e58",
+                "issue_key": "OPS-1",
+                "artifact_id": null,
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "019a1c03-2f0d-7c4c-ab85-0c7d1e4f5a03",
+                  "origin": {
+                    "session_title": "Reviewer"
+                  }
+                },
+                "kind": "question",
+                "question": "Rotate the token before or after the deploy?",
+                "multiple": false,
+                "urgency": "med",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 22,
+                "created_at": "2026-12-11T07:14:13.215119Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Rotate the token before or after the deploy?"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [],
+                "answer": null,
+                "issue": {
+                  "key": "OPS-1",
+                  "title": "Rotate the agent token",
+                  "assignee": "alice"
+                },
+                "priority": null,
+                "resolved_priority": null,
+                "priority_from": null,
+                "last_reply": null,
+                "approval_gate": [
+                  {
+                    "artifact_id": "12b82574-3a2d-47e4-900d-1d42f6e68e66",
+                    "approval": {
+                      "state": "draft",
+                      "latest_version": 1,
+                      "carries_version": null
+                    }
+                  }
+                ],
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "019a1c03-2f0d-7c4c-ab85-0c7d1e4f5a03",
+                      "since": "2026-12-11T07:14:13.215119Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              },
+              {
+                "id": "79753e52-318c-4086-ba60-72cc5d1f27f1",
+                "issue_key": "CORE-4",
+                "artifact_id": null,
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "019a1c02-1e9c-7b3b-9f74-3b6c0d3e4f02",
+                  "origin": {
+                    "session_title": "Tester"
+                  }
+                },
+                "kind": "question",
+                "question": "Snooze until tomorrow morning, or for a full day?",
+                "multiple": false,
+                "urgency": "high",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 19,
+                "created_at": "2026-12-11T07:14:13.044096Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Snooze until tomorrow morning, or for a full day?"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [],
+                "answer": null,
+                "issue": {
+                  "key": "CORE-4",
+                  "title": "Snooze an Inbox row until tomorrow",
+                  "assignee": "alice"
+                },
+                "priority": null,
+                "resolved_priority": null,
+                "priority_from": null,
+                "last_reply": null,
+                "approval_gate": [
+                  {
+                    "artifact_id": "16343597-fab3-470a-8249-18c78bd0447b",
+                    "approval": {
+                      "state": "draft",
+                      "latest_version": 1,
+                      "carries_version": null
+                    }
+                  }
+                ],
+                "snoozed_until": "2026-12-12T07:14:13.263Z",
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "019a1c02-1e9c-7b3b-9f74-3b6c0d3e4f02",
+                      "since": "2026-12-11T07:14:13.044096Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              },
+              {
+                "id": "f1fc3943-bcd8-4aba-a7c2-e5626262f6a1",
+                "issue_key": "CORE-5",
+                "artifact_id": null,
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01",
+                  "origin": {
+                    "tmux": "legion:1.2",
+                    "session_title": "Planner"
+                  }
+                },
+                "kind": "question",
+                "question": "Fold a session unseen for ten minutes under Inactive?",
+                "multiple": false,
+                "urgency": "blocking",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 18,
+                "created_at": "2026-12-11T07:14:12.962962Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Fold a session unseen for ten minutes under Inactive?"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [],
+                "answer": null,
+                "issue": {
+                  "key": "CORE-5",
+                  "title": "Agents page freshness folds",
+                  "assignee": "alice"
+                },
+                "priority": null,
+                "resolved_priority": null,
+                "priority_from": null,
+                "last_reply": null,
+                "approval_gate": [
+                  {
+                    "artifact_id": "9394779a-add7-4426-9041-b55c2143a95e",
+                    "approval": {
+                      "state": "draft",
+                      "latest_version": 1,
+                      "carries_version": null
+                    }
+                  }
+                ],
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01",
+                      "since": "2026-12-11T07:14:12.962962Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              }
+            ],
+            "total": 12
+          },
+          "revs": {
+            "items": {
+              "asks": {
+                "1df638f2-373d-4d83-a98b-770aeb3acbeb": "6f2df38a26e356c1",
+                "4e3e37d9-f756-4c6f-a9df-6e107ae99fca": "aaf87bdc70e3c0db",
+                "5d89ff47-433d-4428-8390-6be4a4ebe6ef": "1b0d9dee80ac2ba3",
+                "6c75735e-8f44-4bf7-a916-4bc9a616eda0": "9af80be59543882b",
+                "79753e52-318c-4086-ba60-72cc5d1f27f1": "20326a0798857bf4",
+                "9bad7803-0652-436f-9bd5-8b30af380a7f": "42558e581f480c0b",
+                "a2217cc9-67ac-4088-a876-5f1bf606de5f": "275fa7be3adf096a",
+                "aa790f51-63c5-4050-b303-7910048711ca": "202db0e7d4aa3b5d",
+                "bb0fb0fa-1813-4562-bc39-78240b014efb": "0ff2a7184eaa317c",
+                "c3a4e5a9-84fb-49ff-a9b7-db07b0986b35": "999a186a16809fc5",
+                "cfd3c92e-a118-4db8-934f-915ae23b1e58": "9a0159e80b0829ff",
+                "f1fc3943-bcd8-4aba-a7c2-e5626262f6a1": "2c08277711f8e986"
+              }
+            },
+            "maps": {},
+            "counts": {},
+            "fields": {
+              "total": "07f89407b4ba0c0a"
+            }
+          }
+        }
+      ],
+      "view": {
+        "kind": "inbox"
+      }
+    }
+  ]
+}
