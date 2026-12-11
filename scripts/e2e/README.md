@@ -65,6 +65,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-search-two-builds.sh](docs/dispatch-search-two-builds.md)
 
+## [leading-mark-reads.sh](docs/leading-mark-reads.md)
+
 ## [hook-prompt-two-builds.sh](docs/hook-prompt-two-builds.md)
 
 ## [verification-results.sh](docs/verification-results.md)
