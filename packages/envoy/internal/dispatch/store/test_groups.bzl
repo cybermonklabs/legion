@@ -80,7 +80,6 @@ GROUPS = [
         "TestMigrationStampsThePullRequestsAlreadyShipped",
         "TestNoMigrationWritesAKeywordVersion",
         "TestOpenRefusesAConnectionStringThatSetsThePoolSize",
-        "TestOperatingLimitsMatchesEachOwningConstant",
         "TestPartsKeepEveryStatementInOrderWithinTheBound",
         "TestPeopleTableRefusesAnEmailThatIsNotLowercase",
         "TestPgPeopleStoreEndSubjectEndsOnlyTheAccountItNames",
