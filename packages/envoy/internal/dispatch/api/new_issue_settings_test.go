@@ -312,3 +312,34 @@ func TestNewIssueSettingsWritesLogTheActor(t *testing.T) {
 		})
 	}
 }
+
+func TestNewIssueSettingsIgnoreCaseVariantMembers(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	for _, version := range []string{"v1", "v2"} {
+		for _, body := range []string{
+			`{"label":"canonical","session":"","Label":"overridden","Session":"session-other"}`,
+			`{"label":"canonical","session":"","Label":123,"Session":false}`,
+		} {
+			t.Run(version+"/"+body, func(t *testing.T) {
+				path := "/api/" + version + "/settings/new-issue"
+				request := httptest.NewRequest(http.MethodPut, path, strings.NewReader(body))
+				request.Header.Set("Content-Type", "application/json")
+				request.Header.Set("X-Dispatch-User", "alice")
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, request)
+				if response.Code != http.StatusOK {
+					t.Fatalf("write: %d %s", response.Code, response.Body.String())
+				}
+				got := decodeBody[newIssueSettings](t, response)
+				if got.Label != "canonical" || got.Session != "" {
+					t.Fatalf("case-variant members changed canonical values: %+v", got)
+				}
+				read := decodeBody[newIssueSettings](t, dispatchRequest(t, handler, http.MethodGet, path, nil, "alice"))
+				if read != got {
+					t.Fatalf("stored value = %+v, want %+v", read, got)
+				}
+			})
+		}
+	}
+}

@@ -167,7 +167,7 @@ A refused read remains in the list as a row with its error.
 For architecture and spec sources, use `architecture-sources/<owner>/<repo>` or `spec-sources/<owner>/<repo>` as the setting and the branch as the value. `dispatch spec-source --action list --project <KEY>` lists the spec sources.
 Adding an architecture source does not import it immediately; the server's schedule or `dispatch architecture-sync` imports it.
 Removing a spec source or moving it to another branch requires the `person` scope.
-`dispatch config set delivery-rank-order board_rank_alone --project <KEY>` sets the ranking order; `unset` restores `priority_first`.
+`dispatch config set delivery-rank-order board_rank_alone --project <KEY>` sets the ranking order; `unset` restores the database default.
 `dispatch config set new-issue '{"label":"new","session":"sess-1"}'` sets the deployment's new-issue defaults; `unset` restores the environment defaults.
 `dispatch config get delivery` reads the deployment's delivery settings, and `dispatch config set delivery '<JSON object>'` replaces them.
 Read the current delivery record first: the replacement clears optional fields it omits.

@@ -59,23 +59,31 @@ func (s *server) putDeliveryRankOrder(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if project.RankOrder != string(setting) {
-		if _, err := tx.Exec(r.Context(), `insert into project_rank_orders (project_key, rank_order) values ($1, $2)
-			on conflict (project_key) do update set rank_order = excluded.rank_order`, key, setting); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		project.RankOrder = string(setting)
-		event, err := s.appendEvent(r.Context(), tx, projectOwner(key).event("project.updated", actor, project))
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+	tag, err := tx.Exec(r.Context(), `insert into `+deliveryrank.SettingTable+` (project_key, rank_order) values ($1, $2)
+		on conflict (project_key) do update set rank_order = excluded.rank_order
+		where rank_setting.rank_order is distinct from excluded.rank_order`, key, setting)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if tag.RowsAffected() > 0 {
+		changed := project.RankOrder != string(setting)
+		var event model.Event
+		if changed {
+			project.RankOrder = string(setting)
+			event, err = s.appendEvent(r.Context(), tx, projectOwner(key).event("project.updated", actor, project))
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
 		}
 		if err := tx.Commit(r.Context()); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		s.publish(r.Context(), event)
+		if changed {
+			s.publish(r.Context(), event)
+		}
 	}
 	WriteJSON(w, http.StatusOK, deliveryRankOrder{Project: key, RankOrder: setting})
 }

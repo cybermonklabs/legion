@@ -195,7 +195,9 @@ export function writeRoute(method: string, path: string): WriteRoute | undefined
     ({ row, segments: parts }) =>
       row.method === method &&
       parts.length === segments.length &&
-      parts.every((part, at) => (part.startsWith("{") ? segments[at] !== "" : part === segments[at]))
+      parts.every((part, at) =>
+        part.startsWith("{") ? segments[at] !== "" : part === segments[at]
+      )
   )?.row;
 }
 

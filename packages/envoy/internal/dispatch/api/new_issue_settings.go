@@ -112,6 +112,32 @@ type putNewIssueSettingsInput struct {
 	Actor   *model.Actor `json:"actor"`
 }
 
+// UnmarshalJSON reads only the declared member names; encoding/json otherwise folds case and
+// lets an undeclared member replace a declared one.
+func (input *putNewIssueSettingsInput) UnmarshalJSON(data []byte) error {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil {
+		return err
+	}
+	*input = putNewIssueSettingsInput{}
+	if value, ok := members["label"]; ok {
+		if err := json.Unmarshal(value, &input.Label); err != nil {
+			return err
+		}
+	}
+	if value, ok := members["session"]; ok {
+		if err := json.Unmarshal(value, &input.Session); err != nil {
+			return err
+		}
+	}
+	if value, ok := members["actor"]; ok {
+		if err := json.Unmarshal(value, &input.Actor); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *server) putNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 	input := v2Body[putNewIssueSettingsInput](r)
 	actor, ok := s.requireActor(w, r, input.Actor)

@@ -36,7 +36,8 @@ export const DISPATCH_SETTINGS = {
   "gated-steps": {
     scope: "project",
     read: "/projects",
-    readOnlyReason: "gated-steps is read-only: the daemon publishes its configured steps at every boot.",
+    readOnlyReason:
+      "gated-steps is read-only: the daemon publishes its configured steps at every boot.",
     shape: "json",
     projectField: "gated_steps",
   },
@@ -78,8 +79,7 @@ export const DISPATCH_SETTINGS = {
     projectField: "rank_order",
     readDefault: "priority_first",
     allowedValues: ["priority_first", "board_rank_alone"],
-    unset: "reset",
-    resetValue: "priority_first",
+    unset: "delete",
   },
   "new-issue": {
     scope: "deployment",

@@ -45,6 +45,7 @@ var goingMutatingRoutesWithNoTool = []string{
 	// model a project holds, and the loop that proposes operations on Dispatch's graph must never
 	// propose that. Keep both here; never give either a row.
 	"DELETE /api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
+	"DELETE /api/v1/projects/{key}/delivery-rank-order",
 	"DELETE /api/v1/projects/{key}/legion/daemon",
 	// The proven-sessions setting's two routes, which dispatch_config performs.
 	// goingToolRoutes gives neither a row on purpose: each turns a check of a project on or off,

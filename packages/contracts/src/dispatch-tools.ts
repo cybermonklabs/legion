@@ -3360,7 +3360,7 @@ export const dispatchToolSpecs = [
       "removing it also removes the components it projected. Structured values are JSON. " +
       "Delivery JSON replaces the whole record, so read the current value first; omitted optional fields are cleared. " +
       "gated-steps is read-only: the daemon publishes its configured steps at every boot. " +
-      "delivery-rank-order takes priority_first or board_rank_alone; unset restores priority_first. " +
+      "delivery-rank-order takes priority_first or board_rank_alone; unset restores the database default. " +
       "new-issue takes a JSON object with string label and session; unset restores the environment defaults. " +
       "Turning proven-sessions off requires the person scope. Enable it only after the project's daemon " +
       "and pods use their own tokens: enabling it earlier blocks architect and role-holder writes " +

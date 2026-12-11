@@ -129,6 +129,10 @@ func projectsTourSteps() []tourStep {
 			Setup: onProject(nil, map[string]any{"rank_order": "board_rank_alone"}), Missing: projectMissing,
 		},
 		{
+			Method: http.MethodDelete, Pattern: "/projects/{key}/delivery-rank-order", Status: http.StatusOK,
+			Setup: onProject(nil, nil), Missing: projectMissing,
+		},
+		{
 			Method: http.MethodGet, Pattern: "/projects/{key}/controller", Status: http.StatusOK,
 			Setup: onProject(nil, nil), Missing: projectMissing,
 		},

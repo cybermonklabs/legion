@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -53,10 +54,102 @@ func TestDeliveryRankOrderWritesPersistAndRespectProjectScope(t *testing.T) {
 		if refused.Code != http.StatusForbidden {
 			t.Fatalf("%s private project write: %d %s", version, refused.Code, refused.Body.String())
 		}
+		refusedReset := rig.send(t, scopedToken, http.MethodDelete, privatePath, nil)
+		if refusedReset.Code != http.StatusForbidden {
+			t.Fatalf("%s private project reset: %d %s", version, refusedReset.Code, refusedReset.Body.String())
+		}
 		reset := rig.send(t, scopedToken, http.MethodPut, path, map[string]any{"rank_order": "priority_first"})
 		if reset.Code != http.StatusOK {
 			t.Fatalf("%s reset: %d %s", version, reset.Code, reset.Body.String())
 		}
+	}
+}
+
+func TestDeliveryRankOrderSetPinsDefault(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	seedLegionProjects(t, handler, "RANK")
+	path := "/api/v2/projects/RANK/delivery-rank-order"
+	set := dispatchRequest(t, handler, http.MethodPut, path, map[string]any{"rank_order": "priority_first"}, "alice")
+	if set.Code != http.StatusOK {
+		t.Fatalf("set: %d %s", set.Code, set.Body.String())
+	}
+	var stored *string
+	if err := database.Pool.QueryRow(t.Context(), `select rank_order from project_rank_orders where project_key = 'RANK'`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored == nil || *stored != "priority_first" {
+		t.Fatalf("explicit choice stored %v, want priority_first", stored)
+	}
+}
+
+func TestDeliveryRankOrderResetUsesColumnDefault(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, defaultSQL, want string
+		stored                 *string
+	}{
+		{"null", "drop default", "priority_first", nil},
+		{"board", "set default 'board_rank_alone'", "board_rank_alone", new("board_rank_alone")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler, database := newTestHandlerWithStore(t)
+			seedLegionProjects(t, handler, "RANK")
+			seedExec(t, database, "rank-order default", `alter table project_rank_orders alter column rank_order `+tc.defaultSQL)
+			for _, version := range []string{"v1", "v2"} {
+				path := "/api/" + version + "/projects/RANK/delivery-rank-order"
+				for _, setting := range []string{"board_rank_alone", "priority_first"} {
+					written := dispatchRequest(t, handler, http.MethodPut, path, map[string]any{"rank_order": setting}, "alice")
+					if written.Code != http.StatusOK {
+						t.Fatalf("%s set %s: %d %s", version, setting, written.Code, written.Body.String())
+					}
+				}
+				reset := dispatchRequest(t, handler, http.MethodDelete, path, nil, "alice")
+				if reset.Code != http.StatusOK {
+					t.Fatalf("%s reset: %d %s", version, reset.Code, reset.Body.String())
+				}
+				answer := decodeBody[deliveryRankOrder](t, reset)
+				if string(answer.RankOrder) != tc.want {
+					t.Fatalf("%s reset answered %q, want %q", version, answer.RankOrder, tc.want)
+				}
+				var stored *string
+				if err := database.Pool.QueryRow(t.Context(), `select rank_order from project_rank_orders where project_key = 'RANK'`).Scan(&stored); err != nil {
+					t.Fatal(err)
+				}
+				if (stored == nil) != (tc.stored == nil) || (stored != nil && *stored != *tc.stored) {
+					t.Fatalf("%s stored %v, want %v", version, stored, tc.stored)
+				}
+				if tc.want == "board_rank_alone" {
+					var eventRank string
+					if err := database.Pool.QueryRow(t.Context(), `select payload->>'rank_order' from events where project_key = 'RANK' and type = 'project.updated' order by seq desc limit 1`).Scan(&eventRank); err != nil || eventRank != tc.want {
+						t.Fatalf("%s reset event = %q, %v", version, eventRank, err)
+					}
+				}
+				if version == "v2" {
+					key := "rank-reset-" + tc.name
+					first := keyedRequest(t, handler, http.MethodDelete, path, nil, "alice", key)
+					if first.Code != http.StatusOK || !committedAt(t, database, key) {
+						t.Fatalf("keyed reset: %d %s, committed=%t", first.Code, first.Body.String(), committedAt(t, database, key))
+					}
+					loseAnswer(t, database, key)
+					later := "board_rank_alone"
+					if tc.want == later {
+						later = "priority_first"
+					}
+					if changed := dispatchRequest(t, handler, http.MethodPut, path, map[string]any{"rank_order": later}, "alice"); changed.Code != http.StatusOK {
+						t.Fatalf("later write: %d %s", changed.Code, changed.Body.String())
+					}
+					again := keyedRequest(t, handler, http.MethodDelete, path, nil, "alice", key)
+					if code, _ := refusalOf(t, again); again.Code != http.StatusConflict || code != contracts.IdempotencyKeyCommitted {
+						t.Fatalf("retry: %d %s, want KEY_COMMITTED", again.Code, again.Body.String())
+					}
+					var after string
+					if err := database.Pool.QueryRow(t.Context(), `select rank_order from project_rank_orders where project_key = 'RANK'`).Scan(&after); err != nil || after != later {
+						t.Fatalf("retry changed later setting: %q, %v", after, err)
+					}
+				}
+			}
+		})
 	}
 }
 

@@ -28,6 +28,7 @@ let assignee: string;
 let sources: Record<string, Record<string, string>>;
 let delivery: Record<string, unknown> | null;
 let newIssue: { label: string; session: string };
+let rankDefault: string;
 let multipleProjects: boolean;
 
 beforeEach(() => {
@@ -38,6 +39,7 @@ beforeEach(() => {
   sources = { "architecture-sources": {}, "spec-sources": {} };
   delivery = null;
   multipleProjects = false;
+  rankDefault = "priority_first";
   newIssue = { label: "", session: "" };
   server = Bun.serve({
     hostname: "127.0.0.1",
@@ -107,8 +109,9 @@ beforeEach(() => {
         project.proven_sessions = request.method === "PUT";
       } else if (rest === "default-assignee" && request.method === "PUT") {
         assignee = body?.assignee as string;
-      } else if (rest === "delivery-rank-order" && request.method === "PUT") {
-        project.rank_order = body?.rank_order as string;
+      } else if (rest === "delivery-rank-order") {
+        project.rank_order =
+          request.method === "DELETE" ? rankDefault : (body?.rank_order as string);
       } else {
         const [kind, owner, repo] = rest.split("/");
         if (!kind || !Object.hasOwn(sources, kind))
@@ -236,20 +239,21 @@ describe("config setting shapes through the CLI", () => {
     expect(missingList.stdout).not.toContain("wrong@example.com");
   });
 
-  test("sets and resets the delivery rank order", async () => {
-    const set = await run("set", "delivery-rank-order", "board_rank_alone", "--project", "CORE");
+  test("sets and resets the delivery rank order to the server default", async () => {
+    rankDefault = "board_rank_alone";
+    const set = await run("set", "delivery-rank-order", "priority_first", "--project", "CORE");
     expect(set.code, set.stdout + set.stderr).toBe(0);
-    await expectValue("delivery-rank-order", "board_rank_alone");
+    await expectValue("delivery-rank-order", "priority_first");
     const unset = await run("unset", "delivery-rank-order", "--project", "CORE");
     expect(unset.code, unset.stdout + unset.stderr).toBe(0);
-    await expectValue("delivery-rank-order", "priority_first");
+    await expectValue("delivery-rank-order", "board_rank_alone");
     expect(
       requests
-        .filter(({ method }) => method === "PUT")
-        .map(({ path, body }) => ({ path, rank_order: body?.rank_order }))
+        .filter(({ method }) => method !== "GET")
+        .map(({ method, path }) => ({ method, path }))
     ).toEqual([
-      { path: "/api/v1/projects/CORE/delivery-rank-order", rank_order: "board_rank_alone" },
-      { path: "/api/v1/projects/CORE/delivery-rank-order", rank_order: "priority_first" },
+      { method: "PUT", path: "/api/v1/projects/CORE/delivery-rank-order" },
+      { method: "DELETE", path: "/api/v1/projects/CORE/delivery-rank-order" },
     ]);
   });
 

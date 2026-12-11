@@ -637,6 +637,7 @@ go_library(
         "route_api_v2_projects_{key}_controller+get.go",
         "route_api_v2_projects_{key}_controller+put.go",
         "route_api_v2_projects_{key}_delivery-rank+post.go",
+        "route_api_v2_projects_{key}_delivery-rank-order+delete.go",
         "route_api_v2_projects_{key}_delivery-rank-order+put.go",
         "route_api_v2_projects_{key}_issues+get.go",
         "route_api_v2_projects_{key}_legion_board+get.go",

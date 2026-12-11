@@ -3,6 +3,7 @@ body: |-
   Add the generated `dispatch_config` tool contract.
   Daemon removal accepts an acting session from a bearer caller.
   Write delivery-rank order and new-issue defaults through the settings API.
+  Reset delivery-rank order to its database default through the settings API.
   Daemon removal ignores and logs legacy bodies; an empty body or the proved session actor is current.
 time: 2026-12-11T07:02:38Z
 custom:

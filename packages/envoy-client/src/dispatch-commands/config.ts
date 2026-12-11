@@ -109,7 +109,6 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
       else body[setting.field] = value;
     } else if (action === "unset") {
       if (setting.unset === "delete") method = "DELETE";
-      else if ("resetValue" in setting) body[setting.field] = setting.resetValue;
       else body[setting.field] = null;
     } else if (setting.shape === "boolean") {
       if (value === "false") method = "DELETE";
