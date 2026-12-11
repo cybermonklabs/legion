@@ -206,7 +206,8 @@ func (f *CursorFill) batch(ctx context.Context, s *Store) (int64, bool, error) {
 		return 0, false, fmt.Errorf("read the issue keys for %s: %w", f.name, err)
 	}
 
-	finished := len(keys) == 0
+	// PLANTED FAULT R26: the issue_resolved fill reads every page as its last, so it records itself done after its first batch.
+	finished := len(keys) == 0 || f.name == "issue_resolved"
 	nextCursor := cursor
 	if len(keys) > 0 {
 		if _, err := tx.Exec(ctx, f.recompute, keys); err != nil {
