@@ -332,9 +332,12 @@ func waitsInRead(view closeView, check string) bool {
 
 // productionChecksPass says whether every check a production look runs passes in the read the
 // judge holds (lookRunsCheck, waitsInRead), with at least one such check: a read that names none
-// answers no production reason.
+// answers no production reason. The read must be of the change's own generation: the newest read
+// can be one the generation before the change made, kept from before the change started or come
+// back late (closeChecksRead stores a read of any generation, and its freshness counts from the
+// entry into verifying alone), and its passes say nothing of the change.
 func productionChecksPass(view closeView) bool {
-	if view.answer == nil {
+	if view.answer == nil || view.facts.Read == nil || view.facts.Read.Generation != view.facts.Generation {
 		return false
 	}
 	found := false

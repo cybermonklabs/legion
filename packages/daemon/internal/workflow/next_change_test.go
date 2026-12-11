@@ -1250,8 +1250,10 @@ func TestAChangeDoesNotEndOnACheckWithNoResult(t *testing.T) {
 }
 
 // A production reason holds the change's implementing step until every check its look runs
-// passes. A read with no such check cannot answer the reason, and passes of before_merge or
-// CI-owned checks cannot replace the look's checks.
+// passes in a read of the change's own generation. A read with no such check cannot answer the
+// reason, passes of before_merge or CI-owned checks cannot replace the look's checks, and an
+// all-pass read of the generation before the change, kept from before the change started or come
+// back late, ends nothing.
 func TestAProductionReasonHoldsItsChangeUntilItsChecksPass(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1267,9 +1269,40 @@ func TestAProductionReasonHoldsItsChangeUntilItsChecksPass(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			var excluded []dispatch.CheckBlock
+			if tc.excluded {
+				before := passing("c-before", waitRootMerge)
+				before.When = dispatch.CheckBeforeMerge
+				before.PassStands.Subjects = []dispatch.PassStandsSubject{{Basis: dispatch.CheckBasis{Commit: headOne}, Answer: dispatch.PassStandsYes}}
+				ciAfter := passing("c-ci-after", waitRootMerge)
+				ciAfter.CICheck = "after-merge-ci"
+				ciDefault := ciAfter
+				ciDefault.BlockID, ciDefault.When = "c-ci-default", dispatch.CheckDefaultBranch
+				excluded = append(excluded, before, ciAfter, ciDefault)
+			}
+			// checksAt is the case's checks: each look check passing but the last, which answers
+			// answer for reason, and the excluded checks as they stand.
+			checksAt := func(answer, reason string) []dispatch.CheckBlock {
+				var checks []dispatch.CheckBlock
+				for i, when := range tc.whens {
+					block := passing(fmt.Sprintf("c-production-%d", i), waitRootMerge)
+					if i == len(tc.whens)-1 {
+						block = check(block.BlockID, waitRootMerge, answer, reason)
+					}
+					block.When = when
+					checks = append(checks, block)
+				}
+				return append(checks, excluded...)
+			}
 			rig := newWaitRig(t, claim.RoleTester)
 			mergedRoot(t, rig)
-			rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
+			// The read before the production check's fail is the generation before the change's.
+			// Where the case has look checks, every one passes in it.
+			if len(tc.whens) == 0 {
+				rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
+			} else {
+				rig.read(waitRoot, answerOf(waitRoot, nil, checksAt(dispatch.PassStandsYes, "")...))
+			}
 			rig.report(waitRoot, 1, "fail", "the widget cache serves a stale page in production", nil)
 			rig.started(waitRoot, changeGeneration, 1)
 			firstStep(t, rig.pool, rig.engine, waitRoot)
@@ -1319,30 +1352,9 @@ func TestAProductionReasonHoldsItsChangeUntilItsChecksPass(t *testing.T) {
 					t.Fatalf("the change's claims = %v, want them unchanged, %v", got, claims)
 				}
 			}
-			var excluded []dispatch.CheckBlock
-			if tc.excluded {
-				before := passing("c-before", waitRootMerge)
-				before.When = dispatch.CheckBeforeMerge
-				before.PassStands.Subjects = []dispatch.PassStandsSubject{{Basis: dispatch.CheckBasis{Commit: headOne}, Answer: dispatch.PassStandsYes}}
-				ciAfter := passing("c-ci-after", waitRootMerge)
-				ciAfter.CICheck = "after-merge-ci"
-				ciDefault := ciAfter
-				ciDefault.BlockID, ciDefault.When = "c-ci-default", dispatch.CheckDefaultBranch
-				excluded = append(excluded, before, ciAfter, ciDefault)
-			}
 			read := func(answer, reason string) {
 				t.Helper()
-				var checks []dispatch.CheckBlock
-				for i, when := range tc.whens {
-					block := passing(fmt.Sprintf("c-production-%d", i), waitRootMerge)
-					if i == len(tc.whens)-1 {
-						block = check(block.BlockID, waitRootMerge, answer, reason)
-					}
-					block.When = when
-					checks = append(checks, block)
-				}
-				checks = append(checks, excluded...)
-				rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, checks...))
+				rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, checksAt(answer, reason)...))
 			}
 			if len(tc.whens) == 0 {
 				rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil))
@@ -1351,6 +1363,14 @@ func TestAProductionReasonHoldsItsChangeUntilItsChecksPass(t *testing.T) {
 				assertOpen()
 				return
 			}
+			// The all-pass read of the generation before the change is still the newest: a
+			// withdrawal judges the change on it, and it ends nothing.
+			rig.withdraw(waitRoot, rig.seedDefect(waitRoot, "a defect the owner withdraws"), "the owner withdraws it")
+			assertOpen()
+			// The same all-pass read of the generation before the change comes back late, after
+			// the change started: it ends nothing either.
+			rig.read(waitRoot, answerOf(waitRoot, nil, checksAt(dispatch.PassStandsYes, "")...))
+			assertOpen()
 			if tc.fail {
 				read(dispatch.PassStandsNo, dispatch.PassStandsReasonFail)
 				assertOpen()
