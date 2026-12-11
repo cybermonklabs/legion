@@ -254,10 +254,9 @@ func runDocumentRoomLockStep(document *string) storeStep {
 // its deleted mark), held on that row: the holder upserts it and leaves the upsert uncommitted, so
 // the delete's insert of a row its document never had waits on the key as the restore's update of
 // the row it has waits on the row, without interfering with the plain reads of the read phase or
-// the event append's table lock. The holder's insert runs the table's insert trigger, whose bump of
-// the document's question-map revision waits on no lock and holds the path's own bumps at none
-// (question_document_bump skips a row another transaction locked), and its update of
-// delete_count alone runs no trigger.
+// the event append's table lock. The holder's insert runs the table's insert trigger.
+// question_document_bump skips revision rows another transaction has locked, so the holder does
+// not block the path's bump on those rows. Its update of delete_count alone runs no trigger.
 func runArtifactRowStep(name, statement string, document *string) storeStep {
 	return storeStep{
 		name: name, order: projectionStep,

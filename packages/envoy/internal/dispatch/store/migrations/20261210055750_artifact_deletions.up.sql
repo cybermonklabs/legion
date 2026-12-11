@@ -46,9 +46,9 @@
 -- triggers run it after the write, as artifact_versions' run theirs:
 --
 --   - artifact_deletions_question_revisions_written, after each insert and each delete, with no
---     WHEN clause: the delete's insert sets the mark, and a row that goes with its document (the
---     foreign key's cascade) names a document the artifacts trigger of that delete has bumped
---     already, where the bump's probe ends at once.
+--     WHEN clause: the delete's insert sets the mark. A cascade from artifacts also runs this
+--     trigger. Both it and the artifacts trigger call a bump that records each document once
+--     per transaction, so whichever runs second returns from the bump's probe.
 --   - artifact_deletions_question_revisions_changed, after an update that names artifact_id,
 --     deleted_at or deleted_by and changes one of them (its column list and WHEN clause): the
 --     delete's upsert that sets the mark again on a row a restore cleared, and the restore's
@@ -75,9 +75,8 @@
 -- release deletes as live, as it would read a column it did not name ("A deleted document" in
 -- "Two builds at once", cmd/dispatch/README.md, says what it does with one). It removes the
 -- artifacts row of a document nobody wrote in, which takes that document's row here with it, and
--- marks none; that cascade runs artifact_deletions_question_revisions_written, which finds the
--- document bumped by that transaction already. An image rollback leaves the table and its
--- triggers behind, and the release before does not read it. The trigger function calls
+-- marks none. An image rollback leaves the table and its triggers behind, and the release before
+-- does not read it. The trigger function calls
 -- question_document_bump, so the rollback of the question map's revisions by hand
 -- (20261203165018_question_map_revisions.down.sql) comes after this table is dropped, which drops
 -- its triggers with it.

@@ -714,9 +714,9 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 			func() {
 				execSQL(t, ctx, pool, "rename slug", `update artifacts set slug = 'notes-5-renamed' where id = $1::uuid`, nonPrim)
 			})
-		// The removal of an untouched document's artifacts row, its versions and then its row, as the
-		// release before this one makes it (this release's delete keeps the row): document rises,
-		// owner stays.
+		// The release before this one removes an untouched document's versions, then its artifacts
+		// row; this release's delete keeps the row. The removal raises the document's revision and
+		// leaves the owner's unchanged.
 		untouched, _ := seedArtifact(t, ctx, pool, "ACME-5", "ACME", "untouched", false)
 		seedVersion(t, ctx, pool, untouched, 1, "")
 		assertDelta(t, ctx, pool,
