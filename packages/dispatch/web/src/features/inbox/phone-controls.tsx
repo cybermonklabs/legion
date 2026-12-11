@@ -1,10 +1,9 @@
+import { Button } from "@legion/design";
 import { focusVisibleRing, linkHoverText, linkText } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
 
-/** A square control of the Inbox's two phone bars, the list's bar (`PhoneInboxBar`) and an opened
- *  item's strip (`PhoneReadingView`): 44 px, a shape and no word. Its `text-xl` is the size of the
- *  shell's own navigation shape inside it (`ShellNavigationButton`, one `em`). */
-export const phoneControl = `inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-xl outline-none focus-visible:ring-2 disabled:opacity-40 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
+/** A square control shared by the Inbox's two phone bars. Its shape uses the sheet's icon size. */
+export const phoneControl = `inline-flex size-11 shrink-0 items-center justify-center rounded-control type-title outline-none focus-visible:ring-2 disabled:opacity-40 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
 
 const PHONE_SHAPES = {
   back: "M13.5 8h-11M6.5 4 2.5 8l4 4",
@@ -16,13 +15,13 @@ const PHONE_SHAPES = {
   search: "M7 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM10.5 10.5 14 14",
 } as const;
 
-/** A control's shape, one `em` of its type, drawn as strokes so that no typeface decides its
- *  width. It hides itself from assistive technology: the control's own label names it. */
+/** A control's shape, drawn as strokes so no typeface decides its width.
+ *  The control's own label names it for assistive technology. */
 export function PhoneShape({ shape }: { shape: keyof typeof PHONE_SHAPES }): ReactNode {
   return (
     <svg
       aria-hidden="true"
-      className="size-[1em]"
+      className="size-4"
       fill="none"
       stroke="currentColor"
       strokeLinecap="round"
@@ -38,7 +37,8 @@ export function PhoneShape({ shape }: { shape: keyof typeof PHONE_SHAPES }): Rea
 /** The leading control that returns from a phone's reading view to the Inbox list. */
 export function PhoneBackButton({ onBack }: { onBack: () => void }): ReactNode {
   return (
-    <button
+    <Button
+      variant="ghost"
       aria-label="Back to the Inbox list"
       className={phoneControl}
       data-inbox-back=""
@@ -46,6 +46,6 @@ export function PhoneBackButton({ onBack }: { onBack: () => void }): ReactNode {
       type="button"
     >
       <PhoneShape shape="back" />
-    </button>
+    </Button>
   );
 }

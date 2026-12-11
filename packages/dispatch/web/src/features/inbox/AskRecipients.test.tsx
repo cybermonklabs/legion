@@ -3,6 +3,7 @@ import { onFakeClock, tick } from "@legion/design/testing/fake-clock";
 import { afterFrameAndTasks } from "@legion/design/testing/frames";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { AGENT_LIST_REFILLING, ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
@@ -27,6 +28,13 @@ function agent(sessionId: string, title: string): Agent {
     title,
   };
 }
+async function expectTooltip(user: UserEvent, trigger: HTMLElement, words: string): Promise<void> {
+  await user.hover(trigger);
+  expect((await screen.findByRole("tooltip")).textContent).toBe(words);
+  await user.unhover(trigger);
+  await waitFor(() => expect(screen.queryByRole("tooltip")).not.toBeInTheDocument());
+}
+
 
 test("AskRecipients names the count in its heading and lists every session at once, with no fold", async () => {
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
@@ -71,7 +79,7 @@ test("AskRecipients names followers by registry title, else by shortened id, wit
       "Reaches 2"
     );
     const planner = await within(section).findByText("Planner");
-    expect(planner.closest("[title]")?.getAttribute("title")).toBe("0123456789abcdef");
+    await expectTooltip(page.user, planner, "0123456789abcdef");
     const items = within(section).getAllByRole("listitem");
     const running = items[0]?.querySelector('[data-agent-name="0123456789abcdef"]');
     const stopped = items[1]?.querySelector('[data-agent-name="fedcba9876543210"]');
@@ -208,8 +216,11 @@ test("AskRecipients adds the issue's subscribers once each, removes one through 
     expect(rows).toHaveLength(2);
     const po = rows[0] as HTMLElement;
     const wide = rows[1] as HTMLElement;
-    expect(within(po).getByText("Platform PO").closest("[title]")?.getAttribute("title")).toBe(
-      "b0b0b0b0b0b0b0b0"
+    await expectTooltip(page.user, within(po).getByText("Platform PO"), "b0b0b0b0b0b0b0b0");
+    await expectTooltip(
+      page.user,
+      within(wide).getByText("via notifications.dispatch.>"),
+      "Subscribed only via notifications.dispatch.>, which also covers other issues and documents — cannot unsubscribe just this one"
     );
     expect(within(wide).getByText("via notifications.dispatch.>")).toBeTruthy();
     expect(within(wide).queryByRole("button")).not.toBeInTheDocument();
@@ -612,9 +623,7 @@ test("AskRecipients lists the issue's claimant via claim, drawn by AgentName, wi
     expect(reachesText(section)).toBe("Reaches 3");
     const issueRows = within(section).getByRole("list", { name: "Via claim or route" });
     const row = within(issueRows).getByRole("listitem");
-    expect(
-      (await within(row).findByText("Implementer")).closest("[title]")?.getAttribute("title")
-    ).toBe(claimant);
+    await expectTooltip(page.user, await within(row).findByText("Implementer"), claimant);
     expect(within(row).getByText("via claim")).toBeTruthy();
     expect(await within(row).findByRole("img", { name: "Running" })).toBeTruthy();
     expect(within(row).getByRole("link", { name: "Implementer" })).toHaveAttribute(
@@ -652,9 +661,7 @@ test("AskRecipients lists a session route's session via route", async () => {
     const row = within(within(section).getByRole("list", { name: "Via claim or route" })).getByRole(
       "listitem"
     );
-    expect(
-      within(row).getByText("session:e2e2e2e2…").closest("[title]")?.getAttribute("title")
-    ).toBe(routed);
+    await expectTooltip(page.user, within(row).getByText("session:e2e2e2e2…"), routed);
     expect(within(row).getByText("via route")).toBeTruthy();
     expect(await within(row).findByRole("img", { name: "Not running" })).toBeTruthy();
     expect(within(row).queryByRole("button")).not.toBeInTheDocument();
@@ -675,9 +682,7 @@ test("AskRecipients names a role route's holder via the route, live, and counts 
     const row = within(within(section).getByRole("list", { name: "Via claim or route" })).getByRole(
       "listitem"
     );
-    expect(
-      (await within(row).findByText("Reviewer")).closest("[title]")?.getAttribute("title")
-    ).toBe(holder);
+    await expectTooltip(page.user, await within(row).findByText("Reviewer"), holder);
     expect(within(row).getByText("via route (role:reviewer)")).toBeTruthy();
     expect(await within(row).findByRole("img", { name: "Running" })).toBeTruthy();
     expect(within(row).queryByRole("button")).not.toBeInTheDocument();
@@ -697,7 +702,7 @@ test("AskRecipients lists a role route nobody holds as the route itself, held by
     const row = within(within(section).getByRole("list", { name: "Via claim or route" })).getByRole(
       "listitem"
     );
-    expect(within(row).getByText("role:reviewer")).toHaveAttribute("title", "role:reviewer");
+    await expectTooltip(page.user, within(row).getByText("role:reviewer"), "role:reviewer");
     expect(within(row).getByText("via route")).toBeTruthy();
     // A role is not an agent: no running state, the issue's vacancy marker instead.
     expect(within(row).queryByRole("img")).not.toBeInTheDocument();
@@ -721,7 +726,7 @@ test("AskRecipients marks a role route the listener did not judge as reach unkno
     const row = within(within(section).getByRole("list", { name: "Via claim or route" })).getByRole(
       "listitem"
     );
-    expect(within(row).getByText("role:reviewer")).toHaveAttribute("title", "role:reviewer");
+    await expectTooltip(page.user, within(row).getByText("role:reviewer"), "role:reviewer");
     expect(within(row).getByText("via route")).toBeTruthy();
     expect(within(row).getByText("Route reach unknown")).toHaveAttribute(
       "title",
@@ -802,9 +807,7 @@ test("AskRecipients still counts a session route's session when its reach is unk
     const row = within(within(section).getByRole("list", { name: "Via claim or route" })).getByRole(
       "listitem"
     );
-    expect(
-      within(row).getByText("session:e2e2e2e2…").closest("[title]")?.getAttribute("title")
-    ).toBe(routed);
+    await expectTooltip(page.user, within(row).getByText("session:e2e2e2e2…"), routed);
     expect(within(row).getByText("via route")).toBeTruthy();
     expect(within(row).getByText("Route reach unknown")).toBeTruthy();
     await waitFor(() => expect(page.queryClient.getQueryState(["agents"])?.status).toBe("error"));

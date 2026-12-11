@@ -150,16 +150,14 @@ export function useSettledOnDocument(artifactId: string): boolean {
  *  (`armOnPress`), so the Inbox's own hand-off for a question that goes reads it as the reader's
  *  (`Inbox.tsx`, below `paneScroller`). */
 export function PaneFrame({
-  children,
+  children: [head, body],
   content,
-  head,
   label = "Selected question",
   scroller,
   sectionBar,
 }: {
-  children: ReactNode;
+  children: readonly [head: ReactNode, body: ReactNode];
   content?: RefObject<HTMLDivElement | null>;
-  head: ReactNode;
   /** What the column is of: a question, or a thread of the reader's own. */
   label?: string;
   scroller?: RefObject<HTMLElement | null>;
@@ -201,7 +199,7 @@ export function PaneFrame({
             />
           )}
           <div className="pl-3" ref={content}>
-            {children}
+            {body}
           </div>
         </div>
       </section>
@@ -498,8 +496,7 @@ export function DocumentPane({
   anchoredThread,
   artifactId,
   blockId,
-  fallback,
-  head,
+  children,
   issueKey,
   item,
   label,
@@ -514,11 +511,8 @@ export function DocumentPane({
   anchoredThread: ProofDocumentProps["anchoredThread"];
   artifactId: string;
   blockId: string;
-  /** What the column draws in this frame instead of the document: the question's own card, or
-   *  the thread alone with the text it is anchored to, marked as the host marks it. */
-  fallback: ReactNode;
-  /** The head above the document, given what the column found in it. */
-  head: (document: DocumentAtBlock) => ReactNode;
+  /** The host draws the head and fallback from the document's current placement. */
+  children: (document: DocumentAtBlock) => readonly [head: ReactNode, fallback: ReactNode];
   issueKey: string | null;
   /** The Inbox row the reader opened, which is what the placement is armed for: the ask's id
    *  for a question, the thread's for a thread. It is the item and not the document and block,
@@ -543,6 +537,7 @@ export function DocumentPane({
     markId: anchoredThread?.markId ?? null,
   });
   const { artifact, blockFound, failed, user } = document;
+  const [head, fallback] = children(document);
 
   const body = (): ReactNode => {
     if (failed || (anchoredThread !== undefined && blockFound === false)) {
@@ -566,11 +561,11 @@ export function DocumentPane({
   return (
     <PaneFrame
       content={document.content}
-      head={head(document)}
       label={label}
       scroller={document.scroller}
       sectionBar={document.sectionBar}
     >
+      {head}
       {body()}
     </PaneFrame>
   );

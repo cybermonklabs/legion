@@ -1,4 +1,5 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { CardHeader } from "@legion/design";
 import { ARM_ON_PRESS } from "@legion/design/components/focus-place";
 import { useHeldThroughAnswer } from "@legion/design/components/held-press";
 import { RefusableButton } from "@legion/design/components/RefusableButton";
@@ -20,18 +21,22 @@ import { type ReactNode, useContext, useRef, useState } from "react";
 import type { ArtifactOwner, WriteMethod } from "../../api/client";
 import { holdReadThrough } from "../../api/read-bound";
 import type { Ask, AskRead, Comment, CommentWithTrees, OpenAskOwner } from "../../api/types";
+import { agentLiveStatusValue, personValue } from "../../components/form-adapters";
 import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
 import { pageInkText, pageLineBorder, pageQuietText } from "../../theme/shell-classes";
 import { appendToDraft, useDraftUpload } from "../artifacts/ArtifactUpload";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
-import { AgentName } from "../refs/AgentName";
+import { useAgentText } from "../refs/AgentName";
+import { useAgentRegistry } from "../refs/agent-registry";
+import { buildAgentLivePath } from "../refs/page-routes";
+import { relativeTimeLabel } from "../refs/relative-time";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
 import { type DocumentOwner, itemRoute } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
+import { useRelativeTimeTick } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import { EarlierReplies } from "../threads/EarlierReplies";
@@ -84,10 +89,23 @@ function AskReply({
   threadOn?: OpenAskOwner | null;
 }): ReactNode {
   const reference = itemRoute("comment", comment, owner);
+  const text = useAgentText();
+  const live = comment.author.kind === "session";
+  const registry = useAgentRegistry(live);
+  const state = registry.state(comment.author.id);
+  const author = {
+    ...personValue(
+      { kind: comment.author.kind, name: text.author(comment.author) },
+      live ? agentLiveStatusValue(state === "not-running" ? "not_running" : state) : undefined
+    ),
+    href: live ? buildAgentLivePath({ left: comment.author.id, right: null }) : undefined,
+  };
+  useRelativeTimeTick();
+  const at = new Date(comment.created_at);
   return (
     <li
       aria-current={current ? "true" : undefined}
-      className={`rounded-lg p-2 text-sm ${surfaceMutedBg}`}
+      className={`rounded-card p-2 type-body ${surfaceMutedBg}`}
       data-reply=""
       ref={markRef}
     >
@@ -100,20 +118,21 @@ function AskReply({
           tree={comment.body_tree}
         />
       </div>
-      <p
-        className={`mt-1 flex flex-wrap items-center gap-x-1.5 text-xs ${textMutedOnSurfaceMuted}`}
-      >
-        {/* The byline is one run of text, spaced and wrapped as text rather than as the row's flex
-            items, as `ThreadBody.tsx`'s turn heads draw it. */}
-        <span>
-          <AgentName actor={comment.author} inline />
-          <ThreadOn owner={threadOn} /> · <Timestamp at={comment.created_at} />
-          <EditedMark at={comment.edited_at} deleted={postDeletion(comment)} />
-        </span>
+      <div className="mt-1" data-reply-head="">
+        <CardHeader
+          who={{ author }}
+          time={{ relative: relativeTimeLabel(at, Date.now()), full: at.toLocaleString(), dateTime: comment.created_at }}
+        />
+        <div className={`flex flex-wrap items-center gap-2 type-meta ${textMutedOnSurfaceMuted}`}>
+          <span>
+            <ThreadOn owner={threadOn} />
+            <EditedMark at={comment.edited_at} deleted={postDeletion(comment)} />
+          </span>
         {/* A reply is a node like any other, so it carries the one copy control for its own
             reference (`dispatch://<KEY>/comment/<id>`), as a margin thread's comments do. */}
         {reference === undefined ? null : <CopyRefButton route={reference} />}
-      </p>
+        </div>
+      </div>
     </li>
   );
 }
@@ -245,12 +264,12 @@ export function UnsentBox({
   // and the reader's own words are a value, which breaks anywhere.
   return (
     <div
-      className={`rounded-xl border p-3 ${ON_PAGE.rule} ${className ?? ""}`}
+      className={`rounded-card border p-3 ${ON_PAGE.rule} ${className ?? ""}`}
       data-testid={testId}
     >
-      <p className={`text-xs ${ON_PAGE.quiet}`}>{why}</p>
+      <p className={`type-meta ${ON_PAGE.quiet}`}>{why}</p>
       <p
-        className={`mt-1 max-w-full text-sm whitespace-pre-wrap [overflow-wrap:anywhere] ${ON_PAGE.ink}`}
+        className={`mt-1 max-w-full type-body whitespace-pre-wrap [overflow-wrap:anywhere] ${ON_PAGE.ink}`}
       >
         {text}
       </p>
@@ -488,7 +507,29 @@ export function AskReplyComposer({
     >
       {question.reads}
       <AskAnswerArea
-        actions={({ reasonId, refusedPress }) => (
+        draft={draft.text}
+        keySends="reply"
+        onDraftChange={setDraft}
+        readOnly={held}
+        refusals={{ reply: refusal }}
+        upload={upload}
+        uploadDraft={{ askId: ask.id, settled }}
+        uploadOwner={uploadOwner}
+      >
+        {(props) => (
+          <MentionField
+            {...props}
+            held={held}
+            fieldRef={fieldHandle}
+            issueKey={ask.issue_key ?? undefined}
+            label="Reply"
+            labelClassName={
+              tooltips ? `block type-body font-medium ${textSecondaryOnCanvas}` : undefined
+            }
+            writing={dispatchWritingBox("ask-thread-reply", "comment")}
+          />
+        )}
+        {({ reasonId, refusedPress }) => (
           <RefusableButton
             busy={writing ? "Replying…" : uploading ? "Reply" : undefined}
             className="self-start"
@@ -502,28 +543,7 @@ export function AskReplyComposer({
             Reply
           </RefusableButton>
         )}
-        draft={draft.text}
-        field={(props) => (
-          <MentionField
-            {...props}
-            held={held}
-            fieldRef={fieldHandle}
-            issueKey={ask.issue_key ?? undefined}
-            label="Reply"
-            labelClassName={
-              tooltips ? `block text-sm font-medium ${textSecondaryOnCanvas}` : undefined
-            }
-            writing={dispatchWritingBox("ask-thread-reply", "comment")}
-          />
-        )}
-        keySends="reply"
-        onDraftChange={setDraft}
-        readOnly={held}
-        refusals={{ reply: refusal }}
-        upload={upload}
-        uploadDraft={{ askId: ask.id, settled }}
-        uploadOwner={uploadOwner}
-      />
+      </AskAnswerArea>
       {unsettled !== undefined ? (
         <QueryError message={`${INBOX_NOT_REFRESHED} ${unsettled}.`} />
       ) : null}

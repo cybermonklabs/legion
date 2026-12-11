@@ -27,7 +27,7 @@ interface Answered<Name extends string> {
   readonly names: ReadonlySet<Name>;
 }
 
-/** What the area hands the field its host mounts (`field`): the draft and each edit of it, and the
+/** What the area hands its field child: the draft and each edit of it, and the
  *  paste, the drop and the keys, which are the area's own. */
 type AskAnswerFieldProps = Required<
   Pick<ComponentProps<typeof MentionField>, "body" | "onChange" | "onKeyDown" | "readOnly" | "rows">
@@ -46,8 +46,8 @@ const ON_PAGE = {
  * The one answer area of an ask: the box every writing box mounts, with its reference picker
  * (`features/conversation/MentionField.tsx`), the draft behind it, the line that says why a send
  * refused the reader's press, and the host's uploads, which a file pasted or dropped into the box
- * starts. Its two hosts differ only in the box's row of the writing list and in what they send it
- * with, which they pass as `field` and `actions`: the open ask's Answer and Ask back
+ * starts. Its two hosts differ in the box's row of the writing list and its sends, supplied
+ * by the two render children (field, then actions): the open ask's Answer and Ask back
  * (`ask-body/AskBody.tsx`, which answers through `useAskAnswerForm`), and the reply box under an
  * answered ask (`AskThread.tsx`). The host mounts the field itself, since the field's row is the
  * host's (`writing`), and the area hands it everything else it holds (`AskAnswerFieldProps`). The
@@ -68,9 +68,8 @@ const ON_PAGE = {
  * answer keeps the reference as a link in its text.
  */
 export function AskAnswerArea<Name extends string, UploadDraft>({
-  actions,
+  children: [field, actions],
   draft,
-  field,
   keySends,
   onDraftChange,
   readOnly = false,
@@ -81,11 +80,13 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
   uploadDraft,
   uploadOwner,
 }: {
-  readonly actions: (state: AskAnswerActions<Name>) => ReactNode;
+  /** Field and actions, with upload and refusal notices placed between them. The host still
+   * owns each field's writing address and every send's behavior. */
+  readonly children: readonly [
+    field: (props: AskAnswerFieldProps) => ReactNode,
+    actions: (state: AskAnswerActions<Name>) => ReactNode,
+  ];
   readonly draft: string;
-  /** The box, which the host mounts with its own row of the writing list and its own label,
-   *  handed what the area holds of it. */
-  readonly field: (props: AskAnswerFieldProps) => ReactNode;
   /** The refusal whose line the field's Ctrl/Cmd+Enter answers: the send the form submits. */
   readonly keySends?: Name;
   readonly onDraftChange: (text: string) => void;
@@ -177,7 +178,7 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
         const reason = refusals[name];
         return reason === null || !shown.has(name) ? null : (
           <p
-            className={`text-xs ${tooltips ? textMutedOnSurface : ON_PAGE.reason}`}
+            className={`type-meta ${tooltips ? textMutedOnSurface : ON_PAGE.reason}`}
             id={reasonId[name]}
             key={name}
             {...reasonMark}

@@ -213,9 +213,14 @@ test("an edited reply in an ask thread marks its byline edited, and one nobody e
     const [corrected, kept] = rows as [Element, Element];
     // The byline is the reply's last line, under its body.
     await waitFor(() => expect(corrected.textContent).toContain("Holding until Friday."));
-    expect(corrected.lastElementChild?.textContent).toMatch(/^alice · .+ · edited$/);
+    const correctedHead = corrected.lastElementChild as HTMLElement;
+    expect(within(correctedHead).getByText("alice")).toBeTruthy();
+    expect(correctedHead.querySelector('[data-place="time"] time')).toHaveAttribute("datetime", reply.created_at);
+    expect(correctedHead.textContent).toMatch(/ · edited$/);
     await waitFor(() => expect(kept.textContent).toContain("Agreed."));
-    expect(kept.lastElementChild?.textContent).toMatch(/^alice · /);
+    const keptHead = kept.lastElementChild as HTMLElement;
+    expect(within(keptHead).getByText("alice")).toBeTruthy();
+    expect(keptHead.querySelector('[data-place="time"] time')).toHaveAttribute("datetime", standing.created_at);
     expect(kept.textContent).not.toContain("edited");
   } finally {
     view.unmount();
@@ -272,7 +277,10 @@ test("a thread whose refetch fails after a reply's edit and delete reads the rep
     failing = true;
 
     await feed.deliver(correction("comment", id, true, ask), [["ask-thread"]]);
-    expect(row()?.lastElementChild?.textContent).toMatch(/^alice · .+ · edited$/);
+    const header = row()?.lastElementChild;
+    expect(header?.querySelector('[data-place="who"]')?.textContent).toContain("alice");
+    expect(header?.querySelector('[data-place="time"] time')?.textContent).toBeTruthy();
+    expect(header?.textContent).toContain("edited");
     expect(quoted()).toEqual({ ...block, edited_at: EDITED_AT });
 
     await feed.deliver(correction("comment", id, false, ask), [["ask-thread"]]);

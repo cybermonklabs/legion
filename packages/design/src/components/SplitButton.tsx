@@ -191,6 +191,7 @@ export function SplitButton({
       )}
       <span aria-hidden="true" className={`w-px self-stretch ${ruleLook}`} />
       <Menu
+        modal={false}
         open={menuOpen}
         onOpenChange={(next) => onMenuOpenChange(next)}
         restoreFocusTo={() => chevronRef.current}
@@ -241,10 +242,13 @@ export function SplitButton({
                       aria-keyshortcuts={item.hotkey === "Esc" ? "Escape" : item.hotkey}
                       aria-label={item.label}
                       className={`group justify-between text-left aria-disabled:text-text-muted ${tooltips ? "" : ON_PAGE.item}`}
-                      closeOnClick={item.refused === undefined}
+                      closeOnClick={false}
                       data-ask-menu-item={item.id}
                       key={item.id}
-                      onClick={() => run(item)}
+                      onClick={(event) => {
+                        event.preventBaseUIHandler();
+                        run(item);
+                      }}
                       title={tooltips ? item.refused : undefined}
                     >
                       <span {...wordsMark}>{item.label}</span>

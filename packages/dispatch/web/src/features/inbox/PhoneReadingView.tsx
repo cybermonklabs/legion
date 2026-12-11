@@ -1,3 +1,4 @@
+import { Button } from "@legion/design";
 import { placeInView, putTheBoxAt } from "@legion/design/shell/readers-place";
 import { canvasText, card } from "@legion/design/theme/shell-classes";
 import {
@@ -46,14 +47,14 @@ export interface PhoneMore {
 function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
   return (
     <div
-      className={`flex items-center text-sm ${row.kind === "ask" ? "flex-auto" : "flex-1 min-w-0"}`}
+      className={`flex items-center type-body ${row.kind === "ask" ? "flex-auto" : "flex-1 min-w-0"}`}
       data-inbox-reading-title=""
     >
       {row.kind === "ask" ? (
         <InboxOwnerLink ask={row.ask} elementTiming="inbox-content" fitStrip rowOwner={false} />
       ) : (
         <ThreadOwnerLine
-          className="min-w-0 truncate text-sm font-semibold"
+          className="min-w-0 truncate type-body font-semibold"
           elementTiming="inbox-content"
           thread={row.thread}
         />
@@ -232,7 +233,7 @@ export function PhoneReadingView({
   const next = step(steps.next);
   const itemControls = (
     <>
-      <button
+      <Button variant="ghost"
         aria-label="Previous item"
         className={phoneControl}
         data-inbox-previous=""
@@ -241,8 +242,8 @@ export function PhoneReadingView({
         type="button"
       >
         <PhoneShape shape="previous" />
-      </button>
-      <button
+      </Button>
+      <Button variant="ghost"
         aria-label="Next item"
         className={phoneControl}
         data-inbox-next=""
@@ -251,8 +252,8 @@ export function PhoneReadingView({
         type="button"
       >
         <PhoneShape shape="next" />
-      </button>
-      <button
+      </Button>
+      <Button variant="ghost"
         aria-controls={menuId}
         aria-expanded={menuOpen}
         aria-label="More"
@@ -263,7 +264,7 @@ export function PhoneReadingView({
         type="button"
       >
         <PhoneShape shape="more" />
-      </button>
+      </Button>
     </>
   );
   return (
@@ -278,7 +279,7 @@ export function PhoneReadingView({
     >
       {selectionShown ? null : (
         <div
-          className={`absolute inset-x-0 top-0 z-10 flex h-11 min-w-0 items-center gap-1 transition-transform duration-200 ${canvasText} ${stripHidden ? "-translate-y-full focus-within:translate-y-0" : ""}`}
+          className={`absolute inset-x-0 top-0 z-popup flex h-11 min-w-0 items-center gap-1 transition-transform duration-200 ${canvasText} ${stripHidden ? "-translate-y-full focus-within:translate-y-0" : ""}`}
           data-inbox-reading-bar=""
           data-inbox-strip-hidden={stripHidden ? "" : undefined}
         >
@@ -292,14 +293,14 @@ export function PhoneReadingView({
         ? createPortal(itemControls, itemControlsHost)
         : null}
       <div
-        className={`absolute inset-x-0 ${selectionShown ? "top-0" : "top-11"} z-20 max-h-[calc(100%-3rem)] overflow-y-auto rounded-xl border p-3 shadow-lg ${card}`}
+        className={`absolute inset-x-0 ${selectionShown ? "top-0" : "top-[var(--size-touch-target)]"} z-popup max-h-[calc(100%-var(--size-touch-target))] overflow-y-auto rounded-card border p-3 shadow-lg ${card}`}
         data-inbox-more-menu=""
         hidden={!menuOpen}
         id={menuId}
         ref={menuRef}
       />
       <div
-        className={`min-h-0 min-w-0 ${selectionShown ? "" : "[&_[data-testid=inbox-pane-scroller]]:pt-11"}`}
+        className={`min-h-0 min-w-0 ${selectionShown ? "" : "[&_[data-testid=inbox-pane-scroller]]:pt-[var(--size-touch-target)]"}`}
         ref={body}
       >
         <ReadingViewSlotsContext value={slots}>{children}</ReadingViewSlotsContext>

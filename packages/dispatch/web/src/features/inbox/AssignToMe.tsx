@@ -1,3 +1,4 @@
+import { Button } from "@legion/design";
 import { heldPress, useHeldThroughAnswer } from "@legion/design/components/held-press";
 import {
   secondaryButtonBorder,
@@ -288,14 +289,14 @@ export function AssignToMe({
   const held = useHeldThroughAnswer(write.pending);
   return (
     <>
-      <button
+      <Button
         aria-label={`Assign ${issueKey} to me`}
-        className={`min-h-11 shrink-0 rounded-lg px-2 py-1 text-xs font-medium md:min-h-8 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
+        className={`min-h-11 shrink-0 rounded-control px-2 py-1 type-meta font-medium md:min-h-8 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
         {...heldPress(held, () => write.submit(viewer))}
         type="button"
       >
         {write.pending ? "Assigning…" : "Assign to me"}
-      </button>
+      </Button>
       {write.failed ? (
         <div className="basis-full">
           <QueryError

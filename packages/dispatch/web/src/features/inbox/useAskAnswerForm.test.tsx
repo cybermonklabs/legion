@@ -923,9 +923,7 @@ test("a kept approval's Retry refused for the form of The Spec picks Request cha
       retried.reject(specFormRefusal());
     });
     await waitFor(() =>
-      expect(
-        (screen.getByRole("radio", { name: "Request changes" }) as HTMLInputElement).checked
-      ).toBe(true)
+      expect(screen.getByRole("radio", { name: "Request changes" })).toBeChecked()
     );
     expect(screen.getByLabelText("Reason (required)")).toHaveValue(
       specFormRefusalBody.changes_reason

@@ -1,6 +1,7 @@
-import { DIALOG_SCOPE } from "@legion/design/shell/keymap";
-import { useCloseOnNavigation, useDialog } from "@legion/design/shell/useDialog";
-import { backdrop50, borderDefault, card } from "@legion/design/theme/shell-classes";
+import { Dialog, DialogPopup } from "@legion/design";
+import { appKeymap, DIALOG_SCOPE } from "@legion/design/shell/keymap";
+import { useCloseOnNavigation } from "@legion/design/shell/useDialog";
+import { borderDefault, card } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useRef, useState } from "react";
 import { Inbox } from "./Inbox";
 import type { InboxRoute } from "./inbox-route";
@@ -30,22 +31,37 @@ export function InboxDrawer({ onClose, open }: { onClose: () => void; open: bool
   // An empty route is the Inbox as it opens: the reader's own work, newest first, banded by
   // priority, every thread they have not dismissed, and nothing typed in the search box.
   const [filter, setFilter] = useState<InboxRoute>({});
-  const dialog = useDialog<HTMLElement>({ initialFocusRef: closeButtonRef, onClose, open });
+  const containerRef = useRef<HTMLDivElement>(null);
   useCloseOnNavigation(open, onClose);
 
   if (!open) {
     return null;
   }
   return (
-    <>
-      <div aria-hidden="true" className={`fixed inset-0 z-30 ${backdrop50}`} onClick={onClose} />
-      <aside
+    <Dialog
+      open={open}
+      maskPageKeys={false}
+      onOpenChange={(next, details) => {
+        if (next) return;
+        if (details.reason === "escape-key" && details.event instanceof KeyboardEvent) {
+          // The list's inner Escape steps act before the drawer's final Escape-to-close.
+          if (!details.event.defaultPrevented) appKeymap.handleKeyDown(details.event);
+          if (details.event.defaultPrevented) {
+            details.cancel();
+            return;
+          }
+        }
+        onClose();
+      }}
+    >
+      <DialogPopup
         aria-label="Inbox"
-        aria-modal="true"
-        className={`fixed inset-y-0 right-0 z-40 flex w-full flex-col overflow-y-auto border-l p-4 shadow-2xl md:max-w-md ${card} ${borderDefault}`}
+        placement="right"
+        panelMarker={false}
+        initialFocus={closeButtonRef}
+        className={`w-full overflow-y-auto border-l p-4 shadow-2xl md:max-w-md ${card} ${borderDefault}`}
         data-testid="inbox-drawer"
-        ref={dialog.containerRef}
-        role="dialog"
+        ref={containerRef}
       >
         <Inbox
           filter={filter}
@@ -53,9 +69,9 @@ export function InboxDrawer({ onClose, open }: { onClose: () => void; open: bool
           keymapScope={DIALOG_SCOPE}
           onFilterChange={setFilter}
           pane={false}
-          scroller={dialog.containerRef}
+          scroller={containerRef}
         />
-      </aside>
-    </>
+      </DialogPopup>
+    </Dialog>
   );
 }

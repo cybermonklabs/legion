@@ -1,4 +1,5 @@
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
+import { Button, CardHeader } from "@legion/design";
 import { heldPress } from "@legion/design/components/held-press";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import { borderDefault, card, linkHoverText, linkText } from "@legion/design/theme/shell-classes";
@@ -7,15 +8,17 @@ import type { ReactNode } from "react";
 import { api } from "../../api/client";
 import { myRepliesKey } from "../../api/queries";
 import type { MyReplyRow, UserAgentState } from "../../api/types";
+import { priorityValue } from "../../components/form-adapters";
 import { QueryError } from "../../components/QueryError";
 import { storeAgentState } from "../agents/unread";
-import { Timestamp } from "../refs/Timestamp";
+import { relativeTimeLabel } from "../refs/relative-time";
+import { useRelativeTimeTick } from "../refs/Timestamp";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { ThreadOwnerLine } from "./AskOwnerLink";
 import { DismissControl } from "./DismissControl";
 import { rowApprovalGate, rowPriority, rowType } from "./list-row";
-import { RowApprovalMark, RowKindIcon, RowPriorityTag } from "./RowMarks";
+import { RowApprovalMark, RowKindIcon } from "./RowMarks";
 import { ThreadBody } from "./ThreadBody";
 import { ThreadTitle } from "./ThreadTitle";
 
@@ -59,22 +62,25 @@ export function ThreadRowCard({ thread }: { thread: MyReplyRow }): ReactNode {
     },
   });
   const row = { kind: "thread", thread } as const;
+  const priority = rowPriority(row);
+  const at = new Date(thread.reply.created_at);
+  useRelativeTimeTick();
   return (
-    <div className={`rounded-xl border p-3 ${card} ${borderDefault}`} data-inbox-thread-card="">
+    <div className={`rounded-card border p-3 ${card} ${borderDefault}`} data-inbox-thread-card="">
       <div className="flex min-w-0 items-baseline gap-2">
         <RowKindIcon type={rowType(row)} />
-        <ThreadTitle className="min-w-0 grow truncate text-sm" thread={thread} />
-        <span className={`shrink-0 text-xs ${textMutedOnCanvas}`}>
-          <Timestamp at={thread.reply.created_at} />
-        </span>
+        <ThreadTitle className="min-w-0 grow truncate type-body" thread={thread} />
       </div>
+      <CardHeader
+        urgency={priority.level === null ? undefined : priorityValue(priority.level, priority.from ?? undefined)}
+        time={{ relative: relativeTimeLabel(at, Date.now()), full: at.toLocaleString(), dateTime: thread.reply.created_at }}
+      />
       <div className="mt-1 flex min-w-0 flex-wrap items-baseline gap-2">
         <RowApprovalMark gate={rowApprovalGate(row)} />
-        <RowPriorityTag priority={rowPriority(row)} />
-        <ThreadOwnerLine className={`truncate text-sm ${textMutedOnCanvas}`} thread={thread} />
+        <ThreadOwnerLine className={`truncate type-body ${textMutedOnCanvas}`} thread={thread} />
       </div>
       <ThreadBody quote thread={thread} />
-      <div className="mt-2 flex flex-wrap items-center gap-4 text-sm">
+      <div className="mt-2 flex flex-wrap items-center gap-4 type-body">
         {/* The server's `ref` names the thread's root, never the reply: an anchored root
             redirects to its document, and a comment's thread opens as it lands. */}
         <WorkspaceLink
@@ -84,13 +90,13 @@ export function ThreadRowCard({ thread }: { thread: MyReplyRow }): ReactNode {
         >
           Open
         </WorkspaceLink>
-        <button
+        <Button variant="ghost"
           className={`min-h-11 font-medium ${linkText} ${linkHoverText}`}
           {...heldPress(markRead.isPending, () => markRead.mutate(thread))}
           type="button"
         >
           {markRead.isPending ? "Marking read…" : "Mark read"}
-        </button>
+        </Button>
         <DismissControl shown thread={thread} />
       </div>
       {markRead.isError ? (

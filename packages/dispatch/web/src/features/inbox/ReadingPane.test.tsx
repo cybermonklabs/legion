@@ -839,10 +839,13 @@ function expectNoApprovalState(container: HTMLElement): void {
   expect(container.querySelector('button[aria-haspopup="dialog"]')).toBeNull();
 }
 
-function expectWaitingState(item: HTMLElement, label: string, readOut = label): HTMLElement {
+async function expectWaitingState(item: HTMLElement, label: string, readOut = label): Promise<HTMLElement> {
   const pill = within(item).getByText(label);
   expect(pill).toHaveAttribute("data-request-awaits");
-  expect(pill).toHaveAttribute("title", readOut);
+  const user = userEvent.setup();
+  await user.hover(pill);
+  expect((await screen.findByRole("tooltip")).textContent).toBe(readOut);
+  await user.unhover(pill);
   expect(pill.textContent).toBe(readOut);
   expect(item.querySelector('button[aria-haspopup="dialog"]')).toBeNull();
   return pill;
@@ -948,7 +951,7 @@ test("on a phone the item shows no approval state while the second document is s
 
     await act(async () => read.resolve(verification));
     await within(item).findByText("Verification v2");
-    expectWaitingState(item, "Verification v2", "Verification v2 awaits you");
+    await expectWaitingState(item, "Verification v2", "Verification v2 awaits you");
     expectNoApprovalState(mark);
     expectMore(menu, { approve: true, earlier: false });
     expectApprovedSpecChip(menu);
@@ -969,7 +972,7 @@ test("on a phone the item names the waiting lead document while the second is st
     await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-v"));
     const item = approvalItem();
     await within(item).findByText("Spec v4");
-    expectWaitingState(item, "Spec v4", "Spec v4 awaits you");
+    await expectWaitingState(item, "Spec v4", "Spec v4 awaits you");
     expectNoApprovalState(mark);
     expectMore(menu, { approve: true, earlier: false });
   } finally {
@@ -989,7 +992,7 @@ test("on a phone the item shows Verification v2, not Approved, when the spec is 
       "Approve spec.md (version 1) and verification.md (version 1)?"
     );
     const drawn = await within(item).findByLabelText("Document version 1");
-    const pill = expectWaitingState(item, "Verification v2", "Verification v2 awaits you");
+    const pill = await expectWaitingState(item, "Verification v2", "Verification v2 awaits you");
     expect(pill.compareDocumentPosition(drawn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeGreaterThan(
       0
     );
@@ -1013,7 +1016,7 @@ test("on a phone the item counts the documents that wait", async () => {
   try {
     const item = approvalItem();
     await within(item).findByText("2 await you");
-    expectWaitingState(item, "2 await you");
+    await expectWaitingState(item, "2 await you");
     expectNoApprovalState(mark);
     expectMore(menu, { approve: true, earlier: false });
   } finally {
@@ -1089,7 +1092,7 @@ test("on a phone the item keeps its waiting state while an edited approval is re
   try {
     const item = approvalItem();
     await within(item).findByText("Verification v2");
-    expectWaitingState(item, "Verification v2", "Verification v2 awaits you");
+    await expectWaitingState(item, "Verification v2", "Verification v2 awaits you");
     expectNoApprovalState(mark);
     expectMore(menu, { approve: true, earlier: false });
     await userEvent.setup().click(within(menu).getByRole("button", { name: "Approve" }));
@@ -1105,7 +1108,7 @@ test("on a phone the item keeps its waiting state while an edited approval is re
       expect(getArtifact).toHaveBeenCalledWith(id);
       expect(client.getQueryState(["artifact", id])?.fetchStatus).toBe("fetching");
     }
-    expectWaitingState(item, "Verification v2", "Verification v2 awaits you");
+    await expectWaitingState(item, "Verification v2", "Verification v2 awaits you");
     expectNoApprovalState(mark);
     expectMore(menu, { approve: true, earlier: false });
   } finally {

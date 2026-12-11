@@ -443,12 +443,14 @@ test("a comment thread's card draws the quote it is anchored to and the thread w
   expect(turns[1]?.hasAttribute("data-inbox-thread-unread")).toBe(true);
 });
 
-/** What each turn of `body`'s thread reads in its head: the author, what the thread is on, and
- *  the time, on one line. */
+/** Reads the foundation's author and time places with the thread's owner context. */
 function turnHeads(body: HTMLElement): string[] {
-  return [...body.querySelectorAll("[data-inbox-thread-turn]")].map(
-    (turn) => turn.querySelector("p > span")?.textContent ?? ""
-  );
+  return [...body.querySelectorAll("[data-inbox-thread-turn]")].map((turn) => {
+    const name = turn.querySelector('[data-place="who"] > span > :nth-child(2)')?.textContent ?? "";
+    const owner = turn.querySelector("header + div")?.textContent ?? "";
+    const time = turn.querySelector('[data-place="time"] time')?.textContent ?? "";
+    return `${name}${owner} · ${time}`;
+  });
 }
 
 // A session's title can start with another issue's key, so each turn names the issue its thread
@@ -562,7 +564,7 @@ function askWithReply() {
 /** The head of the one reply `container`'s ask thread draws: its last line, under the body. */
 async function replyHead(container: HTMLElement): Promise<HTMLElement> {
   return await waitFor(() => {
-    const head = container.querySelector<HTMLElement>("[data-reply] > p:last-child");
+    const head = container.querySelector<HTMLElement>("[data-reply-head]");
     if (head === null) throw new Error("the thread drew no reply");
     return head;
   });
@@ -575,7 +577,9 @@ test("an ask's reply in an Inbox thread heads its line with the author, on, the 
   renderCard(commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id }));
 
   const head = await replyHead(await screen.findByTestId("inbox-thread-ask"));
-  expect(head.textContent).toMatch(/^bob on CORE-1 · \S/);
+  expect(within(head).getByText("bob")).toBeTruthy();
+  expect(head.querySelector('[data-place="time"] time')?.getAttribute("datetime")).toBe("2026-10-12T01:00:00Z");
+  expect(head.textContent).toContain("on CORE-1");
   const key = within(head).getByRole("link", { name: "CORE-1 Fix the thing" });
   expect([key.textContent, key.getAttribute("href"), key.getAttribute("title")]).toEqual([
     "CORE-1",
@@ -600,7 +604,8 @@ test("the same ask card drawn without what its thread is on names no issue in it
   );
 
   const head = await replyHead(view.container);
-  expect(head.textContent).toMatch(/^bob · \S/);
+  expect(within(head).getByText("bob")).toBeTruthy();
+  expect(head.querySelector('[data-place="time"] time')?.getAttribute("datetime")).toBe("2026-10-12T01:00:00Z");
   expect(within(head).queryAllByRole("link", { name: "CORE-1 Fix the thing" })).toHaveLength(0);
 });
 

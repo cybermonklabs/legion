@@ -22,9 +22,9 @@ export function UnsentText({
   why: string;
 }): ReactNode {
   return (
-    <div className={`rounded-xl border p-3 ${borderDefault} ${className}`} data-testid={testId}>
-      <p className={`text-xs ${textMutedOnSurface}`}>{why}</p>
-      <p className={`mt-1 text-sm whitespace-pre-wrap ${textPrimaryOnSurface}`}>{text}</p>
+    <div className={`rounded-card border p-3 ${borderDefault} ${className}`} data-testid={testId}>
+      <p className={`type-meta ${textMutedOnSurface}`}>{why}</p>
+      <p className={`mt-1 type-body whitespace-pre-wrap ${textPrimaryOnSurface}`}>{text}</p>
     </div>
   );
 }

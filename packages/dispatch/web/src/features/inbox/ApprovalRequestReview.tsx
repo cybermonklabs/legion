@@ -1,3 +1,4 @@
+import { Button, Tooltip } from "@legion/design";
 import { heldPress } from "@legion/design/components/held-press";
 import {
   primaryButtonDisabled,
@@ -49,7 +50,7 @@ const APPROVAL_REQUEST_WORDS = Object.freeze({
   awaiting: "Awaiting approval",
   /** After a count in the phone item: "2 await you". */
   await_you: "await you",
-  /** After one document's name and version in the phone item, read out and in its title:
+  /** After one document's name and version, in its tooltip and screen reader text:
    *  "Verification v2 awaits you". */
   awaits_you: "awaits you",
   documents: "Documents of this request",
@@ -125,7 +126,7 @@ function documentWord(name: string): string {
 
 /** The phone item shows the full name and version of one document known to wait, or a count
  *  if several wait. The label wraps, and pending and failed reads contribute nothing.
- *  For one document, the title and screen reader text add "awaits you" after the version. */
+ *  For one document, the tooltip and screen reader text add "awaits you" after the version. */
 export function RequestAwaits({ documents }: { documents: readonly RequestDocument[] }): ReactNode {
   let firstWaiting: AskApprovalDocument | undefined;
   let waitingCount = 0;
@@ -140,14 +141,15 @@ export function RequestAwaits({ documents }: { documents: readonly RequestDocume
     ? `${documentWord(firstWaiting.name)} v${firstWaiting.version}`
     : `${waitingCount} ${APPROVAL_REQUEST_WORDS.await_you}`;
   return (
+    <Tooltip content={only ? `${label} ${APPROVAL_REQUEST_WORDS.awaits_you}` : label}>
     <span
       className={approvalPillClassName("awaiting", "compact")}
       data-request-awaits=""
-      title={only ? `${label} ${APPROVAL_REQUEST_WORDS.awaits_you}` : label}
     >
       {label}
       {only ? <span className="sr-only">{` ${APPROVAL_REQUEST_WORDS.awaits_you}`}</span> : null}
     </span>
+    </Tooltip>
   );
 }
 
@@ -335,7 +337,7 @@ export function ApprovalRequestReview({
     <>
       <ul
         aria-label={APPROVAL_REQUEST_WORDS.documents}
-        className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs"
+        className="flex flex-wrap items-center gap-x-3 gap-y-1 type-meta"
       >
         {documents.map(({ state, document }) => (
           <li data-request-document={document.artifact_id} key={document.artifact_id}>
@@ -350,11 +352,11 @@ export function ApprovalRequestReview({
         ))}
       </ul>
       {awaitsReview(documents) ? (
-        <button
+        <Button variant="primary"
           // While the answer is out Approve is held (`heldPress`): `aria-disabled`, a press of it
           // doing nothing, so the button keeps the focus, where a `disabled` button drops it to
           // the page. A kept Approve of this request that is out holds it the same way.
-          className={`min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
+          className={`min-h-11 rounded-control px-3 py-2 type-body font-medium md:min-h-8 md:py-1 ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
           data-approval-request-approve=""
           ref={approveButton}
           {...heldPress(pending, () =>
@@ -372,7 +374,7 @@ export function ApprovalRequestReview({
           type="button"
         >
           {pending ? APPROVAL_REQUEST_WORDS.approving : APPROVAL_REQUEST_WORDS.approve}
-        </button>
+        </Button>
       ) : null}
       {approve.late === undefined ? null : (
         <LateStatus
@@ -393,7 +395,7 @@ export function ApprovalRequestReview({
           />
         </div>
       ) : refusal !== undefined ? (
-        <p className={`basis-full text-sm whitespace-pre-line ${dangerText}`} role="alert">
+        <p className={`basis-full type-body whitespace-pre-line ${dangerText}`} role="alert">
           {approvalFailureMessage(refusal)}
         </p>
       ) : approve.kept === undefined ? null : (

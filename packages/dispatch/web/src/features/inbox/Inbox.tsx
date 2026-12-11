@@ -401,7 +401,7 @@ interface InboxRowProps {
 }
 
 /** The checkbox a row draws for its mark (`MarkCheckbox`), the one checkbox every row has. */
-const MARK_SELECTOR = 'input[type="checkbox"]';
+const MARK_SELECTOR = "[data-inbox-mark]";
 
 /** The `<li>` both layouts sit in: where the row is, what the reader's hand does to it, and the
  *  marks the selected row carries. Only the short row is selectable, so only it is ever drawn
@@ -2536,7 +2536,8 @@ function InboxBody({
    *  in the drawer both are the `dialog` scope's, so there the list's keys stand down for it. */
   const inHeldDialog = () => {
     const modal = closestMatching(document.activeElement, '[aria-modal="true"]');
-    return modal !== null && rowAround(modal) !== null;
+    const enclosing = regionRef.current?.closest('[aria-modal="true"]');
+    return modal !== null && modal !== enclosing;
   };
   /** The card the Inbox's card keys act on: the selected question's (`answerHand`), but none
    *  while the focus is inside an ask card on a page that consults the `ask` scope, where that
@@ -3942,7 +3943,7 @@ function InboxBody({
       phone={
         phonePage
           ? {
-              bar: ({ main, options, search }) => (
+              bar: ({ main, options }) => (
                 <PhoneInboxBar
                   main={main}
                   narrowingCount={chips.length}
@@ -3952,7 +3953,14 @@ function InboxBody({
                   }}
                   onOpenSearch={openPhoneSearch}
                   options={options}
-                  searchBox={search}
+                  searchProps={{
+                    className: "w-full",
+                    label: "Search asks",
+                    onChange: typeQuery,
+                    placeholder: "Search",
+                    ref: searchRef,
+                    value: filter.q ?? "",
+                  }}
                   searching={phoneSearching}
                 />
               ),
@@ -3965,18 +3973,6 @@ function InboxBody({
                   Answered by you
                 </Link>
               ),
-            }
-          : undefined
-      }
-      search={
-        phonePage
-          ? {
-              className: "w-full",
-              label: "Search asks",
-              onChange: typeQuery,
-              placeholder: "Search",
-              ref: searchRef,
-              value: filter.q ?? "",
             }
           : undefined
       }
@@ -4443,7 +4439,7 @@ function InboxBody({
             handle={dismissedWindow}
             nextCursor={threads.nextCursor}
             onNearEnd={threads.showMore}
-            renderRow={(row) => renderRow(ALL_GROUP_KEY, row)}
+            children={(row) => renderRow(ALL_GROUP_KEY, row)}
             rowHeight={mode === "cards" ? DISMISSED_CARD_ROW_PX : DISMISSED_SHORT_ROW_PX}
             rows={drawn[0]?.rows ?? []}
           />

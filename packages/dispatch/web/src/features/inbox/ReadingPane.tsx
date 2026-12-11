@@ -109,9 +109,8 @@ function QuestionCard({ ask, onAnswered }: Pick<PaneFlowProps, "ask" | "onAnswer
  *  under the head's own controls. */
 function CardBody({ ask, onAnswered, viewer }: PaneFlowProps): ReactNode {
   return (
-    <PaneFrame
-      head={
-        <ReadingPaneHead
+    <PaneFrame>
+      <ReadingPaneHead
           artifact={undefined}
           ask={ask}
           key={ask.id}
@@ -120,9 +119,7 @@ function CardBody({ ask, onAnswered, viewer }: PaneFlowProps): ReactNode {
           onSkipToAnswer={undefined}
           sectionBlockId={undefined}
           viewer={viewer}
-        />
-      }
-    >
+      />
       <QuestionCard ask={ask} onAnswered={onAnswered} />
     </PaneFrame>
   );
@@ -535,8 +532,9 @@ function ApprovalBody({
   return (
     <PaneFrame
       content={content}
-      head={
-        <ReadingPaneHead
+      scroller={scroller}
+    >
+      <ReadingPaneHead
           artifact={artifact}
           ask={ask}
           key={ask.id}
@@ -545,10 +543,7 @@ function ApprovalBody({
           onSkipToAnswer={undefined}
           sectionBlockId={undefined}
           viewer={viewer}
-        />
-      }
-      scroller={scroller}
-    >
+      />
       {body()}
     </PaneFrame>
   );
@@ -569,8 +564,12 @@ function DecisionBody({
       anchoredThread={undefined}
       artifactId={artifactId}
       blockId={blockId}
-      fallback={<QuestionCard ask={ask} onAnswered={onAnswered} />}
-      head={(document) => (
+      issueKey={ask.issue_key}
+      item={ask.id}
+      loadingName={ask.approval?.name ?? ask.document?.name ?? "the document"}
+      onAskAnswered={onAnswered}
+    >
+      {(document) => [
         <ReadingPaneHead
           artifact={document.artifact}
           ask={ask}
@@ -580,13 +579,10 @@ function DecisionBody({
           onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}
           sectionBlockId={document.sectionBlockId}
           viewer={viewer}
-        />
-      )}
-      issueKey={ask.issue_key}
-      item={ask.id}
-      loadingName={ask.approval?.name ?? ask.document?.name ?? "the document"}
-      onAskAnswered={onAnswered}
-    />
+        />,
+        <QuestionCard ask={ask} key="fallback" onAnswered={onAnswered} />,
+      ]}
+    </DocumentPane>
   );
 }
 

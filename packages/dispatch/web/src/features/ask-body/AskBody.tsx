@@ -338,7 +338,11 @@ export function AskBody({
   useLayoutEffect(() => {
     const node = formRef.current;
     if (changing && node !== null && takeChangeFocus()) {
-      firstFocusableIn(node, () => true)?.focus();
+      (
+        node.querySelector<HTMLElement>(
+          '[role="radio"][aria-checked="true"], [role="checkbox"][aria-checked="true"]'
+        ) ?? firstFocusableIn(node, () => true)
+      )?.focus();
     }
   }, [changing, formRef, takeChangeFocus]);
   const tooltips = useTooltips();
@@ -545,9 +549,33 @@ export function AskBody({
    *  gives it. */
   const answerArea = (
     <AskAnswerArea
-      actions={answerActions}
       draft={answerText}
-      field={(props) => (
+      // Ctrl/Cmd+Enter submits the form, which is Answer's (Save answer's) or Ask back's send.
+      keySends={choiceShown ? undefined : menu.askingBack ? "askBack" : "answer"}
+      onDraftChange={(text) => {
+        setAnswerText(text);
+        setQuestionChoice(false);
+      }}
+      readOnly={refusedWhileOut === true}
+      reasonMark={marks?.pageChrome}
+      // Every name the body's buttons know, whichever send is drawn: a reason that is null shows
+      // no line, so the ones not drawn cost the body nothing.
+      refusals={
+        choiceShown
+          ? { answer: null, anyway: answerRefusal, askBack: null }
+          : changing
+            ? { answer: answerRefusal, anyway: null, askBack: null }
+            : menu.askingBack
+              ? { answer: null, anyway: null, askBack: clarificationRefusal }
+              : { answer: answerRefusal, anyway: null, askBack: null }
+      }
+      // An approval's reason, which its pick asked for, stands under the box while it holds.
+      shownAtOnce={reasonRequired && !menu.askingBack ? ["answer"] : []}
+      upload={upload}
+      uploadDraft={ask.id}
+      uploadOwner={uploadOwner}
+    >
+      {(props) => (
         <MentionField
           {...props}
           askAnswer={true}
@@ -578,31 +606,8 @@ export function AskBody({
           writing={dispatchWritingBox("ask-answer", "ask-answer")}
         />
       )}
-      // Ctrl/Cmd+Enter submits the form, which is Answer's (Save answer's) or Ask back's send.
-      keySends={choiceShown ? undefined : menu.askingBack ? "askBack" : "answer"}
-      onDraftChange={(text) => {
-        setAnswerText(text);
-        setQuestionChoice(false);
-      }}
-      readOnly={refusedWhileOut === true}
-      reasonMark={marks?.pageChrome}
-      // Every name the body's buttons know, whichever send is drawn: a reason that is null shows
-      // no line, so the ones not drawn cost the body nothing.
-      refusals={
-        choiceShown
-          ? { answer: null, anyway: answerRefusal, askBack: null }
-          : changing
-            ? { answer: answerRefusal, anyway: null, askBack: null }
-            : menu.askingBack
-              ? { answer: null, anyway: null, askBack: clarificationRefusal }
-              : { answer: answerRefusal, anyway: null, askBack: null }
-      }
-      // An approval's reason, which its pick asked for, stands under the box while it holds.
-      shownAtOnce={reasonRequired && !menu.askingBack ? ["answer"] : []}
-      upload={upload}
-      uploadDraft={ask.id}
-      uploadOwner={uploadOwner}
-    />
+      {answerActions}
+    </AskAnswerArea>
   );
 
   // A question back a reload ended without Dispatch's verdict, which the form takes up from

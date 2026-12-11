@@ -1,3 +1,4 @@
+import { Button } from "@legion/design";
 import { DisclosureToggle } from "@legion/design/components/DisclosureToggle";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import { borderDefault, linkHoverText, linkText } from "@legion/design/theme/shell-classes";
@@ -47,7 +48,7 @@ export function groupItems({
       // item (axe's `list`, serious). The band divider is an item of the list it divides.
       <li className="pt-2" key={`heading-${group.key}`}>
         {/* A band divider, not a heading that competes with the rows under it. */}
-        <h2 className={`text-xs font-semibold tracking-wide uppercase ${textMutedOnCanvas}`}>
+        <h2 className={`type-meta font-semibold tracking-wide uppercase ${textMutedOnCanvas}`}>
           <DisclosureToggle
             expanded={!folded}
             label={`${group.label} (${group.rows.length})`}
@@ -62,15 +63,15 @@ export function groupItems({
     ...rows.map((row) => renderRow(row)),
     held > 0 && !folded ? (
       <li key={`more-${group.key}`}>
-        <button
-          className={`min-h-11 rounded-lg border px-3 py-1.5 text-sm font-medium ${borderDefault} ${linkText} ${linkHoverText}`}
+        <Button
+          className={`min-h-11 rounded-control border px-3 py-2 type-body font-medium ${borderDefault} ${linkText} ${linkHoverText}`}
           data-inbox-show-more={group.key}
           onClick={() => onShowMore(group.key)}
           type="button"
         >
           Show {Math.min(held, GROUP_PAGE)} more
           {group.label === undefined ? "" : ` in ${group.label}`}
-        </button>
+        </Button>
       </li>
     ) : null,
   ];

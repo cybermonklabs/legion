@@ -1,3 +1,4 @@
+import { Button } from "@legion/design";
 import { useLeavingWatch } from "@legion/design/hooks/useFocusHandOff";
 import { closestMatching } from "@legion/design/shell/roving";
 import { focusVisibleRing, linkHoverText, linkText } from "@legion/design/theme/shell-classes";
@@ -172,16 +173,16 @@ export function ReadingView({
       ref={viewRef}
     >
       <div className="flex items-center">
-        <button
+        <Button variant="ghost"
           aria-label="Back to the Inbox list"
-          className={`inline-flex min-h-11 items-center gap-1 rounded text-sm font-medium outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`}
+          className={`inline-flex min-h-11 items-center gap-1 rounded-control type-body font-medium outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`}
           data-inbox-back=""
           onClick={onBack}
           type="button"
         >
           <span aria-hidden="true">←</span>
           Inbox
-        </button>
+        </Button>
       </div>
       <div className="min-h-0 min-w-0">{children}</div>
     </div>

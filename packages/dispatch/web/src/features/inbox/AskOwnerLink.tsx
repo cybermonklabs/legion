@@ -1,5 +1,6 @@
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { firstGrapheme, stepCharacters } from "@legion/contracts/text-cut";
+import { Tooltip } from "@legion/design";
 import { TruncatedText } from "@legion/design/components/TruncatedText";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import { linkHoverText, linkText } from "@legion/design/theme/shell-classes";
@@ -38,11 +39,11 @@ function StripTitle({
     <span className="grid min-w-0 grow items-center *:col-start-1 *:row-start-1">
       {children}
       <StripMeasure
-        className={`whitespace-nowrap pe-px text-sm ${weight}`}
+        className={`whitespace-nowrap pe-px type-body ${weight}`}
         text={`${firstGrapheme(floor)}…`}
       />
       <StripMeasure
-        className={`whitespace-normal pe-px text-sm [overflow-wrap:anywhere] ${weight}`}
+        className={`whitespace-normal pe-px type-body [overflow-wrap:anywhere] ${weight}`}
         text={floor}
       />
     </span>
@@ -63,8 +64,7 @@ function StripTitle({
  *  it cannot show a letter and an ellipsis. The key shortens to three characters and an ellipsis
  *  ("INF…"), or stays whole if it has five characters or fewer. Where the strip still needs
  *  room, the key can shorten to one character and an ellipsis.
- *  There the link carries its whole text as a native title because a touch press opens no hover
- *  card. A mouse or keyboard reader of a window below 768 px gets the card and the title both. */
+ *  There a foundation tooltip supplies the whole text without relying on a native title. */
 export function AskOwnerLink({
   askId,
   className = "",
@@ -82,7 +82,7 @@ export function AskOwnerLink({
    *  line inside it. A document's name is held by the link where the link is a block, and by its
    *  `TruncatedText` where `styles.css` makes the link `inline-flex`, so both carry the name. */
   elementTiming?: string | undefined;
-  /** The phone strip's form: the key may end in an ellipsis, and the link carries a title. */
+  /** The phone strip's form: the key may shorten and a tooltip retains the whole name. */
   fitStrip?: boolean;
   /** Marks the link an Inbox row's `o` binding follows; a group header's link is never one. */
   inboxOwner?: boolean;
@@ -97,10 +97,10 @@ export function AskOwnerLink({
   if (issue !== undefined) {
     const { key, title } = issue;
     const link = (
+      <Tooltip content={fitStrip ? `${key} ${title}` : undefined}>
       <Link
-        className={`flex ${minWidth} items-baseline gap-2 text-sm ${linkText} ${linkHoverText} ${className}`}
+        className={`flex ${minWidth} items-baseline gap-2 type-body ${linkText} ${linkHoverText} ${className}`}
         data-inbox-owner={marker}
-        title={fitStrip ? `${key} ${title}` : undefined}
         to={buildIssuePath(
           askId === undefined ? { key, kind: "issue" } : { id: askId, key, kind: "ask" }
         )}
@@ -122,6 +122,7 @@ export function AskOwnerLink({
           </>
         )}
       </Link>
+      </Tooltip>
     );
     // A key of five characters or fewer ("TSK-4") is its own floor: "TSK…" would free about
     // 3 px and drop the number that names the item.
@@ -134,10 +135,10 @@ export function AskOwnerLink({
   const { name, project, slug } = document;
   const label = `${project} · ${name}`;
   const link = (
+    <Tooltip content={fitStrip ? label : undefined}>
     <Link
-      className={`${minWidth}${!fitStrip && sizedByKey ? " w-0" : ""} truncate text-sm font-semibold ${linkText} ${linkHoverText} ${className}`}
+      className={`${minWidth}${!fitStrip && sizedByKey ? " w-0" : ""} truncate type-body font-semibold ${linkText} ${linkHoverText} ${className}`}
       data-inbox-owner={marker}
-      title={fitStrip ? label : undefined}
       to={buildProjectPath({
         item: askId === undefined ? undefined : { id: askId, kind: "ask" },
         kind: "document",
@@ -149,6 +150,7 @@ export function AskOwnerLink({
     >
       <TruncatedText elementTiming={elementTiming}>{label}</TruncatedText>
     </Link>
+    </Tooltip>
   );
   return fitStrip ? <StripTitle floor={stripPrefix(label)}>{link}</StripTitle> : link;
 }
@@ -181,16 +183,17 @@ export function InboxOwnerLink({
     const label = "Document ask";
     return fitStrip ? (
       <StripTitle floor={stripPrefix(label)} weight="font-normal">
-        <TruncatedText
-          className={`${stripTitleWidth} text-sm ${textMutedOnCanvas}`}
-          elementTiming={elementTiming}
-          title={label}
-        >
-          {label}
-        </TruncatedText>
+        <Tooltip content={label}>
+          <span
+            className={`${stripTitleWidth} truncate type-body ${textMutedOnCanvas}`}
+            {...{ elementtiming: elementTiming }}
+          >
+            {label}
+          </span>
+        </Tooltip>
       </StripTitle>
     ) : (
-      <p className={`truncate text-sm ${textMutedOnCanvas}`} {...{ elementtiming: elementTiming }}>
+      <p className={`truncate type-body ${textMutedOnCanvas}`} {...{ elementtiming: elementTiming }}>
         {label}
       </p>
     );
@@ -230,11 +233,13 @@ export function ThreadOwnerLine({
 }): ReactNode {
   const row = inboxThreadRow(thread);
   if (row.kind === "agent") {
-    // The host's classes may cut the name short, so its whole text rides in the title.
+    // The host may cut the name short; its tooltip retains the whole session name.
     return (
-      <span className={className} title={row.session.name} {...{ elementtiming: elementTiming }}>
-        {row.session.name}
-      </span>
+      <Tooltip content={row.session.name}>
+        <span className={className} {...{ elementtiming: elementTiming }}>
+          {row.session.name}
+        </span>
+      </Tooltip>
     );
   }
   const owner = threadOwner(thread);

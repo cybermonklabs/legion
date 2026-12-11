@@ -87,8 +87,8 @@ test("the answerer can change an answer and sees both answers immediately", asyn
 
   try {
     await user.click(await view.findByRole("button", { name: "Change answer" }));
-    const ship = (await view.findByRole("radio", { name: "Ship" })) as HTMLInputElement;
-    expect(ship.checked).toBe(true);
+    const ship = await view.findByRole("radio", { name: "Ship" });
+    expect(ship).toBeChecked();
     expect(ship).toHaveFocus();
     expect((view.getByLabelText("Your answer") as HTMLTextAreaElement).value).toBe("First note");
     await user.click(view.getByRole("radio", { name: "Hold" }));
@@ -456,8 +456,8 @@ test("mode change opens the seeded form only when the viewer can change the answ
     expect(await editable.view.findByRole("button", { name: "Save answer" })).toBeTruthy();
     expect(editable.view.queryByText(/Answered by/)).not.toBeInTheDocument();
     // "Ship" is a Markdown label (`MarkdownBody`), unnamed until the lazy Markdown engine loads.
-    const ship = (await editable.view.findByRole("radio", { name: "Ship" })) as HTMLInputElement;
-    expect(ship.checked).toBe(true);
+    const ship = await editable.view.findByRole("radio", { name: "Ship" });
+    expect(ship).toBeChecked();
   } finally {
     editable.view.unmount();
   }
@@ -711,7 +711,10 @@ for (const variant of ["full", "compact"] as const) {
       expect(line.textContent).toBe("Approved at version 11 on 2026-10-05 by alice");
       const time = line.querySelector("time");
       expect(time?.getAttribute("datetime")).toBe("2026-10-05T14:30:00Z");
-      expect(time?.getAttribute("title")).toBe("2026-10-05T14:30:00Z");
+      if (time) await user.hover(time);
+      expect(await within(document.body).findByRole("tooltip")).toHaveTextContent(
+        "2026-10-05T14:30:00Z"
+      );
       expect(card.getByText("Approve spec.md (version 12)?")).toBeTruthy();
       expect(card.queryByTestId("change-view")).not.toBeInTheDocument();
       expect(getArtifactVersion).not.toHaveBeenCalled();

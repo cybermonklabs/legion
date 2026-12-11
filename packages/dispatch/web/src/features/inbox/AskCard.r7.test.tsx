@@ -438,7 +438,9 @@ test("a failed rewrite reads Rewrite failed, its reason only in the tooltip, and
   const { view } = renderCard(keyedCard(ask));
   try {
     const badge = await card().findByRole("button", { name: "Rewrite failed" });
-    expect(badge).toHaveAttribute("title", `${reason} Try again (r)`);
+    await user.hover(badge);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(`${reason} Try again (r)`);
+    await user.unhover(badge);
     expect(view.container.textContent).not.toContain(reason);
 
     act(() => card().getByRole("radio", { name: /^Ship/ }).focus());

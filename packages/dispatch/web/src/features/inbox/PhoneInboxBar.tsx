@@ -1,5 +1,7 @@
+import { Button } from "@legion/design";
 import { badged } from "@legion/design/components/bar-look";
 import type { PhoneRowParts } from "@legion/design/components/ControlRow";
+import { SearchBox, type SearchBoxProps } from "@legion/design/components/SearchBox";
 import { type ReactNode, useRef } from "react";
 import { flushSync } from "react-dom";
 import { ShellNavigationButton } from "../shell/shell-navigation";
@@ -16,8 +18,8 @@ import { useDrawnInboxCount } from "./useInboxCount";
  * back and gives the focus back to Inbox search. Whether the box is open is the Inbox's
  * (`searching`): its `f` opens it too.
  *
- * The bar is the Inbox's control row's head on a phone (`ControlRow`'s `phone`): the row hands it
- * its search box (`searchBox`) and the props of Inbox options (`options`), which opens the row's
+ * The bar is the Inbox control row's phone head. Typed `searchProps` configure its SearchBox,
+ * and `options` opens the row's
  * panel over the list - Answered by you, the Inbox section switch, Filter, Mark all read and
  * View. Its badge counts the narrowings even when the panel is closed.
  *
@@ -31,7 +33,7 @@ export function PhoneInboxBar({
   onCloseSearch,
   onOpenSearch,
   options,
-  searchBox,
+  searchProps,
   searching,
 }: {
   /** The control row's main action, drawn last. */
@@ -44,7 +46,7 @@ export function PhoneInboxBar({
   onOpenSearch: () => void;
   /** What Inbox options carries: the control row's way to open and shut its panel. */
   options: PhoneRowParts["options"];
-  searchBox: ReactNode;
+  searchProps: SearchBoxProps;
   searching: boolean;
 }): ReactNode {
   const searchButton = useRef<HTMLButtonElement>(null);
@@ -52,11 +54,11 @@ export function PhoneInboxBar({
   const count = inbox.count ?? 0;
   return (
     <header className="flex h-11 min-w-0 items-center gap-1" data-inbox-phone-bar="">
-      <ShellNavigationButton className={`-ml-2.5 ${phoneControl}`} />
+      <ShellNavigationButton className={`-ml-2 ${phoneControl}`} />
       {searching ? (
         <>
-          <div className="flex min-w-0 flex-1">{searchBox}</div>
-          <button
+          <div className="flex min-w-0 flex-1"><SearchBox {...searchProps} inBar /></div>
+          <Button variant="ghost"
             aria-label="Close search"
             className={phoneControl}
             onClick={() => {
@@ -66,19 +68,19 @@ export function PhoneInboxBar({
             type="button"
           >
             <PhoneShape shape="close" />
-          </button>
+          </Button>
         </>
       ) : (
         <>
           <h1
-            className="min-w-0 flex-1 truncate text-base font-semibold"
+            className="min-w-0 flex-1 truncate type-prose font-semibold"
             data-inbox-count-pending={inbox.pending || undefined}
           >
             Inbox
             {count === 0 ? null : " "}
             <InboxCountBadge count={count} />
           </h1>
-          <button
+          <Button variant="ghost"
             aria-label="Inbox search"
             className={phoneControl}
             onClick={onOpenSearch}
@@ -86,10 +88,10 @@ export function PhoneInboxBar({
             type="button"
           >
             <PhoneShape shape="search" />
-          </button>
+          </Button>
         </>
       )}
-      <button
+      <Button variant="ghost"
         {...options}
         aria-label="Inbox options"
         aria-description={
@@ -97,12 +99,12 @@ export function PhoneInboxBar({
             ? undefined
             : `${narrowingCount} active ${narrowingCount === 1 ? "filter" : "filters"}`
         }
-        className={main == null ? `-mr-2.5 ${phoneControl}` : phoneControl}
+        className={main == null ? `-mr-2 ${phoneControl}` : phoneControl}
         type="button"
       >
         {badged(<PhoneShape shape="options" />, narrowingCount)}
-      </button>
-      {main == null ? null : <span className="-mr-2.5 flex shrink-0">{main}</span>}
+      </Button>
+      {main == null ? null : <span className="-mr-2 flex shrink-0">{main}</span>}
     </header>
   );
 }

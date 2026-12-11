@@ -1,7 +1,8 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { onFakeClock, settle, tick } from "@legion/design/testing/fake-clock";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -83,6 +84,13 @@ function renderPopover({
   );
 }
 
+/** Base UI places the popup's parent, using either a translation or explicit coordinates. */
+function placement(dialog: HTMLElement): string[] {
+  const style = dialog.parentElement?.style;
+  const translation = style?.transform.match(/translate(?:3d)?\(([-.\d]+)px,\s*([-.\d]+)px/);
+  return translation ? [`${translation[1]}px`, `${translation[2]}px`] : [style?.left ?? "", style?.top ?? ""];
+}
+
 test("an ask or read-view error names d as the key to try again", async () => {
   restores.push(
     spyOn(api, "defineWords").mockRejectedValue(
@@ -127,9 +135,8 @@ test("a scroll of the page moves the popover with the words while they are in vi
   renderPopover({ onClose, range });
   const dialog = await screen.findByRole("dialog", { name: "What “lease” means" });
   expect(await within(dialog).findByText("A timed claim on a shard.")).toBeTruthy();
-  const placed = () => [dialog.style.left, dialog.style.top];
-  // On the column's left edge, 6 px under the words.
-  expect(placed()).toEqual(["16px", "66px"]);
+  // On the column's left edge, one sheet spacing step (8 px) below the words.
+  await waitFor(() => expect(placement(dialog)).toEqual(["16px", "68px"]));
 
   // The page scrolls by itself, and the words stay in view: the popover follows them.
   words = new DOMRect(200, 300, 80, 20);
@@ -137,7 +144,7 @@ test("a scroll of the page moves the popover with the words while they are in vi
     window.dispatchEvent(new Event("scroll"));
   });
   expect(screen.getByRole("dialog", { name: "What “lease” means" })).toBe(dialog);
-  expect(placed()).toEqual(["200px", "326px"]);
+  await waitFor(() => expect(placement(dialog)).toEqual(["200px", "328px"]));
   expect(onClose).not.toHaveBeenCalled();
 
   // A scroll that takes the words above the window closes it.
@@ -232,7 +239,8 @@ test("a reopened popover joins the same running Define without sending another r
       });
       const dialog = screen.getByRole("dialog", { name: "What “lease” means" });
       expect(within(dialog).getByText("A timed claim on a shard.")).toBeTruthy();
-      expect([dialog.style.left, dialog.style.top]).toEqual(["200px", "326px"]);
+      await tick(0);
+      expect(placement(dialog)).toEqual(["200px", "328px"]);
       expect(send).toHaveBeenCalledTimes(1);
     } finally {
       reopened.unmount();
@@ -363,3 +371,47 @@ test("an unanswered Define shows its timeout reason in the popover at 145 second
     }
   });
 });
+
+test("opening Define keeps the text selection and the focus where the reader left them", async () => {
+  restores.push(spyOn(api, "defineWords").mockResolvedValue(definitionOf("lease", "A timed claim.")));
+  const origin = render(<><button type="button">Selection origin</button><p>lease</p></>);
+  const control = origin.getByRole("button", { name: "Selection origin" });
+  const range = document.createRange();
+  range.selectNodeContents(origin.getByText("lease"));
+  act(() => {
+    control.focus();
+    window.getSelection()?.removeAllRanges();
+    window.getSelection()?.addRange(range);
+  });
+  const view = renderPopover({ range });
+  try {
+    await screen.findByText("A timed claim.");
+    expect(control).toHaveFocus();
+    expect(window.getSelection()?.toString()).toBe("lease");
+  } finally {
+    view.unmount();
+    origin.unmount();
+  }
+});
+
+for (const dismissal of ["Escape", "outside press"] as const) {
+  test(`Define dismisses on ${dismissal} without taking focus`, async () => {
+    restores.push(spyOn(api, "defineWords").mockResolvedValue(definitionOf("lease", "A timed claim.")));
+    const user = userEvent.setup();
+    const outside = render(<button type="button">Outside Define</button>);
+    const control = outside.getByRole("button", { name: "Outside Define" });
+    act(() => control.focus());
+    const onClose = mock(() => {});
+    const view = renderPopover({ onClose });
+    try {
+      await screen.findByText("A timed claim.");
+      if (dismissal === "Escape") await user.keyboard("{Escape}");
+      else await user.pointer({ target: control, keys: "[MouseLeft>]" });
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(control).toHaveFocus();
+    } finally {
+      view.unmount();
+      outside.unmount();
+    }
+  });
+}

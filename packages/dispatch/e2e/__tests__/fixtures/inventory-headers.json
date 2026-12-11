@@ -51,7 +51,15 @@
         "file": "features/ask-body/AskHeader.tsx"
       }
     },
-    { "component": "AskCard", "file": "features/inbox/AskCard.tsx", "classification": "card" },
+    {
+      "component": "AskCard",
+      "file": "features/inbox/AskCard.tsx",
+      "classification": "card",
+      "replacedBy": {
+        "component": "DrawnAskHeader",
+        "file": "features/ask-body/AskHeader.tsx"
+      }
+    },
     {
       "component": "AskBody",
       "file": "features/ask-body/AskBody.tsx",

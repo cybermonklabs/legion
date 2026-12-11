@@ -1,3 +1,4 @@
+import { Tooltip } from "@legion/design";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import { textPrimaryOnCanvas } from "@legion/design/theme/shell-classes";
 import type { MouseEvent, ReactNode } from "react";
@@ -122,35 +123,36 @@ export function ThreadTitle({
         tree={thread.subject_tree}
       />
     ) : (
-      <span className="inline min-w-0 truncate italic" data-post-deleted="" title={deletedWords}>
+      <span className="inline min-w-0 truncate italic" data-post-deleted="">
         {deletedWords}
       </span>
     );
   return (
     <>
       {href === undefined ? (
-        <span className={text} title={deletedWords}>
-          {line}
-        </span>
+        <Tooltip content={deletedWords}>
+          <span className={text}>{line}</span>
+        </Tooltip>
       ) : (
         // The title is the link the row's `o` follows, so a reference in the subject reads as a
         // link inside it and is none. The link keeps the row's own classes, the weight that
         // says the thread is unread among them, as it did when it drew the words itself.
         <ReferenceHostIs host="control">
+          <Tooltip content={deletedWords}>
           <a
             className={text}
             data-inbox-owner=""
             href={href}
             onClick={openInPlace}
-            title={deletedWords}
           >
             {line}
           </a>
+          </Tooltip>
         </ReferenceHostIs>
       )}
       <EditedMark
         at={thread.edited_at}
-        className={`shrink-0 text-xs ${textMutedOnCanvas}`}
+        className={`shrink-0 type-meta ${textMutedOnCanvas}`}
         deleted={deleted}
       />
       {thread.unread ? (

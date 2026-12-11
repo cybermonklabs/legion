@@ -1,6 +1,6 @@
+import { Button, Tooltip } from "@legion/design";
 import { pressOfWrite, type WritePress } from "@legion/design/components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "@legion/design/components/held-press";
-import { useTooltips } from "@legion/design/components/surface";
 import { textMutedOnSurface } from "@legion/design/theme/shell-classes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useState } from "react";
@@ -284,9 +284,7 @@ export function AskRecipients({
   });
   const subscriberRows = subscribersQuery.data ?? EMPTY_SUBSCRIBERS;
   const text = useAgentText();
-  // Inside `NoTooltips` no row sets a `title`: a session's id and a wide subscription's reason
-  // are tooltips, which that surface draws none of.
-  const tooltips = useTooltips();
+  // Foundation tooltips honour the surface's tooltip policy.
   const { count, issueRows, routeSession, subscribers, unknownRoute } = reachRows({
     claimant,
     followers,
@@ -400,17 +398,17 @@ export function AskRecipients({
 
   return (
     <section aria-label="Recipients">
-      <h3 className={`text-xs font-semibold tracking-wide uppercase ${textMutedOnSurface}`}>
+      <h3 className={`type-meta font-semibold tracking-wide uppercase ${textMutedOnSurface}`}>
         {counted ? reachLabel({ count, unknownRoute }) : "Recipients"}
       </h3>
       {followers.length === 0 ? null : (
         <ul aria-label="Followers" className="mt-2 flex flex-wrap gap-2">
           {followers.map((follower) => (
             <li className={sessionChipClassName} key={follower.session_id}>
-              <span title={tooltips ? follower.session_id : undefined}>
-                <AgentName sessionId={follower.session_id} storedTitle={undefined} />
-              </span>
-              <button
+              <Tooltip content={follower.session_id}>
+                <span><AgentName sessionId={follower.session_id} storedTitle={undefined} /></span>
+              </Tooltip>
+              <Button variant="ghost"
                 className={sessionRemoveButtonClassName}
                 {...heldPress(unfollowHeld, () =>
                   setConfirming({ kind: "follower", sessionId: follower.session_id })
@@ -418,7 +416,7 @@ export function AskRecipients({
                 type="button"
               >
                 Unfollow
-              </button>
+              </Button>
             </li>
           ))}
         </ul>
@@ -428,13 +426,13 @@ export function AskRecipients({
           {issueRows.map((row) => (
             <li className={sessionChipClassName} key={`${row.via}:${row.id}`}>
               {row.reaches ? (
-                <span title={tooltips ? row.id : undefined}>
-                  <AgentName sessionId={row.id} storedTitle={undefined} />
-                </span>
+                <Tooltip content={row.id}>
+                  <span><AgentName sessionId={row.id} storedTitle={undefined} /></span>
+                </Tooltip>
               ) : (
-                <span title={tooltips ? row.id : undefined}>{row.id}</span>
+                <Tooltip content={row.id}><span>{row.id}</span></Tooltip>
               )}
-              <span className="text-xs italic">{row.via}</span>
+              <span className="type-meta italic">{row.via}</span>
               {row.reachUnknown ? (
                 <RouteReachUnknownMarker />
               ) : row.reaches ? null : (
@@ -453,18 +451,18 @@ export function AskRecipients({
       )}
       {subscribers.length === 0 ? null : (
         <>
-          <p className={`mt-1.5 text-xs italic ${textMutedOnSurface}`}>{viaLabel}</p>
+          <p className={`mt-2 type-meta italic ${textMutedOnSurface}`}>{viaLabel}</p>
           <ul
             aria-label={`Via ${subscription?.noun} subscription`}
             className="mt-1 flex flex-wrap gap-2"
           >
             {subscribers.map((subscriber) => (
               <li className={sessionChipClassName} key={subscriber.session_id}>
-                <span title={tooltips ? subscriber.session_id : undefined}>
-                  <AgentName sessionId={subscriber.session_id} storedTitle={subscriber.title} />
-                </span>
+                <Tooltip content={subscriber.session_id}>
+                  <span><AgentName sessionId={subscriber.session_id} storedTitle={subscriber.title} /></span>
+                </Tooltip>
                 {subscriber.removable ? (
-                  <button
+                  <Button variant="ghost"
                     className={sessionRemoveButtonClassName}
                     {...heldPress(unsubscribeHeld, () =>
                       setConfirming({ kind: "subscriber", sessionId: subscriber.session_id })
@@ -472,18 +470,13 @@ export function AskRecipients({
                     type="button"
                   >
                     Unsubscribe
-                  </button>
+                  </Button>
                 ) : (
-                  <span
-                    className="text-xs italic"
-                    title={
-                      tooltips
-                        ? `Subscribed only via ${subscriber.via}, which also covers other issues and documents — cannot unsubscribe just this one`
-                        : undefined
-                    }
-                  >
+                  <Tooltip content={`Subscribed only via ${subscriber.via}, which also covers other issues and documents — cannot unsubscribe just this one`}>
+                  <span className="type-meta italic">
                     via {subscriber.via}
                   </span>
+                  </Tooltip>
                 )}
               </li>
             ))}

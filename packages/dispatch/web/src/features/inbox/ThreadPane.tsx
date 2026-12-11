@@ -35,7 +35,7 @@ function ThreadSubject({ thread }: { thread: MyReplyRow }): ReactNode {
   const deleted = postDeletion(thread);
   return (
     <h2
-      className={`flex min-w-0 items-baseline gap-1 text-sm font-semibold ${textPrimaryOnCanvas}`}
+      className={`flex min-w-0 items-baseline gap-1 type-body font-semibold ${textPrimaryOnCanvas}`}
       data-inbox-thread-subject=""
     >
       <PostPreview
@@ -81,7 +81,7 @@ function ThreadBodyContent({
     <div data-inbox-pane-body={body} data-inbox-pane-fallback={fallback ? "" : undefined}>
       <ThreadSubject thread={thread} />
       {textChanged ? (
-        <p className={`mt-2 text-xs font-medium ${inlineWarningText}`}>{CHANGED_TEXT_SENTENCE}</p>
+        <p className={`mt-2 type-meta font-medium ${inlineWarningText}`}>{CHANGED_TEXT_SENTENCE}</p>
       ) : null}
       <ThreadBody openAtFirstUnread quote={quote} thread={thread} />
     </div>
@@ -93,7 +93,8 @@ function ThreadBodyContent({
  *  could not open, which shows the quote the thread is anchored to in place of it. */
 function ThreadBodyPane(pane: ThreadBodyProps): ReactNode {
   return (
-    <PaneFrame head={<ThreadPaneHead thread={pane.thread} />} label="Selected thread">
+    <PaneFrame label="Selected thread">
+      <ThreadPaneHead thread={pane.thread} />
       <ThreadBodyContent {...pane} />
     </PaneFrame>
   );
@@ -139,11 +140,16 @@ function ThreadDocumentBody({
       anchoredThread={anchoredThread}
       artifactId={artifactId}
       blockId={blockId}
-      fallback={<ThreadBodyContent body={body} fallback quote thread={thread} />}
-      // The open-page link lands at the section only where the row's own page is the document's:
-      // an issue comment's page is the comment's, whose `#b-` would name a block of its body.
-      head={(document) => (
+      issueKey={issueKey}
+      item={thread.thread_id}
+      label="Selected thread"
+      loadingName={loadingName}
+      paneBody={body}
+    >
+      {(document) => [
+        // Only the document's own page may take its section fragment, never an issue comment.
         <ThreadPaneHead
+          key="head"
           questionDocument={document.showsDocument ? questionDocument : undefined}
           sectionBlockId={
             thread.kind === "comment" && thread.document === undefined
@@ -151,14 +157,10 @@ function ThreadDocumentBody({
               : document.sectionBlockId
           }
           thread={thread}
-        />
-      )}
-      issueKey={issueKey}
-      item={thread.thread_id}
-      label="Selected thread"
-      loadingName={loadingName}
-      paneBody={body}
-    />
+        />,
+        <ThreadBodyContent body={body} fallback key="fallback" quote thread={thread} />,
+      ]}
+    </DocumentPane>
   );
 }
 

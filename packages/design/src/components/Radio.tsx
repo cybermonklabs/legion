@@ -31,6 +31,12 @@ export function Radio<Value = string>({
         id={controlId}
         aria-labelledby={[labelledBy, labelId].filter(Boolean).join(" ")}
         className={[RADIO_RING_CLASS, className].filter(Boolean).join(" ")}
+        onKeyDown={(event) => {
+          if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+            event.preventBaseUIHandler();
+          }
+          props.onKeyDown?.(event);
+        }}
       >
         <BaseRadio.Indicator className="inline-flex items-center justify-center">
           <svg aria-hidden="true" viewBox="0 0 16 16" className="size-3" fill="currentColor">

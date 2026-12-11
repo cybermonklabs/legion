@@ -1,9 +1,6 @@
+import { CardHeader } from "@legion/design";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
-import {
-  linkHoverText,
-  linkText,
-  secondaryButtonCompact,
-} from "@legion/design/theme/shell-classes";
+import { linkHoverText, linkText } from "@legion/design/theme/shell-classes";
 import { createContext, type ReactNode, useContext } from "react";
 import { Link } from "react-router-dom";
 import type {
@@ -13,6 +10,7 @@ import type {
   InboxRow,
   MyReplyRow,
 } from "../../api/types";
+import { askStatusValue } from "../../components/form-adapters";
 import { approvalPillClassName } from "../../components/approval-pill";
 import { issueProject } from "../../lib/issue-key";
 import { EarlierApproval } from "../ask-body/EarlierApproval";
@@ -24,6 +22,8 @@ import { blockFragment } from "../refs/block-reference";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath } from "../refs/page-routes";
 import { buildReferencePath, documentRoute, itemRoute } from "../refs/routes";
+import { relativeTimeLabel } from "../refs/relative-time";
+import { useRelativeTimeTick } from "../refs/Timestamp";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import {
   ApprovalRequestReview,
@@ -45,11 +45,11 @@ import { useControlName } from "./useControlName";
 /** One line per step, unless the gate is absent. A review chip replaces its document's pill. */
 function ApprovalLines({
   gate,
-  review,
+  children,
   reviewDocument,
 }: {
   gate: readonly ApprovalGateLine[] | undefined;
-  review?: ReactNode;
+  children?: ReactNode;
   reviewDocument?: string | undefined;
 }): ReactNode {
   if (gate === undefined || gate.length === 0) return null;
@@ -69,10 +69,10 @@ function ApprovalLines({
             key={line.step ?? "primary"}
           >
             {step === undefined ? null : (
-              <span className={`text-xs font-medium ${textMutedOnCanvas}`}>{step}</span>
+              <span className={`type-meta font-medium ${textMutedOnCanvas}`}>{step}</span>
             )}
             {reviewDocument === line.artifact_id ? (
-              review
+              children
             ) : (
               <span
                 className={approvalPillClassName(state)}
@@ -268,12 +268,25 @@ export function ReadingPaneHead({
 
   return (
     <PaneHead>
+      <CardHeader
+        status={{ record: askStatusValue(ask.state) }}
+        actions={[
+          ...(onSkipToAnswer === undefined ? [] : [{
+            kind: "button" as const, id: "skip-to-answer", label: "Skip to the answer",
+            onPress: () => { onSkipToAnswer(); slots?.closeMenu(); },
+          }]),
+          ...(onNextChange === undefined ? [] : [{
+            kind: "button" as const, id: "next-change", label: "Next change",
+            onPress: () => { onNextChange(); slots?.closeMenu(); },
+          }]),
+        ]}
+      />
       {/* The owner's text is the Inbox's first-screen target in the pane (`FIRST_SCREEN_TARGETS`):
           below 1280 px the reading view hides the list, whose rows' ages are that target. On a
           phone this head stands in the hidden More panel, and the strip's title is the target. */}
       <InboxOwnerLink ask={ask} elementTiming="inbox-content" rowOwner />
       {page === undefined ? null : (
-        <Link className={`text-sm ${linkText} ${linkHoverText}`} to={page}>
+        <Link className={`type-body ${linkText} ${linkHoverText}`} to={page}>
           Open page
         </Link>
       )}
@@ -294,30 +307,6 @@ export function ReadingPaneHead({
         snoozedUntil={isSnoozed(ask) ? ask.snoozed_until : null}
       />
       {reference === undefined ? null : <CopyRefButton route={reference} />}
-      {onSkipToAnswer === undefined ? null : (
-        <button
-          className={secondaryButtonCompact}
-          onClick={() => {
-            onSkipToAnswer();
-            slots?.closeMenu();
-          }}
-          type="button"
-        >
-          Skip to the answer
-        </button>
-      )}
-      {onNextChange === undefined ? null : (
-        <button
-          className={secondaryButtonCompact}
-          onClick={() => {
-            onNextChange();
-            slots?.closeMenu();
-          }}
-          type="button"
-        >
-          Next change
-        </button>
-      )}
       {lead === undefined ? null : (
         <ApprovalRequestReview
           artifact={lead}
@@ -327,7 +316,7 @@ export function ReadingPaneHead({
         />
       )}
       {reviewDocument === undefined ? leadChip : null}
-      <ApprovalLines gate={gate} review={leadChip} reviewDocument={reviewDocument} />
+      <ApprovalLines gate={gate} reviewDocument={reviewDocument}>{leadChip}</ApprovalLines>
       {lead !== undefined && approval !== undefined && allApproved ? (
         <EarlierApproval approval={approval} />
       ) : null}
@@ -371,6 +360,8 @@ export function ThreadPaneHead({
   thread: MyReplyRow;
 }): ReactNode {
   const reference = threadReferenceRoute(thread);
+  useRelativeTimeTick();
+  const at = new Date(thread.reply.created_at);
   const page =
     questionDocument === undefined
       ? atBlock(thread.ref, sectionBlockId)
@@ -380,14 +371,17 @@ export function ThreadPaneHead({
         );
   return (
     <PaneHead>
+      <CardHeader
+        time={{ relative: relativeTimeLabel(at, Date.now()), full: at.toLocaleString(), dateTime: thread.reply.created_at }}
+      />
       {/* The Inbox's first-screen target in the pane, as `ReadingPaneHead`'s owner is. */}
       <ThreadOwnerLine
-        className={`min-w-0 truncate text-sm font-semibold ${textMutedOnCanvas}`}
+        className={`min-w-0 truncate type-body font-semibold ${textMutedOnCanvas}`}
         elementTiming="inbox-content"
         thread={thread}
       />
       <WorkspaceLink
-        className={`text-sm ${linkText} ${linkHoverText}`}
+        className={`type-body ${linkText} ${linkHoverText}`}
         data-inbox-owner=""
         to={page}
       >

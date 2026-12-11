@@ -15,6 +15,8 @@ const DialogContext = createContext<{
 
 export type DialogProps<Payload = unknown> = Omit<BaseDialog.Root.Props<Payload>, "modal"> & {
   modal?: boolean;
+  /** Interactive drawers own their keymap scope instead of masking it with another dialog scope. */
+  maskPageKeys?: boolean;
   restoreFocusTo?: () => HTMLElement | null | undefined;
 };
 
@@ -24,13 +26,14 @@ export function Dialog<Payload = unknown>({
   defaultOpen = false,
   onOpenChange,
   modal = true,
+  maskPageKeys = true,
   restoreFocusTo,
   ...props
 }: DialogProps<Payload>) {
   const [uncontrolledOpen, setOpen] = useState(defaultOpen);
   const open = controlledOpen ?? uncontrolledOpen;
   const finalFocus = useOverlayFinalFocus(open, restoreFocusTo);
-  useKeymapScope(open ? DIALOG_SCOPE : null);
+  useKeymapScope(open && maskPageKeys ? DIALOG_SCOPE : null);
   return (
     <DialogContext.Provider value={{ modal, finalFocus }}>
       <BaseDialog.Root
@@ -79,6 +82,8 @@ export type DialogPopupProps = Omit<BaseDialog.Popup.Props, "className" | "final
   irreversible?: boolean;
   cancelRef?: RefObject<HTMLElement | null>;
   placement?: DialogPlacement;
+  /** False for an interactive drawer whose own page bindings must work inside the popup. */
+  panelMarker?: boolean;
 };
 
 /** An irreversible action starts at Cancel; explicit initial-focus targets remain supported. */
@@ -89,6 +94,7 @@ export function DialogPopup({
   cancelRef,
   initialFocus,
   placement = "center",
+  panelMarker = true,
   ...props
 }: DialogPopupProps) {
   const { modal, finalFocus } = useContext(DialogContext);
@@ -98,7 +104,7 @@ export function DialogPopup({
       <BaseDialog.Popup
         aria-modal={modal ? "true" : undefined}
         {...props}
-        {...{ [PANEL_ATTRIBUTE]: "" }}
+        {...(panelMarker ? { [PANEL_ATTRIBUTE]: "" } : {})}
         initialFocus={irreversible ? (cancelRef ?? initialFocus) : initialFocus}
         finalFocus={finalFocus}
         className={[DIALOG_FRAME_CLASS, DIALOG_PLACEMENT_CLASS[placement], className]

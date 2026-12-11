@@ -1,3 +1,4 @@
+import { Button, Tooltip } from "@legion/design";
 import { linkHoverText, linkText } from "@legion/design/theme/shell-classes";
 import { hashKey } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useId, useRef, useState } from "react";
@@ -65,19 +66,20 @@ export function AskThreadDisclosure({
       thread.error instanceof Error ? thread.error.message : "Unable to load replies.";
     return (
       <QuoteRecoveryPlace pending={false} quiet={quietQuote} ref={recoveryPlace} region={region}>
-        <button
+        <Tooltip content={message}>
+        <Button variant="ghost"
           aria-expanded="false"
-          className={`mt-3 min-h-11 text-sm font-medium ${linkText} ${linkHoverText}`}
+          className={`mt-3 min-h-11 type-body font-medium ${linkText} ${linkHoverText}`}
           onClick={() => {
             retried();
             void thread.refetch();
           }}
           ref={retry}
-          title={message}
           type="button"
         >
           Replies unavailable — retry
-        </button>
+        </Button>
+        </Tooltip>
       </QuoteRecoveryPlace>
     );
   }
@@ -117,16 +119,16 @@ export function AskThreadDisclosure({
     )
   ) : (
     <>
-      <button
+      <Button variant="ghost"
         aria-controls={composerId}
         aria-expanded={composerOpen}
-        className={`mt-3 min-h-11 text-sm font-medium ${linkText} ${linkHoverText}`}
+        className={`mt-3 min-h-11 type-body font-medium ${linkText} ${linkHoverText}`}
         onClick={() => setComposerOpen((open) => !open)}
         ref={toggle}
         type="button"
       >
         Write a reply
-      </button>
+      </Button>
       {composerOpen ? (
         <div className="mt-2" id={composerId}>
           <AskReplyComposer

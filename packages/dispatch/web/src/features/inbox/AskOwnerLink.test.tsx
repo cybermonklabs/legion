@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { render } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { plannerAgentRow } from "../threads/replies-fixture";
@@ -9,11 +10,15 @@ import { issueAsk } from "./inbox-fixture";
 const LONG_TITLE =
   "The sandbox tree checkpoint fences and the node release that follows them on the cluster";
 
-// An owner that opens the owner's hover card shows its whole name there, so it carries no native
-// title: a title would draw a second tooltip over that card. An owner that opens no card - an
-// Agent row's session - carries its whole name as its title instead. The phone strip's owner
-// (`fitStrip`) is the one exception: it opens the card and also carries its whole key and title
-// as its title.
+// Owners with a reference hover card need no second tooltip. Phone-strip owners and session
+// names retain their full text in a foundation tooltip when the visible name is shortened.
+async function expectTooltip(trigger: HTMLElement, words: string): Promise<void> {
+  const user = userEvent.setup();
+  expect(trigger).not.toHaveAttribute("title");
+  await user.hover(trigger);
+  expect((await screen.findByRole("tooltip")).textContent).toBe(words);
+  await user.unhover(trigger);
+}
 
 test("an issue owner opens the issue's hover card, carries no title, and cuts only its title; the key stays whole", () => {
   const view = render(
@@ -36,7 +41,7 @@ test("an issue owner opens the issue's hover card, carries no title, and cuts on
   }
 });
 
-test("a phone strip's issue owner has hidden floor and minimum measures and keeps its whole name and title", () => {
+test("a phone strip's issue owner has hidden floor and minimum measures and keeps its whole name and tooltip", async () => {
   const key = "INFRAXYZ-1";
   const fullName = `${key} ${LONG_TITLE}`;
   const view = render(
@@ -47,7 +52,7 @@ test("a phone strip's issue owner has hidden floor and minimum measures and keep
   try {
     const link = view.getByRole("link", { name: fullName });
     expect(link.textContent).toBe(`${key}${LONG_TITLE}`);
-    expect(link.getAttribute("title")).toBe(fullName);
+    await expectTooltip(link, fullName);
     expect(link.parentElement?.querySelector(':scope > [data-strip-size="INF…"]')).toHaveAttribute(
       "aria-hidden",
       "true"
@@ -78,7 +83,7 @@ test("a phone strip keeps an opening emoji whole in both owner measures", () => 
   }
 });
 
-test("a short phone owner key measures its whole width and one-character minimum without adding text", () => {
+test("a short phone owner key measures its whole width and one-character minimum without adding text", async () => {
   const key = "TSK-4";
   const view = render(
     <MemoryRouter>
@@ -97,13 +102,13 @@ test("a short phone owner key measures its whole width and one-character minimum
     );
     expect(view.container.querySelector('[data-strip-size="TSK…"]')).toBeNull();
     expect(view.container.textContent).toBe(`${key}${LONG_TITLE}`);
-    expect(link).toHaveAttribute("title", `${key} ${LONG_TITLE}`);
+    await expectTooltip(link, `${key} ${LONG_TITLE}`);
   } finally {
     view.unmount();
   }
 });
 
-test("a phone strip's document owner measures its floor and minimum and keeps the whole label", () => {
+test("a phone strip's document owner measures its floor and minimum and keeps the whole label", async () => {
   const fullName = "CORE · Nightly ledger replay";
   const view = render(
     <MemoryRouter>
@@ -115,7 +120,7 @@ test("a phone strip's document owner measures its floor and minimum and keeps th
   );
   try {
     const link = view.getByRole("link", { name: fullName });
-    expect(link.getAttribute("title")).toBe(fullName);
+    await expectTooltip(link, fullName);
     expect(view.container.querySelector('[data-strip-size="COR…"]')).toHaveAttribute(
       "aria-hidden",
       "true"
@@ -129,7 +134,7 @@ test("a phone strip's document owner measures its floor and minimum and keeps th
   }
 });
 
-test("a phone strip with no owner measures the floor and minimum of Document ask", () => {
+test("a phone strip with no owner measures the floor and minimum of Document ask", async () => {
   const view = render(
     <InboxOwnerLink
       ask={issueAsk({ issue: undefined, issue_key: null })}
@@ -138,7 +143,7 @@ test("a phone strip with no owner measures the floor and minimum of Document ask
     />
   );
   try {
-    expect(view.getByText("Document ask").getAttribute("title")).toBe("Document ask");
+    await expectTooltip(view.getByText("Document ask"), "Document ask");
     expect(view.container.querySelector('[data-strip-size="Doc…"]')).toHaveAttribute(
       "aria-hidden",
       "true"
@@ -171,7 +176,7 @@ test("a document owner opens the document's hover card and carries no title", ()
   }
 });
 
-test("an Agent row's owner opens no hover card and carries its whole session name as a title", () => {
+test("an Agent row's owner opens no hover card and keeps its whole session name in a tooltip", async () => {
   const sessionName = "Reviewing PR #1489 production-check screen fixes at 390px";
   const view = render(
     <MemoryRouter>
@@ -183,7 +188,7 @@ test("an Agent row's owner opens no hover card and carries its whole session nam
   );
   try {
     const owner = view.getByText(sessionName);
-    expect(owner.getAttribute("title")).toBe(sessionName);
+    await expectTooltip(owner, sessionName);
     expect(owner.closest("[data-dispatch-ref]")).toBeNull();
   } finally {
     view.unmount();

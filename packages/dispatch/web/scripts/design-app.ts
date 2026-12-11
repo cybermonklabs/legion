@@ -77,13 +77,6 @@ export const designApp: DesignApp = {
       askStates
     ),
     header(
-      "AskCard",
-      "features/inbox/AskCard.tsx",
-      "card",
-      ["issue", "urgency", "kind", "who", "time", "status", "actions"],
-      askStates
-    ),
-    header(
       "AskBlockCard",
       "features/doc/AskBlockCard.tsx",
       "card",

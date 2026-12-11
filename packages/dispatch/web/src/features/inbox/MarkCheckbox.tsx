@@ -1,21 +1,11 @@
-import { checkboxAccent } from "@legion/design/theme/classes";
-import { type ReactNode, useId } from "react";
+import { Checkbox } from "@legion/design";
+import type { ReactNode } from "react";
 import type { MyReplyRow } from "../../api/types";
 import { type InboxListRow, rowId } from "./list-row";
 import { ThreadLine } from "./ThreadTitle";
 
-/** The row's own checkbox, the pointer's way to the mark `x` makes. Every row takes one: with
- *  rows marked the bulk bar offers **Snooze** for the asks among them and **Dismiss** for the
- *  threads. A shift-click takes the range from the anchor to this row (`onMark`'s `range`).
- *  An opened item draws none (`ReadingView`): `x` marks it there. On a short row
- *  (`pressSquare`), which opens on a press anywhere else, the bare box takes a press anywhere in
- *  a 44 px square around it: its label's padding reaches past the box only into the row's empty
- *  space - 20 px to the left of the row, the 8 px gap before the kind's icon, and 14 px above and
- *  below, where line two's inset and the gap between rows are - and negative margins of the same
- *  size give the padding back, so the label takes the box's 16 px in the row. It covers no other
- *  element and moves nothing. At 44 px tall it meets the floor `styles.css` sets for a checkbox's
- *  label below 1280 px where a pointer of the device is coarse. It is positioned, so its padding
- *  is hit above line two, and the box inside it above that. */
+/** The row's mark control. Shift-click selects from the range anchor to this row.
+ * A short row extends the box's hit area into its empty space without moving its neighbours. */
 export function MarkCheckbox({
   id,
   marked,
@@ -29,37 +19,24 @@ export function MarkCheckbox({
   onMark: (id: string, range: boolean) => void;
   pressSquare?: boolean;
 }): ReactNode {
-  const inputId = useId();
-  const box = (
-    <input
+  return (
+    <Checkbox
       aria-label={`Select ${name}`}
       checked={marked}
-      className={`size-4 shrink-0 ${checkboxAccent}`}
-      id={inputId}
-      // React fires a checkbox's change from the browser's click on it, so the event under it is
-      // that click, with its shift key: the pointer's, and the space bar's where the engine
-      // passes it (Chromium does, Firefox does not).
-      onChange={(event) =>
-        onMark(id, event.nativeEvent instanceof MouseEvent && event.nativeEvent.shiftKey)
+      data-inbox-mark=""
+      label={<span className="sr-only">{`Select ${name}`}</span>}
+      className={
+        pressSquare ? "relative before:absolute before:-inset-x-3 before:-inset-y-4" : undefined
       }
-      // On macOS, Safari and Firefox do not focus a checkbox the pointer clicks (MDN, "Clicking a
-      // <button>", the focus table), so the shift-press puts the focus on it here: the range's
-      // keys, the bar's return and the hold read the row that holds the focus. The press keeps
-      // its default action: the three engines the browser suite runs select no text from it.
+      onCheckedChange={(_checked, details) =>
+        onMark(id, details.event instanceof MouseEvent && details.event.shiftKey)
+      }
+      // Safari and Firefox do not always focus pointer-pressed controls. A range press must
+      // leave focus on this row for its keys and the selection bar's focus return.
       onPointerDown={(event) => {
         if (event.shiftKey) event.currentTarget.focus({ preventScroll: true });
       }}
-      type="checkbox"
     />
-  );
-  if (!pressSquare) return box;
-  return (
-    <label
-      className="relative -my-3.5 -mr-2 -ml-5 flex shrink-0 py-3.5 pr-2 pl-5"
-      htmlFor={inputId}
-    >
-      {box}
-    </label>
   );
 }
 

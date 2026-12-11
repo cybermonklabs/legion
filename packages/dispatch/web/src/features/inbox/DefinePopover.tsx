@@ -1,3 +1,4 @@
+import { Popover, PopoverPopup, SPACE_SCALE } from "@legion/design";
 import { boxInSight } from "@legion/design/components/focus-place";
 import { useTooltips } from "@legion/design/components/surface";
 import {
@@ -11,8 +12,7 @@ import {
 } from "@legion/design/theme/shell-classes";
 import { rangeBoxOutsideFolds } from "@legion/proof-editor/fold-anchor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import type { Definition } from "../../api/types";
@@ -61,7 +61,7 @@ const ON_PAGE = {
 const AGENT_POLL_MS = 1_000;
 const AGENT_WAIT_MS = 60_000;
 const WIDTH = 340;
-const GAP = 6;
+const GAP = SPACE_SCALE[2];
 /** A selection that starts this close to its column's left edge opens the popover on that edge,
  *  so no sliver of the text it covers shows to its left. */
 const SNAP = 120;
@@ -166,7 +166,7 @@ function DefinitionLink({ href, onFollow }: { href: string; onFollow: () => void
   );
 }
 
-const definitionLinkShape = "mt-1.5 mr-3 inline-block text-xs font-medium";
+const definitionLinkShape = "mt-2 mr-3 inline-block type-meta font-medium";
 
 function ReferenceDefinitionLink({
   route,
@@ -318,27 +318,13 @@ export function DefinePopover({
       current.left === left && current.top === top ? current : { left, top }
     );
   });
+  const anchor = useMemo(
+    () => ({ getBoundingClientRect: () => new DOMRect(position.left, position.top, 0, 0) }),
+    [position.left, position.top]
+  );
 
   const close = useRef(onClose);
   close.current = onClose;
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      close.current();
-    };
-    const onPointer = (event: PointerEvent) => {
-      if (event.target instanceof Node && panelRef.current?.contains(event.target)) return;
-      close.current();
-    };
-    document.addEventListener("keydown", onKey, true);
-    document.addEventListener("pointerdown", onPointer, true);
-    return () => {
-      document.removeEventListener("keydown", onKey, true);
-      document.removeEventListener("pointerdown", onPointer, true);
-    };
-  }, []);
   // A scroll outside the popover moves the words, the reader's scroll or one the page makes by
   // itself, as when an image above them loads or fails to: the popover follows them while the
   // reader can still see them.
@@ -354,7 +340,7 @@ export function DefinePopover({
   }, [range, rect]);
 
   const tooltips = useTooltips();
-  const prose = `text-[13px] leading-5 ${tooltips ? textSecondaryOnSurface : ON_PAGE.prose}`;
+  const prose = `type-prose ${tooltips ? textSecondaryOnSurface : ON_PAGE.prose}`;
   const failure =
     definition === undefined
       ? answer?.failure
@@ -362,18 +348,24 @@ export function DefinePopover({
         ? definition.failure
         : undefined;
   const defining = `Defining “${words}”…`;
-  return createPortal(
-    <div
+  return (
+    <Popover
+      open
+      restoreFocusTo={() => false}
+      onOpenChange={(next) => { if (!next) onClose(); }}
+    >
+    <PopoverPopup
       aria-label={`What “${words}” means`}
-      className={`fixed z-50 rounded-xl border p-3 shadow-lg ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.frame}`}
+      anchor={anchor}
+      align="start"
+      side="bottom"
+      sideOffset={0}
+      keepFocus
+      closeOnOutsidePointerDown
+      className={`rounded-card border p-3 shadow-lg ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.frame}`}
       data-define-popover=""
       ref={panelRef}
-      role="dialog"
-      style={{
-        left: position.left,
-        top: position.top,
-        width: Math.min(WIDTH, window.innerWidth - 32),
-      }}
+      style={{ width: Math.min(WIDTH, window.innerWidth - SPACE_SCALE[8]) }}
     >
       {definition === undefined ? (
         failure !== undefined ? (
@@ -381,13 +373,13 @@ export function DefinePopover({
             Dispatch could not define these words. Press {retryKey} to try again.
           </p>
         ) : (
-          <div aria-label={defining} className="space-y-1.5 py-0.5" role="status">
+          <div aria-label={defining} className="space-y-2 py-1" role="status">
             <p className={prose}>{defining}</p>
             <div
-              className={`h-3 w-full animate-pulse rounded ${tooltips ? skeletonBg : ON_PAGE.skeleton}`}
+              className={`h-3 w-full animate-pulse rounded-control ${tooltips ? skeletonBg : ON_PAGE.skeleton}`}
             />
             <div
-              className={`h-3 w-4/5 animate-pulse rounded ${tooltips ? skeletonBg : ON_PAGE.skeleton}`}
+              className={`h-3 w-4/5 animate-pulse rounded-control ${tooltips ? skeletonBg : ON_PAGE.skeleton}`}
             />
           </div>
         )
@@ -404,21 +396,21 @@ export function DefinePopover({
       )}
       {failure === undefined ? null : (
         <p
-          className={`mt-1 max-w-full text-xs [overflow-wrap:anywhere] ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
+          className={`mt-1 max-w-full type-meta [overflow-wrap:anywhere] ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
         >
           {failure}
         </p>
       )}
       {!agentShown || agent?.session === undefined ? null : (
         <div
-          className={`mt-2.5 border-t pt-2.5 ${tooltips ? borderDefault : ON_PAGE.agentRule}`}
+          className={`mt-3 border-t pt-3 ${tooltips ? borderDefault : ON_PAGE.agentRule}`}
           data-define-agent={agent.state}
         >
           {/* The agent's name is the one label: it tells its words from the record's. Inside
               `NoTooltips` it is the page's name of the session - An agent for one nothing names -
               and a value, which breaks anywhere beside its dot. */}
           <p
-            className={`flex items-center gap-1.5 text-xs font-medium ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
+            className={`flex items-center gap-2 type-meta font-medium ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
           >
             <span
               aria-hidden="true"
@@ -449,7 +441,7 @@ export function DefinePopover({
           )}
         </div>
       )}
-    </div>,
-    document.body
+    </PopoverPopup>
+    </Popover>
   );
 }

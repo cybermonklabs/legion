@@ -307,7 +307,7 @@ test("below 1280 px a short row's checkbox marks the row without opening it, and
     await user.keyboard("{Escape}");
     await screen.findByText("2 selected");
     for (const id of ["ask-a", "ask-b"]) {
-      expect((within(shortRow(id)).getByRole("checkbox") as HTMLInputElement).checked).toBe(true);
+      expect(within(shortRow(id)).getByRole("checkbox")).toBeChecked();
     }
   } finally {
     unmount();
@@ -343,10 +343,9 @@ test("below 1280 px with a row open and a row marked, Clear selection on the bar
       const view = await screen.findByTestId("inbox-reading-view");
       expect(view.getAttribute("data-inbox-reading-row")).toBe("ask-b");
       const mark = within(view).getByTestId("inbox-pane-scroller");
-      expect(
-        (within(shortRow("ask-b")).getByRole("checkbox", { hidden: true }) as HTMLInputElement)
-          .checked
-      ).toBe(marked === "ask-b");
+      const rowMark = within(shortRow("ask-b")).getByRole("checkbox", { hidden: true });
+      if (marked === "ask-b") expect(rowMark).toBeChecked();
+      else expect(rowMark).not.toBeChecked();
 
       await user.click(screen.getByRole("button", { name: "Clear selection" }));
       await waitFor(() =>
@@ -1571,11 +1570,7 @@ test("below 1280 px `1`-`9` and `y` on a focused ask row open it and act in its 
     await user.keyboard("2");
     const view = await screen.findByTestId("inbox-reading-view");
     expect(address()).toBe("/?item=ask-a");
-    await waitFor(() =>
-      expect((within(view).getByRole("radio", { name: "Hold" }) as HTMLInputElement).checked).toBe(
-        true
-      )
-    );
+    await waitFor(() => expect(within(view).getByRole("radio", { name: "Hold" })).toBeChecked());
 
     await user.click(within(view).getByRole("button", { name: "Back to the Inbox list" }));
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
@@ -1652,8 +1647,8 @@ test("below 1280 px a pick whose option draws after a live update took away the 
       documentRead.reject(new Error("DOCUMENT_UNLOADABLE"));
       await documentRead.promise.catch(() => undefined);
     });
-    const hold = (await within(view).findByRole("radio", { name: "Hold" })) as HTMLInputElement;
-    expect(hold.checked).toBe(false);
+    const hold = await within(view).findByRole("radio", { name: "Hold" });
+    expect(hold).not.toBeChecked();
     expect(document.activeElement).toBe(document.body);
   } finally {
     unmount();

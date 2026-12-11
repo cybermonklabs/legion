@@ -1,3 +1,4 @@
+import { Button } from "@legion/design";
 import { heldPress } from "@legion/design/components/held-press";
 import { linkHoverText, linkText } from "@legion/design/theme/shell-classes";
 import { createContext, type ReactNode, useContext } from "react";
@@ -79,10 +80,10 @@ export function DismissControl({
   return (
     <ThreadLine thread={thread}>
       {(line) => (
-        <button
+        <Button variant="ghost"
           aria-disabled={press["aria-disabled"]}
           aria-label={`${label}: ${line ?? ""}`}
-          className={`min-h-11 shrink-0 text-sm font-medium md:min-h-8 ${linkText} ${linkHoverText} ${
+          className={`min-h-11 shrink-0 type-body font-medium md:min-h-8 ${linkText} ${linkHoverText} ${
             shown
               ? ""
               : "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100 [@media(any-pointer:coarse)]:opacity-100"
@@ -94,7 +95,7 @@ export function DismissControl({
           type="button"
         >
           {live ? (restoring ? "Moving…" : "Dismissing…") : label}
-        </button>
+        </Button>
       )}
     </ThreadLine>
   );
