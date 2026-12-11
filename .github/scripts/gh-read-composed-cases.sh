@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Sourced by gh-read.test.sh for its cases of the composed form,
-# `gh_wait_reset retry_fetch "<what>" <bound> -- <command>`, and of the trace reader and attempt
-# bound that form's attempts run on. Each function below is one run of those cases; the harness
-# calls it where that run falls among its own cases, so every case runs in the harness's order.
+# Sourced by gh-read.test.sh for the composed form's answer, trace and wait cases,
+# `gh_wait_reset retry_fetch "<what>" <bound> -- <command>`, and the attempt bound its attempts run
+# on; gh-read-response-cases.sh holds that form's page and response cases. Each function below is
+# one run of these cases, called where that run falls among the harness's, so the order holds.
 # The harness owns work, its stand-in servers, drive helpers and test-lib.sh's counters, and
 # LADDER, ladder_slept, sleeps, bare_errors, composed and one_request, which drive and read the
 # composed form. These cases read the harness's status, out and err and leave fixture state for

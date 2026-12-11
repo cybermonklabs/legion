@@ -18,8 +18,8 @@
 # process GitHub's runner starts for each job and that process's child, the step's shell. A case
 # runs the helper in a bash under a stand-in Runner.Worker (bash under that name), so the job
 # starts when the case does. The last case reads the real one, on a GitHub runner only.
-# gh-read-composed-cases.sh holds the composed form's cases, one function a run, called in order.
-#
+# gh-read-composed-cases.sh holds the composed form's answer, trace and wait cases, one function
+# a run, called in order; gh-read-response-cases.sh holds its page and response cases.
 # Run from anywhere: .github/scripts/gh-read.test.sh
 # CI runs it in ci.yaml's test job.
 set -euo pipefail

@@ -2,6 +2,7 @@ name: Dispatch browser suite
 
 # why: .github/ci-notes/dispatch-browser.md#the-suite-its-two-lanes-and-the-budget-rule-every-job-follows
 # why: .github/ci-notes/dispatch-browser.md#the-third-lane-references
+# why: .github/ci-notes/dispatch-browser.md#the-setup-bun-and-workspace-install-steps-budgets
 on:
   workflow_call:
     # why: .github/ci-notes/ci-caches.md#the-remote-cache
