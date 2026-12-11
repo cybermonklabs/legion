@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -172,8 +174,57 @@ func TestConditionalEditAdmissionsOfADocumentWaitOnItsQueueLockThroughOneConnect
 		err     error
 	}
 	results := make(chan acquired, storm)
+	left := make(chan acquired, 1)
+	var wg sync.WaitGroup
+	var pendingStorm, pendingLeft int
+	var heldRelease func()
+	var cancelLeft context.CancelFunc
+	releaseHeld := func() {
+		release := heldRelease
+		heldRelease = nil
+		release()
+	}
+	testcleanup.Add(t, func() {
+		if cancelLeft != nil {
+			cancelLeft()
+		}
+		if heldRelease != nil {
+			releaseHeld()
+		}
+		cleanupCtx := testwait.Context(t)
+		for pendingStorm > 0 || pendingLeft > 0 {
+			stormResults, leftResults := results, left
+			if pendingStorm == 0 {
+				stormResults = nil
+			}
+			if pendingLeft == 0 {
+				leftResults = nil
+			}
+			select {
+			case result := <-stormResults:
+				pendingStorm--
+				heldRelease = result.release
+				if heldRelease != nil {
+					releaseHeld()
+				}
+			case result := <-leftResults:
+				pendingLeft--
+				heldRelease = result.release
+				if heldRelease != nil {
+					releaseHeld()
+				}
+			case <-cleanupCtx.Done():
+				t.Errorf("conditional admission cleanup could not drain all results: pendingStorm=%d, pendingLeft=%d. Outcome unknown: %v", pendingStorm, pendingLeft, cleanupCtx.Err())
+				return
+			}
+		}
+		testwait.Returns(t, "the conditional admission callers to return after all results were drained", wg.Wait)
+	})
 	for range storm {
+		pendingStorm++
+		wg.Add(1)
 		go func() {
+			defer wg.Done()
 			release, err := service.AcquireConditionalEdit(context.Background(), artifactID)
 			results <- acquired{release: release, err: err}
 		}()
@@ -199,15 +250,20 @@ func TestConditionalEditAdmissionsOfADocumentWaitOnItsQueueLockThroughOneConnect
 	}
 
 	leaving, leave := context.WithCancel(context.Background())
-	left := make(chan error, 1)
+	cancelLeft = leave
+	pendingLeft++
+	wg.Add(1)
 	go func() {
-		_, err := service.AcquireConditionalEdit(leaving, artifactID)
-		left <- err
+		defer wg.Done()
+		release, err := service.AcquireConditionalEdit(leaving, artifactID)
+		left <- acquired{release: release, err: err}
 	}()
 	leave()
 	select {
-	case err := <-left:
-		if !errors.Is(err, context.Canceled) {
+	case result := <-left:
+		pendingLeft--
+		heldRelease = result.release
+		if err := result.err; !errors.Is(err, context.Canceled) {
 			t.Fatalf("an admission whose context ended while it waited = %v, want its context's cancellation", err)
 		}
 	case <-time.After(roomWait(t)):
@@ -220,10 +276,12 @@ func TestConditionalEditAdmissionsOfADocumentWaitOnItsQueueLockThroughOneConnect
 	for range storm {
 		select {
 		case result := <-results:
+			pendingStorm--
+			heldRelease = result.release
 			if result.err != nil {
 				t.Fatalf("a conditional edit within the cap: %v", result.err)
 			}
-			result.release()
+			releaseHeld()
 		case <-time.After(roomWait(t)):
 			t.Fatal("an admission did not complete once the document's queue lock was released")
 		}
