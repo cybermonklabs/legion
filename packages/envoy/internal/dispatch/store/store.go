@@ -56,17 +56,20 @@ type Store struct {
 	// bounds the close of a connection the runner ends (closeBounded). Its IndexBuildTimeout is the
 	// lock_timeout each lock wait of a concurrent build or drop, and of the drop of a build's
 	// leftover, runs under. Its RetryBudget is what a run's timed-out attempts and pauses may spend.
-	// Its Deadline is the end that the bound on the restore of a concurrent build's or drop's
-	// session settings and the bounds of a holder's diagnosis take in place of their durations
-	// (pgmigrate.Locking.Deadline).
+	// Its Deadline gives the restore of a concurrent build's or drop's session settings and the
+	// bounds of a holder's diagnosis an end of their own (pgmigrate.Locking.Deadline). With zero,
+	// the restore after success runs on the caller's context, as the version record does, without
+	// a cleanup timer; every error covered by the restore's defer keeps its detached one-second
+	// bound. Every explicit nonzero Deadline keeps the restore detached after success or failure,
+	// ending at its configured moment or arming no timer for explicit none.
 	// Its Clock is the clock of the runner's pause between two attempts, of what the run's budget
 	// spends and of the attempt's cut, its lock watch, the bounds of a holder's diagnosis and the
-	// bound on the restore of a concurrent build's or drop's session settings, which pgmigrate reads
-	// from it itself (a nil Clock as clock.Real()), and of lockMigrations' pause between two tries
-	// of the advisory key, of the held time a search items fill batch answers (fillSearchItemsBatch)
-	// and of the issue_sessions fill's retry pause after a batch's nowait lock failed
-	// (fillIssueSessionsBatch), which clk reads from the same field; closeBounded's bound does not
-	// read it and runs on the time package. A Store Open returns runs the zero Locking, pgmigrate's
+	// detached restore, which pgmigrate reads from it itself (a nil Clock as clock.Real()), and of
+	// lockMigrations' pause between two tries of the advisory key, of the held time a search items
+	// fill batch answers (fillSearchItemsBatch) and of the issue_sessions fill's retry pause after
+	// a batch's nowait lock failed (fillIssueSessionsBatch), which clk reads from the same field.
+	// closeBounded's bound does not read it and runs on the time package.
+	// A Store Open returns runs the zero Locking, pgmigrate's
 	// production discipline: pgmigrate.LockTimeout, pgmigrate.IndexBuildLockTimeout, retries within
 	// pgmigrate.LockTimeoutRetryBudget and the real clock. Only a test sets it, to shorten or
 	// lengthen a bound, such as a concurrent build's or the retries' budget, and to run the runner's

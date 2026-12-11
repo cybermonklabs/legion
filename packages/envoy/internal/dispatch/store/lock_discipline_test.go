@@ -217,11 +217,13 @@ func awaitTheMigrationKeyFree(t *testing.T, store *Store) {
 // due at that moment: the lock watch's tick is a 25th of the watched wait's lock_timeout ahead
 // (200 ms for a migration's statements and 80 ms for the runner's first lock at production's
 // Timeout, 4 ms for each at shortLockTimeout, 12 s for a concurrent build at
-// pgmigrate.IndexBuildLockTimeout), the restore of a concurrent build's settings 1 s, the bounds of
-// a holder's diagnosis 5 s and 1 s, the pause between two attempts 2 s then 4 s; and each but the
-// last is armed while the runner holds the key, when this moves nothing. The one bound is
-// testwait's give-up, whose failure names what was armed on the fake at the last reading and
-// whether the key was held.
+// pgmigrate.IndexBuildLockTimeout), the detached restore after a failed concurrent build or drop
+// 1 s, the bounds of a holder's diagnosis 5 s and 1 s, the pause between two attempts 2 s then 4 s;
+// and each but the last is armed while the runner holds the key, when this moves nothing.
+// A successful restore with zero Deadline uses the caller's context without a cleanup timer.
+// An explicit nonzero Deadline instead keeps the restore detached at its configured moment, or
+// arms no timer for explicit none. The one bound is testwait's give-up, whose failure names what
+// was armed on the fake at the last reading and whether the key was held.
 func receiveMovingPastTheKeyPauses(t *testing.T, store *Store, fake *clocktest.Fake, what string, returned <-chan error) error {
 	t.Helper()
 	var answer error
@@ -266,14 +268,14 @@ type keyRunner struct {
 // the key the fake stays where it is: a try for the key would be refused then wherever it landed,
 // and the holder arms timers of its own on that clock while it holds the key - the lock watch's
 // tick, 200 ms off for a migration's statements at production's Timeout, which is the key's third
-// pause, and 80 ms off for the runner's first lock, and the bound on the restore of a concurrent
-// build's settings, 1 s, which is migrationLockMaxPause. A move past a tick only has the watch read
-// pg_locks; a move past the bound ends the restore's context while its statements run, and the
-// boot fails on it: moved so whatever held the key, each of 20 races of
-// TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock on the pod failed in a restore ("restore
-// session settings: timeout: context deadline exceeded", or the same of session_authorization or
-// role). A runner that takes the key between the reading of pg_locks and the move has armed no more
-// than its watch's first tick by then: the restore's bound is armed only once a build is over.
+// pause, and 80 ms off for the runner's first lock, and the detached restore after a failed
+// concurrent build or drop, 1 s, which is migrationLockMaxPause. A move past a tick only has the
+// watch read pg_locks; a move past the restore's bound ends its context while its statements may
+// still run, failing the boot. A successful restore with zero Deadline uses the caller's context
+// without a cleanup timer; an explicit nonzero Deadline keeps the restore detached at its
+// configured moment, or arms no timer for explicit none. A runner that takes the key between the
+// reading of pg_locks and the move has armed no more than its watch's first tick by then: the
+// restore's bound, where there is one, is armed only once the concurrent statement returns.
 // The one bound is testwait's give-up, whose failure names the runners that have not returned and
 // what was armed on the fake at the last reading.
 func receiveEveryRunnerMovingPastTheKeyPauses(t *testing.T, store *Store, fake *clocktest.Fake, what string, runners []keyRunner) {
