@@ -3678,14 +3678,6 @@ func (w *workflowRuntime) pollHoldReleaseWith(ctx context.Context, reader positi
 				"target", w.admission.Target(), "ack_floor", position.AckFloorStream)
 		}
 		hold, target := w.admission.Holds(), w.admission.Target()
-		// A position short of the target releases nothing, yet admission's release runs a whole pass
-		// on it (Admission.release). The ack floor moves at almost every tick while a backlog drains,
-		// so applying each such reading would run one pass after another for the whole hold and
-		// starve the consumer the hold waits for. Only a reached position is applied; the passes the
-		// line owes meanwhile run as every other fact's do.
-		if !position.Reached(target) {
-			continue
-		}
 		if haveLast && position == last && hold == lastHold {
 			continue
 		}
