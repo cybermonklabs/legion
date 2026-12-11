@@ -56,6 +56,17 @@ files the envoy-session-stall job runs with a bare `bun test <file>`, the files 
 they had before #4437, declaring it with `useRowGuard` when they use a shared wait.
 No row's own guard is shorter than a shared wait inside it. Each says why beside its number.
 
+Process and relay readiness, stream reads and gate-file observations use the shared deadline
+instead of a helper's own duration.
+The process-group child receives one absolute proof deadline derived from its parent's remaining
+row budget.
+The CI-results Bazel target loads the row-deadline preload too; rows that keep their native
+120000 ms or 180000 ms guards declare them with `useRowGuard`.
+`dispatch-job-result.test.ts` races its fake-clock observations against `realTimeDeadline`
+without advancing fake time.
+The two 2000 ms negative CI-log observations and the FIFO's independent writer/ticker race keep
+their existing observation windows.
+
 Bun reads the guard from the command line alone.
 `bunfig.toml` has no `[test] timeout` key, a preload that calls `jest.setTimeout` governs the first test file of a run only, and `BUN_TEST_TIMEOUT` is not read, each of the three measured on Bun 1.4.4.
 So a bare `bun test` here runs under Bun's 5,000 ms default and without the row-deadline preload: run the package's script.
