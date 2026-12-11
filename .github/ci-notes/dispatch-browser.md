@@ -772,13 +772,7 @@ Measured on 2026-12-11 on a native node of the build cluster, with the image's `
 target's flags, the real readiness script and the no-growth check before each stop: of 12
 SIGTERM stops, 5 took 10.0 to 10.2 s and logged "graceful stop gRPC", and 7 took 29.6 to
 29.8 s and logged nothing after "graceful stop cluster http server"; with one more connection
-held open that sent no request, 2 of 2 took 29.8 s; a SIGKILL took 0.1 s, 2 of 2. The wrapper
-allowed 25 s and counted the rest as a failed cleanup, so legs whose rows and check passed
-failed: two of 18 references legs of one native run, whose store logs end at "graceful stop
-cluster http server", and four more references runs of a repeat, which kept no test log.
-
-Main's shard job starts the same binary with the same flags in a step and never stops it: the
-job's container stop ends it, so no step of main waits for its graceful stop.
+held open that sent no request, 2 of 2 took 29.8 s; a SIGKILL took 0.1 s, 2 of 2.
 
 ## Why the store's readiness wait writes, reads and deletes an object
 
