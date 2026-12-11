@@ -17,18 +17,19 @@ const millis = (value: string) => Date.parse(value.includes('T') ? value : value
 
 export function account(issue: string, facts: Facts, now: Date) {
   const buckets: Record<Bucket,number | 'unknown'> = {slot_wait:0,ci_wait:0,idle_wake:0,agent_work:0,person_wait:0,handoff_wait:0,unknown:0};
+  const reworkByBucket:Record<Bucket,number | 'unknown'> = {slot_wait:0,ci_wait:0,idle_wake:0,agent_work:0,person_wait:0,handoff_wait:0,unknown:0};
   const agentClasses: Record<ToolClass,number | 'unknown'> = {local_test_build:0,remote_wait:0,credential_wait:0,git_merge:0,other:0};
   const unknownReasons: string[] = [];
-  if (facts.slots === null) { buckets.slot_wait = 'unknown'; unknownReasons.push('no slot source'); }
-  if (facts.heads === null) { buckets.ci_wait = 'unknown'; unknownReasons.push('checks not read'); }
+  if (facts.slots === null) { buckets.slot_wait = 'unknown'; reworkByBucket.slot_wait = 'unknown'; unknownReasons.push('no slot source'); }
+  if (facts.heads === null) { buckets.ci_wait = 'unknown'; reworkByBucket.ci_wait = 'unknown'; unknownReasons.push('checks not read'); }
   if (facts.prs === null) {
-    for (const key of Object.keys(buckets) as Bucket[]) buckets[key] = 'unknown';
+    for (const key of Object.keys(buckets) as Bucket[]) { buckets[key] = 'unknown'; reworkByBucket[key] = 'unknown'; }
     for (const key of Object.keys(agentClasses) as ToolClass[]) agentClasses[key] = 'unknown';
-    return {buckets,agentClasses,rework:0,reworkCauses:[],clock:'unknown' as const,unknownReasons:[...unknownReasons,facts.prsReason ?? 'pull requests not read (GitHub budget)']};
+    return {buckets,agentClasses,reworkByBucket,rework:'unknown' as const,reworkCauses:[],reworkOpen:[],clock:'unknown' as const,unknownReasons:[...unknownReasons,facts.prsReason ?? 'pull requests not read (GitHub budget)']};
   }
   const sorted = [...facts.steps].sort((a,b) => millis(a.started_at)-millis(b.started_at));
   const first = sorted.find(step => step.role === 'implementer');
-  if (!first) return {buckets,agentClasses,rework:0,reworkCauses:[],clock:0,unknownReasons:[...unknownReasons,'no implementer step']};
+  if (!first) return {buckets,agentClasses,reworkByBucket,rework:0,reworkCauses:[],reworkOpen:[],clock:0,unknownReasons:[...unknownReasons,'no implementer step']};
   const start = millis(first.started_at);
   const merged = facts.prs.flatMap(pr => pr.merged_at ? [millis(pr.merged_at)] : []);
   const end = Math.max(start,Math.min(now.getTime(),merged.length ? Math.max(...merged) : now.getTime()));
@@ -67,11 +68,15 @@ export function account(issue: string, facts: Facts, now: Date) {
     if (step.ended_at && next) push('handoff_wait',step.ended_at,next.started_at);
   }
   const reworkSpans: {from:number;to:number;cause:string}[] = [];
+  const reworkOpen:{since:string;role:string}[] = [];
   for (const [index,step] of sorted.entries()) if (step.returned_to !== null && step.ended_at) {
-    const next = sorted.slice(index+1).find(candidate => candidate.role === step.role);
+    const next = sorted.slice(index+1).find(candidate => candidate.role === step.role && millis(candidate.started_at) >= millis(step.ended_at!));
     const from = Math.max(start,millis(step.ended_at));
     const to = Math.min(end,next?.ended_at ? millis(next.ended_at) : end);
-    if (to > from) reworkSpans.push({from,to,cause:step.result || 'unspecified return'});
+    if (to > from) {
+      reworkSpans.push({from,to,cause:step.result || 'unspecified return'});
+      if (!next?.ended_at || millis(next.ended_at) > end) reworkOpen.push({since:step.ended_at,role:step.role});
+    }
   }
   const off = facts.statuses.filter(status => status.status === 'backlog' || status.status === 'icebox').map(status => ({from:millis(status.from),to:status.to ? millis(status.to) : end}));
   const bounds = new Set<number>([start,end]);
@@ -96,8 +101,8 @@ export function account(issue: string, facts: Facts, now: Date) {
       if (typeof total === 'number') agentClasses[kind] = total+hours;
     }
     const matching = reworkSpans.filter(span => span.from <= from && span.to >= to);
-    if (matching.length) { rework += hours; for (const item of matching) causes.add(item.cause); }
+    if (matching.length) { rework += hours; const previous=reworkByBucket[bucket]; if (typeof previous === 'number') reworkByBucket[bucket]=previous+hours; for (const item of matching) causes.add(item.cause); }
   }
   if ((buckets.unknown as number) > 0) unknownReasons.push('no source covers these hours');
-  return {buckets,agentClasses,rework,reworkCauses:[...causes],clock,unknownReasons};
+  return {buckets,agentClasses,reworkByBucket,rework,reworkCauses:[...causes],reworkOpen,clock,unknownReasons};
 }

@@ -39,3 +39,13 @@ test('reports sources that could not be read instead of omitting their issues', 
   expect(reading).toContain('request failed');
   db.close();
 });
+
+test('the reading marks an unfinished rework interval as open', () => {
+  const db=openStore(':memory:');
+  db.run("INSERT INTO issues(key,project) VALUES('ACME-1','ACME')");
+  db.run("INSERT INTO accounts(day,issue,bucket,hours) VALUES('2026-12-10','ACME-1','agent_work',1)");
+  db.run("INSERT INTO open_rework(day,issue,since,role) VALUES('2026-12-10','ACME-1','2026-12-09T12:00:00Z','reviewer')");
+  const reading=renderReading(db,'2026-12-10',['ACME']);
+  expect(reading).toContain("rework, open since 2026-12-09T12:00:00Z, waiting on reviewer's next step");
+  db.close();
+});

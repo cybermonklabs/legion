@@ -24,6 +24,7 @@ export function openStore(path = join(homedir(), '.local/state/superv/superv.db'
     CREATE TABLE IF NOT EXISTS outcome_members (day TEXT, project TEXT, cohort TEXT, issue TEXT, included INTEGER, reason TEXT);
     CREATE TABLE IF NOT EXISTS issue_clocks (day TEXT, issue TEXT, started_at TEXT, merged_at TEXT, hours REAL, reason TEXT);
     CREATE TABLE IF NOT EXISTS agent_classes (day TEXT, issue TEXT, class TEXT, hours REAL);
+    CREATE TABLE IF NOT EXISTS open_rework (day TEXT, issue TEXT, since TEXT, role TEXT);
     CREATE TABLE IF NOT EXISTS source_failures (day TEXT, issue TEXT, stage TEXT, reason TEXT);
     CREATE TABLE IF NOT EXISTS pr_cache (issue TEXT, repo TEXT, number INTEGER, updated_at TEXT, state TEXT, facts TEXT, PRIMARY KEY (issue,repo,number));
     CREATE TABLE IF NOT EXISTS pr_read_state (issue TEXT PRIMARY KEY, complete INTEGER, read_at TEXT);

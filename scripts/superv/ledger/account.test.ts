@@ -83,3 +83,23 @@ test('preserves a non-budget pull request failure as its own unknown reason', ()
   expect(result.unknownReasons).toContain('pull request read failed: access denied');
   expect(result.unknownReasons).not.toContain('pull requests not read (GitHub budget)');
 });
+
+test('a return without a later step of that role remains rework through the clock end', () => {
+  const facts:Facts = {...base,steps:[base.steps[0],{id:'review',role:'reviewer',session:'r',started_at:t(1),ended_at:t(2),returned_to:1,result:'failed'}]};
+  const result=account('ACME-1',facts,new Date(t(6)));
+  expect(result.rework).toBe(4);
+  expect(result.reworkOpen).toEqual([{since:t(2),role:'reviewer'}]);
+});
+
+test('an unknown clock makes the rework total unknown', () => {
+  const result=account('ACME-1',{...base,prs:null},new Date(t(6)));
+  expect(result.rework).toBe('unknown');
+});
+
+test('rework tags stay on their buckets without counting the same hour twice', () => {
+  const facts:Facts = {...base,steps:[base.steps[0],{id:'r',role:'reviewer',session:'r',started_at:t(0),ended_at:t(1),returned_to:1,result:'failed'}],turns:[{session:'s',started_at:t(1),ended_at:t(3),made:true}]};
+  const result=account('ACME-1',facts,new Date(t(6)));
+  expect(result.rework).toBe(5);
+  expect(result.reworkByBucket.agent_work).toBe(2);
+  expect(result.reworkByBucket.unknown).toBe(3);
+});
