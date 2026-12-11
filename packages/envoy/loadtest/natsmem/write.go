@@ -49,7 +49,12 @@ func (p *publisher) drain(ctx context.Context) {
 	}()
 	for future := range p.pending {
 		select {
-		case <-future.Ok():
+		case ack := <-future.Ok():
+			if ack == nil || ack.Duplicate {
+				if p.err == nil {
+					p.err = fmt.Errorf("first-attempt publish received no fresh acknowledgement on %s", future.Msg().Subject)
+				}
+			}
 		case err := <-future.Err():
 			if msg := future.Msg(); msg != nil && msg.Header.Get(jetstream.MsgIDHeader) != "" && transientPublishErr(err) {
 				if retryErr := p.retryIdempotent(ctx, msg); retryErr == nil {

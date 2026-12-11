@@ -4,7 +4,13 @@ go_library(
     name = "natsmem_lib",
     srcs = [
         "backup.go",
+        "boundary.go",
+        "gates.go",
         "main.go",
+        "mixture.go",
+        "mixture_result.go",
+        "mixture_run.go",
+        "packet.go",
         "peak.go",
         "quiesce.go",
         "read.go",
@@ -16,6 +22,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/loadtest/natsmem",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/natsgrant",
         "//packages/envoy/topology",
         "@com_github_google_pprof//profile",
@@ -36,6 +44,8 @@ go_binary(
 go_test(
     name = "natsmem_test",
     srcs = [
+        "input_test.go",
+        "mixture_test.go",
         "natsmem_test.go",
         "parallel_rule_test.go",
     ],

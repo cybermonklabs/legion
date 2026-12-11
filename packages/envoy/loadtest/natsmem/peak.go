@@ -102,7 +102,7 @@ func (r *rig) peakRun(ctx context.Context, stream, phase string, gc bool, step f
 }
 
 func streamState(info *jetstream.StreamInfo) StreamState {
-	return StreamState{Streams: 1, Messages: info.State.Msgs, Bytes: info.State.Bytes, Subjects: info.State.NumSubjects, Consumers: info.State.Consumers}
+	return StreamState{Streams: 1, Messages: info.State.Msgs, LastSeq: info.State.LastSeq, Bytes: info.State.Bytes, Subjects: info.State.NumSubjects, Consumers: info.State.Consumers}
 }
 
 func (r *rig) sampleRun(ctx context.Context, phase string, gc bool, before []Reading, step func() error) (PeakRun, error) {
@@ -125,6 +125,7 @@ func (r *rig) sampleRun(ctx context.Context, phase string, gc bool, before []Rea
 		return PeakRun{}, err
 	}
 	run.Samples, run.ProfileStale = samples, !gc && s.stale
+	run.MaxSampleGapSeconds = s.maxSampleGap.Seconds()
 	run.Servers = make([]PeakServer, len(before))
 	for i := range before {
 		run.Servers[i] = PeakServer{Server: r.names[i], Before: before[i], Peak: peaks[i], After: s.last[i]}

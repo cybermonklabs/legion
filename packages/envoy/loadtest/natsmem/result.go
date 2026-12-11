@@ -25,6 +25,9 @@ const durableGroups = "in consumers: each durable consumer's three-copy Raft gro
 // takes the largest server's rise, since the formula sizes every server for the most any one of
 // them holds: a stream's leader holds more than its followers, and any server can lead.
 type Result struct {
+	// Mode distinguishes the holder rig from a notification-only mixture; unmeasured holders
+	// in mixture mode must not be interpreted as zero-cost capacity inputs.
+	Mode string `json:"mode"`
 	// ServerVersion is the nats-server version each server's /varz reported; the run refuses a
 	// cluster whose servers report different ones.
 	ServerVersion string `json:"server_version"`
@@ -34,6 +37,10 @@ type Result struct {
 	Servers []string `json:"servers"`
 	// Basis is what each rise is of: basisHeap or basisVarzMem.
 	Basis string `json:"basis"`
+	// RigRevision identifies the actual build, separately from the producer-classification base.
+	RigRevision string         `json:"rig_revision"`
+	Gates       GateReadings   `json:"gates"`
+	Mixture     *MixtureResult `json:"mixture,omitempty"`
 
 	Idle         Idle           `json:"idle"`
 	PerID        []PerID        `json:"per_id"`
@@ -116,11 +123,12 @@ type Idle struct {
 // is the part under the duplicate map's own frames, which leaves out the id's string, allocated
 // where the server reads the header.
 type PerID struct {
-	Stream       string `json:"-"`
-	Subject      string `json:"-"`
-	MessageBytes int    `json:"message_bytes"`
-	IDBytes      int    `json:"id_bytes"`
-	Window       string `json:"window"`
+	Stream       string     `json:"-"`
+	Subject      string     `json:"-"`
+	MessageBytes int        `json:"message_bytes"`
+	IDBytes      int        `json:"id_bytes"`
+	Window       string     `json:"window"`
+	StreamGate   StreamGate `json:"stream_gate"`
 	Cost
 }
 
@@ -287,6 +295,7 @@ type ServerResidual struct {
 type StreamState struct {
 	Streams   int    `json:"streams"`
 	Messages  uint64 `json:"messages"`
+	LastSeq   uint64 `json:"last_seq"`
 	Bytes     uint64 `json:"bytes"`
 	Subjects  uint64 `json:"subjects"`
 	Consumers int    `json:"consumers"`
@@ -303,15 +312,16 @@ type CommandRun struct {
 // PeakRun is one sampling pass. NumGC and TotalAlloc in Before/After let a reader check freshness;
 // Peak keeps each field's high-water, rather than claiming those maxima occurred together.
 type PeakRun struct {
-	Phase        string       `json:"phase"`
-	StartedAt    time.Time    `json:"started_at"`
-	EndedAt      time.Time    `json:"ended_at"`
-	ForcedGC     bool         `json:"forced_gc"`
-	SampleEvery  string       `json:"sample_every"`
-	Samples      int          `json:"samples"`
-	ProfileStale bool         `json:"profile_stale"`
-	Servers      []PeakServer `json:"servers"`
-	StateBefore  StreamState  `json:"state_before"`
-	StateAfter   StreamState  `json:"state_after"`
-	Command      *CommandRun  `json:"command,omitempty"`
+	Phase               string       `json:"phase"`
+	StartedAt           time.Time    `json:"started_at"`
+	EndedAt             time.Time    `json:"ended_at"`
+	ForcedGC            bool         `json:"forced_gc"`
+	SampleEvery         string       `json:"sample_every"`
+	Samples             int          `json:"samples"`
+	MaxSampleGapSeconds float64      `json:"max_sample_gap_seconds"`
+	ProfileStale        bool         `json:"profile_stale"`
+	Servers             []PeakServer `json:"servers"`
+	StateBefore         StreamState  `json:"state_before"`
+	StateAfter          StreamState  `json:"state_after"`
+	Command             *CommandRun  `json:"command,omitempty"`
 }

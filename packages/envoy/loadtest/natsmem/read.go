@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/pprof/profile"
@@ -94,6 +95,7 @@ func (r Reading) highest(o Reading) Reading {
 
 // varz is the part of a server's /varz the rig reads.
 type varz struct {
+	ID      string `json:"server_id"`
 	Name    string `json:"server_name"`
 	Version string `json:"version"`
 	Mem     int64  `json:"mem"`
@@ -337,12 +339,17 @@ type sampler struct {
 	before  []Reading
 	gc      bool
 	stale   bool
+	// mu protects segment snapshots while the same sampler spans both mixture windows.
+	mu           sync.Mutex
+	segment      []Reading
+	lastSampleAt time.Time
+	maxSampleGap time.Duration
 }
 
 // startSampler samples unforced or at the separate forced-GC cadence. The initial read finishes
 // before the caller starts its operation, so even a short command has an observed start.
 func (r *rig) startSampler(ctx context.Context, before []Reading, gc bool) (*sampler, error) {
-	s := &sampler{stop: make(chan struct{}), done: make(chan struct{}), before: slices.Clone(before), gc: gc, peaks: slices.Clone(before)}
+	s := &sampler{stop: make(chan struct{}), done: make(chan struct{}), before: slices.Clone(before), gc: gc, peaks: slices.Clone(before), segment: slices.Clone(before)}
 	s.take(ctx, r)
 	if s.err != nil {
 		return nil, s.err
@@ -377,6 +384,13 @@ func (s *sampler) take(ctx context.Context, r *rig) {
 		s.err = err
 		return
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	if !s.lastSampleAt.IsZero() {
+		s.maxSampleGap = max(s.maxSampleGap, now.Sub(s.lastSampleAt))
+	}
+	s.lastSampleAt = now
 	s.samples++
 	s.last = readings
 	for i, reading := range readings {
@@ -385,7 +399,17 @@ func (s *sampler) take(ctx context.Context, r *rig) {
 		}
 		s.stale = s.stale || staleProfile(s.before[i], reading)
 		s.peaks[i] = s.peaks[i].highest(reading)
+		s.segment[i] = s.segment[i].highest(reading)
 	}
+}
+
+// windowPeak snapshots this window's maxima without stopping the whole-run sampler or traffic.
+func (s *sampler) windowPeak() []Reading {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	peak := slices.Clone(s.segment)
+	s.segment = slices.Clone(s.last)
+	return peak
 }
 
 // end reads every server a last time, stops the sampling, and returns each server's highest

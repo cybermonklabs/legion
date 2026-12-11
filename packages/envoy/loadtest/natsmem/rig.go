@@ -31,6 +31,14 @@ type Config struct {
 	Replicas int
 	// PerID sizes the fills of the duplicate map.
 	PerID PerIDConfig
+	// MixtureFile selects the source-form two-window experiment instead of uniform holder fills.
+	MixtureFile string
+	// MixtureReviewSHA256 is the digest the caller's exact-input gap review approved.
+	MixtureReviewSHA256 string
+	// RigRevision identifies the build when the caller supplies it rather than stamping it.
+	RigRevision string
+	// PacketBuilder defaults to SourcePacketBuilder, including the real Slack normalizers.
+	PacketBuilder PacketBuilder
 	// Raft sizes the read of the stream groups under write.
 	Raft RaftConfig
 	// Consumers are the durable consumer counts, each made on a stream of its own: 1,000 and
@@ -82,9 +90,8 @@ type Config struct {
 type ServerConfig struct {
 	// MonitorURL is the server's monitoring endpoint (http_port), where /varz and /jsz are.
 	MonitorURL string
-	// ProfileURL is the server's profiling endpoint (prof_port), where /debug/pprof/heap is, or ""
-	// where none is open: then every reading is /varz mem alone. Every server has one, or none
-	// does.
+	// ProfileURL is the profiling endpoint bound to this client/monitor slot by the operator.
+	// Run requires three distinct nonempty profiling endpoints.
 	ProfileURL string
 }
 
@@ -100,7 +107,7 @@ type PerIDConfig struct {
 	MessageBytes int
 	// IDBytes is each Nats-Msg-Id's length.
 	IDBytes int
-	// Window is the stream's age and its duplicate window: 72 hours.
+	// Window is MaxAge and the duplicate window: 72 h unless the mixture run shortens it.
 	Window time.Duration
 }
 
@@ -178,7 +185,8 @@ type rig struct {
 // and the subject index. It refuses a cluster that holds any stream when it starts, since it reads
 // the idle memory and the meta group on an empty one, and it deletes every stream and bucket it
 // made before it returns. A run whose measurement finished but whose deletes failed returns its
-// result with an error that wraps errCleanup; any other error returns no result.
+// result with an error that wraps errCleanup. Mixture mode preserves partial gate/control evidence
+// with its error and never treats that partial result as a completed measurement.
 func Run(ctx context.Context, cfg Config) (result Result, err error) {
 	cfg.defaults()
 	if err := cfg.validate(); err != nil {
@@ -222,6 +230,12 @@ func (r *rig) connect() error {
 func (c Config) validate() error {
 	var problems []string
 	add := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
+	if err := c.serverListGate(); err != nil {
+		add("%v", err)
+	}
+	if c.MixtureFile != "" {
+		return c.validateMixtureConfig(problems)
+	}
 	if len(c.BackupCmd) == 0 {
 		add("no backup command: pass envoy-infra store backup and its arguments after --")
 	}
@@ -335,9 +349,19 @@ func (r *rig) run(ctx context.Context) (Result, error) {
 		return Result{}, err
 	}
 	r.version = version
-	res := Result{ServerVersion: version, MeasuredAt: time.Now().UTC(), Servers: r.names, Basis: basisVarzMem, Controls: r.controls()}
+	res := Result{Mode: "holders", ServerVersion: version, MeasuredAt: time.Now().UTC(), Servers: r.names, Basis: basisVarzMem, Controls: r.controls()}
 	if r.heap {
 		res.Basis = basisHeap
+	}
+	res.RigRevision = rigRevision(r.cfg.RigRevision)
+	res.Gates, err = r.gateServers(ctx)
+	if err != nil {
+		return res, err
+	}
+	if r.cfg.MixtureFile != "" {
+		res.Mode = "mixture"
+		err := r.mixture(ctx, &res)
+		return res, err
 	}
 	for _, step := range []struct {
 		name string
@@ -365,8 +389,7 @@ func (r *rig) run(ctx context.Context) (Result, error) {
 	return res, nil
 }
 
-// identify reads each server's name and version from its /varz, and refuses servers of different
-// versions.
+// identify reads each server's name/version from /varz and refuses anything but the pinned version.
 func (r *rig) identify(ctx context.Context) (string, error) {
 	r.names = make([]string, len(r.cfg.Servers))
 	var version string
@@ -375,11 +398,8 @@ func (r *rig) identify(ctx context.Context) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if v.Version == "" {
-			return "", fmt.Errorf("%s's /varz names no version", server.MonitorURL)
-		}
-		if i > 0 && v.Version != version {
-			return "", fmt.Errorf("the servers run different versions: %s runs %s, and %s runs %s", r.names[0], version, v.Name, v.Version)
+		if v.Version != requiredServerVersion {
+			return "", fmt.Errorf("server %q reports nats-server %q; require %s", v.Name, v.Version, requiredServerVersion)
 		}
 		version = v.Version
 		r.names[i] = v.Name
@@ -672,6 +692,14 @@ func (r *rig) perIDFill(ctx context.Context, n, count int) (PerID, error) {
 	if err != nil {
 		return PerID{}, err
 	}
+	info, err := r.streamInfo(ctx, stream)
+	if err != nil {
+		return PerID{}, err
+	}
+	gate, err := r.gateStream(info)
+	if err != nil {
+		return PerID{}, err
+	}
 	err = r.publishAll(ctx, count, func(i int) (*nats.Msg, []jetstream.PublishOpt) {
 		return &nats.Msg{Subject: subject, Data: payloadBytes(r.cfg.PerID.MessageBytes, i)}, []jetstream.PublishOpt{jetstream.WithMsgID(messageID(i, r.cfg.PerID.IDBytes))}
 	})
@@ -694,6 +722,7 @@ func (r *rig) perIDFill(ctx context.Context, n, count int) (PerID, error) {
 		MessageBytes: r.cfg.PerID.MessageBytes,
 		IDBytes:      r.cfg.PerID.IDBytes,
 		Window:       window.String(),
+		StreamGate:   gate,
 		Cost:         r.cost(count, before, after, duplicateMapHolder),
 	}, nil
 }

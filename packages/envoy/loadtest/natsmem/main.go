@@ -8,10 +8,10 @@
 // It runs on a cluster of its own, three nats-server processes of production's version, never on
 // production's: it refuses a cluster that holds any stream when it starts, and it deletes every
 // stream and bucket it made when it ends. It reads each server through its monitoring endpoint
-// (/varz, /jsz) and, where the server's profiling port is open, its heap profile
-// (/debug/pprof/heap), which every cost but the idle memory is read from; without one, every cost
-// is a rise of /varz mem. The counts, sizes and rate are read on the day of the run and given as
-// flags; with $rate ten times ENVOY_NOTIFICATIONS' busiest hour, for example:
+// (/varz, /jsz) and its heap profile (/debug/pprof/heap). Exactly three distinct client, monitor
+// and profile endpoints are required, with client/monitor identities matched and every server
+// reporting 2.15.3. Profile identity is an operator-supplied slot binding, not an observed name.
+// The counts, sizes and rate are read on the day of the run and given as flags; for example:
 //
 //	natsmem -nats nats://n1:4222,nats://n2:4222,nats://n3:4222 \
 //	  -monitor http://n1:8222,http://n2:8222,http://n3:8222 \
@@ -20,8 +20,8 @@
 //	  -subject-counts 1600000,1628350 -subject-length 200 -subject-length-from ENVOY_CI_REVISIONS \
 //	  -out natsmem-2026-12-10.json -- envoy-infra store backup [backup flags]
 //
-// The backup argv is mandatory and is never written into the public result. The rig first runs it
-// on empty declared BackedUp stores, then deletes those stores before measuring the other holders.
+// The holder run requires backup argv and never writes it into the public result. It first runs
+// that command on empty declared BackedUp stores, then deletes those stores before measuring.
 // Generate a dedicated cluster's static authorization with -write-backup-user <dir>; include the
 // resulting auth.conf in the servers' configuration and pass backup.seed to the backup command.
 // Quiescence requires exact stream/group cleanup, bounded residuals against idle, and two forced-GC
@@ -33,6 +33,9 @@
 // <reset-file>.req, and waits for that process to write it to <reset-file>.ack.<i> for each server
 // i in -monitor's order. The retention each delete left is recorded, and the fresh servers must
 // read idle before the next experiment.
+// -mixture selects the reviewed source-form experiment instead, with no backup command needed.
+// The exact file digest must match -mixture-review-sha256, its status must be complete, and its
+// boundary list empty. The result records the proposed two-window schedule and the input echo.
 //
 // natsmem -h lists every flag.
 package main
@@ -99,7 +102,7 @@ func parseFlags(args []string, stderr io.Writer) (Config, string, error) {
 	flags.SetOutput(stderr)
 	natsURL := flags.String("nats", "", "the cluster's client URLs, comma-separated")
 	monitors := flags.String("monitor", "", "each server's monitoring endpoint (http_port), comma-separated")
-	profiles := flags.String("profile", "", "each server's profiling endpoint (prof_port), comma-separated in -monitor's order; none reads /varz mem alone")
+	profiles := flags.String("profile", "", "three distinct profiling endpoints, comma-separated in -monitor/-nats slot order; binding is operator-supplied")
 	out := flags.String("out", "", "the file the JSON result is written to; standard output when empty")
 	prefix := flags.String("prefix", "NATSMEM", "the start of synthetic stream and bucket names (backup stores keep their declared names)")
 	replicas := flags.Int("replicas", 3, "the copies of every stream, bucket and consumer")
@@ -108,6 +111,9 @@ func parseFlags(args []string, stderr io.Writer) (Config, string, error) {
 	messageBytes := flags.Int("message-bytes", 0, "each duplicate-map and Raft message's payload: the notification stream's mean message size on the day of the run")
 	idBytes := flags.Int("id-bytes", 36, "each Nats-Msg-Id's length")
 	window := flags.Duration("window", 72*time.Hour, "the duplicate-map stream's age and duplicate window")
+	mixture := flags.String("mixture", "", "the reviewed natsmem-mixture/v1 synthetic source-form input; selects the continuous two-window experiment")
+	reviewDigest := flags.String("mixture-review-sha256", "", "SHA-256 of the exact mixture file approved by the caller's gap review; required with -mixture")
+	revision := flags.String("rig-revision", "", "the rig's full git revision, if the build did not stamp one")
 	raftStreams := flags.Int("raft-streams", 3, "the stream groups written at once in the Raft read")
 	raftRate := flags.Float64("raft-rate", 0, "each written stream's publishes a second: ten times ENVOY_NOTIFICATIONS' busiest hour on the day of the run")
 	raftFor := flags.Duration("raft-for", time.Minute, "how long the Raft read's writes run before it reads")
@@ -169,10 +175,13 @@ func parseFlags(args []string, stderr io.Writer) (Config, string, error) {
 		}
 	}
 	return Config{
-		NATSURL:  *natsURL,
-		Servers:  servers,
-		Prefix:   *prefix,
-		Replicas: *replicas,
+		NATSURL:             *natsURL,
+		Servers:             servers,
+		Prefix:              *prefix,
+		Replicas:            *replicas,
+		MixtureFile:         *mixture,
+		MixtureReviewSHA256: *reviewDigest,
+		RigRevision:         *revision,
 		PerID: PerIDConfig{
 			Count:        *perIDCount,
 			Scale:        *perIDScale,

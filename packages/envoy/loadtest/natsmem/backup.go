@@ -85,6 +85,7 @@ func (r *rig) backupState(ctx context.Context) (StreamState, error) {
 		}
 		state.Streams++
 		state.Messages += info.State.Msgs
+		state.LastSeq += info.State.LastSeq
 		state.Bytes += info.State.Bytes
 		state.Subjects += info.State.NumSubjects
 		state.Consumers += info.State.Consumers

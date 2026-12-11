@@ -45,10 +45,10 @@ func TestTheRigsResultNamesEachHolderAndItsServerVersion(t *testing.T) {
 	// The three servers run in this process, so each one's heap profile is this process's.
 	profiles := http.NewServeMux()
 	profiles.Handle("/debug/pprof/heap", pprof.Handler("heap"))
-	profileServer := httptest.NewServer(profiles)
-	t.Cleanup(profileServer.Close)
 	servers := make([]ServerConfig, len(cluster.Servers))
 	for i, server := range cluster.Servers {
+		profileServer := httptest.NewServer(profiles)
+		t.Cleanup(profileServer.Close)
 		servers[i] = ServerConfig{MonitorURL: server.MonitorURL(), ProfileURL: profileServer.URL}
 	}
 	receipt := filepath.Join(t.TempDir(), "backup-calls")
@@ -143,7 +143,15 @@ func TestTheRigsResultNamesEachHolderAndItsServerVersion(t *testing.T) {
 	if err := json.Unmarshal(data, &doc); err != nil {
 		t.Fatal(err)
 	}
-	requireKeys(t, "the result", doc, "server_version", "measured_at", "idle", "per_id", "raft", "subject_index", "consumers", "buckets", "block_cache", "backup", "null_window", "backup_preflight", "controls")
+	requireKeys(t, "the result", doc, "mode", "rig_revision", "gates", "server_version", "measured_at", "idle", "per_id", "raft", "subject_index", "consumers", "buckets", "block_cache", "backup", "null_window", "backup_preflight", "controls")
+	if result.Mode != "holders" || !result.Gates.Passed || len(result.Gates.Servers) != 3 || result.Gates.ProfileBinding == "" {
+		t.Errorf("gate readings: mode %q, %+v; want holders and three matched 2.15.3 slots", result.Mode, result.Gates)
+	}
+	for i, fill := range result.PerID {
+		if !fill.StreamGate.Passed || fill.StreamGate.Replicas != 3 || len(fill.StreamGate.Servers) != 3 {
+			t.Errorf("per_id[%d] stream gate %+v, want three replicas read back on the three servers", i, fill.StreamGate)
+		}
+	}
 	var raft map[string]json.RawMessage
 	if err := json.Unmarshal(doc["raft"], &raft); err != nil {
 		t.Fatal(err)
@@ -708,15 +716,25 @@ func TestQuiescencePassesOnlyAfterTheCensusAndFramesClear(t *testing.T) {
 
 func TestBackupPreflightFailsWithoutAResultOrLongFill(t *testing.T) {
 	t.Parallel()
-	server, url := testnats.Start(t)
+	cluster := testnats.StartCluster(t, 3)
+	url := cluster.URL()
+	var monitors, profiles []string
+	for _, server := range cluster.Servers {
+		mux := http.NewServeMux()
+		mux.Handle("/debug/pprof/heap", pprof.Handler("heap"))
+		profile := httptest.NewServer(mux)
+		t.Cleanup(profile.Close)
+		monitors = append(monitors, server.MonitorURL())
+		profiles = append(profiles, profile.URL)
+	}
 	receipt := filepath.Join(t.TempDir(), "backup-calls")
 	var stdout, stderr bytes.Buffer
 	code := run(testwait.Context(t), []string{
-		"-nats", url, "-monitor", server.MonitorURL(), "-replicas", "1",
+		"-nats", url, "-monitor", strings.Join(monitors, ","), "-profile", strings.Join(profiles, ","), "-replicas", "3",
 		"-per-id-count", "1", "-message-bytes", "128", "-raft-rate", "1",
 		"-consumers", "1", "-buckets", "1", "-subject-counts", "1",
 		"-settle", "1ms", "-quiesce-timeout", "5s", "-epsilon-bytes", "134217728",
-		"--", os.Args[0], "-test.run=^TestNatsmemHelperBackup$", "--", url, receipt, "1", "example-bucket", "example-prefix", "fail",
+		"--", os.Args[0], "-test.run=^TestNatsmemHelperBackup$", "--", url, receipt, "3", "example-bucket", "example-prefix", "fail",
 	}, &stdout, &stderr)
 	if code != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "exit code 17") || stderr.Len() > 5000 {
 		t.Fatalf("failed command leaked a result or lost bounded diagnostics: exit %d, stdout %d bytes, stderr %s", code, stdout.Len(), &stderr)
@@ -1004,7 +1022,9 @@ func TestQuiescenceAllowsOnlyTheExpectedStreamsOwnGroup(t *testing.T) {
 func TestFlagsRequireARealBackupCommand(t *testing.T) {
 	t.Parallel()
 	args := []string{
-		"-nats", "nats://nats.internal.example:4222", "-monitor", "http://nats.internal.example:8222",
+		"-nats", "nats://n1.internal.example:4222,nats://n2.internal.example:4222,nats://n3.internal.example:4222",
+		"-monitor", "http://n1.internal.example:8222,http://n2.internal.example:8222,http://n3.internal.example:8222",
+		"-profile", "http://n1.internal.example:6060,http://n2.internal.example:6060,http://n3.internal.example:6060",
 		"-per-id-count", "1", "-message-bytes", "128", "-raft-rate", "1", "-subject-counts", "1",
 	}
 	cfg, _, err := parseFlags(args, io.Discard)
@@ -1045,7 +1065,7 @@ func TestResetFileRestartsBetweenStepsAndVerifiesIdle(t *testing.T) {
 		switch req.URL.Path {
 		case "/varz":
 			events = append(events, "varz")
-			fmt.Fprint(w, `{"server_name":"measured","version":"test","mem":1024}`)
+			fmt.Fprint(w, `{"server_name":"measured","version":"2.15.3","mem":1024}`)
 		case "/jsz":
 			switch {
 			case req.URL.RawQuery != "":
@@ -1082,7 +1102,7 @@ func TestResetFileRestartsBetweenStepsAndVerifiesIdle(t *testing.T) {
 	servers := []ServerConfig{{MonitorURL: server.URL, ProfileURL: server.URL}}
 	r := &rig{
 		cfg:   Config{NATSURL: url, Servers: servers, Replicas: 1, Concurrency: 1, Settle: time.Millisecond, QuiesceTimeout: 30 * time.Second, EpsilonBytes: 1, ResidualBytes: 16, RaftToleranceBytes: 16, ResetFile: resetFile},
-		names: []string{"measured"}, version: "test", heap: true, client: server.Client(), made: map[string]bool{},
+		names: []string{"measured"}, version: requiredServerVersion, heap: true, client: server.Client(), made: map[string]bool{},
 		idleRead: []Reading{{Heap: 1024}}, idleGroups: 1,
 	}
 	if err := r.connect(); err != nil {
