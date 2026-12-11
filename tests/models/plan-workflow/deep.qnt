@@ -7,10 +7,11 @@
 // Its DROP and FOCUS are constants that TLC's run binds, so that one compile of this module serves
 // each run: both "" for the setups part's own hold, which drops no fault; a refusal probe sets DROP to
 // a refusal fault or a probe of workflow.qnt (`refusalFaults`, `refusalProbes`), which lets in a
-// refused plan and turns no rule off, and FOCUS to the one setup it checks, so that no plan of PLANS
-// runs. With DROP "" Legion refuses each setup of REFUSED_EXAMPLES, so the hold's state space is the
-// one without them. TLC runs each module alone in its file: `quint verify` writes the types of every
-// module of its file in one string.
+// refused plan, and FOCUS to the one setup it checks, so that no plan of PLANS runs. Ordinary refusal
+// probes preserve runtime rules; `probe-keyed-as-written` alone also drops `v-substitute`, so each
+// keyed step uses its written agent. With DROP "" Legion refuses each setup of REFUSED_EXAMPLES, so
+// the hold's state space is the one without them. TLC runs each module alone in its file: `quint verify`
+// writes the types of every module of its file in one string.
 module deep {
   import plan_form.REDUCE_CHAINS_UNCODED from "./plan_form"
   import examples.FIXTURES from "./examples"
