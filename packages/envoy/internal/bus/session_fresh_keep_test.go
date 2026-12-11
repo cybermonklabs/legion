@@ -6,8 +6,10 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // In the fresh mode KeepListed keeps a listed consumer only when the session's record names it as
@@ -21,7 +23,7 @@ import (
 func TestTheFreshModeKeepsOnlyTheRecordsCurrentListed(t *testing.T) {
 	t.Parallel()
 	_, consumers, store := freshSessionConsumersOnStream(t)
-	ctx := testnats.Context(t)
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 	const session = "ses_fresh_keep_listed"
 	filters := []string{contracts.LegacyAgentSubject(session)}
 	start, err := consumers.Ensure(ctx, session, filters, 0)

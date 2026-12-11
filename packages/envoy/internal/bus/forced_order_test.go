@@ -13,6 +13,7 @@ import (
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/forcedorder"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -262,6 +263,7 @@ func requireDelivered(t *testing.T, got, want []uint64, what string) {
 // and no row's pass means anything.
 func (r *forcedRig) sameNameControl(t *testing.T) {
 	t.Helper()
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 	const session = "ses_forced_control"
 	name := "s-" + session
 	subject := contracts.LegacyAgentSubject(session)
@@ -272,7 +274,7 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 	}
 	config := &natsgo.ConsumerConfig{Durable: name, FilterSubject: subject, AckPolicy: natsgo.AckExplicitPolicy, AckWait: pastTheDeadline(t),
 		DeliverPolicy: natsgo.DeliverByStartSequencePolicy, OptStartSeq: seqs[0]}
-	if _, err := js.AddConsumer(Stream, config); err != nil {
+	if _, err := js.AddConsumer(Stream, config, natsgo.Context(ctx)); err != nil {
 		t.Fatalf("control: create %s: %v", name, err)
 	}
 	fetchAck := func(n int) {
@@ -281,12 +283,12 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 			t.Fatalf("control: bind %s: %v", name, err)
 		}
 		defer func() { _ = sub.Unsubscribe() }()
-		msgs, err := sub.Fetch(n, natsgo.Context(testnats.Context(t)))
+		msgs, err := sub.Fetch(n, natsgo.Context(ctx))
 		if err != nil || len(msgs) != n {
 			t.Fatalf("control: fetch %d of %s: %d, %v", n, name, len(msgs), err)
 		}
 		for _, msg := range msgs {
-			if err := msg.AckSync(natsgo.Context(testnats.Context(t))); err != nil {
+			if err := msg.AckSync(natsgo.Context(ctx)); err != nil {
 				t.Fatalf("control: ack: %v", err)
 			}
 		}
@@ -297,10 +299,10 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 	fetchAck(1)
 	held.Reached(t)
 	mark := r.Hooks.Mark()
-	if err := js.DeleteConsumer(Stream, name); err != nil {
+	if err := js.DeleteConsumer(Stream, name, natsgo.Context(ctx)); err != nil {
 		t.Fatalf("control: delete %s: %v", name, err)
 	}
-	if _, err := js.AddConsumer(Stream, config); err != nil {
+	if _, err := js.AddConsumer(Stream, config, natsgo.Context(ctx)); err != nil {
 		t.Fatalf("control: create %s again: %v", name, err)
 	}
 	r.awaitNewerWrites(t, mark, held.Stores)
@@ -315,7 +317,6 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 	}
 	defer func() { _ = sub.Unsubscribe() }()
 	marker := r.deliveryMarker(t, subject)
-	ctx := testnats.Context(t)
 	var got []uint64
 	testwait.Until(t, fmt.Sprintf("the same-name control's delivery marker at %d", marker), func() (string, bool) {
 		msgs, err := sub.Fetch(1, natsgo.Context(ctx))
@@ -549,7 +550,8 @@ func TestForcedOrderARegistrationAfterAnOutsideRemovalUnderAHeldWriteDeliversEve
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := js.DeleteConsumer(Stream, s.name); err != nil {
+		ctx, _ := clock.WithShownDeadline(testwait.Context(t))
+		if err := js.DeleteConsumer(Stream, s.name, natsgo.Context(ctx)); err != nil {
 			t.Fatalf("remove %s from outside: %v", s.name, err)
 		}
 		mark := r.Hooks.Mark()

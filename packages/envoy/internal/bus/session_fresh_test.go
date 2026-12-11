@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -25,7 +26,8 @@ import (
 func freshSessionConsumersOnStream(t *testing.T) (*Client, *SessionConsumers, *consumernames.KVStore) {
 	t.Helper()
 	owner, consumers, conn := freshSessionConsumersWithoutBucket(t)
-	store, err := consumernames.CreateSessionBucket(testnats.Context(t), conn, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1})
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
+	store, err := consumernames.CreateSessionBucket(ctx, conn, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1})
 	if err != nil {
 		t.Fatalf("create the selection bucket: %v", err)
 	}
@@ -57,8 +59,9 @@ func freshSessionConsumersWithoutBucket(t *testing.T) (*Client, *SessionConsumer
 // streamConsumers names every consumer of the stream.
 func streamConsumers(t *testing.T, owner *Client) []string {
 	t.Helper()
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 	var names []string
-	for name := range owner.JS().ConsumerNames(Stream) {
+	for name := range owner.JS().ConsumerNames(Stream, natsgo.Context(ctx)) {
 		names = append(names, name)
 	}
 	return names
@@ -67,7 +70,8 @@ func streamConsumers(t *testing.T, owner *Client) []string {
 // selectionRecord reads sessionID's selection record.
 func selectionRecord(t *testing.T, store *consumernames.KVStore, sessionID string) consumernames.Record {
 	t.Helper()
-	record, _, err := store.Read(testnats.Context(t), sessionID)
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
+	record, _, err := store.Read(ctx, sessionID)
 	if err != nil {
 		t.Fatalf("read the selection record of %s: %v", sessionID, err)
 	}
@@ -89,7 +93,8 @@ func TestTheFixedModeIsTheDefaultAndReadsNoSelectionBucket(t *testing.T) {
 	if start.Name != "s-ses_fixed_default" || !start.Created {
 		t.Fatalf("Ensure = %+v, want s-ses_fixed_default created", start)
 	}
-	if _, err := owner.JS().StreamInfo("KV_" + consumernames.SessionBucket); !errors.Is(err, natsgo.ErrStreamNotFound) {
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
+	if _, err := owner.JS().StreamInfo("KV_"+consumernames.SessionBucket, natsgo.Context(ctx)); !errors.Is(err, natsgo.ErrStreamNotFound) {
 		t.Fatalf("the selection bucket's stream: %v, want none", err)
 	}
 	if err := consumers.CheckSelection(context.Background()); err != nil || consumers.SelectionHealth(context.Background()) != nil {
@@ -106,31 +111,35 @@ func TestTheFreshModeRefusesWithoutItsSelectionStateAndNeverUsesTheFixedName(t *
 	for name, setup := range map[string]func(t *testing.T, conn *natsgo.Conn){
 		"no bucket": func(*testing.T, *natsgo.Conn) {},
 		"no sentinel": func(t *testing.T, conn *natsgo.Conn) {
+			ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 			js, _ := jetstream.New(conn, testnats.RequestTimeout(t))
-			if _, err := js.CreateKeyValue(testnats.Context(t), consumernames.SessionBucketConfig(1)); err != nil {
+			if _, err := js.CreateKeyValue(ctx, consumernames.SessionBucketConfig(1)); err != nil {
 				t.Fatal(err)
 			}
 		},
 		"before the cutover": func(t *testing.T, conn *natsgo.Conn) {
-			if _, err := consumernames.CreateSessionBucket(testnats.Context(t), conn, 1, consumernames.StoreState{Boundary: 1}); err != nil {
+			ctx, _ := clock.WithShownDeadline(testwait.Context(t))
+			if _, err := consumernames.CreateSessionBucket(ctx, conn, 1, consumernames.StoreState{Boundary: 1}); err != nil {
 				t.Fatal(err)
 			}
 		},
 		"rolled back": func(t *testing.T, conn *natsgo.Conn) {
-			if _, err := consumernames.CreateSessionBucket(testnats.Context(t), conn, 1, consumernames.StoreState{Cutover: consumernames.CutoverRolledBack, Boundary: 1}); err != nil {
+			ctx, _ := clock.WithShownDeadline(testwait.Context(t))
+			if _, err := consumernames.CreateSessionBucket(ctx, conn, 1, consumernames.StoreState{Cutover: consumernames.CutoverRolledBack, Boundary: 1}); err != nil {
 				t.Fatal(err)
 			}
 		},
 		"key deleted": func(t *testing.T, conn *natsgo.Conn) {
-			if _, err := consumernames.CreateSessionBucket(testnats.Context(t), conn, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+			ctx, _ := clock.WithShownDeadline(testwait.Context(t))
+			if _, err := consumernames.CreateSessionBucket(ctx, conn, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 				t.Fatal(err)
 			}
 			js, _ := jetstream.New(conn, testnats.RequestTimeout(t))
-			kv, err := js.KeyValue(testnats.Context(t), consumernames.SessionBucket)
+			kv, err := js.KeyValue(ctx, consumernames.SessionBucket)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := kv.Delete(testnats.Context(t), session); err != nil {
+			if err := kv.Delete(ctx, session); err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -185,7 +194,8 @@ func TestTheFreshModeCreatesAFreshNameAtEachCreation(t *testing.T) {
 		t.Fatalf("a second Ensure = %+v, %v; want %s kept", again, err, created.Name)
 	}
 
-	pull, err := consumers.Pull(ctx, session, created.Name)
+	pullCtx := testwait.Context(t)
+	pull, err := consumers.Pull(pullCtx, session, created.Name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +215,8 @@ func TestTheFreshModeCreatesAFreshNameAtEachCreation(t *testing.T) {
 	if record.Current != restarted.Name || record.Op != nil {
 		t.Fatalf("record %+v, want %s current with no op", record, restarted.Name)
 	}
-	if _, err := owner.JS().ConsumerInfo(Stream, created.Name); !errors.Is(err, natsgo.ErrConsumerNotFound) {
+	requestCtx, _ := clock.WithShownDeadline(pullCtx)
+	if _, err := owner.JS().ConsumerInfo(Stream, created.Name, natsgo.Context(requestCtx)); !errors.Is(err, natsgo.ErrConsumerNotFound) {
 		t.Fatalf("the predecessor %s: %v, want it deleted", created.Name, err)
 	}
 
@@ -312,7 +323,7 @@ func TestAFreshRestartThatNarrowsTheFilterReportsWhatItPassesOver(t *testing.T) 
 // pullSessionNamed starts a pull of sessionID's consumer name, stopped when the test ends.
 func pullSessionNamed(t *testing.T, consumers *SessionConsumers, sessionID, name string) *SessionPull {
 	t.Helper()
-	pull, err := consumers.Pull(context.Background(), sessionID, name)
+	pull, err := consumers.Pull(testwait.Context(t), sessionID, name)
 	if err != nil {
 		t.Fatalf("pull %s: %v", name, err)
 	}
@@ -347,7 +358,7 @@ func sawCreatedTwice(creates []testnats.ConsumerCreate) (string, []string) {
 // server's publisher parser has queued every spy copy before the observer's PING.
 func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 	t.Parallel()
-	ctx := testnats.Context(t)
+	ctx := testwait.Context(t)
 	t.Run("control: the fixed mode's restart", func(t *testing.T) {
 		owner, consumers := sessionConsumersOnStream(t)
 		spyConn := testnats.Connect(t, testnats.URL(t))
@@ -367,7 +378,8 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 		if _, err := consumers.RestartAtFloor(ctx, session, []string{agent}); err != nil {
 			t.Fatal(err)
 		}
-		if err := consumers.client.Connection().FlushWithContext(testnats.Context(t)); err != nil {
+		flushCtx, _ := clock.WithShownDeadline(ctx)
+		if err := consumers.client.Connection().FlushWithContext(flushCtx); err != nil {
 			t.Fatalf("flush the fixed mode's consumer creates before reading the spy: %v", err)
 		}
 		if repeated, fixed := sawCreatedTwice(spy.Take(t)); repeated != "s-"+session || len(fixed) != 2 {
@@ -415,7 +427,8 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 		if _, err := consumers.Ensure(ctx, session, filters, 0); err != nil {
 			t.Fatal(err)
 		}
-		if err := consumers.client.Connection().FlushWithContext(testnats.Context(t)); err != nil {
+		flushCtx, _ := clock.WithShownDeadline(ctx)
+		if err := consumers.client.Connection().FlushWithContext(flushCtx); err != nil {
 			t.Fatalf("flush the fresh mode's consumer creates before reading the spy: %v", err)
 		}
 		creates := spy.Take(t)
@@ -434,7 +447,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 func TestTheFreshModeRefusesALongSessionIDAsTheFixedNameWasRefused(t *testing.T) {
 	t.Parallel()
 	_, consumers, store := freshSessionConsumersOnStream(t)
-	ctx := testnats.Context(t)
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 	ok := strings.Repeat("a", 253)
 	if _, err := consumers.Ensure(ctx, ok, []string{contracts.LegacyAgentSubject(ok)}, 0); err != nil {
 		t.Fatalf("a 253-byte id: %v", err)
@@ -493,7 +506,7 @@ func TestTheFixedModeRefusesAStoreTheCutoverConverted(t *testing.T) {
 			_, consumers := sessionConsumersOnStream(t)
 			conn := testnats.Connect(t, testnats.URL(t))
 			t.Cleanup(conn.Close)
-			ctx := testnats.Context(t)
+			ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 			if tc.bucket {
 				js, _ := jetstream.New(conn, testnats.RequestTimeout(t))
 				if _, err := js.CreateKeyValue(ctx, consumernames.SessionBucketConfig(1)); err != nil {
@@ -543,7 +556,7 @@ func TestTheFixedModeRefusesAStoreTheCutoverConverted(t *testing.T) {
 // awaitSentinelValue waits until the selection bucket's sentinel key holds a value, and returns it.
 func awaitSentinelValue(t *testing.T, conn *natsgo.Conn) []byte {
 	t.Helper()
-	ctx := testnats.Context(t)
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
@@ -569,7 +582,7 @@ func awaitSentinelValue(t *testing.T, conn *natsgo.Conn) []byte {
 func TestTheSelectionHealthClearsOnceTheBucketIsMade(t *testing.T) {
 	t.Parallel()
 	_, consumers, conn := freshSessionConsumersWithoutBucket(t)
-	ctx := testnats.Context(t)
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 	if err := consumers.CheckSelection(ctx); !consumernames.IsSelectionStateLost(err) {
 		t.Fatalf("CheckSelection with no bucket = %v, want the missing bucket", err)
 	}
@@ -590,7 +603,7 @@ func TestTheSelectionHealthClearsOnceTheBucketIsMade(t *testing.T) {
 func TestASessionsLostKeyStaysNamedAfterAnotherSessionsSuccess(t *testing.T) {
 	t.Parallel()
 	owner, consumers, _ := freshSessionConsumersOnStream(t)
-	ctx := testnats.Context(t)
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
 	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
@@ -628,7 +641,7 @@ func TestAFixedModeStartRefusedTheBucketsReadIsNoConversion(t *testing.T) {
 	stream := "KV_" + consumernames.SessionBucket
 	uri := testnats.StartNkeyDenied(t, public, "$JS.API.STREAM.MSG.GET."+stream, "$JS.API.DIRECT.GET."+stream+".>")
 	admin := WithEnvironment(func(string) (string, bool) { return "", false })
-	ctx := testnats.Context(t)
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
 	if _, err := consumernames.CreateSessionBucket(ctx, conn, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
@@ -696,7 +709,8 @@ func TestAFixedModeReconnectReadsTheMarkerAgainAndStopsOnAConversion(t *testing.
 	}
 
 	conn := testnats.Connect(t, uri)
-	if _, err := consumernames.CreateSessionBucket(testnats.Context(t), conn, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
+	if _, err := consumernames.CreateSessionBucket(ctx, conn, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatal(err)
 	}
 	conn.Close()
@@ -778,7 +792,8 @@ func TestAFreshSessionWhoseConsumerTheServerRemovedComesBackAtItsResumePoint(t *
 		if floor := selectionRecord(t, store, session).LastFloor; floor == nil || floor.Name != current.Name || floor.Floor != seqs[0] {
 			t.Fatalf("the record's last floor is %+v, want %d read from %s", floor, seqs[0], current.Name)
 		}
-		if err := owner.JS().DeleteConsumer(Stream, current.Name); err != nil {
+		requestCtx, _ := clock.WithShownDeadline(testwait.Context(t))
+		if err := owner.JS().DeleteConsumer(Stream, current.Name, natsgo.Context(requestCtx)); err != nil {
 			t.Fatalf("the server's removal of %s: %v", current.Name, err)
 		}
 		return consumers, filters, seqs, current.Name
@@ -862,7 +877,8 @@ func TestAFreshRestartCreatesAnOpenReplacesCandidateAtItsSavedStartAfterTheServe
 		t.Fatalf("record after the faulted restart %+v, want an open replace of %s with the start %d saved", record, created.Name, first)
 	}
 	saved := record.Start
-	if err := owner.JS().DeleteConsumer(Stream, created.Name); err != nil {
+	requestCtx, _ := clock.WithShownDeadline(testwait.Context(t))
+	if err := owner.JS().DeleteConsumer(Stream, created.Name, natsgo.Context(requestCtx)); err != nil {
 		t.Fatalf("the server's removal of %s: %v", created.Name, err)
 	}
 	consumers.SetCreateFault(nil)

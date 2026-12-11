@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -26,7 +27,7 @@ import (
 func TestARecordNamingAnotherSessionsConsumerNeverHandsItToItsKey(t *testing.T) {
 	t.Parallel()
 	owner, consumers, store := freshSessionConsumersOnStream(t)
-	ctx := testnats.Context(t)
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 	const victim, forger = "ses_a_owner", "ses_v_forger"
 	publishStored(t, owner, contracts.LegacyAgentSubject(victim), "for the victim")
 	victimSubjects := []string{contracts.LegacyAgentSubject(victim)}
@@ -120,7 +121,7 @@ func TestAPrecreatedCandidateIsAdoptedOnlyAsTheFamilyCreatesIt(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			owner, consumers, store := freshSessionConsumersOnStream(t)
-			ctx := testnats.Context(t)
+			ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 			const session, other = "ses_precreated", "ses_someone_else"
 			publishStored(t, owner, contracts.LegacyAgentSubject(session), "one")
 			const candidate = SessionConsumerNamePrefix + "~PRECREATEDBYAPRINCIPAL"
@@ -134,14 +135,14 @@ func TestAPrecreatedCandidateIsAdoptedOnlyAsTheFamilyCreatesIt(t *testing.T) {
 				Metadata:       map[string]string{consumernames.LogicalMetadataKey: session, SessionIDMetadataKey: session},
 			}
 			tc.made(&made)
-			if _, err := owner.JS().AddConsumer(Stream, &made); err != nil {
+			if _, err := owner.JS().AddConsumer(Stream, &made, natsgo.Context(ctx)); err != nil {
 				t.Fatal(err)
 			}
 			op := &consumernames.Op{Kind: consumernames.OpCreate, Owner: "another process", Candidate: candidate, ReservedAt: time.Now().Add(-time.Minute)}
 			if _, err := store.Write(ctx, session, consumernames.Record{Start: 1, Op: op}, 0); err != nil {
 				t.Fatal(err)
 			}
-			before, err := owner.JS().ConsumerInfo(Stream, candidate)
+			before, err := owner.JS().ConsumerInfo(Stream, candidate, natsgo.Context(ctx))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -150,7 +151,7 @@ func TestAPrecreatedCandidateIsAdoptedOnlyAsTheFamilyCreatesIt(t *testing.T) {
 			}
 
 			start, err := consumers.Ensure(ctx, session, []string{contracts.LegacyAgentSubject(session)}, 0)
-			after, infoErr := owner.JS().ConsumerInfo(Stream, candidate)
+			after, infoErr := owner.JS().ConsumerInfo(Stream, candidate, natsgo.Context(ctx))
 			if infoErr != nil {
 				t.Fatal(infoErr)
 			}
@@ -206,7 +207,7 @@ func TestAPrecreatedCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *testing.
 			}
 			t.Run(name, func(t *testing.T) {
 				owner, consumers, store := freshSessionConsumersOnStream(t)
-				ctx := testnats.Context(t)
+				ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 				const session = "ses_precreated_updatable"
 				subjects := []string{contracts.LegacyAgentSubject(session)}
 				filters := SessionConsumerFilters(subjects)

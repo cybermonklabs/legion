@@ -9,7 +9,9 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A push candidate's deliver subject is a reply inbox of the adopting connection's own inbox prefix
@@ -51,7 +53,7 @@ func TestAPushCandidateIsAdoptedOnlyUnderItsConnectionsOwnInboxPrefix(t *testing
 		{name: "control: an edge candidate at a default client", held: edge + ".PRECREATED"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			ctx := testnats.Context(t)
+			ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 			var options []ConnectOption
 			if c.prefix != "" {
 				options = append(options, WithInboxPrefix(c.prefix))

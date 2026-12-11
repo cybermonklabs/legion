@@ -11,6 +11,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/forcedorder"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
@@ -54,10 +55,11 @@ func TestForcedOrderASelectionBucketIsReadOnlyOnceTheMetaLeaderHasAppliedIt(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
+	requestCtx, _ := clock.WithShownDeadline(testwait.Context(t))
 	// The create is answered by the consumer's leader among the other two members; the row needs
 	// only the meta leader's apply of it, held.
 	go func() {
-		_, _ = js.AddConsumer(Stream, &natsgo.ConsumerConfig{Durable: parked, AckPolicy: natsgo.AckExplicitPolicy})
+		_, _ = js.AddConsumer(Stream, &natsgo.ConsumerConfig{Durable: parked, AckPolicy: natsgo.AckExplicitPolicy}, natsgo.Context(requestCtx))
 	}()
 	t.Logf("held %s", meta.Reached(t))
 

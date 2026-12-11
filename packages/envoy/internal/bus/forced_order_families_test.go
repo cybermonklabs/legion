@@ -81,14 +81,15 @@ func (r *forcedRig) pendingSession(t *testing.T, id string) *pendingSession {
 // until the cluster answers that the consumer is gone, through the shared wait.
 func (r *forcedRig) removeFromOutside(t *testing.T, name string) {
 	t.Helper()
+	ctx := testwait.Context(t)
+	requestCtx, _ := clock.WithShownDeadline(ctx)
 	js, err := r.conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := js.DeleteConsumer(Stream, name); err != nil {
+	if err := js.DeleteConsumer(Stream, name, natsgo.Context(requestCtx)); err != nil {
 		t.Fatalf("remove %s from outside: %v", name, err)
 	}
-	ctx := testnats.Context(t)
 	// Keep legacy ConsumerInfo's five-second per-send wait, inside the unchanged shared context.
 	testwait.Until(t, "the cluster to answer that consumer "+name+" is gone", func() (error, bool) {
 		attempt, cancel := clock.WithShownTimeout(clock.Real(), ctx, 5*time.Second)
@@ -104,12 +105,13 @@ func (r *forcedRig) removeFromOutside(t *testing.T, name string) {
 // streamConsumerNames is every consumer name of the stream.
 func (r *forcedRig) streamConsumerNames(t *testing.T) []string {
 	t.Helper()
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 	js, err := r.conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var names []string
-	for name := range js.ConsumerNames(Stream) {
+	for name := range js.ConsumerNames(Stream, natsgo.Context(ctx)) {
 		names = append(names, name)
 	}
 	slices.Sort(names)
@@ -157,8 +159,9 @@ func (r *forcedRig) spy(t *testing.T) *forcedSpy {
 // join every session call before coming here; the full-cap row also holds the keeper's clock.
 func (s *forcedSpy) settled(t *testing.T, publishers ...*natsgo.Conn) ([]string, int) {
 	t.Helper()
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 	for _, conn := range publishers {
-		if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		if err := conn.FlushWithContext(ctx); err != nil {
 			t.Fatalf("observe every API publish before its publisher's later PING: %v", err)
 		}
 	}
@@ -264,7 +267,7 @@ func aPausedCreator(t *testing.T, topo forcedTopology) {
 	// Age only the persisted reservation, after boundedCreate has captured the first
 	// creator's operation and entered its create. The other process can settle that input
 	// immediately; the first creator stays held until the other registration answers.
-	ctx := testnats.Context(t)
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 	store := r.consumers.client.SelectionStore()
 	record, revision, err := store.Read(ctx, id)
 	if err != nil {
@@ -419,7 +422,8 @@ func expireHeldCreate(t *testing.T, consumers *SessionConsumers, session *pendin
 	}
 	fake := clocktest.New(time.Now())
 	end := fake.Now().Add(storedMessageWait)
-	ctx, cancel := context.WithCancel(testnats.Context(t))
+	parent, _ := clock.WithShownDeadline(testwait.Context(t))
+	ctx, cancel := context.WithCancel(parent)
 	store := consumers.client.SelectionStore()
 	answered := make(chan error, 1)
 	var taken atomic.Bool
@@ -499,7 +503,7 @@ func aRegistrationWhoseHeldCandidateReadsAbsent(t *testing.T, r *forcedRig, othe
 		Candidate string
 		Retired   []string
 	}
-	readCtx := testnats.Context(t)
+	readCtx, _ := clock.WithShownDeadline(ctx)
 	fresh := testwait.Until(t, "the registration to retire "+held+" and reserve a fresh candidate", func() (reservation, bool) {
 		_, candidate, retired := forcedSelection(t, readCtx, r.conn, s.id)
 		return reservation{candidate, retired}, candidate != "" && candidate != held && slices.Contains(retired, held)
@@ -508,7 +512,7 @@ func aRegistrationWhoseHeldCandidateReadsAbsent(t *testing.T, r *forcedRig, othe
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := js.ConsumerInfo(Stream, held); !errors.Is(err, natsgo.ErrConsumerNotFound) {
+	if _, err := js.ConsumerInfo(Stream, held, natsgo.Context(readCtx)); !errors.Is(err, natsgo.ErrConsumerNotFound) {
 		t.Fatalf("control: the info of the held candidate %s when %s was reserved = %v, want %v", held, fresh, err, natsgo.ErrConsumerNotFound)
 	}
 	for _, hold := range holds {
@@ -596,24 +600,27 @@ func TestForcedOrderLostSelectionStateRefusesToCreate(t *testing.T) {
 func lostSelectionStateRefusesToCreate(t *testing.T, topo forcedTopology) {
 	for name, lose := range map[string]func(t *testing.T, kv jetstream.JetStream, sessionID string){
 		"the bucket deleted": func(t *testing.T, js jetstream.JetStream, _ string) {
-			if err := js.DeleteKeyValue(testnats.Context(t), selectionBucket); err != nil {
+			ctx, _ := clock.WithShownDeadline(testwait.Context(t))
+			if err := js.DeleteKeyValue(ctx, selectionBucket); err != nil {
 				t.Fatal(err)
 			}
 		},
 		"the key deleted": func(t *testing.T, js jetstream.JetStream, sessionID string) {
-			kv, err := js.KeyValue(testnats.Context(t), selectionBucket)
+			ctx, _ := clock.WithShownDeadline(testwait.Context(t))
+			kv, err := js.KeyValue(ctx, selectionBucket)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := kv.Delete(testnats.Context(t), sessionID); err != nil {
+			if err := kv.Delete(ctx, sessionID); err != nil {
 				t.Fatal(err)
 			}
 		},
 		"the bucket recreated empty with no sentinel": func(t *testing.T, js jetstream.JetStream, _ string) {
-			if err := js.DeleteKeyValue(testnats.Context(t), selectionBucket); err != nil {
+			ctx, _ := clock.WithShownDeadline(testwait.Context(t))
+			if err := js.DeleteKeyValue(ctx, selectionBucket); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := js.CreateKeyValue(testnats.Context(t), jetstream.KeyValueConfig{Bucket: selectionBucket, History: 1, Storage: jetstream.FileStorage}); err != nil {
+			if _, err := js.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: selectionBucket, History: 1, Storage: jetstream.FileStorage}); err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -667,13 +674,14 @@ func aFullCap(t *testing.T, topo forcedTopology) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	info, err := js.StreamInfo(Stream)
+	requestCtx, _ := clock.WithShownDeadline(testwait.Context(t))
+	info, err := js.StreamInfo(Stream, natsgo.Context(requestCtx))
 	if err != nil {
 		t.Fatal(err)
 	}
 	capped := info.Config
 	capped.MaxConsumers = info.State.Consumers + 2
-	if _, err := js.UpdateStream(&capped); err != nil {
+	if _, err := js.UpdateStream(&capped, natsgo.Context(requestCtx)); err != nil {
 		t.Fatalf("lower the consumer cap to %d: %v", capped.MaxConsumers, err)
 	}
 	filler := func(i int) *natsgo.ConsumerConfig {
@@ -681,13 +689,13 @@ func aFullCap(t *testing.T, topo forcedTopology) {
 	}
 	filled := 0
 	for ; filled < capped.MaxConsumers; filled++ {
-		if _, err := js.AddConsumer(Stream, filler(filled)); err != nil {
+		if _, err := js.AddConsumer(Stream, filler(filled), natsgo.Context(requestCtx)); err != nil {
 			break
 		}
 	}
 	// Control: the cap is full.
 	var api *natsgo.APIError
-	if _, err := js.AddConsumer(Stream, filler(filled+1)); !errors.As(err, &api) || api.ErrorCode != natsgo.ErrorCode(jetstream.JSErrCodeMaximumConsumersLimit) {
+	if _, err := js.AddConsumer(Stream, filler(filled+1), natsgo.Context(requestCtx)); !errors.As(err, &api) || api.ErrorCode != natsgo.ErrorCode(jetstream.JSErrCodeMaximumConsumersLimit) {
 		t.Fatalf("control: a create on the full cap answered %v, want the server's maximum consumers refusal", err)
 	}
 	spy := r.spy(t)
@@ -789,11 +797,12 @@ func aSavedStartRetentionPassed(t *testing.T, topo forcedTopology) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := js.PurgeStream(Stream, &natsgo.StreamPurgeRequest{Sequence: later[2]}); err != nil {
+	requestCtx, _ := clock.WithShownDeadline(testwait.Context(t))
+	if err := js.PurgeStream(Stream, &natsgo.StreamPurgeRequest{Sequence: later[2]}, natsgo.Context(requestCtx)); err != nil {
 		t.Fatal(err)
 	}
 	// Control: the stream no longer holds the first messages after the deregistration's floor.
-	if info, err := js.StreamInfo(Stream); err != nil || info.State.FirstSeq != later[2] {
+	if info, err := js.StreamInfo(Stream, natsgo.Context(requestCtx)); err != nil || info.State.FirstSeq != later[2] {
 		t.Fatalf("control: the stream's first sequence after the purge is %v (%v), want %d", info, err, later[2])
 	}
 	again, err := r.consumers.Ensure(ctx, id, []string{agent}, 0)

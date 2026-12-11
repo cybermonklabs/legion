@@ -6,8 +6,9 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A session whose consumer the server removed while its listener was down (an outside delete, the
@@ -32,7 +33,7 @@ func TestARemovedSessionConsumerAfterARestartHandsNothingAtOrBelowTheResumePoint
 			} else {
 				owner, consumers = sessionConsumersOnStream(t)
 			}
-			ctx := testnats.Context(t)
+			ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 			session := "ses_resume_restart_" + mode
 			agent := contracts.LegacyAgentSubject(session)
 			filters := []string{agent}

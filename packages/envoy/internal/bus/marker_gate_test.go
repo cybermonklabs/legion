@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -45,7 +46,7 @@ func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, uri := testnats.Start(t)
-			ctx := testnats.Context(t)
+			ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 			admin := testnats.Connect(t, uri)
 			t.Cleanup(admin.Close)
 			if _, err := consumernames.CreateSessionBucket(ctx, admin, 1, consumernames.StoreState{Boundary: 1}); err != nil {
@@ -194,7 +195,7 @@ func TestACreatePublishedWhileCutOffNeverReachesTheServerAfterTheReconnect(t *te
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, uri := testnats.Start(t)
-			ctx := testnats.Context(t)
+			ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 			admin := testnats.Connect(t, uri)
 			t.Cleanup(admin.Close)
 			if _, err := consumernames.CreateSessionBucket(ctx, admin, 1, consumernames.StoreState{Boundary: 1}); err != nil {
@@ -318,7 +319,7 @@ func storeStreamInfoOverTheSentinel(t *testing.T, conn *natsgo.Conn) {
 		t.Fatal(err)
 	}
 	store := consumernames.NewKVStore(consumernames.ConnRequester{Conn: conn})
-	ctx := testnats.Context(t)
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 	testwait.Until(t, "the stored STREAM.INFO answer to make the sentinel malformed", func() (error, bool) {
 		_, err := store.State(ctx)
 		return err, errors.Is(err, consumernames.ErrMalformedSentinel) && strings.Contains(err.Error(), "unknown field")
@@ -329,7 +330,7 @@ func storeStreamInfoOverTheSentinel(t *testing.T, conn *natsgo.Conn) {
 // cutover's convert does.
 func markTheCutoverDone(t *testing.T, conn *natsgo.Conn) {
 	t.Helper()
-	ctx := testnats.Context(t)
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
@@ -363,7 +364,7 @@ func markTheCutoverDone(t *testing.T, conn *natsgo.Conn) {
 // (markerConnectionAgain); and an account info request on it is answered.
 func awaitClientConnected(t *testing.T, client *Client, cut *natsgo.Conn, reconnects uint64) {
 	t.Helper()
-	ctx := testnats.Context(t)
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 	testwait.Until(t, "the client to connect again and answer JetStream", func() (string, bool) {
 		reading := "no connection"
 		if conn := client.Connection(); conn != nil {
