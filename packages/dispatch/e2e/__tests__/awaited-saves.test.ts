@@ -145,6 +145,24 @@ const WRITE_SITE_INVENTORY: Readonly<Record<string, ClassifiedWriteSite>> = {
       reason: "Clarifying an ask posts a comment whose body can cite an issue.",
       rowId: "answer-decline-clarify-ask",
     },
+  "features/inbox/useAskSnooze.tsx#useAskSnoozeWrites|request|DELETE /api/v1/me/asks/{id}/snooze|<none>":
+    {
+      countChanging: false,
+      reason:
+        "Un-snoozing removes the viewer's user_ask_snooze row and appends user_state.updated, not any relation read by the backlink count.",
+    },
+  "features/inbox/useAskSnooze.tsx#useAskSnoozeWrites|request|PUT /api/v1/me/asks/{id}/snooze|<none>":
+    {
+      countChanging: false,
+      reason:
+        "Snoozing upserts the viewer's user_ask_snooze row and appends user_state.updated, not any relation read by the backlink count.",
+    },
+  "features/inbox/useAskSnooze.tsx#useAskSnoozeMany|request|PUT /api/v1/me/asks/{id}/snooze|<none>":
+    {
+      countChanging: false,
+      reason:
+        "Bulk snoozing upserts the viewer's user_ask_snooze row for each ask and appends user_state.updated, not any relation read by the backlink count.",
+    },
   "features/inbox/useAskHandOn.ts#handOnWrite|request|PUT /api/v1/asks/{id}/asked-of|<none>": {
     countChanging: false,
     reason: "Reassigning an ask's asked_of writes no relation read by the backlink count.",
@@ -166,7 +184,7 @@ const WRITE_SITE_INVENTORY: Readonly<Record<string, ClassifiedWriteSite>> = {
       reason:
         "Unsubscribing a session from an artifact writes no relation read by the backlink count.",
     },
-  "features/inbox/DefinePopover.tsx#DefinePopover|api.defineWords|POST /api/v1/definitions|words,<dynamic>":
+  "features/inbox/define-write.ts#defineAttempt|api.defineWords|POST /api/v1/definitions|words,<dynamic>":
     {
       countChanging: false,
       reason:

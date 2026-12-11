@@ -40,6 +40,7 @@ import type { IssueField } from "../issue-page/IssueFieldForms";
 import { IssueMarginPanel } from "../issue-page/IssueMargin";
 import { type MarginDrawer, MarginSlotProvider } from "../issue-page/margin-slot";
 import { NoTooltips } from "../issue-page/NoTooltips";
+import { FollowingReaderActsProvider } from "../issue-page/reader-acts";
 import { useIssueHeaderWrites } from "../issue-page/useIssueHeaderWrites";
 import { MarginProvider } from "../margin/margin-context";
 import { issue as baseIssue } from "../margin/margin-fixture";
@@ -55,6 +56,7 @@ type Surface = "margin" | "today";
 const SURFACES: Surface[] = ["today", "margin"];
 
 const OPEN_DRAWER: MarginDrawer = {
+  closedByReader: () => false,
   open: true,
   setOpen: () => undefined,
   setPage: () => undefined,
@@ -198,15 +200,17 @@ function mountSurface(surface: Surface, issueKey = ISSUE_KEY): MountedSurface {
       <QueryClientProvider client={client}>
         <MarginProvider>
           <MarginSlotProvider {...(surface === "margin" ? { drawer: OPEN_DRAWER } : {})}>
-            <IssuePageReadProvider form={form} issueKey={issueKey}>
-              {surface === "today" ? (
-                <TodayHeaderHost issueKey={issueKey} />
-              ) : (
-                <NoTooltips>
-                  <NewMarginHost issueKey={issueKey} />
-                </NoTooltips>
-              )}
-            </IssuePageReadProvider>
+            <FollowingReaderActsProvider>
+              <IssuePageReadProvider form={form} issueKey={issueKey}>
+                {surface === "today" ? (
+                  <TodayHeaderHost issueKey={issueKey} />
+                ) : (
+                  <NoTooltips>
+                    <NewMarginHost issueKey={issueKey} />
+                  </NoTooltips>
+                )}
+              </IssuePageReadProvider>
+            </FollowingReaderActsProvider>
           </MarginSlotProvider>
         </MarginProvider>
       </QueryClientProvider>

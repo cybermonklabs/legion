@@ -37,9 +37,10 @@ generated.
 - **`client.ts`'s and `issue-cache.ts`'s projections of generated types** —
   `CreateArtifactReviewInput` is `Body<"/api/v1/artifacts/{id}/reviews", "post">`,
   `ErrorCandidate` is the union of the candidate shapes a refusal carries, `ReferenceSourceKind` is
-  read off that route's own query schema, and `IssuePageCountForm` is
-  `NonNullable<Query<"/api/v1/issues/{key}", "get">["referenced_by_count"]>`. Each is derived from
-  the document rather than declared beside it.
+  read off that route's own query schema, and `IssuePageCountForm` is the two page modes,
+  `stored` and `stored_or_live`, extracted from
+  `Query<"/api/v1/issues/{key}", "get">["referenced_by_count"]`. Each is derived from the
+  document rather than declared beside it.
 - **`types.ts`'s `IssueCollaboratorLegionAgent`** — the generated `IssueCollaboratorAgent` with
   its `legion` entry narrowed to non-null. The two readers that keep the registry's sessions
   apart from the rest - the Collaborators tab's Legion sections and the composer's "Not running"
