@@ -50,9 +50,9 @@ import { ISSUE_TAB_LABELS } from "./features/issue/issue-tab-list";
 import { useIssuePageChoice } from "./features/issue-page/choice";
 import { IconRail } from "./features/issue-page/IconRail";
 import {
-  type MarginDrawer,
-  type MarginDrawerPage,
+  type HeldDetails,
   MarginSlotProvider,
+  useDetailsHold,
 } from "./features/issue-page/margin-slot";
 import { ShortcutHelpOpener } from "./features/issue-page/shortcut-help-opener";
 import { MarginColumn } from "./features/margin/MarginColumn";
@@ -463,29 +463,31 @@ function NavigationContents({
 
 /**
  * The providers the shell mounts around everything it draws: the margin's own, and the four the
- * new issue page's frame reads (R12, R14). `drawer` is Details, which only
- * the frame passes: with it undefined the margin is the column it has always been, and no page
- * fills its slot. `navigation` is what the page's header draws its `☰` from, and `openHelp` what
- * its Keys control opens. A page publishes the names it read for its references to everything
- * under the shell, the margin beside the router among it (`ReferenceNamesProvider`).
+ * new issue page's frame reads (R12, R14). `details` is Details as the shell holds it
+ * (`DetailsHold`), with the issue the frame is at: outside the frame it names no issue, the margin
+ * is the column it has always been, and no page fills its slot. The providers never read whether
+ * Details is open, so an open or a shut draws none of them, nor `children`, again: only the
+ * drawer's readers. `navigation` is what the page's header draws its `☰` from, and `openHelp`
+ * what its Keys control opens. A page publishes the names it read for its references to
+ * everything under the shell, the margin beside the router among it (`ReferenceNamesProvider`).
  */
 function ShellProviders({
   agentWorkspace,
   children,
-  drawer,
+  details,
   navigation,
   openHelp,
 }: {
   agentWorkspace: AgentWorkspace["navigation"];
   children: ReactNode;
-  drawer: MarginDrawer | undefined;
+  details: HeldDetails;
   navigation: ShellNavigation | undefined;
   openHelp: () => void;
 }): ReactNode {
   return (
     <MarginProvider>
       <ReferenceNamesProvider>
-        <MarginSlotProvider drawer={drawer} drawsSlot={drawer !== undefined}>
+        <MarginSlotProvider drawsSlot={details.issue !== undefined} held={details}>
           <ShellNavigationContext.Provider value={navigation}>
             <ShortcutHelpOpener.Provider value={openHelp}>
               <AgentWorkspaceNavigation.Provider value={agentWorkspace}>
@@ -603,27 +605,11 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     parseIssuePath(location.pathname, location.search) !== undefined;
   const railFits = useMediaQuery(MD_VIEWPORT_QUERY);
   const iconRailShown = issueFrame && railFits;
-  // Whether Details is open, held for the issue it was opened on: every load opens it closed, and
-  // so does every move to another issue. Leaving the issue forgets it in the same render, so
-  // coming back to it - by a link or by Back - finds it closed, as a load does.
-  const detailsIssue = parseIssuePath(location.pathname)?.key;
-  const [detailsFor, setDetailsFor] = useState<string | undefined>(undefined);
-  if (detailsFor !== undefined && detailsFor !== detailsIssue) setDetailsFor(undefined);
-  // What the new page's root hands Details: its words and its address rule
-  // (`features/issue-page/drawer-page.ts`), so that this file imports neither.
-  const [drawerPage, setDrawerPage] = useState<MarginDrawerPage | undefined>(undefined);
-  const detailsDrawer = useMemo<MarginDrawer | undefined>(
-    () =>
-      issueFrame
-        ? {
-            open: detailsFor !== undefined && detailsFor === detailsIssue,
-            page: drawerPage,
-            setOpen: (open: boolean) => setDetailsFor(open ? detailsIssue : undefined),
-            setPage: setDrawerPage,
-          }
-        : undefined,
-    [detailsFor, detailsIssue, drawerPage, issueFrame]
-  );
+  // Details, held for the issue it was opened on outside the state of this shell, which draws no
+  // part of it, so an open or a shut draws neither the shell nor the routes under it again
+  // (`DetailsHold`): it is the issue's where the frame is drawn, and no issue's elsewhere.
+  const detailsHold = useDetailsHold();
+  const detailsIssue = issueFrame ? parseIssuePath(location.pathname)?.key : undefined;
   // The shell reserves a gutter for a rail only where that rail exists. The collapsed-margin
   // rail exists only where the route has a margin, so it is reserved from exactly the answer
   // `features/margin/Margin.tsx` renders from; two answers that disagree leave 80 px of
@@ -876,7 +862,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     // every width; elsewhere it toggles the margin. Each is a binding of its own, whose id
     // follows the gate, so that crossing it registers the binding again and the list of keys
     // reads the label of the shell it is in.
-    detailsDrawer === undefined
+    detailsIssue === undefined
       ? {
           effect: "moves nothing",
           id: "toggle-margin",
@@ -889,12 +875,13 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           when: () => !isCompactViewport && hasMargin,
         }
       : {
-          // Opening Details puts the focus on its Close, and closing it gives the focus back.
+          // Opening Details puts the focus on its Close, and closing it gives the focus back. The
+          // key is the reader's press, as the Details control's own is (`MarginDrawer.pressed`).
           effect: "moves the reader",
           id: "toggle-details",
           keys: "Shift+M",
           label: "Open or close Details",
-          run: () => detailsDrawer.setOpen(!detailsDrawer.open),
+          run: () => detailsHold.setOpen(detailsIssue, !detailsHold.isOpen(detailsIssue), true),
         },
   ]);
   const login = user.login;
@@ -1014,7 +1001,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   return (
     <ShellProviders
       agentWorkspace={workspace.navigation}
-      drawer={detailsDrawer}
+      details={{ hold: detailsHold, issue: detailsIssue }}
       navigation={shellNavigation}
       openHelp={openHelp}
     >

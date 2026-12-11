@@ -33,7 +33,7 @@ import { historyHoldsReply, historyIds, issueAsks } from "./agents-only";
 import { FOOT_BOX } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
 import { isStatement } from "./issue-tree";
-import { useMarginDrawer } from "./margin-slot";
+import { useMarginDrawerControls } from "./margin-slot";
 import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
 /**
@@ -309,7 +309,9 @@ export function OutlineWriterProvider({
     () => store.get(sendKey)?.request.statement
   );
   const agentText = useAgentText();
-  const drawer = useMarginDrawer();
+  // The drawer's stable part: the writer asks whether Details is open only as a landing is asked
+  // for (`isOpen`), so no open or close of Details draws the writer, or what reads it, again.
+  const drawer = useMarginDrawerControls();
   // The reads the outline is drawn from, under the keys it reads them by and kept fresh as it
   // keeps them (`reference-target.ts`'s `EVENT_FRESH`), so a reply's target costs no request of its
   // own, and a window focus past the app's 30 s `staleTime` reads none of them again.
@@ -343,7 +345,10 @@ export function OutlineWriterProvider({
           ? historyHoldsReply(under, comments.data, messages.data, everyAsk)
           : heldNow;
       const opensDetails =
-        history && drawer?.open === false && window.matchMedia(PHONE_VIEWPORT_QUERY).matches;
+        history &&
+        drawer !== undefined &&
+        !drawer.isOpen() &&
+        window.matchMedia(PHONE_VIEWPORT_QUERY).matches;
       setLanding({
         ...asked,
         in: history ? "history" : "outline",

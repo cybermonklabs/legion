@@ -1,6 +1,12 @@
 import { parseGitHubAddress } from "@legion/contracts/github-addresses";
-import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import {
+  hashKey,
+  type QueryClient,
+  type QueryKey,
+  queryOptions,
+  useQuery,
+} from "@tanstack/react-query";
+import { type ReactNode, useEffect, useState } from "react";
 
 import { api, isGitHubTokenUnavailable } from "../../api/client";
 import { GITHUB } from "../../api/queries";
@@ -105,32 +111,12 @@ export function isPullRequestLink(link: ExternalLink): boolean {
   return parseGitHubAddress(link.url)?.kind === "pull";
 }
 
-/**
- * One external link in today's issue header's Details, under Pull requests or Links. A GitHub
- * issue or pull request is shown as its number and title (the repository while the title is
- * unknown — loading, or no GitHub App installation for the repository), never as the raw address,
- * so it fits its row on a phone; the title is truncated and carried in full by the link's tooltip.
- * The link is one group: the number and the title (or the address), then a pull request's state
- * and its checks, which stay beside them.
- *
- * Inside `NoTooltips` (`components/tooltips.tsx`, the new issue page) no link carries a
- * `title`, so what the tooltip said is drawn instead: a GitHub
- * issue or pull request reads as `<owner>/<repo>#<n>` and its title, whole; while the title
- * loads, or when it could not be read, as its whole address; and when Dispatch holds no GitHub
- * token for the repository, as `<owner>/<repo>#<n>` and the sentence saying so. A link with no
- * GitHub reading is its whole address, and an unsafe link says so in words. Every text there
- * wraps with `[overflow-wrap:anywhere]`, not `break-all`, so a line breaks between words where
- * it can and cuts a word only where it cannot. There each colour is one of that page's: a link
- * is its ink with the underline, an unsafe address its quiet words, and the state and the
- * checks its label chips.
- */
-export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
-  const tooltips = useTooltips();
-  const page = usePageWords();
-  const href = safeExternalHref(link.url);
+/** The read of `link` on GitHub, the pull request's or the issue's its address names, as
+ *  `GitHubLink` reads it while it is drawn: off where the address names nothing on GitHub. */
+export function githubLinkQuery(link: ExternalLink) {
   const address = parseGitHubAddress(link.url);
   const isPullRequest = address?.kind === "pull";
-  const githubReference = useQuery({
+  return queryOptions({
     ...GITHUB,
     enabled: address !== undefined,
     queryKey: ["github-link", link.url],
@@ -142,8 +128,13 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
     },
     retry: false,
   });
-  const headSHA = isPullRequest ? githubReference.data?.head?.sha : undefined;
-  const checks = useQuery({
+}
+
+/** The checks of the pull request `link` at its head, `headSHA`, as `GitHubLink` reads them once
+ *  its own read (`githubLinkQuery`) has answered with that head: off until then. */
+export function githubChecksQuery(link: ExternalLink, headSHA: string | undefined) {
+  const address = parseGitHubAddress(link.url);
+  return queryOptions({
     ...GITHUB,
     enabled: headSHA !== undefined,
     queryKey: ["github-link-checks", link.url, headSHA],
@@ -176,6 +167,73 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
     },
     retry: false,
   });
+}
+
+/** Sends the reads `GitHubLink` makes of `link` as it is drawn, for a part that draws it later
+ *  (`features/issue-page/IssueMargin.tsx`'s `PanelOpeningReads`): its own read, where its address
+ *  names something on GitHub, and from that answer's own task the read of its checks, where it is
+ *  a pull request whose answer names its head. A read the cache holds fresh is not sent, as the
+ *  link's own would not be. */
+export function sendGitHubLinkReads(
+  queryClient: QueryClient,
+  link: ExternalLink,
+  claim: (key: QueryKey) => boolean
+): void {
+  const reading = githubLinkQuery(link);
+  if (parseGitHubAddress(link.url) === undefined || !claim(reading.queryKey)) return;
+  void queryClient.fetchQuery(reading).then(
+    (reference) => {
+      const headSHA = isPullRequestLink(link) ? reference.head?.sha : undefined;
+      const checks = githubChecksQuery(link, headSHA);
+      if (headSHA !== undefined && claim(checks.queryKey)) void queryClient.prefetchQuery(checks);
+    },
+    () => undefined
+  );
+}
+
+/**
+ * One external link in today's issue header's Details, under Pull requests or Links. A GitHub
+ * issue or pull request is shown as its number and title (the repository while the title is
+ * unknown — loading, or no GitHub App installation for the repository), never as the raw address,
+ * so it fits its row on a phone; the title is truncated and carried in full by the link's tooltip.
+ * The link is one group: the number and the title (or the address), then a pull request's state
+ * and its checks, which stay beside them.
+ *
+ * Inside `NoTooltips` (`components/tooltips.tsx`, the new issue page) no link carries a
+ * `title`, so what the tooltip said is drawn instead: a GitHub
+ * issue or pull request reads as `<owner>/<repo>#<n>` and its title, whole; while the title
+ * loads, or when it could not be read, as its whole address; and when Dispatch holds no GitHub
+ * token for the repository, as `<owner>/<repo>#<n>` and the sentence saying so. A link with no
+ * GitHub reading is its whole address, and an unsafe link says so in words. Every text there
+ * wraps with `[overflow-wrap:anywhere]`, not `break-all`, so a line breaks between words where
+ * it can and cuts a word only where it cannot. There each colour is one of that page's: a link
+ * is its ink with the underline, an unsafe address its quiet words, and the state and the
+ * checks its label chips.
+ */
+export function GitHubLink({
+  link,
+  openingReads,
+}: {
+  link: ExternalLink;
+  /** Opening requests whose answers or failures this mount adopts without sending them again. */
+  openingReads?: Set<string>;
+}): ReactNode {
+  const tooltips = useTooltips();
+  const page = usePageWords();
+  const href = safeExternalHref(link.url);
+  const address = parseGitHubAddress(link.url);
+  const isPullRequest = address?.kind === "pull";
+  const referenceRead = githubLinkQuery(link);
+  const [readOnMount] = useState(() => !openingReads?.has(hashKey(referenceRead.queryKey)));
+  const githubReference = useQuery({
+    ...referenceRead,
+    refetchOnMount: readOnMount,
+    retryOnMount: readOnMount,
+  });
+  const headSHA = isPullRequest ? githubReference.data?.head?.sha : undefined;
+  useEffect(() => {
+    openingReads?.delete(hashKey(referenceRead.queryKey));
+  }, [openingReads, referenceRead.queryKey]);
 
   if (href === null) {
     return page === null ? (
@@ -280,23 +338,59 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
       {/* A checks read that failed says so where its result would stand, beside the title and the
           state it leaves in place, so a reader tells it from one that has not answered yet
           (dispatch://INFRA-5200). */}
-      {isPullRequest && (checks.isError || checks.data !== undefined) ? (
-        <span
-          className={`${page === null ? "shrink-0" : "min-w-0 max-w-full [overflow-wrap:anywhere]"} rounded-full px-2 py-0.5 text-xs ${page === null ? `${badgeLow.bg} ${badgeLow.text}` : pageLabelChip}`}
-          {...page?.pageChrome}
-        >
-          {page === null ? (
-            <>checks: {checks.isError ? "unavailable" : checks.data}</>
-          ) : (
-            <>
-              {page.CONTROL_LABELS.github_checks}:{" "}
-              <span className="max-w-full [overflow-wrap:anywhere]" {...page.authorText}>
-                {checks.isError ? "unavailable" : checks.data}
-              </span>
-            </>
-          )}
-        </span>
+      {isPullRequest && headSHA !== undefined ? (
+        <GitHubChecks
+          headSHA={headSHA}
+          key={headSHA}
+          link={link}
+          openingReads={openingReads}
+          page={page}
+        />
       ) : null}
     </a>
+  );
+}
+
+/** The checks chip for a pull request once its head SHA is known (`GitHubLink`). Mounting here
+ *  lets the observer adopt a failed opening checks read on mount instead of enabling an existing
+ *  disabled observer through `shouldFetchOptionally`. */
+function GitHubChecks({
+  headSHA,
+  link,
+  openingReads,
+  page,
+}: {
+  headSHA: string;
+  link: ExternalLink;
+  openingReads?: Set<string>;
+  page: ReturnType<typeof usePageWords>;
+}): ReactNode {
+  const checksRead = githubChecksQuery(link, headSHA);
+  const [readOnMount] = useState(() => !openingReads?.has(hashKey(checksRead.queryKey)));
+  const checks = useQuery({
+    ...checksRead,
+    refetchOnMount: readOnMount,
+    retryOnMount: readOnMount,
+  });
+  useEffect(() => {
+    openingReads?.delete(hashKey(checksRead.queryKey));
+  }, [checksRead.queryKey, openingReads]);
+  if (!checks.isError && checks.data === undefined) return null;
+  return (
+    <span
+      className={`${page === null ? "shrink-0" : "min-w-0 max-w-full [overflow-wrap:anywhere]"} rounded-full px-2 py-0.5 text-xs ${page === null ? `${badgeLow.bg} ${badgeLow.text}` : pageLabelChip}`}
+      {...page?.pageChrome}
+    >
+      {page === null ? (
+        <>checks: {checks.isError ? "unavailable" : checks.data}</>
+      ) : (
+        <>
+          {page.CONTROL_LABELS.github_checks}:{" "}
+          <span className="max-w-full [overflow-wrap:anywhere]" {...page.authorText}>
+            {checks.isError ? "unavailable" : checks.data}
+          </span>
+        </>
+      )}
+    </span>
   );
 }

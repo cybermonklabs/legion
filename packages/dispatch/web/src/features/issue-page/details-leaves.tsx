@@ -171,11 +171,22 @@ export function ShowMoreWords({ count }: { count: ReactNode }): ReactNode {
   );
 }
 
+/** The attribute of each part of Details under Development (`styles.css`): People, References,
+ *  the facts of the focused row and Pinned, named by its value. While the panel carries
+ *  `DETAILS_STAGING_ATTRIBUTE` the browser styles, lays out and draws such a part only once it is
+ *  on screen or near it. */
+export const DETAILS_PART_ATTRIBUTE = "data-details-part";
+
+/** The attribute the panel carries while Details is shut or a press's opening is still drawing
+ *  its stages (`useDetailsWhole`), which `DETAILS_PART_ATTRIBUTE`'s rule reads. */
+export const DETAILS_STAGING_ATTRIBUTE = "data-details-staging";
+
 /** One named section of the panel's properties, open or closed by its own one control. A closed
  *  section keeps its rows on the page and hides them (`hidden`: out of view, out of the tab order
  *  and out of the accessibility tree), so what a reader sees is what the page holds, and what a
  *  row holds of its own - a draft, an open form, a refusal said in the row - is still there when
- *  the section opens again, as the panel's is when Details does (`slots/details.tsx`). */
+ *  the section opens again, as the panel's is when Details does (`slots/details.tsx`). Every
+ *  section but Development, which stands first, is a part (`DETAILS_PART_ATTRIBUTE`). */
 export function PropertySection({
   children,
   drawerBox,
@@ -215,7 +226,10 @@ export function PropertySection({
     return () => drawerBox.removeEventListener(DETAILS_ROW_REQUEST_EVENT, openForRow);
   }, [drawerBox, name]);
   return (
-    <section data-margin-section={name}>
+    <section
+      data-margin-section={name}
+      {...(name === "development" ? {} : { [DETAILS_PART_ATTRIBUTE]: name })}
+    >
       <h2>
         <button
           aria-expanded={open}

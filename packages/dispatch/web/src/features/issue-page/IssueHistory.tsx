@@ -38,13 +38,16 @@ import {
   buildHistory,
   HISTORY_EXCLUDED_TYPES,
   HISTORY_PAGE,
+  type HistoryDay,
   historyBlocks,
   historyDownTo,
   placeUnder,
   turnPlace,
 } from "./history-model";
+import { useHistoryPaint } from "./history-paint";
 import { comparePlaces, type HistoryPlace } from "./history-place";
 import { HistoryTasks } from "./history-tasks";
+import { useDetailsPaintFrame } from "./margin-slot";
 import { useOutlineWriter } from "./outline-writer";
 import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
@@ -57,6 +60,18 @@ const PAGE = 200;
 /** A day's line, the prototype's `.hdl`: 12 px on 18 px at weight 600 in the muted grey, 5 px
  *  above and below, its words as written. */
 const DAY_LINE = `py-[5px] text-xs leading-[18px] font-semibold ${pageMutedText}`;
+
+/** The history's section, as `IssueHistory` and its busy place (`HistoryWaiting`) draw it. */
+const HISTORY_SECTION = "flex min-w-0 flex-col gap-1 outline-none";
+
+/** The history's heading. */
+const HISTORY_HEADING = `text-sm font-semibold outline-none ${pageInkText}`;
+
+/** The line the history draws until its log answers. */
+const HISTORY_LOADING = `text-xs ${pageQuietText}`;
+
+/** Shared empty list returned before the history's own reads have answered. */
+const EMPTY_DAYS: readonly HistoryDay[] = [];
 
 /**
  * The issue's history, a list in the panel (`history-model.ts`): newest first, every day drawn
@@ -110,16 +125,12 @@ const DAY_LINE = `py-[5px] text-xs leading-[18px] font-semibold ${pageMutedText}
  * outline, as a person's reply to an agents' comment tied to no text does (decision 573), leaves
  * Details shut.
  */
-export function IssueHistory({
-  activityFollowing,
-  addressed,
-  fold,
-  issue,
-  item,
-  open,
-  state,
-  visitMark,
-}: {
+export function IssueHistory(props: IssueHistoryProps): ReactNode {
+  const reads = useHistoryReads(props.issue, props.open, props.visitMark);
+  return props.waiting ? <HistoryWaiting /> : <HistoryEntries {...props} reads={reads} />;
+}
+
+interface IssueHistoryProps {
   /** The following of `/activity` the reader is on (`useFollowing`), or undefined at any other
    *  address: each following of `/activity` brings the history's heading into Details' view
    *  once. */
@@ -138,16 +149,24 @@ export function IssueHistory({
    *  drawer, wherever it is drawn. The runs are read and the handoffs' bodies are read only while
    *  it is. */
   open: boolean;
+  /** Whether the first entries this list draws are drawn across tasks (`useHistoryPaint`), as a
+   *  press's opening of Details draws them (`DetailsHistory`): not where an address or the
+   *  writer's landing names a place in it, which lands as the list is first drawn. */
+  sliced?: boolean;
   state: UserState | undefined;
   /** The reader's read mark for this visit (`DetailsHistory`), where the line that says what is
    *  new is drawn. */
   visitMark: number;
-}): ReactNode {
+  /** The press's busy place, until the frame and task that mount the entries. The read observers
+   *  stay mounted across that change, so an answer or failure is not read again by the mount. */
+  waiting?: boolean;
+}
+
+/** The reads owned by one open history, including while a press still draws its busy place.
+ *  Keeping their observers here lets the entries mount later without starting another read,
+ *  even when the first read failed before those entries mounted. */
+function useHistoryReads(issue: IssueDetails, open: boolean, visitMark: number) {
   const issueKey = issue.key;
-  const queryClient = useQueryClient();
-  // The history's own filtered read of the log, leaving out the post-write event types it never
-  // draws (`HISTORY_EXCLUDED_TYPES`), under its own key so it never shares Activity's unfiltered
-  // cache. `eventRefreshTargets` invalidates `["events", issueKey]`, which covers this key too.
   const log = useInfiniteQuery({
     initialPageParam: null as number | null,
     queryKey: historyLogKey(issueKey),
@@ -168,19 +187,41 @@ export function IssueHistory({
         mergeEventPages(current as EventPages | undefined, incoming as EventPages)
       ),
   });
-  // The first event of the whole log past the reader's read mark, shared with the Conversation
-  // tab under its key: every thread carries `seq` 0, since the filtered log leaves out the events
-  // that write a post, so its first turn's `created_at` against this moment tells whether the
-  // thread is new (`history-model.ts`).
+  // Threads carry seq 0; the first event past the visit's mark dates the new-thread boundary.
+  // Conversation shares this key, but not the filtered history log.
   const unreadBoundary = useQuery({
     ...issueUnreadBoundaryQuery(issueKey, visitMark),
     enabled: visitMark > 0 && issue.last_seq > visitMark,
   });
-  const unreadFrom = unreadBoundary.data?.[0]?.created_at;
-  // The outline's own reads, under its keys, so the threads cost no request of their own: never
-  // stale here, since the outline's own reads and every invalidation keep them current, so an
-  // open of Details reads the cache however long ago the outline read it. The asks tell a reply
-  // under a question, the outline's, from one under an approval request.
+  // Runs are read only through catch-up and Retry. The disabled query keeps those reads in
+  // the cache, with no independent mount read or retry after Details shuts. Catch-up retains its
+  // own timers and event-refresh ownership for this whole opening.
+  const runs = useQuery({ ...issueStepsQuery(issueKey), enabled: false, retry: false });
+  useCatchUp(issueKey, open);
+  const handoffs = useQuery(handoffsQuery(issueKey));
+  return { handoffs, log, runs, unreadFrom: unreadBoundary.data?.[0]?.created_at };
+}
+
+function HistoryEntries({
+  activityFollowing,
+  addressed,
+  fold,
+  issue,
+  item,
+  open,
+  reads,
+  sliced = false,
+  state,
+  visitMark,
+}: IssueHistoryProps & { reads: ReturnType<typeof useHistoryReads> }): ReactNode {
+  const issueKey = issue.key;
+  const queryClient = useQueryClient();
+  const { handoffs, log, runs, unreadFrom } = reads;
+  // The outline's own reads the history's threads are drawn from, under its keys, so the threads
+  // cost no request of their own: never stale here, since the outline's own reads and every
+  // invalidation keep them current, so an open of Details reads the cache however long ago the
+  // outline read it. The asks tell a reply under a question, the outline's, from one under an
+  // approval request.
   const comments = useQuery({
     queryFn: () => api.listComments(issueKey),
     queryKey: ["comments", issueKey],
@@ -196,23 +237,11 @@ export function IssueHistory({
     queryKey: ["asks", issueKey],
     staleTime: Number.POSITIVE_INFINITY,
   });
-  // The runs of the issue's steps, each one entry, read as the Steps tab reads them: through its
-  // catch-up while Details is open (`useCatchUp`), and through Retry, never on their own - the
-  // query is never enabled and has no retry policy, so the catch-up's read is the one request
-  // an opening sends, and nothing reads after Details shuts. Each refresh the event feed sends
-  // the read, and each move of the runs' revision (`LegionRunsFollower`), starts the catch-up
-  // again. A write of a run appends no event, so a run arrives by those reads alone.
-  const runs = useQuery({ ...issueStepsQuery(issueKey), enabled: false, retry: false });
-  useCatchUp(issueKey, open);
   // The bodies of the handoffs it draws, read only while Details is open, for the entries within
   // one screen of its view, once the history has landed (`useHandoffBodies`).
   const bodies = useHandoffBodies(issueKey, open);
-  // Every handoff of the issue, with no body: each is drawn from its entry here, never from its
-  // event, whose arrival reads the list again (`api/event-refresh.ts`).
-  const handoffs = useQuery(handoffsQuery(issueKey));
   const issueState = stateForIssue(state, issueKey);
   const events = useMemo(() => log.data?.pages.flat() ?? [], [log.data]);
-  // Whether the log holds a refused check's line, the one line that names a check's block.
   const refusesCheck = events.some(
     (event) => event.type === "block.invalid" && event.payload.block_type === "check"
   );
@@ -243,10 +272,31 @@ export function IssueHistory({
   // and no page of the log is read for it then either.
   const [kept, setKept] = useState<AddressedHistory | undefined>(undefined);
   if (addressed !== undefined && kept?.following !== addressed.following) setKept(addressed);
+  // The runs and the list of handoffs have each answered: an answer, or a failure, which is an
+  // answer too (`standsFailed`). Until both have, the history draws its loading line and holds no
+  // place, so no entry moves on its first draw as a run takes a handoff into its entry.
+  const timelineAnswered =
+    (runs.data !== undefined || runs.errorUpdateCount > 0) &&
+    (handoffs.data !== undefined || handoffs.errorUpdateCount > 0);
+  // The writer's landing where it is the history's (`HeldLanding.in`), which this list lands
+  // (`useHistoryLanding`), and the thread one the writer opened Details for answers
+  // (`HeldLanding.opensDetails`), which is drawn however far under the entries drawn it stands, as
+  // the thread of the turn an address names is: on a phone a turn's Reply closed Details, which
+  // took this list off the page with how far Show more had drawn it, so the list mounts again over
+  // its first entries, and a thread under them would draw no turn for the landing to go to.
+  const writer = useOutlineWriter();
+  const landing = writer?.landing?.in === "history" ? writer.landing : undefined;
+  const reopenedFor = landing?.opensDetails === true ? landing.under?.id : undefined;
+  // An address or writer landing needs the cached thread even before the first log page
+  // answers: the landing records the turns already present instead of ending for a missing
+  // thread. An ordinary opening can wait before building a model it cannot draw yet.
+  const buildsHistory =
+    item !== undefined || landing !== undefined || (log.data !== undefined && timelineAnswered);
   // The day the reader is in, read every render so a midnight rollover moves the `Today` label;
   // the model is rebuilt only when one of its reads changes.
   const today = dateKey(new Date().toISOString());
   const days = useMemo(() => {
+    if (!buildsHistory) return EMPTY_DAYS;
     // The outline's own ask input (`tree-drafts.ts`), so no turn is in both or neither.
     const everyAsk = issueAsks(issue.open_asks, asks.data);
     // The blocks are known once every read they come from has answered: the asks read, and the
@@ -271,6 +321,7 @@ export function IssueHistory({
     });
   }, [
     asks.data,
+    buildsHistory,
     comments.data,
     events,
     handoffs.data,
@@ -302,12 +353,6 @@ export function IssueHistory({
   const [end, setEnd] = useState<HistoryPlace | undefined>(undefined);
   const firstEnd = useMemo(() => placeUnder(days, undefined, HISTORY_PAGE), [days]);
   const shownEnd = end ?? firstEnd;
-  // The runs and the list of handoffs have each answered: an answer, or a failure, which is an
-  // answer too (`standsFailed`). Until both have, the history draws its loading line and holds no
-  // place, so no entry moves on its first draw as a run takes a handoff into its entry.
-  const timelineAnswered =
-    (runs.data !== undefined || runs.errorUpdateCount > 0) &&
-    (handoffs.data !== undefined || handoffs.errorUpdateCount > 0);
   const settled =
     log.data !== undefined &&
     comments.status !== "pending" &&
@@ -336,15 +381,6 @@ export function IssueHistory({
     keptPlace !== undefined &&
     loadedFrom !== undefined &&
     compareTimestamps(keptPlace.at, loadedFrom) < 0;
-  // The writer's landing where it is the history's (`HeldLanding.in`), which this list lands
-  // (`useHistoryLanding`), and the thread one the writer opened Details for answers
-  // (`HeldLanding.opensDetails`), which is drawn however far under the entries drawn it stands, as
-  // the thread of the turn an address names is: on a phone a turn's Reply closed Details, which
-  // took this list off the page with how far Show more had drawn it, so the list mounts again over
-  // its first entries, and a thread under them would draw no turn for the landing to go to.
-  const writer = useOutlineWriter();
-  const landing = writer?.landing?.in === "history" ? writer.landing : undefined;
-  const reopenedFor = landing?.opensDetails === true ? landing.under?.id : undefined;
   const landingPlace = useMemo(
     () => (reopenedFor === undefined ? undefined : turnPlace(days, reopenedFor)),
     [days, reopenedFor]
@@ -403,6 +439,15 @@ export function IssueHistory({
   const listDrawn = log.data !== undefined && !firstFill && timelineAnswered;
   // Whether a press waits for the pages its next entries are read from.
   const pressWaits = asked && !stopped;
+  // The entries drawn now: after a press's opening, the first draw of the list is drawn across
+  // tasks, from its top, and Show more and the next page's failure under it wait for its last
+  // entry (`useHistoryPaint`). A place an address or the writer's landing names in the list is
+  // landed on as the list is first drawn, so that draw is whole.
+  const paint = useHistoryPaint(
+    drawn.days,
+    listDrawn,
+    sliced && item === undefined && kept === undefined && landing === undefined
+  );
   // Each move of the place is drawn in the render that finds it, before React commits anything:
   // to the thread of the turn the address names, else, once the threads' reads have settled, to
   // the entry a handoff's address or `/steps` names, else to the thread of the writer's landing,
@@ -493,10 +538,11 @@ export function IssueHistory({
     listDrawn,
   });
   // The bodies' loader starts once the history has landed where the address it is at lands it,
-  // after the landings above; the handoff such an address names, where the history draws it, is
-  // the first it asks for.
+  // after the landings above, and once every entry of its first draw is drawn, so its first
+  // request names every entry the first view holds; the handoff such an address names, where the
+  // history draws it, is the first it asks for.
   useEffect(() => {
-    if (listDrawn && landed()) {
+    if (listDrawn && paint.done && landed()) {
       bodies.band.landed(
         addressedHandoff !== undefined && addressedHere !== undefined
           ? addressedHandoff.id
@@ -729,6 +775,10 @@ export function IssueHistory({
   // press of either reads that page.
   const logFailed = standsFailed(log);
   const saysFailure = logFailed || nextPageFailed;
+  // A commit drawing the first entries or a log failure gets a paint frame before a later
+  // stage can draw over it. No reservation is made while the log, an older page or the timeline
+  // reads are pending: Development and References must draw their own answers independently.
+  useDetailsPaintFrame(listDrawn || logFailed);
   const failed = saysFailure ? (
     <div ref={failure}>
       <DetailsErrorLine
@@ -771,16 +821,11 @@ export function IssueHistory({
   return (
     <section
       aria-label={CONTROL_LABELS.history}
-      className="flex min-w-0 flex-col gap-1 outline-none"
+      className={HISTORY_SECTION}
       data-testid="issue-history"
       tabIndex={-1}
     >
-      <h2
-        className={`text-sm font-semibold outline-none ${pageInkText}`}
-        ref={heading}
-        tabIndex={-1}
-        {...pageChrome}
-      >
+      <h2 className={HISTORY_HEADING} ref={heading} tabIndex={-1} {...pageChrome}>
         {CONTROL_LABELS.history}
       </h2>
       {nextPageFailed ? null : failed}
@@ -791,7 +836,7 @@ export function IssueHistory({
         runs={runs}
       />
       {!listDrawn && !logFailed ? (
-        <p className={`text-xs ${pageQuietText}`} {...pageChrome}>
+        <p className={HISTORY_LOADING} {...pageChrome}>
           {ANSWER_LINES.loading_history}
         </p>
       ) : listDrawn ? (
@@ -808,7 +853,7 @@ export function IssueHistory({
             className="flex min-w-0 flex-col gap-1"
             {...authorText}
           >
-            {drawn.days.map((day) => (
+            {paint.days.map((day) => (
               <li className="flex min-w-0 flex-col" data-history-day={day.date} key={day.date}>
                 <p className={DAY_LINE}>{day.label}</p>
                 <ol className="flex min-w-0 flex-col">
@@ -835,8 +880,8 @@ export function IssueHistory({
           </ol>
         </ViewportAnchor>
       ) : null}
-      {nextPageFailed ? failed : null}
-      {listDrawn && (drawn.left > 0 || (log.hasNextPage && !nextPageFailed)) ? (
+      {nextPageFailed && paint.done ? failed : null}
+      {listDrawn && paint.done && (drawn.left > 0 || (log.hasNextPage && !nextPageFailed)) ? (
         <button
           aria-busy={readsPage || undefined}
           className={`${SHOW_MORE_CONTROL} self-start`}
@@ -890,6 +935,30 @@ export function IssueHistory({
           )}
         </button>
       ) : null}
+    </section>
+  );
+}
+
+/**
+ * The history's place while a press's opening of Details has not drawn the history yet
+ * (`margin-slot.tsx`'s `DETAILS_STAGES`): the section `IssueHistory` draws, read busy, with its
+ * heading and the page's loading line, as the history draws them before its log answers.
+ */
+function HistoryWaiting(): ReactNode {
+  return (
+    <section
+      aria-busy="true"
+      aria-label={CONTROL_LABELS.history}
+      className={HISTORY_SECTION}
+      data-testid="issue-history"
+      tabIndex={-1}
+    >
+      <h2 className={HISTORY_HEADING} tabIndex={-1} {...pageChrome}>
+        {CONTROL_LABELS.history}
+      </h2>
+      <p className={HISTORY_LOADING} {...pageChrome}>
+        {ANSWER_LINES.loading_history}
+      </p>
     </section>
   );
 }

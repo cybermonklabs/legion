@@ -1316,6 +1316,33 @@ html:has([data-issue-page])
   }
 }
 
+/* Details' parts under Development (`data-details-part`: People, References, the facts of the
+   focused row and Pinned) while Details is shut or a press's opening is still drawing its stages
+   (`data-details-staging` on the panel, `IssueMargin.tsx`): the browser styles, lays out and
+   draws such a part only once it is on screen or near it, so the frame that answers the press
+   does that work for what it shows. A part holds the height it last drew (`auto`), and its
+   typical height until it has drawn once. Development, the first section, is on screen as Details
+   opens and holds the Add menu that hangs below it, which a part's containment would clip, so it
+   carries no such mark. Once Details stands drawn whole the panel loses the mark and every part
+   is drawn as any element is, so an address, a key or a landing that opens Details measures the
+   parts at their own heights. */
+[data-details-staging] [data-details-part] {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 160px;
+}
+
+[data-details-staging] [data-details-part="references"] {
+  contain-intrinsic-block-size: auto 280px;
+}
+
+[data-details-staging] [data-details-part="facts"] {
+  contain-intrinsic-block-size: auto 120px;
+}
+
+[data-details-staging] [data-details-part="pins"] {
+  contain-intrinsic-block-size: auto 80px;
+}
+
 /* A decision block is a card inside prose. Its first/last child would otherwise carry the
    prose paragraph margins into the card (a 20px gap under a 12px header). The repeated attribute
    selector lifts these rules to (0,5,0): a decision inside a reply drawn in another decision's

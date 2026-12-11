@@ -343,6 +343,27 @@ export const clockSpecNames: readonly string[] = [
  *  modules those specs import and no project may select them as test files. */
 export const clockSpecPattern = new RegExp(`(${clockSpecNames.join("|")})\\.e2e\\.ts`);
 
+/** The project that times a press of Details on the new issue page
+ *  (`issue-page-details-ack.e2e.ts`): a measurement taken on demand, in a run that names the
+ *  project, and never in CI or in `bun run e2e:clock`. Out of the default selection like the
+ *  wall-clock projects, one row at a time with no retry and no trace, and a list of its own,
+ *  since `bun run e2e:clock` runs every name of `clockProjectNames`. */
+export const detailsAckProjectNames: readonly string[] = ["chromium-details-ack"];
+
+/** The file `detailsAckProjectNames` runs, by its name, spelled once for its pattern and for the
+ *  refusal of a command that names it without its project (`detailsAckFileOnCommandLine`). */
+const detailsAckSpecNames: readonly string[] = ["issue-page-details-ack"];
+
+/** The files only `chromium-details-ack` runs: its `testMatch` and the `testIgnore` of
+ *  `chromium`, `iphone`, `webkit` and `firefox`. The `.e2e.ts` suffix leaves out
+ *  `issue-page-details-ack.ts`, the module the spec imports. */
+export const detailsAckSpecPattern = new RegExp(`(${detailsAckSpecNames.join("|")})\\.e2e\\.ts`);
+
+/** A filter that names the Details press timing file: its name followed by `.`, `:` or the end of
+ *  the filter, so the file, its path and the file with a line are named, and a longer name that
+ *  begins with it is not. */
+const detailsAckStem = new RegExp(`(?:${detailsAckSpecNames.join("|")})(?=\\.|:|$)`);
+
 /** The projects whose stack runs a bus: a JetStream server of its own (`natsd`, started by
  *  e2e/harness-bus.ts), which the stack's Dispatch server publishes its events through and its
  *  fake listener reads (`GET /__fixture/bus-frames`, e2e/fake-envoy.ts). Their rows are the ones
@@ -359,8 +380,17 @@ export const clockSpecPattern = new RegExp(`(${clockSpecNames.join("|")})\\.e2e\
  *  e2e:clock`. The accountings that read the projects out of the default selection - the
  *  duplicate-row and ownership guard (`e2e/__tests__/row-configurations.test.ts`), the
  *  browser-row scan (`e2e/__tests__/no-browser-rows.test.ts`) and the row map
- *  (`e2e/tools/row-map.ts`) - name both lists in one listing. */
+ *  (`e2e/tools/row-map.ts`) - name every such list in one listing (`outOfDefaultProjectNames`). */
 export const busProjectNames: readonly string[] = ["chromium-bus"];
+
+/** Every project out of the default selection that the suite's accountings list beside the
+ *  default ones, since a listing that names no project holds none of their rows: the wall-clock,
+ *  the Details press timing and the bus projects, in that order. */
+export const outOfDefaultProjectNames: readonly string[] = [
+  ...clockProjectNames,
+  ...detailsAckProjectNames,
+  ...busProjectNames,
+];
 
 /** The specs the bus projects run, each by the part of its file name that is its own. Every row
  *  of these files reads what the fake listener took off the bus, and a bus project selects whole
@@ -524,6 +554,31 @@ export function clockFileOnCommandLine(argv: readonly string[]): string | undefi
   // Filters after the separator matter too where a cluster such as `-x-` ends in `--` without
   // adding a `--` token for Playwright's drop to count from.
   return keptFilters(argv, tokens).find(namesAClockFile);
+}
+
+/** The Details press timing file a Playwright command names as a filter while naming none of
+ *  `detailsAckProjectNames`, or `undefined` for every other command line; the configuration
+ *  throws on an answer, as it does on `clockFileOnCommandLine`'s, and for its reason: the one
+ *  project that runs the file is out of the default selection, so such a command runs no row of
+ *  it. A filter names the file where it holds its name followed by `.`, `:` or its end
+ *  (`detailsAckStem`). The command line is read as `clockFileOnCommandLine` reads it: from the
+ *  `test` word on, the values of every option stepped over, a user-interface session left alone,
+ *  and the filters after a `--` as Playwright keeps them. A command that names another project
+ *  is refused too, since no other project runs the file; one whose `--project` holds `*` is
+ *  not, since that pattern may select it (`projectsOnCommandLine`). */
+export function detailsAckFileOnCommandLine(argv: readonly string[]): string | undefined {
+  const command = argv.indexOf("test");
+  if (command === -1) return undefined;
+  const projects = projectsOnCommandLine(argv);
+  if (projects.some((name) => name.includes("*") || detailsAckProjectNames.includes(name))) {
+    return undefined;
+  }
+  const tokens = commandLineTokens(argv, command + 1);
+  if (tokens.userInterface) return undefined;
+  const namesTheFile = (word: string) => detailsAckStem.test(word);
+  const named = tokens.beforeSeparator.find(namesTheFile);
+  if (named !== undefined || tokens.afterSeparator.length === 0) return named;
+  return keptFilters(argv, tokens).find(namesTheFile);
 }
 
 /** What `commandLineTokens` reads of a `playwright test` command line. */

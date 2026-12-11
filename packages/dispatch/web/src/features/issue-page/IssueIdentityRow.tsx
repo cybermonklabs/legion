@@ -87,6 +87,8 @@ export function IssueIdentityRow({
         // from a click in every browser, the outline reads the focus moving to nothing as the
         // reader leaving it (`IssueTree.tsx`), and opening asks the drawer to leave the focus
         // where it is rather than put it on its Close (`MarginDrawerPage.leaveFocusOnNextOpen`).
+        // The open is the reader's press (`MarginDrawer.pressed`), so the frame that answers it
+        // shows Details open before its history is drawn.
         <button
           aria-expanded={details.open}
           className={pageHeaderControl}
@@ -96,7 +98,7 @@ export function IssueIdentityRow({
           onClick={() => {
             const opening = !details.open;
             if (opening) details.page?.leaveFocusOnNextOpen();
-            details.setOpen(opening);
+            details.setOpen(opening, true);
           }}
           onMouseDown={(event) => event.preventDefault()}
           type="button"

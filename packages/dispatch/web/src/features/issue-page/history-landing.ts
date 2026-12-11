@@ -79,9 +79,10 @@ function landHeading(element: HTMLElement): void {
 
 /** The heading, where it has a box and the log under it is drawn, else null: Details still
  *  closed around it, or the panel not yet placed in the drawer, gives it no box, and before the
- *  log is drawn Details has nothing to scroll the heading up by. */
+ *  log is drawn Details has nothing to scroll the heading up by. The box is read only once the
+ *  log is drawn, since reading it lays the page out. */
 function drawnHeading(heading: HTMLElement | null, listDrawn: boolean): HTMLElement | null {
-  return heading !== null && heading.getClientRects().length > 0 && listDrawn ? heading : null;
+  return heading !== null && listDrawn && heading.getClientRects().length > 0 ? heading : null;
 }
 
 /** What one landing holds of the followings of its address (`useFollowing`): it lands once for
@@ -173,14 +174,18 @@ export function useHistoryLandings({
     turnLanding.note();
     landEntry(anchor.current, turn, turn.closest<HTMLElement>(`[${HISTORY_ENTRY_ATTRIBUTE}]`));
   });
+  // Each landing below reads the heading's box only while it has its address's following still
+  // to land: the read lays the page out, and the history draws on every change of its reads.
   useEffect(() => {
+    if (headingLanding.settled()) return;
     const element = drawnHeading(heading.current, listDrawn);
-    if (element === null || headingLanding.settled()) return;
+    if (element === null) return;
     if (!headingLanding.note()) landHeading(element);
   });
   useEffect(() => {
+    if (addressed === undefined || entryLanding.settled()) return;
     const element = drawnHeading(heading.current, listDrawn);
-    if (element === null || addressed === undefined || entryLanding.settled()) return;
+    if (element === null) return;
     const entry =
       addressedEntry === undefined
         ? null

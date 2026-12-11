@@ -8,8 +8,8 @@ import {
 } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { type ReactNode, useState } from "react";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { Link, MemoryRouter, useLocation } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { holdNotifications } from "../../__tests__/commits";
@@ -26,7 +26,13 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { primarySpec } from "../../api/issue-cache";
-import { issueQuery, referenceTargetsQuery, userStateQuery } from "../../api/queries";
+import {
+  handoffsQuery,
+  issueQuery,
+  issueStepsQuery,
+  referenceTargetsQuery,
+  userStateQuery,
+} from "../../api/queries";
 import { isLiveQuery, refreshQueries } from "../../api/query-refresh";
 import type {
   Actor,
@@ -69,6 +75,7 @@ import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
+import { DETAILS_STAGING_ATTRIBUTE } from "./details-leaves";
 import { blockedByControlName, referencedByControlName } from "./details-names";
 import { emptyDetailsReads } from "./details-reads-fixture";
 import {
@@ -79,7 +86,10 @@ import {
   detailsOpener,
 } from "./details-rows";
 import { Opener } from "./details-rows-fixture";
+import { historyLogKey } from "./history-log";
+import { IssueAddMenu } from "./IssueAddMenu";
 import type { IssueField } from "./IssueFieldForms";
+import { IssueIdentityRow } from "./IssueIdentityRow";
 import { IssueMarginPanel, PARENT_ERROR_ID, TITLES_READ_FAILED } from "./IssueMargin";
 import {
   narrowIssue,
@@ -93,9 +103,12 @@ import {
   FilledMarginSlot,
   type MarginDrawer,
   MarginSlotProvider,
+  useDetailsDrawn,
+  useDetailsHold,
   useMarginSlotFill,
 } from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
+import { framesByHand } from "./outline-fixtures";
 import { MARGIN_SECTION_NAMES, PROPERTY_LABELS } from "./page-structure";
 import {
   ANSWER_LINES,
@@ -946,6 +959,410 @@ test("Details open with Development closed reads no GitHub link, title or Blocks
     window.localStorage.removeItem(kept);
   }
 });
+
+/** Details as the shell holds it (`useDetailsHold`), at CORE-1, shut until a case opens it. */
+function ShellDetails({ children }: { children: ReactNode }): ReactNode {
+  const hold = useDetailsHold();
+  return <MarginSlotProvider held={{ hold, issue: "CORE-1" }}>{children}</MarginSlotProvider>;
+}
+
+/** Records each committed opening stage after the panel and history have sent their reads. */
+function OpeningStage({ record }: { record: (history: boolean, rows: boolean) => void }): null {
+  const history = useDetailsDrawn("history");
+  const rows = useDetailsDrawn("rows");
+  useEffect(() => record(history, rows), [history, record, rows]);
+  return null;
+}
+
+/** Details as the details slot draws it (`Details`), shut, inside Details as the shell holds it
+ *  (`ShellDetails`), beside the Details control of the header's first row (`IssueIdentityRow`),
+ *  whose press opens Details as the reader's own. */
+function renderBesideControl(
+  record: (history: boolean, rows: boolean) => void,
+  {
+    beside,
+    container,
+    queryClient = detailsQueryClient(),
+  }: { beside?: ReactNode; container?: HTMLElement; queryClient?: QueryClient } = {}
+) {
+  return render(
+    <MemoryRouter initialEntries={["/issues/CORE-1"]}>
+      <QueryClientProvider client={queryClient}>
+        <KeymapProvider>
+          <IssueKeys />
+          <MarginProvider>
+            <ReferenceNamesProvider>
+              <ShellDetails>
+                <NoTooltips>
+                  <IssueIdentityRow actions={[]} issueKey="CORE-1" parent={null} project="CORE" />
+                  {beside}
+                  <CachedIssue>
+                    {(details, state) => <Details issue={details} state={state} />}
+                  </CachedIssue>
+                  <OpeningStage record={record} />
+                </NoTooltips>
+              </ShellDetails>
+            </ReferenceNamesProvider>
+          </MarginProvider>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>,
+    { container }
+  );
+}
+
+// The press commits Details open with a busy history. The first task after that frame mounts the
+// history, by when every opening read has been sent once, while Development's link rows still
+// wait for the second stage. The rows share those requests.
+test("a press opens Details with a busy history, then its first deferred task mounts the history with each opening read sent once before the rows draw", async () => {
+  const { getIssue, restore } = stubIssueApi();
+  getIssue.mockResolvedValue({
+    ...issue,
+    blocked_by: ["CORE-3"],
+    external_links: [
+      { kind: "github_pr", url: "https://github.com/acme/web/pull/7" },
+      { url: "https://github.com/acme/web/issues/8" },
+    ],
+  });
+  // A reference with no head, so a pull request's read reads no checks after it.
+  const githubRest = spyOn(api, "githubRest").mockImplementation(
+    async () =>
+      new Response(JSON.stringify({ state: "open", title: "Ship the web app" }), {
+        headers: { "Content-Type": "application/json" },
+      })
+  );
+  const blocker = buildDispatchReference({ key: "CORE-3", kind: "issue" });
+  const titles = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] });
+  const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
+    edges: [],
+    node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
+  });
+  // The history's reads, which `stubIssueApi` answers with none.
+  const events = api.getIssueEvents as unknown as Mock<typeof api.getIssueEvents>;
+  const steps = api.listSteps as unknown as Mock<typeof api.listSteps>;
+  const handoffs = api.listHandoffs as unknown as Mock<typeof api.listHandoffs>;
+  // Every read the opening makes, as many times as each was sent since `from`.
+  const sent = (from: { events: number; handoffs: number; steps: number }) => ({
+    blocks: blocksReads(getReferences, reference),
+    events: events.mock.calls.length - from.events,
+    github: githubRest.mock.calls.map(([path]) => path).sort(),
+    handoffs: handoffs.mock.calls.length - from.handoffs,
+    steps: steps.mock.calls.length - from.steps,
+    titles: titleReads(titles, blocker),
+  });
+  const once = {
+    blocks: 1,
+    events: 1,
+    github: ["repos/acme/web/issues/8", "repos/acme/web/pulls/7"],
+    handoffs: 1,
+    steps: 1,
+    titles: 1,
+  };
+  const pullRequests = () =>
+    within(detailsRow(PROPERTY_LABELS.pull_request)).queryAllByRole("link");
+  let from = {
+    events: events.mock.calls.length,
+    handoffs: handoffs.mock.calls.length,
+    steps: steps.mock.calls.length,
+  };
+  const stages: {
+    busy: string | null;
+    links: number;
+    reads: typeof once;
+    rows: boolean;
+  }[] = [];
+  const view = renderBesideControl((history, rows) => {
+    if (!history) return;
+    stages.push({
+      busy: screen.getByTestId("issue-history").getAttribute("aria-busy"),
+      links: pullRequests().length,
+      reads: sent(from),
+      rows,
+    });
+  });
+  try {
+    const control = screen.getByTestId("issue-details-control");
+    await screen.findByRole("button", { name: MARGIN_SECTION_NAMES.development });
+    from = {
+      events: events.mock.calls.length,
+      handoffs: handoffs.mock.calls.length,
+      steps: steps.mock.calls.length,
+    };
+    expect(sent(from), "Details shut read what only its opening reads").toEqual({
+      blocks: 0,
+      events: 0,
+      github: [],
+      handoffs: 0,
+      steps: 0,
+      titles: 0,
+    });
+
+    // No frame and no task has come since the press: what has run is its own task.
+    act(() => control.click());
+    expect(control.getAttribute("aria-expanded"), "the press opened no Details").toBe("true");
+    expect(
+      screen.getByTestId("issue-history").getAttribute("aria-busy"),
+      "the press's commit drew the history"
+    ).toBe("true");
+    expect(pullRequests(), "the press's commit drew Development's links").toEqual([]);
+    expect(stages, "a deferred stage ran inside the press").toEqual([]);
+
+    await waitFor(() => expect(stages.length).toBeGreaterThan(0));
+    expect(
+      stages[0],
+      "the first task did not mount the history over each opening read sent once, before the rows stage"
+    ).toEqual({ busy: null, links: 0, reads: once, rows: false });
+
+    await waitFor(() =>
+      expect(screen.getByTestId("issue-history").getAttribute("aria-busy")).toBeNull()
+    );
+    await waitFor(() => expect(pullRequests()).toHaveLength(1));
+    // What the parts drawn since then would send has gone by now.
+    await act(() => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setTimeout(resolve, 20);
+      return promise;
+    });
+    expect(sent(from), "a part drawn after the press sent a read of the opening again").toEqual(
+      once
+    );
+  } finally {
+    view.unmount();
+    titles.mockRestore();
+    getReferences.mockRestore();
+    githubRest.mockRestore();
+    restore();
+  }
+});
+
+// The opening can fail before the secondary rows subscribe. Their first subscription adopts
+// that failure; it is not a new attempt. The next answer belongs to the reader's Retry alone.
+test("a failed opening Blocks read stays visible when the secondary rows draw, until Retry", async () => {
+  const { getIssue, restore } = stubIssueApi();
+  getIssue.mockResolvedValue({
+    ...issue,
+    blocked_by: [],
+    external_links: [{ url: "https://example.com/build" }],
+  });
+  const references = spyOn(api, "getReferences")
+    .mockRejectedValueOnce(readFailure())
+    .mockResolvedValue(WAITER_REFERENCES);
+  const titles = spyOn(api, "getReferenceTargets").mockImplementation(async (refs) =>
+    issueNames(refs, { "CORE-5": "Ship the release" })
+  );
+  const view = renderBesideControl(() => {});
+  try {
+    await screen.findByRole("button", { name: MARGIN_SECTION_NAMES.development });
+    act(() => screen.getByTestId("issue-details-control").click());
+    // This link appears only with the secondary rows, after their read observers subscribe.
+    const link = await within(detailsRow(PROPERTY_LABELS.external_links)).findByRole("link", {
+      name: "https://example.com/build",
+    });
+    expect(link).toBeVisible();
+    const blocks = within(detailsRow(PROPERTY_LABELS.blocks));
+    expect(blocks.getByRole("alert")).toHaveTextContent("Could not read what this issue blocks.");
+    expect(
+      references,
+      "drawing the rows silently retried the opening's failure"
+    ).toHaveBeenCalledTimes(1);
+    await userEvent.click(blocks.getByRole("button", { name: CONTROL_LABELS.retry }));
+    await waitFor(() =>
+      expect(detailsRow(PROPERTY_LABELS.blocks)).toHaveTextContent("Ship the release")
+    );
+    expect(blocks.queryByRole("alert")).toBeNull();
+    expect(references, "Retry did not send exactly one new read").toHaveBeenCalledTimes(2);
+  } finally {
+    view.unmount();
+    titles.mockRestore();
+    references.mockRestore();
+    restore();
+  }
+});
+
+// Blocked by and Blocks can name the same issue. Both observers adopt the one failed names read,
+// even if the first row releases its opening claim before the second finishes subscribing.
+test("two rows sharing a failed opening names read keep both failures until one Retry answers", async () => {
+  const user = userEvent.setup();
+  const { getIssue, restore } = stubIssueApi();
+  getIssue.mockResolvedValue({
+    ...issue,
+    blocked_by: ["CORE-5"],
+    external_links: [{ url: "https://example.com/build" }],
+  });
+  const references = spyOn(api, "getReferences").mockResolvedValue(WAITER_REFERENCES);
+  const titles = spyOn(api, "getReferenceTargets")
+    .mockRejectedValueOnce(readFailure())
+    .mockImplementation(async (refs) => issueNames(refs, { "CORE-5": "Ship the release" }));
+  const view = renderBesideControl(() => {});
+  try {
+    await screen.findByRole("button", { name: MARGIN_SECTION_NAMES.development });
+    act(() => screen.getByTestId("issue-details-control").click());
+    const link = await within(detailsRow(PROPERTY_LABELS.external_links)).findByRole("link", {
+      name: "https://example.com/build",
+    });
+    expect(link).toBeVisible();
+    const blockedBy = within(detailsRow(PROPERTY_LABELS.blocked_by));
+    const blocks = within(detailsRow(PROPERTY_LABELS.blocks));
+    expect(blockedBy.getByRole("alert")).toHaveTextContent(TITLES_READ_FAILED);
+    expect(blocks.getByRole("alert")).toHaveTextContent(TITLES_READ_FAILED);
+    expect(
+      titles,
+      "the second row silently retried the shared opening names read"
+    ).toHaveBeenCalledTimes(1);
+    await user.click(blockedBy.getByRole("button", { name: CONTROL_LABELS.retry }));
+    await waitFor(() => {
+      expect(detailsRow(PROPERTY_LABELS.blocked_by)).toHaveTextContent("Ship the release");
+      expect(detailsRow(PROPERTY_LABELS.blocks)).toHaveTextContent("Ship the release");
+    });
+    expect(blockedBy.queryByRole("alert")).toBeNull();
+    expect(blocks.queryByRole("alert")).toBeNull();
+    expect(titles, "one Retry did not answer both rows with one new read").toHaveBeenCalledTimes(2);
+  } finally {
+    view.unmount();
+    titles.mockRestore();
+    references.mockRestore();
+    restore();
+  }
+});
+
+// Each secondary read owns its rows. Neither a pending log nor a pending handoff list can hide
+// an answered GitHub reference while the history still shows its loading line.
+test.each(["log", "handoffs"] as const)(
+  "Development shows its answered GitHub link while the history's %s read is still pending",
+  async (pending) => {
+    const { getIssue, restore } = stubIssueApi();
+    getIssue.mockResolvedValue({
+      ...issue,
+      external_links: [{ kind: "github_pr", url: "https://github.com/acme/web/pull/7" }],
+    });
+    const log = Promise.withResolvers<DispatchEvent[]>();
+    const handoffs = Promise.withResolvers<Awaited<ReturnType<typeof api.listHandoffs>>>();
+    const eventsRead = api.getIssueEvents as unknown as Mock<typeof api.getIssueEvents>;
+    const handoffsRead = api.listHandoffs as unknown as Mock<typeof api.listHandoffs>;
+    eventsRead.mockReturnValue(pending === "log" ? log.promise : Promise.resolve([]));
+    handoffsRead.mockReturnValue(pending === "handoffs" ? handoffs.promise : Promise.resolve([]));
+    const github = Promise.withResolvers<Response>();
+    const githubRest = spyOn(api, "githubRest").mockReturnValue(github.promise);
+    const references = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
+    const view = renderBesideControl(() => {});
+    try {
+      await screen.findByRole("button", { name: MARGIN_SECTION_NAMES.development });
+      act(() => screen.getByTestId("issue-details-control").click());
+      await act(async () =>
+        github.resolve(
+          new Response(JSON.stringify({ state: "open", title: "Ship the web app" }), {
+            headers: { "Content-Type": "application/json" },
+          })
+        )
+      );
+      const link = await within(detailsRow(PROPERTY_LABELS.pull_request)).findByRole("link", {
+        name: /Ship the web app/,
+      });
+      expect(link).toBeVisible();
+      expect(
+        within(screen.getByTestId("issue-history")).getByText(ANSWER_LINES.loading_history),
+        "the history's unanswered read was no longer pending"
+      ).toBeVisible();
+      expect(githubRest, "drawing the GitHub answer sent its read again").toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+      references.mockRestore();
+      githubRest.mockRestore();
+      restore();
+    }
+  }
+);
+
+// The layout fixture gives skipped lower sections a smaller intrinsic height than their drawn
+// height. A landing made during a press must use the latter, before the history records it as
+// settled; no resize callback is needed to repair a landing made against a placeholder.
+test.each(["address", "key"] as const)(
+  "a history %s arriving during a press lands at the whole drawer's heading",
+  async (how) => {
+    const user = userEvent.setup();
+    const { getIssue, restore } = stubIssueApi();
+    getIssue.mockResolvedValue({
+      ...issue,
+      external_links: [{ kind: "github_pr", url: "https://github.com/acme/web/pull/7" }],
+    });
+    const githubRest = spyOn(api, "githubRest").mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ state: "open", title: "Ship the web app" }), {
+          headers: { "Content-Type": "application/json" },
+        })
+    );
+    const references = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
+    const queryClient = detailsQueryClient();
+    queryClient.setQueryData(historyLogKey("CORE-1"), { pageParams: [null], pages: [[]] });
+    queryClient.setQueryData(handoffsQuery("CORE-1").queryKey, []);
+    queryClient.setQueryData(issueStepsQuery("CORE-1").queryKey, { issue: "CORE-1", tasks: [] });
+    const aside = document.createElement("aside");
+    aside.setAttribute(DETAILS_ATTRIBUTE, "");
+    aside.style.position = "fixed";
+    const box = document.createElement("div");
+    box.style.overflowY = "auto";
+    Object.defineProperty(box, "clientHeight", { configurable: true, value: 200 });
+    Object.defineProperty(box, "scrollHeight", { configurable: true, value: 2400 });
+    aside.append(box);
+    document.body.append(aside);
+    const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element
+    ) {
+      if (this === box) return new DOMRect(0, 0, 400, 200);
+      const history = box.querySelector('[data-testid="issue-history"]');
+      if (history?.contains(this)) {
+        const staged = history.closest(`[${DETAILS_STAGING_ATTRIBUTE}]`) !== null;
+        return new DOMRect(
+          0,
+          (staged ? 700 : 1400) - box.scrollTop,
+          400,
+          this === history ? 1000 : 20
+        );
+      }
+      return new DOMRect(0, 0, 400, 20);
+    });
+    const view = renderBesideControl(() => {}, {
+      beside: (
+        <Link to={buildIssuePath({ key: "CORE-1", kind: "activity" })}>Read the history</Link>
+      ),
+      container: box,
+      queryClient,
+    });
+    let frames: ReturnType<typeof framesByHand> | undefined;
+    try {
+      await screen.findByRole("button", { name: MARGIN_SECTION_NAMES.development });
+      frames = framesByHand();
+      act(() => screen.getByTestId("issue-details-control").click());
+      expect(screen.getByTestId("issue-history").getAttribute("aria-busy")).toBe("true");
+      if (how === "address") {
+        await user.click(screen.getByRole("link", { name: "Read the history" }));
+      } else {
+        await user.keyboard("tv");
+      }
+      for (let frame = 0; frame < 3; frame += 1) await frames.run();
+      const link = await within(detailsRow(PROPERTY_LABELS.pull_request)).findByRole("link", {
+        name: /Ship the web app/,
+      });
+      expect(link).toBeVisible();
+      const history = screen.getByTestId("issue-history");
+      const heading = within(history).getByRole("heading", { name: CONTROL_LABELS.history });
+      expect(
+        heading.getBoundingClientRect().top,
+        "the history settled its landing against a staged section's intrinsic height"
+      ).toBe(box.getBoundingClientRect().top);
+      if (how === "key") expect(history).toHaveFocus();
+    } finally {
+      view.unmount();
+      frames?.restore();
+      rect.mockRestore();
+      aside.remove();
+      references.mockRestore();
+      githubRest.mockRestore();
+      restore();
+    }
+  }
+);
 
 // Escape in the blocked-by box is the editor's: it closes it and is taken there, so the phone's
 // Details sheet, which closes on an Escape no control took (`useDialog.ts`), stays open.
@@ -5083,6 +5500,163 @@ test("Add lists the same entries while Details is closed as once it is open agai
     view.unmount();
     priorities.mockRestore();
     restore();
+  }
+});
+
+/** What a case holds of `AddBeside`: the call that opens and shuts its Details. */
+interface AddHold {
+  open?: (open: boolean) => void;
+}
+
+/** Add over `advancesOnly` alone, as the panel draws it, beside the one control its one entry
+ *  reaches ("Add a priority to CORE-1"), inside Details as the shell holds it (`useDetailsHold`),
+ *  which starts shut and which `hold.open` opens and shuts. Nothing else is drawn, so an open of
+ *  Details draws no element and changes nothing Add reads. */
+function AddBeside({ hold }: { hold: AddHold }): ReactNode {
+  const details = useDetailsHold();
+  hold.open = (open) => details.setOpen("CORE-1", open);
+  const panel = useRef<HTMLDivElement>(null);
+  return (
+    <MarginSlotProvider held={{ hold: details, issue: "CORE-1" }}>
+      <div ref={panel}>
+        <button aria-label={addPriorityControlName("CORE-1")} type="button">
+          Add a priority
+        </button>
+        <IssueAddMenu
+          drawerBox={null}
+          isClosed={false}
+          issue={advancesOnly}
+          onOpenField={() => undefined}
+          panel={panel}
+        />
+      </div>
+    </MarginSlotProvider>
+  );
+}
+
+// Opening Details changes nothing Add reads, since a control of a closed Details takes a press as
+// one of an open Details does (`usableControl`). So the commit that opens Details reads no
+// control: a read there asks a control of the drawer just shown whether it is drawn
+// (`checkVisibility()`), which lays the drawer out inside the press, before the frame that shows
+// it. The menu's later commits read as before.
+test("Add reads no control in the commit that opens Details, and reads at the commits after it", async () => {
+  const hold: AddHold = {};
+  const view = render(<AddBeside hold={hold} />);
+  let visibility: Mock<Element["checkVisibility"]> | undefined;
+  try {
+    expect(
+      addMenuControl(),
+      "Advances has no value and its control takes a press, but no Add is drawn"
+    ).not.toBeNull();
+    visibility = spyOn(Element.prototype, "checkVisibility");
+    act(() => hold.open?.(true));
+    // A change the watch saw in that commit reaches it once this task's microtasks run.
+    await Promise.resolve();
+    expect(
+      visibility,
+      "the commit that opened Details read the controls Add reaches"
+    ).not.toHaveBeenCalled();
+    expect(addMenuControl(), "opening Details took Add away").not.toBeNull();
+    act(() => hold.open?.(false));
+    expect(visibility, "the commit that shut Details read no control").toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    visibility?.mockRestore();
+  }
+});
+
+/** What a case holds of `AddInPanel`: what opens its Details as the reader's press does. */
+interface PressHold {
+  press?: () => void;
+}
+
+/** Add over `advancesOnly` alone, beside the one control its one entry reaches, in a panel that
+ *  draws whether Details has drawn the rows a press's opening draws a stage later, as
+ *  `IssueMarginPanel` does (`useDetailsDrawn`), so the commit that draws them draws Add again;
+ *  inside Details as the shell holds it (`useDetailsHold`), which starts shut. */
+function AddInPanel({ hold }: { hold: PressHold }): ReactNode {
+  const details = useDetailsHold();
+  hold.press = () => details.setOpen("CORE-1", true, true);
+  return (
+    <MarginSlotProvider held={{ hold: details, issue: "CORE-1" }}>
+      <RowsPanel />
+    </MarginSlotProvider>
+  );
+}
+
+/** The panel of `AddInPanel`, drawn again as Details draws its rows. */
+function RowsPanel(): ReactNode {
+  const rows = useDetailsDrawn("rows");
+  const panel = useRef<HTMLDivElement>(null);
+  return (
+    <div data-rows={rows ? "drawn" : "waiting"} data-testid="add-panel" ref={panel}>
+      <button aria-label={addPriorityControlName("CORE-1")} type="button">
+        Add a priority
+      </button>
+      <IssueAddMenu
+        drawerBox={null}
+        isClosed={false}
+        issue={advancesOnly}
+        onOpenField={() => undefined}
+        panel={panel}
+      />
+    </div>
+  );
+}
+
+// A press's opening draws Details' rows that read beyond the issue a stage after the press, and
+// the history in its busy place's stead and the Legion block whole, none of which holds a control
+// an entry of Add's reaches. So neither the commit that draws those rows nor the drawing or the
+// taking away of a history or a Legion block whole reads a control: each read lays the drawer out
+// inside the task that draws them. A change of a control is read as before.
+test("Add reads no control in the commit that draws a press's rows, nor as a history or a Legion block is drawn or taken away whole", async () => {
+  const hold: PressHold = {};
+  const view = render(<AddInPanel hold={hold} />);
+  let visibility: Mock<Element["checkVisibility"]> | undefined;
+  try {
+    expect(
+      addMenuControl(),
+      "Advances has no value and its control takes a press, but no Add is drawn"
+    ).not.toBeNull();
+    act(() => hold.press?.());
+    visibility = spyOn(Element.prototype, "checkVisibility");
+    await waitFor(() =>
+      expect(screen.getByTestId("add-panel").getAttribute("data-rows")).toBe("drawn")
+    );
+    // A change the watch saw in that commit reaches it once this task's microtasks run.
+    await Promise.resolve();
+    expect(
+      visibility,
+      "the commit that drew the press's rows read the controls Add reaches"
+    ).not.toHaveBeenCalled();
+    const panel = screen.getByTestId("add-panel");
+    for (const testId of ["issue-history", "legion-block"]) {
+      const part = document.createElement("section");
+      part.setAttribute("data-testid", testId);
+      await act(async () => panel.append(part));
+      await act(async () => part.append(document.createElement("ol")));
+      await act(async () => part.remove());
+    }
+    expect(
+      visibility,
+      "a history or a Legion block drawn or taken away whole read the controls Add reaches"
+    ).not.toHaveBeenCalled();
+    expect(addMenuControl(), "drawing Details' parts took Add away").not.toBeNull();
+    const control = screen.getByRole("button", { name: addPriorityControlName("CORE-1") });
+    await act(async () => control.setAttribute("aria-disabled", "true"));
+    await waitFor(() =>
+      expect(addMenuControl(), "Add lists Advances while its control refuses a press").toBeNull()
+    );
+    // Busy controls are rejected before the visibility check. Making the control usable again
+    // must read its visibility and restore Add, proving that later mutations are still watched.
+    await act(async () => control.removeAttribute("aria-disabled"));
+    await waitFor(() =>
+      expect(addMenuControl(), "Add stayed gone after its control became usable").not.toBeNull()
+    );
+    expect(visibility, "a change of a control read no control").toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    visibility?.mockRestore();
   }
 });
 

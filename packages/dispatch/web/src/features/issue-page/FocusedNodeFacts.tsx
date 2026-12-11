@@ -45,6 +45,7 @@ import { postDeletion } from "../refs/post-marks";
 import { standsFailed } from "../refs/reference-target";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
+import { DETAILS_PART_ATTRIBUTE } from "./details-leaves";
 import type { FocusedNode } from "./focused-node";
 import { recipient } from "./history-model";
 import { useMarginDrawer } from "./margin-slot";
@@ -118,6 +119,7 @@ export function FocusedNodeFacts({
       data-focused-node={node.id}
       data-testid="focused-node-facts"
       ref={section}
+      {...{ [DETAILS_PART_ATTRIBUTE]: "facts" }}
     >
       <h2 className={`text-sm font-semibold ${pageInkText}`} {...pageChrome}>
         {PROPERTY_LABELS.focused_node}

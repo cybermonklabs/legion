@@ -41,7 +41,7 @@ import type {
   HistoryTurn,
   NamedBlock,
 } from "./history-model";
-import { useMarginDrawer } from "./margin-slot";
+import { useMarginDrawerControls } from "./margin-slot";
 import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
 import { useOutlineWriter } from "./outline-writer";
 import { authorText, pageChrome } from "./page-structure";
@@ -618,7 +618,7 @@ function Turn({
   turn: HistoryTurn;
 }): ReactNode {
   const writer = useOutlineWriter();
-  const drawer = useMarginDrawer();
+  const drawer = useMarginDrawerControls();
   const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
   const threads = useThreadsOpen();
   return (

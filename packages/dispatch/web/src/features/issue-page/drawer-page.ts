@@ -4,7 +4,7 @@ import { primarySpec } from "../../api/issue-cache";
 import type { IssueDetails } from "../../api/types";
 import { parseIssuePath } from "../refs/page-routes";
 import { issueAddress } from "./issue-address";
-import { type MarginDrawerPage, useMarginDrawer } from "./margin-slot";
+import { type MarginDrawerPage, useMarginDrawerControls } from "./margin-slot";
 import { pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 
@@ -18,9 +18,12 @@ import { CONTROL_LABELS } from "./page-words";
  * `?comment=`, and that item stands beside the document the address opens only where the address
  * opens one at it - `?mark=`, or the item at a pinned version (`documentItem`). `issue` is the
  * issue as the root read it, whose spec a `/spec` address names; undefined while it is read.
+ *
+ * It reads the drawer's stable part alone (`useMarginDrawerControls`), so the root, which draws
+ * every slot of the page, is drawn again by no open or close of Details.
  */
 export function useDrawerPage(issue: IssueDetails | undefined): void {
-  const setPage = useMarginDrawer()?.setPage;
+  const setPage = useMarginDrawerControls()?.setPage;
   const specSlug = primarySpec(issue)?.slug;
   // One-open request set by the Details control (`IssueIdentityRow.tsx`) right before it opens
   // the drawer, read and cleared once by `DetailsDrawer` (`Margin.tsx`).

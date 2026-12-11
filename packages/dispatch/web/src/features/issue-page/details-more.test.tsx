@@ -16,7 +16,7 @@ import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-d
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
-import { nextFrame } from "../../__tests__/frames";
+import { frameAndTasks, nextFrame } from "../../__tests__/frames";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import {
@@ -67,8 +67,14 @@ import { DetailsFocusedNode, DetailsHistory, DetailsPeople } from "./details-mor
 import { DETAILS_ROW_ATTRIBUTE } from "./details-rows";
 import { type FocusedNode, FocusedNodeProvider, useSetFocusedNode } from "./focused-node";
 import { arriveInHistoryLog } from "./history-log-fixture";
+import { IssueIdentityRow } from "./IssueIdentityRow";
 import { presetPath } from "./issue-address";
-import { DETAILS_ATTRIBUTE, type MarginDrawer, MarginSlotProvider } from "./margin-slot";
+import {
+  DETAILS_ATTRIBUTE,
+  type MarginDrawer,
+  MarginSlotProvider,
+  useDetailsHold,
+} from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
 import { framesByHand, type HeldFrames } from "./outline-fixtures";
 import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
@@ -4365,5 +4371,159 @@ test("after t o and the pointer resting on an entry of the history, the reader's
     expect(document.activeElement, "the focus moved").toBe(page.control());
   } finally {
     page.restore();
+  }
+});
+
+/** What a case holds of `HistoryBesideControl`: the call that moves the router. */
+interface ControlHold {
+  navigate?: NavigateFunction;
+}
+
+/** Details' history as the panel draws it, under Details as the shell holds it
+ *  (`useDetailsHold`), beside the Details control of the header's first row, whose press opens
+ *  Details as the reader's own. */
+function HistoryBesideControl({ hold }: { hold: ControlHold }): ReactNode {
+  hold.navigate = useNavigate();
+  const details = useDetailsHold();
+  return (
+    <MarginSlotProvider held={{ hold: details, issue: KEY }}>
+      <IssueIdentityRow actions={[]} issueKey={KEY} parent={null} project="CORE" />
+      <DetailsHistory issue={issue} state={READ_THROUGH_TWO} />
+    </MarginSlotProvider>
+  );
+}
+
+// The press paints Details open with a busy history. A frame and a task later the history mounts,
+// and its log is read once. An address still draws the history at once.
+test("a press draws the history's busy place, a frame and a task later the history mounts with its log read once; an address draws the history at once", async () => {
+  const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([claim(1)]);
+  const hold: ControlHold = {};
+  const history = () => screen.getByTestId("issue-history");
+  const view = render(
+    <MemoryRouter initialEntries={[`/issues/${KEY}`]}>
+      <QueryClientProvider client={readsHeld()}>
+        <HistoryBesideControl hold={hold} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const control = screen.getByTestId("issue-details-control");
+    expect(screen.queryByTestId("issue-history"), "Details shut draws a history").toBeNull();
+
+    act(() => control.click());
+    expect(control.getAttribute("aria-expanded"), "the press opened no Details").toBe("true");
+    expect(history().getAttribute("aria-busy"), "the press's commit drew no busy history").toBe(
+      "true"
+    );
+    expect(history().textContent).toContain(ANSWER_LINES.loading_history);
+    await act(async () => {
+      await nextFrame();
+      expect(
+        history().getAttribute("aria-busy"),
+        "the history mounted before the task after the frame that shows Details open"
+      ).toBe("true");
+      await frameAndTasks();
+    });
+    expect(
+      history().getAttribute("aria-busy"),
+      "a frame and a task after the press, Details draws the busy place and not the history"
+    ).toBeNull();
+    await waitFor(() => expect(history().querySelector("[data-event-seq]")).not.toBeNull());
+    expect(getIssueEvents, "the first task did not read the log once").toHaveBeenCalledTimes(1);
+
+    act(() => control.click());
+    expect(screen.queryByTestId("issue-history"), "Details shut draws a history").toBeNull();
+    act(() => hold.navigate?.(buildIssuePath({ key: KEY, kind: "activity" })));
+    expect(control.getAttribute("aria-expanded"), "the address opened no Details").toBe("true");
+    expect(
+      history().getAttribute("aria-busy"),
+      "the history's address drew the busy place and not the history"
+    ).toBeNull();
+    await waitFor(() => expect(history().querySelector("[data-event-seq]")).not.toBeNull());
+  } finally {
+    view.unmount();
+    getIssueEvents.mockRestore();
+  }
+});
+
+// A read sent by the press can fail before the history's entries mount. That mount must show the
+// failure and its Retry, not silently read again and replace the failure with another answer.
+test("a press's failed history read stays failed until the reader presses Retry", async () => {
+  const getIssueEvents = spyOn(api, "getIssueEvents")
+    .mockRejectedValueOnce(new Error("the log is down"))
+    .mockResolvedValue([claim(1)]);
+  const view = render(
+    <MemoryRouter initialEntries={[`/issues/${KEY}`]}>
+      <QueryClientProvider client={readsHeld()}>
+        <HistoryBesideControl hold={{}} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    act(() => screen.getByTestId("issue-details-control").click());
+    await screen.findByText(ANSWER_LINES.history_unreadable);
+    const history = screen.getByTestId("issue-history");
+    expect(
+      getIssueEvents,
+      "mounting the entries silently read the failed log again"
+    ).toHaveBeenCalledTimes(1);
+    await userEvent.click(within(history).getByRole("button", { name: CONTROL_LABELS.retry }));
+    await waitFor(() => expect(history.querySelector("[data-event-seq]")).not.toBeNull());
+    expect(getIssueEvents, "Retry did not send the log's one new read").toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(ANSWER_LINES.history_unreadable)).toBeNull();
+  } finally {
+    view.unmount();
+    getIssueEvents.mockRestore();
+  }
+});
+
+/** The entries of the history as it draws them, newest first. */
+function historyEntries(): HTMLElement[] {
+  return [
+    ...document.querySelectorAll<HTMLElement>("[data-history-day] > ol > [data-history-entry]"),
+  ];
+}
+
+// After a press's opening the history draws its first page across tasks, from its top
+// (`history-paint.ts`), rather than every entry of it in the task that draws the history, and
+// Show more under it only once its last entry is drawn.
+test("a press's opening draws the history's first page across tasks from its top, and Show more once every entry of it is drawn", async () => {
+  const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue(
+    Array.from({ length: PAGE_SIZE + 5 }, (_, index) => claim(PAGE_SIZE + 5 - index))
+  );
+  // How many entries were drawn at each change of the page, and whether Show more was.
+  const draws: { readonly entries: number; readonly more: boolean }[] = [];
+  const changes = new MutationObserver(() =>
+    draws.push({
+      entries: historyEntries().length,
+      more: document.querySelector("[data-history-left]") !== null,
+    })
+  );
+  const view = render(
+    <MemoryRouter initialEntries={[`/issues/${KEY}`]}>
+      <QueryClientProvider client={readsHeld()}>
+        <HistoryBesideControl hold={{}} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  changes.observe(view.container, { childList: true, subtree: true });
+  try {
+    act(() => screen.getByTestId("issue-details-control").click());
+    await waitFor(() => expect(document.querySelector("[data-history-left]")).not.toBeNull());
+    const drawn = draws.filter((draw) => draw.entries > 0);
+    expect(drawn[0]?.entries, "the history drew its whole first page at once").toBeLessThan(
+      PAGE_SIZE
+    );
+    expect(historyEntries(), "the history did not draw its whole first page").toHaveLength(
+      PAGE_SIZE
+    );
+    expect(
+      drawn.filter((draw) => draw.more).every((draw) => draw.entries === PAGE_SIZE),
+      "Show more was drawn before every entry of the first page"
+    ).toBe(true);
+  } finally {
+    changes.disconnect();
+    view.unmount();
+    getIssueEvents.mockRestore();
   }
 });

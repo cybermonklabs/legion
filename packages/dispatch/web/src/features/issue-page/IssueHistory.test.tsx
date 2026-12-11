@@ -293,6 +293,83 @@ test("an event arriving while the reader is in the history leaves their entry wh
   }
 });
 
+/** The history as `DetailsHistory` draws it after a press's opening (`sliced`), with the fold the
+ *  page holds for its issue, at an address that names no handoff and is no `/steps`, and with
+ *  Details open. */
+function SlicedHistory(
+  props: Omit<ComponentProps<typeof IssueHistory>, "addressed" | "fold" | "open" | "sliced">
+): ReactNode {
+  return (
+    <IssueHistory
+      {...props}
+      addressed={undefined}
+      fold={useHandoffFold(props.issue.key)}
+      open
+      sliced
+    />
+  );
+}
+
+// After a press's opening the history draws its first page across tasks, from its top
+// (`history-paint.ts`), and lands as it does drawn whole: the heading `/activity` names lands
+// once, as the first entries are drawn, and no later slice lands it again. Each entry drawn stays
+// where it stands as the rest are drawn under it, so the place of a reader among them is kept.
+test("a history drawn across tasks lands on its heading once with its first entries, and keeps each entry drawn where it stands as the rest are drawn under it", async () => {
+  const { restore: restoreReads } = stubHistoryReads(
+    Array.from({ length: PAGE_SIZE + 5 }, (_, index) => claim(PAGE_SIZE + 5 - index))
+  );
+  const box = document.body.appendChild(document.createElement("div"));
+  box.style.overflowY = "auto";
+  // How many entries were drawn at each landing of the heading, and at each change of the page.
+  const landings: number[] = [];
+  box.addEventListener(HISTORY_HEADING_LANDED_EVENT, () => landings.push(drawnEntries().length));
+  const counts: number[] = [];
+  let first: readonly HTMLElement[] = [];
+  const changes = new MutationObserver(() => {
+    const drawn = drawnEntries();
+    if (first.length === 0) first = drawn;
+    counts.push(drawn.length);
+  });
+  changes.observe(box, { childList: true, subtree: true });
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <SlicedHistory
+          activityFollowing="activity-1"
+          issue={{ artifacts: [], key: KEY } as unknown as IssueDetails}
+          item={undefined}
+          state={{ [KEY]: { dismissed: [], last_read_seq: 99, pinned: false, seq: 0 } }}
+          visitMark={99}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>,
+    { container: box }
+  );
+  try {
+    await waitFor(() => expect(drawnEntries()).toHaveLength(PAGE_SIZE));
+    const drawnCounts = counts.filter((count) => count > 0);
+    expect(drawnCounts[0], "the history drew its whole first page at once").toBeLessThan(PAGE_SIZE);
+    expect(drawnCounts, "a slice took an entry drawn before it away").toEqual(
+      [...drawnCounts].sort((one, other) => one - other)
+    );
+    expect(landings, "the heading did not land once, as the first entries were drawn").toEqual([
+      drawnCounts[0],
+    ]);
+    expect(
+      drawnEntries().slice(0, first.length),
+      "an entry drawn first did not stay where it stood"
+    ).toEqual([...first]);
+  } finally {
+    changes.disconnect();
+    view.unmount();
+    box.remove();
+    restoreReads();
+  }
+});
+
 // A reader reading today's entries as midnight passes is still on them: an event that arrives
 // after midnight heads a new day at the head of the history, and the entry the reader reads
 // stays drawn where it was, as it does for any other arrival. Found by the tester when the day

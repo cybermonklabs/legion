@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  Pressing Details on the new issue page, or its `Shift+M` key, shows Details open at once, with its
+  history marked busy under its loading line, and sends every read of the opening in the same task
+  as the press. After that frame paints, the next task mounts the history's entries over those
+  reads. Its first entries are drawn a few at a time. The secondary rows and the Legion block get
+  a later frame and task without waiting for unanswered history reads. A history answer's commit
+  reserves its next paint frame, not the lifetime of another read. While the opening is staged,
+  the browser lays out the sections below Development only as they come on screen. An address
+  or key that takes over that opening draws the whole drawer before its landing is measured.
+  Opening or closing Details draws only Details and its control again, not the rest of the page.
+  The secondary rows subscribe to their opening stage separately, so it does not redraw the whole panel.
+  A reply from the phone's history keeps its landing while the history's expired log is read again.
+  An opening read that fails stays failed when its secondary rows first draw, including two rows
+  sharing one names read. No row silently sends a second attempt; the reader can use Retry, and
+  later mounts and refreshes keep their normal policy.
+time: 2026-12-10T15:00:00Z
+custom:
+    Issue: details-press-acknowledgment

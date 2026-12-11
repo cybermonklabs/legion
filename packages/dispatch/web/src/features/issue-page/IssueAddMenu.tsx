@@ -20,7 +20,7 @@ import { addPriorityControlName } from "../priorities/IssuePriorityLine";
 import { roveFocus } from "../shell/roving";
 import { blockedByControlName } from "./details-names";
 import type { IssueField } from "./IssueFieldForms";
-import { useMarginDrawer } from "./margin-slot";
+import { useDetailsDrawn, useMarginDrawer } from "./margin-slot";
 import { PROPERTY_LABELS, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 import { USABLE_CONTROL_ATTRIBUTES, usableControl } from "./usable-control";
@@ -157,28 +157,55 @@ export function IssueAddMenu({
   // `features/shell`) and the margin (`features/margin`), `hidden` is set on that `aside`, on
   // elements inside it and on the margin's column, which is drawn only where Details is not, and
   // `inert` on nothing.
+  //
+  // The commit that opens Details, and the one that draws the rows a press's opening draws a
+  // stage after it (`margin-slot.tsx`'s `DETAILS_STAGES`), are read neither here nor by the watch
+  // below, which is emptied of that commit's changes. Neither changes anything a read reads: a
+  // control of a closed Details takes a press as one of an open Details does (`usableControl`),
+  // the rows that stage draws - Development's links, what waits on the issue, the titles of what
+  // it waits on, Referenced by's list - hold no control an entry reaches, and the issue is the one
+  // the last commit read. A read then would ask a control of the drawer whether it is drawn
+  // (`checkVisibility()`), which lays the drawer out inside the press, before the frame that shows
+  // it, or inside the task that draws that stage. A commit that opens Details with another issue
+  // is read, and so is every later one.
+  const drawerOpen = drawer?.open === true;
+  const rowsDrawn = useDetailsDrawn("rows");
+  const committedOpen = useRef(drawerOpen);
+  const committedRows = useRef(rowsDrawn);
+  const committedIssue = useRef(issue);
+  const watcher = useRef<MutationObserver | null>(null);
   useLayoutEffect(() => {
+    const drawing =
+      committedIssue.current === issue &&
+      ((drawerOpen && !committedOpen.current) || (rowsDrawn && !committedRows.current));
+    committedOpen.current = drawerOpen;
+    committedRows.current = rowsDrawn;
+    committedIssue.current = issue;
     committed.current = fields;
+    if (drawing) {
+      watcher.current?.takeRecords();
+      return;
+    }
     read();
   });
   useEffect(() => {
-    // Details' history holds no control an entry reaches: it is drawn after every row of Details
-    // (`IssueMarginPanel`), and a long one keeps drawing into its entries while its reads answer,
-    // a reference's name or an agent's name at a time. A read asks of a control whether it is
-    // drawn (`checkVisibility()`), which lays the page out, so a batch of changes made inside the
-    // history alone reads nothing. A change of the history's own element, or of anything outside
-    // it, is read as before.
+    // Details' history and the Legion block above it hold no control an entry reaches: both are
+    // drawn after every row of Details (`IssueMarginPanel`, `DetailsHistory`), and a long history
+    // keeps drawing into its entries while its reads answer, a reference's name or an agent's
+    // name at a time, as the block does at each change of its live view. A read asks of a control
+    // whether it is drawn (`checkVisibility()`), which lays the page out, so a batch of changes
+    // made inside them alone reads nothing, and neither does one that draws or takes away either
+    // of them whole, as a press's opening of Details puts the history in its busy place's stead
+    // and draws the block once its live read answers. A change of either's own element, or of
+    // anything outside them, is read as before.
     const watching = new MutationObserver((records) => {
-      const history = (drawerBox ?? panel.current)?.querySelector(HISTORY_SECTION);
-      if (
-        history != null &&
-        records.length > 0 &&
-        records.every((record) => history.contains(record.target) && record.target !== history)
-      ) {
+      const under = [...((drawerBox ?? panel.current)?.querySelectorAll(UNDER_THE_ROWS) ?? [])];
+      if (records.length > 0 && records.every((record) => changesUnderTheRows(record, under))) {
         return;
       }
       read();
     });
+    watcher.current = watching;
     let header: Element | null = null;
     const watch = () => {
       header = document.querySelector(ISSUE_HEADER);
@@ -203,6 +230,7 @@ export function IssueAddMenu({
     });
     arriving.observe(document.body, { childList: true, subtree: true });
     return () => {
+      watcher.current = null;
       watching.disconnect();
       arriving.disconnect();
     };
@@ -439,9 +467,29 @@ interface AddableField {
 /** The issue page's header, which draws the assignee's control. */
 const ISSUE_HEADER = "[data-issue-header]";
 
-/** Details' history (`IssueHistory.tsx`), drawn under the panel after every control an entry
- *  reaches, and none of them inside it. */
-const HISTORY_SECTION = '[data-testid="issue-history"]';
+/** What Details draws under every control an entry reaches, none of them inside it: its history
+ *  (`IssueHistory.tsx`) and the Legion block above it (`LegionBlock.tsx`). */
+const UNDER_THE_ROWS = '[data-testid="issue-history"], [data-testid="legion-block"]';
+
+/** Whether `record` changed only what Details draws under its rows: anything inside one of
+ *  `under`, direct children of one of `under` (`childList` on the element itself), or such an
+ *  element drawn or taken away whole. Attribute changes on `under` itself are still read. */
+function changesUnderTheRows(record: MutationRecord, under: readonly Element[]): boolean {
+  if (
+    under.some(
+      (part) =>
+        (part !== record.target || record.type === "childList") && part.contains(record.target)
+    )
+  ) {
+    return true;
+  }
+  const nodes = [...record.addedNodes, ...record.removedNodes];
+  return (
+    record.type === "childList" &&
+    nodes.length > 0 &&
+    nodes.every((node) => node instanceof Element && node.matches(UNDER_THE_ROWS))
+  );
+}
 
 /** What Add watches under Details and the header: each element drawn or removed, and each
  *  attribute that names a control or that `usableControl` reads. */

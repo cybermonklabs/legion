@@ -7,9 +7,12 @@ import {
   busSpecPattern,
   clockProjectNames,
   clockSpecNames,
+  detailsAckProjectNames,
+  detailsAckSpecPattern,
   duplicateRows,
   type ListedRow,
   listedProjects,
+  outOfDefaultProjectNames,
   projectConfigurations,
   projectsOnCommandLine,
   rowsOfListing,
@@ -38,12 +41,12 @@ const ambientProcessCount: Record<string, string> =
 // the second and third collect while the first does, which is most of this file's cost on a
 // two-core runner.
 //
-// The third names the three wall-clock projects (`clockProjectNames`, e2e/configurations.ts),
-// which carry `default: false` since dispatch://INFRA-1280, and the bus project beside them
-// (`busProjectNames`, the same module), which carries it too. A listing that names no project
-// holds none of their rows. This listing includes the wall-clock and bus rows in one subprocess
-// rather than one subprocess for each group. A listing of the full config uses 300 to 500 MiB
-// (e2e/__tests__/shard-split.test.ts).
+// The third names every project out of the default selection (`outOfDefaultProjectNames`,
+// e2e/configurations.ts): the three wall-clock projects, which carry `default: false` since
+// dispatch://INFRA-1280, the Details press timing project and the bus project, which carry it
+// too. A listing that names no project holds none of their rows. This listing includes all of
+// them in one subprocess rather than one subprocess for each group. A listing of the full config
+// uses 300 to 500 MiB (e2e/__tests__/shard-split.test.ts).
 //
 // It is taken only where the run has one Dispatch process, because the ambient count reaches
 // these listings and two-process mode declares one project, the multiprocess one: measured at
@@ -66,7 +69,7 @@ const outOfDefaultListing =
           import.meta.url,
           "e2e/playwright.config.ts",
           ambientProcessCount,
-          projectArguments([...clockProjectNames, ...busProjectNames])
+          projectArguments(outOfDefaultProjectNames)
         )
       )
     : undefined;
@@ -76,6 +79,12 @@ const outOfDefaultListing =
  *  `listedProjects` is what names such a project. */
 function keyOfRow(configurations: Map<string, string>): (row: ListedRow) => string {
   return (row) => configurations.get(row.project) ?? `no configuration for project ${row.project}`;
+}
+
+/** Each of `rows` as one line that names its project, its file and its title, sorted, so an
+ *  assertion on rows says which rows it found. */
+function rowNames(rows: readonly ListedRow[]): string[] {
+  return rows.map((row) => `${row.project} runs ${row.file} › ${row.title}`).sort();
 }
 
 /** Whether a project's own `testMatch` selects a wall-clock spec file, which is what makes a
@@ -145,8 +154,8 @@ test(
       "These projects of the configuration own no row of the listings this file reads, so " +
         "nothing here accounts for what they run. A project out of the default selection " +
         "(`default: false`) is listed only where a command names it, and the names this file " +
-        "passes are `clockProjectNames`' and `busProjectNames`' (e2e/configurations.ts): write " +
-        "the project's name in the one its rows belong to. Otherwise its selectors match no file."
+        "passes are `outOfDefaultProjectNames`' (e2e/configurations.ts): write the project's " +
+        "name in the list its rows belong to. Otherwise its selectors match no file."
     ).toEqual([]);
 
     if (harnessProcessCount === 1) {
@@ -294,12 +303,10 @@ test(
   "the bus project runs the rows of the bus files, and no other project runs one",
   async () => {
     const inABusFile = (row: ListedRow) => busSpecPattern.test(row.file);
-    const named = (rows: readonly ListedRow[]) =>
-      rows.map((row) => `${row.project} runs ${row.file} › ${row.title}`).sort();
     const listed = rowsOfListing(await realListing);
     expect(listed.length, "the default selection's listing holds no row").toBeGreaterThan(0);
     expect(
-      named(listed.filter(inABusFile)),
+      rowNames(listed.filter(inABusFile)),
       "A project of the default selection lists a row of a bus file (`busSpecPattern`, " +
         "e2e/configurations.ts). Those rows read the frames a stack's bus carried, and only a " +
         "bus project's stack has one: name `busSpecPattern` in that project's `testIgnore`."
@@ -309,12 +316,12 @@ test(
     const busRows = outOfDefault.filter((row) => busProjectNames.includes(row.project));
     expect(busRows.length, "the bus projects' rows in their own listing").toBeGreaterThan(0);
     expect(
-      named(busRows.filter((row) => !inABusFile(row))),
+      rowNames(busRows.filter((row) => !inABusFile(row))),
       "A bus project lists a row of a file that is no bus file: it would run against a server " +
         "whose outbox publishes, which that row is not written for."
     ).toEqual([]);
     expect(
-      named(
+      rowNames(
         outOfDefault.filter((row) => inABusFile(row) && !busProjectNames.includes(row.project))
       ),
       "A project out of the default selection that is no bus project lists a row of a bus file."
@@ -354,3 +361,50 @@ test("`bun run e2e:bus` names every bus project", () => {
       "packages/dispatch/package.json as `--project=<name>`, in the list's order."
   ).toEqual([...busProjectNames]);
 });
+
+// What a Details press timing row's reading rests on: that it runs only where a command names
+// its project, never in CI or in `bun run e2e:clock`, one row at a time with no retry and no
+// trace, with no project pulled in before it, and that no other project runs its file
+// (e2e/README.md, "The Playwright configuration", the paragraph of `detailsAckProjects`). The rows
+// are read of the listings rather than of the config's `testIgnore`, so a project added later
+// with selectors of its own is caught by the rows it lists. Two-process mode declares the
+// multiprocess project alone, and so no timing project.
+test(
+  "the Details press timing runs alone on demand, outside the default and the wall-clock runs",
+  async () => {
+    const clockScript = scriptProjects("e2e:clock");
+    for (const name of detailsAckProjectNames) {
+      expect(clockScript, `\`e2e:clock\` names ${name}, a measurement taken by hand`).not.toContain(
+        name
+      );
+      const project = (realConfig.projects ?? []).find((candidate) => candidate.name === name);
+      if (harnessProcessCount !== 1) {
+        expect(project, `${name} in two-process mode`).toBeUndefined();
+        continue;
+      }
+      expect(project, `${name} is no project of e2e/playwright.config.ts`).toBeDefined();
+      expect(project?.default, `${name}'s \`default\``).toBe(false);
+      expect(project?.workers, `${name}'s \`workers\``).toBe(1);
+      expect(project?.retries, `${name}'s \`retries\``).toBe(0);
+      expect(project?.use?.trace, `${name}'s \`use.trace\``).toBe("off");
+      expect(project?.dependencies ?? [], `${name}'s \`dependencies\``).toEqual([]);
+    }
+    expect(
+      rowNames(
+        rowsOfListing(await realListing).filter((row) => detailsAckSpecPattern.test(row.file))
+      ),
+      "A project of the default selection lists a row of the Details press timing file " +
+        "(`detailsAckSpecPattern`, e2e/configurations.ts): name the pattern in its `testIgnore`."
+    ).toEqual([]);
+    if (outOfDefaultListing === undefined) return;
+    const outOfDefault = rowsOfListing(await outOfDefaultListing);
+    const timed = outOfDefault.filter((row) => detailsAckSpecPattern.test(row.file));
+    expect(timed.length, "the Details press timing rows in their own listing").toBeGreaterThan(0);
+    expect(
+      rowNames(timed.filter((row) => !detailsAckProjectNames.includes(row.project))),
+      "A project out of the default selection that is no Details press timing project lists a " +
+        "row of the timing file, where it runs without that project's settings."
+    ).toEqual([]);
+  },
+  rowLimit({ atOnce: ["listing", "listing"] })
+);

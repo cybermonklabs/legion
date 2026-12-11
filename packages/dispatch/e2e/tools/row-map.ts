@@ -36,9 +36,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { listing, projectArguments } from "../__tests__/playwright-listing";
 import {
-  busProjectNames,
-  clockProjectNames,
   multiprocessSpecs,
+  outOfDefaultProjectNames,
   rowsOfListing,
   stubProjectNames,
 } from "../configurations";
@@ -72,11 +71,12 @@ function table(header: readonly string[], rows: readonly (readonly string[])[]):
 // says. Each is a bounded child, so what it cost is in the line this generation prints on its
 // own stderr when that child ends (`e2e/__tests__/bounded-subprocess.ts`).
 //
-// The second names the three wall-clock projects (`clockProjectNames`, e2e/configurations.ts) and
-// the bus project (`busProjectNames`, the same module), in one listing.
-// They carry `default: false`, the three since dispatch://INFRA-1280, so a listing that names no
-// project holds none of the 53 clock rows in five files, including
-// `inbox-dismissed-timing.e2e.ts`, or any row of `answer-parties.bus.e2e.ts`. With only the default
+// The second names every project out of the default selection (`outOfDefaultProjectNames`,
+// e2e/configurations.ts), in one listing: the wall-clock projects, the Details press timing
+// project and the bus project. They carry `default: false`, the three wall-clock ones since
+// dispatch://INFRA-1280, so a listing that names no project holds none of the 53 clock rows in
+// five files, including `inbox-dismissed-timing.e2e.ts`, no row of
+// `issue-page-details-ack.e2e.ts` and no row of `answer-parties.bus.e2e.ts`. With only the default
 // listing, this tool originally refused with "the listing names no real-stack row in them:
 // heavy-bodies.e2e.ts, nested-directive.e2e.ts", when those two were the whole clock set.
 // Neither listing names a process count, so both run
@@ -87,7 +87,7 @@ const [defaultListing, clockListing] = await Promise.all([
     import.meta.url,
     "e2e/playwright.config.ts",
     {},
-    projectArguments([...clockProjectNames, ...busProjectNames])
+    projectArguments(outOfDefaultProjectNames)
   ),
 ]);
 const rows = [...rowsOfListing(defaultListing), ...rowsOfListing(clockListing)];

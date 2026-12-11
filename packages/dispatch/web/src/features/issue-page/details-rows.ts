@@ -1,7 +1,7 @@
 import { useCallback } from "react";
 
 import { placeInView } from "../doc/readers-place";
-import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
+import { DETAILS_ATTRIBUTE, useMarginDrawerControls } from "./margin-slot";
 import { freeze } from "./page-structure";
 import { firstUsable, firstUsableIn } from "./usable-control";
 
@@ -61,10 +61,11 @@ export const DETAILS_ROW_REQUEST_EVENT = "details-row-request";
  * control that takes a press pressed. The focus is placed two frames on, after the drawer has
  * given it to its own Close as it opens (`Margin.tsx`) and after the row's editor, where one
  * opens, has mounted. Outside a shell that draws Details the panel is in the page's own column,
- * and the row is reached there.
+ * and the row is reached there. It reads the drawer's stable part alone
+ * (`useMarginDrawerControls`), so the header slot that calls it is drawn again by no open or close.
  */
 export function useOpenDetailsAt(): (row: DetailsRow, press?: boolean) => void {
-  const drawer = useMarginDrawer();
+  const drawer = useMarginDrawerControls();
   return useCallback(
     (row: DetailsRow, press = false) => {
       drawer?.setOpen(true);

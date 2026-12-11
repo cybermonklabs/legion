@@ -1,6 +1,6 @@
-import { useQuery } from "@tanstack/react-query";
+import { hashKey, useQuery } from "@tanstack/react-query";
 import type { Ref, RefObject } from "react";
-import { type ReactNode, useId, useState } from "react";
+import { type ReactNode, useEffect, useId, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { DisplayTree, GraphEdge, GraphReferences } from "../../api/types";
@@ -431,6 +431,7 @@ export function ReferencedByToggle({
  *  the list outright — so this component has one behaviour. */
 export function ReferencedBy({
   className,
+  openingReads,
   page = false,
   pages,
   reference,
@@ -439,6 +440,8 @@ export function ReferencedBy({
   toggle,
 }: {
   className?: string;
+  /** Opening requests whose answers or failures this mount adopts without sending them again. */
+  openingReads?: Set<string>;
   /** Whether the list is drawn in the new page's Details: in the page's colours, and without the
    *  issue's own asks, comments and messages, which that page's outline holds (`listedEdges`). */
   page?: boolean;
@@ -472,7 +475,17 @@ export function ReferencedBy({
   toggle?: { id: string };
 }): ReactNode {
   const freshness = useNewIssuePageFreshness();
-  const query = useQuery({ ...referencesQuery(reference), ...freshness });
+  const reading = referencesQuery(reference);
+  const [readOnMount] = useState(() => !openingReads?.has(hashKey(reading.queryKey)));
+  const query = useQuery({
+    ...reading,
+    ...freshness,
+    refetchOnMount: readOnMount,
+    retryOnMount: readOnMount,
+  });
+  useEffect(() => {
+    openingReads?.delete(hashKey(reading.queryKey));
+  }, [openingReads, reading.queryKey]);
   const edges = listedEdges(query.data?.edges, reference, page);
   const groups = groupBySource(edges ?? []);
   const tokens = LIST_TOKENS[page ? "page" : "app"];

@@ -515,6 +515,20 @@ publishes (`GET /__fixture/bus-frames`, 409 on a listener started with no bus). 
 server for every row of its stack, so the project sets `default: false`, `workers: 1` and
 `retries: 0`, and a run that names it beside another project is refused before anything starts.
 `bun run e2e:bus` runs it; CI runs it as a leg of the alone job.
+`chromium-details-ack` runs `e2e/issue-page-details-ack.e2e.ts`, a trusted press of Details on
+the new issue page over a whole seeded issue, at 1440 by 900 with the CPU slowed two times and at
+390 by 844 slowed four times. Each run records the acknowledgment (the click to the end of its
+Event Timing interaction, whose first frame must show Details open with its history busy), each
+read the opening sends with its delay from the original click (dependent reads included), and
+each answer's rows with their delay from the answer. The latest earlier answer and its gap to
+each send are diagnostic only and do not reset the click's deadline. Each run attaches these
+readings as JSON with the browser's long animation frames of the press's window and the second
+before it, each with its scripts, and fails past 200 ms on any of the three
+(`e2e/issue-page-details-ack.ts` says how each is read). It is a measurement taken by hand: the
+project is out of the default selection, of CI and of `bun run e2e:clock`, and the configuration
+refuses a command that names the file without it.
+Run it ten times at each size with
+`bun run e2e -- --project=chromium-details-ack e2e/issue-page-details-ack.e2e.ts --workers=1 --repeat-each=10`.
 `ask-card-pictures` runs `e2e/ask-card-pictures.e2e.ts`, the ask card's 25 pictures, and only
 where the command names it (above, after the harness inputs).
 `bun run e2e:install` installs all three browsers.
@@ -1124,6 +1138,19 @@ rows on one stack would empty each other's frames as they empty each other's dat
 `retries: 0`, against the one retry the run takes on CI: a delivery these rows read missing
 once and present on a second attempt is a copy the outbox lost or sent late, which is the
 defect they exist to find, and a retry would report it `flaky` and leave the run green.
+
+`detailsAckProjects`:
+The project that times a press of Details (`detailsAckProjectNames`, e2e/configurations.ts),
+`chromium-details-ack`, which runs `e2e/issue-page-details-ack.e2e.ts` alone: every project in
+`parallelProjects` that would otherwise see the file ignores it (`detailsAckSpecPattern`).
+`default: false`, so a run that names no project holds no row of it, and no CI job and no script
+names it; a command that names the file without it is refused at the top of
+`e2e/playwright.config.ts` (`detailsAckFile`) with the command that runs it. `workers: 1` and
+`retries: 0` for the reasons `aloneProjects` gives, since its rows read the wall clock too, and
+`trace: "off"`, since a trace snapshots the page on its main thread around each action and
+`expect`, inside the press a row times. A list of its own rather than an entry of
+`clockProjectNames`, because `bun run e2e:clock` runs every name of that list.
+`e2e/__tests__/row-configurations.test.ts` holds it to those fields and to its file.
 
 `VISUAL_CAPTURE`:
 `--disable-partial-raster`, on both visual projects: Chromium then draws every tile it redraws

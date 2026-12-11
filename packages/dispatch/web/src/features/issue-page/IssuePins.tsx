@@ -24,7 +24,7 @@ import { buildIssuePath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
-import { useListPages } from "./details-leaves";
+import { DETAILS_PART_ATTRIBUTE, useListPages } from "./details-leaves";
 import { historyLogKey } from "./history-log";
 import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
 import { authorText, pageChrome } from "./page-structure";
@@ -174,7 +174,11 @@ export function IssuePins({
   });
   const link = `dispatch-inline-link ${ROW_LINK} ${pageInkText}`;
   return (
-    <section aria-label={CONTROL_LABELS.pinned} data-testid="issue-pins">
+    <section
+      aria-label={CONTROL_LABELS.pinned}
+      data-testid="issue-pins"
+      {...{ [DETAILS_PART_ATTRIBUTE]: "pins" }}
+    >
       <h2
         className={`text-sm font-semibold outline-none ${pageInkText}`}
         ref={heading}
