@@ -87,6 +87,30 @@
           "TestSchemaServesTheDispatchComponentWithItsSecrets"
         ]
       }
+    },
+    "marked-bound": {
+      "name": "envoy-go-race-api / unit envoy-go-race-api/marked-bound",
+      "unit": "envoy-go-race-api/legs",
+      "refuse_name_filters": true,
+      "targets": {
+        "//packages/envoy/internal/dispatch/api:api_test": [
+          "TestTheReadAheadMarksNoMorePastItsLimit",
+          "TestTheReadAheadCountsOpenGapsAgainstItsLimit"
+        ]
+      }
+    },
+    "older-build": {
+      "name": "dispatch-two-builds / unit dispatch-two-builds/older-build",
+      "unit": "dispatch-two-builds/browser",
+      "refuse_name_filters": true,
+      "targets": {
+        "//packages/dispatch:e2e_cross_build_previous": [
+          "cross-build.multiprocess.e2e.ts > a page of this tree's build (Dispatch A) works against the server of the previous build (Dispatch B)"
+        ],
+        "//packages/dispatch:e2e_cross_build_first_rollout": [
+          "cross-build.multiprocess.e2e.ts > a page of this tree's build (Dispatch A) works against the server of the first-rollout build (Dispatch B)"
+        ]
+      }
     }
   }
 }

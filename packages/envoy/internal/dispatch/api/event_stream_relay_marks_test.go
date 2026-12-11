@@ -489,6 +489,17 @@ func TestTheReadAheadMarksNoMorePastItsLimit(t *testing.T) {
 	registry := metrics.New()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{metrics: registry})
 	const limit, count = 3, 5
+	// The test lowers the override to 3 below, so this is where the production bound itself is
+	// held: with no override, the read ahead's limit is listMarkedLimit.
+	if got := served.eventRelay.markedLimit; got != 0 {
+		t.Fatalf("the relay starts with a read-ahead limit override of %d, want 0, which reads ahead up to listMarkedLimit, the approved bound", got)
+	}
+	if listMarkedLimit != 10_000 {
+		t.Fatalf("listMarkedLimit is %d, want the approved bound of 10_000 marked ids and open gaps", listMarkedLimit)
+	}
+	if maxEventReplay != 1_000 {
+		t.Fatalf("maxEventReplay is %d, want the approved read-ahead page of 1_000 rows", maxEventReplay)
+	}
 	served.eventRelay.markedLimit = limit
 	issue := createPlainIssue(t, handler, "TEST")
 	reads := reportRelayReads(served.eventRelay)

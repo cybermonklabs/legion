@@ -1716,7 +1716,7 @@ A `ci_check` that needs those steps waits for the matching stable aggregate in t
 ## The stable proof names and what each one covers
 
 A job named for a runner share (`<job>-share`) reads a result for whichever tests its change selected, so no check may name one as proof of a fixed set of tests.
-Two native jobs give the OpenAPI comparison and the complete component-input tests a name that does not move.
+Four native jobs give the OpenAPI comparison, the complete component-input tests, the API's read-ahead bound tests and the older-build browser rows a name that does not move.
 Each job's display name is `unit <workflow>/<unit>`.
 The canonical check name is `<ci.yaml caller> / unit <workflow>/<unit>`, without a `[n]` leg count.
 Here `<workflow>/<unit>` names the proof subject, not necessarily a declared `BAZEL_UNIT`.
@@ -1727,14 +1727,17 @@ The optional `refuse_name_filters` and `refuse_test_env` fields declare its comm
 
 OpenAPI has no Bazel unit.
 The component subject consumes the declared unit `envoy-infra-build/envoy-infra-build`.
+The read-ahead bound subject consumes the declared unit `envoy-go-race-api/legs`, and the older-build subject the declared unit `dispatch-two-builds/browser`.
 `.github/scripts/ci_unit_results.py` decides each result as a step of that job.
-The component job runs it through `.github/actions/ci-unit-result`, and the OpenAPI job runs its `openapi` subcommand after it downloads the receipt artifact.
-Neither posts a check run: the job's own check is the result, in the suite of its own run.
+The component, read-ahead bound and older-build jobs run it through `.github/actions/ci-unit-result`, and the OpenAPI job runs its `openapi` subcommand after it downloads the receipt artifact.
+None posts a check run: the job's own check is the result, in the suite of its own run.
 
 | Check | It passes only when | Source command or targets |
 | --- | --- | --- |
 | `envoy-go-build / unit envoy-go-build/openapi` | completed, exit-zero receipts from this run and attempt establish `dispatch openapi --check` execution over both API versions | the step "Check the OpenAPI document is generated from the route table" of `ci-job-envoy-go-build.yaml`, which runs the `//packages/envoy/cmd/dispatch:dispatch` binary through `ci_unit_results.py record-openapi` |
 | `envoy-infra-build / unit envoy-infra-build/component-inputs` | every planned leg of the unit `envoy-infra-build/envoy-infra-build` passed, and `//packages/envoy/infra/gcp:gcp_test` and `//packages/envoy/infra/provider:provider_test` each reported every case required of it in `.github/ci/stable-proofs.json` as passed | the unit `.github/workflows/ci-job-envoy-infra-go.yaml#envoy-infra-build/envoy-infra-build` |
+| `envoy-go-race-api / unit envoy-go-race-api/marked-bound` | every planned leg of the unit `envoy-go-race-api/legs` passed, and `//packages/envoy/internal/dispatch/api:api_test` reported `TestTheReadAheadMarksNoMorePastItsLimit` and `TestTheReadAheadCountsOpenGapsAgainstItsLimit` as passed | the unit `.github/workflows/ci-job-envoy-go-race-api.yaml#envoy-go-race-api/legs` |
+| `dispatch-two-builds / unit dispatch-two-builds/older-build` | every planned leg of the unit `dispatch-two-builds/browser` passed, `//packages/dispatch:e2e_cross_build_previous` reported `cross-build.multiprocess.e2e.ts > a page of this tree's build (Dispatch A) works against the server of the previous build (Dispatch B)` as passed, and `//packages/dispatch:e2e_cross_build_first_rollout` reported `cross-build.multiprocess.e2e.ts > a page of this tree's build (Dispatch A) works against the server of the first-rollout build (Dispatch B)` as passed | the unit `.github/workflows/ci-job-dispatch-two-builds.yaml#dispatch-two-builds/browser` |
 
 The component proof reads assertion-bearing tests, not a substitute selector.
 Both targets must already be in the selector's plan.
@@ -1748,7 +1751,7 @@ The producer must execute again in the consumer's attempt.
 So when `unit envoy-go-build/openapi` fails while `envoy-go-build-share` passed, as when its download of `ci-unit-openapi` failed, "Re-run failed jobs" and `gh run rerun --failed` re-run only the consumer, which then refuses the earlier attempt's receipt.
 To recover, re-run `envoy-go-build-share` together with the consumer, or the whole run.
 `ci-ok` reads `needs.envoy-go-build.result`, the called workflow's combined result, so it stays red until then.
-Both stable jobs skip cancelled workflows, but still evaluate evidence after a failed dependency.
+Every stable job skips cancelled workflows, but still evaluates evidence after a failed dependency.
 
 A result has one of four states.
 `proven`: the job succeeds.
@@ -1762,7 +1765,7 @@ A native receipt from another run or attempt is refused.
 So are unfinished commands and receipts whose commands do not together check both API versions.
 
 `absent`: the unit was not selected, or the selection omitted a required target of the proof.
-The component job is skipped when its plan is absent.
+Each unit proof's job is skipped when its plan is absent.
 A skipped check carries no pass, and it fails nothing.
 
 A plan step reports `planned` or `absent` without judging execution, and succeeds for both.
@@ -1776,6 +1779,8 @@ How the action downloads them, and why one planned leg downloads by name, is the
 The evaluator compares that identity with the expected job, unit, leg, head, run and attempt, and refuses evidence from another head, run or attempt.
 A leg's provenance names the attempt that produced it, so re-running only a unit proof's consumer refuses an earlier attempt's artifact.
 For the component proof, re-run `envoy-infra-build-share` together with `unit envoy-infra-build/component-inputs`, or the whole run.
+For the read-ahead bound proof, re-run the `envoy-go-race-api (share N)` legs together with `unit envoy-go-race-api/marked-bound`, or the whole run.
+For the older-build proof, re-run `dispatch-two-builds-share` together with `unit dispatch-two-builds/older-build`, or the whole run.
 A successful whole-unit leg with an empty `targets.txt` and no BEP contributes no targets.
 An empty non-whole leg, an empty leg with BEP, or a unit whose legs are all empty cannot prove a unit.
 A target's result counts as the same pass whether Bazel executed it or reused it, and the result keeps which.
@@ -1805,7 +1810,7 @@ It proves test units only: each nonempty leg must contain a successful Bazel `te
 The action's `state` output reports the plan state in plan mode and the evaluation state in evaluate mode.
 Evaluate mode succeeds only for `proven`.
 
-What a result does not prove: a neighbouring unit, `ci-ok`, a physical share and a skipped check each prove neither name.
+What a result does not prove: a neighbouring unit, `ci-ok`, a physical share and a skipped check each prove none of these names.
 A new test of the component's packages is outside the proof until its name is added to the appropriate target of `.github/ci/stable-proofs.json#component-inputs`.
 A listed test or subtest that is renamed or removed fails the proof, and so `ci-ok`, in each run that selects both targets, until its entry there is changed.
 A change to the test files of only one of the two packages selects only that package's target, so the change's own run skips the proof and can pass, and the failure comes in the next run that selects both: a later pull request's or merge group's, or the daily scheduled run, which selects every job whole.

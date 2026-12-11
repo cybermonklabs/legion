@@ -5,6 +5,8 @@ name: CI job dispatch-two-builds
 # `if:` that decides whether this file runs at all. Inside it, the same-build job below and each
 # step that runs a unit read that unit's presence in the `changes` job's `bazel_units`, except the
 # Go step, which reads the input below; the same-build job also reads the caller's event.
+# The proof job `unit-older-build` runs only when the job's plan selected both older-build browser
+# targets.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
 # request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
@@ -75,6 +77,11 @@ jobs:
     name: dispatch-two-builds-share
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    # Whether this run selected both older-build browser targets (e2e_cross_build_previous and
+    # e2e_cross_build_first_rollout), for the job `unit-older-build` below. A run whose selection
+    # omits either plans no proof, and that job is then skipped.
+    outputs:
+      older_build: ${{ steps.older-build-plan.outputs.state }}
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
@@ -375,6 +382,17 @@ jobs:
           name: dispatch-two-builds-browser-test-results-${{ github.run_attempt }}
           path: packages/dispatch/e2e/test-results
 
+      # Read the selector's plan to identify selected legs and whether they cover both older-build
+      # browser targets. An unreadable or invalid plan returns refused and fails this producer job.
+      # why: .github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers
+      - id: older-build-plan
+        name: Read whether this run selected both older-build browser targets
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          proof: older-build
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -533,3 +551,31 @@ jobs:
           job: dispatch-two-builds
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
+
+  # The stable result of the older-build browser proof: one check, named for the proof, that
+  # passes only when every planned leg of the unit dispatch-two-builds/browser ran and passed and
+  # each of its two targets, e2e_cross_build_previous and e2e_cross_build_first_rollout, reported
+  # as passed the row in which a page of this tree's build works against the older build's server.
+  # It is skipped, and so proves nothing, when the change did not select both targets.
+  # It posts no check, and its checkout and its downloads of this run's artifacts need only the
+  # read of the repository.
+  unit-older-build:
+    name: unit dispatch-two-builds/older-build
+    needs: dispatch-two-builds
+    if: ${{ !cancelled() && needs.dispatch-two-builds.outputs.older_build == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          proof: older-build
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.dispatch-two-builds.result }}
