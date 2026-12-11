@@ -10,7 +10,8 @@ const maxDepth = 64
 // Strings is v with Text applied to every string reachable from it: v itself when it is a
 // string, and the strings its exported struct fields, the elements of its slices and arrays, the
 // keys and values of its maps, and what its pointers and interfaces point to hold, at any depth up
-// to maxDepth, except an error held in an interface. A value whose underlying type is string counts as a string.
+// to maxDepth, except an error held in an interface below the top level. A value whose underlying
+// type is string counts as a string.
 //
 // A value that arrives from outside the daemon can hold a NUL, or a byte that is not UTF-8, in a
 // title, a check run's name or a session id, and the store keeps U+FFFD in its place; compared
@@ -33,7 +34,7 @@ const maxDepth = 64
 //     value stored in a jsonb column, the store's codec applies JSON to it there;
 //   - an unexported field, which reflection can read but not set: Strings keeps it in a copy as it
 //     was, and reads nothing behind it.
-//   - an error held in an interface: its identity and error chain are kept.
+//   - an error held in an interface below the top level: its identity and error chain are kept.
 func Strings[T any](v T) T {
 	if !holdsChange(reflect.ValueOf(v), 0) {
 		return v

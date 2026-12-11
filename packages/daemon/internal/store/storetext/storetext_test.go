@@ -404,15 +404,22 @@ type errorWithText struct {
 func (e *errorWithText) Error() string { return e.Text }
 func (e *errorWithText) Unwrap() error { return e.cause }
 
+type valueError struct{ Text string }
+
+func (e valueError) Error() string { return e.Text }
+
 func TestStringsLeavesAnErrorValueAsItIs(t *testing.T) {
 	t.Parallel()
 	cause := errors.New("cause")
 	original := &errorWithText{Text: "bad\x00", cause: cause}
+	valueOriginal := valueError{Text: "value\x00"}
 	value := struct {
-		Err   error
-		Any   any
-		Other string
-	}{Err: original, Any: original, Other: "bad\x00"}
+		Err      error
+		Any      any
+		ValueErr error
+		ValueAny any
+		Other    string
+	}{Err: original, Any: original, ValueErr: valueOriginal, ValueAny: valueOriginal, Other: "bad\x00"}
 	got := Strings(value)
 	if got.Other != "bad\ufffd" {
 		t.Errorf("other = %q, want cleaned text", got.Other)
@@ -422,6 +429,13 @@ func TestStringsLeavesAnErrorValueAsItIs(t *testing.T) {
 	}
 	if got.Any != original {
 		t.Errorf("error held in any = %v, want original", got.Any)
+	}
+	if got.ValueErr != valueOriginal || !errors.Is(got.ValueErr, valueOriginal) || got.ValueAny != valueOriginal {
+		t.Errorf("value error = %v / %v, want original value", got.ValueErr, got.ValueAny)
+	}
+	var direct error = valueOriginal
+	if got := Strings(direct); got.Error() != "value\ufffd" {
+		t.Errorf("direct error = %q, want cleaned text", got.Error())
 	}
 }
 

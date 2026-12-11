@@ -40,6 +40,13 @@ go_test_part(
         "-test.run",
         anchored(_SOURCE_WALK),
     ],
-    data = ["//packages/daemon:tree"],
-    tags = ["no-sandbox"],
+    data = [
+        "//:go_work",
+        "//packages/daemon:tree",
+        "//packages/envoy:tree",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )

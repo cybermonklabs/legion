@@ -61,7 +61,7 @@ func (w *textWalker) walk(typ types.Type, path, field string, root, jsonValue bo
 		w.walk(typ.Elem(), path+"[value]", field, root, jsonValue, active)
 	case *types.Interface:
 		errorType := types.Universe.Lookup("error").Type().Underlying().(*types.Interface)
-		if types.Implements(typ, errorType) {
+		if !root && types.Implements(typ, errorType) {
 			return
 		}
 		if !root {
@@ -86,10 +86,10 @@ func (w *textWalker) walk(typ types.Type, path, field string, root, jsonValue bo
 		matched := false
 		for _, named := range w.concrete {
 			matched = matched || types.Implements(named, typ) || types.Implements(types.NewPointer(named), typ)
-			if types.Implements(named, typ) && !types.Implements(named, errorType) {
+			if types.Implements(named, typ) {
 				w.walk(named, path+"("+named.String()+")", "", false, false, active)
 			}
-			if types.Implements(types.NewPointer(named), typ) && !types.Implements(types.NewPointer(named), errorType) {
+			if types.Implements(types.NewPointer(named), typ) {
 				w.walk(types.NewPointer(named), path+"(*"+named.String()+")", "", false, false, active)
 			}
 		}

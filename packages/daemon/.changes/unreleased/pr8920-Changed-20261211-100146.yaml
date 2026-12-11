@@ -1,5 +1,5 @@
 kind: Changed
-body: Keep error identities when cleaning text, and check that cleaned types expose every string the cleaner must reach.
+body: Preserve errors held inside cleaned values and check for unexported string fields in the cleaner's input types.
 time: 2026-12-11T10:01:46Z
 custom:
     Issue: pr8920
