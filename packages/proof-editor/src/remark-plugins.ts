@@ -52,6 +52,7 @@ import { remarkLiveTypedBlocks, remarkReadOnlyDirectives } from "./read-only-dir
 import {
   firstRefusedTypedDefinition,
   treeBefore,
+  typedNestingBoundRefusal,
   unclosedTypedBlock,
 } from "./strict-typed-refusals.js";
 import { type MdastNode, remarkUnfitTypedBlocks } from "./typed-block-drawing.js";
@@ -83,9 +84,11 @@ type SoftBreakPolicy = SoftBreaks | "inline";
  *   rule is drawn as its literal lines. `unclosedTypedBlock` runs first, and
  *   `firstRefusedTypedDefinition` then finds the first footnote definition the service refuses
  *   among the blocks before an unclosed typed block where there is one, and in the whole tree
- *   otherwise. `remarkTypedBlocks` judges those blocks, only as far as that definition where there
- *   is one (`treeBefore`); then the definition is refused, or else the unclosed typed block, and
- *   `remarkUnfitTypedBlocks` runs last.
+ *   otherwise. Where either is found, `typedNestingBoundRefusal` then refuses the first typed
+ *   block's opening past the typed nesting bound anywhere in the document, before every other
+ *   refusal, as the service refuses it while it parses. `remarkTypedBlocks` judges those blocks,
+ *   only as far as that definition where there is one (`treeBefore`); then the definition is
+ *   refused, or else the unclosed typed block, and `remarkUnfitTypedBlocks` runs last.
  * - `'readOnly'`, the headless engine's read-only parse: a refused directive is drawn as its
  *   lines, and a typed block kept typed loses its `server` attributes
  *   (`remarkReadOnlyDirectives`); without a `blockSchema`, every directive is drawn as its lines.
@@ -210,12 +213,20 @@ function remarkTypedBlocksPolicy(options: TypedBlocksPolicy) {
         // are judged. It meets a refused footnote definition before what the definition holds and
         // what follows it, so the other refusals are judged only over what comes before the first
         // such definition: the typed blocks around it and the blocks before it. Then the
-        // definition is refused, or else the unclosed block, whatever either holds.
+        // definition is refused, or else the unclosed block, whatever either holds. Before that
+        // walk, while it parses, Go refuses a typed block's opening past the typed nesting bound
+        // wherever it stands, so where either cut drops part of the document, such an opening
+        // anywhere in the tree is refused first. Where neither stands, `refuse` judges the whole
+        // tree, whose paragraph-line pass refuses such an opening where it meets it.
         const judged =
           unclosed === undefined
             ? tree
             : { ...tree, children: tree.children?.slice(0, unclosed.index) };
         const definition = firstRefusedTypedDefinition(judged);
+        if (definition !== undefined || unclosed !== undefined) {
+          const bound = typedNestingBoundRefusal(tree, file);
+          if (bound !== undefined) throw new Error(bound);
+        }
         refuse(definition === undefined ? judged : treeBefore(judged, definition.path), file);
         if (definition !== undefined) throw new Error(definition.reason);
         if (unclosed !== undefined) throw new Error(unclosed.reason);
