@@ -53,7 +53,7 @@ every cutover row's family is done, removes each stream and consumer the declare
 name, inside a streams-census, cutover or hub-restore hold. With no --hold each prepares and sets a
 hold of its own workflow (streams-update, streams-census), as hold set does; with --hold it runs in
 that hold, setting it first when its hold set is not done. The hold stays set: envoy-infra hold
-release --hold ID ends it.
+release --hold ID --reason R --nats URL... ends it.
 
 The census's families are every family of the broker's cutover rows: session, dispatch and each
 daemon/<P>. --family is optional: when any is given, the values must be exactly the rows' families,
@@ -656,15 +656,8 @@ func leftBy(r streams.Report, holdID string, barriers map[string]uint64, err err
 // barrier key ($KV.<bucket>.hold.barrier), read via STREAM.MSG.GET (last_by_subj) so a barrier put
 // that replaces it is counted as a replacement by the postcheck.
 func barrierExists(ctx context.Context, nc *nats.Conn, bucket string) (bool, error) {
-	_, err := lastBySubject(ctx, nc, bucket, kvrecords.HoldBarrierKey)
-	if err == nil {
-		return true, nil
-	}
-	var apiErr *jetstream.APIError
-	if errors.As(err, &apiErr) && apiErr.ErrorCode == jetstream.JSErrCodeMessageNotFound {
-		return false, nil
-	}
-	return false, err
+	_, found, err := readBarrierKey(ctx, nc, bucket)
+	return found, err
 }
 
 // reconcileStreamIDs has stores bring every daemon store's StreamID to ENVOY_NOTIFICATIONS'

@@ -1,10 +1,10 @@
 //go:build linux
 
-// Package main is the library of the external-process runtime writer-exclusion proof, which
+// Package holddriver is the library of the external-process runtime writer-exclusion proof, which
 // holddriver_test drives. It owns real nats-server, secrets-broker (cmd/cipherd) and
 // dev-oidc-issuer children through holdnative, composes writerhold.NewDeps over holdnative.Host and
 // holdnative.Brokers, and executes candidate commands only through heldcmd.Run.
-package main
+package holddriver
 
 import (
 	"context"

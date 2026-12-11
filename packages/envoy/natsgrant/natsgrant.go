@@ -1378,6 +1378,9 @@ func operatorPrepare() []string {
 // session consumers' records, their bucket's create, snapshot and restore; each copied bucket's
 // create, update, delete, snapshot and restore with its chunks, its barrier key and the read of
 // that key back (STREAM.MSG.GET, which writes nothing and reads no more than its snapshot does);
+// the purge of the session consumers' bucket and of each copied bucket, which hold release and
+// hold abort send, filtered to the barrier key, to remove that key before the row leaves held (a
+// purge removes records alone, and held already holds the delete of every stream);
 // envoy-infra streams update's creates and updates of every protected stream; the census's
 // removals of every undeclared stream and consumer; and the snapshot and restore of every other
 // protected stream. Every snapshot is here, since its requester chooses where its chunks go.
@@ -1398,6 +1401,7 @@ func operatorHeld() []string {
 		"$JS.SNAPSHOT.ACK."+kvStream+consumernames.SessionBucket+".>",
 		jsAPI+"STREAM.RESTORE."+kvStream+consumernames.SessionBucket,
 		"$JS.SNAPSHOT.RESTORE."+kvStream+consumernames.SessionBucket+".*",
+		jsAPI+"STREAM.PURGE."+kvStream+consumernames.SessionBucket,
 	)
 	for _, bucket := range copiedBuckets() {
 		stream := kvStream + bucket
@@ -1411,6 +1415,7 @@ func operatorHeld() []string {
 			"$JS.SNAPSHOT.RESTORE."+stream+".*",
 			kvSubjects+bucket+".hold.barrier",
 			jsAPI+"STREAM.MSG.GET."+stream,
+			jsAPI+"STREAM.PURGE."+stream,
 		)
 	}
 	for _, stream := range otherDeclaredStreams() {

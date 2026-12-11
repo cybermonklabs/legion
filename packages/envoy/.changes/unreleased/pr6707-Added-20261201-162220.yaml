@@ -5,8 +5,11 @@ body: |-
   server has restarted since the hold began, and the report shows no client connected but the
   operator and the auth service. The hold's row and journal are in the secrets broker's
   Postgres, signed by the operator's key. Its words are `status`, `prepare`, `set`, `abort`,
-  `release`, `restore`, `prove`, `keygen` and `broker-check`. `hold set` reads the serving
-  broker's pods and refuses one at another digest than `--broker-digest`. `hold set` refuses a
+  `release`, `restore`, `prove`, `keygen` and `broker-check`. `hold release` and `hold abort` remove
+  the fixed `hold.barrier` key from the session-consumers bucket and every copied bucket before
+  restoring ordinary access, with a subject-filtered stream purge that leaves no marker. Both
+  require `--nats` with the hub's client URLs. `hold set` reads the serving broker's pods and
+  refuses one at another digest than `--broker-digest`. `hold set` refuses a
   stream it protects and reads (the notification stream, the session consumers' records and each
   bucket but the Legion task bucket) that the server writes with no client (sources, a mirror, a
   republish, a subject transform or message schedules), naming the stream, the setting and how to

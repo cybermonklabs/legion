@@ -1,6 +1,6 @@
 //go:build linux
 
-package main
+package holddriver
 
 import (
 	"errors"
@@ -567,8 +567,9 @@ func TestQueuedWorkPassesOnlyOnTheOrdinaryWritesReadInTheSessionsBucket(t *testi
 	created := time.Date(2026, 12, 11, 14, 52, 15, 55794562, time.UTC)
 	base := func() queuedWorkObservation {
 		return queuedWorkObservation{
-			PreKeys: map[string]string{"queued-1": "val-1", "queued-2": "val-2", "queued-3": "val-3"},
-			PreSeqs: map[string]uint64{"queued-1": 1, "queued-2": 2, "queued-3": 3},
+			PreKeys:   map[string]string{"queued-1": "val-1", "queued-2": "val-2", "queued-3": "val-3"},
+			PreSeqs:   map[string]uint64{"queued-1": 1, "queued-2": 2, "queued-3": 3},
+			Consumers: map[string]string{"queued-1": "val-1", "queued-2": "val-2", "queued-3": "val-3"},
 			Sessions: map[string]kvRecord{
 				"queued-1": {Seq: 1, Value: "val-1"}, "queued-2": {Seq: 2, Value: "val-2"}, "queued-3": {Seq: 3, Value: "val-3"},
 			},
@@ -577,6 +578,12 @@ func TestQueuedWorkPassesOnlyOnTheOrdinaryWritesReadInTheSessionsBucket(t *testi
 		}
 	}
 	checkVerdicts(t, base, queuedWorkOutcome, []verdictRow[queuedWorkObservation]{
+		{"the read of KV_envoy_session_consumers ended at its barrier", func(o *queuedWorkObservation) {
+			o.Consumers = map[string]string{}
+			o.ConsumersErr = errors.New("UNKNOWN barrier: the bucket barrier of envoy_session_consumers (attempt 1 of 3) was not acknowledged within 30s")
+		}, statusUnknown},
+		{"a seeded key was not read from KV_envoy_session_consumers", func(o *queuedWorkObservation) { delete(o.Consumers, "queued-2") }, statusUnknown},
+		{"a seeded key read another value in KV_envoy_session_consumers", func(o *queuedWorkObservation) { o.Consumers["queued-2"] = "val-x" }, statusFail},
 		{"a written key is missing from KV_envoy_sessions", func(o *queuedWorkObservation) { delete(o.Sessions, "queued-2") }, statusUnknown},
 		{"a written key's last record is at another sequence", func(o *queuedWorkObservation) {
 			o.Sessions["queued-2"] = kvRecord{Seq: 5, Value: "val-2"}
@@ -608,4 +615,45 @@ func TestQueuedWorkPassesOnlyOnTheOrdinaryWritesReadInTheSessionsBucket(t *testi
 			}
 		}
 	})
+}
+
+func TestReleaseAndAbortPassOnlyWithNoBarrierKeyInAnyBucketAfterTheMove(t *testing.T) {
+	t.Parallel()
+	buckets := []string{"envoy_session_consumers", "envoy_interests", "envoy_roles", "envoy_sessions", "envoy_known_sessions", "envoy_ci_state"}
+	for _, command := range []string{"release", "abort"} {
+		t.Run(command, func(t *testing.T) {
+			base := func() barrierKeysObservation {
+				o := barrierKeysObservation{Command: command, HoldID: "hold1", Buckets: buckets,
+					During: map[string]string{}, After: map[string]barrierKeyReading{}}
+				for _, bucket := range buckets {
+					o.During[bucket] = "hold1"
+					o.After[bucket] = barrierKeyReading{}
+				}
+				return o
+			}
+			checkVerdicts(t, base, barrierKeysOutcome, []verdictRow[barrierKeysObservation]{
+				{"no bucket holds the key after the move", nil, statusPass},
+				{"a bucket holds the key after the move", func(o *barrierKeysObservation) {
+					o.After["envoy_roles"] = barrierKeyReading{Present: true, Value: "hold1"}
+				}, statusFail},
+				{"a bucket holds the key after the move, and another's read did not answer", func(o *barrierKeysObservation) {
+					o.After["envoy_interests"] = barrierKeyReading{Err: "request $JS.API.STREAM.MSG.GET.KV_envoy_interests: context deadline exceeded"}
+					o.After["envoy_ci_state"] = barrierKeyReading{Present: true, Value: "hold1"}
+				}, statusFail},
+				{"a bucket's read after the move did not answer", func(o *barrierKeysObservation) {
+					o.After["envoy_interests"] = barrierKeyReading{Err: "request $JS.API.STREAM.MSG.GET.KV_envoy_interests: context deadline exceeded"}
+				}, statusUnknown},
+				{"a bucket was not read after the move", func(o *barrierKeysObservation) { delete(o.After, "envoy_sessions") }, statusUnknown},
+				{"the read after the move failed", func(o *barrierKeysObservation) {
+					o.After, o.AfterErr = map[string]barrierKeyReading{}, "move setup hold to prepare: 409 gen_mismatch"
+				}, statusUnknown},
+				{"the barrier during the hold failed", func(o *barrierKeysObservation) {
+					delete(o.During, "envoy_ci_state")
+					o.DuringErr = "bucket envoy_ci_state: UNKNOWN barrier: stream KV_envoy_ci_state's leader before the barrier (attempt 1 of 3) did not answer within 30s"
+				}, statusUnknown},
+				{"a bucket's key read back another hold's id during the hold", func(o *barrierKeysObservation) { o.During["envoy_roles"] = "other-hold" }, statusUnknown},
+				{"a bucket's key was not read during the hold", func(o *barrierKeysObservation) { delete(o.During, "envoy_session_consumers") }, statusUnknown},
+			})
+		})
+	}
 }

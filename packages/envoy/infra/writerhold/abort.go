@@ -23,15 +23,16 @@ import (
 // any command has stopped ("no command has stopped"). Its intent carries each stop's record of what
 // its command left, which it prints, so the operator ends the hold knowing the state. In hub-restore
 // it also needs every claim on its expected disk (abortDisks: the newest done prove's, else step
-// 1's), and names a proven disk that is gone: the disks read again, the row moved to released, the
-// disks read once more (a restore that lands between the last check and the move is a restore
-// outside any hold, which it names), then its done entry. On a row already released under this
-// hold id it sends no move: while the journal shows prepare (a row lost in prepare and restored
-// released) it is admitted, deletes the cohort record and writes its done entry, which ends the
-// hold (abortReleasedPrepare); with no journal at all (a row lost in prepare before its journal was
-// written) it deletes the cohort record alone and writes no entry, which the table admits with no
-// journal (holdrecord's ReleasedNoJournalAbort); otherwise it writes the done entry an abort killed
-// after its move left unwritten.
+// 1's), and names a proven disk that is gone. Last before its row move it removes the barrier key
+// from every bucket (see purgeBarriers). Then the row moves to released, in hub-restore the disks
+// are read once more (a restore between the last check and the move is outside any hold, which it
+// names), and its done entry follows. On a row already released under this hold id it sends no move:
+// while the journal shows prepare (a row lost in prepare and restored released) it is admitted,
+// deletes the cohort record
+// and writes its done entry, which ends the hold (abortReleasedPrepare); with no journal at all (a
+// row lost in prepare before its journal was written) it deletes the cohort record alone and writes
+// no entry, which the table admits with no journal (holdrecord's ReleasedNoJournalAbort); otherwise
+// it writes the done entry an abort killed after its move left unwritten.
 func abort(ctx context.Context, records *holdrecord.Client, op *Operator, stores StreamIDWriter, o options, stdout io.Writer) error {
 	row, err := records.Row(ctx)
 	if err != nil {
@@ -74,6 +75,9 @@ func abort(ctx context.Context, records *holdrecord.Client, op *Operator, stores
 				return stop(err)
 			}
 		}
+	}
+	if err := removeBarriers(ctx, op); err != nil {
+		return stop(err)
 	}
 	moved, err := records.MoveRow(ctx, row.Gen, natsgrant.OperatorPhaseReleased, o.holdID, o.reason)
 	if err != nil {

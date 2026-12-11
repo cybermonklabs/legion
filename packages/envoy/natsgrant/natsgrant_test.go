@@ -1401,8 +1401,9 @@ func operatorPrepare() []string {
 }
 
 // operatorHeld is Operator(OperatorPhaseHeld)'s publish list as the plan writes it, with every
-// snapshot and the create of ENVOY_MEASURE, which released held before, and the Legion task
-// bucket's info, create and update, which envoy-infra streams update makes and raises.
+// snapshot and the create of ENVOY_MEASURE, which released held before, the Legion task bucket's
+// info, create and update, which envoy-infra streams update makes and raises, and the purge of
+// every bucket the barrier key can be in, which hold release and hold abort send to remove it.
 func operatorHeld() []string {
 	publish := append(operatorPrepare(),
 		"$JS.API.STREAM.CREATE.ENVOY_HOLD_BARRIER",
@@ -1420,6 +1421,7 @@ func operatorHeld() []string {
 		"$JS.SNAPSHOT.ACK.KV_envoy_session_consumers.>",
 		"$JS.API.STREAM.RESTORE.KV_envoy_session_consumers",
 		"$JS.SNAPSHOT.RESTORE.KV_envoy_session_consumers.*",
+		"$JS.API.STREAM.PURGE.KV_envoy_session_consumers",
 	)
 	for _, b := range copiedBuckets {
 		publish = append(publish,
@@ -1432,6 +1434,7 @@ func operatorHeld() []string {
 			"$JS.SNAPSHOT.RESTORE.KV_"+b+".*",
 			"$KV."+b+".hold.barrier",
 			"$JS.API.STREAM.MSG.GET.KV_"+b,
+			"$JS.API.STREAM.PURGE.KV_"+b,
 		)
 	}
 	publish = append(publish,

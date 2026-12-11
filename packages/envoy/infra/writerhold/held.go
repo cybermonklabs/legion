@@ -142,7 +142,7 @@ func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c He
 	if err := records.AppendDone(ctx, id, c.Command, outputs); err != nil {
 		return id, stop(err, describeChanges(changes))
 	}
-	fmt.Fprintf(stdout, "%s done in hold %s: release it with envoy-infra hold release --hold %s\n", c.Command, id, id)
+	fmt.Fprintf(stdout, "%s done in hold %s: release it with envoy-infra hold release --hold %s --reason R --nats URL...\n", c.Command, id, id)
 	return id, nil
 }
 

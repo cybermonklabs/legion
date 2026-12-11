@@ -18,7 +18,7 @@
 // (writerhold.RunHeld). Each then changes the buckets on the operator's one connection under the
 // held grant (natsgrant.Operator(held)), checks each protected stream against what it did
 // (writerhold.Postcheck), and writes its done entry. The hold stays set; `envoy-infra hold release
-// --hold <id>` ends it.
+// --hold <id> --reason R --nats URL...` ends it.
 //
 // A create that finds every bucket it names already there changes nothing, so it needs no hold:
 // it reads each bucket's stream under the operator's released grant, says that every one exists,
@@ -107,7 +107,7 @@ const usage = `usage: envoy-infra buckets create|recreate|restore [--hold ID] --
 With no --hold, create and restore prepare and set a hold of their workflow themselves, as
 envoy-infra hold set does; recreate is refused without --hold. With --hold they run in that hold,
 setting it first when its hold set is not done. The hold stays set: envoy-infra hold release --hold
-ID ends it.
+ID --reason R --nats URL... ends it.
 
   --hold ID            the hold to run in
   --reason R           why, as the hold records it

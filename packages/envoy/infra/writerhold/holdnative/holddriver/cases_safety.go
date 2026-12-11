@@ -1,9 +1,10 @@
 //go:build linux
 
-package main
+package holddriver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/writerhold"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/streamset"
 )
@@ -1218,6 +1220,136 @@ func staticUserFinding(finding string) bool {
 	return ok && findingToken(key)
 }
 
+// barrierKeyReading is one bucket's barrier key as the release and abort cases read it after the
+// command moved the row: Present, with its Value, when the key is still there, and Err for a read
+// that answered neither the key nor `message not found`.
+type barrierKeyReading struct {
+	Present bool   `json:"present"`
+	Value   string `json:"value,omitempty"`
+	Err     string `json:"error,omitempty"`
+}
+
+// barrierKeysObservation is what the release and abort cases read of the barrier key in every
+// bucket it can be in: the value each bucket's key read back behind its barrier during the hold,
+// and each bucket's key after Command moved the row.
+type barrierKeysObservation struct {
+	Command   string                       `json:"command"`
+	HoldID    string                       `json:"hold_id"`
+	Buckets   []string                     `json:"buckets"`
+	During    map[string]string            `json:"during"`
+	DuringErr string                       `json:"during_error,omitempty"`
+	After     map[string]barrierKeyReading `json:"after"`
+	AfterErr  string                       `json:"after_error,omitempty"`
+}
+
+// barrierKeysOutcome is the verdict "no hold.barrier key in any bucket after the move" of the
+// release and abort cases. A bucket that still holds the key after the move is a FAIL naming it,
+// whatever else was read. It passes only when every bucket's key read back this hold's id behind
+// its barrier during the hold, so the command had a key to remove, and no bucket holds the key
+// after the move; any other outcome, a barrier not taken or a read that did not answer, is UNKNOWN.
+func barrierKeysOutcome(o barrierKeysObservation) verdict {
+	for _, bucket := range o.Buckets {
+		if reading := o.After[bucket]; reading.Present {
+			return failed("barrier-key", "%s holds hold.barrier (%q) after the %s's move", bucket, reading.Value, o.Command)
+		}
+	}
+	if o.DuringErr != "" {
+		return inconclusive("barrier-during-hold", "take the barrier on every bucket during the hold: %s", o.DuringErr)
+	}
+	for _, bucket := range o.Buckets {
+		if got, read := o.During[bucket]; !read || got != o.HoldID {
+			return inconclusive("barrier-during-hold", "%s's barrier key read back %q during the hold (read=%t), not hold %s", bucket, got, read, o.HoldID)
+		}
+	}
+	if o.AfterErr != "" {
+		return inconclusive("barrier-after-move", "read every bucket's barrier key after the %s's move: %s", o.Command, o.AfterErr)
+	}
+	for _, bucket := range o.Buckets {
+		reading, read := o.After[bucket]
+		switch {
+		case !read:
+			return inconclusive("barrier-after-move", "%s's barrier key was not read after the %s's move", bucket, o.Command)
+		case reading.Err != "":
+			return inconclusive("barrier-after-move", "%s's barrier key after the %s's move: %s", bucket, o.Command, reading.Err)
+		}
+	}
+	return passed("no hold.barrier key in any of the %d buckets after the %s's move (%s), each of which held hold %s behind its barrier during the hold",
+		len(o.Buckets), o.Command, strings.Join(o.Buckets, ", "), o.HoldID)
+}
+
+// barrierBuckets are every bucket the barrier key can be in: the session consumers' records and
+// each copied bucket.
+func barrierBuckets() []string {
+	return append([]string{bus.SessionConsumersBucket}, bus.CopiedBuckets()...)
+}
+
+// takeBarriers takes hold holdID's bucket barrier on every bucket the key can be in, as a held
+// command does (writerhold.ReadBucket, on the operator's connection under the held grant), and
+// records the value each bucket's key reads back: the release and abort cases' precondition that
+// their command has a key to remove.
+func (s *stack) takeBarriers(ctx context.Context, holdID string, o *barrierKeysObservation) {
+	o.HoldID, o.Buckets, o.During = holdID, barrierBuckets(), map[string]string{}
+	nc, err := writerhold.ConnectOperator(s.natsURLs(), s.operatorToken, "barrier-before-"+o.Command)
+	if err != nil {
+		o.DuringErr = fmt.Sprintf("connect operator: %v", err)
+		return
+	}
+	defer nc.Close()
+	for _, bucket := range o.Buckets {
+		err := writerhold.ReadBucket(ctx, nc, bucket, holdID, func(rctx context.Context) error {
+			value, err := readBucketKey(rctx, nc, bucket, kvrecords.HoldBarrierKey)
+			if err != nil {
+				return err
+			}
+			o.During[bucket] = value
+			return nil
+		})
+		if err != nil {
+			o.DuringErr = fmt.Sprintf("bucket %s: %v", bucket, err)
+			return
+		}
+	}
+}
+
+// readBarrierKeys reads every bucket's barrier key after the command moved the row, inside a setup
+// hold of its own (withSetupHold), whose held grant reads each with STREAM.MSG.GET (last_by_subj):
+// `message not found` (err_code 10037) is no key.
+func (s *stack) readBarrierKeys(ctx context.Context, o *barrierKeysObservation) {
+	o.After = map[string]barrierKeyReading{}
+	err := s.withSetupHold(ctx, func(ctx context.Context, nc *nats.Conn) error {
+		for _, bucket := range o.Buckets {
+			record, present, err := lastRecord(ctx, nc, bucket, kvrecords.HoldBarrierKey)
+			var apiErr *jetstream.APIError
+			switch {
+			case errors.As(err, &apiErr) && apiErr.ErrorCode == jetstream.JSErrCodeMessageNotFound:
+				o.After[bucket] = barrierKeyReading{}
+			case err != nil:
+				o.After[bucket] = barrierKeyReading{Err: err.Error()}
+			case !present:
+				o.After[bucket] = barrierKeyReading{Err: "STREAM.MSG.GET answered no message"}
+			default:
+				o.After[bucket] = barrierKeyReading{Present: true, Value: record.Value}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		o.AfterErr = err.Error()
+	}
+}
+
+// checkBarrierKeys reads and records the barrier keys after the row move, then records any
+// verdict that prevents the case from passing.
+func (s *stack) checkBarrierKeys(ctx context.Context, report *caseReport, o *barrierKeysObservation) verdict {
+	s.readBarrierKeys(ctx, o)
+	report.Evidence["barrier_keys"] = *o
+	keys := barrierKeysOutcome(*o)
+	if keys.status != statusPass {
+		keys.record(report)
+	}
+	return keys
+}
+
 func caseRelease(ctx context.Context, cfg driverConfig, report *caseReport) {
 	s, err := startStack(ctx, cfg, stackOptions{})
 	if err != nil {
@@ -1273,6 +1405,11 @@ func caseRelease(ctx context.Context, cfg driverConfig, report *caseReport) {
 		return
 	}
 
+	// The barrier on every bucket the key can be in, as a held command takes it, so the release
+	// has a key to remove.
+	barriers := barrierKeysObservation{Command: "release"}
+	s.takeBarriers(ctx, holdID, &barriers)
+
 	relArgs := append([]string{"release", "--hold", holdID, "--reason", "release case release"},
 		s.commonHoldFlags(s.natsURLs(), false)...)
 	relCode, relOut, relErr := s.runHeldCmd(ctx, "hold", relArgs)
@@ -1314,8 +1451,12 @@ func caseRelease(ctx context.Context, cfg driverConfig, report *caseReport) {
 			return
 		}
 	}
-	markPass(report, "safe release restored phase=released; ordinary writes succeeded through all %d servers and admission counters advanced on all %d auth replicas",
-		len(s.servers), len(s.replicas))
+	keys := s.checkBarrierKeys(ctx, report, &barriers)
+	if keys.status != statusPass {
+		return
+	}
+	markPass(report, "safe release restored phase=released; ordinary writes succeeded through all %d servers and admission counters advanced on all %d auth replicas; %s",
+		len(s.servers), len(s.replicas), keys.detail)
 }
 
 func caseAbort(ctx context.Context, cfg driverConfig, report *caseReport) {
@@ -1419,6 +1560,11 @@ func caseAbort(ctx context.Context, cfg driverConfig, report *caseReport) {
 		return
 	}
 
+	// The barrier on every bucket the key can be in, as a held command takes it, so the abort has
+	// a key to remove.
+	barriers := barrierKeysObservation{Command: "abort"}
+	s.takeBarriers(ctx, heldID, &barriers)
+
 	abortHeldArgs := append([]string{"abort", "--hold", heldID, "--reason", "abort after stopped recreate"},
 		s.commonHoldFlags(s.natsURLs(), false)...)
 	ahCode, ahOut, ahErr := s.runHeldCmd(ctx, "hold", abortHeldArgs)
@@ -1460,6 +1606,10 @@ func caseAbort(ctx context.Context, cfg driverConfig, report *caseReport) {
 			return
 		}
 	}
-	markPass(report, "safe abort from prepare and from held restored phase=released; after the held abort ordinary writes succeeded through all %d servers and admission counters advanced on all %d auth replicas",
-		len(s.servers), len(s.replicas))
+	keys := s.checkBarrierKeys(ctx, report, &barriers)
+	if keys.status != statusPass {
+		return
+	}
+	markPass(report, "safe abort from prepare and from held restored phase=released; after the held abort ordinary writes succeeded through all %d servers and admission counters advanced on all %d auth replicas; %s",
+		len(s.servers), len(s.replicas), keys.detail)
 }

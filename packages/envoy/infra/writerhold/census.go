@@ -92,27 +92,38 @@ func takeCensus(ctx context.Context, nc *nats.Conn, step string, present, missin
 
 // absentAssignments accepts missing, the names one STREAM.LIST page answered `missing`, only when
 // each is a stream of accepted that no reply to its STREAM.INFO, within the request's window,
-// finds (streamInfoReplies), in step: a name outside accepted is UNKNOWN as any list that is not
-// whole, and so is one that a member answers present (a leaderless group's members each answer,
-// and only the one with a local copy finds it), one with a reply of any other error, and one
-// with no reply. A dead restore's leftover has no stream on any member, so every reply is 10059.
+// finds (absentOnEveryMember), in step: a name outside accepted is UNKNOWN as any list that is not
+// whole, and so is one absentOnEveryMember does not find absent. A dead restore's leftover has no
+// stream on any member, so every reply is 10059.
 func absentAssignments(ctx context.Context, nc *nats.Conn, step string, missing, accepted []string) error {
 	for _, name := range missing {
 		if !slices.Contains(accepted, name) {
 			return unknownf(step, nil, "%s answered missing %v: the list is not complete", natsserver.JSApiStreamList, missing)
 		}
-		replies, err := streamInfoReplies(ctx, nc, name)
-		switch {
-		case err != nil:
-			return unknownf(step, err, "%s answered %s missing, and its STREAM.INFO did not answer", natsserver.JSApiStreamList, name)
-		case replies.Found > 0:
-			return unknownf(step, nil, "%s answered %s missing, and %d of the %d replies to its STREAM.INFO answer it present: the list is not complete",
-				natsserver.JSApiStreamList, name, replies.Found, replies.Found+replies.NotFound)
-		case replies.Other != nil:
-			return unknownf(step, replies.Other, "%s answered %s missing, and a reply to its STREAM.INFO is neither the stream nor not found", natsserver.JSApiStreamList, name)
-		case replies.NotFound == 0:
-			return unknownf(step, nil, "%s answered %s missing, and its STREAM.INFO had no reply within %s", natsserver.JSApiStreamList, name, streams.RequestWait)
+		if err := absentOnEveryMember(ctx, nc, step, name, fmt.Sprintf("%s answered %s missing", natsserver.JSApiStreamList, name)); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+// absentOnEveryMember is nil when every reply to stream name's STREAM.INFO, within the request's
+// window (streamInfoReplies), answers it not found (err_code 10059), with at least one reply: the
+// census's absence rule for a stream a listing left out, seen, which each error names. Any other
+// reading is UNKNOWN in step: a member that answers it present (a leaderless group's members each
+// answer, and only the one with a local copy finds it), a reply of any other error, and no reply.
+func absentOnEveryMember(ctx context.Context, nc *nats.Conn, step, name, seen string) error {
+	replies, err := streamInfoReplies(ctx, nc, name)
+	switch {
+	case err != nil:
+		return unknownf(step, err, "%s, and its STREAM.INFO did not answer", seen)
+	case replies.Found > 0:
+		return unknownf(step, nil, "%s, and %d of the %d replies to its STREAM.INFO answer it present: the list is not complete",
+			seen, replies.Found, replies.Found+replies.NotFound)
+	case replies.Other != nil:
+		return unknownf(step, replies.Other, "%s, and a reply to its STREAM.INFO is neither the stream nor not found", seen)
+	case replies.NotFound == 0:
+		return unknownf(step, nil, "%s, and its STREAM.INFO had no reply within %s", seen, streams.RequestWait)
 	}
 	return nil
 }

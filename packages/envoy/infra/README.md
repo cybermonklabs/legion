@@ -4537,7 +4537,7 @@ envoy-infra hold set           (--hold ID | --workflow W) --reason R
                                --broker-cluster C --broker-namespace N --broker-deployment D --broker-digest sha256:H
                                [--restored T=D]... [--snapshot T=S]...
 envoy-infra hold abort         --hold ID --reason R --nats URL...
-envoy-infra hold release       --hold ID --reason R
+envoy-infra hold release       --hold ID --reason R --nats URL...
 envoy-infra hold restore       [--bootstrap | --hold ID] --reason R
 envoy-infra hold prove         --hold ID --restored T=D...
 envoy-infra hold keygen        --signing-key-secret projects/P/secrets/operator-only-envoy-hold-signing
@@ -4574,9 +4574,11 @@ every change they made and did not undo (a recreate that deleted a bucket, a res
 stream deleted, a census's removals and its barrier key in the selection bucket), and after an
 UNKNOWN `unknown: read …; unread …; <what changed>`, never `unchanged`; `hold release`
 then ends the hold when every stop left nothing changed, and `hold abort` when one changed
-something. Once `hold release` or `hold abort` is done, no command is admitted in that hold. The
-hold stays set until then: `envoy-infra hold release --hold ID` ends it. A `create` that finds
-every bucket it names already there changes nothing and needs no hold: it prints
+something; each removes the barrier key from every bucket before the row leaves `held` (below,
+"The barrier key at a hold's end"). Once `hold release` or `hold abort` is done, no command is
+admitted in that hold. The hold stays set until then:
+`envoy-infra hold release --hold ID --reason R --nats URL...` ends it. A `create` that finds every
+bucket it names already there changes nothing and needs no hold: it prints
 `every bucket named exists (<buckets>): nothing to create, so no hold is set` and exits 0.
 
 `create` makes each missing bucket with its configuration (file storage, `--replicas` copies or
@@ -6283,10 +6285,13 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   stream `ENVOY_HOLD_BARRIER`'s create and delete; `STREAM.LIST`, `STREAM.NAMES` and
   `CONSUMER.LIST.*`; the consumer delete on `ENVOY_NOTIFICATIONS`; the create of `ENVOY_MEASURE`;
   the info and create of the Legion task bucket, `$JS.API.STREAM.INFO.KV_legion_tasks` and
-  `STREAM.CREATE.KV_legion_tasks`; the session consumers' records, their bucket's create, snapshot
-  and restore; each copied bucket's create, update, delete, snapshot and restore with its chunks,
-  its barrier key `$KV.<bucket>.hold.barrier` and that key's read back,
-  `$JS.API.STREAM.MSG.GET.KV_<bucket>`; the create and update of
+  `STREAM.CREATE.KV_legion_tasks`; the session consumers' records, their bucket's create, snapshot,
+  restore and purge, `$JS.API.STREAM.PURGE.KV_envoy_session_consumers`; each copied bucket's
+  create, update, delete, snapshot and restore with its chunks, its barrier key
+  `$KV.<bucket>.hold.barrier`, that key's read back, `$JS.API.STREAM.MSG.GET.KV_<bucket>`, and its
+  purge, `$JS.API.STREAM.PURGE.KV_<bucket>`, which `hold release` and `hold abort` send filtered to
+  the barrier key to remove it (a purge removes records alone, and `held` already deletes and
+  restores these streams); the create and update of
   `ENVOY_NOTIFICATIONS`, `KV_legion_agents`, `KV_envoy_dpop_proofs` and
   `KV_envoy_webhook_redelivery`; the updates of `ENVOY_MEASURE` and of the Legion task bucket,
   `STREAM.UPDATE.KV_legion_tasks`; every stream's and consumer's delete; and the snapshot and
@@ -6450,6 +6455,9 @@ admits it, and the rerun repeats the whole abort from its start, the disk check 
 done prove and then the reconcile over every store, trusting nothing the killed run wrote.
 The residual: on this path clients reach the restored and proven hub before its census, until a
 `streams-census` hold runs clean.
+
+**The barrier key at a hold's end.** Last before the row leaves `held`, `hold release` and `hold abort` remove `$KV.<bucket>.hold.barrier` from `KV_envoy_session_consumers` and each copied bucket with subject-filtered stream purges.
+The purge, read-back and absence rules are described in [The barrier key at a hold's end](writerhold/README.md#the-barrier-key-at-a-holds-end).
 
 **The hold row and records a broker replica has seen.** Each broker replica keeps a floor of the
 hold row (`holdRowFloor`, a `signedrecord.Floor`, in `internal/cipher/api`): the highest verified

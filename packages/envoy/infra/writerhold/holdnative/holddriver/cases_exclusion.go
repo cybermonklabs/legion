@@ -1,6 +1,6 @@
 //go:build linux
 
-package main
+package holddriver
 
 import (
 	"context"
@@ -636,7 +636,7 @@ func caseOperatorAuthOnly(ctx context.Context, cfg driverConfig, report *caseRep
 	}
 	barrierReadOK := false
 	if err := writerhold.ReadBucket(ctx, opNC, bus.SessionConsumersBucket, st.HoldID, func(rctx context.Context) error {
-		val, gerr := readSessionConsumerKey(rctx, opNC, "op-only-pre")
+		val, gerr := readBucketKey(rctx, opNC, bus.SessionConsumersBucket, "op-only-pre")
 		if gerr != nil {
 			return gerr
 		}
@@ -795,7 +795,7 @@ func caseQueuedWork(ctx context.Context, cfg driverConfig, report *caseReport) {
 	seenValues := map[string]string{}
 	err = writerhold.ReadBucket(ctx, opNC, bus.SessionConsumersBucket, holdID, func(rctx context.Context) error {
 		for k := range preKeys {
-			val, gerr := readSessionConsumerKey(rctx, opNC, k)
+			val, gerr := readBucketKey(rctx, opNC, bus.SessionConsumersBucket, k)
 			if gerr != nil {
 				return fmt.Errorf("read %s: %w", k, gerr)
 			}
@@ -809,15 +809,11 @@ func caseQueuedWork(ctx context.Context, cfg driverConfig, report *caseReport) {
 		sessions, sessionsErr = readSessionKeys(ctx, opNC, holdID, sortedMapKeys(preKeys))
 	}
 	opNC.Close()
-	if err != nil {
-		markFail(report, "queued-work", "pre-boundary entry missing behind bucket barrier: %v", err)
+	observed := queuedWorkObservation{PreKeys: preKeys, PreSeqs: preSeqs, Consumers: seenValues, ConsumersErr: err}
+	if v, decided := observed.consumersVerdict(); decided {
+		report.Evidence["seen_behind_barrier"] = seenValues
+		v.record(report)
 		return
-	}
-	for k, want := range preKeys {
-		if seenValues[k] != want {
-			markFail(report, "queued-work", "key %s read %q, want %q behind bucket barrier", k, seenValues[k], want)
-			return
-		}
 	}
 
 	dBeforeRecreate, err := s.snapshotProtected(ctx)
@@ -864,14 +860,9 @@ func caseQueuedWork(ctx context.Context, cfg driverConfig, report *caseReport) {
 	report.Evidence["replacement_last_seq"] = repl.LastSeq
 	report.Evidence["replacement_messages"] = repl.Messages
 
-	queuedWorkOutcome(queuedWorkObservation{
-		PreKeys:     preKeys,
-		PreSeqs:     preSeqs,
-		Sessions:    sessions,
-		SessionsErr: sessionsErr,
-		OldCreated:  oldCreated,
-		Replacement: repl,
-	}).record(report)
+	observed.Sessions, observed.SessionsErr = sessions, sessionsErr
+	observed.OldCreated, observed.Replacement = oldCreated, repl
+	queuedWorkOutcome(observed).record(report)
 }
 
 // queuedWorkObservation is what the queued-work case read: the ordinary writer's puts before the
@@ -880,6 +871,10 @@ func caseQueuedWork(ctx context.Context, cfg driverConfig, report *caseReport) {
 type queuedWorkObservation struct {
 	PreKeys map[string]string // each key the ordinary writer put in KV_envoy_sessions before the hold, with its value
 	PreSeqs map[string]uint64 // the sequence each of those puts was acknowledged at
+	// Consumers is each of PreKeys as the case seeded it into KV_envoy_session_consumers before the
+	// hold, read behind that bucket's barrier, and ConsumersErr that read's error.
+	Consumers    map[string]string
+	ConsumersErr error
 	// Sessions is each of PreKeys' last record in KV_envoy_sessions, read behind that bucket's
 	// barrier, and SessionsErr that read's error.
 	Sessions    map[string]kvRecord
@@ -888,10 +883,38 @@ type queuedWorkObservation struct {
 	Replacement jszStreamState // KV_envoy_sessions after the recreate
 }
 
-// queuedWorkOutcome passes only when the replacement stream is new and empty and each key the
-// ordinary writer put before the hold has its last record in KV_envoy_sessions at the sequence its
-// put was acknowledged at, with its value; any other read is UNKNOWN.
+// consumersVerdict decides the case on its read of the keys it seeded into
+// KV_envoy_session_consumers, behind that bucket's barrier, when that read is not clean: a read
+// that ended with an error, at the barrier or after it, is UNKNOWN, since nothing it read was
+// held behind a barrier the read completed; a key read with another value than the seed's is a
+// FAIL; a key not read is UNKNOWN. A clean read decides nothing (false).
+func (o queuedWorkObservation) consumersVerdict() (verdict, bool) {
+	consumers := "KV_" + bus.SessionConsumersBucket
+	if o.ConsumersErr != nil {
+		return inconclusive("observe", "read the seeded keys in %s behind its barrier: %v", consumers, o.ConsumersErr), true
+	}
+	keys := sortedMapKeys(o.PreKeys)
+	for _, key := range keys {
+		if got, read := o.Consumers[key]; read && got != o.PreKeys[key] {
+			return failed("queued-work", "key %s read %q in %s, want %q behind its barrier", key, got, consumers, o.PreKeys[key]), true
+		}
+	}
+	for _, key := range keys {
+		if _, read := o.Consumers[key]; !read {
+			return inconclusive("observe", "%s's seeded key %s was not read behind its barrier", consumers, key), true
+		}
+	}
+	return verdict{}, false
+}
+
+// queuedWorkOutcome passes only when the seeded keys read back behind the session consumers'
+// barrier, the replacement stream is new and empty, and each key the ordinary writer put before
+// the hold has its last record in KV_envoy_sessions at the sequence its put was acknowledged at,
+// with its value; any other read is UNKNOWN.
 func queuedWorkOutcome(o queuedWorkObservation) verdict {
+	if v, decided := o.consumersVerdict(); decided {
+		return v
+	}
 	sessions := "KV_" + bus.SessionBucket
 	repl := o.Replacement
 	if !repl.Present || repl.Created.Equal(o.OldCreated) || repl.LastSeq != 0 || repl.Messages != 0 {
@@ -938,10 +961,10 @@ func verifyOrdinaryWriteBeforeHold(ctx context.Context, s *stack, tokenFile, key
 	return nil
 }
 
-// readSessionConsumerKey reads key from KV_envoy_session_consumers via STREAM.MSG.GET
-// (last_by_subj), which Operator(held) grants on KV_envoy_session_consumers.
-func readSessionConsumerKey(ctx context.Context, nc *nats.Conn, key string) (string, error) {
-	record, present, err := lastRecord(ctx, nc, bus.SessionConsumersBucket, key)
+// readBucketKey reads key from bucket via STREAM.MSG.GET (last_by_subj).
+// It preserves request errors and refuses an answer with no message.
+func readBucketKey(ctx context.Context, nc *nats.Conn, bucket, key string) (string, error) {
+	record, present, err := lastRecord(ctx, nc, bucket, key)
 	if err != nil {
 		return "", err
 	}

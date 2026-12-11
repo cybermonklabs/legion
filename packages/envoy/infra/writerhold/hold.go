@@ -279,14 +279,15 @@ func sameDisks(step, what string, want, read map[string]string) error {
 // nothing changed, else ErrOutOfOrder. In hub-restore, before its PUT, every claim must be on the
 // disk the latest done prove records for it, and every other target on its step-1 disk
 // (holdrecord.Expected); a refusal of that check writes a stop entry, which keeps the completion.
+// Last before its PUT it removes the barrier key from every bucket (see purgeBarriers).
 // Its PUT moves the row to released, and its done entry after it ends the hold: from then the
 // table admits no command in it (holdrecord's EndIsFinal). In hub-restore it reads the disks once
-// more after the move, as abort does: a restore that lands between its check and its move is a
-// restore outside any hold (the model's assumption A1), which it names, exiting 1 with the hold
-// released. Run again on a row already released under its hold id, it sends no PUT, and writes the
-// done entry a release killed between its PUT and its done left unwritten. On a released row whose
-// hold has not ended and has no release intent, a row restored released from prepare, it is
-// refused, naming `hold abort`, which ends that hold.
+// more after the move, as abort does: a restore that lands
+// between its check and its move is a restore outside any hold (the model's assumption A1), which
+// it names, exiting 1 with the hold released. Run again on a row already released under its hold
+// id, it sends no PUT, and writes the done entry a release killed between its PUT and its done left
+// unwritten. On a released row whose hold has not ended and has no release intent, a row restored
+// released from prepare, it is refused, naming `hold abort`, which ends that hold.
 func release(ctx context.Context, records *holdrecord.Client, op *Operator, o options, stdout io.Writer) error {
 	row, err := records.Row(ctx)
 	if err != nil {
@@ -344,6 +345,9 @@ func release(ctx context.Context, records *holdrecord.Client, op *Operator, o op
 			return stop(err)
 		}
 	}
+	if err := removeBarriers(ctx, op); err != nil {
+		return stop(err)
+	}
 	moved, err := records.MoveRow(ctx, row.Gen, natsgrant.OperatorPhaseReleased, o.holdID, o.reason)
 	if err != nil {
 		return err
@@ -353,7 +357,7 @@ func release(ctx context.Context, records *holdrecord.Client, op *Operator, o op
 		changed = onExpectedDisks(ctx, op, d)
 	}
 	if err := records.AppendDone(ctx, o.holdID, holdrecord.CommandRelease, nil); err != nil {
-		return fmt.Errorf("hold %s is released (row gen %d), and its done entry was not written: run hold release --hold %s again: %w", o.holdID, moved.Gen, o.holdID, err)
+		return fmt.Errorf("hold %s is released (row gen %d), and its done entry was not written: run the same hold release command again: %w", o.holdID, moved.Gen, err)
 	}
 	fmt.Fprintf(stdout, "released hold %s: row gen %d; the record's hold_gen is %d\n", o.holdID, moved.Gen, d.HoldGen)
 	return disksAfterMove("release", changed)
