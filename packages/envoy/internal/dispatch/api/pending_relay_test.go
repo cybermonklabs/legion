@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // pendingRelayBroker answers the pending protocol over HTTP, never supplying traversal counts.
@@ -171,7 +172,7 @@ func TestPendingRelaysRecordActualTraversal(t *testing.T) {
 		}
 	}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { broker.serve(t, w, r) }))
-	t.Cleanup(upstream.Close)
+	testcleanup.Add(t, upstream.Close)
 	handler := newCredentialTestHandler(t, upstream.URL)
 	const v1 = "/api/v1/credential-requests?approver=me"
 	const v2 = "/api/v2/credential-requests?limit=100&offset=0"
