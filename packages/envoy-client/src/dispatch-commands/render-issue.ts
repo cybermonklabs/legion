@@ -653,6 +653,9 @@ function eventHead(event: DispatchEvent): string | undefined {
       return textHead(
         `${event.payload.name} v${event.payload.version.number}${event.payload.version.summary ? `: ${event.payload.version.summary}` : ""}`
       );
+    case "artifact.references_indexed":
+      // The log names the event kind; settling the index adds no document text or version.
+      return undefined;
     case "artifact.approved":
     case "artifact.changes_requested": {
       const { name, version, kind, reason } = event.payload;

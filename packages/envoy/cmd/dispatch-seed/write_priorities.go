@@ -162,7 +162,7 @@ func later(first, second time.Time) time.Time {
 // The order keys are drawn in sequence with the issue board's own rank.Between, the way planIssues
 // draws an issue's, rather than read off the rows already written (prioritystore.RankAt). The two
 // answer the same keys — that read orders the key as bytes, which is the order rank.Between builds
-// one in (prioritystore's rankKey) — and the sequence is what a seed writing every priority at
+// one in (rankorder.PriorityRankKey) — and the sequence is what a seed writing every priority at
 // once already holds: asking for each key instead would take the one rank allocation lock and read
 // the node table again per priority, for the key the one before it was just given.
 func (r *seedRun) priorityPlans() []priorityPlan {

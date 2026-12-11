@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Test pools keep the store's tracer chain when adding a query tracer, so advisory-lock takes and request timings remain visible.
+time: 2026-12-06T12:48:31Z
+custom:
+  Issue: pr6825

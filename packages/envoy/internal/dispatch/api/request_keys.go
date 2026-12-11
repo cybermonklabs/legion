@@ -495,8 +495,8 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		}
 		login := requestKeyLogin(actor, human)
 		// A repeat whose first request still runs is not spooled: a slow upload's repeats would
-		// each be written to disk again only to be told to wait. Its body is read off the
-		// connection and discarded, and the repeat is judged once it has arrived.
+		// each be written to disk again only to be told to wait. The repeat is judged once its
+		// body arrives; a rank route keeps that body only long enough to note the rank.
 		inFlight, err := s.requestKeyInFlight(r.Context(), login, key)
 		if err != nil {
 			w.Header().Set(contracts.IdempotencyKeyHeader, key)
@@ -539,6 +539,9 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			return
 		}
 		r.Body = io.NopCloser(replayable)
+		if mounted.RankWrite != "" && !mounted.decoded() {
+			noteRankWriteOfBody(r, mounted, body.bytes())
+		}
 
 		// Every answer from here on - run, replayed or refused, stored or not, a 5xx included - names
 		// the key back, so a check can tell a Dispatch that judged its key from one that ignored the
@@ -585,6 +588,23 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		answer.deliver()
 	}
 }
+
+// noteRankWriteOfBody notes what a buffered or drained keyed request names without interpreting
+// the rank itself. The handler still decides whether it is a valid move.
+func noteRankWriteOfBody(r *http.Request, route apiRoute, body []byte) {
+	var input struct {
+		Rank *rankWriteMember `json:"rank"`
+	}
+	if json.Unmarshal(body, &input) == nil && input.Rank != nil {
+		accesslog.NoteRankWrite(r.Context(), route.RankWrite)
+	}
+}
+
+// A pointer to rankWriteMember distinguishes any non-null value from null or an absent member,
+// without retaining the value.
+type rankWriteMember struct{}
+
+func (*rankWriteMember) UnmarshalJSON([]byte) error { return nil }
 
 // routeBody is the largest body a route reads and the 413 it answers one past that with: an
 // upload's file and a megabyte of fields (uploadArtifactFor) for an upload route, a handoff
@@ -860,11 +880,16 @@ func readKeyedBody(body io.Reader, digest io.Writer, contentType string, limit i
 }
 
 // digestKeyedBody reads body to its end, at most one byte past limit, writing it to digest as
-// readKeyedBody does and keeping none of it, and answers how much it read: a repeat judged by its
-// digest alone (answerDrainedRepeat).
-func digestKeyedBody(body io.Reader, digest io.Writer, contentType string, limit int64) (int64, error) {
+// readKeyedBody does. A rank route that has not already decoded its body passes keep for the
+// access log. The caller discards the captured body if it is over the limit.
+func digestKeyedBody(body io.Reader, digest io.Writer, contentType string, limit int64, keep *bytes.Buffer) (int64, error) {
 	target, flush := bodyDigest(digest, contentType)
-	n, err := io.Copy(io.Discard, io.TeeReader(io.LimitReader(body, limit+1), target))
+	source := io.TeeReader(io.LimitReader(body, limit+1), target)
+	sink := io.Discard
+	if keep != nil {
+		sink = keep
+	}
+	n, err := io.Copy(sink, source)
 	if err != nil {
 		return n, err
 	}
@@ -893,6 +918,20 @@ func (b *keyedBody) reader() (io.Reader, error) {
 		return nil, err
 	}
 	return io.MultiReader(bytes.NewReader(b.head), b.spill), nil
+}
+
+// bytes reads the buffered body for the access log without moving the replay reader.
+// Rank routes fit in memory today. A failed logging read must not change the keyed answer.
+func (b *keyedBody) bytes() []byte {
+	if b.spill == nil {
+		return b.head
+	}
+	body := make([]byte, b.size)
+	n := copy(body, b.head)
+	if _, err := b.spill.ReadAt(body[n:], 0); err != nil {
+		return nil
+	}
+	return body
 }
 
 // close removes the body's temporary file, if it has one.
@@ -1355,9 +1394,10 @@ func (s *server) answerRefusedRun(
 }
 
 // answerFromKeyAlone answers a keyed request to the mounted route from what login's key holds, and
-// neither runs its handler nor claims the key. Its body is read off the connection and discarded,
-// never spooled, and written on the way into the digest any keyed request is judged by; then the
-// key is read again and the request judged by that digest as claimRequestKey judges a repeat
+// neither runs its handler nor claims the key. Its body is read off the connection, never spooled,
+// and written on the way into the digest any keyed request is judged by; only a rank route keeps
+// the bytes long enough to note the rank (noteRankWriteOfBody). Then the key is read again and the
+// request judged by that digest as claimRequestKey judges a repeat
 // (answerHeldKey), by route, its keyedRoute, whose reread is its route's (apiRoute.Reread). Where
 // the key holds nothing that answers it, unanswered answers instead, with freed the recovery point
 // of a key its own first request gave up (keyAbandoned), which an ask again resumes from, and nil
@@ -1377,7 +1417,11 @@ func (s *server) answerFromKeyAlone(
 	digest := sha256.New()
 	writeRequestFields(digest, r, mounted.Method, mounted.Pattern, wildcards)
 	lift := s.readFor(w)
-	size, err := digestKeyedBody(r.Body, digest, r.Header.Get("Content-Type"), limit)
+	var body *bytes.Buffer
+	if mounted.RankWrite != "" && !mounted.decoded() {
+		body = new(bytes.Buffer)
+	}
+	size, err := digestKeyedBody(r.Body, digest, r.Header.Get("Content-Type"), limit, body)
 	switch {
 	case err != nil:
 		w.Header().Set("Connection", "close")
@@ -1389,6 +1433,9 @@ func (s *server) answerFromKeyAlone(
 		return
 	}
 	lift()
+	if body != nil {
+		noteRankWriteOfBody(r, mounted, body.Bytes())
+	}
 	w.Header().Set(contracts.IdempotencyKeyHeader, key)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)
 	defer cancel()

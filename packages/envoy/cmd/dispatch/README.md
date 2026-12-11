@@ -313,7 +313,7 @@ A result and its retraction are appended to the check's issue, which a parent of
 The two results routes, `POST /api/v1/issues/{key}/results` and its dry run (`POST /api/v1/issues/{key}/results/dry-run`), leave out each check of a private project that the credential does not name when they resolve the body's `check`.
 So such a check alone is `400 UNKNOWN_CHECK`, the answer for a check that does not exist, and a `409 CHECK_AMBIGUOUS` names no issue of that project.
 Then they make the same check for the check's issue once, before anything is written.
-`POST /api/v1/results/{id}/retract` makes it in the project check, beside the check of the result's own issue, before the request's `Idempotency-Key` is read and before the body is read, and again before it takes that issue's owner lock.
+`POST /api/v1/results/{id}/retract` makes it in the project check, beside the check of the result's own issue, before the request's `Idempotency-Key` is read and before the body is read, and again under the check's issue's owner lock.
 For a check of a private project that the credential does not name, it answers `403 PROJECT_SCOPE` with the message of a result that does not exist, whatever the request holds.
 A status change's cascade can write an issue of another project, since a parent may be one: an ancestor that `include_parent` moves, and an issue under the issue that `include_children` moves or `unlink_children` unlinks.
 `POST /api/v1/issues/{key}/status-change` and its dry run make the same check for each issue a step of the call writes, under the issues' owner locks and before the first step (`planStatusChangeUnderLocks`).
@@ -2066,7 +2066,7 @@ a tab still open, and every `dispatch` client, which sends a failed write again 
 Fix forward instead; if you must roll back, stop this release first, knowing a write in flight at that moment may land twice.
 A rollback to a build whose keyed layer passes a caller it cannot resolve on to the handler, rather than answering that caller itself, brings the double write back too, for every `dispatch` client that sends a failed write again with no `/healthz` read (`packages/envoy-client/README.md`), for as long as that build serves:
 that build can run a keyed write with no key, so a write whose answer was lost, sent again under its key, can land twice.
-Once a deployment's sessions run such a client, do not roll Dispatch back past `b1c42d1d7d` (the first build whose keyed layer answers that caller itself, cybermonklabs/legion#4350); fix forward instead.
+Do not roll Dispatch back past `91be99d7ce57`, the deployment's rollback floor: it is the first build with `/api/v2`, which carries the owner-lock protocol (`dca0357eb` is the first build with that protocol), and it also carries `b1c42d1d7d`, whose keyed layer answers an unresolved caller itself, and `c9af8be14`, which takes the dependency lock on priority writes; builds from `dca0357eb` to before `c9af8be14` pass the protocol check but take no such dependency lock, so only the floor keeps them out; fix forward instead.
 Once `0141_drop_broadcast_idempotency_keys` has applied, a rollback past this release also loses broadcasts:
 the earlier build's broadcast send reads and writes the table `0141` drops, so every broadcast send fails while the rest of that build keeps working.
 A tab opened before the deploy needs a reload:
@@ -2195,14 +2195,15 @@ What the two processes share, and what each keeps to itself:
 
 - No leased background loop runs a pass beside another process's pass of the same loop.
   Each pass takes a named session-level advisory lease for its length (`duty.Exclusive`), so a process whose attempt lands inside another's pass finds it held and logs a skip.
-  The thirteen timer loops — the delivery reconcile, the architecture import, the webhook redelivery sweep, the CI reconcile pass (lease `ci-reconcile`, beside the redelivery sweep in what it recovers), the hourly document compaction sweep (lease `document-compaction`, first tick at start, with or without NATS), the block index reconciliation, the reference forms drain (lease `refs-forms-store`, at the block index's pace, with one pass of each active queue per tick), the term-statistics refresh, the repair of closed and reopened issues' asks, the keyed writes' maintenance sweep (lease `suggestion-outcomes`), the document settlement resumption, the prune of the registry of live server processes and the display tree fill (`texttreefill`, lease `text-tree-fill`)
-  — also record each pass in `duty_passes` (migration `0115`), in a row per lease and period, so a process whose tick lands between another's passes
-  — the ordinary case, since each ticker draws its phase at boot and a rolling update starts the second process minutes after the first
-  — finds the period already served and logs the same skip: each runs once per period across the processes.
+  Thirteen timer loops record each pass in `duty_passes` (migration `0115`), in a row per lease and period.
+  They are the delivery reconcile, the architecture import, the webhook redelivery sweep, the CI reconcile pass (lease `ci-reconcile`, beside the redelivery sweep in what it recovers), the hourly document compaction sweep (lease `document-compaction`, first tick at start, with or without NATS), the block index reconciliation, the reference forms drain (lease `refs-forms-store`, every 30 s or every 2 s while a batch of one of its queues is full, with one pass of each active queue per tick), the term-statistics refresh, the repair of closed and reopened issues' asks, the keyed writes' maintenance sweep (lease `suggestion-outcomes`), the document settlement resumption, the prune of the registry of live server processes and the display tree fill (`texttreefill`, lease `text-tree-fill`).
+  A process whose tick falls between another's passes finds the period already served and logs the same skip.
+  This is the ordinary case: each ticker draws its phase at boot, and a rolling update starts the second process minutes after the first.
   A row per lease and period is what keeps two builds whose interval for one loop differs from each running on every tick after the other's pass: the processes at one period make one pass per period between them, whatever the processes at another period do.
 
-- The three leased woken loops, the reference excerpts, the edit notices and the Legion facts (lease `legion-facts`), take their lease with no period:
-  a process that finds it held tries again until a pass of its own runs, since the other process's pass may have read before the change that woke this one.
+- Four woken loops take leases: the reference excerpts, the edit notices, the Legion facts (lease `legion-facts`) and the merge window's evaluator (lease `merge-window`, The `merge-window` check run, above).
+  They take their leases with no period.
+  A process whose attempt does not run tries again until a pass of its own runs, since the other process's pass may have read before the change that woke this one.
   The suggestion outcome sweep takes no lease at all:
   each of its pages holds the `suggestion_outcome_cursor` row `for update`, which serialises two processes by itself (Background loops, below).
   The settlement resumption is leased because a settlement reads the store under the document's lock whichever process runs it, so one process per minute arms every owed settlement.
@@ -2210,7 +2211,7 @@ What the two processes share, and what each keeps to itself:
 - The embeddings `project_key` fill (lease `embeddings-project-key-fill`, `api.RunEmbeddingProjectKeyFill`) is leased and is no loop of a cadence: it is one pass of one to two hours that labels the rows stored before migration `20261109120000`, started once at boot, and it takes its lease with no period because the cursor row of `20261109120100` says when there is nothing left to do, so the process of a roll that finds the lease held logs the skip and fills nothing.
   That process then tries for the lease again every five minutes until that cursor row reads done, so a holder killed mid-pass costs the labelling one wait rather than lasting until something next boots, and each process's goroutine and its lease-pool connection go back for good once the rows are labelled.
   The search items fill (lease `search-items-fill`, `api.RunSearchItemsFill`, Search below) is leased the same way and for the same reason: it is one pass that writes the row of every searchable item stored before migration `20261201082432`'s triggers, and the record of `search_items_fill` says when it is done.
-  Twenty-five names are leased in all: the sixteen leased loops of the two items above, the CI reconcile among them, the CI verify loop (`ci-verify`, taken only by a verify pass that lists a request to answer), one per durable for its intake's take-over (the two delivery durables and the Legion state intake's `legion-state-events`), the two fills, the boot's one-time parent status fix (lease `parent-status-fix`, `api.RunParentStatusFixAtBoot`), the merge window reconcile (lease `merge-window-reconcile`, Merge window, above) and the merge window's evaluator (lease `merge-window`, The `merge-window` check run, above), and the [lease pool](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) holds a connection for each of those callers, for each of the six callers of the three intakes' holds and for each of the two callers of the keyword fill's hold (`store.LeasePoolSize`'s comment in `internal/dispatch/store/pool.go` lists the names; every caller reserves its connection by name at boot and `store.LeaseCallers.Complete` refuses to serve unless the reservations are exactly the pool's size).
+  Twenty-five names are leased in all: the seventeen leased loops of the two items above, the CI reconcile among them, the CI verify loop (`ci-verify`, taken only by a verify pass that lists a request to answer), one per durable for its intake's take-over (the two delivery durables and the Legion state intake's `legion-state-events`), the two fills, the boot's one-time parent status fix (lease `parent-status-fix`, `api.RunParentStatusFixAtBoot`) and the merge window reconcile (lease `merge-window-reconcile`, Merge window, above), and the [lease pool](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) holds a connection for each of those callers, for each of the six callers of the three intakes' holds and for each of the two callers of the keyword fill's hold (`store.LeasePoolSize`'s comment in `internal/dispatch/store/pool.go` lists the names; every caller reserves its connection by name at boot and `store.LeaseCallers.Complete` refuses to serve unless the reservations are exactly the pool's size).
   The delivery live hub, the event-stream relay, the process's shared listener connection, with the document rooms' room sync and the woken loops' wakes on it, the document rooms' timers and the GitHub rate reading stay per-process by design (below), the embedding queue and the task progress reconciliation claim their own work, the outbox publishes under its hold (above), and the keyword fill writes under a hold of its own (Background loops, below);
   the embedding queue's coverage pass runs in every process with no lease, each of its steps safe beside another process's, and only the processes whose embedder has the one active identity embed or drop a vector (Search, below);
   the search items worker runs in every process with no lease, since each of its batches takes the one transaction lock every writer of `search_items` takes (Background loops, below);
@@ -2491,6 +2492,39 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A new member is optional to every reader: a page or command of build N+1 works when build N answers without it.
   A member is removed only once no page or command still serving reads it.
 
+- **A new issue's spec index.**
+  A create whose spec renders and holds 2,000 blocks or fewer writes the spec's whole block index, references and block graph in its own transaction, as the previous build's create does and as every version write writes its own (`docs.Ledger.IndexCreatedSpec`): `issue.created` names the spec's new edges and stamps them with its own id, and the create leaves no index debt.
+  A create past the bound leaves the spec's blocks to the block-index reconciliation, as a seed or an upload past it does (an edit indexes its version whatever its size), and writes the nodes of the spec's requirements, checks and plan tasks, each one's `part_of` and each `serves` with its `block_refs` row, in its own transaction beside the decisions' and readings' nodes the version's own index writes, so a write against one of them finds it right after the create and each row is written once.
+  New asks open through settlement's own ask opening, including their own references, parts, follows, shaped ties and the write of their blocks' server attributes, with `ask.opened` as their cause; document settlement finds them open and opens none again.
+  Before any create lock, `PrepareSeed` scans mentions and, for a spec within the bound, prepares the blocks' hashes and excerpt cuts against the server's static origins.
+  Before the project owner lock, the create reads advances liveness, explicit components, blocker targets, stored reference and pointer targets, the parent's ancestors and write advice.
+  Dependency locks protect the blocker and ancestor reads where needed; advances and components retain their later refusal positions.
+  The ledger reads the transaction's `now()` before any create lock, and `ReadAskOpening` reads the fleet for ask attributes or deferred excerpts and mints each ask's id before the owner lock.
+  The request mints the spec's UUID with `uuid.NewString` inside the transaction before the owner lock, not in the owner-lock select.
+  Under that lock, the allocated issue key supplies the pending issue and spec addresses.
+  The ordinary reference readers merge pending-self targets and same-spec asks with their stored hits, misses and errors, and `SeedText` checks pointers, issue ties, CI results and readings' answers at that address.
+  Each mentioned target's excerpt is still cut under the lock (`refs.MentionExcerpts`).
+  A new-document upload prepares the same inside its transaction.
+  Only the fresh artifact UUID registered for the artifact this transaction creates skips stored-state index reads: blocks, block references, the block stand, cited blocks, held reference targets and moved excerpts.
+  Pending registration also supplies the initial version number and address, skips check-result reads, and supplies empty append-gate state for a document of a pending issue or no issue.
+  For a pending issue's spec, shown-answer reads have no answered ask to copy and the question map uses the pending document and queued asks.
+  Newly minted asks start with known-empty reference and part indexes; the create also reuses its pre-lock fleet reading for deferred excerpts.
+  Later indexing sees the ledger's queued plans, not an empty index again.
+  The address-keyed block-parent comparison stays a read under the lock; edits, uploads to existing documents and settlement keep their stored-state reads.
+  A rolling-build ask repair refreshes the prepared scans and cuts if it changes the seed's rendering or offsets.
+
+- **A new spec's typed-node timing.**
+  The Info record `dispatch: created spec typed-node pass` identifies the `issue`, `artifact`, `version` and `status`, for a spec that holds a block that waits on a person (`pmdoc.TypeWaitsOnPerson`), or a requirement, check or plan task.
+  Decisions and readings alone create no `CreatedSpecNodes` pass and emit no timing record.
+  `planning_ms` is the typed pass's client read/plan time, and `block_nodes_planning_ms`, for a create past the bound whose spec holds a requirement, check or plan task, that of their pass.
+  `typed_write_ms` sums up to two Postgres clock intervals in the same pipelined batch: the asks' opening (only for a spec that holds an ask), before the seed's append; and the typed caused appends, ask ties and native ask events after `issue.created` and the issue/spec node facts.
+  `block_nodes_write_ms`, for a create past the bound whose spec holds a requirement, check or plan task, sums their two intervals: their nodes and `serves` projections, after the version's own index, and their facts caused by `issue.created`, before the typed caused appends.
+  `duration_ms` sums only both planning times and both write sums, excluding the earlier issue/artifact batch, the seed's append, the version's insert, `issue.created`, its node facts and COMMIT.
+  The diagnostic `queued_write_envelope_ms` runs from the first segment's start to the last one's end, gaps included; neither duration is pure server execution time.
+  `timing_complete` states whether every marker returned in order.
+  Failed or aborted creates and incomplete markers report no duration; they are not zero-cost observations.
+  The version's own index writes the decisions' and readings' nodes and projections and, within the bound, the requirements', checks' and plan tasks' nodes, so the record times the asks' opening, those nodes past the bound, and the typed caused appends alone.
+
 - **Stored documents.**
   Reader-first, by the schema manifest (`internal/dispatch/pmdoc/schema/blocks.json`).
   Every node, mark, typed block, attribute and enum value carries `since`, the schema version from which a build reads it, and `creatable_since`, the version from which a build creates it;
@@ -2593,64 +2627,54 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A fill of a build before this release that finds the event log reset empties the keyword table and its cursor row and fills them again, and leaves the marks, which it knows nothing of; the cursor row it writes takes a new token (`search_text_versions_fill.token`), and a mark counts only while it carries the cursor row's token, so this build reads each row under such a mark whole as it stands, and deletes those marks at its pass's next hold and in the restore.
 
 - **Owner locks.**
-  Both builds' writers of one issue, document or project exclude each other, so a write of either build decides on what the other committed.
-  Each process registers the owner lock protocol it serialises those writers by (`server_processes.owner_lock_protocol`, migration `20261115100924_server_processes_owner_lock_protocol`): a build that takes the owner's row first and holds it to its commit, as every build before that migration does, reads the column's default 0, and a build that takes the owner's advisory lock first (`store.LockOwner`) registers 1.
-  A build at 1 names 1 in the `dashboard_builds` row its boot publishes too (migration `20261115200014_owner_lock_legacy_gate`), and an earlier build's row reads 0.
-  A build that changes how it serialises an owner's writers registers a new protocol and keeps taking what the protocols still live take, the same way.
+  Both builds take the same advisory owner lock (`store.LockOwner`) before reading what a write of one issue, document or project decides on, so a writer of either build sees what the other committed.
+  A build at owner-lock protocol 1 names that protocol when it publishes its dashboard (`dashboard_builds`) and registers its process (`server_processes`).
+  A build that names no protocol reads as 0, and migration `20261202073945_owner_lock_gate_retired` refuses its publish and its registration with SQLSTATE `23514` and `<table> refuses owner-lock protocol 0; use a build that carries 91be99d7ce57 or later (the rollback floor in packages/envoy/cmd/dispatch/README.md)`.
+  On a protocol-0 build, dashboard publish comes before the boot's repairs and background writes, and stops that image before any write that an owner lock guards; such an image migrates and fills the document search index first, and neither takes an owner lock.
+  A build started with no web files reaches the refusal at registration instead.
+  The read phase takes the advisory owner lock alone, with no fleet read or owner-row lock.
+  This build takes the `advisorystore` owner locks one kind per statement: documents, then issues, then projects.
+  The last release sorts across kinds by hash.
+  Two writers on different builds can deadlock during a roll if they share two owners of different kinds and take them in opposite orders.
+  Postgres aborts one transaction after `deadlock_timeout`; neither write is applied in part.
+
+- **Retiring the owner lock gate.**
+  The rollback floor above keeps protocol-0 builds out of the fleet; the migration's two windows are a best-effort guard for a protocol-0 process already serving, since a refused heartbeat can leave that process serving.
+  The migration refuses while a protocol-0 row in `server_processes` has a heartbeat within the last 70 minutes, or a protocol-0 row in `dashboard_builds` has a `last_live_at` within the last hour.
+  The 70 minutes cover the 10 minutes before a process can be pruned and the hour after that; a later prune or deregistration stamps the build's `last_live_at`, starting its hour at the actual deletion.
+  The error starts `cannot retire the owner lock gate: builds at owner-lock protocol 0 can still return.` and names each blocking row and the time its window ends on the database's clock.
+  Stop the named processes and boot again after the latest window end.
+  The guard can miss a process cut off from the database for more than about 70 minutes once both windows have passed, a process with no web files once its registry window has passed, or one whose build row the dashboard prune deleted.
+  A rollback below the floor voids the guard.
+  The migration keeps `owner_lock_fleet`, `owner_lock_fleet_read` and `owner_lock_legacy_mark` for this release, so a last-release `owner_lock` call that waited behind it answers once it commits (Database migrations, below).
+
+- **Rank locks.**
+  Both builds share each board's rank lock and the priority list's rank lock, and they normally take these locks in the same order.
+  This build takes them through the `issue-rank` and `priority-rank` rows in `advisorystore`.
+  While the last release serves, two board PATCHes, one on each build, can deadlock if they both take the owner lock of one issue: the moved issue, a neighbour, the parent that a status change or a reparent appends to, or an issue under it that takes its priority from it.
+  The last release takes the rank lock before the issues' owner locks, and this build takes them in the opposite order.
+  A board PATCH that reparents into a root of The Spec takes the spec terms lock: the last release takes it after the rank lock, and this build takes it before the rank lock.
+  Two such PATCHes still cannot deadlock on that pair: a reparent is a dependency write on both builds, so each takes its projects' dependency locks and the deployment's first, before the rank lock and the spec terms lock, and the second waits there holding nothing.
+  The last release's own create, board PATCH and `/api/v1` read mark can also deadlock: the create takes the project's owner lock before the rank lock, the PATCH takes the rank lock before the issue's owner lock, and the read mark takes the issue's owner lock before the project's.
+  A priority PATCH on the last release that changes a title, description or owner and moves that priority writes the row before taking the rank lock; it can deadlock with a rank write of that priority on this build, which takes the rank lock first, or with a rank-only move on the last release itself.
+  All of these cases end once the last release leaves.
+  In each case Postgres ends one write with `40P01` after `deadlock_timeout`; that request answers 500 and changes nothing, and no rank is lost or repeated.
 
 - **An earlier build in the fleet.**
-  An earlier build is in the fleet while a row of it in `server_processes` has heartbeated within the last 10 minutes (`store.OwnerLockLegacyWindow`, the registry's prune age, `processes.PruneAge`), so until it is deregistered or pruned, or for an hour after it last arrived (`store.OwnerLockMarkWindow`).
-  An earlier build that serves a dashboard arrives at its dashboard publish, the first thing its boot writes and before any write an owner lock guards: a publish that fails ends its boot, which serves nothing.
-  An earlier build that serves no dashboard (its web dist holds no `index.html`, `dashboard.ErrNoBuild`) arrives at its registration instead, after its boot's repairs and background passes have begun writing; the image never runs that way, since it sets `DISPATCH_WEB_DIST` to the web app it ships (`packages/envoy/docker/Dockerfile`).
-  The registration of an earlier build's process, and the return of its lapsed row, arrive too.
-  Each arrival's insert, a row at 0, fires a trigger that takes the owner lock gate, a transaction advisory lock of its own (`store.OwnerLockGateNamespace`), exclusively, and stamps the arrival's time in `owner_lock_legacy_mark`: the trigger `dashboard_builds_owner_lock_legacy_arrival` runs the function `owner_lock_legacy_arrival`, and `server_processes_owner_lock_legacy_arrival` runs `owner_lock_legacy_registration`.
-  The migration stamps that mark too, at the newest earlier publish already in `dashboard_builds` when that is within the hour, so an earlier build whose publish committed before the migration ran, and which has not registered yet, is in the fleet as well; a database no build has published to gets no mark.
+  The keyword table's spec-vector pass and the Legion state intake count an earlier build while its `server_processes` row has heartbeated within the last 10 minutes (`store.OwnerLockLegacyWindow`, the same duration as `processes.PruneAge`), unless it is deregistered first.
+  A heartbeat outside that window stops counting without waiting for the prune to delete its row.
 
-- **A writer beside an earlier build.**
-  While an earlier build is in the fleet, a build at 1 takes the owner's row too, right after the advisory lock and before the read the write decides on, and takes no gate.
-  While none is, it tries the gate shared, without waiting, before its first owner lock, in the owner lock's own statement (`public.owner_lock`), reads the fleet again behind it, and takes the advisory lock alone.
-  A try that fails, because an arrival holds the gate or waits for it (Postgres grants no conditional lock request that conflicts with one already waiting), runs that transaction as beside an earlier build: the advisory lock, then the owner's row.
-  So an earlier build's arrival waits for every transaction of this build that holds the gate, every owner lock from the moment the arrival asks for the gate takes the owner's row, and every owner lock after the arrival commits reads the earlier build in the fleet.
-
-- **What the owner lock gate costs.**
-  A write never waits on the gate, and one that starts while an arrival holds or waits for it takes the owner's row, which gives its read phase a transaction id.
-  An arrival waits only for the transactions that already held the gate when it asked for it, and holds the gate from its grant until it commits.
-  A publish waits as long as the earlier build lets it, and every earlier build gives up its publish at 60 seconds and exits; a first publish of a build holds the gate across the upload of its assets, which comes after the insert in every earlier build, and a publish of a build already stored uploads nothing.
-  A registration holds the registry's lock while it waits, and every process's heartbeat takes that lock within a 2-second bound of its own, so its wait for the gate is bounded at 5 seconds (the function's `lock_timeout`), after which its insert fails with `55P03`.
-  Every release before this one then ends a fresh registration's process (read in every tag before this release that registers a process, the 220 from `legion-envoy-v20.0.0` to `legion-envoy-v30.39.0`; a release before migration `0135_server_processes` registers no process at all), which exits 1 before it serves anything, and logs the failed return of a lapsed row as a failed heartbeat and tries it again at its next one; that return is bounded at 2 seconds by its heartbeat's own bound in any case.
-  A registration waiting for the gate can hold the registry's lock up to the trigger's lock timeout, which is shorter than the [registry's live window](https://cybermonklabs.github.io/legion/dispatch/reference/limits/).
-  Registrations queue on the registry lock, so when earlier processes without a dashboard register together, their holds can add up.
-  This build cannot bound an earlier build's wait for that lock (below).
-  After an earlier build's boot, a build at 1 takes the owner's row for an hour, as every write did before it moved to the advisory lock, even once the earlier build has stopped.
-
-- **What the fleet does not see.**
-  Three cases are not seen.
-  An earlier build whose boot takes more than an hour from its dashboard publish to its registration is not in the fleet from that hour's end until it registers: every step between the two is bounded at 30 to 60 seconds and its admission by the [registry's admission limit](https://cybermonklabs.github.io/legion/dispatch/reference/limits/), but the seed of the repository projects is not.
-  A process of an earlier build silent past the prune age (10 minutes) - frozen, or cut from the database - has its row pruned and is not in the fleet until a heartbeat's admission of it, whose insert is an arrival, commits.
-  Each such admission waits for the gate at most 2 seconds, its heartbeat's own bound, so a write of this build that holds the gate longer defers it, and that process serves writes in its row-first order meanwhile.
-  Production did not reach this case under the `Recreate` rollout of the release this was written for, which stopped every process of one release before the other started.
-  It now runs two replicas under `strategy: RollingUpdate`, which overlaps the old and the new pods for the length of a rollout, so a pod of the earlier release that falls silent past the prune age during a rollout can reach it.
-  That is the registry's own model: every other decision over the fleet (the signing keys, the embedder, the schema admission) counts a process silent past its live window as gone.
-  A subcommand of an earlier build that an operator runs beside this one neither publishes nor registers, so it is never in the fleet.
-  Of those subcommands, `rebuild-refs` takes issues' and documents' rows `for no key update` (from `legion-envoy-v30.21.1` on), and `backfill-block-ids` and `backfill-anchor-blocks` settle a document they open that owes a settlement, which takes its owner's row and appends its events: run those from a build that carries this change.
-  The others write no owner's row: `census` reads in one read-only transaction, `stored-order` reads, `backfill-files` writes only file versions' bytes, `keyword-versions-restore` writes only the keyword table's issue versions and their marks, `redeliver-webhooks` writes the shared GitHub rate limits and asks GitHub to deliver again to the serving processes, and `settings`, `routes` and `openapi` open no database.
-  The production deployment runs one of them as a Job from the image its server is moving to (example-org/deployment, `dispatch/main.go`), and it writes no owner's row.
+- **Operator commands.**
+  A subcommand that an operator runs beside the serving builds neither publishes nor registers: run it from an image at or above the rollback floor.
+  `keyword-versions-restore` writes only the keyword table's issue versions and their marks, never an owner's row.
+  The production deployment runs `backfill-files` as a Job from the image its server is moving to; it writes no owner's row.
   No deployment step runs `census`; its no-flag form exits 2 (Migration guardrails, below), and `census --store` is the graph store census.
   `backfill-files` runs once the server has rolled out, and only when a file move or restore is set (`declareFileJob`).
-
-- **What the fleet does not see of this build: a lapse.**
-  An earlier build takes the registry's lock before its insert, so the trigger's lock timeout does not bound the wait for the registry lock.
-  When earlier registrations keep the lock held longer than the [registry's live window](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) less one [heartbeat interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/), a heartbeat of this build can find its row past the live window.
-  Every row of this build then reads as not live for up to that excess, until the heartbeat renews it as lapsed, rejoins with a WARN and runs admission again.
-  Nothing is lost in that time, by what each reader of live rows decides: the schema admission starts from the reading process's own numbers and never narrows; the boot's dashboard prune keeps the 20 builds started last, which every boot of this build renews; the embedder identity and the file-store reads change anything only in a fleet whose processes already disagree, and then they re-queue derived vectors, or keep an upload's bytes in the bucket alone, where a process with no bucket answers 503 until `backfill-files --restore`; the new-version notice, the startup announcer and the CI pass list change only what they show.
-  A lapse drains nothing unless a process whose signing keys differ registers inside it: its admission does not see this build's rows, and each lapsed process of this build is then refused at its next renew, drains and exits 1, and a cookie minted on one side fails on the other.
-  Main carries the same path for any lapse, such as a stalled database; the lapse here needs earlier processes with no dashboard, which the image never runs.
-  This was found by reading the code (`processes.go` `Live`, `admit`, `renew`), not measured.
 
 The two-build test checks this rule (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild
 ./cmd/dispatch`, CI job `dispatch-two-builds`).
 `packages/envoy/scripts/build-dispatch-build.sh` builds the previous release from its commit, and the test runs it beside this tree on one Postgres, cloned at this tree's schema, and one NATS.
-It drives each build's `dispatch` command against the other build's server, reads and edits each build's stored documents and opens their document socket on the other build, passes messages both ways while it checks that the stream and consumer settings stay as they are, races a write of each build on one issue, the previous build's committing first, boots the previous build, with its web app, while a write of this tree is between its owner lock and its write, and boots it with no web app while a write of this tree holds the gate longer than the registration's bound, which refuses that registration and keeps every heartbeat of this tree inside the live window.
+It drives each build's `dispatch` command against the other build's server, reads and edits each build's stored documents and opens their document socket on the other build, passes messages both ways while it checks that the stream and consumer settings stay as they are, and races writes of both builds on one issue.
 On the previous build it makes a document again where this build removed one, and removes a document this build made, once it has read whether that build writes document nodes (`twobuild_nodes_test.go`): beside a build that writes none, it holds the census to naming the removed document's node `orphaned`, the backfill to leaving it, and this build's own passes, the block-index tick's object pass and the decisions step's phase 1, to curing every row the previous build left once that build stops; beside one that writes them, as this tree built as the previous build does (CI job `dispatch-two-builds-same`), it holds each node to that build's own statement and the census to naming none.
 Through the previous build it adds a decision, a reading and an ask's `shaped` to a spec this build wrote holding each (`twobuild_typed_nodes_test.go`): beside a build that creates none of them, it reads that the version holds none of their typed facts and holds this build's passes, once that build stops, to stating every one; beside one that creates them, it holds that build's own write to stating them.
 Beside the previous release it holds the stored priority membership (`TestTwoBuildsKeepThePriorityMembersEqualToTheWalk` in `twobuild_priority_members_test.go`): after each write of that release to `priority_tuples` or to an issue's parent, the census of `priority_members` reads no difference from the walk and two processes of this tree, one reading the table and one walking, answer `GET /api/v1/priorities` byte for byte alike, and a boot fill that runs while that release writes leaves the census at zero differences.
@@ -2658,10 +2682,10 @@ The test does not require the fill's batches to overlap the previous release's w
 Beside the previous release it holds what each issue resolves by its chain (`TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk` in `twobuild_issue_resolved_test.go`): after each write of that release to an issue's parent, priority or repository or to an issue's component attachment, the census of `issue_resolved` reads no difference from the walks, two processes of this tree, one reading the table and one walking, answer the project's listing byte for byte alike, and that release's own listing answers the same issues; a boot fill that runs while that release writes leaves the census at zero differences.
 It also runs the page admission across the earlier build's departure.
 Beside the previous release, a page of this tree is admitted by that release's numbers, and it stays writable throughout when they are this tree's own.
-The first rollout of the fleet's numbers needs a release before the fleet columns, so `build-dispatch-build.sh` builds the first-rollout build as well, with `--commit edb69e0d7588ec037847182e74a04a343a0664c9` (the release tagged `legion-envoy-v30.20.2`), and the test runs it and holds a page of this tree read-only while that build's process is live and writable once that process has left.
+For the refusal rows `build-dispatch-build.sh` also builds the protocol-0 release `legion-envoy-v30.20.2` with `--commit edb69e0d7588ec037847182e74a04a343a0664c9`: the tests require its publish and its registration to fail on a migrated database, and require this build's migration to refuse while that release still serves.
+The test ages the build's departure time past the hour after that release stops, then starts this build and requires a new boot of the protocol-0 release to be refused at publication.
 That tag is lightweight and can move, so the commit is the pin: the test fails a first-rollout build of another commit (`firstRolloutRelease` in `twobuild_harness_test.go`), and the CI job fails when the tag names another commit (`FIRST_ROLLOUT_COMMIT`).
-The same CI job then runs the browser suite's `cross-build.multiprocess` beside each of the two builds, each build's page against the other build's server, and expects the document writable or read-only as the live registry's numbers admit it (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`, `pageWritable`).
-In the run beside the first-rollout build, `DISPATCH_E2E_FIRST_ROLLOUT_COMMIT` holds the run to that build's commit and to a registry that reads version 0 while that build is live, so a build of another commit, or a build that registers its schema numbers, fails the run.
+The same CI job runs the browser suite's `cross-build.multiprocess` beside the previous release alone, each build's page against the other build's server, and expects the document writable or read-only as the live registry's numbers admit it (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`, `pageWritable`).
 
 The forward-repair row (`twobuild_forward_repair_test.go`) keeps the served build R live while the failed build F migrates and writes, kills F with SIGKILL, then starts repair build N on the surviving database.
 Before F is killed, R reads F's issue and comment, F's created document and F's edit of R's document.
@@ -2687,13 +2711,7 @@ Until every process of such a build is gone, leave such a document to a process 
 Version 4 adds one element, the `check` block's `ci_check` attribute (main's #3972), and it ships the same way: from `legion-envoy-v30.12.0`, the first release carrying it, every release reads and creates it at manifest version 4.
 A release before it, such as `legion-envoy-v30.11.0` at version 3, does not declare it and has no newer-content answer either, so it reads a check carrying `ci_check` as outside the schema, and a repair or a rebuild asked of it would drop the attribute.
 Until every process of such a build is gone, leave such a document to a process of a build at version 4.
-This release's own document change is the page admission over the fleet (Stored documents, above), and it binds the same way.
-A server of any build before this one knows no fleet: it compares the page's `schema_version` with its own manifest version exactly (`schemaReadOnly` in that build) and holds a page of any other version read-only, which is what `legion-envoy-v29.0.0` at version 2 does with every page of version 3, and what `legion-envoy-v29.2.0` at version 3 does with a page of any other version.
-A process of such a build registers no schema numbers either, so while one is live this build reads the fleet's lowest version as 0 and holds every page it serves read-only, whichever build's page it is.
-So during the first rollout onto this release every page is read-only on this build's processes, and a page is writable on a process of the older build only where its version is that build's own.
-That lasts until every process of the older build is gone: a process stopped as a deploy stops it deletes its row at the end of its HTTP drain and leaves the fleet then, and one killed without deregistering leaves it up to the [registry's live window](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) after its last heartbeat.
-Each page is writable again on the socket it opens after that, which is the socket a reload opens: a socket already admitted read-only stays open and read-only, since the re-check closes writable sockets alone.
-In that first overlap, a take-over that creates the durable (`delivery/held_durable_takeover.go`, `heldDurable.finishTakeOver`) first deletes any durable it found, all under the durable's consumer lease, and tries a failed create again within its own bounds (`heldDurable.retryHeld`); one that keeps the durable never leaves it absent.
+In the first overlap of a build that carries holds with the build before them, a take-over that creates the durable (`delivery/held_durable_takeover.go`, `heldDurable.finishTakeOver`) first deletes any durable it found, all under the durable's consumer lease, and tries a failed create again within its own bounds (`heldDurable.retryHeld`); one that keeps the durable never leaves it absent.
 The build before holds reconciles the durable under that same lease every 30 seconds and does not read the start the take-over recorded.
 So one case is left: a process of the new build killed between the delete and the create (or one that loses its hold, or fails every try, first) gives up the lease with the durable absent.
 A process of the build before holds that takes the lease next creates the durable with its own config:
@@ -2708,12 +2726,14 @@ So turn on the file store, or change the embedder, no sooner than the release af
 
 ## Background loops
 
-Dispatch's background loops come in three shapes, so that a database nobody writes costs them nothing except where GitHub gives them no change to wake on.
+Dispatch groups most of its background loops by what starts a pass.
 The comment on `openLeasePool` (`cmd/dispatch/startup_leases.go`) states the classes.
 
 **Woken loops** run a pass at start and then only when a Postgres notification says their work may have changed, or when a due time their last pass asked for comes round.
 With nothing written and nothing due they hold no timer and send no statement.
-The loops that run passes (`duty.RunWoken`) start two passes no closer together than a gap of their own: for the four that replaced a ticker (the embedding queue, the reference excerpts, the edit notices and the suggestion outcomes) the period of that ticker, so under load each runs no more often than it did; the Legion facts consumer, which replaced none, states its own below and in its package.
+The loops that run passes (`duty.RunWoken`) each set their own minimum gap between starts.
+The embedding queue, the reference excerpts, the edit notices and the suggestion outcomes each state their gap below, and under load each runs no more often than once per gap.
+The Legion facts consumer states its own below and in its package.
 
 - The embedding queue (`embedqueue.Run`) scans when a write enqueues a row:
   the issue trigger's `embeddings_enqueue` (migration `0151`) and each indexer's `embeddings_enqueue_window` (migration `20261102233625`) notify `dispatch_embeddings` for a new row or a text whose hash changed, and a write that leaves the text as it was notifies nothing.
@@ -3989,6 +4009,22 @@ The live socket's retirement reads it to count its hour from when the fleet last
 The column is a plain nullable add, a catalog change that rewrites no row, and `create trigger` takes `SHARE ROW EXCLUSIVE` on `server_processes`, a few rows, for the migration's short transaction, so a heartbeat waits behind it;
 it refuses and rewrites no row.
 The release before it names its columns in every statement on `dashboard_builds` and never reads the new one, and the trigger stamps that release's builds too as their processes leave, so the two roll side by side; rolling back past it is an image rollback alone.
+
+Migration `20261202073945_owner_lock_gate_retired` replaces the body of `public.owner_lock` with one that reads no fleet and tries no gate, and refuses inserts at protocol 0 ("Two builds at once", above).
+Its first statement locks `server_processes`, then `dashboard_builds`, in `SHARE ROW EXCLUSIVE` mode.
+This order matches deregistration and prune: deleting a `server_processes` row fires `server_processes_last_live`, which updates `dashboard_builds`.
+The locks prevent writes of either table from racing the protocol-0 guard; ordinary reads can proceed.
+The migration takes no `ACCESS EXCLUSIVE` lock on either table and upgrades no table lock.
+The existing `dashboard_builds_owner_lock_legacy_arrival` and `server_processes_owner_lock_legacy_arrival` triggers remain permanently as `BEFORE INSERT ... FOR EACH ROW WHEN (new.owner_lock_protocol = 0)` refusals.
+It drops no trigger and creates no trigger.
+It replaces their functions, `public.owner_lock_legacy_arrival()` and `public.owner_lock_legacy_registration()`, via `CREATE OR REPLACE FUNCTION`, each raising `check_violation` with the refusal quoted above.
+Neither replacement function sets `lock_timeout` or touches the gate lock or arrival mark.
+A heartbeat bounds its transaction at 2 seconds, so one that waits longer is logged and tried again at its next beat, 5 seconds later, inside the 15-second live window.
+It keeps the functions `owner_lock_fleet` and `owner_lock_fleet_read` and the table `owner_lock_legacy_mark` as they are for one release: the last release's own `owner_lock` body reads them, and a call of that body that waited behind the migration resumes after the commit, so a drop would fail that call with `42P01`.
+After retirement, the server's owner-lock statements use none of these three helper objects.
+A migration of a later release drops them once this release is the last release.
+It keeps `public.owner_lock`'s signature and return columns for the previous release, which uses protocol 1 and can still publish and register after the migration.
+It refuses to run while a protocol-0 process or build can still return ("Retiring the owner lock gate", above).
 
 Migration `0137_request_keys` creates `request_keys`, the one record of every keyed write (Keyed writes, below), and its two indexes:
 `request_keys_created_at`, for the sweep that deletes a key past its 24 hours, and the partial `request_keys_owed_sends` (`created_at`, over rows with no answer yet whose recovery point names a message), for the delivery sweep's read of a keyed send whose process died before its first attempt.
@@ -5266,7 +5302,7 @@ A `pull_request_texts` row names its head row by a foreign key with `on update c
 A name matches when its lower case is the pair's old name.
 A URL matches when its host is `github.com` or `www.github.com` and its first two path segments are the old `owner/name` in any case, and the pass writes the new `owner/name` there and keeps every other character.
 A scope of the delivery reconcile's progress matches where it holds the old name as a token.
-The transaction of each line takes the pass's one advisory lock (`repoRenameLockNamespace`, `0`) and a five-second `lock_timeout`, so two processes that boot at once take turns on each line, and the second finds nothing left to write.
+The transaction of each line takes the pass's one advisory lock (`advisorystore.RepoRenameNamespace`, `0`) and a five-second `lock_timeout`, so two processes that boot at once take turns on each line, and the second finds nothing left to write.
 Where the new name gives a row the key of another row, the row under the new name stays, and the pass deletes the row under the old name and logs it at WARN with its table and key.
 For pending window attributions, the pass instead keeps one entry with the earlier due time and a new generation.
 This prevents a read that began before the rename from settling the combined entry.
@@ -5899,7 +5935,7 @@ An id the catalogue holds is refused, exit 1, and nothing is written; every serv
 
 `envoy-dispatch premortem-convert --issue <KEY> --artifact <slug> --prevented-by <file> [--dry-run]` converts the pre-mortem document `<slug>` of issue `<KEY>` into nodes, against `DATABASE_URL`, in one transaction, as the server's own credential (`api.PremortemConverter`); the usage text, the map file's format among it, is in the command (`premortem_convert.go`).
 It runs `api.ConvertPremortem` (`internal/dispatch/api/premortem_convert.go`), the one conversion, which `POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert` runs too, and prints its report as JSON.
-The conversion first takes, in one `events.LockOwnerRows` call, the issue's owner lock, the issue owning the document, and the owner lock of the document of every check its lines name (`lockReasoningOwners`), the lock a retirement and the index pass that marks a block `gone` take first, so neither can commit between its read of a check and its commit.
+The conversion first takes, in one `store.LockOwnerRows` call, the issue's owner lock, the issue owning the document, and the owner lock of the document of every check its lines name (`lockReasoningOwners`), the lock a retirement and the index pass that marks a block `gone` take first, so neither can commit between its read of a check and its commit.
 It reads the document's newest version, appends a `moved_to` tuple from the document's address, kind `artifact` at its `ref_key`, to the lens it is about to write, and retires the document through `docs.RetireDocument`, the one retire path, with the reason `converted into the pre-mortem lens <lens address>`: the document leaves its issue's document list, takes no new text (`409 DOCUMENT_RETIRED`), and one `document.retired` event records it, which the route publishes once its transaction commits and which reaches every server's stream from the commit when the command writes it.
 Nobody runs a retired document's checks, so the retirement retracts, in its transaction and under that event, each `prevented_by` tuple the store asserts at a block of the document (`retiredPreventions`), and the store refuses any `prevented_by` to one after it.
 Then it writes through `writeReasoningNodes` at no event one lens of kind `pre-mortem` under the issue, whose verdict is the document's verdict followed by its two closing sections, "What a world-class implementation looks like" and "The smallest first slice that proves the model", word for word, and under it one risk for risk 0 and each numbered risk, each with its heading, its early warning and its prevention and a `prevented_by` tuple to each check its line names, a check of any issue of the issue's project.
@@ -6848,7 +6884,7 @@ one Dispatch cannot spool to its temporary directory is Dispatch's own failure, 
 
 Every answer the layer judged echoes the key back (`Idempotency-Key: <key>`) - not the `400 KEY_INVALID`, the refusal of a caller it could not resolve, or the `413` of a body past its route's limit, each of which it answers before it judges the key and none of which runs the handler - and `/healthz` answers `idempotency_keys: true` on every build that judges the header - a fact of the binary, so it is true whatever the database or NATS answer, on a `503` too.
 A check tells a Dispatch that runs this layer from one that ignores the header, and would run a retried write a second time, by one or the other: the deploy check reads `/healthz` (`scripts/e2e/lib/dispatch-keyed-comment.ts`).
-The agents' client reads no `/healthz`: every Dispatch that carries `b1c42d1d7d` runs this layer on keyed routes, so it sends a failed keyed write again under its key and asks nothing first, whatever the echo says.
+The agents' client reads no `/healthz`: every Dispatch at or above the rollback floor runs this layer on keyed routes, so it sends a failed keyed write again under its key and asks nothing first, whatever the echo says.
 It reads the echo to settle a refusal: a fresh 4xx, or a `422 KEY_REUSED`, that echoes exactly its key is final (`answerEvent`, `packages/envoy-client/README.md`), so a change that drops or moves the echo turns such a refusal back into an unsettled write.
 It also reads the echo to judge a 2xx: a 2xx without exactly the write's key is something in Dispatch's place, so a change that drops the echo from a 2xx turns every write's success into an unsettled write.
 
@@ -6986,6 +7022,13 @@ Each item below names a field of the line, then what it holds.
   Only on a search's line: the statement the search chose, named before it ran, so a search answered `503 SEARCH_TIMEOUT` or closed by its client names it too.
   `keyword` (`keywords_only`, or a search of the present on a server with an embedder whose `kind` names comments or documents alone, which has no meaning arm to read: [Search](#search)), `keyword-degraded` (keywords because no embedder answered), `meaning-every` (meaning search of every project), `meaning-scoped` (of one project, once the embeddings' project fill is done) or `meaning-joined` (a search narrowed by `status`, `author` or `updated_since`, or of one project before that fill is done), each followed by `+broadened` when a query that matched nothing ran a second time over its rarest words; `none` for a query of stop words alone, which runs no statement; `busy` for a meaning search answered `503 SEARCH_BUSY` because the process's four meaning slots were all held, which calls no embedder and runs no statement.
   A search at a past time (`as_of`) names `keyword` or `keyword-degraded` for the keyword statement at its cut, and for the meaning statement it runs at its cut `meaning-as-of-scoped` (of one project, once the embeddings' project fill is done, whatever filter it names) or `meaning-as-of` (of every project, or of one project before that fill is done), and is never broadened.
+
+- `rank_write`
+
+  `board` or `priority` when a PATCH body names a non-null `rank`, including when the write is refused, fails or is answered from its request key.
+  Dispatch notes it as soon as it reads the rank, before opening the write transaction.
+  A keyed `/api/v1` repeat sent with `Expect: 100-continue` while the first request runs leaves its body unread, so its line carries no `rank_write`.
+  `/api/v2` reads the body before judging the key, so its line carries the field.
 
 - `search_fallback`
 
@@ -7227,7 +7270,9 @@ The reasons, which `asof.AbsentFields` gives for each member:
   An event log's ask events keep their wording, which is each event's own record.
   `GET /api/v1/asks/open` leaves out no wording: the restore writes only an ask decided before the edit that it undoes, so the record gives the wording of each ask open at the cut.
 
-- A check's version and digest, and whether a check's words moved after a result, come from the block index, which can be written after the version is saved: a write leaves it to the block-index reconciliation for a version of more than 2,000 blocks or whose tree does not render as its markdown, and the reconciliation re-indexes a version in place.
+- A check's version and digest, and whether a check's words moved after a result, come from the block index, which can be written after the version is saved.
+  A write leaves the block index to the reconciliation for a version of more than 2,000 blocks, an issue's first spec version among them, or a version whose tree does not render as its markdown.
+  The reconciliation re-indexes a version in place.
   No record gives the time of that write, so an answer at any cut leaves out each check's `version` and `sha256` and each result's `check_words_moved`, whatever the block index holds.
 
 - An ask's part ids and revision: no writer stores them in an ask's events, so no record gives them at a cut.
@@ -7851,7 +7896,7 @@ go test -tags multiprocess -count=1 -timeout 30m ./cmd/dispatch  # two servers, 
 bash scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous"
 bash scripts/build-dispatch-build.sh --commit edb69e0d7588ec037847182e74a04a343a0664c9 --out "$TMPDIR/dispatch-first-rollout"
 DISPATCH_PREVIOUS_BUILD="$TMPDIR/dispatch-previous" DISPATCH_FIRST_ROLLOUT_BUILD="$TMPDIR/dispatch-first-rollout" \
-  go test -tags twobuild -count=1 -timeout 30m ./cmd/dispatch   # this build beside earlier ones
+  go test -tags twobuild -count=1 -timeout 30m ./cmd/dispatch   # rolling releases and protocol-0 refusals
 ```
 
 "Two builds at once", above, says what the two-build test runs and why it needs the first-rollout build.

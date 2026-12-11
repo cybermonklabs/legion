@@ -327,11 +327,12 @@ func TestARowAtTheDefaultsPredatesTheFleetColumns(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	var id string
-	// A build that predates the fleet columns predates the owner lock protocol too: its row reads 0.
+	// The row names this build's owner lock protocol, 1, because the database refuses a
+	// registration at the column's default, 0; every fleet column holds its default.
 	if err := database.Pool.QueryRow(context.Background(), `
-		insert into server_processes (instance, commit, dashboard_build, signing_keys)
-		values (gen_random_uuid(), 'c0', 'build-c0', $1)
-		returning instance::text`, fingerprints(t, "K0")).Scan(&id); err != nil {
+		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol)
+		values (gen_random_uuid(), 'c0', 'build-c0', $1, $2)
+		returning instance::text`, fingerprints(t, "K0"), store.OwnerLockProtocol).Scan(&id); err != nil {
 		t.Fatalf("insert a row as a build that predates the fleet columns writes it: %v", err)
 	}
 	got := liveProcess(t, database, id)
@@ -1092,55 +1093,14 @@ func waitForConnectionHeld(t *testing.T, registration *Registration) {
 	}
 }
 
-// A process registers at this build's owner lock protocol (store.OwnerLockProtocol), which no
-// Instance carries, so neither a registration that names nothing but its build and keys nor the
-// heartbeat that writes its pruned row again is an earlier build's arrival: the row reads 1, no
-// earlier build's mark is stamped (owner_lock_legacy_mark), and the owner lock's fleet read
-// (public.owner_lock_fleet) finds no earlier build in the fleet. A row at the column's default, 0,
-// would fire owner_lock_legacy_registration and put every owner lock of the database beside an
-// earlier build for store.OwnerLockMarkWindow (migration 20261115200014).
-func TestARegistrationOfThisBuildMarksNoEarlierBuild(t *testing.T) {
-	// Not parallel: it writes the package variable HeartbeatInterval (setInterval), which every
-	// registration's heartbeat reads.
-	setInterval(t, &HeartbeatInterval, 50*time.Millisecond)
-	database := storetest.Open(t)
-	registration, err := Register(context.Background(), database.Pool, Instance{Commit: "c1", SigningKeys: fingerprints(t, "K0")})
-	if err != nil {
-		t.Fatalf("register: %v", err)
-	}
-	t.Cleanup(func() { _ = registration.Deregister(context.Background()) })
-	noEarlierBuild := func(what string) {
-		t.Helper()
-		var protocol int
-		var marked, legacy bool
-		if err := database.Pool.QueryRow(context.Background(), `
-			select (select owner_lock_protocol from server_processes where instance = $1),
-				exists (select from owner_lock_legacy_mark),
-				public.owner_lock_fleet($2, $3)`,
-			registration.ID, store.OwnerLockLegacyWindow.Seconds(), store.OwnerLockMarkWindow.Seconds(),
-		).Scan(&protocol, &marked, &legacy); err != nil {
-			t.Fatalf("read %s's owner lock protocol and the owner lock's fleet: %v", what, err)
-		}
-		if protocol != store.OwnerLockProtocol || marked || legacy {
-			t.Errorf("%s: owner_lock_protocol %d, an earlier build's mark stamped %v, an earlier build in the owner lock's fleet %v; want %d, no mark and no earlier build",
-				what, protocol, marked, legacy, store.OwnerLockProtocol)
-		}
-	}
-	noEarlierBuild("the registered row")
-
-	underRegistryLock(t, database, func(tx pgx.Tx) { prunedRow(t, tx, registration.ID) })
-	waitForLive(t, database, registration.ID, "a process whose row was pruned")
-	requireNotLost(t, registration, "a process whose row was pruned")
-	noEarlierBuild("the row written again after a prune")
-}
-
-// The owner lock counts a row of an earlier build in the fleet for store.OwnerLockLegacyWindow
-// after its last heartbeat, which its documents state as until the row is pruned: the two are one
-// duration, declared in two packages only because the store cannot import this one.
+// EarlierLegionIntake and EarlierKeywordSpecVectors count a row of an earlier build in the fleet
+// for store.OwnerLockLegacyWindow after its last heartbeat, which their documents state as until
+// the row is pruned: the two are one duration, declared in two packages only because the store
+// cannot import this one.
 func TestTheOwnerLockLegacyWindowIsThePruneAge(t *testing.T) {
 	t.Parallel()
 	if store.OwnerLockLegacyWindow != PruneAge {
-		t.Errorf("store.OwnerLockLegacyWindow is %s and PruneAge %s; want them equal, so a row of an earlier build counts in the owner lock's fleet until it is pruned",
+		t.Errorf("store.OwnerLockLegacyWindow is %s and PruneAge %s; want them equal, so a row of an earlier build counts in the fleet reads until it is pruned",
 			store.OwnerLockLegacyWindow, PruneAge)
 	}
 }
@@ -1148,8 +1108,7 @@ func TestTheOwnerLockLegacyWindowIsThePruneAge(t *testing.T) {
 // A process registers at this build's Legion state intake (LegionStateIntake), which no Instance
 // carries, so a fleet of this build alone holds no earlier one. A row of a build before it names
 // no legion_state_intake and reads the column's default, 0: EarlierLegionIntake counts it while its
-// heartbeat is within store.OwnerLockLegacyWindow of the database's now(), the window the owner
-// lock counts an earlier build's row in, and not once its heartbeat is older.
+// heartbeat is within PruneAge of the database's now(), not once it is older.
 func TestEarlierLegionIntakeCountsARowOfAnEarlierBuildUntilItIsPruned(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1186,13 +1145,13 @@ func TestEarlierLegionIntakeCountsARowOfAnEarlierBuildUntilItIsPruned(t *testing
 	if !earlier("a live row of an earlier build") {
 		t.Error("a live row of an earlier build is not an earlier Legion intake, want it to be")
 	}
-	ageHeartbeat(t, database, id, store.OwnerLockLegacyWindow-time.Minute)
+	ageHeartbeat(t, database, id, PruneAge-time.Minute)
 	if !earlier("a row of an earlier build that stopped heartbeating inside the window") {
-		t.Errorf("a row of an earlier build silent for %s is not an earlier Legion intake, want it counted until %s", store.OwnerLockLegacyWindow-time.Minute, store.OwnerLockLegacyWindow)
+		t.Errorf("a row of an earlier build silent for %s is not an earlier Legion intake, want it counted until %s", PruneAge-time.Minute, PruneAge)
 	}
-	ageHeartbeat(t, database, id, store.OwnerLockLegacyWindow+time.Minute)
+	ageHeartbeat(t, database, id, PruneAge+time.Minute)
 	if earlier("a row of an earlier build silent past the window") {
-		t.Errorf("a row of an earlier build silent for %s is an earlier Legion intake, want none past %s", store.OwnerLockLegacyWindow+time.Minute, store.OwnerLockLegacyWindow)
+		t.Errorf("a row of an earlier build silent for %s is an earlier Legion intake, want none past %s", PruneAge+time.Minute, PruneAge)
 	}
 }
 
@@ -1200,8 +1159,7 @@ func TestEarlierLegionIntakeCountsARowOfAnEarlierBuildUntilItIsPruned(t *testing
 // (KeywordSpecVectors), which no Instance carries, so a fleet of this build alone holds no earlier
 // one. A process of an earlier build writes no keyword registration row, so its reading is 0:
 // EarlierKeywordSpecVectors counts it while its heartbeat is within store.OwnerLockLegacyWindow of
-// the database's now(), the window the owner lock counts an earlier build's row in, and not once
-// its heartbeat is older.
+// the database's now(), the registry's normal prune age, and not once its heartbeat is older.
 func TestEarlierKeywordSpecVectorsCountsARowOfAnEarlierBuildUntilItIsPruned(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

@@ -31,6 +31,10 @@
 // clipped to fieldBytes (Clip). A search's record names the caller the line names (Caller), and
 // keeps the same cut of the text it shares with it where a database column can store that text;
 // where it cannot, the record replaces first and then cuts (searchorigin).
+//
+// A request that names a rank in its body carries rank_write: board or priority. The handler
+// notes it as soon as the body is decoded, before the write transaction opens (NoteRankWrite).
+// The request-key layer notes it from the body of a keyed request it may answer without a handler.
 package accesslog
 
 import (
@@ -131,6 +135,7 @@ type recorder struct {
 	searchKey      string
 	searchShape    string
 	searchFallback string
+	rankWrite      string
 
 	// These identify successful conversation writes, never request body fields.
 	uploadArtifactID      string
@@ -483,6 +488,18 @@ func NoteSearch(ctx context.Context, key, shape string) {
 	rec.mu.Unlock()
 }
 
+// NoteRankWrite records the collection named by the request's rank, before the write can fail
+// or be refused. A request noted by both the keyed layer and the handler still names it once.
+func NoteRankWrite(ctx context.Context, collection string) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.rankWrite = collection
+	rec.mu.Unlock()
+}
+
 // NoteFilePickerUpload records the ID and version Dispatch committed for a marked upload
 // to a conversation. The line names them only on a signed-in person's successful request.
 func NoteFilePickerUpload(ctx context.Context, artifactID string, version int) {
@@ -749,6 +766,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
 	searchKey, searchShape, searchFallback := rec.searchKey, rec.searchShape, rec.searchFallback
+	rankWrite := rec.rankWrite
 	messageID := rec.messageID
 	envelopeID, storedAt, elapsedMs := rec.envoyEnvelopeID, rec.envoyStoredAt, rec.pluginReceiptAcceptMS
 	uploadArtifactID, uploadArtifactVersion := rec.uploadArtifactID, rec.uploadArtifactVersion
@@ -814,6 +832,9 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	}
 	if searchFallback != "" {
 		attrs = append(attrs, "search_fallback", searchFallback)
+	}
+	if rankWrite != "" {
+		attrs = append(attrs, "rank_write", rankWrite)
 	}
 	if word := cut.word(); word != "" {
 		attrs = append(attrs, "cut", word)

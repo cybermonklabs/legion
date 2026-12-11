@@ -1,6 +1,7 @@
-/** @stack real uploads, then asserts the server re-resolved the reference; an edit after load must
- *  arrive live; a delete after load must arrive live */
+/** @stack real uploads, edits, deletes and first-index settlements must reach the mounted page */
+import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
+import type { DispatchEvent, LiveServerFrame } from "../web/src/api/types";
 
 import {
   createComment,
@@ -14,16 +15,18 @@ import {
   latestVersion,
 } from "./api";
 import { blockId } from "./editor";
+import { nodeRow, openIssue, unfoldEveryBranch } from "./issue-page-g";
+import { withIssuePage } from "./issue-page-option";
+import { isLiveSocket, watchLiveSockets } from "./live-socket-watch";
 import { expect, type Locator, type Page, test } from "./test";
 
-// Every row seeds through the real API and reads the real server: a block's id comes from
-// `GET /api/v1/artifacts/<id>/blocks`, never from a guess. Its helpers live in this file, in
-// `editor.ts` (`blockId`) and in `api.ts` (`getArtifactBlocks`, which `blockId` reads), so a run at
-// the base, where none of this exists, copies those three files.
+// Every row seeds through the real API and reads the real server. Existing blocks are found
+// through `blockId`; the first-index rows instead cite a corpus block's authored id before its
+// issue exists, so no read can wait for that block to be indexed before the missing state.
 //
-// What is left here is the rows whose claim is a write read back: a pinned link across two more
-// versions, an upload that re-mints nothing, and the three that wait on a live event. What the
-// **Referenced by** panel draws over one fixed answer is in `block-references.stub.e2e.ts`.
+// These rows need the real stack: uploads, edits, deletes and the first index must reach a page
+// that stays open. What the **Referenced by** panel draws over one fixed answer is in
+// `block-references.stub.e2e.ts`.
 
 // `editArtifact` writes its version inside the request, so the version read below is true within
 // a round trip: the default ladder would not look again until 350 ms.
@@ -308,3 +311,197 @@ test("a link to a block of a spec stops showing the block's text once a document
   await expect(fresh.getByRole("link", { exact: true, name: written })).toHaveCount(0);
   await expect(fresh.getByRole("link", { name: "Gamma soon deleted." })).toHaveCount(0);
 });
+
+for (const { outline, title } of [
+  {
+    outline: false,
+    title:
+      "a missing spec block's graph 404 becomes a named Conversation link after its first index, with no reload",
+  },
+  {
+    outline: true,
+    title:
+      "a missing spec block's gone names become a named outline chip after its first index, with no reload",
+  },
+]) {
+  // SLOW(>=2s): an actual missing response precedes the create, then the page waits for the
+  // block-index reconciliation's first index of the new spec, up to its 30 s idle interval plus
+  // the pass itself, and the event scheduler's refetch of that same cache entry.
+  test(title, async ({ page }, testInfo) => {
+    const host = await createIssue({
+      project: "CORE",
+      spec: "The host keeps the citation mounted.\n",
+      title: "Future block citation",
+    });
+    expect(host.key).toBe("CORE-1");
+    // The host's spec is within the inline bound, so its create indexes it in its own transaction
+    // and appends no `artifact.references_indexed`: no later index of the host can refresh the
+    // outline's batch after the target is created and rescue the negative control.
+    const targetKey = "CORE-2";
+    const block = "callout-1";
+    // Until its spec's first index, the outline's one names read answers the block 200 with
+    // `gone: true`, and the legacy Conversation's graph read of it answers 404. The settlement
+    // names the block in `references_changed` under its canonical address (`refs.BlockRef`),
+    // and another rule reads again a graph read opened on exactly an address the payload names
+    // (`changedReferenceTargets`). So the Conversation cites the block under the spec's slug,
+    // the other address of the same block (`text.TargetID`), whose 404 only the settlement's own
+    // rule reads again (`appendDocumentPanel`). Only the settlement's own case of
+    // `referenceNameTargets` reads a names read again on this event, whatever the payload names,
+    // so the outline cites the canonical address.
+    const address = outline
+      ? `dispatch://${targetKey}/spec#b-${block}`
+      : `dispatch://${targetKey}/artifact/spec#b-${block}`;
+    const href = outline
+      ? `/issues/${targetKey}/spec#b-${block}`
+      : `/issues/${targetKey}/artifacts/spec#b-${block}`;
+    const citation = await createComment(host.key, { body: `The future block is ${address}.` });
+    if (outline) await withIssuePage(page.context(), "alice");
+
+    const live = watchLiveSockets(page);
+    const indexed: Extract<DispatchEvent, { type: "artifact.references_indexed" }>[] = [];
+    page.on("websocket", (socket) => {
+      if (!isLiveSocket(socket)) return;
+      socket.on("framereceived", ({ payload }) => {
+        const frame = JSON.parse(String(payload)) as LiveServerFrame;
+        if (frame.type === "event" && frame.event.type === "artifact.references_indexed") {
+          indexed.push(frame.event);
+        }
+      });
+    });
+    const missingRead = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return outline
+        ? url.pathname === "/api/v1/reference-targets" &&
+            url.searchParams.getAll("ref").includes(address)
+        : url.pathname === "/api/v1/references" && url.searchParams.get("to") === address;
+    });
+    const path = `/issues/${host.key}/conversation`;
+    if (outline) {
+      // The new page opens at `/issues/<key>` on its Dashboard, which draws no tree. Its
+      // conversation view draws the comment's row, and the page's opening puts the focus on a
+      // row once every read of the tree has answered (`openIssue`).
+      await openIssue(page, host.key);
+    } else {
+      await page.goto(path);
+    }
+    // The same events_start barrier as openLive in refresh-freshness.e2e.ts: every write after
+    // this reaches the mounted page's feed, not just a socket whose handshake completed.
+    await expect.poll(() => live.received.includes("events_start")).toBe(true);
+    const missing = await missingRead;
+    const missingBody: unknown = await missing.json();
+    expect(missing.status()).toBe(outline ? 200 : 404);
+    if (outline) {
+      expect(missingBody).toMatchObject({
+        targets: expect.arrayContaining([expect.objectContaining({ gone: true, ref: address })]),
+      });
+    }
+    await testInfo.attach("missing-cache-answer", {
+      body: JSON.stringify(
+        { body: missingBody, status: missing.status(), url: missing.url() },
+        null,
+        2
+      ),
+      contentType: "application/json",
+    });
+
+    if (outline) {
+      // The outline folds to its frontier, so the comment's row may stand in a shut branch: open
+      // every one, as part G's rows do.
+      await unfoldEveryBranch(page);
+    }
+    const row = outline
+      ? nodeRow(page, citation.id).first()
+      : page
+          .getByRole("list", { name: "Conversation turns" })
+          .locator(":scope > li")
+          .filter({ hasText: "The future block is" });
+    await expect(row).toBeVisible();
+    if (outline) {
+      // The outline keeps an unresolved address as written in its row chip. Unlike the legacy
+      // reference, it already has an href; the missing name, not that href, must change here.
+      await expect(row.locator(`a[data-row-reference="${address}"]`).first()).toHaveText(address);
+    } else {
+      await expect(row.locator(`[data-dispatch-missing="${address}"]`).first()).toHaveText(address);
+      await expect(row.locator(`[data-dispatch-ref="${address}"]`)).toHaveCount(0);
+      await expect(row.getByRole("link", { exact: true, name: address })).toHaveCount(0);
+    }
+    // The handle is taken once on purpose, of the row the waits above found drawn: it names that
+    // element, which the row checks after the first index is still the one connected.
+    const mounted = await row.elementHandle();
+    expect(mounted).not.toBeNull();
+    await testInfo.attach("before-first-index", {
+      body: await page.screenshot(),
+      contentType: "image/png",
+    });
+    // The page the transition must happen on, with no navigation and no reload.
+    const opened = page.url();
+    expect(new URL(opened).pathname).toBe(path);
+
+    // The corpus supplies an authored stable id in the very first spec; blockId() would wait
+    // for indexing and destroy the pre-create missing state this row needs. The plain 2,000-item
+    // list after it renders 2,001 blocks (`api/block_index_deferral_test.go`), past the 2,000 a
+    // version write indexes in its own request (`deferBlockIndexBlocks`,
+    // `docs/reference_excerpts.go`), so the create leaves the spec's blocks owed, and the
+    // block-index reconciliation's first index of them appends the event the page must act on
+    // (`indexOwedDocument`, `docs/block_index.go`). The list's items hold no reference.
+    const target = await createIssue({
+      project: "CORE",
+      spec: `${fixture("callout").markdown}\n\n${"- x\n".repeat(2_000)}`,
+      title: "First indexed block",
+    });
+    expect(target.key).toBe(targetKey);
+    // On an idle server the reconciliation waits 30 s between passes
+    // (`BlockIndexReconcileInterval`, `docs/block_index.go`), so the event can come that interval
+    // after the create; the poll waits for it and 15 s more for the pass itself, inside the row's
+    // 60 s.
+    await expect
+      .poll(
+        () => indexed.find((event) => event.payload.artifact_id === target.primary_artifact_id),
+        { timeout: 45_000 }
+      )
+      .toMatchObject({
+        issue_key: targetKey,
+        payload: { artifact_id: target.primary_artifact_id },
+        type: "artifact.references_indexed",
+      });
+    const settlement = indexed.find(
+      (event) => event.payload.artifact_id === target.primary_artifact_id
+    );
+    await testInfo.attach("first-index-settlement", {
+      body: JSON.stringify(settlement, null, 2),
+      contentType: "application/json",
+    });
+    expect(settlement?.artifact_id ?? null).toBeNull();
+    if (!outline) {
+      // Two other rules read a graph read again: one opened on an address a `references_changed`
+      // entry names, and every one when the payload lists a truncated kind this page does not
+      // know (`changedReferenceTargets`, `EVERY_REFERENCE_READ`). Either would rescue the 404
+      // without the settlement's own rule, so the payload may hold neither.
+      expect(
+        (settlement?.payload.references_changed ?? []).filter((changed) => changed.ref === address)
+      ).toEqual([]);
+      expect(settlement?.payload.references_changed_truncated ?? false).toBe(false);
+      expect(settlement?.payload.references_changed_truncated_kinds ?? []).toEqual([]);
+    }
+
+    try {
+      const named = outline
+        ? row.locator(`a[data-row-chip][data-row-reference="${address}"]`).first()
+        : row.getByRole("link", { name: "Body text." });
+      await expect(named, "the mounted citation must take the indexed block's words").toHaveText(
+        "Body text."
+      );
+      await expect(named).toHaveAttribute("href", href);
+      await expect(row).not.toContainText(address);
+      expect(await mounted?.evaluate((element) => element.isConnected)).toBe(true);
+      await expect(page).toHaveURL(opened);
+    } finally {
+      // Kept on a failing negative control too: the raw address still on the same page is the
+      // expected failure, not a setup error, a missed settlement or a different timeout.
+      await testInfo.attach("after-first-index", {
+        body: await page.screenshot(),
+        contentType: "image/png",
+      });
+    }
+  });
+}

@@ -35,6 +35,7 @@ go_test(
         "diff_test.go",
         "mentions_test.go",
         "origins_test.go",
+        "prepared_mentions_test.go",
         "refs_href_test.go",
         "refs_test.go",
         "runes_test.go",

@@ -117,7 +117,7 @@ func queueLensArtifactIDs(b *store.WriteBatch, tuples []Tuple) {
 var lensArtifactIDsStatement = `
 	with placed as (
 		select placement.from_id as lens, placement.to_kind, placement.to_id, placement.at, placement.who,
-		       ` + causeOf("placement.source_event") + ` as source_event,
+		       ` + CauseOf("placement.source_event") + ` as source_event,
 		       (placement.to_kind = '` + KindArtifact + `'
 		        or placement.to_kind = '` + blockKind + `'
 		           and not ` + FindingIDSQL("placement.to_id") + `

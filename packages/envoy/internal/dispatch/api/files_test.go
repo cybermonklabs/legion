@@ -262,15 +262,11 @@ func TestAClearedRowIsAnsweredByWhatTheStoreSays(t *testing.T) {
 // DISPATCH_FILE_STORE_BUCKET, or one of a build that predates the fleet columns, which registers
 // no file_store - an upload to a process with a bucket keeps its bytes in its row as well as in the
 // bucket, so the bucketless process serves it. A live process with a bucket, or a bucketless one
-// whose row has lapsed, leaves the bytes in the bucket alone. Each row but the earlier build's is
-// this build's process, so it names this build's owner lock protocol ($1), as processes.Register
-// writes it. The other process registers before the issue is filed: the earlier build's insert
-// takes the owner lock gate and waits, at most 5 s, for every transaction holding it, and before
-// the issue there is no document whose settlement could hold it. Each live row stages its
-// heartbeat pastTheRun ahead of the database's now(), so processes.Bucketless reads it live at the
-// upload however long the row takes to reach it, where a heartbeat of now() is live for
-// processes.LiveWindow alone; the lapsed row's heartbeat lies an hour behind now(), past
-// LiveWindow at its insert and only further past it at the upload.
+// whose row has lapsed, leaves the bytes in the bucket alone. The fixture for a build that
+// predates the fleet columns leaves the schema numbers and file_store at their defaults, but
+// registers the current owner lock protocol like the other fixtures. Each live row stages its
+// heartbeat pastTheRun ahead of the database's now(), so processes.Bucketless reads it live at
+// the upload. The lapsed row's heartbeat starts an hour behind now(), past processes.LiveWindow.
 func TestAnUploadBesideABucketlessProcessKeepsItsBytesInTheRow(t *testing.T) {
 	t.Parallel()
 	thisBuild := []any{store.OwnerLockProtocol}
@@ -281,7 +277,7 @@ func TestAnUploadBesideABucketlessProcessKeepsItsBytesInTheRow(t *testing.T) {
 		keepsBytes   bool
 	}{
 		{"bucketless process", `insert into server_processes (instance, signing_keys, schema_version, schema_creatable, file_store, heartbeat_at, owner_lock_protocol) values (gen_random_uuid(), '{fingerprint}', 1, 1, false, now() + make_interval(secs => $2), $1)`, thisBuildLive, true},
-		{"process that predates the fleet columns", `insert into server_processes (instance, signing_keys, heartbeat_at) values (gen_random_uuid(), '{fingerprint}', now() + make_interval(secs => $1))`, []any{pastTheRun.Seconds()}, true},
+		{"process that predates the fleet columns", `insert into server_processes (instance, signing_keys, heartbeat_at, owner_lock_protocol) values (gen_random_uuid(), '{fingerprint}', now() + make_interval(secs => $2), $1)`, thisBuildLive, true},
 		{"process with a bucket", `insert into server_processes (instance, signing_keys, schema_version, schema_creatable, file_store, heartbeat_at, owner_lock_protocol) values (gen_random_uuid(), '{fingerprint}', 1, 1, true, now() + make_interval(secs => $2), $1)`, thisBuildLive, false},
 		{"lapsed bucketless process", `insert into server_processes (instance, signing_keys, schema_version, schema_creatable, file_store, heartbeat_at, owner_lock_protocol) values (gen_random_uuid(), '{fingerprint}', 1, 1, false, now() - interval '1 hour', $1)`, thisBuild, false},
 	} {

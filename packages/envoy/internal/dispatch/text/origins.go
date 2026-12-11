@@ -2,6 +2,7 @@ package text
 
 import (
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/weborigin"
@@ -83,4 +84,11 @@ func (o Origins) Hosts() []string {
 		hosts = append(hosts, strings.ToLower(origin.Hostname()))
 	}
 	return hosts
+}
+
+// Equal reports whether o and other read the same origins in the same order, each compared by
+// its parsed URL's canonical string. Hosts alone do not decide it: a scheme or a port picks which
+// links an origin reads as references.
+func (o Origins) Equal(other Origins) bool {
+	return slices.EqualFunc(o.urls, other.urls, func(a, b *url.URL) bool { return a.String() == b.String() })
 }

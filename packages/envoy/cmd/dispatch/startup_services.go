@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -204,7 +203,8 @@ func (startup *startupState) configureRuntime() {
 	// the probe answers from the moment the server does, and a process with no bus simply leaves
 	// the outbox's counter at zero. The API adds the gauges of the mention sends it holds behind
 	// an earlier event to it (api.Deps.Metrics), and the outbox those of its fallback copies.
-	met := metrics.New()
+	// openDatabase made it, before it opened Postgres, so it holds the boot's lock timers.
+	met := startup.met
 	met.NewGaugeFunc("envoy_dispatch_question_blocks_cache_entries", "Number of cached (document, version) entries in the question-blocks cache", func() int64 {
 		entries, _ := refs.DefaultQuestionBlocksCache().Stats()
 		return int64(entries)
@@ -221,7 +221,6 @@ func (startup *startupState) configureRuntime() {
 	startup.gitHubCalls = gitHubCalls
 	startup.answersLatency = answersLatency
 	startup.built = built
-	startup.met = met
 }
 
 // newDocumentService is the document service main serves the document websocket and the API's

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // normalizeIssueAdvances bounds and deduplicates the priority ids of one write, before any row
@@ -134,6 +135,18 @@ func writeIssueAdvances(
 			continue
 		}
 		if err := prioritystore.Retract(ctx, tx, issue, id, actor, at); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// queueNewIssueAdvances states each checked priority relation of an issue this transaction just
+// inserted. Its own insert proves the issue exists; the caller reads the priorities before its
+// project owner lock, which does not protect priority liveness.
+func queueNewIssueAdvances(b *store.WriteBatch, issue string, ids []string, actor model.Actor, at time.Time) error {
+	for _, id := range ids {
+		if err := prioritystore.QueueAdvance(b, issue, id, actor, at); err != nil {
 			return err
 		}
 	}

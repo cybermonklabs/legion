@@ -35,7 +35,7 @@ var eventInsertStatement = regexp.MustCompile(`\binsert into events\b`)
 // row of it is written by events.Broker.Append, which keeps two invariants no other insert would.
 //
 // The writer invariant: Append's transaction holds its transaction id before the insert draws the
-// row's id from events_id_seq (lockEventOwner takes it with pg_current_xact_id). The safe horizon's
+// row's id from events_id_seq (store.QueueOwnerRow takes it with pg_current_xact_id). The safe horizon's
 // proof needs it (events/horizon.go): a transaction that drew an id at or below one an observer saw
 // committed holds a transaction id below the observer's own, so once no event writer holding a
 // transaction id below the observer's is open, that id is final. A bare insert, in a transaction

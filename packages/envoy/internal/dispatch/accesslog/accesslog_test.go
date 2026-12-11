@@ -422,6 +422,35 @@ func TestARequestThatNotesNoSearchCarriesNoSearchField(t *testing.T) {
 	}
 }
 
+func TestARankWritesLineNamesItsCollection(t *testing.T) {
+	for _, collection := range []string{"board", "priority"} {
+		t.Run(collection, func(t *testing.T) {
+			logged := capture(t)
+			Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				NoteRankWrite(r.Context(), collection)
+				NoteRankWrite(r.Context(), collection)
+				NoteRankWrite(Detached(r.Context()), "detached")
+				w.WriteHeader(http.StatusInternalServerError)
+			})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPatch, "/r", nil))
+			got := line(t, logged)
+			carries(t, got, ` status=500 `, ` rank_write=`+collection)
+			if strings.Count(got, " rank_write=") != 1 {
+				t.Fatalf("access-log line %q does not have exactly one rank_write field", got)
+			}
+			t.Log(got)
+		})
+	}
+}
+
+func TestARequestThatNotesNoRankWriteCarriesNoRankWriteField(t *testing.T) {
+	logged := capture(t)
+	Handler("/r", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).
+		ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPatch, "/r", nil))
+	if got := line(t, logged); strings.Contains(got, " rank_write=") {
+		t.Fatalf("access-log line %q carries a rank_write field", got)
+	}
+}
+
 // The five Inbox fields go on the line of a signed-in person's request that answered 2xx and did
 // not abort, each only where a handler set it: inbox_dismissed, inbox_state, inbox_page,
 // inbox_gated and inbox_quoted, in that order, after every field the line writes today (the

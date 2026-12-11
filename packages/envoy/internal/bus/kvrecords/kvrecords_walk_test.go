@@ -182,19 +182,23 @@ func TestAWalkAcrossAStreamMadeAgainFails(t *testing.T) {
 		t.Cleanup(nc.Close)
 		js, err := nc.JetStream()
 		require.NoError(t, err)
-		created := func() time.Time {
-			_, err := js.AddStream(&nats.StreamConfig{Name: "KV_made_again", Subjects: []string{"$KV.made_again.>"}})
-			require.NoError(t, err)
-			info, err := js.StreamInfo("KV_made_again")
+		config := &nats.StreamConfig{Name: "KV_made_again", Subjects: []string{"$KV.made_again.>"}}
+		createdTime := func() time.Time {
+			info, err := js.StreamInfo(config.Name)
 			require.NoError(t, err)
 			return info.Created
 		}
-		first := created()
-		require.NoError(t, js.DeleteStream("KV_made_again"))
+		_, err = js.AddStream(config)
+		require.NoError(t, err)
+		first := createdTime()
+		require.NoError(t, js.DeleteStream(config.Name))
 		// The stream was its account's last, so the delete's own goroutine can still be removing
-		// the account's streams directory when the create comes (testnats.AwaitStreamDeleteCleanups).
+		// the account's streams directory when the create comes: the test waits for that goroutine
+		// (testnats.AwaitStreamDeleteCleanups), and the create retries the server's store failure
+		// (testnats.RecreateStream).
 		testnats.AwaitStreamDeleteCleanups(t)
-		second := created()
+		testnats.RecreateStream(t, js, config)
+		second := createdTime()
 		require.False(t, first.IsZero())
 		require.True(t, second.After(first), "the stream made again was created at %s, the first at %s", second, first)
 	})

@@ -3,12 +3,18 @@ package docs
 import (
 	"context"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
+	"unsafe"
 	"weak"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // uploadedReadBackText is what the upload below stores: a document of several blocks, so the
@@ -161,6 +167,105 @@ func TestTheDocumentAnUploadReplacedGoesWhenItsRequestEnds(t *testing.T) {
 					len(held.Children))
 			}
 			runtime.KeepAlive(joined)
+		})
+	}
+}
+
+// A create caches its spec's reference reads before taking the project owner lock. The cache
+// holds the full spec text and its prepared mention scan, neither of which may outlive the
+// request through the ledger in a pooled connection's last query context.
+func TestACreatesReferenceReadsGoWhenItsRequestEnds(t *testing.T) {
+	// Not parallel: it forces collections of the whole process (runtime.GC) and checks that
+	// finished requests' reference caches, prepared scans and spec text are collected.
+	for _, ending := range []struct {
+		name   string
+		commit bool
+	}{
+		{name: "committed", commit: true},
+		{name: "rolled back", commit: false},
+	} {
+		t.Run(ending.name, func(t *testing.T) {
+			service, _ := newTestService(t)
+			type endedRequest struct {
+				ctx      context.Context
+				reads    weak.Pointer[refs.ReferenceReads]
+				mentions weak.Pointer[text.Located]
+				markdown weak.Pointer[byte]
+			}
+			// Return only weak witnesses and the retained context. In particular, no prepared
+			// seed, mention slice or string local may stay on the frame that forces collections,
+			// including under the race detector.
+			finishRequest := func() endedRequest {
+				ctx := context.Background()
+				tx, err := service.store.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatalf("begin the create's transaction: %v", err)
+				}
+				defer func() { _ = tx.Rollback(ctx) }()
+				joined, ledger := service.Join(ctx, tx)
+				prepared, err := PrepareSeed("# Created spec\n\nSee dispatch://DOC-1.\n\n"+
+					strings.Repeat("Reference-read lifetime text. ", 128)+"\n", service.origins)
+				if err != nil {
+					t.Fatalf("prepare the create's spec: %v", err)
+				}
+				ledger.ReadCreatedSpecReferences(joined, prepared, AskOpening{}, uuid.NewString(), "", model.Actor{Kind: "user", ID: "alice"})
+				if ledger.referenceReads == nil {
+					t.Fatal("the create kept no reference reads, so this test guards nothing")
+				}
+				mentions, err := prepared.rendered.seed.mentions.Resolve(nil)
+				if err != nil || len(mentions) == 0 {
+					t.Fatalf("the spec has no prepared reference scan: %v", err)
+				}
+				request := endedRequest{
+					ctx:      joined,
+					reads:    weak.Make(ledger.referenceReads),
+					mentions: weak.Make(&mentions[0]),
+					// Observe the actual string allocation, not a copied byte slice. The long,
+					// rendered spec is heap-backed and cannot share a tiny allocation.
+					markdown: weak.Make(unsafe.StringData(prepared.rendered.markdown)),
+				}
+				if ending.commit {
+					if err := ledger.Commit(ctx); err != nil {
+						t.Fatalf("commit the create: %v", err)
+					}
+				}
+				ledger.Discard()
+				if !ending.commit {
+					if err := tx.Rollback(ctx); err != nil {
+						t.Fatalf("roll the create back: %v", err)
+					}
+				}
+				return request
+			}
+			requests := make([]endedRequest, 20)
+			for i := range requests {
+				requests[i] = finishRequest()
+			}
+			for range 5 {
+				runtime.GC()
+				remaining := 0
+				for _, request := range requests {
+					if request.reads.Value() != nil || request.mentions.Value() != nil || request.markdown.Value() != nil {
+						remaining++
+					}
+				}
+				if remaining == 0 {
+					break
+				}
+			}
+			for i, request := range requests {
+				if request.reads.Value() != nil {
+					t.Errorf("request %d's reference cache is still reachable after Discard", i+1)
+				}
+				if request.mentions.Value() != nil {
+					t.Errorf("request %d's prepared reference scan is still reachable after Discard", i+1)
+				}
+				if request.markdown.Value() != nil {
+					t.Errorf("request %d's full spec text is still reachable after Discard", i+1)
+				}
+			}
+			// Keep every request context, and through it its ledger, alive across all collections.
+			runtime.KeepAlive(requests)
 		})
 	}
 }

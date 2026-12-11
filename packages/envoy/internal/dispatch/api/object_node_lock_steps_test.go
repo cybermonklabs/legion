@@ -26,7 +26,7 @@ import (
 // each step is held in turn while the path's own backend is read at the statement it waits at and
 // the table locks it holds (requireEachStepIsWaitedAtInTurn). The paths are a question and a
 // message on an issue, an approval request (openApprovalAsk), the ask a settled document's new
-// ask block opens (createAskBlock), a broadcast's copy (writeBroadcast), a session's reply to a
+// ask block opens (createMintedAskBlock), a broadcast's copy (writeBroadcast), a session's reply to a
 // message (insertSessionReply) and the removal of an untouched document (removeArtifact), once of
 // a document no lens stands on and once of one a lens with a finding stands on, whose lens cascade
 // that removal is held at between the row's delete and the event (lensedDocumentRemoval). The
@@ -134,7 +134,7 @@ func (r *storeWriterRig) approvalRequest() storeWriter {
 
 // askBlockSettle is the settlement of a document of the issue that holds an ask block no
 // settlement has opened: it takes the issue's owner lock (lockArtifactOwner), writes the ask's
-// node and then its row (createAskBlock), appends the ask.opened with the settlement's other
+// node and then its row (createMintedAskBlock), appends the ask.opened with the settlement's other
 // events, and then the facts the node write stated, under that event (appendEvents). Each run
 // uploads a document holding a block of its own and settles it in settler, a document service of
 // its own on the rig's one connection, so the settlement's transaction runs on the backend the
@@ -147,7 +147,7 @@ func (r *storeWriterRig) askBlockSettle(t *testing.T) storeWriter {
 	settler := docs.New(docs.Deps{Store: r.callStore, Events: r.direct.deps.Events, Origins: testOrigins, Clock: clocktest.New(time.Now())})
 	shutDownAtEnd(t, settler)
 	return storeWriter{
-		name: "createAskBlock",
+		name: "createMintedAskBlock",
 		steps: append([]storeStep{ownerLockStep(store.IssueOwner(r.issue))},
 			objectNodeSteps("the ask", "asks", "insert into asks (")...),
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {

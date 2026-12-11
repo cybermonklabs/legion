@@ -70,7 +70,9 @@ export const MIN_REFETCH_INTERVAL_MS = 1_000;
  * body, such as a 404 a later event cannot change (`answeredNotFound`). For a query with a fetch
  * out - a first load or a refetch - it runs on the response that lands, not on the data that
  * response replaces, which is then fetched again if `when` accepts it; a body composed after the
- * event is not.
+ * event is not. A fetch out that fails lands no body: `when` then runs on what the failure leaves,
+ * the data the fetch would have replaced, or `undefined` after a first load, as it runs for a
+ * query that holds none, beside the query and the refusal it now holds.
  */
 export interface RefreshTarget {
   readonly queryKey: QueryKey;
@@ -147,13 +149,12 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
       return;
     }
     if (action.type === "error") {
-      // A first load that failed has no body to judge: the query shows its error and retries on
-      // its own terms. A refetch that failed leaves the data it would have replaced on screen,
-      // which is judged instead.
+      // A failed fetch lands no body, so its check is judged on what the failure leaves: the data
+      // a refetch would have replaced, or none after a first load, which the check judges as it
+      // judges a query that holds none at the refresh, by the query's key or its refusal.
       const check = state.deferred.get(hash);
       state.deferred.delete(hash);
-      const data = query.state.data;
-      if (data !== undefined && check?.when.some((when) => when(data, query)) === true) {
+      if (check?.when.some((when) => when(query.state.data, query)) === true) {
         owe(state, query, check.requestedAt);
       }
     }

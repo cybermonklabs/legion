@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -110,8 +111,12 @@ func leaveAnswerUnsettled(t *testing.T, database *store.Store, written string) s
 
 	server := docs.New(docs.Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
 	t.Cleanup(func() { _ = server.Shutdown(context.Background()) })
+	prepared, err := docs.PrepareSeed(markdown, text.Origins{})
+	if err != nil {
+		t.Fatalf("prepare the spec: %v", err)
+	}
 	backfillJoinedWrite(t, database, server, func(ctx context.Context, _ pgx.Tx) error {
-		_, err := server.SeedText(ctx, artifactID, markdown, model.Actor{Kind: "user", ID: "seed"})
+		_, err := server.SeedText(ctx, artifactID, prepared, model.Actor{Kind: "user", ID: "seed"})
 		return err
 	})
 	server.SettleNow(artifactID)

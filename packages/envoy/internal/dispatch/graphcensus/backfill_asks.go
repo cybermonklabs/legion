@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -27,10 +26,10 @@ import (
 // too.
 //
 // Each batch takes the store's lock order (api/inbox_read.go's markInboxReadThreads): it reads
-// what it takes without a lock, then takes the owner row of every ask of the batch, each once and
-// in ascending owner key (lockAskOwners), and only then locks its rows, in key order, and reads
+// what it takes without a lock, then takes the owner lock of every ask of the batch, each once and
+// by kind then signed hashtext (lockAskOwners), and only then locks its rows, in key order, and reads
 // them again under those locks, leaving out a row marked since. A writer of an ask's answer or of
-// its followers takes the ask's owner row before the ask's own rows, and settlement takes it
+// its followers takes the ask's owner lock before the ask's own rows, and settlement takes it
 // before the room lock, the document's ask rows and the nodes of their authors (createAskBlock),
 // so a batch that locked its asks rows first, in id order and across owners, could hold an
 // approval ask a settlement of its issue goes on to answer while it waited for the node of an
@@ -117,17 +116,15 @@ func readAskBatch(ctx context.Context, database *store.Store, read string, args 
 	})
 }
 
-// lockAskOwners takes the owner row of every ask of batch, each once, in ascending owner key
-// (events.LockOwnerRows), the one order over owner rows, which lockBlockDocuments takes a block
-// batch's owners in: a batch over the asks of two issues takes the two issues' rows in key order
-// whatever order its asks' ids put them in. An owner gone since the batch was read locks nothing,
-// and the read under the locks leaves out its rows, which went with it.
+// lockAskOwners takes every ask's owner lock once, in store.LockOwners order, as
+// lockBlockDocuments does. An owner gone since the batch was read has no row to lock,
+// and the read under the locks leaves out its asks.
 func lockAskOwners(ctx context.Context, tx pgx.Tx, batch []askBatchRow) error {
-	owners := events.OwnerRows{}
+	owners := store.OwnerRows{}
 	for _, row := range batch {
 		owners.Add(row.issue, row.document)
 	}
-	return events.LockOwnerRows(ctx, tx, owners)
+	return store.LockOwnerRows(ctx, tx, owners)
 }
 
 // backfillAsks states each asks row that names no node on the ask's node and marks the row: the

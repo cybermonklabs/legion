@@ -66,8 +66,9 @@ func TestAReadingInAnAskWithNoAnswerIsRefused(t *testing.T) {
 	}
 
 	second := createIssueDocument(t, service.store, 2, "# Second")
+	freshSeed := mustPrepareSeed(t, shipAskWithReading("fresh"))
 	err = joinedWrite(service, func(ctx context.Context) error {
-		_, err := service.SeedText(ctx, second, shipAskWithReading("fresh"), actor)
+		_, err := service.SeedText(ctx, second, freshSeed, actor)
 		return err
 	})
 	const fresh = `reading "r1" stands in the ask of ask block "fresh", which no ask row holds yet, and that ask has no answer yet: a reading reads a decision, and an ask is one only once a person answers it, so write the reading after the answer`
@@ -147,8 +148,9 @@ func TestAReadingInACopyOfAnAnsweredAskIsKept(t *testing.T) {
 
 	written := createIssueDocument(t, service.store, 1, "# Copy")
 	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	copied := mustPrepareSeed(t, "Record\n\n"+shipAskWithReading("ship"))
 	if err := joinedWrite(service, func(ctx context.Context) error {
-		_, err := service.SeedText(ctx, written, "Record\n\n"+shipAskWithReading("ship"), actor)
+		_, err := service.SeedText(ctx, written, copied, actor)
 		return err
 	}); err != nil {
 		t.Fatalf("a first text holding a reading in a copy of the answered ask = %v, want it taken", err)

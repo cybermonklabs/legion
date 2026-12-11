@@ -39,6 +39,7 @@ const PAYLOAD_TYPES = [
   "ArchitectureSyncedEventPayload",
   "ArtifactCreatedEventPayload",
   "ArtifactHumanEditedEventPayload",
+  "ArtifactReferencesIndexedEventPayload",
   "ArtifactRemovedEventPayload",
   "ArtifactRenamedEventPayload",
   "ArtifactReviewEventPayload",

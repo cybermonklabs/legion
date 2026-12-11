@@ -158,6 +158,11 @@ func CICheckRuleIn(ctx context.Context, q store.Queryer, artifactID, blockID str
 // document artifactID, read through q: the fourth rule of a check CI proves, the one the database
 // holds.
 func ciCheckRecorded(ctx context.Context, q store.Queryer, artifactID, blockID string) (bool, error) {
+	if _, pending := pendingArtifact(ctx, artifactID); pending {
+		// Only a UUID minted by this transaction is registered as pending. No result
+		// can name its check before that document and its first version are written.
+		return false, nil
+	}
 	var recorded bool
 	if err := q.QueryRow(ctx, `
 		select exists(select 1 from check_results where check_artifact_id = $1::uuid and check_block_id = $2)

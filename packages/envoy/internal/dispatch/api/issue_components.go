@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -98,66 +99,76 @@ func parseIssueComponents(raw json.RawMessage) (*componentsInput, bool, error) {
 // recompute it under the lock every write of the projections takes
 // (TestAComponentsEditThatKeepsItsRowRecomputesNoSubtree).
 func writeIssueComponents(ctx context.Context, tx pgx.Tx, key, project string, input componentsInput) error {
-	if input.Mode == "explicit" {
-		rows, err := tx.Query(ctx, `select id, external from components where project_key = $1 and id = any($2)`, project, input.IDs)
-		if err != nil {
+	if err := checkIssueComponents(ctx, tx, project, input); err != nil {
+		return err
+	}
+	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		queueIssueComponents(b, key, project, input)
+		return nil
+	})
+}
+
+func checkIssueComponents(ctx context.Context, tx pgx.Tx, project string, input componentsInput) error {
+	if input.Mode != "explicit" {
+		return nil
+	}
+	rows, err := tx.Query(ctx, `select id, external from components where project_key = $1 and id = any($2)`, project, input.IDs)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	present := make(map[string]bool, len(input.IDs))
+	for rows.Next() {
+		var id string
+		var external bool
+		if err := rows.Scan(&id, &external); err != nil {
 			return err
 		}
-		defer rows.Close()
-		present := make(map[string]bool, len(input.IDs))
-		for rows.Next() {
-			var id string
-			var external bool
-			if err := rows.Scan(&id, &external); err != nil {
-				return err
-			}
-			present[id] = external
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		var unknown, external []string
-		for _, id := range input.IDs {
-			isExternal, ok := present[id]
-			switch {
-			case !ok:
-				unknown = append(unknown, id)
-			case isExternal:
-				external = append(external, id)
-			}
-		}
-		if len(unknown) > 0 {
-			return errorf(apicode.ComponentsInput, "%s has no component %s in its current architecture model", project, strings.Join(unknown, ", "))
-		}
-		if len(external) > 0 {
-			return errorf(apicode.ComponentsInput, "external components cannot be attached: %s", strings.Join(external, ", "))
+		present[id] = external
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	var unknown, external []string
+	for _, id := range input.IDs {
+		isExternal, ok := present[id]
+		switch {
+		case !ok:
+			unknown = append(unknown, id)
+		case isExternal:
+			external = append(external, id)
 		}
 	}
+	if len(unknown) > 0 {
+		return errorf(apicode.ComponentsInput, "%s has no component %s in its current architecture model", project, strings.Join(unknown, ", "))
+	}
+	if len(external) > 0 {
+		return errorf(apicode.ComponentsInput, "external components cannot be attached: %s", strings.Join(external, ", "))
+	}
+	return nil
+}
+
+func queueIssueComponents(b *store.WriteBatch, key, project string, input componentsInput) {
 	if input.Mode == "inherit" {
-		_, err := tx.Exec(ctx, `delete from issue_components where issue_key = $1`, key)
-		return err
+		b.Queue("", `delete from issue_components where issue_key = $1`, key)
+		return
 	}
 	var reason any
 	if input.Mode == "none" {
 		reason = input.Reason
 	}
-	if _, err := tx.Exec(ctx, `
+	b.Queue("", `
 		with cleared as (delete from issue_component_members where issue_key = $1)
 		insert into issue_components (issue_key, mode, reason) values ($1, $2, $3)
 		on conflict (issue_key) do update set mode = excluded.mode, reason = excluded.reason,
 			created_at = excluded.created_at, updated_at = excluded.updated_at
-	`, key, input.Mode, reason); err != nil {
-		return err
-	}
+	`, key, input.Mode, reason)
 	if input.Mode == "explicit" {
-		if _, err := tx.Exec(ctx, `
+		b.Queue("", `
 			insert into issue_component_members (issue_key, project_key, component_id)
 			select $1, $2, unnest($3::text[])
-		`, key, project, input.IDs); err != nil {
-			return err
-		}
+		`, key, project, input.IDs)
 	}
-	return nil
 }
 
 // issueComponentsTerms resolve the effective attachment of every issue of `subjects`, the

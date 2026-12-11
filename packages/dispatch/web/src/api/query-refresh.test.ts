@@ -7,12 +7,14 @@ import {
   QueryClientProvider,
   type QueryKey,
   QueryObserver,
+  type QueryObserverResult,
 } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { installIntersectionObserver } from "../__tests__/intersection-observer";
 import { useQueriesOnScreen } from "../features/shell/useQueriesOnScreen";
 import { ApiError } from "./client";
+import { eventRefreshTargets } from "./event-refresh";
 import { GITHUB } from "./queries";
 import { replaceQueryData } from "./query-client";
 import {
@@ -21,6 +23,7 @@ import {
   refreshQueries,
   trackQueryFetches,
 } from "./query-refresh";
+import type { DispatchEvent } from "./types";
 
 // The scheduler runs on the clock: every test drives fake timers, and each answer from the server
 // is a timer too, so a fetch takes exactly as long as the test says.
@@ -51,6 +54,8 @@ interface ServedQuery {
   readonly starts: number[];
   /** The most requests for this query ever in flight at once. */
   readonly mostInFlight: () => number;
+  /** What the query's observer reports now, as the surface that renders the query reads it. */
+  readonly result: () => QueryObserverResult<unknown, Error>;
   readonly stop: () => void;
 }
 
@@ -88,7 +93,12 @@ function servedQuery(
     staleTime: 30_000,
   });
   const unsubscribe = observer.subscribe(() => {});
-  return { mostInFlight: () => most, starts, stop: unsubscribe };
+  return {
+    mostInFlight: () => most,
+    result: () => observer.getCurrentResult(),
+    starts,
+    stop: unsubscribe,
+  };
 }
 
 function newClient(): QueryClient {
@@ -453,6 +463,81 @@ test("a test of a first load's data runs on the response that lands, and fetches
   } finally {
     holds.stop();
     lacks.stop();
+  }
+});
+
+// A page cites a spec block before its document is indexed, so the block's first read answers
+// 404. The document's first index settles while that read is still out, and the read lands its
+// 404 after the refresh asked for it: there is no answer for the settlement's check to read, so it
+// reads the read's address, and the read is fetched again once, under the scheduler's interval,
+// and the observer reports the block with no remount and no focus. A read of another owner's
+// block (CORE-22, whose address begins with CORE-2's) and of a post's block, which the settlement
+// indexes nothing of, keep their one 404: a failure is fetched again only where the event's own
+// check accepts it.
+test("a block read whose first fetch lands 404 after the settlement asked for it is fetched again and shows the block", async () => {
+  const queryClient = newClient();
+  const missing = () => Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "no block" }));
+  const node = {
+    id: "CORE-2/spec#callout-1",
+    kind: "block",
+    parent: { id: "artifact-2", kind: "artifact" },
+    text: "Body text.",
+  };
+  const indexed = servedQuery(
+    queryClient,
+    ["references", "to", "dispatch://CORE-2/spec#b-callout-1"],
+    400,
+    (fetch) => (fetch === 1 ? missing() : { edges: [], node })
+  );
+  const otherOwner = servedQuery(
+    queryClient,
+    ["references", "to", "dispatch://CORE-22/spec#b-callout-1"],
+    400,
+    missing
+  );
+  const postBlock = servedQuery(
+    queryClient,
+    ["references", "to", "dispatch://CORE-2/comment/comment-1#b-b1"],
+    400,
+    missing
+  );
+  // The settlement of CORE-2's spec as the feed carries it: on the issue, the document named in
+  // its payload, and no reference named, so no other rule reaches the block's read.
+  const settlement = {
+    actor: { id: "planner", kind: "session" },
+    created_at: "2026-12-06T00:00:00Z",
+    id: 7,
+    issue_key: "CORE-2",
+    notify: true,
+    payload: { artifact_id: "artifact-2" },
+    project: "CORE",
+    seq: 2,
+    type: "artifact.references_indexed",
+  } as unknown as DispatchEvent;
+  try {
+    // The three first reads are out from 0 to 400 ms; the settlement arrives at 100 ms.
+    await advance(100);
+    refreshQueries(queryClient, eventRefreshTargets(settlement, "alice"));
+    await advance(400);
+    // The first read has landed its 404, after the refresh: the page draws the block missing.
+    expect(indexed.result().status).toBe("error");
+    expect(indexed.result().data).toBeUndefined();
+    expect((indexed.result().error as ApiError | null)?.status).toBe(404);
+    await advance(3_000);
+
+    expect(indexed.starts).toEqual([0, MIN_REFETCH_INTERVAL_MS]);
+    expect(indexed.result().status).toBe("success");
+    expect(indexed.result().data).toEqual({ edges: [], node });
+    expect(indexed.result().error).toBeNull();
+    expect(otherOwner.starts).toEqual([0]);
+    expect(otherOwner.result().status).toBe("error");
+    expect(postBlock.starts).toEqual([0]);
+    expect(postBlock.result().status).toBe("error");
+    expect(indexed.mostInFlight()).toBe(1);
+  } finally {
+    indexed.stop();
+    otherOwner.stop();
+    postBlock.stop();
   }
 });
 

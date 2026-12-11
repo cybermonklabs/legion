@@ -34,10 +34,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"one whose priority is gone.", contracts.IssueTitleMax, priorityChangedQuoteMax),
 		Handler:  s.patchPriorityV2,
 		Resource: "priorities", Kind: kindItem, Key: "{id}",
-		Body:     requestBody{Kind: bodyJSON, Type: patchPriorityInput{}},
-		Shape:    routeShape{Status: http.StatusOK, Response: displaymodel.Priority{}},
-		Scope:    scopeDeployment,
-		IDs:      &idRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, priorityMissingRefusal, priorityInputRefusal, rankInvalidRefusal, priorityWrittenRefusal},
+		Body:      requestBody{Kind: bodyJSON, Type: patchPriorityInput{}},
+		RankWrite: "priority",
+		Shape:     routeShape{Status: http.StatusOK, Response: displaymodel.Priority{}},
+		Scope:     scopeDeployment,
+		IDs:       &idRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
+		Refusals:  []apicode.Refusal{undeclaredKeyRefusal, priorityMissingRefusal, priorityInputRefusal, rankInvalidRefusal, priorityWrittenRefusal},
 	}
 })

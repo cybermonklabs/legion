@@ -103,7 +103,7 @@
   - TestARebuildFromTheLatestVersionRestoresItWhateverItWeighs  # 3.6 s
   - TestARebuildThatWaitedOnARetirementWritesNoReferenceOfTheRetiredDocument
   - TestARebuildWhoseSeedPassesTheItemCapIsRefusedAsTooLarge  # 13.1 s
-  - TestAReconciledLinkKeepsItsPlaceInSince  # 1.1 s
+  - TestAReconciledLinkAppearsAfterItsVersionEventInSince  # 1.1 s
   - TestARefusedPeerUpdateLeavesTheRoomAsItsOtherPeersHoldIt  # 0.8 s
   - TestARemoteUpdateCreditsNoLocalPeerAndAttributesNoAskBlock  # 1.1 s
   - TestAReopenedDocumentsNextVersionCreditsOnlyItsOwnAuthor  # 0.6 s
@@ -792,7 +792,6 @@
   - TestTheFormsDrainPassesOverMoreStuckDocumentsThanOnePassTakes
   - TestTheFormsDrainsIndexSettlesAfterItsOwnDelete
   - TestTheIndexPassesAreStoreWritersAndNoRepairExists  # 28.8 s
-  - TestTheNextBuildsFleetProcessWaitsForNoOwnerLock  # 0.4 s
   - TestTheRebuildAStoredHistoryYgoRefusesIsOfferedRestoresTheDocument  # 0.6 s
   - TestTheRoomAppendXidCheckRedsOnAFedSequence  # 0.0 s
   - TestTheRoomSyncSenderReachesTheOtherProcessFromInsideATransaction  # 0.5 s

@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -79,7 +78,7 @@ var ErrNotOrphaned = errors.New("the node is not an orphaned document's")
 // A node a write moved under the document's node, which is no stale lens and stands under none,
 // belongs to the document its own address names and stays as it is.
 //
-// It takes the store's lock order: the issue's owner lock first (events.LockOwnerRows), as the
+// It takes the store's lock order: the issue's owner lock first (store.LockOwnerRows), as the
 // removal and every create of a document of that issue take it, then the node's row `for
 // update`, and only under that lock reads whether a row stands at the address. A create of this
 // build writes the node and then the row in one transaction under that owner lock, so a create
@@ -102,9 +101,9 @@ func StateOrphanedGone(ctx context.Context, database *store.Store, ref string) e
 		if !isIssue {
 			return fmt.Errorf("%w: %s is no issue's document", ErrNotOrphaned, ref)
 		}
-		owners := events.OwnerRows{}
+		owners := store.OwnerRows{}
 		owners.Add(issue, "")
-		if err := events.LockOwnerRows(ctx, tx, owners); err != nil {
+		if err := store.LockOwnerRows(ctx, tx, owners); err != nil {
 			return err
 		}
 		var state string
@@ -208,7 +207,7 @@ func readStaleLenses(ctx context.Context, tx pgx.Tx) (lenses []graphstore.Node, 
 // It runs in a transaction of its own, as StateOrphanedGone does, and takes the store's lock order.
 // It reads the stale lenses with no lock, and where there are none it takes no lock and writes
 // nothing. Otherwise it takes the owner lock of each issue those lenses' documents name
-// (events.LockOwnerRows). The api's reasoning and node-state writes take the same lock first
+// (store.LockOwnerRows). The api's reasoning and node-state writes take the same lock first
 // (lockIssueOwner, or lockReasoningOwners for a write that asserts a prevented_by and for
 // the pre-mortem conversion). The sweep reads the stale lenses again under those locks,
 // keeping those of an issue it locked. Each read answers the row of each stale lens, so no lens is
@@ -221,12 +220,12 @@ func StateStaleLensesGone(ctx context.Context, database *store.Store) (int, erro
 		if err != nil || len(issues) == 0 {
 			return err
 		}
-		owners, locked := events.OwnerRows{}, map[string]bool{}
+		owners, locked := store.OwnerRows{}, map[string]bool{}
 		for _, issue := range issues {
 			owners.Add(issue, "")
 			locked[issue] = true
 		}
-		if err := events.LockOwnerRows(ctx, tx, owners); err != nil {
+		if err := store.LockOwnerRows(ctx, tx, owners); err != nil {
 			return err
 		}
 		lenses, issues, err := readStaleLenses(ctx, tx)

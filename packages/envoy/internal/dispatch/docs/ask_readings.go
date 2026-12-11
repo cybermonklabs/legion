@@ -275,6 +275,13 @@ func refuseReadingsWithoutAnswers(ctx context.Context, tx pgx.Tx, artifactID str
 // indexes, the ask of another document of its owner it was copied from (readCopiedAskSources). The
 // read takes no copy lock (lockProjectCopies): it opens no ask.
 func shownAskAnswers(ctx context.Context, tx pgx.Tx, artifactID string, blockIDs []string, blocks []askBlock) (map[string]askAnswer, error) {
+	if address, pending := pendingArtifact(ctx, artifactID); pending {
+		if ledgerFrom(ctx).PendingIssue(address.IssueKey) {
+			// This issue has no other document to copy an answered ask from, and its
+			// new asks are still queued. The ordinary stored reads would find none.
+			return nil, nil
+		}
+	}
 	rows, err := asksOfBlocks(ctx, tx, artifactID, blockIDs)
 	if err != nil {
 		return nil, err

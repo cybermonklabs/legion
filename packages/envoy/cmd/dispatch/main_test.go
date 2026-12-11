@@ -2645,10 +2645,11 @@ func TestBackfillFilesRefusesWhileAProcessWithoutABucketIsLive(t *testing.T) {
 		store.OwnerLockProtocol).Scan(&bucketless); err != nil {
 		t.Fatalf("add a bucketless server process: %v", err)
 	}
-	// A build that predates the fleet columns predates the owner lock protocol too: its row reads 0.
+	// Leave the fleet capabilities at their defaults, but use the supported owner lock protocol.
 	if err := database.Pool.QueryRow(ctx, `
-		insert into server_processes (instance, commit, signing_keys) values (gen_random_uuid(), 'older0commit', '{fingerprint}')
-		returning instance::text`).Scan(&older); err != nil {
+		insert into server_processes (instance, commit, signing_keys, owner_lock_protocol)
+		values (gen_random_uuid(), 'older0commit', '{fingerprint}', $1)
+		returning instance::text`, store.OwnerLockProtocol).Scan(&older); err != nil {
 		t.Fatalf("add a server process of a build that predates the fleet columns: %v", err)
 	}
 
@@ -3051,9 +3052,8 @@ func TestAProcessTheRegistryRefusesWritesNoKeywordVersion(t *testing.T) {
 	textversionstest.SeedIssue(t, database)
 	writeKeywordFillComments(t, database, 200)
 	// The heartbeat of the peer is an hour ahead of the database's clock, so the peer stays live
-	// (processes.Live) for the whole test with no heartbeat of its own. The peer has the owner
-	// lock protocol of this build, as a peer of this build registers it (processes.admit), so the
-	// process does not find an earlier build in the fleet.
+	// (processes.Live) for the whole test with no heartbeat of its own. It registers at this
+	// build's owner lock protocol, so only the mismatched signing keys refuse the boot.
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into server_processes (instance, commit, signing_keys, heartbeat_at, owner_lock_protocol)
 		values (gen_random_uuid(), 'peer0commit', '{a-fingerprint-this-process-does-not-hold}', now() + interval '1 hour', $1)`,

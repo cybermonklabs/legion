@@ -1,7 +1,7 @@
 // What the two suites that start more than one envoy-dispatch process on one Postgres and one NATS
 // share: the pair and its database, the API calls a row makes, and the notification stream's head
 // and its full publication. The multiprocess suite (multiprocess_test.go) starts two processes of
-// this tree; the two-build suite (twobuild_test.go) starts one of this tree and one of an earlier
+// this tree; the two-build suite (twobuild_harness_test.go) starts one of this tree and one of an earlier
 // build. The processes' own logs, the stream read by sequence, the delivery durables and settings,
 // and the GitHub App a process boots with are in nats_unreachable_test.go, which every build of the
 // tests compiles. A row that needs only the registry to list a second build beside this tree's
@@ -132,12 +132,10 @@ func (p *dispatchPair) name(one *dispatchProcess) string {
 // otherBuild keeps a row of the registry live for a process of the build commit, as a process of
 // that build serving beside this tree's registers one (processes.Register): with the key set,
 // dashboard build, embedder, file store and owner lock protocol of the newest process of the build
-// beside, so it is admitted beside this tree's processes and leaves the owner lock out of its
-// legacy mode, as the base release, which registers store.OwnerLockProtocol too, does; and with
-// the schema numbers of the last release that reads an ask's answer from its markdown
-// (pmdoctest.MarkdownAnswersSchemaVersion, pmdoctest.MarkdownAnswersSchemaCreatable), as a
-// process of it registers them. So this tree's fleet guard (docs' anotherBuildServes) reads two
-// builds: the roll window, in which
+// beside, so it is admitted beside this tree's processes; and with the schema numbers of the last
+// release that reads an ask's answer from its markdown (pmdoctest.MarkdownAnswersSchemaVersion,
+// pmdoctest.MarkdownAnswersSchemaCreatable), as a process of it registers them. So this tree's
+// fleet guard (docs' anotherBuildServes) reads two builds: the roll window, in which
 // this tree keeps the server-owned attributes of each ask block in step with its asks row for the
 // earlier build's pages (docs' rollWindowAskAttributes). A page that
 // presents no schema_creatable, as a test's editor does (documentURL), stays writable beside it:
@@ -197,24 +195,12 @@ func tryRegisterOtherBuild(ctx context.Context, databaseURL, commit, beside stri
 	if err != nil || tag.RowsAffected() != 1 {
 		return nil, fmt.Errorf("register a process of the build %s beside the build %q: %v (%d rows)", commit, beside, err, tag.RowsAffected())
 	}
-	// The row carries the owner lock protocol of the build beside, as a process of the base
-	// release registers the same one (processes.Register, store.OwnerLockProtocol): a row at the
-	// column's default, 0, would fire owner_lock_legacy_registration and hold every owner lock of
-	// the database in the legacy mode for store.OwnerLockMarkWindow, past stop, which no roll
-	// beside the base release takes.
 	var protocol int
-	var marked, legacy bool
-	if err := conn.QueryRow(ctx, `
-		select (select owner_lock_protocol from server_processes where instance = $1::uuid),
-			exists (select from owner_lock_legacy_mark),
-			public.owner_lock_fleet($2, $3)`,
-		instance, store.OwnerLockLegacyWindow.Seconds(), store.OwnerLockMarkWindow.Seconds(),
-	).Scan(&protocol, &marked, &legacy); err != nil {
-		return nil, fmt.Errorf("read the owner lock protocol of the process of the build %s and the owner lock's fleet: %w", commit, err)
+	if err := conn.QueryRow(ctx, `select owner_lock_protocol from server_processes where instance = $1::uuid`, instance).Scan(&protocol); err != nil {
+		return nil, fmt.Errorf("read the owner lock protocol of the process of the build %s: %w", commit, err)
 	}
-	if protocol != store.OwnerLockProtocol || marked || legacy {
-		return nil, fmt.Errorf("the process of the build %s registers owner_lock_protocol %d, an earlier build's mark stamped %v, an earlier build in the owner lock's fleet %v; want %d, no mark and no earlier build",
-			commit, protocol, marked, legacy, store.OwnerLockProtocol)
+	if protocol != store.OwnerLockProtocol {
+		return nil, fmt.Errorf("the process of the build %s registers owner_lock_protocol %d; want %d", commit, protocol, store.OwnerLockProtocol)
 	}
 	done := make(chan struct{})
 	var wait sync.WaitGroup
@@ -251,24 +237,32 @@ const earlierBuildStamp = "1149114911491149114911491149114911491149"
 
 // ───── the API a row drives ─────────────────────────────────────────────────
 
-// uniqueProjectKey is prefix with six random characters after it, within the project key's own
-// grammar (contracts.ProjectKeyPattern). Every topic a row publishes on carries its project key,
-// and it has to be this run's alone: a NATS server the harness keeps running outlives the run,
-// and the notification stream recognises a repeat by its dedupe key and topic for
-// DeliveryDuplicateWindow, three days. A fresh database always numbers its events from one, so a
-// second run against a fixed project key would publish the very dedupe keys the stream still
-// holds, have every JetStream publish suppressed as a duplicate, and read back nothing.
+// uniqueProjectKey is as much of prefix as leaves room for six random characters, and those six
+// after it, so the key holds at most the ten characters of the project key's own grammar
+// (contracts.ProjectKeyPattern, "an uppercase letter, then 1 to 9 uppercase letters or digits"):
+// a prefix longer than four characters, such as ORDER, is cut to its first four, and the six
+// random characters are kept whole, since they are what makes the key this run's alone. Every
+// topic a row publishes on carries its project key, and it has to be this run's alone: a NATS
+// server the harness keeps running outlives the run, and the notification stream recognises a
+// repeat by its dedupe key and topic for DeliveryDuplicateWindow, three days. A fresh database
+// always numbers its events from one, so a second run against a fixed project key would publish
+// the very dedupe keys the stream still holds, have every JetStream publish suppressed as a
+// duplicate, and read back nothing.
 func uniqueProjectKey(t *testing.T, prefix string) string {
 	t.Helper()
-	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-	suffix := make([]byte, 6)
+	const (
+		alphabet  = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+		keyLength = 10
+		random    = 6
+	)
+	suffix := make([]byte, random)
 	if _, err := rand.Read(suffix); err != nil {
 		t.Fatalf("pick a project key: %v", err)
 	}
 	for i, b := range suffix {
 		suffix[i] = alphabet[int(b)%len(alphabet)]
 	}
-	return prefix + string(suffix)
+	return prefix[:min(len(prefix), keyLength-random)] + string(suffix)
 }
 
 // createProject creates the project key, which the rows that make issues need first.

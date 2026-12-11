@@ -119,6 +119,7 @@ go_test(
         "owner_lock_test.go",
         "parallel_rule_test.go",
         "prefix_test.go",
+        "prepared_block_texts_test.go",
         "question_blocks_cache_test.go",
         "rebuild_race_test.go",
         "refs_decisions_forms_owed_test.go",

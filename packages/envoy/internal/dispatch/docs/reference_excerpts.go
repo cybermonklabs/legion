@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -50,13 +51,12 @@ const deferBlockIndexBlocks = 2000
 
 // IndexDocumentReferences indexes version's markdown, which the calling transaction has just
 // stored as the document's version (indexDocument): its references, each mention's excerpt and
-// its blocks, all from the rendering of the tree that transaction wrote: an upload's replacement,
-// or a seeded spec. A seed renders its tree once. An upload that changes the document renders it
-// twice - ReplaceText's render of the replacement, which is the version's markdown, and
-// applyLive's render of the fork, which the ledger records - so the excerpts and blocks are cut
-// from applyLive's render only when the two agree. A document of more blocks than a write indexes
-// in its own request leaves them to the block-index reconciliation (deferBlockIndexBlocks). It
-// refuses a context that was not joined.
+// its blocks, all from the rendering of the tree that transaction wrote. An upload that changes
+// the document renders it twice - ReplaceText's render of the replacement, which is the version's
+// markdown, and applyLive's render of the fork, which the ledger records - so the excerpts and
+// blocks are cut from applyLive's render only when the two agree. A write above the inline block
+// bound leaves its blocks to the block-index reconciliation (deferBlockIndexBlocks).
+// It refuses a context that was not joined.
 //
 // The version's time, which dates its new references and blocks, is the transaction's now()
 // (Ledger.Now): every writer of a version in a joined transaction dates it so, by the column's
@@ -92,12 +92,449 @@ func (s *Service) IndexDocumentReferences(ctx context.Context, artifactID string
 	// request. The typed-node pass still runs here, so a decision is a node, with its ties and
 	// their rows, in the transaction that accepts it, whatever the size of its document
 	// (indexDeferredVersion).
-	if held := len(rendered.offsets); rendered.tree != nil && held > s.blockIndexBound {
+	if s.defersBlocks(rendered) {
 		s.log().Info("dispatch: a document version left its blocks to the block-index reconciliation: it holds more blocks than a write indexes in its own request",
-			"artifact", artifactID, "version", version, "blocks", held, "bound", s.blockIndexBound)
+			"artifact", artifactID, "version", version, "blocks", len(rendered.offsets), "bound", s.blockIndexBound)
 		return s.indexDeferredVersion(ctx, tx, artifactID, version, versionAt, markdown, rendered)
 	}
 	return s.indexDocument(ctx, tx, artifactID, version, versionAt, markdown, rendered, nil)
+}
+
+// defersBlocks reports whether a version write whose transaction wrote rendered leaves the
+// version's blocks to the block-index reconciliation (IndexDocumentReferences): its tree holds more
+// blocks than the service's bound (blockIndexBound, deferBlockIndexBlocks unless a test names
+// another).
+func (s *Service) defersBlocks(rendered renderedTree) bool {
+	return rendered.tree != nil && len(rendered.offsets) > s.blockIndexBound
+}
+
+// IndexCreatedSpec indexes version, the first version of the spec this transaction creates as
+// artifactID, whose markdown SeedText stored, in the create's own transaction, as every version
+// write indexes its own (IndexDocumentReferences): its block index, its references and their
+// excerpts, and its block graph, typed nodes among them. It answers what that index answers for
+// issue.created: the targets it moved, which the event names, and what it states, which the event
+// causes. The create owes the spec nothing that index wrote. nodes is the create's pass over its
+// asks, requirements, checks and plan tasks, nil for a spec that holds none of them, which opens
+// the spec's asks and appends their events (CreatedSpecNodes.OpenAsks, QueueAskEvents); each row
+// is written once. The version's own index writes the decisions' and readings' nodes at any size.
+// Within the inline bound it writes every block's node, the requirements', checks' and plan
+// tasks' among them, with their part_of and serves, and nodes writes none; past it that index
+// writes the spec's references and its decisions' and readings' nodes alone and leaves its blocks
+// to the reconciliation (indexDeferredVersion), and nodes writes the nodes of its requirements,
+// checks and plan tasks, which a create writes at any size (indexBeside).
+func (l *Ledger) IndexCreatedSpec(ctx context.Context, artifactID string, version model.Version, markdown string, nodes *CreatedSpecNodes) (model.ReferenceChanges, graphstore.Uncaused, error) {
+	changes, stated, err := l.service.IndexDocumentReferences(ctx, artifactID, version.Number, markdown)
+	if err != nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
+	return changes, stated, nodes.indexBeside(ctx, version)
+}
+
+// CreatedSpecNodes is an issue create's pass over the parts of its spec's index that the version's
+// own index (Ledger.IndexCreatedSpec) leaves to the create: the spec's asks, opened as settlement
+// opens one, and, where that index leaves the version's blocks to the reconciliation, the nodes of
+// the spec's requirements, checks and plan tasks. It runs under the project's owner lock that the
+// create holds to its commit, since the nodes' addresses name the new issue's key, and reuses the
+// seed PrepareSeed checked before the locks, and the fleet, the asks' ids and the transaction's
+// time the create read before that lock (ReadAskOpening, Ledger.Now). OpenAsks opens the spec's
+// asks before SeedText stores the seed, including native block repairs; only a repair that
+// changes the tree renders and encodes it again (PreparedSeed.storeRepairs). indexBeside plans the
+// requirements', checks' and plan tasks' nodes with their part_of and serves
+// (refs.PlanCreatedBlocks) once the version's own index is planned, QueueCausedStart appends their
+// facts under issue.created, and QueueAskEvents appends each ask's own ask.opened. Every write
+// rides the ledger's one batch.
+type CreatedSpecNodes struct {
+	// blockStated is what the requirement, check and plan task pass states, which
+	// QueueCausedStart appends under issue.created.
+	blockStated graphstore.Uncaused
+	ledger      *Ledger
+	artifactID  string
+	version     model.Version
+	prepared    PreparedSeed
+	asks        settlementReconciliation
+	// blocksBeside says the pass writes the requirement, check and plan task nodes itself
+	// (indexBeside): the create's own index (Ledger.IndexCreatedSpec) writes the decisions' and
+	// readings' nodes, and within the inline bound every block's node, so the pass writes those
+	// only where that index left the blocks to the reconciliation.
+	blocksBeside bool
+	// planning is the client time the typed pass spends reading and planning under the create's
+	// locks, and blockPlanning the same of the requirement, check and plan task pass.
+	planning, blockPlanning time.Duration
+	// segments are Postgres clock reads around the pass's own writes in the batch, each a
+	// select of clock_timestamp() queued in place: the asks' opening (only for a spec that holds
+	// one), the requirements', checks' and plan tasks' nodes and projections and their facts
+	// caused by issue.created (only where the pass writes them, blocksBeside), and the typed
+	// writes caused after issue.created.
+	segments [createdSpecSegments]writeSegment
+	reported bool
+}
+
+// writeSegment is the Postgres clock before and after one run of the pass's writes.
+type writeSegment struct{ started, finished time.Time }
+
+// The pass's write segments, in the order the batch runs them.
+const (
+	askSegment = iota
+	blockNodesSegment
+	blockCausedSegment
+	causedSegment
+	createdSpecSegments
+)
+
+// CreatedSpecNodes is the pass of a spec this transaction creates as artifactID, nil for a seed
+// that holds no ask, requirement, check or plan task block, which so costs no statement: the
+// version's own index writes the decisions' and readings' nodes (IndexCreatedSpec), so a seed of
+// those alone leaves the pass nothing to write. The pass works beside the version's own index
+// (indexBeside).
+func (l *Ledger) CreatedSpecNodes(artifactID string, prepared PreparedSeed) *CreatedSpecNodes {
+	if !prepared.holdsCreatedNodes() {
+		return nil
+	}
+	return &CreatedSpecNodes{ledger: l, artifactID: artifactID, prepared: prepared}
+}
+
+// writesSegment reports whether the pass writes segment: the asks' opening only for a spec that
+// holds an ask, the block nodes' two segments only where the pass writes the requirement, check
+// and plan task nodes, past the inline bound (blocksBeside), and the typed caused writes always.
+func (nodes *CreatedSpecNodes) writesSegment(segment int) bool {
+	switch segment {
+	case askSegment:
+		return len(nodes.prepared.asks) > 0
+	case blockNodesSegment, blockCausedSegment:
+		return nodes.blocksBeside
+	}
+	return true
+}
+
+// markClock queues a read of Postgres's clock into at, as one statement of the batch.
+func (nodes *CreatedSpecNodes) markClock(what string, at *time.Time) error {
+	return nodes.ledger.Queue(func(b *store.WriteBatch) error {
+		queueClock(b, what, at)
+		return nil
+	})
+}
+
+// queueClock queues a read of Postgres's clock_timestamp() into at on b.
+func queueClock(b *store.WriteBatch, what string, at *time.Time) {
+	b.Queue(what, `select clock_timestamp()`).QueryRow(func(row pgx.Row) error { return row.Scan(at) })
+}
+
+// AskOpening is what an issue create's opening of its spec's asks (CreatedSpecNodes.OpenAsks)
+// needs and neither the new issue's key nor its project's owner lock does, which the create reads
+// and mints before it takes that lock (ReadAskOpening): whether another build serves, which sets
+// the write each new ask's block takes (askReadableWrite), and an id for each of the seed's asks,
+// in the seed's order. The asks are dated by the transaction's now(), which the create reads before
+// that lock as well (Ledger.Now). A seed that holds no ask has the zero opening.
+type AskOpening struct {
+	twoBuilds bool
+	ids       []string
+}
+
+// ReadAskOpening reads and mints the AskOpening of prepared, the seed an issue create stores as
+// its spec, before the create takes its project's owner lock. One fleet read serves the asks'
+// attributes and, past the inline bound, excerpt compatibility. Only ids minted here enter the
+// ledger's initial ask-reference and part-index records: no stored row can predate those UUIDs.
+// Later plans read the records left by earlier plans, not an empty replacement. Settlement and
+// stored asks keep their reads.
+func (l *Ledger) ReadAskOpening(ctx context.Context, prepared PreparedSeed) (AskOpening, error) {
+	if len(prepared.asks) == 0 && !l.service.defersBlocks(prepared.rendered) {
+		return AskOpening{}, nil
+	}
+	live, err := processes.Live(ctx, l.writer)
+	if err != nil {
+		return AskOpening{}, err
+	}
+	l.excerptFleetRead = true
+	l.excerptsByRow = slices.ContainsFunc(live, func(process processes.Process) bool {
+		return !process.ExcerptsOwedByDocument
+	})
+	if len(prepared.asks) == 0 {
+		return AskOpening{}, nil
+	}
+	// kept for one release: roll-window-attributes
+	twoBuilds := askBlockReaders(live)
+	if l.referenced == nil {
+		l.referenced = make(map[refs.Target][]refs.Target)
+	}
+	if l.askParts == nil {
+		l.askParts = make(map[string]refs.ItemIndex)
+	}
+	ids := make([]string, len(prepared.asks))
+	for index := range ids {
+		id := uuid.NewString()
+		ids[index] = id
+		l.referenced[refs.Target{Kind: "ask", ID: id}] = nil
+		l.askParts[id] = refs.NewItemIndex()
+	}
+	return AskOpening{twoBuilds: twoBuilds, ids: ids}, nil
+}
+
+// ReadCreatedSpecReferences reads the stored targets independently of the issue's
+// number. The create calls it after dependency locks and before its owner lock, so
+// the parent's ancestor chain has the same protection as the subsequent pointer check.
+// The normal indexing paths still resolve pending rows and deliver refusals in order.
+func (l *Ledger) ReadCreatedSpecReferences(ctx context.Context, prepared PreparedSeed, opening AskOpening, artifactID, parent string, author model.Actor) {
+	var scan text.PreparedMentions
+	if seed := preparedReferences(prepared.rendered, prepared.rendered.markdown, l.service.origins); seed != nil {
+		scan = seed.mentions
+	} else {
+		scan = text.PrepareMentions(prepared.rendered.markdown, l.service.origins)
+	}
+	texts := []refs.ReferenceText{{Text: prepared.rendered.markdown, Mentions: scan}}
+	for _, block := range prepared.asks {
+		for _, part := range refs.AskParts(model.Ask{Question: block.question, Options: block.options}) {
+			texts = append(texts, refs.ReferenceText{Text: part.Text, Mentions: text.PrepareMentions(part.Text, l.service.origins)})
+		}
+	}
+	pointers := make([]text.Ref, 0, len(prepared.introducedPointers))
+	for _, pointer := range prepared.introducedPointers {
+		pointers = append(pointers, pointer.Target)
+	}
+	l.referenceReads = refs.ReadReferences(ctx, l.writer, author, l.service.origins, texts, opening.ids, pointers, artifactID, parent)
+}
+
+// OpenAsks opens each ask block of the prepared spec, by author, through settlement's own opening
+// in its two halves (createMintedAskBlock, indexOpenedAskBlock): the ask's node, row and author's
+// follow, its own references and parts, its ask.opened, and the write of its block's server
+// attributes for the fleet as it stands. Each ask takes its id from opening and its time from the
+// transaction's now() (Ledger.Now), both read before the create's owner lock (ReadAskOpening). Every
+// ask is queued and recorded before any of them reads the spec's question map, so a `#id` one ask
+// writes names the ask of the spec's block it names, whichever of the two comes first
+// (refs.QuestionMap). It answers the seed the create stores (PreparedSeed.storeRepairs). The asks'
+// references and parts are theirs, not the spec's mention index, which the version's own index
+// writes. The later document settlement finds each ask open and its block written, and opens and
+// writes nothing again.
+func (nodes *CreatedSpecNodes) OpenAsks(ctx context.Context, author model.Actor, opening AskOpening) (PreparedSeed, error) {
+	asks := nodes.prepared.asks
+	if len(asks) == 0 {
+		return nodes.prepared, nil
+	}
+	if len(opening.ids) != len(asks) {
+		return PreparedSeed{}, fmt.Errorf("open the asks of the created spec %s: %d ids read for %d asks", nodes.artifactID, len(opening.ids), len(asks))
+	}
+	started := time.Now()
+	defer func() { nodes.planning += time.Since(started) }()
+	l := nodes.ledger
+	ctx = withLedger(ctx, l)
+	now, err := l.Now(ctx)
+	if err != nil {
+		return PreparedSeed{}, err
+	}
+	segment := &nodes.segments[askSegment]
+	if err := nodes.markClock("start the created spec's ask opening", &segment.started); err != nil {
+		return PreparedSeed{}, err
+	}
+	address := l.artifacts[nodes.artifactID]
+	owner := artifactOwner{IssueKey: &address.IssueKey, Project: address.Project, Slug: "spec", Name: "spec.md", Primary: true}
+	opened := make([]model.Ask, len(asks))
+	follows := make([]openedFollow, len(asks))
+	for index, block := range asks {
+		if opened[index], follows[index], err = createMintedAskBlock(ctx, l.writer, nodes.artifactID, owner, block, author, opening.ids[index], now); err != nil {
+			return PreparedSeed{}, err
+		}
+	}
+	for index, block := range asks {
+		if err := l.service.indexOpenedAskBlock(ctx, l.writer, nodes.artifactID, owner, block, opened[index], follows[index], author, opening.twoBuilds, &nodes.asks); err != nil {
+			return PreparedSeed{}, err
+		}
+	}
+	if err := nodes.markClock("finish the created spec's ask opening", &segment.finished); err != nil {
+		return PreparedSeed{}, err
+	}
+	if err := nodes.prepared.storeRepairs(&nodes.asks); err != nil {
+		return PreparedSeed{}, err
+	}
+	return nodes.prepared, nil
+}
+
+// indexBeside is the pass's share of a create that indexes version, its spec's first, whole in
+// its own transaction (Ledger.IndexCreatedSpec), run once that index is planned: the version's own
+// index wrote the decisions' and readings' nodes, and, within the inline bound, every block's
+// node, so the pass writes the requirement, check and plan task nodes only where that index left
+// the version's blocks to the reconciliation (defersBlocks, over the rendering it read), planned
+// against what that index leaves the document's block index holding (indexBlocks).
+func (nodes *CreatedSpecNodes) indexBeside(ctx context.Context, version model.Version) error {
+	if nodes == nil {
+		return nil
+	}
+	nodes.version = version
+	l := nodes.ledger
+	nodes.blocksBeside = nodes.prepared.blockNodes && l.service.defersBlocks(l.writtenRendering(nodes.artifactID))
+	if !nodes.blocksBeside {
+		return nil
+	}
+	ctx = withLedger(ctx, l)
+	started := time.Now()
+	record, err := indexedVersionOf(ctx, l.writer, nodes.artifactID, version.Number)
+	nodes.blockPlanning += time.Since(started)
+	if err != nil {
+		return err
+	}
+	return nodes.indexBlocks(ctx, record)
+}
+
+// indexBlocks is indexBeside's pass over the requirements, checks and plan tasks, for a spec that
+// holds one: their nodes and projections are queued in the block nodes' segment, and what they
+// state is held for QueueCausedStart.
+func (nodes *CreatedSpecNodes) indexBlocks(ctx context.Context, record refs.IndexedVersion) error {
+	if !nodes.prepared.blockNodes {
+		return nil
+	}
+	started := time.Now()
+	defer func() { nodes.blockPlanning += time.Since(started) }()
+	l := nodes.ledger
+	segment := &nodes.segments[blockNodesSegment]
+	if err := nodes.markClock("start the created spec's block nodes", &segment.started); err != nil {
+		return err
+	}
+	index, err := heldBlockIndex(ctx, l.writer, nodes.artifactID)
+	if err != nil {
+		return err
+	}
+	blocks := offsetBlocks(nodes.prepared.rendered.offsets)
+	created, err := refs.PlanCreatedBlocks(ctx, l.writer, index, nodes.artifactID, record, nodes.version.Number,
+		nodes.version.CreatedAt, blocks, blockPointers(blocks, nodes.prepared.rendered))
+	if err != nil {
+		return err
+	}
+	recordBlockIndex(ctx, l.writer, nodes.artifactID, created.Held())
+	if err := write(ctx, l.writer, created.Queue); err != nil {
+		return err
+	}
+	nodes.blockStated = created.Stated()
+	return nodes.markClock("finish the created spec's block nodes", &segment.finished)
+}
+
+// QueueCausedStart queues on b, right after issue.created and the issue's and spec's own node
+// facts, what the requirement, check and plan task pass states, under issue.created and in a
+// write segment of its own, and then starts the typed caused segment.
+func (nodes *CreatedSpecNodes) QueueCausedStart(b *store.WriteBatch) {
+	if nodes == nil {
+		return
+	}
+	if nodes.writesSegment(blockCausedSegment) {
+		segment := &nodes.segments[blockCausedSegment]
+		queueClock(b, "start the created spec's block caused writes", &segment.started)
+		graphstore.QueueCaused(b, nodes.blockStated, graphstore.LatestEvent)
+		queueClock(b, "finish the created spec's block caused writes", &segment.finished)
+	}
+	queueClock(b, "start the created spec's typed caused writes", &nodes.segments[causedSegment].started)
+}
+
+// QueueAskEvents queues the shaped ties of the asks OpenAsks opened (writeOpenedAskTies) and each
+// ask's ask.opened, with what that event causes, after issue.created. The events take the new
+// issue's append, which takes no owner lock: the create holds the board's rank lock by now, and no
+// other transaction can write the issue before it commits.
+func (nodes *CreatedSpecNodes) QueueAskEvents(ctx context.Context) error {
+	if nodes == nil {
+		return nil
+	}
+	started := time.Now()
+	defer func() { nodes.planning += time.Since(started) }()
+	l := nodes.ledger
+	ctx = withLedger(ctx, l)
+	if err := nodes.asks.writeOpenedAskTies(ctx, l.writer, nodes.artifactID, nodes.version.Number,
+		nodes.prepared.rendered.tree, nodes.prepared.rendered.offsets); err != nil {
+		return err
+	}
+	caused, err := nodes.asks.causedByEvent(nodes.asks.events)
+	if err != nil {
+		return err
+	}
+	project := l.artifacts[nodes.artifactID].Project
+	if err := appendCausedEvents(ctx, l.service.events, l.writer, nodes.artifactID, project, nodes.asks.events, caused); err != nil {
+		return err
+	}
+	return nodes.markClock("finish the created spec's typed caused writes", &nodes.segments[causedSegment].finished)
+}
+
+// EventCount is the ask.opened events this pass adds to the new issue's sequence.
+func (nodes *CreatedSpecNodes) EventCount() int {
+	if nodes == nil {
+		return 0
+	}
+	return len(nodes.asks.events)
+}
+
+// Report writes the pass's one timing record, once, with its status: committed, failed, or
+// aborted for a create refused after the pass began. Its times are a client's planning plus
+// server clock segments, neither the request's whole time nor the pass's pure server time:
+//
+//   - planning_ms is the client time spent in the typed pass's reads and plans, under the
+//     create's locks, and block_nodes_planning_ms the same of the requirement, check and plan
+//     task pass, reported where the pass writes their nodes.
+//   - typed_write_ms is the sum of the typed segments, each the Postgres clock between two
+//     selects of clock_timestamp() queued in the batch around the pass's own writes: the asks'
+//     opening, which the batch runs before the spec's seed append, and the writes caused after
+//     issue.created and the issue's and spec's own node facts. It leaves out those other writes.
+//   - block_nodes_write_ms is the sum of the requirement, check and plan task segments: their
+//     nodes and projections, after the version's own index, and their facts caused by
+//     issue.created, before the typed caused writes. It is reported where the pass writes their
+//     nodes.
+//   - queued_write_envelope_ms is the Postgres clock from the first segment's start to the last's
+//     end, a diagnostic that also holds the seed append, the version's insert, the
+//     task count, the version's own index, issue.created and the issue's and spec's node facts
+//     between the segments.
+//   - duration_ms is planning_ms, block_nodes_planning_ms, typed_write_ms and
+//     block_nodes_write_ms together.
+//
+// None of them covers the create's earlier statements of the issue and its spec or its COMMIT.
+// timing_complete is false only where the clock reads of a segment the pass writes did not come
+// back in order: the segment has no start, finished before it started, or started before the one
+// before it finished. Only a committed create whose timing is complete reports the write times;
+// any other reports no time but the planning times, never a zero. The version's own index writes
+// the decisions' and readings' nodes and projections and, within the inline bound, the
+// requirement, check and plan task nodes, so none of these times holds them: the pass times its
+// asks' opening, the block nodes it writes past the bound, and its caused writes.
+func (nodes *CreatedSpecNodes) Report(status string) {
+	if nodes == nil || nodes.reported {
+		return
+	}
+	nodes.reported = true
+	complete := true
+	var first, previous time.Time
+	var typedWritten, blockWritten time.Duration
+	for index, segment := range nodes.segments {
+		if !nodes.writesSegment(index) {
+			continue
+		}
+		if segment.started.IsZero() || segment.finished.Before(segment.started) || segment.started.Before(previous) {
+			complete = false
+			break
+		}
+		if first.IsZero() {
+			first = segment.started
+		}
+		previous = segment.finished
+		if index == blockNodesSegment || index == blockCausedSegment {
+			blockWritten += segment.finished.Sub(segment.started)
+		} else {
+			typedWritten += segment.finished.Sub(segment.started)
+		}
+	}
+	fields := []any{
+		"issue", nodes.ledger.artifacts[nodes.artifactID].IssueKey, "artifact", nodes.artifactID,
+		"version", nodes.version.Number, "status", status, "timing_complete", complete,
+		"planning_ms", milliseconds(nodes.planning),
+	}
+	if nodes.writesSegment(blockNodesSegment) {
+		fields = append(fields, "block_nodes_planning_ms", milliseconds(nodes.blockPlanning))
+	}
+	if status == "committed" && complete {
+		fields = append(fields, "typed_write_ms", milliseconds(typedWritten))
+		if nodes.writesSegment(blockNodesSegment) {
+			fields = append(fields, "block_nodes_write_ms", milliseconds(blockWritten))
+		}
+		fields = append(fields,
+			"queued_write_envelope_ms", milliseconds(previous.Sub(first)),
+			"duration_ms", milliseconds(nodes.planning+nodes.blockPlanning+typedWritten+blockWritten))
+	}
+	nodes.ledger.log().Info("dispatch: created spec typed-node pass", fields...)
+}
+
+// milliseconds is d as fractional milliseconds, the unit of the pass's timing record.
+func milliseconds(d time.Duration) float64 {
+	return float64(d) / float64(time.Millisecond)
 }
 
 // indexDeferredVersion indexes one document version whose blocks its write leaves to the
@@ -121,7 +558,7 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, blocks, rendered.tree, blockPointers(blocks, rendered.tree),
+	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, blocks, rendered.tree, blockPointers(blocks, rendered),
 		typedSources(ctx, tx, artifactID, rendered.tree, nil))
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
@@ -139,7 +576,7 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
 	reader := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins)
-	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, reader.Mentions(markdown), decisions.Moved(), nil, false)
+	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, versionMentions(reader, markdown, preparedReferences(rendered, markdown, s.origins)), decisions.Moved(), nil, false, graphstore.NoEvent)
 	return changes, decisions.Stated(), err
 }
 
@@ -175,7 +612,7 @@ func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID strin
 		removals, err := queueRemovals(ctx, tx, artifactID)
 		return changes, removals, err
 	}
-	return s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, offsetBlocks(rendered.offsets), rendered.tree, settled)
+	return s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, offsetBlocks(rendered.offsets), rendered, settled, indexStamp{})
 }
 
 // offsetBlocks is the blocks a render's offsets name, as the block index takes them, each with the
@@ -198,13 +635,16 @@ func offsetBlocks(offsets []pmdoc.BlockOffset) []model.ArtifactBlock {
 // transaction (refs.Reader.Mentions), so the document's own edges, its blocks' and their
 // excerpts read the bare keys, `#id`s and short ids it writes alike. The reading resolves the
 // short ids for the version's writer, the one its block index states every node and tuple as
-// written by (indexedVersionOf). blocks index into markdown, the render they came from; tree, when
-// the caller holds it, is the tree markdown was rendered from, and nil otherwise, for which
+// written by (indexedVersionOf). blocks index into markdown, the render they came from; rendered
+// supplies its tree and any prepared seed's pointers when the caller holds them, and with no tree
 // markdown is read back once (versionTree). The event the caller appends names the counted
 // targets the document's references and their excerpts, its blocks and its blocks' links moved
 // (replaceVersionRefs), since a node is counted once for each block citing it. The reading, the
 // index's plans and the counted targets are worked out where it is called; its writes go through
-// write, in the order the index makes them.
+// write, in the order the index makes them. stamp is the pass's own stamp (indexStamp): the zero
+// one for a version write, whose route stamps the rows the pass inserts once it appends the
+// version's event, and the late index's of a version whose write left the index to it
+// (indexOwedDocument), with which each row the pass inserts is written once, stamped in its insert.
 //
 // The typed-node pass runs beside the block index, over the facts both take (refs.DecisionFacts),
 // in the one plan (refs.PlanBlocks): the index writes every block's node, part_of and block_refs
@@ -226,34 +666,78 @@ func offsetBlocks(offsets []pmdoc.BlockOffset) []model.ArtifactBlock {
 // blocksIndexed). A pass that lost - a newer version's
 // blocks already stand - writes no block, and it leaves that row owed for the next pass, as it
 // leaves the block index's own mark (refs.BlockIndexing.Queue writes nothing for it).
-func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node, settled *askBlockSources) (model.ReferenceChanges, graphstore.Uncaused, error) {
+func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, rendered renderedTree, settled *askBlockSources, stamp indexStamp) (model.ReferenceChanges, graphstore.Uncaused, error) {
 	record, err := indexedVersionOf(ctx, tx, artifactID, version)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	located := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins).Mentions(markdown)
-	tree = versionTree(s.logger, artifactID, markdown, blocks, tree)
-	pointers := blockPointers(blocks, tree)
-	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, blocks, tree, pointers, typedSources(ctx, tx, artifactID, tree, settled))
+	reader := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins)
+	seed := preparedReferences(rendered, markdown, s.origins)
+	located := versionMentions(reader, markdown, seed)
+	rendered.tree = versionTree(s.logger, artifactID, markdown, blocks, rendered.tree)
+	pointers := blockPointers(blocks, rendered)
+	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, blocks, rendered.tree, pointers, typedSources(ctx, tx, artifactID, rendered.tree, settled))
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
 	// The blocks are indexed before the document's own references are reconciled: a first
 	// indexing dates a block's mention from the document's refs row for its target, which a
 	// surviving target already holds and a new one gets with this same time.
+	var texts *refs.PreparedBlockTexts
+	if seed != nil {
+		texts = seed.texts
+	}
 	moved, indexBlocks, stated, won, err := planBlockIndex(ctx, tx, s.markingRule, refs.VersionBlocks{
 		ArtifactID: artifactID, Record: record, Number: version, At: versionAt,
 		Markdown: markdown, Blocks: blocks, Located: located, Pointers: pointers,
-		Origins: s.origins, Typed: facts, Beside: removalsOf(ctx, artifactID),
-	})
+		Origins: s.origins, Stamp: stamp.event, Typed: facts, Beside: removalsOf(ctx, artifactID),
+		Texts: texts,
+	}, stamp.announce)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
 	if err := write(ctx, tx, indexBlocks); err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, located, moved, refs.MentionExcerpts(markdown, blocks, located, s.origins), won)
+	excerpts := refs.MentionExcerpts(markdown, blocks, located, s.origins)
+	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, located, moved, excerpts, won, stamp.event)
 	return changes, stated, err
+}
+
+// indexStamp is what a stored version's index pass stamps its rows with (indexStoredVersion):
+// an owed document's late index or a decisions restore whose settlement wrote no version.
+// event is the source event each refs and block_refs row the pass inserts
+// takes as its source_seq in that insert, and each of the version's block_refs rows it updates
+// that holds none takes in that same update (refs.Replacement.Stamped, refs.VersionBlocks.Stamp):
+// the event that recorded the version, or graphstore.LatestEvent for the event announce appends.
+// The block index queues announce right after its revision fence, its first write
+// (refs.BlockIndexing.QueueAnnounced), so that event comes before every row that names it. The
+// zero indexStamp, graphstore.NoEvent and no announce, is a pass with none: a version write's,
+// whose route stamps the rows the pass inserts once it appends the version's event
+// (refs.QueueStamp), and a conversation's late index, which no event records.
+type indexStamp struct {
+	event    int64
+	announce WriteStep
+}
+
+// versionMentions resolves a prepared seed's scan of markdown under this transaction's existing
+// locks, where the caller found one that is the reader's own (preparedReferences). A nil seed
+// keeps the ordinary reader's scan and database resolution.
+func versionMentions(reader *refs.Reader, markdown string, seed *seedRenderingMetadata) []text.Located {
+	if seed != nil {
+		return reader.ResolveMentions(seed.mentions)
+	}
+	return reader.Mentions(markdown)
+}
+
+// preparedReferences is the seed's prepared mention scan and any block cuts where they were cut from
+// markdown under origins, the list the indexing service reads with. A seed prepared under any
+// other list answers nil, and the index scans and cuts the text itself.
+func preparedReferences(rendered renderedTree, markdown string, origins text.Origins) *seedRenderingMetadata {
+	if rendered.seed == nil || rendered.markdown != markdown || !rendered.seed.origins.Equal(origins) {
+		return nil
+	}
+	return rendered.seed
 }
 
 // versionTree is the tree a version's markdown was rendered from: tree, when its caller holds it,
@@ -274,14 +758,28 @@ func versionTree(logger *slog.Logger, artifactID, markdown string, blocks []mode
 	return read
 }
 
-// blockPointers is each `block[]` value of tree (pmdoc.BlockPointers) as the block index writes
-// it: none when the schema declares no `block[]` attribute, the version has no blocks, or no tree
-// was read.
-func blockPointers(blocks []model.ArtifactBlock, tree *pmdoc.Node) []refs.Pointer {
-	if len(blocks) == 0 || tree == nil || !pmdoc.HasLinkKinds() {
+// blockPointers is each `block[]` value of the version (pmdoc.BlockPointers) as the block index
+// writes it: none when the version has no blocks; otherwise the pointers a prepared seed listed
+// before its transaction (PrepareSeed), or those of rendered's tree, none when the schema declares
+// no `block[]` attribute or no tree was read. A caller holding no tree reads it first
+// (versionTree), so the version is read back once for its pointers and its typed facts alike.
+func blockPointers(blocks []model.ArtifactBlock, rendered renderedTree) []refs.Pointer {
+	if len(blocks) == 0 {
 		return nil
 	}
-	found := pmdoc.BlockPointers(tree)
+	var found []pmdoc.BlockPointer
+	switch {
+	case rendered.seed != nil:
+		found = rendered.seed.pointers
+	case rendered.tree == nil || !pmdoc.HasLinkKinds():
+		return nil
+	default:
+		found = pmdoc.BlockPointers(rendered.tree)
+	}
+	return referencePointers(found)
+}
+
+func referencePointers(found []pmdoc.BlockPointer) []refs.Pointer {
 	pointers := make([]refs.Pointer, len(found))
 	for index, pointer := range found {
 		pointers[index] = refs.Pointer{Block: pointer.Block, BlockType: pointer.BlockType, Kind: pointer.Attribute, Target: pointer.Target, Targets: pointer.Targets}
@@ -301,7 +799,7 @@ func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifac
 		return model.ReferenceChanges{}, err
 	}
 	reader := refs.NewReader(ctx, tx, writer, "artifact", artifactID, s.origins)
-	return replaceVersionRefs(ctx, tx, artifactID, version, versionAt, reader.Mentions(markdown), nil, nil, false)
+	return replaceVersionRefs(ctx, tx, artifactID, version, versionAt, reader.Mentions(markdown), nil, nil, false, graphstore.NoEvent)
 }
 
 // replaceVersionRefs reconciles the document's references, dated versionAt, to the mentions
@@ -318,7 +816,10 @@ func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifac
 // excerpts are written, in that order, by one write). blocksIndexed says the caller queued the
 // version's block index in tx first and that index won the revision fence, which is what lets the
 // reconciliation, queued after it, settle the document's row of the forms queue in the statement
-// that settles the whole grammar's (refs.Replacement.SettlingForms).
+// that settles the whole grammar's (refs.Replacement.SettlingForms). stamp is the pass's own stamp
+// (indexStamp.event), which each reference it inserts takes in that insert
+// (refs.Replacement.Stamped): graphstore.NoEvent for a version write, whose route stamps them
+// once it appends the version's event (refs.QueueStamp).
 //
 // A nil excerpts is a version whose excerpts the write cannot cut: it owes the document's excerpts
 // whole, in one row (refs.OweExcerpts), writes none of its mention rows, and moves no freshness,
@@ -327,26 +828,37 @@ func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifac
 // read here in tx before the write), it also sets each mention row null (refs.ClearExcerpts), as
 // that build's own version write does, so that build serves no excerpt of an older version and its
 // reconciliation finds the document.
-func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, located []text.Located, moved []refs.Target, excerpts map[refs.Target]model.GraphExcerpt, blocksIndexed bool) (model.ReferenceChanges, error) {
+func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, located []text.Located, moved []refs.Target, excerpts map[refs.Target]model.GraphExcerpt, blocksIndexed bool, stamp int64) (model.ReferenceChanges, error) {
 	replacement, err := planReplacement(ctx, tx, "artifact", artifactID, text.Refs(located), &versionAt)
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
+	replacement = replacement.Stamped(stamp)
 	if blocksIndexed {
 		replacement = replacement.SettlingForms()
 	}
 	counted := slices.Concat(replacement.Changed(), moved)
+	ledger := queueFor(ctx, tx)
+	var heldExcerpts refs.ExcerptIndex
+	var pending bool
+	if ledger != nil {
+		heldExcerpts, pending = ledger.excerpts[artifactID]
+	}
+	var byRow bool
 	var writeExcerpts func(b *store.WriteBatch)
 	if excerpts != nil {
-		recorded, err := refs.ExcerptsMoved(ctx, tx, artifactID, version, replacement.Held(), excerpts)
-		if err != nil {
+		var recorded []refs.Target
+		if pending {
+			recorded = heldExcerpts.Moved(version, replacement.Held(), excerpts)
+		} else if recorded, err = refs.ExcerptsMoved(ctx, tx, artifactID, version, replacement.Held(), excerpts); err != nil {
 			return model.ReferenceChanges{}, err
 		}
 		counted = append(counted, recorded...)
 		writeExcerpts = func(b *store.WriteBatch) { refs.QueueRecordExcerpts(b, artifactID, version, excerpts) }
 	} else {
-		byRow, err := fleetOwesExcerptsByRow(ctx, tx)
-		if err != nil {
+		if ledger != nil && ledger.excerptFleetRead {
+			byRow = ledger.excerptsByRow
+		} else if byRow, err = fleetOwesExcerptsByRow(ctx, tx); err != nil {
 			return model.ReferenceChanges{}, err
 		}
 		writeExcerpts = func(b *store.WriteBatch) {
@@ -360,7 +872,7 @@ func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, versi
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
-	return changes, write(ctx, tx, func(b *store.WriteBatch) error {
+	err = write(ctx, tx, func(b *store.WriteBatch) error {
 		if excerpts != nil {
 			replacement.QueueWithExcerpts(b, version, excerpts)
 		} else {
@@ -369,6 +881,10 @@ func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, versi
 		writeExcerpts(b)
 		return nil
 	})
+	if err == nil && pending {
+		ledger.excerpts[artifactID] = heldExcerpts.Replaced(version, replacement.Held(), excerpts, byRow)
+	}
+	return changes, err
 }
 
 // fleetOwesExcerptsByRow reports whether any live server process (processes.ExcerptsOwedByRow,
@@ -402,8 +918,10 @@ func fleetOwesExcerptsByRow(ctx context.Context, db store.Queryer) (bool, error)
 // fence (refs.BlockIndexing.Won): the step of a pass that lost writes nothing. It plans against
 // what the index holds (heldBlockIndex), and records what this one leaves for a later indexing of
 // the same document (recordBlockIndex). Each block's excerpt is cut in the plan, around the
-// dashboard URLs of the server's origins, version.Origins.
-func planBlockIndex(ctx context.Context, tx pgx.Tx, rule int, version refs.VersionBlocks) ([]refs.Target, WriteStep, graphstore.Uncaused, bool, error) {
+// dashboard URLs of the server's origins, version.Origins. announce, nil for any pass but a late
+// index that appends its own event (indexStamp), goes in the step right after the revision fence
+// (refs.BlockIndexing.QueueAnnounced).
+func planBlockIndex(ctx context.Context, tx pgx.Tx, rule int, version refs.VersionBlocks, announce WriteStep) ([]refs.Target, WriteStep, graphstore.Uncaused, bool, error) {
 	index, err := heldBlockIndex(ctx, tx, version.ArtifactID)
 	if err != nil {
 		return nil, nil, graphstore.Uncaused{}, false, err
@@ -419,21 +937,27 @@ func planBlockIndex(ctx context.Context, tx pgx.Tx, rule int, version refs.Versi
 	if err := indexing.KeepRespelled(ctx, tx); err != nil {
 		return nil, nil, graphstore.Uncaused{}, false, err
 	}
-	cited, err := indexing.Cited(ctx, tx)
-	if err != nil {
-		return nil, nil, graphstore.Uncaused{}, false, err
+	// Later plans of a pending artifact (RegisterPendingArtifact) see every citation the transaction queued.
+	var cited []refs.Target
+	ledger := queueFor(ctx, tx)
+	_, pending := pendingArtifact(ctx, version.ArtifactID)
+	if ledger != nil && pending {
+		cited = indexing.CitedBy(ledger.referenced, ledger.blockIndexes)
+	} else {
+		if cited, err = indexing.Cited(ctx, tx); err != nil {
+			return nil, nil, graphstore.Uncaused{}, false, err
+		}
 	}
 	recordBlockIndex(ctx, tx, version.ArtifactID, indexing.Held())
 	indexBlocks := func(b *store.WriteBatch) error {
-		indexing.Queue(b)
-		return nil
+		return indexing.QueueAnnounced(b, announce)
 	}
 	return slices.Concat(indexing.Moved(), cited), indexBlocks, indexing.Stated(), indexing.Won(), nil
 }
 
 // heldBlockIndex is what artifactID's block index holds as a plan of it reads it: as the
 // transaction's own queued indexing of the document leaves it, when there is one
-// (recordBlockIndex), else as read in tx.
+// (recordBlockIndex), initially empty for a registered pending artifact, else as read in tx.
 func heldBlockIndex(ctx context.Context, tx pgx.Tx, artifactID string) (refs.BlockIndex, error) {
 	if ledger := queueFor(ctx, tx); ledger != nil {
 		if index, held := ledger.blockIndexes[artifactID]; held {

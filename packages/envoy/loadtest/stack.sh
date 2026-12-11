@@ -90,19 +90,19 @@
 # checkout holding this script); LOADTEST_DISPATCH_SRC (default LOADTEST_SRC: the checkout
 # envoy-dispatch is built from); the ports, which follow LOADTEST_ROOT (common.sh: the root's block
 # k of the path's sha256 modulo 200 gives postgres B+10k, proxy B+1+10k, nats B+2+10k,
-# nats_monitor B+3+10k, listener B+4+10k, dispatch B+5+10k, pprof B+6+10k, metrics B+7+10k,
+# nats_monitor B+3+10k, listener B+4+10k, dispatch B+5+10k, pprof B+6+10k (B+7+10k stays unused),
 # proxy_stats B+8+10k, envoy_proxy B+9+10k, where B is 10000 unless the ephemeral range,
 # ip_local_port_range, starts below 12000, and then the 2000 ports just below it, so no stack port
 # is inside that range; setup refuses when no 2000 ports fit below it above 1023), so two roots on
-# one machine hold the same 10 ports about 1 pair in 200 and otherwise none, and a collision is
+# one machine hold the same 9 ports about 1 pair in 200 and otherwise none, and a collision is
 # refused by start, not shared; setup moves a port stack.json recorded inside the machine's
 # ephemeral range to the root's default and refuses one a LOADTEST_*_PORT sets inside it
 # (common.sh: check_ephemeral_ports), which an outbound connection would take from the stack, and
 # start refuses a port inside it (check_port); LOADTEST_PORT_RANGE_FILE reads the range from
 # another file than /proc/sys/net/ipv4/ip_local_port_range, for a test; LOADTEST_PG_PORT,
 # LOADTEST_PROXY_PORT, LOADTEST_PROXY_STATS_PORT (the proxy's wire counts), LOADTEST_NATS_PORT,
-# LOADTEST_NATS_MONITOR_PORT, LOADTEST_LISTENER_PORT, LOADTEST_DISPATCH_PORT, LOADTEST_PPROF_PORT,
-# LOADTEST_METRICS_PORT and LOADTEST_ENVOY_PROXY_PORT each override their own port, read by setup
+# LOADTEST_NATS_MONITOR_PORT, LOADTEST_LISTENER_PORT, LOADTEST_DISPATCH_PORT, LOADTEST_PPROF_PORT
+# and LOADTEST_ENVOY_PROXY_PORT each override their own port, read by setup
 # into stack.json (`stack.sh status` prints them); LOADTEST_PROXY_RTT (1ms);
 # LOADTEST_PG_DIRECT=1 starts Dispatch on Postgres without the proxy;
 # LOADTEST_ENVOY_RTT=<duration> starts Dispatch with ENVOY_URL through a latency proxy
@@ -270,8 +270,10 @@ set_pid() { stack_set '.pids[$n] = $p' --arg n "$1" --argjson p "$2"; }
 # variable this environment sets, and those inside the ephemeral range (port_in_ephemeral), which a
 # stack recorded before its blocks moved below that range holds: those take this root's default. So
 # a rerun with no port variable set keeps the stack's ports. It adds a port key that stack.json
-# lacks (one that a newer stack.sh added, such as metrics) even while the stack runs, but refuses
-# to move or drop a port stack.json holds while the stack runs. The name, tokens and pids are kept.
+# lacks (one that a newer stack.sh added) even while the stack runs, but
+# refuses to move or drop a port stack.json holds while the stack runs (a stack.json that still
+# holds the retired metrics port drops it once the stack is stopped). The name, tokens and pids are
+# kept.
 write_stack_json() {
   local ports k p var defaults args=()
   defaults=$(stack_ports "$ROOT") || die "no block of the stack's ports fits below this machine's ephemeral range (common.sh, port_base, says why above)"
@@ -342,7 +344,11 @@ pid_of() {
   [[ $pid =~ ^[0-9]+$ ]] || return 1
   [ -d "/proc/$pid" ] || return 1
   # A binary rebuilt while its process runs shows as "<path> (deleted)".
-  exe=$(readlink "/proc/$pid/exe" 2>/dev/null) || return 1
+  # A read of /proc can fail transiently.
+  if ! exe=$(readlink "/proc/$pid/exe" 2>/dev/null); then
+    [ -d "/proc/$pid" ] || return 1
+    exe=$(readlink "/proc/$pid/exe" 2>/dev/null) || return 1
+  fi
   binary_of "$1" | grep -qxF -- "${exe% (deleted)}" || return 1
   printf '%s\n' "$pid"
 }
@@ -435,14 +441,20 @@ stop_one() {
   local sig=TERM
   [ "$name" = postgres ] && sig=INT
   kill -s "$sig" "$pid" 2>/dev/null || true
+  # lock_pid_alive (common.sh) counts a zombie as gone: spawn's setsid -f leaves each stack process
+  # a child of the PID namespace's init, and an init that reaps nothing (a container whose first
+  # process is a script, as a build Job's is) leaves it a zombie, which has exited and holds no
+  # socket.
   local deadline=$((SECONDS + 60))
-  while [ -d "/proc/$pid" ] && ((SECONDS < deadline)); do
+  while lock_pid_alive "$pid" && ((SECONDS < deadline)); do
     sleep 0.2
   done
-  if [ -d "/proc/$pid" ]; then
+  if lock_pid_alive "$pid"; then
     note "$name (pid $pid) still running after 60 s; sending SIGKILL"
     kill -s KILL "$pid" 2>/dev/null || true
-    while [ -d "/proc/$pid" ]; do sleep 0.2; done
+    deadline=$((SECONDS + 10))
+    while lock_pid_alive "$pid" && ((SECONDS < deadline)); do sleep 0.2; done
+    lock_pid_alive "$pid" && die "$name (pid $pid) still running 10 s after SIGKILL"
   fi
   note "stopped $name (pid $pid)"
   rm -f -- "$(pidfile "$name")"
@@ -537,7 +549,7 @@ PORT_HOLDER_SECONDS=30
 # check_port NAME PORT_KEY: refuse a port another process holds, naming it when this PID namespace
 # can see it, and saying that it cannot when it cannot. A port this namespace cannot see is most
 # often another Legion role of the pod whose LOADTEST_ROOT hashed into this root's block of ports
-# (common.sh: a block out of 200, so about 1 pair of roots in 200 collides), and then all 10 ports
+# (common.sh: a block out of 200, so about 1 pair of roots in 200 collides), and then all 9 ports
 # are the same, so the refusal names the block and both remedies. It says that only of a port this
 # root's block still sets: a port stack.json recorded under another block, or one a LOADTEST_*_PORT
 # overrides, is held by whoever holds it, which this root's block says nothing about. It refuses
@@ -564,14 +576,14 @@ check_port() {
   block=$(port_block "$LOADTEST_ROOT")
   [ "$p" = "$(default_port "$key" "$block")" ] ||
     die "port $p ($key, for $name) is already in use, and no process of this PID namespace holds it: another Legion role of this pod, or another PID namespace, may hold it, in the network namespace they share. This port is not the default of this root's port block $block (stack.json records it, or ${PORT_VAR[$key]} sets it). Stop whatever holds it and rerun stack.sh start, $remedy"
-  die "port $p ($key, for $name) is already in use, and no process of this PID namespace holds it: another Legion role of this pod, or another PID namespace, may hold it, in the network namespace they share. This root is in port block $block of $PORT_BLOCKS (the block is the hash of $LOADTEST_ROOT modulo $PORT_BLOCKS), and a second root in block $block holds these same 10 ports. Stop that stack from the role that started it and rerun stack.sh start; or set the LOADTEST_*_PORT variables (${PORT_VAR[$key]} for this one) to ports no one holds and rerun stack.sh setup with them set, then stack.sh start (start reads the ports stack.json records, so a port variable takes effect only through setup); or move this stack to another LOADTEST_ROOT, which picks another block with probability $((PORT_BLOCKS - 1))/$PORT_BLOCKS, and run stack.sh setup and stack.sh start there"
+  die "port $p ($key, for $name) is already in use, and no process of this PID namespace holds it: another Legion role of this pod, or another PID namespace, may hold it, in the network namespace they share. This root is in port block $block of $PORT_BLOCKS (the block is the hash of $LOADTEST_ROOT modulo $PORT_BLOCKS), and a second root in block $block holds these same ${#PORT_KEYS[@]} ports. Stop that stack from the role that started it and rerun stack.sh start; or set the LOADTEST_*_PORT variables (${PORT_VAR[$key]} for this one) to ports no one holds and rerun stack.sh setup with them set, then stack.sh start (start reads the ports stack.json records, so a port variable takes effect only through setup); or move this stack to another LOADTEST_ROOT, which picks another block with probability $((PORT_BLOCKS - 1))/$PORT_BLOCKS, and run stack.sh setup and stack.sh start there"
 }
 
 ports_of() {
   case $1 in
     proxy) printf '%s\n' proxy proxy_stats ;;
     nats) printf '%s\n' nats nats_monitor ;;
-    dispatch) printf '%s\n' dispatch pprof metrics ;;
+    dispatch) printf '%s\n' dispatch pprof ;;
     *) printf '%s\n' "$1" ;;
   esac
 }
@@ -683,29 +695,34 @@ start_envoy_proxy() {
 # start_dispatch LOG [BINARY [DB [SECONDS]]]: BINARY (default $BIN/envoy-dispatch) on database DB
 # (default dispatch), through the latency proxy unless LOADTEST_PG_DIRECT=1, and with ENVOY_URL
 # through envoy_proxy when LOADTEST_ENVOY_RTT is set; waits up to SECONDS (default 120) for
-# /healthz to report ok and NATS.
+# /healthz to report ok and NATS. Preserve an absolute LOADTEST_DISPATCH_ENV path, and prefix a
+# relative one with this shell's directory so loadgen's restart-dispatch can read it from the root.
 start_dispatch() {
   local log=$1 binary=${2:-$BIN/envoy-dispatch} db=${3:-dispatch} healthz_seconds=${4:-120}
   [ -x "$binary" ] || die "no Dispatch binary at $binary; run stack.sh setup first"
   running dispatch && die "Dispatch is already running (pid $(pid_of dispatch)); stack.sh stop dispatch first"
-  local direct=false rtt=${LOADTEST_ENVOY_RTT:-}
+  local direct=false rtt=${LOADTEST_ENVOY_RTT:-} env_file=${LOADTEST_DISPATCH_ENV:-}
   [ "${LOADTEST_PG_DIRECT:-}" = 1 ] && direct=true
+  case $env_file in
+    '' | /*) ;;
+    *) env_file=$(pwd -P)/$env_file ;;
+  esac
   stop_one envoy_proxy
   [ -z "$rtt" ] || start_envoy_proxy "$rtt"
-  launch_dispatch "$log" "$direct" "$rtt" "$binary" "$db" "$healthz_seconds"
+  launch_dispatch "$log" "$direct" "$rtt" "$binary" "$db" "$healthz_seconds" "$env_file"
 }
 
-# launch_dispatch LOG PG_DIRECT ENVOY_RTT BINARY DB SECONDS [--append]: start BINARY on database DB
-# with the given Postgres path and listener path, record them, its log and its pid in stack.json
-# (restart-dispatch starts it again from that record), and wait up to SECONDS for /healthz.
+# launch_dispatch LOG PG_DIRECT ENVOY_RTT BINARY DB SECONDS ENV_FILE [--append]: start BINARY on
+# database DB with the given Postgres path and listener path and the lines of ENV_FILE (none when it
+# is ""), record them, its log and its pid in stack.json (restart-dispatch starts it again from that
+# record), and wait up to SECONDS for /healthz.
 launch_dispatch() {
-  local log=$1 direct=$2 rtt=$3 binary=$4 db=$5 healthz_seconds=$6 append=()
-  [ "${7:-}" = --append ] && append=(--append)
+  local log=$1 direct=$2 rtt=$3 binary=$4 db=$5 healthz_seconds=$6 env_file=$7 append=()
+  [ "${8:-}" = --append ] && append=(--append)
   local procs
   procs=$(gomaxprocs) || exit 1
   check_port dispatch dispatch
   check_port dispatch pprof
-  check_port dispatch metrics
   local pg_port envoy_port
   pg_port=$(port proxy)
   if [ "$direct" = true ]; then
@@ -728,9 +745,8 @@ launch_dispatch() {
   mkdir -p -- "$webdist" "$STACK_HOME"
   # scripts/e2e/dispatch-session-settings.sh's Dispatch, on the stack's ports and tokens. No
   # DISPATCH_SIGNING_KEY: Dispatch keeps its key under the stack's HOME (XDG_DATA_HOME), so it is the
-  # same across steps. No AWS_*: no Bedrock calls. The 5 s sampler scrapes /metrics at
-  # DISPATCH_METRICS_ADDR. A build that does not read it serves nothing there, and each scrape
-  # is a failed read. The replay seed's build (35efd326) lacks pprof.go, so the overlay's
+  # same across steps. No AWS_*: no Bedrock calls. The 5 s sampler scrapes Dispatch's own /metrics
+  # on its API port. The replay seed's build (35efd326) lacks pprof.go, so the overlay's
   # LOADTEST_DISPATCH_PPROF_PORT stands in for DISPATCH_PPROF_PORT.
   # shellcheck disable=SC2034
   local dispatch_env=("${base_env[@]}"
@@ -743,31 +759,32 @@ launch_dispatch() {
     "DISPATCH_SERVER_URL=http://127.0.0.1:$(port dispatch)"
     "DISPATCH_WEB_DIST=$webdist"
     "$pprof_var=$(port pprof)"
-    "DISPATCH_METRICS_ADDR=127.0.0.1:$(port metrics)"
     "GOMAXPROCS=$procs"
     "NATS_URLS=nats://127.0.0.1:$(port nats)"
     "ENVOY_URL=http://127.0.0.1:$envoy_port"
     "ENVOY_TOKEN=$(jq -r .listener_token "$STACK")"
     "ENVOY_ACCOUNT_TOKEN_FILE=$ISSUER_TOKEN_FILE")
-  # LOADTEST_DISPATCH_ENV names a file of NAME=value lines appended to that environment, which is
-  # how the spec-loop stack points Dispatch at `loadgen stub-embed` (DISPATCH_EMBEDDER=azure, the
-  # DISPATCH_AZURE_* settings and SSL_CERT_FILE for the stub's own certificate). It is a file
-  # rather than a variable so a key never reaches another process's argv or environment listing.
-  if [ -n "${LOADTEST_DISPATCH_ENV:-}" ]; then
-    [ -r "$LOADTEST_DISPATCH_ENV" ] || die "LOADTEST_DISPATCH_ENV=$LOADTEST_DISPATCH_ENV is not readable"
+  # ENV_FILE, the file LOADTEST_DISPATCH_ENV names, holds NAME=value lines appended to that
+  # environment, which is how the spec-loop stack points Dispatch at `loadgen stub-embed`
+  # (DISPATCH_EMBEDDER=azure, the DISPATCH_AZURE_* settings and SSL_CERT_FILE for the stub's own
+  # certificate). It is a file rather than a variable so a key never reaches another process's argv
+  # or environment listing. stack.json records its path (dispatch_env_file), never its lines, so
+  # restart-dispatch, which loadgen runs under `env -i`, reads the same file again.
+  if [ -n "$env_file" ]; then
+    [ -r "$env_file" ] || die "LOADTEST_DISPATCH_ENV=$env_file is not readable"
     local line
     while IFS= read -r line; do
       case $line in '' | '#'*) continue ;; esac
-      [ "${line%%=*}" != "$line" ] || die "LOADTEST_DISPATCH_ENV=$LOADTEST_DISPATCH_ENV holds a line that is not NAME=value: $line"
+      [ "${line%%=*}" != "$line" ] || die "LOADTEST_DISPATCH_ENV=$env_file holds a line that is not NAME=value: $line"
       dispatch_env+=("$line")
-    done <"$LOADTEST_DISPATCH_ENV"
+    done <"$env_file"
   fi
   spawn "${append[@]}" dispatch "$log" dispatch_env "$binary"
   set_pid dispatch "$(pid_of dispatch)"
-  stack_set '.pg_direct = $d | .envoy_rtt = $r | .dispatch_log = $l | .dispatch_binary = $b | .dispatch_db = $db | .dispatch_healthz_seconds = $s' \
-    --argjson d "$direct" --arg r "$rtt" --arg l "$log" --arg b "$binary" --arg db "$db" --argjson s "$healthz_seconds"
+  stack_set '.pg_direct = $d | .envoy_rtt = $r | .dispatch_log = $l | .dispatch_binary = $b | .dispatch_db = $db | .dispatch_healthz_seconds = $s | .dispatch_env_file = $e' \
+    --argjson d "$direct" --arg r "$rtt" --arg l "$log" --arg b "$binary" --arg db "$db" --argjson s "$healthz_seconds" --arg e "$env_file"
   wait_for "Dispatch /healthz to report ok and NATS" "$healthz_seconds" dispatch "$log" dispatch_healthy
-  note "dispatch pid $(pid_of dispatch) ($binary, database $db, GOMAXPROCS $procs) on 127.0.0.1:$(port dispatch), pprof $(port pprof), metrics $(port metrics), postgres via port $pg_port, listener via port $envoy_port; log $log"
+  note "dispatch pid $(pid_of dispatch) ($binary, database $db, GOMAXPROCS $procs) on 127.0.0.1:$(port dispatch), pprof $(port pprof), postgres via port $pg_port, listener via port $envoy_port; log $log"
 }
 
 # ---- builds ------------------------------------------------------------------------------------------
@@ -1174,12 +1191,13 @@ cmd_reset() {
 }
 
 # cmd_restart_dispatch stops the running Dispatch by its pid and starts it again the way the last
-# reset (or seed) started it: the binary, the database, the Postgres path, the listener path and
-# the log that stack.json recorded, the log appended. The listener's latency proxy, when there is
-# one, keeps running.
+# reset (or seed) started it: the binary, the database, the Postgres path, the listener path, the
+# env file and the log that stack.json recorded, the log appended. A stack.json from before
+# dispatch_env_file records no env file, and Dispatch starts again without one. The listener's
+# latency proxy, when there is one, keeps running.
 cmd_restart_dispatch() {
   need_stack
-  local old log direct rtt binary db healthz started=$SECONDS
+  local old log direct rtt binary db healthz env_file started=$SECONDS
   old=$(pid_of dispatch) || die "Dispatch is not running; stack.sh reset starts it"
   log=$(jq -r '.dispatch_log // empty' "$STACK")
   [ -n "$log" ] || die "$STACK records no dispatch_log; stack.sh reset starts Dispatch with one"
@@ -1188,9 +1206,10 @@ cmd_restart_dispatch() {
   binary=$(jq -r --arg d "$BIN/envoy-dispatch" '.dispatch_binary // $d' "$STACK")
   db=$(jq -r '.dispatch_db // "dispatch"' "$STACK")
   healthz=$(jq -r '.dispatch_healthz_seconds // 120' "$STACK")
+  env_file=$(jq -r '.dispatch_env_file // ""' "$STACK")
   stop_one dispatch
   printf '\nstack.sh: restart-dispatch: pid %s stopped at %s; starting again\n\n' "$old" "$(date -u +%FT%T.%3NZ)" >>"$log"
-  launch_dispatch "$log" "$direct" "$rtt" "$binary" "$db" "$healthz" --append
+  launch_dispatch "$log" "$direct" "$rtt" "$binary" "$db" "$healthz" "$env_file" --append
   note "restart-dispatch: pid $old -> $(pid_of dispatch) in $((SECONDS - started)) s"
 }
 

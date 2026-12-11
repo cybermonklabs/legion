@@ -31,26 +31,32 @@ var storeWriteCallSites = map[string]string{
 	// transaction or write phase, and each site that moves that node onto the event it appends
 	// after the follow, and appends the node's base attributes under it, through QueueCaused:
 	// the follower route (appendCausingEvent), an ask's create, an approval request renewed,
-	// and a settlement's asks, each stated right after its ask.opened (appendEvents). asks'
+	// and a settlement's or create's asks, each stated after its ask.opened (appendCausedEvents). asks'
 	// TestAFollowTakesTheStoreLockOrder proves both steps on the follow alone, and each caller's
 	// test proves them inside its caller. The comment path and a delivery's reply give the follow
 	// their own event instead, which it states in its own statement.
-	"asks/followers.go#Follow":         "asks#TestAFollowTakesTheStoreLockOrder",
-	"asks/followers.go#queueFollow":    "asks#TestAFollowTakesTheStoreLockOrder",
-	"asks/followers.go#Queue":          "asks#TestAFollowTakesTheStoreLockOrder",
-	"api/server.go#appendCausingEvent": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/asks.go#openAsk":              "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/reviews.go#renewApprovalAsk":  "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"docs/settlement.go#appendEvents":  "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
+	"asks/followers.go#Follow":              "asks#TestAFollowTakesTheStoreLockOrder",
+	"asks/followers.go#queueFollow":         "asks#TestAFollowTakesTheStoreLockOrder",
+	"asks/followers.go#Queue":               "asks#TestAFollowTakesTheStoreLockOrder",
+	"api/server.go#appendCausingEvent":      "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/asks.go#openAsk":                   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/reviews.go#renewApprovalAsk":       "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"docs/settlement.go#appendCausedEvents": "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
 	// The block index's cause: each site that appends what a version's index pass stated under
 	// the event that recorded the version, through QueueCaused (refs'
 	// TestCausedTakesTheStoreLockOrder proves the step on its own): an upload, a version write's
-	// event, an issue's spec, the block-index tick, the decisions step's restore and the seed's
-	// documents. A settlement's version states it right after its event (appendEvents, above).
+	// event, an issue's spec, whose create past the inline bound appends what its pass over the
+	// spec's requirements, checks and plan tasks stated under issue.created (QueueCausedStart),
+	// the block-index tick and the decisions step's restore, through the index they share
+	// (indexStoredVersion), and the seed's documents. A settlement's version states it right after
+	// its event (appendCausedEvents, above). api's rig drives a create within the bound, whose
+	// QueueCausedStart queues no caused write, and one past it, whose QueueCausedStart appends its
+	// requirement's node facts under issue.created.
 	"api/artifacts.go#commitArtifactVersionEvent":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/artifacts.go#storeArtifact":                "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"docs/new_document.go#QueueNewArtifact":         "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/issue_create.go#createIssueFrom":           "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"docs/reference_excerpts.go#QueueCausedStart":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"cmd/dispatch-seed/write_docs.go#writeDocument": "cmd/dispatch-seed#TestTheSeedsDocumentWriteTakesTheStoreLockOrder",
 	"docs/block_index.go#indexStoredVersion":        "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
 	// The comment path, which the comment route and the comment an issue write leaves share: the
@@ -169,7 +175,7 @@ var storeWriteCallSites = map[string]string{
 	"api/message_delivery.go#insertSessionReply": "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"api/messages.go#createStoredMessage":        "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"api/reviews.go#openApprovalAsk":             "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
-	"docs/ask_blocks.go#createAskBlock":          "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+	"docs/ask_blocks.go#createMintedAskBlock":    "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	// The removal of an untouched document, under the issue's owner lock it holds from the start:
 	// Write of the node the document's create would have written, for a document an earlier build
 	// made with none, then the document's node stated gone in a node write it holds for its cause
@@ -273,7 +279,7 @@ var storeWriteCallSites = map[string]string{
 	// row; the catch-up of a follow another build recorded states it on the node. Each site that
 	// appends what a transition held under the event it appends after it, through QueueCaused:
 	// the answer, resolve and decline routes' transition, an issue's close and reopen, the
-	// approval carry's answer, and a settlement's retractions and restorations (appendEvents,
+	// approval carry's answer, and a settlement's retractions and restorations (appendCausedEvents,
 	// above). The settlement states the copies among a document's ask blocks as claims once its
 	// version is indexed, and beside them the readability of each ask whose block it read, as
 	// that ask node's `invalid` value, through the writer of that value (PlanInvalidReasons), and

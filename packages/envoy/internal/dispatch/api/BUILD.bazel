@@ -788,7 +788,6 @@ go_library(
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/processes",
-        "//packages/envoy/internal/dispatch/rank",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
@@ -798,6 +797,8 @@ go_library(
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/specsource",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
+        "//packages/envoy/internal/dispatch/store/rankorder",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/workflowstore",
@@ -841,7 +842,11 @@ REPOSITORY_WALKS = [
 # api_test and its race legs do not carry //packages/envoy:tree.
 MODULE_SOURCE_GUARDS = [
     "TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus",
+    "TestNoAdvisoryLockOutsideTheRegistry",
     "TestNoTableOutsideARouteFileIsKeyedByAV2Route",
+    "TestTheAdvisoryLockGuardChecksOnlyServerPackages",
+    "TestTheAdvisoryLockGuardRefusesACallOfEveryLockTakingSQLFunction",
+    "TestTheAdvisoryLockGuardSeesWhatItGuards",
 ]
 
 go_test(
@@ -851,10 +856,13 @@ go_test(
         "a_new_issue_gets_its_default_assignee_test.go",
         "access_log_bench_test.go",
         "access_log_test.go",
+        "access_reads_under_locks_test.go",
         "acting_agent_test.go",
         "advances_collation_test.go",
         "advances_inheritance_test.go",
         "advances_relation_test.go",
+        "advisory_lock_guard_sql_functions_test.go",
+        "advisory_lock_guard_test.go",
         "agent_activity_test.go",
         "agent_artifacts_list_test.go",
         "agent_artifacts_test.go",
@@ -1065,6 +1073,7 @@ go_test(
         "copy_lock_order_test.go",
         "correction_events_other_posts_test.go",
         "coverage_test.go",
+        "created_spec_index_test.go",
         "credential_requests_test.go",
         "dashboard_builds_test.go",
         "database_clock_test.go",
@@ -1210,7 +1219,10 @@ go_test(
         "issue_collaborators_test.go",
         "issue_components_test.go",
         "issue_create_gated_steps_test.go",
+        "issue_create_lock_hold_test.go",
         "issue_create_self_reference_test.go",
+        "issue_create_storm_test.go",
+        "issue_create_target_reads_test.go",
         "issue_cross_project_dependencies_test.go",
         "issue_dependencies_test.go",
         "issue_design_gates_test.go",
@@ -1354,7 +1366,6 @@ go_test(
         "own_agent_reply_dismissed_page_test.go",
         "own_dismiss_rule_test.go",
         "own_dismiss_test.go",
-        "owner_lock_fleet_test.go",
         "parallel_rule_test.go",
         "parent_status_fix_test.go",
         "parent_status_rule_test.go",
@@ -1408,10 +1419,12 @@ go_test(
         "priority_list_plan_stable_test.go",
         "priority_members_append_cost_test.go",
         "priority_members_fill_test.go",
+        "priority_move_deadlock_test.go",
         "priority_newest_event_test.go",
         "priority_node_test.go",
         "priority_page_test.go",
         "priority_plans_test.go",
+        "priority_rank_concurrency_test.go",
         "priority_read_bound_test.go",
         "priority_read_corpus_test.go",
         "priority_read_fields_fill_test.go",
@@ -1451,6 +1464,9 @@ go_test(
         "quote_spans_not_counted_test.go",
         "race_disabled_test.go",
         "race_enabled_test.go",
+        "rank_concurrency_test.go",
+        "rank_lock_order_test.go",
+        "rank_refusals_test.go",
         "rank_test.go",
         "read_class_drive_rig_test.go",
         "read_class_drive_seed_test.go",
@@ -1655,6 +1671,7 @@ go_test(
         "session_answers_test.go",
         "settings_delivery_test.go",
         "settings_legion_test.go",
+        "settlement_mentions_test.go",
         "socket_admission_test.go",
         "source_maps_test.go",
         "spec_form_bound_plain_test.go",
@@ -1821,9 +1838,12 @@ go_test(
         "no-sandbox",
         "requires-network",
     ],  # keep
-    # The database skip counter's harness compiles this package's tests (go_srcs of
-    # //packages/envoy/scripts:database_skips_go_srcs).
-    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
+    # The database skip counter and native lock-order job compile this package's tests through
+    # their go_srcs targets.
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
+    ],  # keep
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/going",
@@ -1926,6 +1946,8 @@ go_test(
         "//packages/envoy/internal/dispatch/specgraph",
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
+        "//packages/envoy/internal/dispatch/store/rankorder",
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
@@ -2009,14 +2031,15 @@ go_test_part(
 )
 
 # The rows the race build cannot judge, alone on a runner (envoy-go's alone unit): the issue-list
-# bound and every xid window row, by its prefix, so a row added later lands here.
+# bound, the project-owner lock hold, and every xid window row, by its prefix, so a row added
+# later runs here.
 # keep
 go_test_part(
     name = "api_alone_test",
     of = "api_test",
     args = [
         "-test.run",
-        "^(TestAPriorityListAnswersWithinItsBoundOnEveryPlan|TestXidWindow.*)$$",
+        "^(TestAPriorityListAnswersWithinItsBoundOnEveryPlan|TestTheProjectOwnerLockHoldOfACreateHasNoGapOver5ms|TestXidWindow.*)$$",
     ],
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
     tags = [

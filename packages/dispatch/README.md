@@ -47,6 +47,20 @@ Every attempt of one press sends that one token, because the idempotency key cov
 A first upload of a name replaces no version and names no token, and neither does a document whose tree is outside the Proof schema: it renders no markdown and so has no token, and an upload is how it is repaired.
 Any other failure of that read ends the upload and says so, rather than uploading with no token: the page does not know what it would be replacing.
 
+Dispatch publishes `artifact.references_indexed` after committing the late block and reference
+index of a document version whose write left it to the reconciliation, such as a version of more
+than 2,000 blocks.
+The event is on the version's own stream (its issue's, or the document's own for a project
+document), with the document in `payload.artifact_id`.
+That event refreshes the document's panel, its block reads (including cached 404s), and names
+reads that cite its owner, so an already mounted citation takes the indexed block's words
+without a reload or a focus change.
+A block read whose first fetch is still out at the event and then answers 404 is fetched again
+too: the refresh scheduler judges a failed fetch's check on what the failure leaves, which after
+a first load is no data, so the event's own check decides by the read's address.
+It also refreshes the issue's coverage, results and decisions, whose links depend on indexed
+blocks.
+
 ## Document editing
 
 Move a paragraph, heading or list item with Cmd+Shift+Up/Down on macOS.

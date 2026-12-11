@@ -315,6 +315,11 @@ func (r *writersRig) settledAttempts(t *testing.T, of, id, state string) {
 	})
 }
 
+// itemsPastTheBlockBound is how many list items put a spec past the 2,000 blocks a write indexes
+// in its own transaction (docs' deferBlockIndexBlocks): the list's block and its items, beside the
+// spec's other blocks, are more than that.
+const itemsPastTheBlockBound = 2_000
+
 // importedDrives are the drives of every site the register of the store's writers lists in api,
 // docs and asks, each the real site reached as its own lock-step driver reaches it: the API's
 // through its HTTP routes, the settle of a delivery through the send the stand-in listener
@@ -599,8 +604,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// A session writes an ask as a block of the notes through the edits route, which writes
 		// the version holding it, and the settlement opens the ask, in the notes and part of them,
 		// and follows it for that session.
-		Name: "docs/settlement.go#appendEvents", Database: r.database,
-		Sites: []string{"docs/settlement.go#appendEvents", "docs/ask_blocks.go#createAskBlock", "asks/followers.go#Queue",
+		Name: "docs/settlement.go#appendCausedEvents", Database: r.database,
+		Sites: []string{"docs/settlement.go#appendCausedEvents", "docs/ask_blocks.go#createMintedAskBlock", "asks/followers.go#Queue",
 			"asks/followers.go#queueFollow"},
 		Ready: func(t *testing.T) {
 			r.request(t, http.MethodPost, "/api/v1/artifacts/"+r.notes+"/edits", map[string]any{
@@ -847,18 +852,35 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			{graphstore.KindRisk, graphstore.TupleAuthoredBy}:       {graphstore.KindRisk},
 		},
 	}, {
-		// A constraint under an issue whose spec holds a requirement, which the drive after this
-		// one points at it.
-		Name: "api/reasoning_write.go#writeReasoningNodes, a constraint", Database: r.database,
-		Sites: []string{"api/reasoning_write.go#writeReasoningNodes"},
-		Ready: func(t *testing.T) {
+		// An issue whose spec holds a requirement and more blocks than a create indexes in its own
+		// transaction (a list of itemsPastTheBlockBound items): its create leaves the spec's blocks to
+		// the block-index reconciliation and writes the requirement's node, with its base attributes
+		// and its part_of, in its own transaction (refs.PlanCreatedBlocks, through
+		// DecisionIndexing.Queue), stated under issue.created (docs' QueueCausedStart); the drives
+		// after this one write a constraint under the issue and point the requirement at it.
+		Name: "docs/reference_excerpts.go#QueueCausedStart", Database: r.database,
+		Sites: []string{"docs/reference_excerpts.go#QueueCausedStart", "api/issue_create.go#createIssueFrom", "refs/decision_nodes.go#Queue"},
+		Drive: func(t *testing.T) {
 			requiring = decoded[struct {
 				Key string `json:"key"`
 			}](t, r.request(t, http.MethodPost, "/api/v1/issues", map[string]any{
 				"project": "SIZE", "title": "What forces the writers",
-				"spec": "An opening paragraph.\n\n:::requirement{#r1}\nEvery write is idempotent.\n:::\n",
+				"spec": "An opening paragraph.\n\n:::requirement{#r1}\nEvery write is idempotent.\n:::\n\n" +
+					strings.Repeat("- x\n", itemsPastTheBlockBound),
 			}, "alice", http.StatusCreated)).Key
 		},
+		Counts: merged(objectNodeCounted(graphstore.KindIssue), objectNodeCounted(graphstore.KindArtifact),
+			map[graphcensus.StoredKind][]string{
+				{refs.BlockNodeKind, graphstore.AttributeVisibility}: {"block"},
+				{refs.BlockNodeKind, graphstore.AttributeState}:      {"block"},
+				{refs.BlockNodeKind, graphstore.AttributeProject}:    {"block"},
+				{refs.BlockNodeKind, graphstore.TuplePartOf}:         {"block"},
+			}),
+	}, {
+		// A constraint under the issue whose spec holds a requirement, which the drive after this
+		// one points at it.
+		Name: "api/reasoning_write.go#writeReasoningNodes, a constraint", Database: r.database,
+		Sites: []string{"api/reasoning_write.go#writeReasoningNodes"},
 		Drive: func(t *testing.T) {
 			constraint = decoded[addressed](t, r.request(t, http.MethodPost, "/api/v1/issues/"+requiring+"/constraints",
 				map[string]any{"standard": "RFC 9110", "reference": "section 9.2.2"}, "alice", http.StatusCreated)).Address
@@ -873,9 +895,15 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			{graphstore.KindConstraint, graphstore.TupleAuthoredBy}:     {graphstore.KindConstraint},
 		},
 	}, {
-		// The requirement's constrained_by appended to that constraint.
+		// The requirement's constrained_by appended to that constraint. The spec past the bound is
+		// indexed first, so the pointer reads the requirement's type off the spec's block index.
 		Name: "api/reasoning_write.go#writeReasoningPointer, an append", Database: r.database,
 		Sites: []string{"api/reasoning_write.go#writeReasoningPointer"},
+		Ready: func(t *testing.T) {
+			if _, err := r.documents.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil); err != nil {
+				t.Fatalf("index the spec of %s before its requirement is pointed: %v", requiring, err)
+			}
+		},
 		Drive: func(t *testing.T) {
 			r.request(t, http.MethodPost, nodeRoute(requiring, refs.BlockRef("dispatch://"+requiring+"/spec", "r1"), "pointers"), map[string]any{
 				"kind": graphstore.TupleConstrainedBy, "action": "append", "to": constraint,

@@ -51,6 +51,15 @@ func (s blockStand) stale() bool {
 	return *s.storeVersion != *s.latestIndexed
 }
 
+// neverIndexed says no pass has indexed the document whose row the stand is: the row is there,
+// as a document's first version leaves it, and stands at no version, and no release indexed any
+// version of it. An issue create's spec past the inline bound stands so until the reconciliation
+// indexes it, holding no block row and only the nodes the create wrote of it (docs'
+// CreatedSpecNodes).
+func (s blockStand) neverIndexed() bool {
+	return s.held && s.version == nil && s.latestIndexed == nil
+}
+
 // indexedAt is the row once a pass of marking rule rule at version has won the fence: standing at
 // that version on both columns, version among those indexed, and its mark cleared where the mark
 // was of rule or a lower rule. A mark of a higher rule stays, with its rule, for that rule's pass,

@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Finished issue-create requests release their cached reference reads, prepared mention scans
+  and spec text even when a pooled connection retains the request context. The rank allocator
+  inventory reads the module's sources under Bazel, refuses missing caller sources and detects
+  uncollated JSONB neighbour reads. Advisory-lock reports exclude malformed bucket bounds from
+  wait and hold arithmetic while strict bracket readings continue to refuse those bounds.
+time: 2026-12-10T19:23:07Z
+custom:
+    Issue: pr6825

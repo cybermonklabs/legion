@@ -866,7 +866,7 @@ func TestAMessageWithdrawnKeepsItsOwnerAndWakesNobody(t *testing.T) {
 		key   string
 	}{
 		{nil, "agent:recipient"},
-		{new("TEST-1"), issueOwnerPrefix + "TEST-1"},
+		{new("TEST-1"), store.IssueOwner("TEST-1").LockKey()},
 	} {
 		event.IssueKey = owner.issue
 		key, err := eventOwnerKey(event)

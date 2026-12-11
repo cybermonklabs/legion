@@ -38,8 +38,8 @@
  * SQL writes them as the release before the block index does in
  * `docs/graph_previous_release_comment_test.go`'s `commentAsThePreviousRelease` and
  * `docs/block_index_fence_test.go`'s `recordIssueEvent`, in one transaction per issue: it takes its
- * transaction id first (`select pg_current_xact_id()`, the writer invariant `events/broker.go`'s
- * `lockEventOwner` keeps), inserts the comments, moves the issue's `last_seq` on by their count,
+ * transaction id first (`select pg_current_xact_id()`, the writer invariant `store.QueueOwnerRow`
+ * keeps), inserts the comments, moves the issue's `last_seq` on by their count,
  * and inserts one `comment.created` event for each in `seq` order, with no gap from the old
  * `last_seq`, `notify` false and published at once, whose payload is `model.CommentEventPayload`'s
  * fields, `id` among them (`api/events.go` reads it). The comments name no node, as that release's
@@ -486,15 +486,17 @@ async function writeCopy(shape: CopyShape): Promise<WrittenCopy> {
     name: "plan.md",
   });
   const roles = [issue.primary_artifact_id ?? "", verification.artifact.id, plan.artifact.id];
-  // Each role document is far under the 2,000 blocks a write indexes in its own request
-  // (`deferBlockIndexBlocks`, `docs/reference_excerpts.go`), so its blocks are read here at once.
+  // The census total includes the three role documents, so count their blocks before sizing
+  // the other documents.
   const roleBlocks = (await Promise.all(roles.map((id) => getArtifactBlocks(id)))).reduce(
     (sum, blocks) => sum + blocks.length,
     0
   );
   const sizes = documentSizes(shape, roleBlocks);
-  // INFRA-3149's copy's largest, of 5,600 blocks, is above that bound, so its blocks reach the
-  // index through the block index's reconciliation, which `awaitBlockIndexDrained` waits for.
+  // A write does not index a document of more than 2,000 blocks in its own request
+  // (`deferBlockIndexBlocks`, `docs/reference_excerpts.go`). The copy of the issue with the most
+  // parts holds one, of 5,600 blocks, so its blocks reach the index through the block index's
+  // reconciliation, which `awaitBlockIndexDrained` waits for.
   const documents = await tenAtATime(sizes.length, (index) =>
     createIssueArtifact(key, {
       content: generatedDocument(index + 1, sizes[index] ?? SMALL_DOCUMENT_BLOCKS),

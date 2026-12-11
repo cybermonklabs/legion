@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // The attribution of a merged pull request to the deploy that shipped it: the first deploy of the
@@ -361,8 +362,8 @@ func listDeployCandidates(ctx context.Context, pool *store.Pool, pr unattributed
 }
 
 // attributePullRequest stores deploy as the deploy that shipped pr, once, and logs the change of
-// the pull request's delivery row (delivery_change_log), as a write of the row would, so each view
-// that reads the pull request's deploy reads it again.
+// the pull request's delivery row (delivery_change_log, through advisorystore.LogPullRequestChange),
+// as a write of the row would, so each view that reads the pull request's deploy reads it again.
 func attributePullRequest(ctx context.Context, pool *store.Pool, pr unattributedPullRequest, deploy int64) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -375,8 +376,7 @@ func attributePullRequest(ctx context.Context, pool *store.Pool, pr unattributed
 		return err
 	}
 	if tag.RowsAffected() == 1 {
-		if _, err := tx.Exec(ctx, `select delivery_change_log('pull_request', null::text, $1::text, $2::integer::text, $3::timestamptz, $3::timestamptz)`,
-			pr.repo, pr.number, pr.mergedAt); err != nil {
+		if err := advisorystore.LogPullRequestChange(ctx, tx, pr.repo, pr.number, pr.mergedAt); err != nil {
 			return err
 		}
 	}

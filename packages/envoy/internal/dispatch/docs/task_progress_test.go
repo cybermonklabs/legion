@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -61,6 +63,49 @@ func taskCount(t *testing.T, database *store.Store, key string) (done, total, ve
 		t.Fatalf("read the task count of %s: %v", key, err)
 	}
 	return done, total, version
+}
+
+// readBackSentinel is the document service with one change to its seed (SeedText): the read-back
+// the seed records (Ledger.ReadBackOf) is tree in place of the seed's own, its markdown unchanged.
+type readBackSentinel struct {
+	*Service
+	tree *pmdoc.Node
+}
+
+func (s readBackSentinel) SeedText(ctx context.Context, artifactID string, prepared PreparedSeed, actor model.Actor) (string, error) {
+	prepared.readBack.Tree = s.tree
+	return s.Service.SeedText(ctx, artifactID, prepared, actor)
+}
+
+// A seeded document records the task count its seed prepared before SeedText
+// (RecordPreparedTaskProgress), not one counted again off the read-back the seed records. That
+// read-back here holds five open tasks where the text holds one done and one open, so a count of
+// it would store 0/5.
+func TestASeededDocumentRecordsItsTaskCountAtTheFirstVersion(t *testing.T) {
+	t.Parallel()
+	f := newCreatedDocuments(t)
+	var artifactID string
+	if err := f.database.Pool.QueryRow(t.Context(), `
+		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+		values ('DOC-1', 'DOC', 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}')
+		returning id::text
+	`).Scan(&artifactID); err != nil {
+		t.Fatalf("create an empty primary document: %v", err)
+	}
+	sentinel := readBackSentinel{
+		Service: f.service,
+		tree:    mustPrepareSeed(t, "- [ ] one\n- [ ] two\n- [ ] three\n- [ ] four\n- [ ] five\n").readBack.Tree,
+	}
+	actor := model.Actor{Kind: "user", ID: "alice"}
+	if err := joinedWrite(f.service, func(ctx context.Context) error {
+		_, err := WriteDocumentText(ctx, sentinel, artifactID, "- [x] done\n- [ ] open\n", actor, nil, true, nil)
+		return err
+	}); err != nil {
+		t.Fatalf("seed the primary document: %v", err)
+	}
+	if done, total, version := taskCount(t, f.database, "DOC-1"); done != 1 || total != 2 || version != 1 {
+		t.Errorf("seed recorded %d/%d tasks at version %d, want 1/2 at version 1", done, total, version)
+	}
 }
 
 // runTaskProgress runs RunTaskProgressReconciliation until it returns or the test ends, and

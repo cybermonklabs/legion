@@ -15,8 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // parseIssueParent decodes the tri-state `parent` field of an issue PATCH. Absent →
@@ -158,9 +160,7 @@ func normalizeIssueBlockers(targets []string) ([]string, error) {
 // project's lock through it, and its id is hashtext of the project key, so a caller holding
 // several takes them in docs.ProjectsInLockOrder's order.
 func lockProjectIssueDependencies(ctx context.Context, tx pgx.Tx, project string) error {
-	if _, err := tx.Exec(ctx, `
-		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies'), hashtext($1))
-	`, project); err != nil {
+	if _, err := advisorystore.LockProjectIssueDependencies(project).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock project issue dependencies: %w", err)
 	}
 	return nil
@@ -194,9 +194,7 @@ func lockProjectIssueDependencies(ctx context.Context, tx pgx.Tx, project string
 // The key is its own name rather than lockProjectIssueDependencies' namespace with a literal
 // second key, so a project whose key happens to hash to that literal cannot collide with it.
 func lockDeploymentIssueDependencies(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, `
-		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)
-	`); err != nil {
+	if _, err := advisorystore.LockDeploymentIssueDependencies().Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock deployment issue dependencies: %w", err)
 	}
 	return nil
@@ -637,40 +635,110 @@ func assertParentLeavesNoDependencyCycle(ctx context.Context, tx pgx.Tx, child, 
 // about each target of another project here, under the locks, and this is the final check.
 // lockIssueDependencyWrite asks the same before any lock is taken, and refuses in the same words.
 func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller string, targets []string) error {
-	if slices.Contains(targets, issue) {
-		return errorf(apicode.BlockedByInput, "%s cannot be blocked by itself", issue)
+	if err := checkBlockedBy(ctx, tx, issue, project, caller, targets); err != nil {
+		return err
+	}
+	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		queueBlockedBy(b, issue, targets)
+		return nil
+	})
+}
+
+func checkBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller string, targets []string) error {
+	if err := refuseSelfBlocker(issue, targets); err != nil {
+		return err
 	}
 	for _, target := range targets {
 		targetProject, targetPrivate, err := issueProject(ctx, tx, target)
 		if err != nil {
 			return err
 		}
-		if targetProject == "" {
-			return blockedByNotFound(target)
-		}
-		if targetProject != project && caller != "" &&
-			!access.CredentialCovers(access.Credential{Listed: []string{caller}}, targetProject, targetPrivate) {
-			return blockedByNotFound(target)
+		if err := checkBlockerTarget(project, caller, dependencyKey{key: target, project: targetProject, private: targetPrivate}); err != nil {
+			return err
 		}
 	}
+	return checkBlockerCycle(ctx, tx, issue, targets)
+}
+
+func refuseSelfBlocker(issue string, targets []string) error {
+	if slices.Contains(targets, issue) {
+		return errorf(apicode.BlockedByInput, "%s cannot be blocked by itself", issue)
+	}
+	return nil
+}
+
+func checkBlockerTarget(project, caller string, target dependencyKey) error {
+	if target.project == "" {
+		return blockedByNotFound(target.key)
+	}
+	if target.project != project && caller != "" &&
+		!access.CredentialCovers(access.Credential{Listed: []string{caller}}, target.project, target.private) {
+		return blockedByNotFound(target.key)
+	}
+	return nil
+}
+
+func checkBlockerCycle(ctx context.Context, tx pgx.Tx, issue string, targets []string) error {
 	from := make([]waitNode, len(targets))
 	for index, target := range targets {
 		from[index] = waitNode{key: target, done: true}
 	}
-	if err := assertNoWaitPath(ctx, tx, from, waitNode{key: issue}); err != nil {
+	return assertNoWaitPath(ctx, tx, from, waitNode{key: issue})
+}
+
+// createBlockerTargets records which blocked_by keys passed the stored-target check
+// under dependency locks, before a create's project owner lock. Its refusal stays
+// after the insert and the now-known issue's self-blocker check.
+type createBlockerTargets struct {
+	resolved map[string]struct{}
+	err      error
+}
+
+func readCreateBlockerTargets(ctx context.Context, tx pgx.Tx, project, caller string, targets []string) createBlockerTargets {
+	named, err := readDependencyKeys(ctx, tx, targets)
+	read := createBlockerTargets{err: err}
+	if err != nil || len(named) == 0 {
+		return read
+	}
+	read.resolved = make(map[string]struct{}, len(named))
+	for _, target := range named {
+		if read.err = checkBlockerTarget(project, caller, target); read.err != nil {
+			return read
+		}
+		read.resolved[target.key] = struct{}{}
+	}
+	return read
+}
+
+func (read createBlockerTargets) check(ctx context.Context, tx pgx.Tx, issue string, targets []string) error {
+	if err := refuseSelfBlocker(issue, targets); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `delete from issue_links where issue_key = $1 and kind = 'blocked_by'`, issue); err != nil {
-		return err
+	if read.err != nil {
+		return read.err
 	}
+	return checkBlockerCycle(ctx, tx, issue, targets)
+}
+
+func (read createBlockerTargets) references(ordered []string) model.ReferenceChanges {
+	var changes model.ReferenceChanges
+	for _, key := range ordered {
+		if _, resolved := read.resolved[key]; resolved {
+			changes.Targets = append(changes.Targets, model.ChangedReference{Kind: "issue", ID: key})
+		}
+	}
+	return changes
+}
+
+func queueBlockedBy(b *store.WriteBatch, issue string, targets []string) {
+	b.Queue("", `delete from issue_links where issue_key = $1 and kind = 'blocked_by'`, issue)
 	if len(targets) == 0 {
-		return nil
+		return
 	}
-	_, err := tx.Exec(ctx, `
+	b.Queue("", `
 		insert into issue_links (issue_key, kind, target_key)
 		select $1, 'blocked_by', target_key from unnest($2::text[]) as target_key
 	`, issue, targets)
-	return err
 }
 
 // assertNoWaitPath refuses a wait whose head reaches its tail, stopping at parentDepthCap.

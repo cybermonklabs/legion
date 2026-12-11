@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const deployColumns = `id, repo, program, commit_sha, deployed_at, source, run_id, run_attempt, url, recorded_at, recorded_by,
@@ -73,9 +74,10 @@ func (e *DeployNotNewest) Error() string {
 }
 
 // lockDeployProgram takes, for the rest of tx, the lock that orders the deploy writes of one
-// program of repo. Two programs of one repository record their deploys side by side.
+// program of repo (advisorystore.DeployProgram). Two programs of one repository record their
+// deploys side by side.
 func lockDeployProgram(ctx context.Context, tx pgx.Tx, repo, program string) error {
-	_, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('deploy:' || $1 || ':' || $2, 0))`, repo, program)
+	_, err := advisorystore.LockDeployProgram(repo, program).Exec(ctx, tx)
 	return err
 }
 

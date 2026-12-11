@@ -414,6 +414,7 @@ func (s *server) readV2Body(decoder *v2Decoder, handler http.HandlerFunc) http.H
 			s.writeV2DecodeError(w, r, err)
 			return
 		}
+		noteRankWrite(decoded, v2BodyArm(decoded))
 		handler(w, decoded)
 	}
 }

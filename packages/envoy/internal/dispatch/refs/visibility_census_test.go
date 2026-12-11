@@ -183,8 +183,7 @@ var readsWithoutAViewer = map[string]string{
 		"to decide which keep their changed version across another renderer version's spelling",
 	"BlockRefKinds": serverWork + " - a version write's block index reads the names of the block[] attributes the " +
 		"store's type nodes declare, which only a migration writes, to bind them as a parameter of its own read of the store's tuples",
-	"BlockTargets": serverWork + " - the write of a document checks the block pointers it holds against the blocks they name",
-	"BlockTextAt":  nodeDetail,
+	"BlockTextAt": nodeDetail,
 	"CommentsNamingNoNode": serverWork + " - the block-index tick's write of the comments the events after its cursor name " +
 		"reads, under those comments' owner locks, which of their rows name no node",
 	"CountedChanges":       serverWork + " - a write records what its own text cites, as the addresses that text already spells",
@@ -238,6 +237,7 @@ var readsWithoutAViewer = map[string]string{
 	"PinnedParent": nodeDetail + " - the lens read names the lenses on a document, a block of one, a block of a comment or a part of an ask " +
 		"it read through Node by the address a lens names that node at, its own pinned to a version of its document or a revision of its item",
 	"PlanBlocks":        serverWork + " - a version write's read phase plans its block index against what the store holds of the document",
+	"PlanCreatedBlocks": serverWork + " - an issue create's read phase plans its spec's requirement, check and plan task nodes against what the store holds of the document",
 	"PlanDecisionNodes": serverWork + " - a deferred version write's read phase plans its typed-node pass against what the store holds of the document",
 	"PlanItemIfOwed":    serverWork + " - a write's read phase plans the index an item it writes beside is owed",
 	"PlanOpenedAskTies": serverWork + " - a settlement's read phase plans the ties of the ask blocks it opened against the document's block index",
@@ -250,10 +250,11 @@ var readsWithoutAViewer = map[string]string{
 	"ReadItemIndex":      serverWork + " - a write's read phase reads the item's block index it plans against",
 	"ReadQuestionMapRevisions": noNode + " - the kept revision of each question-map key a sealed validator holds, which a read " +
 		"of the map for its reader put there",
-	"RecordExcerpts":   serverWork,
-	"RemovedBlockNode": nodeDetail,
-	"ScopeSources":     serverWork,
-	"SourceText":       serverWork,
+	"RecordExcerpts":      serverWork,
+	"RemovedBlockNode":    nodeDetail,
+	"ResolveBlockTargets": serverWork + " - the write of a document checks the block pointers it holds against the blocks they name",
+	"ScopeSources":        serverWork,
+	"SourceText":          serverWork,
 	"StaleLensesOn": serverWork + " - a document's removal reads the stale lenses on the removed document to take each " +
 		"gone with all that stands beneath it, those its caller may not see included",
 	"StillOwed": serverWork + " - a drain's read phase checks the queue row it listed is still owed under the source's owner lock",
@@ -614,6 +615,26 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 	family("NewReaderInScope", func(recorder *recordingQueryer, record recordCall) {
 		record("NewReaderInScope", "NewReaderInScope's resolution of a short comment id", func() error {
 			NewReaderInScope(ctx, recorder, who, "comment", "00000000-0000-4000-8000-000000000002", text.NewOrigins("https://dispatch.example"), nil).Mentions(shortComment)
+			return nil
+		})
+	})
+	// ReadReferences reads what a create's texts and block pointers name before its project
+	// owner lock, for the create's writer: the short comment id the readers above resolve
+	// through its Reader's prefix read, the issue a full address names and the document a
+	// block pointer is of through the counted-target reads, the block itself through the
+	// block-target read, and the parent's ancestors through IssueAncestors. Its one pointer is
+	// the block reference the linked document holds (seedBlockLink), read against that document.
+	family("ReadReferences", func(recorder *recordingQueryer, record recordCall) {
+		record("ReadReferences", "ReadReferences of a text, a block pointer and a parent", func() error {
+			origins := text.NewOrigins("https://dispatch.example")
+			const blockRef = "dispatch://LINK/artifact/links-md#b-target"
+			pointer, ok := text.ParseRef(blockRef, origins)
+			if !ok {
+				return fmt.Errorf("%s parses as no reference, so the read reaches no block target", blockRef)
+			}
+			body := shortComment + " It is on dispatch://CORE-1."
+			texts := []ReferenceText{{Text: body, Mentions: text.PrepareMentions(body, origins)}}
+			ReadReferences(ctx, recorder, who, origins, texts, nil, []text.Ref{pointer}, linked, "CORE-1")
 			return nil
 		})
 	})

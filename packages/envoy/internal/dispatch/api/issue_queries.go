@@ -662,7 +662,7 @@ const issueAdvancesColumnsUnread = `'{}'::text[], 0::bigint, '{}'::text[]`
 //
 // Both lists come back in the byte order of the id, whatever the database's collation, which is
 // the order advancesScan merges them in with Go's own comparison of the strings. The `collate
-// "C"` names that order, as prioritystore's rankKey does for the rank: to_id is plain `text`, and
+// "C"` names that order, as rankorder.PriorityRankKey does for the rank: to_id is plain `text`, and
 // left to the default collation an order that weighs punctuation last (glibc's en_US, which a
 // deployment's database was created with) answers `cicd` before `ci-fixes` where Go puts
 // `ci-fixes` first, and the merge then lists an id the issue holds both ways twice.
@@ -2012,6 +2012,21 @@ func issueOpenAsksOf(asks []model.Ask, replies map[string]model.AskLastReply, re
 func (s *server) loadIssue(ctx context.Context, q queryer, key string) (model.Issue, error) {
 	issue, _, err := s.loadIssueWithProgress(ctx, q, key)
 	return issue, err
+}
+
+// queueLoadIssue reads the same issue and links as loadIssue. Neither read needs the other
+// statement's result, and a write can queue both after it writes the rows they read.
+func queueLoadIssue(ctx context.Context, b *store.WriteBatch, key string, issue *model.Issue) {
+	b.Queue("", issueRowStatementAt(ctx), key).QueryRow(func(row pgx.Row) error {
+		var err error
+		*issue, _, err = scanIssueRow(row)
+		return err
+	})
+	b.Queue("", issueExternalLinksStatement, key).Query(func(rows pgx.Rows) error {
+		var err error
+		issue.ExternalLinks, err = scanExternalLinks(rows)
+		return err
+	})
 }
 
 // loadIssues reads every issue of keys, which names each key once, as loadIssue reads one, in one

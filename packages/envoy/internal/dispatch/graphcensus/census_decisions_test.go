@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -329,6 +330,50 @@ func requireKeyedTupleReads(t *testing.T, keys *explaintest.IndexKeys, what stri
 	return keyed
 }
 
+// edgeReadIDKeys finds an index equality to another row's column, without depending on the
+// aliases PostgreSQL gives either row. A kind alone bounds neither a node's history nor its links.
+var edgeReadIDKeys = regexp.MustCompile(`\b(from_id|from_node|node_address|to_id)\s*=\s*[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*\b`)
+
+// requireKeyedEdgeReads holds every graph_tuples and block_refs read to an index probe of a
+// node or a link's target. Bitmap index scans carry their heap scan's relation in ScanReads.
+func requireKeyedEdgeReads(t testing.TB, keys *explaintest.IndexKeys, what string, plan json.RawMessage) {
+	t.Helper()
+	tuples := false
+	for _, read := range explaintest.ScanReads(t, plan) {
+		if read.Relation != "graph_tuples" && read.Relation != "block_refs" {
+			continue
+		}
+		tuples = tuples || read.Relation == "graph_tuples"
+		scan := read.Node
+		if scan.Type == "Bitmap Heap Scan" {
+			continue // Each scan of the bitmap's indexes is checked below.
+		}
+		if scan.Index == "" {
+			t.Errorf("%s reads %s without an index: %s", what, scan, plan)
+			continue
+		}
+		first := keys.FirstKey(t, scan.Index)
+		bounded := false
+		for _, equality := range edgeReadIDKeys.FindAllStringSubmatch(scan.IndexCond, -1) {
+			switch read.Relation {
+			case "graph_tuples":
+				bounded = bounded || equality[1] == "from_id" && explaintest.CondNamesFirstKey(scan.IndexCond, "from_kind")
+			case "block_refs":
+				bounded = bounded || equality[1] == "from_node" ||
+					equality[1] == "node_address" && explaintest.CondNamesFirstKey(scan.IndexCond, "node_kind") ||
+					equality[1] == "to_id" && explaintest.CondNamesFirstKey(scan.IndexCond, "to_kind")
+			}
+		}
+		if !explaintest.CondNamesFirstKey(scan.IndexCond, first) || !bounded {
+			t.Errorf("%s reads %s under %q, want its leading key %s and an equality on the node id or link target in the index condition: %s",
+				what, scan, scan.IndexCond, first, plan)
+		}
+	}
+	if !tuples {
+		t.Errorf("%s reads no graph_tuples: %s", what, plan)
+	}
+}
+
 // The census reads the store's log, its largest table, once per run for who wrote or answered a
 // decision, a reading or an ask (readStoredAuthors), and never whole. That one read's plan reads
 // graph_tuples through keyed index scans alone, its history probes stating graph_tuples_as_of_in's
@@ -340,10 +385,12 @@ func requireKeyedTupleReads(t *testing.T, keys *explaintest.IndexKeys, what stri
 // holds (currentOutOfNodes, statedOutOfNodes) through graph_tuples_current alone, an index of the
 // store's set, in three keyed scans: the walk's first node of each kind, the walk's next node past
 // each one, and the probe of each node's tuples of those kinds. graph_edges' answer of each tie the
-// census holds it to (graphEdgesOut) is read node by node, so the view's tuple arm reads
-// graph_tuples through one scan keyed by the node's kind and its id: a plan that keys the kind
-// alone reads every tuple of that kind, and reads them again for each node. The census holds the
-// view's answer of each tie it answers, each by name.
+// census holds it to (graphEdgesOut) is read node by node. Each graph_tuples scan must key the
+// source kind and id, whether it reads that node directly or probes a link's current relation.
+// Each block_refs scan must key the source node or the target of the relation being checked.
+// A kind-only scan or an id tested only as a filter reads unrelated rows for each node. The
+// separate document-link arm may add probes, so the number of plan nodes is not the bound.
+// The census holds the view's answer of each tie it answers, each by name.
 func TestTheCensusReadsTheStoresLogThroughItsIndexes(t *testing.T) {
 	database := storetest.Open(t)
 	keys := explaintest.NewIndexKeys(database.Pool)
@@ -385,22 +432,34 @@ func TestTheCensusReadsTheStoresLogThroughItsIndexes(t *testing.T) {
 		}
 		edges = append(edges, held.name)
 		plan := planWithoutSeqScans(t, database, held.rows)
-		if keyed := requireKeyedTupleReads(t, keys, "graph_edges' "+held.name, plan); keyed != 1 {
-			t.Errorf("graph_edges' %s reads graph_tuples through %d keyed scan(s), want 1: the probe of each node's tuples",
-				held.name, keyed)
-		}
-		for _, scan := range explaintest.IndexScans(t, plan) {
-			if strings.HasPrefix(scan.Index, "graph_tuples") && !strings.Contains(scan.Cond, "from_id = n.id") {
-				t.Errorf("graph_edges' %s reads %s under the condition %q, want it keyed by each node's id: %s",
-					held.name, scan, scan.Cond, plan)
-			}
-		}
+		requireKeyedEdgeReads(t, keys, "graph_edges' "+held.name, plan)
 	}
 	for _, tie := range []string{refs.TupleShaped, refs.TupleFromAsk, graphstore.TupleDecidedBy,
 		graphstore.TupleFollowedBy, "ask_parent", "ask_anchor"} {
 		if !slices.Contains(edges, tie+edgeSuffix) {
 			t.Errorf("the census holds graph_edges' answer of %v, and not of %s, a tie graph_edges answers", edges, tie)
 		}
+	}
+	for _, control := range []struct{ name, statement string }{
+		{"kind-only tuple read", `
+			select n.id from graph_nodes n
+			cross join lateral (
+				select t.seq from graph_tuples t where t.from_kind = n.kind offset 0
+			) history where n.kind = 'ask'`},
+		{"kind-only block_refs read", `
+			select n.id from graph_nodes n
+			cross join lateral (
+				select t.seq from graph_tuples t where t.from_kind = n.kind and t.from_id = n.id offset 0
+			) history
+			cross join lateral (
+				select r.to_id from block_refs r where r.node_kind = n.kind offset 0
+			) links where n.kind = 'block'`},
+	} {
+		plan := planWithoutSeqScans(t, database, control.statement)
+		explaintest.RequireControlFails(t, "the census's graph_edges reads", control.name,
+			"a kind-only read from a probe of one node or link", plan, func(check testing.TB) {
+				requireKeyedEdgeReads(check, keys, control.name, plan)
+			})
 	}
 }
 

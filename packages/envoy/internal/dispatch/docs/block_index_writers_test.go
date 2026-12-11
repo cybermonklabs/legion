@@ -47,6 +47,7 @@ func deferredList(items int) string {
 // event, and then what the node write and the block index stated, appended under that event.
 func writeDocumentThroughTheRequestPath(t *testing.T, service *Service, database *store.Store, slug, markdown string) string {
 	t.Helper()
+	prepared := mustPrepareSeed(t, markdown)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -76,7 +77,7 @@ func writeDocumentThroughTheRequestPath(t *testing.T, service *Service, database
 	}
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
-	stored, err := service.SeedText(joined, artifactID, markdown, alice)
+	stored, err := service.SeedText(joined, artifactID, prepared, alice)
 	if err != nil {
 		t.Fatalf("seed %s: %v", slug, err)
 	}
@@ -608,15 +609,14 @@ var indexPasses = map[string]string{
 	// The boot step's backfill of the asks and their followers written before this release.
 	"graphcensus/backfill_asks.go#writeAskBatch":         "each pre-store asks row's own content",
 	"graphcensus/backfill_asks.go#writeAskFollowerBatch": "each pre-store ask_followers row's own content",
-	// A settlement states right after each event it appends what waited for it: its version's
-	// block index after the artifact.version, and each ask it opened, its node and its follow,
-	// after that ask's ask.opened, with those asks' ties and the answer states it wrote
-	// (graphstore.QueueCaused, causedByEvent).
-	"docs/settlement.go#appendEvents": "the facts the settlement's index pass, its asks' nodes, ties and follows and its answer states stated and the events it appended after them",
+	// A settlement or create states the held facts right after the event that causes them:
+	// a settlement's version index after artifact.version, and each new ask's node, follow
+	// and ties after its ask.opened, with any answer states the settlement wrote.
+	"docs/settlement.go#appendCausedEvents": "the facts held for each event by the settlement's index and ask pass or the create's ask opening",
 	// The node of every ask and message a request or a settlement creates, before its row, in the
 	// project or between the parties it belongs to, and caused by the event the create appends.
 	"api/reviews.go#openApprovalAsk":             "the approval request the request opens and the ask.opened it appended",
-	"docs/ask_blocks.go#createAskBlock":          "the ask block the settlement opens and the document that holds it",
+	"docs/ask_blocks.go#createMintedAskBlock":    "the ask block the settlement or issue create opens and the document that holds it",
 	"docs/new_document.go#QueueNewArtifact":      "the document the write creates, the node the store holds at its address, and the event its caller appends",
 	"api/messages.go#createStoredMessage":        "the message the request stores and the event it appended",
 	"api/message_delivery.go#insertSessionReply": "the session's reply the request stores and the event it appended",
@@ -710,6 +710,10 @@ var indexPasses = map[string]string{
 	"api/issue_create.go#createIssueFrom":           "the facts the spec's index pass stated, the issue the request creates and the issue's own event",
 	"cmd/dispatch-seed/write_docs.go#writeDocument": "the facts the seeded version's index pass stated and the seed's own plan",
 	"docs/block_index.go#indexStoredVersion":        "the facts the version's index pass stated, for the tick's pass over an owed document and the decisions step's restore, and the event that recorded the version",
+	// The pass of a create past the inline bound over its spec's requirements, checks and plan
+	// tasks, whose blocks its index leaves to the reconciliation, appended under issue.created
+	// (QueueCausedStart).
+	"docs/reference_excerpts.go#QueueCausedStart": "the facts the created spec's requirement, check and plan-task pass stated and the issue's own event",
 	// The seed's comments: their nodes, their author's person node and each comment's
 	// authored_by tuple, all drawn from the plan before any row is written (commentStoreWrite).
 	"cmd/dispatch-seed/write_items.go#writeComments": "the seed's own plan",
@@ -720,7 +724,7 @@ var indexPasses = map[string]string{
 	"cmd/dispatch-seed/write_items.go#writeMessages": "the seed's own plan",
 	// The seed's asks: the session node of each follower the batch copies, drawn from the plan.
 	"cmd/dispatch-seed/write_items.go#writeFollowerNodes": "the seed's own plan",
-	"docs/block_index.go#stampVersionEvent":               "the event that recorded the version",
+	"docs/block_index.go#stampVersionEvent":               "the settlement or version event supplying the feed position",
 	// The backfill of the rows written before the store existed. Each pass reads the rows of
 	// its own kind and nothing else: a row's own content - its time, its author, the
 	// document it is in, its own source_seq - is what it writes into the store, and the

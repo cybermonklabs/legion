@@ -1,0 +1,30 @@
+kind: Changed
+body: |-
+  Dispatch prepares a new issue's spec before opening its transaction. It holds the project's
+  owner lock through commit for the issue number, work that needs the issue's key, and the
+  inserts. The spec's parsing, rendering, first update encoding, task counting, mention
+  scan, and its blocks' hashes and excerpt cuts no longer hold that lock; each mentioned
+  target's excerpt is still cut under it. The inline index skips
+  six stored-state reads only for the artifact UUID minted in that transaction, while
+  preserving earlier queued index plans and the address-keyed block-parent read.
+  Mention resolution still runs under the existing locks. A create under a parent checks the parent's priority chain,
+  its architect, the depth cap and the spec writer before it takes that lock, and reads the
+  project's controller row under it only to make an issue P0. Its advice is read before the
+  lock too, and the work that stays under it goes to Postgres in fewer round trips. A create
+  into a project that does not exist answers a spec-text refusal (a parse, an ask block,
+  a document limit, a CI check's text or the item cap) before the 404 for an unscoped caller.
+  Under a parent of another project, that caller can also receive the parent's inherited-P0,
+  depth-cap or spec-writer refusal first. A scoped caller's project visibility read answers 404 first.
+
+  Issue boards and the priority list share one rank allocator. The advisory lock registry
+  times both rank locks and each kind of owner lock. The rank lock is the last new advisory
+  lock taken by the rank write's statements; a deferred trigger may take priority-members
+  at COMMIT, which no writer holds while waiting for rank. A create takes its board's rank lock after updating the
+  issue number and before locking or inserting issue rows. A board PATCH takes the issue owner
+  locks before the rank lock, leaving any named neighbour or proposed parent with no row out
+  of those locks. A priority PATCH that names a rank takes the rank lock before locking or
+  updating the priority row. The access log records `rank_write` as `board` or `priority`
+  when a PATCH body names a non-null rank that Dispatch reads.
+time: 2026-12-02T11:19:17Z
+custom:
+    Issue: pr6825

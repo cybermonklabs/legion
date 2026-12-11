@@ -209,9 +209,9 @@ func repairInsertionPlans(t *testing.T, conn *pgx.Conn) {
 		return "array[" + strings.Join(parts, ", ") + "]::text[]"
 	}
 	version := 3
-	parameters := []string{"text", "text", "text[]", "text[]", "timestamptz"}
-	literals := []string{quote("artifact"), quote(source), array(kinds), array(ids), quote(at.Format(time.RFC3339Nano)) + "::timestamptz"}
-	args := []any{"artifact", source, kinds, ids, &at}
+	parameters := []string{"text", "text", "text[]", "text[]", "timestamptz", "bigint"}
+	literals := []string{quote("artifact"), quote(source), array(kinds), array(ids), quote(at.Format(time.RFC3339Nano)) + "::timestamptz", "null::bigint"}
+	args := []any{"artifact", source, kinds, ids, &at, ownStampArg(0)}
 	for _, ready := range []bool{false, true} {
 		insertion := repairInsertion{statement: insertReferencesStatement, ready: ready, types: parameters, literals: literals, args: args}
 		if ready {

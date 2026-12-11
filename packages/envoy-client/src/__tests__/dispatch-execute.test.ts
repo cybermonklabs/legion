@@ -20691,7 +20691,7 @@ describe("executeDispatchTool", () => {
           route: null,
           open_asks: [],
           children: [],
-          last_seq: 8,
+          last_seq: 10,
         });
       }
       if (target.pathname === "/api/v1/issues/DSP-42/events") {
@@ -20764,6 +20764,14 @@ describe("executeDispatchTool", () => {
               diff_truncated: false,
             },
           },
+          {
+            seq: 10,
+            type: "artifact.references_indexed",
+            actor: { kind: "system", id: "document-settlement" },
+            created_at: "2026-09-09T00:10:00Z",
+            payload: { artifact_id: "artifact-1" },
+            notify: false,
+          },
         ]);
       }
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -20792,6 +20800,7 @@ describe("executeDispatchTool", () => {
         "- #7 comment.anchor_refreshed · user sami · 2026-09-09T00:07:00Z · Anchor moved after the document edit.",
         `- #8 ask.anchor_refreshed · user sami · 2026-09-09T00:08:00Z · ${reopenQuestion}`,
         "- #9 artifact.human_edited · user person@example.com · 2026-09-09T00:09:00Z · spec.md v4 to v7, edited by person@example.com",
+        "- #10 artifact.references_indexed · system document-settlement · 2026-09-09T00:10:00Z",
       ].join("\n"),
       details: { issue: "DSP-42" },
     });

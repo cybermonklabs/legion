@@ -322,6 +322,21 @@ func HoldsTypedBlocks(blocks []model.ArtifactBlock) bool {
 	return false
 }
 
+// TupleServes is the pointer a check or a plan task holds at each requirement it serves: its
+// `serves` attribute's name (pmdoc/schema/blocks.json), which is the kind of its tuple and of its
+// block_refs row.
+const TupleServes = "serves"
+
+// createdBlockTypes are the block types, beside the typed-node pass's, whose nodes an issue create
+// past the inline bound writes in its own transaction (PlanCreatedBlocks): a requirement, a check
+// and a plan task. Each is a node of the supertag block (TypedFacts.supertag), as the block index
+// writes it.
+var createdBlockTypes = []string{"requirement", "check", "plan_task"}
+
+// CreatedBlockType reports whether a block of type typ is one whose node an issue create writes
+// (createdBlockTypes).
+func CreatedBlockType(typ string) bool { return slices.Contains(createdBlockTypes, typ) }
+
 // DecisionWords is a decision's own words, the text its text sum covers: decision, a decision
 // block node, rendered alone with the readings it closes with left out
 // (pmdoc.TypedContent). A reading never changes the decision it reads, so the decision's words,
@@ -421,6 +436,10 @@ func namedAskRows(ctx context.Context, q store.Queryer, artifactID string, block
 	if len(blocks) == 0 {
 		return nil, nil
 	}
+	if _, pending := pendingArtifactAddress(ctx, artifactID); pending {
+		// Only the ledger's queued opening can name an ask of this new document.
+		return nil, nil
+	}
 	ids := make([]string, 0, len(blocks))
 	for id := range blocks {
 		ids = append(ids, id)
@@ -483,11 +502,19 @@ type DecisionIndexing struct {
 // transaction. The block-index reconciliation indexes the document later with the same facts, and
 // its pairs hold these same ties, so it moves none of them
 // (TestTheReconcilerMovesNoRowTheTypedPassWrote). Bare facts, of a version holding no typed block,
-// state the nodes it no longer holds as one and drop the rows of those kinds the index holds.
+// state the nodes it no longer holds as one and drop the rows of those kinds the index holds. Over
+// a document no pass has indexed - an issue create's spec above the bound, whose first index is
+// owed, which a whole-text upload past the bound replaces before that index (docs'
+// WriteDocumentText; an edit indexes its own version, whatever its size) - it also states gone
+// each node of the supertag block the store places in the document that the version no longer
+// holds, with the pointers at it (unindexedNodesLacking, retractGonePointers): no block row names
+// those nodes, so the upload's commit states them gone, which the reconciliation's first indexing
+// of the latest version (PlanBlocks, through unindexedNodesLacking too) would state only later.
 func PlanDecisionNodes(ctx context.Context, q store.Queryer, index BlockIndex, artifactID string, version int, versionAt time.Time, facts TypedFacts, beside graphstore.Uncaused) (DecisionIndexing, error) {
 	plan := DecisionIndexing{artifactID: artifactID, version: version, held: index}
 	var nodes []graphstore.Node
 	var tuples []graphstore.Tuple
+	var versionBlocks []model.ArtifactBlock
 	switch {
 	case facts.read:
 		document := facts.document
@@ -509,16 +536,36 @@ func PlanDecisionNodes(ctx context.Context, q store.Queryer, index BlockIndex, a
 			return DecisionIndexing{}, err
 		}
 		authors, values := facts.typedValues(versionAt)
-		nodes, tuples = slices.Concat(nodes, unheld, authors), values
+		nodes, tuples, versionBlocks = slices.Concat(nodes, unheld, authors), values, facts.nodes
 	case facts.bare:
 		blocks, _, _ := uniqueBlocks(facts.unread)
 		unheld, err := unheldTypedNodes(ctx, q, artifactID, facts.document, versionAt, blocks, nil)
 		if err != nil {
 			return DecisionIndexing{}, err
 		}
-		nodes = unheld
+		nodes, versionBlocks = unheld, blocks
+	}
+	var retracted []graphstore.UncausedTuple
+	if (facts.read || facts.bare) && len(index.blocks) == 0 && index.stand.neverIndexed() {
+		document := facts.document
+		lacking, err := unindexedNodesLacking(ctx, q, document.RefKey, []string{BlockSupertag}, versionBlocks)
+		if err != nil {
+			return DecisionIndexing{}, err
+		}
+		addresses := make([]string, 0, len(lacking))
+		for _, id := range lacking {
+			address := blockNodeAddress(document.RefKey, id)
+			addresses = append(addresses, address)
+			// As unheldTypedNodes states what the store placed here and the version no longer
+			// holds, it marks none of them changed.
+			nodes = append(nodes, blockNode(address, document, versionAt, graphstore.StateGone, BlockSupertag, false))
+		}
+		if retracted, err = retractGonePointers(ctx, q, addresses, versionAt, document.Writer); err != nil {
+			return DecisionIndexing{}, err
+		}
 	}
 	plan.stated = graphstore.PlanUncaused(append(nodes, unwritten(beside.Nodes, nodes)...), tuples)
+	plan.stated.Tuples = append(plan.stated.Tuples, retracted...)
 	if facts.read || facts.bare {
 		if err := plan.planTies(ctx, q, index, facts, versionAt); err != nil {
 			return DecisionIndexing{}, err
@@ -526,6 +573,50 @@ func PlanDecisionNodes(ctx context.Context, q store.Queryer, index BlockIndex, a
 	}
 	plan.stated.Tuples = append(plan.stated.Tuples, beside.Tuples...)
 	return plan, nil
+}
+
+// unindexedNodesLacking is the block id of each node the store places in document refKey - one
+// whose current part_of is the document's own node - at any state but gone and of one of
+// supertags, that blocks, a version's blocks, do not hold, in id order. Only a pass over a
+// document no pass has indexed asks it (PlanBlocks' first indexing, PlanDecisionNodes over an
+// empty index): there such nodes are the ones an issue create wrote of its spec (docs'
+// CreatedSpecNodes: its typed pass's decisions and readings, PlanCreatedBlocks' requirements,
+// checks and plan tasks), a decision or a reading among them that a deferred version since
+// restated as a node of the supertag block, keeping its part_of, where it holds the block under
+// another type (unheldTypedNodes). No block row names them, so no deleted block names them when a
+// later version drops one. A node the create placed in a block of the document, not in the
+// document itself, is not read.
+func unindexedNodesLacking(ctx context.Context, q store.Queryer, refKey string, supertags []string, blocks []model.ArtifactBlock) ([]string, error) {
+	rows, err := q.Query(ctx, `
+		select part.from_id from (`+graphstore.CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
+		`t.to_kind = 'artifact' and t.to_id = $1 and t.kind = '`+graphstore.TuplePartOf+`'`)+`) part
+		join graph_nodes g on g.kind = $2 and g.id = part.from_id and g.state <> $3 and g.supertag = any($4::text[])
+		where part.asserted and part.from_kind = $2
+	`, refKey, BlockNodeKind, graphstore.StateGone, supertags)
+	if err != nil {
+		return nil, fmt.Errorf("read the nodes the store places in %s: %w", refKey, err)
+	}
+	present := make(map[string]struct{}, len(blocks))
+	for _, block := range blocks {
+		present[blockNodeAddress(refKey, block.ID)] = struct{}{}
+	}
+	var lacking []string
+	for rows.Next() {
+		var address string
+		if err := rows.Scan(&address); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("scan a node the store places in %s: %w", refKey, err)
+		}
+		if _, holds := present[address]; !holds && strings.HasPrefix(address, refKey+"#") {
+			lacking = append(lacking, strings.TrimPrefix(address, refKey+"#"))
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the nodes the store places in %s: %w", refKey, err)
+	}
+	slices.Sort(lacking)
+	return lacking, nil
 }
 
 // planTies plans the pass's own share of a block index (DecisionIndexing.blocks): the parents of
@@ -547,7 +638,15 @@ func (d *DecisionIndexing) planTies(ctx context.Context, q store.Queryer, index 
 	for _, id := range facts.typed {
 		only[id] = struct{}{}
 	}
-	parents, placed, err := d.blocks.planBlockParents(ctx, q, index, facts.nodes, facts.fits, facts.askParents, only, writer)
+	return d.planShare(ctx, q, index, facts.nodes, facts.fits, facts.askParents, only, writer)
+}
+
+// planShare plans the parents and the tie rows of the pass's own share of a block index, once
+// d.blocks is set: the part_of of nodes held to only (planBlockParents), then the reconcile of the
+// rows of d.blocks' pairs within its scope (planBlockRefs), with what each states appended to the
+// pass's facts, and what the index holds once the share is written (heldAfter).
+func (d *DecisionIndexing) planShare(ctx context.Context, q store.Queryer, index BlockIndex, nodes []model.ArtifactBlock, fits []bool, askParents map[string]string, only map[string]struct{}, writer model.Actor) error {
+	parents, placed, err := d.blocks.planBlockParents(ctx, q, index, nodes, fits, askParents, only, writer)
 	if err != nil {
 		return err
 	}
@@ -557,19 +656,80 @@ func (d *DecisionIndexing) planTies(ctx context.Context, q store.Queryer, index 
 		return err
 	}
 	d.stated.Tuples = append(d.stated.Tuples, links...)
-	// The parents' projection names the node of each row it places, which the index then holds.
+	d.held = d.blocks.heldAfter(index, held, placed)
+	return nil
+}
+
+// heldAfter is what the document's block index holds once this share of an index is written,
+// over index, what it held before: the links planBlockRefs left (links), where planBlockParents
+// placed each block (placed), and each row the parents' projection places naming its node.
+func (b BlockIndexing) heldAfter(index BlockIndex, links []indexedLink, placed map[string]blockFarEnd) BlockIndex {
 	blocks := index.blocks
-	if len(d.blocks.placedIDs) > 0 {
+	if len(b.placedIDs) > 0 {
 		blocks = maps.Clone(index.blocks)
-		for _, id := range d.blocks.placedIDs {
+		for _, id := range b.placedIDs {
 			if row, stored := blocks[id]; stored {
-				row.node = blockNodeAddress(d.blocks.refKey, id)
+				row.node = blockNodeAddress(b.refKey, id)
 				blocks[id] = row
 			}
 		}
 	}
-	d.held = BlockIndex{blocks: blocks, respellable: index.respellable, links: held, stand: index.stand, placed: placed}
-	return nil
+	return BlockIndex{blocks: blocks, respellable: index.respellable, links: links, stand: index.stand, placed: placed}
+}
+
+// PlanCreatedBlocks plans, for the first version of a spec an issue create writes past the inline
+// bound, whose blocks it leaves to the reconciliation (docs' CreatedSpecNodes), the node of each
+// requirement, check and plan task the version holds
+// (createdBlockTypes), its part_of and each serves it holds with that tie's block_refs row, in the
+// read phase of the create, which holds the project's owner lock: index is what the document's
+// block index holds, the Held of the transaction's typed-node pass (PlanDecisionNodes) or one
+// ReadBlockIndex read, record is what the version's row says of the pass (IndexedVersion), and
+// blocks and pointers are the version's rendered blocks and its `block[]` values, as the block
+// index takes them. Queue writes the plan in the create's write phase.
+//
+// It writes each of them with the block index's own code, as PlanBlocks writes them for the
+// version: the node blockNode states, of the supertag block and marked changed, as a block whose
+// row a first version writes is; the part_of planBlockParents states, held to these blocks alone;
+// and the serves pairs pointerPairs makes of the version's pointers, reconciled by planBlockRefs
+// within a scope of that kind over these blocks, which inserts each pair's block_refs row and
+// states the tuple it projects. So the settlement of the spec's index (docs' indexOwedDocument)
+// finds each node written, each part_of asserted and each serves row held, and writes none of them
+// again. A version that holds none of these blocks plans nothing.
+func PlanCreatedBlocks(ctx context.Context, q store.Queryer, index BlockIndex, artifactID string, record IndexedVersion, version int, versionAt time.Time, blocks []model.ArtifactBlock, pointers []Pointer) (DecisionIndexing, error) {
+	plan := DecisionIndexing{artifactID: artifactID, version: version, held: index}
+	nodes, _, _ := uniqueBlocks(blocks)
+	fits, _ := blockFits(record.RefKey, nodes)
+	only := make(map[string]struct{}, len(nodes))
+	var written []graphstore.Node
+	var ids []string
+	for position, node := range nodes {
+		if !fits[position] || !CreatedBlockType(node.Type) {
+			continue
+		}
+		only[node.ID] = struct{}{}
+		ids = append(ids, node.ID)
+		written = append(written, blockNode(blockNodeAddress(record.RefKey, node.ID), record, versionAt, graphstore.StateLive, BlockSupertag, true))
+	}
+	if len(written) == 0 {
+		return plan, nil
+	}
+	var served []Pointer
+	for _, pointer := range pointers {
+		if _, own := only[pointer.Block]; own && pointer.Kind == TupleServes {
+			served = append(served, pointer)
+		}
+	}
+	pairs, _ := pointerPairs(nodes, served)
+	slices.Sort(ids)
+	plan.stated = graphstore.PlanUncaused(written, nil)
+	plan.blocks = BlockIndexing{
+		artifactID: artifactID, refKey: record.RefKey, version: version, versionAt: versionAt,
+		pairs: pairs, scope: (&pairScope{kinds: []string{TupleServes}, blocks: ids}).holding(index),
+	}
+	if err := plan.planShare(ctx, q, index, nodes, fits, nil, only, record.Writer); err != nil {
+		return DecisionIndexing{}, err
+	}
+	return plan, nil
 }
 
 // Moved is the targets whose counts the ties the pass reconciles move: those of the rows it

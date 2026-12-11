@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -227,7 +228,7 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 		// it is open: the settlement versions it and carries the approval, whose answer of the
 		// request goes through the one writer of an ask's answer state (answerApprovalAsk).
 		Name: "docs/approval_carry.go#answerApprovalAsk", Database: r.database,
-		Sites: []string{"docs/approval_carry.go#answerApprovalAsk", "asks/settle.go#Queue", "docs/settlement.go#appendEvents", "refs/blocks.go#Queue"},
+		Sites: []string{"docs/approval_carry.go#answerApprovalAsk", "asks/settle.go#Queue", "docs/settlement.go#appendCausedEvents", "refs/blocks.go#Queue"},
 		Ready: func(t *testing.T) {
 			carried = decoded[struct {
 				Artifact model.Artifact `json:"artifact"`
@@ -513,6 +514,10 @@ func (r *writersRig) earlierDecisionsDocument(t *testing.T, issue, project, mark
 	`, issue, project).Scan(&document); err != nil {
 		t.Fatalf("write the decisions document of %s: %v", issue, err)
 	}
+	prepared, err := docs.PrepareSeed(markdown, text.NewOrigins(writersServerURL))
+	if err != nil {
+		t.Fatalf("prepare the decisions document's first text: %v", err)
+	}
 	tx, err := r.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the decisions document's first version: %v", err)
@@ -520,7 +525,7 @@ func (r *writersRig) earlierDecisionsDocument(t *testing.T, issue, project, mark
 	defer tx.Rollback(ctx)
 	joined, ledger := r.documents.Join(ctx, tx)
 	defer ledger.Discard()
-	written, err := r.documents.SeedText(joined, document, markdown, writer)
+	written, err := r.documents.SeedText(joined, document, prepared, writer)
 	if err != nil {
 		t.Fatalf("write the decisions document's first text: %v", err)
 	}

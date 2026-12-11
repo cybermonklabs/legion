@@ -167,6 +167,14 @@ type Ledger struct {
 	// transaction plans against (planReplaceCounted, planBlockIndex).
 	referenced   map[refs.Target][]refs.Target
 	blockIndexes map[string]refs.BlockIndex
+	// excerpts holds the prior excerpt rows, freshness and owed state left by queued writes
+	// of a pending document. Presence means known state, initially empty, never an unread table.
+	excerpts map[string]refs.ExcerptIndex
+	// A create reads the fleet before its owner lock, once for ask attributes and deferred
+	// excerpts. Other document writers retain their ordinary fleet read.
+	excerptFleetRead, excerptsByRow bool
+	// referenceReads holds the stored targets read before an issue create's owner lock.
+	referenceReads *refs.ReferenceReads
 	// askParts holds, per ask this transaction has planned the parts of, what its part index
 	// holds once that plan is written: what a later plan of the same ask's parts in this
 	// transaction runs against (planAskPartIndex).
@@ -379,9 +387,15 @@ func (l *Ledger) runQueue(ctx context.Context, after func(context.Context) error
 func eventSink(ctx context.Context) func(model.Event) {
 	ledger := ledgerFrom(ctx)
 	return func(event model.Event) {
-		if ledger != nil {
-			ledger.events = append(ledger.events, event)
-		}
+		ledger.RecordEvent(event)
+	}
+}
+
+// RecordEvent records an appended event in append order for publication after Commit.
+// A discarded or failed transaction publishes none of its recorded events.
+func (l *Ledger) RecordEvent(event model.Event) {
+	if l != nil {
+		l.events = append(l.events, event)
 	}
 }
 
@@ -441,6 +455,11 @@ func (l *Ledger) NextVersion(ctx context.Context, artifactID string) (int, time.
 		number = latest
 		if l.now == nil {
 			l.now = &now
+		}
+	}
+	if l.now == nil {
+		if _, err := l.Now(ctx); err != nil {
+			return 0, time.Time{}, err
 		}
 	}
 	number++
@@ -644,12 +663,42 @@ func pendingAnchorsOf(ctx context.Context, artifactID string) []*PendingAnchor {
 // writes, or runs later in its write phase, while the document's own work names the artifact's id
 // from the start, so a read of the document's address here takes it from the ledger rather than
 // from the row (addressOfDocument). The caller records the address the queued insert writes
-// (refs.DocumentAddress).
+// (refs.DocumentAddress). The request registers only a freshly minted id for the artifact it
+// creates in this running transaction: createIssueFrom uses uuid.NewString before its project
+// owner lock (api/issue_create.go), and QueueNewArtifact uses select gen_random_uuid()::text
+// (new_document.go). No stored index or reference row can predate either UUID. Seed the version
+// number and index overlays once; later numbering and indexing read the plans already queued
+// here, never an empty answer substituted for them.
 func (l *Ledger) RegisterPendingArtifact(artifactID string, address refs.DocumentAddress) {
 	if l.artifacts == nil {
 		l.artifacts = make(map[string]refs.DocumentAddress)
 	}
 	l.artifacts[artifactID] = address
+	if l.numbers == nil {
+		l.numbers = make(map[string]int)
+	}
+	if _, known := l.numbers[artifactID]; !known {
+		l.numbers[artifactID] = 0
+	}
+	if l.blockIndexes == nil {
+		l.blockIndexes = make(map[string]refs.BlockIndex)
+	}
+	if _, known := l.blockIndexes[artifactID]; !known {
+		l.blockIndexes[artifactID] = refs.BlockIndex{}
+	}
+	if l.referenced == nil {
+		l.referenced = make(map[refs.Target][]refs.Target)
+	}
+	source := refs.Target{Kind: "artifact", ID: artifactID}
+	if _, known := l.referenced[source]; !known {
+		l.referenced[source] = nil
+	}
+	if l.excerpts == nil {
+		l.excerpts = make(map[string]refs.ExcerptIndex)
+	}
+	if _, known := l.excerpts[artifactID]; !known {
+		l.excerpts[artifactID] = refs.ExcerptIndex{}
+	}
 }
 
 // RegisterPendingIssue records key as an issues row this transaction creates and has not written
@@ -669,6 +718,23 @@ func (l *Ledger) RegisterPendingIssue(key string) {
 // answers for the rows it has queued as it does for the stored ones. Each answer below is the
 // overlay the write that queued the row recorded it in, so a row is registered once and read
 // here.
+
+// ReferenceReads is the stored half of this create's reference resolution.
+func (l *Ledger) ReferenceReads() *refs.ReferenceReads {
+	if l == nil {
+		return nil
+	}
+	return l.referenceReads
+}
+
+// PendingArtifactAddress identifies only an artifact this transaction creates.
+func (l *Ledger) PendingArtifactAddress(id string) (refs.DocumentAddress, bool) {
+	if l == nil {
+		return refs.DocumentAddress{}, false
+	}
+	address, pending := l.artifacts[id]
+	return address, pending
+}
 
 // PendingIssue reports whether this transaction writes the issues row of key
 // (RegisterPendingIssue).
@@ -805,12 +871,7 @@ func (l *Ledger) QueueAskParts(
 // (RegisterPendingArtifact), false when none is and the artifacts row is the only place to read
 // it.
 func pendingArtifact(ctx context.Context, artifactID string) (refs.DocumentAddress, bool) {
-	ledger := ledgerFrom(ctx)
-	if ledger == nil {
-		return refs.DocumentAddress{}, false
-	}
-	address, pending := ledger.artifacts[artifactID]
-	return address, pending
+	return ledgerFrom(ctx).PendingArtifactAddress(artifactID)
 }
 
 // recordPendingApproval records ask as artifactID's approval request as this transaction's queued
@@ -1426,8 +1487,9 @@ func (s *Service) commitConsuming(ctx context.Context, tx pgx.Tx, captures []roo
 // Discard drops what a transaction that did not commit left behind: its queued writes and the
 // steps registered to follow them (AfterWrites), which never ran, its live writes, which no room
 // ever saw, and the rooms its rebuilds held. A version it wrote marked nothing it read, so its
-// authors stay where they were. After Commit only the read-backs and the queued versions (latest)
-// are left to drop. Every caller defers it, so it is where the request's use of the ledger ends.
+// authors stay where they were. After Commit only the read-backs, the queued versions (latest),
+// the seeds, the reference reads and the pending documents' excerpts are left to drop. Every caller
+// defers it, so it is where the request's use of the ledger ends.
 func (l *Ledger) Discard() {
 	l.sealed = true
 	l.queue = nil
@@ -1460,7 +1522,13 @@ func (l *Ledger) Discard() {
 	l.approvals = nil
 	l.reviews = nil
 	l.settledAsks = nil
+	// The seeds (seeded), reference reads and pending documents' excerpt records are read only
+	// until the commit credits the rooms (creditRooms), and the same pooled context would keep
+	// them: the seeds hold each seeded tree with its prepared mention scan and block texts, the
+	// reference reads the spec text and prepared scans, and the excerpts the prior excerpt rows.
 	l.seeds = nil
+	l.referenceReads = nil
+	l.excerpts = nil
 	l.rooms = nil
 	l.events = nil
 	l.restored = nil

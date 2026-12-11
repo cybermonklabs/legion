@@ -48,7 +48,20 @@ func IssueAncestors(ctx context.Context, q store.Queryer, key string) ([]string,
 	if key == "" {
 		return ancestors, nil
 	}
-	if err := q.QueryRow(ctx, `
+	if err := scanIssueAncestors(q.QueryRow(ctx, issueAncestorsStatement, key, IssueDepthCap), key, &ancestors); err != nil {
+		return nil, err
+	}
+	return ancestors, nil
+}
+
+func scanIssueAncestors(row pgx.Row, key string, ancestors *[]string) error {
+	if err := row.Scan(ancestors); err != nil {
+		return fmt.Errorf("read the ancestors of %s: %w", key, err)
+	}
+	return nil
+}
+
+const issueAncestorsStatement = `
 		with recursive ancestors as (
 			select p.key, p.parent_key, 1 as depth
 			from issues i join issues p on p.key = i.parent_key where i.key = $1
@@ -58,11 +71,7 @@ func IssueAncestors(ctx context.Context, q store.Queryer, key string) ([]string,
 			where a.depth < $2
 		)
 		select coalesce(array_agg(key order by depth), '{}') from ancestors
-	`, key, IssueDepthCap).Scan(&ancestors); err != nil {
-		return nil, fmt.Errorf("read the ancestors of %s: %w", key, err)
-	}
-	return ancestors, nil
-}
+	`
 
 // IssueDescendants is every issue below the issue key on `child_of`, at any status, read through
 // q: its children, their children, and so on, bounded by IssueDepthCap like the ancestor walk

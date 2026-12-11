@@ -859,21 +859,36 @@ func TestAProjectScopedCallerNamesAParentOrABlockedByTargetOfAnotherProject(t *t
 				t.Fatalf("the scoped PATCH left %s with %s %v, want %v", own, field, got, want)
 			}
 			// A close that also sets the field settles the issue's documents first
-			// (settleIssueBeforeClose), which opens the spec's decision block's ask, and closes the
-			// issue. The rig settles a document only after an hour, so the spec still owes that
-			// settlement when the close arrives.
+			// (settleIssueBeforeClose) and closes the issue. The create opened the spec's decision
+			// block's ask in its own transaction, so that ask is open before the close, and the
+			// close opens no second one. An ask block written after the create is still owed to its
+			// settlement when the close arrives, since the rig settles a document only after an
+			// hour, so the close's settlement first is what opens its ask.
 			closer := createdIssue(t, "create the issue a scoped caller closes", rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
 				"project": "BETA", "title": "An issue a scoped caller closes", "spec": closeDecision, "force": true,
 			}))
-			asks := func() int {
+			asksOf := func(block string) int {
 				t.Helper()
 				var count int
-				if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from asks where issue_key = $1`, closer.Key).Scan(&count); err != nil {
-					t.Fatalf("count %s's asks: %v", closer.Key, err)
+				if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from asks where issue_key = $1 and block_id = $2`, closer.Key, block).Scan(&count); err != nil {
+					t.Fatalf("count %s's asks of block %s: %v", closer.Key, block, err)
 				}
 				return count
 			}
-			asksBefore := asks()
+			if n := asksOf("close-decision"); n != 1 {
+				t.Fatalf("the create left %s with %d asks of its decision block, want the one it opens", closer.Key, n)
+			}
+			if edited := rig.asPerson(t, http.MethodPost, "/api/v1/artifacts/"+closer.PrimaryArtifactID+"/edits", map[string]any{
+				"ops": []map[string]string{{
+					"op": "insert", "after": "end",
+					"markdown": ":::ask{#late-decision urgency=\"med\" multiple=\"false\"}\nShip late?\n:::\n",
+				}},
+			}); edited.Code != http.StatusOK {
+				t.Fatalf("write an ask block after the create: status=%d body=%s", edited.Code, edited.Body.String())
+			}
+			if n := asksOf("late-decision"); n != 0 {
+				t.Fatalf("the ask block written after the create is %d asks before any settlement, want none", n)
+			}
 			closed := rig.serve(caller.presenting(t, http.MethodPatch, "/api/v1/issues/"+closer.Key, token, map[string]any{
 				field: value, "status": "done",
 			}))
@@ -883,8 +898,11 @@ func TestAProjectScopedCallerNamesAParentOrABlockedByTargetOfAnotherProject(t *t
 			if issue := decodeBody[model.Issue](t, closed); issue.Status != "done" || !slices.Equal(named(issue), want) {
 				t.Fatalf("the close left %s %s with %s %v, want done with %s %v", closer.Key, issue.Status, field, named(issue), field, want)
 			}
-			if after := asks(); after != asksBefore+1 {
-				t.Fatalf("the close left %s with %d asks, want the %d its settlement opens", closer.Key, after, asksBefore+1)
+			if n := asksOf("close-decision"); n != 1 {
+				t.Fatalf("the close left %s with %d asks of its decision block, want only the one the create opened", closer.Key, n)
+			}
+			if n := asksOf("late-decision"); n != 1 {
+				t.Fatalf("the close left %s with %d asks of the block written after the create, want the one its settlement first opens", closer.Key, n)
 			}
 		})
 	}

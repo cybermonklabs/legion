@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -60,11 +61,12 @@ func SingleConnection(t testing.TB, database *store.Store) *store.Store {
 // configuration (store.Pool.Leases, store.Pool.Listener) are traced too. Only the code under test
 // is given it, so everything tracer sees is that code's. pgx reports one query start per statement
 // sent on its own and one batch start per batch, whatever that batch holds, so a tracer that also
-// implements pgx.BatchTracer counts a read's round trips.
+// implements pgx.BatchTracer counts a read's round trips. The pool keeps its inherited tracer
+// chain ahead of tracer, including the registry's lock recorder and the request timer.
 func Traced(t testing.TB, pool *store.Pool, tracer pgx.QueryTracer, params map[string]string) *store.Pool {
 	t.Helper()
 	return reopenedPool(t, pool, func(config *pgxpool.Config) {
-		config.ConnConfig.Tracer = tracer
+		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, tracer)
 		for name, value := range params {
 			config.ConnConfig.RuntimeParams[name] = value
 		}

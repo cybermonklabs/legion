@@ -10,6 +10,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -723,7 +724,14 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 	return settleOn, settleOutcome{}
 }
 
-// appendEvents queues events in this settlement's transaction, as one step of its write phase.
+// appendEvents queues events in this settlement's transaction, as one step of its write phase
+// (appendCausedEvents), each under its owner's lock.
+func (st *settlement) appendEvents(ctx context.Context, events []model.Event, caused map[int][]*graphstore.Uncaused) error {
+	return appendCausedEvents(ctx, st.service.events, st.tx, st.room, "", events, caused)
+}
+
+// appendCausedEvents queues events in tx, the transaction that writes document room, as one step
+// of its write phase.
 // Each event that carries a reconciled source's text stamps that source's new mention edges with
 // the event that introduced them: the version event for the document itself, and each ask's own
 // opened/edited event. writeVersionTx reconciled the edges earlier in this transaction, so
@@ -740,17 +748,29 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 // (graphstore.LatestEvent), so nothing between the two appends another event. A held write is
 // read when the step runs, in the write phase, so one an earlier step fills then (createAskBlock)
 // is read as that step left it.
-func (st *settlement) appendEvents(ctx context.Context, events []model.Event, caused map[int][]*graphstore.Uncaused) error {
-	if len(events) == 0 {
+//
+// newIssueProject is the project of the issue tx inserts, for an issue create's own appends of
+// its spec's ask events (CreatedSpecNodes.QueueAskEvents): such an event takes no owner lock, as
+// the create's issue.created takes none (events.Broker.QueueAppendForNewIssue). Every settlement
+// passes "", and its events take their owners' locks.
+func appendCausedEvents(ctx context.Context, broker *events.Broker, tx pgx.Tx, room, newIssueProject string, queued []model.Event, caused map[int][]*graphstore.Uncaused) error {
+	if len(queued) == 0 {
 		return nil
 	}
 	sink := eventSink(ctx)
-	return write(ctx, st.tx, func(b *store.WriteBatch) error {
-		for index, planned := range events {
-			if err := st.service.events.QueueAppendWithLogins(b, planned, settlementEventLogins(planned), sink); err != nil {
+	return write(ctx, tx, func(b *store.WriteBatch) error {
+		for index, planned := range queued {
+			logins := settlementEventLogins(planned)
+			var err error
+			if newIssueProject != "" {
+				err = broker.QueueAppendForNewIssue(b, planned, newIssueProject, logins, sink)
+			} else {
+				err = broker.QueueAppendWithLogins(b, planned, logins, sink)
+			}
+			if err != nil {
 				return err
 			}
-			if sourceKind, sourceID, ok := referenceSource(planned, st.room); ok {
+			if sourceKind, sourceID, ok := referenceSource(planned, room); ok {
 				refs.QueueStamp(b, sourceKind, sourceID)
 			}
 			for _, stated := range caused[index] {

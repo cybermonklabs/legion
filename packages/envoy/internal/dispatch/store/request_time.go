@@ -31,8 +31,8 @@ import (
 // argumentReleaser runs at a release runs on a context of its own and is counted nowhere.
 //
 // Open installs it on the shared pool's configuration (withRequestTime), and every pool opened from
-// a copy of that configuration has it too (Pool.separate, processes.Register). A test pool that
-// storetest.Traced opens replaces the tracer, so its requests' lines count nothing.
+// a copy of that configuration has it too (Pool.separate, processes.Register). storetest.Traced
+// keeps that chain ahead of the test's tracer, so its requests are timed too.
 type requestTimer struct{}
 
 // withRequestTime returns tracer with requestTimer ahead of it, so a request's statement is timed

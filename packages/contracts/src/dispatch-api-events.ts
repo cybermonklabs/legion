@@ -26,6 +26,7 @@ import type {
 import type {
   ArtifactCreatedEventPayload,
   ArtifactHumanEditedEventPayload,
+  ArtifactReferencesIndexedEventPayload,
   ArtifactRemovedEventPayload,
   ArtifactRenamedEventPayload,
   ArtifactReviewEventPayload,
@@ -228,6 +229,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "artifact.version";
       readonly payload: ArtifactVersionEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "artifact.references_indexed";
+      readonly payload: ArtifactReferencesIndexedEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "artifact.human_edited";

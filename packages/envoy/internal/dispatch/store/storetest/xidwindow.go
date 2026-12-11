@@ -535,7 +535,7 @@ type XidTransaction struct {
 	Unseen time.Time
 }
 
-// XidWindow is the part of a transaction during which it held its xid, as D6 judges it.
+// XidWindow is the part of a transaction from its xid or a named opener through COMMIT.
 type XidWindow struct {
 	Transaction XidTransaction
 	// Statements are the transaction's statements from the window's first through COMMIT, and
@@ -719,7 +719,8 @@ type XidReport struct {
 	Unsighted []XidTransaction
 	// Unjudged are the operation's transactions that rolled back or were still open when the
 	// operation returned.
-	Unjudged []XidTransaction
+	Unjudged   []XidTransaction
+	openingSQL string
 	// Problems are the reasons the rig cannot judge the operation: its verdict would be about the
 	// rig, not the code under test.
 	Problems []string
@@ -828,8 +829,8 @@ func xidTransactionsOf(statements []XidStatement) []XidTransaction {
 // machine stretches. A window whose transaction's BEGIN could not hold the process's memory
 // (XidStatement.unheldMemory) has its thread not held, so its gaps and statements are unread for
 // that one reason: the window is UNKNOWN, one problem naming it in place of theirs.
-func analyzeXidWindows(statements []XidStatement, polls []xidPoll, duration time.Duration, reading *xidTraceReading) *XidReport {
-	report := &XidReport{Duration: duration, Polls: len(polls)}
+func analyzeXidWindows(statements []XidStatement, polls []xidPoll, duration time.Duration, reading *xidTraceReading, openingSQL string) *XidReport {
+	report := &XidReport{Duration: duration, Polls: len(polls), openingSQL: openingSQL}
 	for i := 1; i < len(polls); i++ {
 		report.LongestPoll = max(report.LongestPoll, polls[i].sent.Sub(polls[i-1].sent))
 	}
@@ -855,14 +856,23 @@ func analyzeXidWindows(statements []XidStatement, polls []xidPoll, duration time
 			}
 			transaction.Unseen = sample.sent
 		}
-		// A transaction whose statements show no write of their own and that no poll saw took no
-		// xid to judge: an operation with no window at all is the report's own rig problem
-		// (problems).
-		if transaction.Sighted.IsZero() && xidFirstWrote(transaction) < 0 {
-			report.Unsighted = append(report.Unsighted, transaction)
-			continue
+		var window XidWindow
+		if openingSQL != "" {
+			first := slices.IndexFunc(transaction.Statements, func(s XidStatement) bool {
+				return s.SQL == openingSQL || strings.HasPrefix(s.SQL, openingSQL+"; ")
+			})
+			if first < 0 {
+				continue
+			}
+			window = measuredWindow(transaction, first, reading)
+		} else {
+			// Without a sighting or a write of its own, the transaction gives us no xid to judge.
+			if transaction.Sighted.IsZero() && xidFirstWrote(transaction) < 0 {
+				report.Unsighted = append(report.Unsighted, transaction)
+				continue
+			}
+			window = xidWindowOf(transaction, reading)
 		}
-		window := xidWindowOf(transaction, reading)
 		if XidJudgesGaps() {
 			unheld := transaction.Statements[0].unheldMemory
 			if unheld != "" && len(window.Gaps) > 0 {
@@ -945,6 +955,10 @@ func xidWindowOf(transaction XidTransaction, reading *xidTraceReading) XidWindow
 	if wrote := xidFirstWrote(transaction); wrote >= 0 && (transaction.Sighted.IsZero() || wrote < first) {
 		first = wrote
 	}
+	return measuredWindow(transaction, first, reading)
+}
+
+func measuredWindow(transaction XidTransaction, first int, reading *xidTraceReading) XidWindow {
 	window := XidWindow{Transaction: transaction, Statements: transaction.Statements[first:]}
 	window.Start = window.Statements[0].Start
 	window.End = window.Statements[len(window.Statements)-1].End
@@ -1011,6 +1025,9 @@ func XidMillis(d time.Duration) string {
 func (r *XidReport) problems() []string {
 	problems := r.Problems
 	if len(r.Windows) == 0 {
+		if r.openingSQL != "" {
+			return append(slices.Clone(problems), fmt.Sprintf("no committed transaction of the operation ran the opening statement (%s); the rig judged nothing", xidSQL(r.openingSQL)))
+		}
 		problems = append(slices.Clone(problems), fmt.Sprintf(
 			"no transaction of the operation held an xid: none wrote a row a statement's result showed and no poll saw one hold an xid (%d polls, %d unsighted, %d unjudged transactions); the rig judged nothing",
 			r.Polls, len(r.Unsighted), len(r.Unjudged)))
@@ -1042,15 +1059,14 @@ func (r *XidReport) Err() error {
 	return nil
 }
 
-// XidShape is what the windows of a measured operation must hold, which every measurement
-// declares: the most statements one of its windows may run while it holds its transaction id,
-// and what those statements are, for a failure to quote. A count of statements is the one
-// reading of a window no scheduling can move, so the rig holds every window to it in every
-// build - it is the whole of what a race build judges (XidJudgesGaps), and it stands beside D6's
-// bound in a plain one.
+// XidShape is what the xid windows of a measured operation must hold: the most statements one
+// window may run while it holds its transaction id, and what those statements are, for a failure
+// to quote. A count of statements is the one reading no scheduling can move, so AssertXidWindows
+// holds each xid window to it in every build, beside D6's bound in a plain one. A lock-to-commit
+// measurement instead uses AssertXidGaps, which declares no statement shape.
 //
-// The declaration is a parameter rather than a default so that a window test cannot be written
-// without it: a measurement that declares no shape does not compile, and one that declares an
+// The declaration is a parameter rather than a default so that an xid-window assertion cannot be
+// written without it: a call that declares no shape does not compile, and one that declares an
 // empty shape fails as a rig problem.
 type XidShape struct {
 	// Statements is the most statements one window may hold.
@@ -1078,14 +1094,7 @@ func XidWindowOf(statements int, want string) XidShape {
 // in a build that judges a window's time.
 func AssertXidWindows(t testing.TB, report *XidReport, shape XidShape) {
 	t.Helper()
-	if reason := XidNoGapJudgment(); reason != "" {
-		t.Logf("xid rig: this run judges window shape alone, not statement-free gaps: %s", reason)
-	}
-	t.Logf("xid rig: operation took %s, %d polls, longest poll interval %s, %d window(s), %d committed transaction(s) never seen with an xid, %d unjudged",
-		XidMillis(report.Duration), report.Polls, XidMillis(report.LongestPoll), len(report.Windows), len(report.Unsighted), len(report.Unjudged))
-	for _, window := range report.Windows {
-		t.Logf("xid rig: %s", window.Summary())
-	}
+	logXidReport(t, report, "this run judges window shape alone, not statement-free gaps")
 	if shape.Statements < 1 || shape.Want == "" {
 		t.Fatalf("XID RIG PROBLEM (not a finding about the code): the measurement declared no window shape (%+v)", shape)
 	}
@@ -1095,6 +1104,40 @@ func AssertXidWindows(t testing.TB, report *XidReport, shape XidShape) {
 				window.Summary(), len(window.Statements), shape.Statements, shape.Want, window.Detail())
 		}
 	}
+	assertXidReport(t, report)
+}
+
+// AssertXidGaps checks one measured lock-to-commit window without imposing a statement count.
+// It logs the complete split even on a pass, and says explicitly when gaps could not be judged.
+// MeasureFromStatement still refuses an unavailable gap judgment when XidRequireGapsEnv is set.
+func AssertXidGaps(t testing.TB, report *XidReport) {
+	t.Helper()
+	logXidReport(t, report, "this run checks the window's presence, not statement-free gaps")
+	for _, window := range report.Windows {
+		t.Logf("xid rig:\n%s", window.Detail())
+	}
+	if len(report.Windows) != 1 {
+		invalid := *report
+		invalid.Problems = append(slices.Clone(report.Problems), fmt.Sprintf("the lock measurement recorded %d windows, want one", len(report.Windows)))
+		report = &invalid
+	}
+	assertXidReport(t, report)
+}
+
+func logXidReport(t testing.TB, report *XidReport, unjudged string) {
+	t.Helper()
+	if reason := XidNoGapJudgment(); reason != "" {
+		t.Logf("xid rig: %s: %s", unjudged, reason)
+	}
+	t.Logf("xid rig: operation took %s, %d polls, longest poll interval %s, %d window(s), %d committed transaction(s) never seen with an xid, %d unjudged",
+		XidMillis(report.Duration), report.Polls, XidMillis(report.LongestPoll), len(report.Windows), len(report.Unsighted), len(report.Unjudged))
+	for _, window := range report.Windows {
+		t.Logf("xid rig: %s", window.Summary())
+	}
+}
+
+func assertXidReport(t testing.TB, report *XidReport) {
+	t.Helper()
 	if err := report.Err(); err != nil {
 		if len(report.problems()) > 0 {
 			t.Fatal(err)

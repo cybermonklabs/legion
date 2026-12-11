@@ -166,8 +166,8 @@ var itemRowWriters = map[string]map[string]string{
 			"that hands it back (lockArtifactOwner, api's lockIssue, requireOpenOwner)",
 	},
 	"internal/dispatch/docs/ask_blocks.go": {
-		"createAskBlock":     "the document's owner lock, which settlement holds (lockArtifactOwner)",
-		"reconcileAskBlocks": "the document's owner lock, which settlement holds (lockArtifactOwner)",
+		"createMintedAskBlock": "the document's owner lock, which settlement holds (lockArtifactOwner)",
+		"reconcileAskBlocks":   "the document's owner lock, which settlement holds (lockArtifactOwner)",
 	},
 	"internal/dispatch/docs/decided_wording.go": {
 		"restoreWordings": "none at boot, which is the boot restoration's exception: " +
@@ -182,7 +182,7 @@ var itemRowWriters = map[string]map[string]string{
 	},
 	"internal/dispatch/graphcensus/backfill_asks.go": {
 		"writeAskBatch": "the owner locks of the batch's asks, taken first in the transaction it " +
-			"opens (lockAskOwners, events.LockOwnerRows)",
+			"opens (lockAskOwners, store.LockOwnerRows)",
 	},
 	"internal/dispatch/refs/comment_nodes.go": {
 		"Queue": "the owner lock of every comment it names, which each of its callers takes before it " +
@@ -257,7 +257,7 @@ const seedLoaderException = "none, and none to take: cmd/dispatch-seed is a comm
 // given holds one of the stored repository fields repoRenameLines lists, none of them an item
 // row: the pass writes no comment, message or ask and no block-state row of one, so there is no
 // owner lock for it to take. The only advisory lock it takes is its own, one line at a time
-// (repoRenameLockNamespace), and cmd/dispatch runs it once at boot, before the process serves.
+// (advisorystore.LockRepoRename), and cmd/dispatch runs it once at boot, before the process serves.
 const repoRenamePassException = "none, and none to take: these build the statements of the boot " +
 	"rename pass (store.RewriteRenamedRepositories), whose tables are those of the stored " +
 	"repository fields repoRenameLines lists, no item row. It runs once at boot, before " +
@@ -585,8 +585,8 @@ var itemRowLockNoRow = map[string]map[string]string{
 	"internal/dispatch/docs/anchor_refresh.go": {"refreshAnchors": itemRowCallersTransaction},
 	"internal/dispatch/docs/approval_ask.go":   {"rewriteApprovalAsk": itemRowCallersTransaction},
 	"internal/dispatch/docs/ask_blocks.go": {
-		"createAskBlock":     itemRowCallersTransaction,
-		"reconcileAskBlocks": itemRowCallersTransaction,
+		"createMintedAskBlock": itemRowCallersTransaction,
+		"reconcileAskBlocks":   itemRowCallersTransaction,
 	},
 	"internal/dispatch/docs/decision_restore.go": {
 		"moveRows": "runs in the decisions step's restore of one issue, a background pass no " +

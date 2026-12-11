@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -75,13 +76,14 @@ var ErrLensKindMalformed = errors.New("the lens kind is not one the catalogue ca
 // node, its source and one tuple, and no code changes.
 //
 // An id the catalogue holds, at any state, is refused with a LensKindHeldError and nothing is
-// written. The read of it takes a transaction lock on the id first, so two adds of one id at once
-// run one after the other, and the second reads the first's node and is refused.
+// written. The read of it takes the registry's transaction lock on the id first
+// (advisorystore.LockLensKind), so two adds of one id at once run one after the other, and the
+// second reads the first's node and is refused.
 func AddLensKind(ctx context.Context, tx pgx.Tx, kind LensKind, at time.Time) (string, error) {
 	if err := checkLensKind(kind); err != nil {
 		return "", err
 	}
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('lens-kind:' || $1))`, kind.ID); err != nil {
+	if _, err := advisorystore.LockLensKind(kind.ID).Exec(ctx, tx); err != nil {
 		return "", fmt.Errorf("take the lock of lens kind %s: %w", kind.ID, err)
 	}
 	if _, held, err := ReadNode[LensKindAttributes](ctx, tx, KindLensKind, kind.ID); err != nil {

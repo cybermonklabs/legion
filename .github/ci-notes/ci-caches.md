@@ -93,9 +93,9 @@ lane ci.yaml's dispatch-browser job and dispatch-browser-nightly.yaml call it wi
 build the Dispatch server with cgo on, whose packages
 the go-envoy entry's build of the listener and natsd alone does not hold, the two jobs of
 .github/workflows/ci-job-dispatch-two-builds.yaml, whose ceiling step and twobuild test step build
-out of that same set, the dispatch-memory job of .github/workflows/ci-job-dispatch-memory.yaml
-(not its dispatch-memory-cistore, which restores no Go family) and
-dispatch-multiprocess, whose ceiling step and tests read its modules and objects),
+out of that same set, the dispatch-memory and dispatch-lock-order jobs of
+.github/workflows/ci-job-dispatch-memory.yaml (not its dispatch-memory-cistore, which restores no
+Go family) and dispatch-multiprocess, whose host Go reads its modules and objects),
 go-browser-binaries (the binaries job of
 .github/workflows/dispatch-browser.yaml, which runs for every caller of the file and on every
 lane, and whose `CGO_ENABLED=0` builds share most of their cache keys with a cgo build: net and
@@ -473,7 +473,14 @@ The fill makes no natslive build: envoy-go's natslive unit is a Bazel run under 
 
 Who reads what.
 The test suites of envoy-go, dispatch-memory, dispatch-multiprocess and dispatch-two-builds are Bazel runs, whose test binaries Bazel's own caches hold, so the host go of those jobs reads the fill's package objects: the `go build -buildvcs=false` of commands that cmdtest runs inside the tests, the `go run` of the sizing program, `go build ./cmd/dispatch`, the `go vet` targets, `go list -export`, and the commands dev-stack.sh builds.
-Two jobs run a host `go test` of a package of the checkout that no overlay changes, and read that package's test binary: database-skips.test.sh, in envoy-go's `skips` unit on ubuntu-24.04-arm, which runs database-skips.sh (a plain `go test -json -count=1`) on `./internal/cipher/api/`, `./cmd/cipherd/`, `./internal/holdrecord/`, `./internal/dispatch/api/` and `./internal/fold/`, and the `go-checks` job of ci-results.yaml, on ubuntu-24.04, which runs `go test` on any package a `.dispatch/spec` check names (none is named today).
+Host `go test` runs also read the checkout's unmodified test binaries:
+
+- dispatch-lock-order, on ubuntu-24.04-arm, runs its native host-Go script on `./internal/dispatch/access`, `./internal/dispatch/api`, `./internal/dispatch/events`, `./internal/dispatch/prioritystore`, `./internal/dispatch/store` and `./internal/dispatch/store/advisorystore`.
+
+- database-skips.test.sh, in envoy-go's `skips` unit on ubuntu-24.04-arm, runs database-skips.sh (a plain `go test -json -count=1`) on `./internal/cipher/api/`, `./cmd/cipherd/`, `./internal/holdrecord/`, `./internal/dispatch/api/` and `./internal/fold/`.
+
+- The `go-checks` job of ci-results.yaml, on ubuntu-24.04, runs `go test` on any package a `.dispatch/spec` check names (none is named today).
+
 Three Bazel tests build a counted test binary with the host go (`go test -c -covermode=<mode> -coverpkg=...`): spec_form_terms_counted_test.go of internal/dispatch/api, and counted_work_test.go of internal/dispatch/specform and of internal/dispatch/pmdoc.
 The packages they cover have cache keys of their own; whether they read the test variants and test mains this fill compiles was not measured.
 
@@ -782,7 +789,7 @@ nothing skips its step. Both legs run on ubuntu-24.04-arm: gh and jq need nothin
 The two earlier Dispatch builds ci.yaml's dispatch-two-builds job runs beside this tree
 (.github/workflows/ci-job-dispatch-two-builds.yaml): the previous build, the newest legion-envoy-v*
 release in main's history, and the first-rollout build, the release that job pins by its commit
-(FIRST_ROLLOUT_COMMIT). That job restores each, builds it on a miss, and saves neither:
+(FIRST_ROLLOUT_COMMIT). That job restores each build it uses, builds it on a miss, and saves neither:
 ci-caches.yaml's dispatch-builds job fills both in main's scope, which every pull request and merge
 group reads. That job saved them itself before, in the scope of its run's own ref, where a merge
 group's entry is read by no later run and a pull request's by that pull request alone: on 2026-11-23

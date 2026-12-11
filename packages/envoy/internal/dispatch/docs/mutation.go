@@ -499,7 +499,8 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	if err := refuseCICheckText(introduced); err != nil {
 		return err
 	}
-	if err := refuseBlockPointers(ctx, op.tx, artifactID, tree.Node(), weighedFrom, offsets); err != nil {
+	pointers := pmdoc.IntroducedBlockPointers(tree.Node(), weighedFrom)
+	if err := refuseBlockPointers(ctx, op.tx, artifactID, tree.Node(), weighedFrom, pointers, introducedBlockTypes(pointers, offsets)); err != nil {
 		return err
 	}
 	if err := refuseCICheckBlocks(ctx, op.tx, artifactID, introduced); err != nil {
@@ -691,29 +692,32 @@ func joinedSchemaError(err error, start func() error) error {
 	return producedSchemaError(err)
 }
 
-// refuseBlockPointers refuses tree, the tree a write to artifactID leaves (rendered as offsets),
-// when a `block[]` pointer it introduces over prior names a block the attribute may not name: one
-// no document holds, one of a type its targets do not allow, one of an issue that is neither the
-// document's own nor above it, or one outside the document where the attribute points only inside
-// it (pmdoc.CheckBlockPointers). Each target is read as the block index would hold it once the
-// write is indexed, with the writing document's issue and that issue's ancestors
-// (refs.BlockTargets), in the write's transaction. It refuses too a tie the write introduces to
-// something of another issue than the document's own: a `shaped` value naming a block of another
-// issue, or a `from_ask` naming an ask of another issue (pmdoc.CheckIssueTies), which the editor
-// refuses as well (proof-editor's otherIssueRefusal). The refusal is pmdoc.ErrBlockPointer, which
-// no schema refusal path (joinedSchemaError) reclassifies. A browser's write (settlement) and the
-// reconciliation never come here: what a browser wrote is already stored, so it is never refused,
-// a pointer of its at a block no document holds stays unresolved, and a tie of its to another
-// issue is one the block index states nothing of (refs.DecisionFacts).
-func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, tree, prior *pmdoc.Node, offsets []pmdoc.BlockOffset) error {
-	if err := pmdoc.CheckBlockPointers(tree, prior, func(targets []text.Ref) (pmdoc.BlockWriting, map[string]pmdoc.BlockTarget, error) {
+// refuseBlockPointers refuses a write to artifactID that leaves tree over prior when a `block[]`
+// pointer it introduces names a block the attribute may not name: one no document holds, one of
+// a type its targets do not allow, one of an issue that is neither the document's own nor above
+// it, or one outside the document where the attribute points only inside it
+// (pmdoc.CheckIntroducedBlockPointers). introduced is those pointers, which the caller lists from
+// the two trees (pmdoc.IntroducedBlockPointers) and a prepared issue seed lists before its
+// transaction, and types the write's own block types by id. Each target is read as the block
+// index would hold it once the write is indexed, with the writing document's issue and that
+// issue's ancestors (refs.ResolveBlockTargets), in the write's transaction.
+// It refuses too a tie the write introduces to something of another issue than the document's
+// own: a `shaped` value naming a block of another issue, or a `from_ask` naming an ask of another
+// issue (pmdoc.CheckIssueTies), which the editor refuses as well (proof-editor's
+// otherIssueRefusal).
+// The refusal is pmdoc.ErrBlockPointer; joinedSchemaError does not reclassify it.
+// Settlement and reconciliation never refuse a browser's already-stored write.
+// A pointer to a block no document holds stays unresolved, and a tie of a browser's write to
+// another issue is one the block index states nothing of (refs.DecisionFacts).
+func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, tree, prior *pmdoc.Node, introduced []pmdoc.BlockPointer, types map[string]string) error {
+	if err := pmdoc.CheckIntroducedBlockPointers(introduced, func(targets []text.Ref) (pmdoc.BlockWriting, map[string]pmdoc.BlockTarget, error) {
 		// The address is resolved here, inside the check's one call, so a write that
 		// introduces no pointer reads nothing for it.
 		address, err := addressOfDocument(ctx, tx, artifactID)
 		if err != nil {
 			return pmdoc.BlockWriting{}, nil, err
 		}
-		return refs.BlockTargets(ctx, tx, artifactID, address, offsetBlocks(offsets), targets)
+		return refs.ResolveBlockTargets(ctx, tx, artifactID, address, types, targets)
 	}); err != nil {
 		return err
 	}
@@ -728,14 +732,20 @@ func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, tree
 	})
 }
 
+func introducedBlockTypes(introduced []pmdoc.BlockPointer, offsets []pmdoc.BlockOffset) map[string]string {
+	if len(introduced) == 0 {
+		return nil
+	}
+	return refs.BlockTypes(offsetBlocks(offsets))
+}
+
 // addressOfDocument is where document artifactID sits (refs.DocumentAddress): the address this
 // transaction recorded for an artifacts row it is creating (Ledger.RegisterPendingArtifact),
 // else the stored row's, read from its ref_key, issue_key, project_key and session_id columns. A
 // stored address is left without the document's own dispatch:// reference (DocumentAddress.Ref):
-// its one reader - refs.BlockTargets, which keys the write by its reference key and issue - reads
-// none of it, and the one reader of that field reads it off a pending address alone
-// (Ledger.PendingArtifact). A stored row's address carries no pending parent either: a
-// transaction that is not creating the document creates no issue for it.
+// ResolveBlockTargets keys the write by reference key and issue. The only reader of Ref
+// reads a pending address (Ledger.PendingArtifact). A stored row's address carries no pending
+// parent: a transaction that is not creating the document creates no issue for it.
 func addressOfDocument(ctx context.Context, tx pgx.Tx, artifactID string) (refs.DocumentAddress, error) {
 	if address, pending := pendingArtifact(ctx, artifactID); pending {
 		return address, nil
@@ -769,45 +779,154 @@ func mergeUpdates(updates [][]byte) ([]byte, error) {
 	}
 }
 
-// SeedRendering is the markdown a new document's seed of markdown stores, or the refusal that seed
-// makes of the text before it writes anything (SeedText): the steps of the seed that read nothing
-// but the text - its parse, its asks' content rule, its render, the weigh of that rendering
-// against the limits one document holds (weighRendering), and the three rules of a check CI proves
-// that read its attributes alone (refuseCICheckText). It reads and writes nothing. The markdown
-// round trip asked for a new document's refusals answers from it, so every refusal the seed makes
-// of a text alone is the round trip's too, in the same words, and the seed makes these before any
-// check that reads the database.
+// SeedRendering previews the markdown a new document's seed stores. It shares PrepareSeed's
+// parse, ask content rule, render, document limits and CI-check text rules, including their
+// refusals, but does not encode a Yjs update or read the database.
 func SeedRendering(markdown string) (string, error) {
-	seeded, _, err := seedRendering(markdown)
+	seeded, _, _, err := seedRendering(markdown)
 	return seeded.markdown, err
 }
 
-// seedRendering is the part of SeedText that reads the text alone: its parse over no live
-// document, as an upload is taken, with the read-back that parse made (parseWrittenReplacing), its
-// asks held to their content rule, its render with each block's offsets, that rendering weighed
-// against the limits one document holds, against no rendering before it, and its check blocks held
-// to the three rules of a check CI proves that read the block alone. SeedText and SeedRendering
-// share it, so the two refuse a text alike and store the same rendering of it, and the text is
-// parsed once and rendered once.
-func seedRendering(markdown string) (renderedTree, pmdoc.WrittenReadBack, error) {
+// seedRendering parses a new document and returns its rendering, read-back and CI checks.
+// It checks the asks' content rule, weighs the render against one document's limits, and
+// checks the three CI-check rules that read the text alone. PrepareSeed reuses these lists
+// and trees rather than extracting them again.
+func seedRendering(markdown string) (renderedTree, pmdoc.WrittenReadBack, []introducedCICheck, error) {
 	tree, read, err := parseWrittenReplacing(nil, markdown)
 	if err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, err
+		return renderedTree{}, pmdoc.WrittenReadBack{}, nil, err
 	}
 	if err := validateWrittenAskBlocks(tree); err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, &ErrInvalidAskBlock{Reason: err}
+		return renderedTree{}, pmdoc.WrittenReadBack{}, nil, &ErrInvalidAskBlock{Reason: err}
 	}
 	canonical, offsets, err := renderTreeWithOffsets(tree)
 	if err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, err
+		return renderedTree{}, pmdoc.WrittenReadBack{}, nil, err
 	}
 	if err := weighRendering("", canonical); err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, err
+		return renderedTree{}, pmdoc.WrittenReadBack{}, nil, err
 	}
-	if err := refuseCICheckText(introducedCIChecks(tree, nil)); err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, err
+	checks := introducedCIChecks(tree, nil)
+	if err := refuseCICheckText(checks); err != nil {
+		return renderedTree{}, pmdoc.WrittenReadBack{}, nil, err
 	}
-	return renderedTree{tree: tree, markdown: canonical, offsets: offsets}, read, nil
+	return renderedTree{tree: tree, markdown: canonical, offsets: offsets}, read, checks, nil
+}
+
+// PreparedSeed is a new document's text checked and encoded by PrepareSeed. Its pointer
+// targets, issue ties, CI check results and readings' answers still need to be checked at the
+// document's address in SeedText.
+type PreparedSeed struct {
+	rendered           renderedTree
+	readBack           pmdoc.WrittenReadBack
+	update             []byte
+	introducedPointers []pmdoc.BlockPointer
+	blockTypes         map[string]string
+	checks             []introducedCICheck
+	progress           pmdoc.TaskProgress
+	// blockNodes reports whether the tree holds a requirement, a check or a plan task, whose
+	// nodes the create's pass writes past the inline bound (refs.PlanCreatedBlocks).
+	blockNodes bool
+	// asks is the readable ask blocks an issue create's pass opens (CreatedSpecNodes), found
+	// before the create takes its locks.
+	asks []askBlock
+}
+
+// TaskProgress returns the count of task items in the seed's read-back.
+func (seed PreparedSeed) TaskProgress() pmdoc.TaskProgress { return seed.progress }
+
+// holdsCreatedNodes reports whether an issue create's pass over the prepared tree has anything it
+// can write (CreatedSpecNodes): an ask to open, or a requirement, a check or a plan task, whose
+// node the pass writes where the version's own index leaves the version's blocks to the
+// reconciliation. The version's own index writes the decisions' and readings' nodes at any size
+// (Ledger.IndexCreatedSpec), so they give the pass nothing to write.
+func (seed PreparedSeed) holdsCreatedNodes() bool { return len(seed.asks) > 0 || seed.blockNodes }
+
+// PrepareSeed does the work of seeding a new document that needs neither a transaction nor
+// the document's address. origins is the server's static list for dashboard references and
+// excerpt cuts, shared with the document service that stores the seed.
+func PrepareSeed(markdown string, origins text.Origins) (PreparedSeed, error) {
+	return prepareSeed(markdown, origins, maxUpdateItems)
+}
+
+func prepareSeed(markdown string, origins text.Origins, maxItems int) (PreparedSeed, error) {
+	rendered, read, checks, err := seedRendering(markdown)
+	if err != nil {
+		return PreparedSeed{}, err
+	}
+	update, err := encodeDocumentTree(rendered.tree)
+	if err != nil {
+		return PreparedSeed{}, fmt.Errorf("seed live document tree: %w", err)
+	}
+	if err := refuseUpdateItemCap(update, maxItems); err != nil {
+		return PreparedSeed{}, fmt.Errorf("seed live document: %w", err)
+	}
+	// The stamp is the tree the Yjs seed encodes, the one the document's edit token is read from.
+	stamp, err := stampTree(rendered.tree)
+	rendered.seed = &seedRenderingMetadata{stamp: stamp, stampErr: err, pointers: pmdoc.BlockPointers(read.Tree), origins: origins}
+	rendered.prepareReferences()
+	introduced := pmdoc.IntroducedBlockPointers(rendered.tree, nil)
+	blockTypes := introducedBlockTypes(introduced, rendered.offsets)
+	// One walk of the rendered blocks, before any lock, says whether the tree holds an ask, whose
+	// blocks are only then collected, and whether it holds a block whose node an issue create's pass
+	// writes (refs.CreatedBlockType).
+	holdsAsk, blockNodes := false, false
+	for _, block := range rendered.offsets {
+		if pmdoc.TypeWaitsOnPerson(block.Type) {
+			holdsAsk = true
+		} else {
+			blockNodes = blockNodes || refs.CreatedBlockType(block.Type)
+		}
+	}
+	var asks []askBlock
+	if holdsAsk {
+		if asks, _, err = collectAskBlocksForSettlement(rendered.tree); err != nil {
+			return PreparedSeed{}, err
+		}
+	}
+	return PreparedSeed{
+		rendered:           rendered,
+		readBack:           read,
+		update:             update,
+		introducedPointers: introduced,
+		blockTypes:         blockTypes,
+		checks:             checks,
+		progress:           pmdoc.CountTasks(read.Tree),
+		blockNodes:         blockNodes,
+		asks:               asks,
+	}, nil
+}
+
+// storeRepairs makes the seed the one an issue create stores once its asks are open
+// (CreatedSpecNodes.OpenAsks): each write openAskBlock made of an ask block's server attributes on
+// the prepared tree (askReadableWrite, recorded in r) is made on the read-back too, and the tree is
+// rendered and encoded again, so the first version and the stored update hold the block as
+// settlement writes it. Only a fleet that holds a build reading ask attributes from the block
+// changes a new ask's block; on a fleet of one build r holds no repair and the seed stands as
+// prepared, neither rendered nor encoded again.
+func (seed *PreparedSeed) storeRepairs(r *settlementReconciliation) error {
+	if !r.changedTree() {
+		return nil
+	}
+	markdown, offsets, err := renderTreeWithOffsets(seed.rendered.tree)
+	if err != nil {
+		return err
+	}
+	update, err := encodeDocumentTree(seed.rendered.tree)
+	if err != nil {
+		return fmt.Errorf("seed live document tree: %w", err)
+	}
+	if err := refuseUpdateItemCap(update, maxUpdateItems); err != nil {
+		return fmt.Errorf("seed live document: %w", err)
+	}
+	r.repairLive(seed.readBack.Tree)
+	seed.readBack.Markdown = markdown
+	stamp, stampErr := stampTree(seed.rendered.tree)
+	seed.rendered.markdown, seed.rendered.offsets = markdown, offsets
+	seed.rendered.seed = &seedRenderingMetadata{stamp: stamp, stampErr: stampErr, pointers: seed.rendered.seed.pointers, origins: seed.rendered.seed.origins}
+	seed.rendered.prepareReferences()
+	seed.update = update
+	return nil
 }
 
 // ReplacementRendering is the markdown the most permissive replacement of a whole document stores
@@ -830,64 +949,48 @@ func ReplacementRendering(markdown string) (string, error) {
 	return renderTree(tree)
 }
 
-// SeedText writes a new room's first Yjs update inside the caller's artifact
-// creation transaction. A new room is loaded from this update on first use.
+// SeedText checks the prepared pointer targets, issue ties, CI check results and readings'
+// answers and writes a new room's first Yjs update inside the caller's artifact creation
+// transaction.
+// An issue create opens its asks before this write (Ledger.CreatedSpecNodes), then indexes the
+// spec in its own transaction within the inline bound (Ledger.IndexCreatedSpec). Past that
+// bound its blocks remain owed and its typed nodes are still written in the create.
 //
-// The seed leaves the document owing a settlement, the one that stamps, indexes and versions what
-// it wrote, which its caller schedules once the transaction has committed, unless ctx marks it
-// CreateDocument's (withVersionedSeed) and its tree needs none (seedOwesSettlement). Such a seed
-// records nothing owed: its append writes no pending-settlement row, as a room's parked bytes
-// write none (withUnowedAppend, AppendParkedUpdate), and its commit records no latest edit source
-// and leaves its room no record (ledgerSeed.owesNothing). So no resumption, room load or Shutdown
-// finds a settlement owed and warms the room for one, and WriteDocumentText answers that the
-// document owes none.
-func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, actor model.Actor) (string, error) {
+// The seed owes a settlement unless WriteDocumentText marked the append as unowed. Such a
+// seed writes no pending-settlement row and records no edit source or room state at commit.
+func (s *Service) SeedText(ctx context.Context, artifactID string, prepared PreparedSeed, actor model.Actor) (string, error) {
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return "", errUnjoined
 	}
-	// Every check of the text alone runs first (seedRendering), so a text that breaks one of them
-	// and a rule below as well is refused for the text, as the markdown round trip refuses it.
-	seeded, read, err := seedRendering(markdown)
-	if err != nil {
+	// A new document holds no pointer, no tie, no check block and no reading before this write, so
+	// every one it seeds is checked against what the database holds: a pointer's target, a tie's
+	// issue, a check's recorded result and the answer of the ask a reading stands in. PrepareSeed
+	// listed the pointers and the check blocks before the transaction.
+	if err := refuseBlockPointers(ctx, tx, artifactID, prepared.rendered.tree, nil, prepared.introducedPointers, prepared.blockTypes); err != nil {
 		return "", err
 	}
-	// A new document holds no pointer, no check block and no reading before this write, so every
-	// one it seeds is checked: a pointer's target, a check's recorded result and the answer of the
-	// ask a reading stands in, which the database holds. The check blocks are found again for the
-	// recorded result, which a create pays once.
-	if err := refuseBlockPointers(ctx, tx, artifactID, seeded.tree, nil, seeded.offsets); err != nil {
+	if err := refuseCICheckBlocks(ctx, tx, artifactID, prepared.checks); err != nil {
 		return "", err
 	}
-	if err := refuseCICheckBlocks(ctx, tx, artifactID, introducedCIChecks(seeded.tree, nil)); err != nil {
+	if err := refuseReadingsWithoutAnswers(ctx, tx, artifactID, prepared.rendered.tree, nil); err != nil {
 		return "", err
 	}
-	if err := refuseReadingsWithoutAnswers(ctx, tx, artifactID, seeded.tree, nil); err != nil {
-		return "", err
-	}
-	update, err := encodeDocumentTree(seeded.tree)
-	if err != nil {
-		return "", fmt.Errorf("seed live document tree: %w", err)
-	}
-	owes := !isVersionedSeed(ctx) || seedOwesSettlement(seeded.tree)
-	appendCtx := ctx
-	if !owes {
-		appendCtx = withUnowedAppend(ctx)
-	}
-	if _, err := s.persistence.AppendUpdateTx(appendCtx, tx, artifactID, update, true); err != nil {
+	if _, err := s.persistence.AppendUpdateTx(ctx, tx, artifactID, prepared.update, true); err != nil {
 		return "", fmt.Errorf("seed live document: %w", err)
 	}
-	// The seeding actor is the caller's own first version author (written directly by the
-	// caller, never through writeVersionTx), so it must not join `pending` - only the
-	// settlement that indexes the seeded ask blocks needs to know who wrote them. The ledger
-	// records it once the transaction commits (Ledger.creditRooms), so a seed that never commits
+	// The seeding actor is already the caller's first version author, so it must not
+	// join `pending`. The create's typed pass credits that actor now; document settlement
+	// still needs that credit for live repairs and for asks of other seeded documents.
+	// The ledger records it once the transaction commits (Ledger.creditRooms), so a seed that never commits
 	// leaves the document no state, and a seed that owes no settlement leaves it none either.
-	ledgerFrom(ctx).seeded(artifactID, seeded, actor, owes)
+	ledger := ledgerFrom(ctx)
+	ledger.seeded(artifactID, prepared.rendered, actor, !isUnowedAppend(ctx))
 	// The parse read its markdown back already, to refuse a document that reads back otherwise;
 	// the rest of the request reads the rendering through that parse rather than making a second
 	// one of it (Ledger.ReadBackOf).
-	ledgerFrom(ctx).wroteReadBack(artifactID, read)
-	return seeded.markdown, nil
+	ledger.wroteReadBack(artifactID, prepared.readBack)
+	return prepared.rendered.markdown, nil
 }
 
 // textRefusalError marks a refusal ReplaceText makes of its markdown alone: its parse's
@@ -3263,6 +3366,31 @@ type renderedTree struct {
 	// document's advisory lock (captureLiveTextAndAuthors without a write of its own), which the
 	// version records as its update cursor; nil when the capture read none.
 	head *int64
+	seed *seedRenderingMetadata
+}
+
+// seedRenderingMetadata holds facts computed before a seed is written.
+// A nil *seedRenderingMetadata means the rendering was not made by PrepareSeed.
+type seedRenderingMetadata struct {
+	stamp    RenderStamp
+	stampErr error
+	pointers []pmdoc.BlockPointer
+	origins  text.Origins
+	mentions text.PreparedMentions
+	texts    *refs.PreparedBlockTexts
+}
+
+// prepareReferences refreshes the pure reference work for this exact seed rendering, under the
+// seed's origins. Repairs can change both markdown and offsets, so they call it again rather than
+// keep the original cuts.
+func (rendered *renderedTree) prepareReferences() {
+	origins := rendered.seed.origins
+	rendered.seed.mentions = text.PrepareMentions(rendered.markdown, origins)
+	// Past the default bound the write defers the blocks (indexDeferredVersion reads only the
+	// mentions); nil texts make planBlockTexts cut them itself under any other bound.
+	if len(rendered.offsets) <= deferBlockIndexBlocks {
+		rendered.seed.texts = refs.PrepareBlockTexts(rendered.markdown, offsetBlocks(rendered.offsets), origins)
+	}
 }
 
 // writeVersionTx is the only path that changes the durable version protocol:

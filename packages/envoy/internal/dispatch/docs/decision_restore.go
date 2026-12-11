@@ -800,7 +800,9 @@ func (r *issueRestore) writeVersion(ctx context.Context, document issueDocument,
 // null version, or this build's mark (refs.OwedMarkListed); a row already current is left as it
 // is. It indexes that rendering with the block index's own write steps (indexStoredVersion), in
 // the restore's transaction under the issue's owner lock, where each write runs at once
-// (joinAtOnce), so the rows the pass reads next are that version's.
+// (joinAtOnce), so the rows the pass reads next are that version's. It appends no event of its
+// own: each row the index inserts takes the event that recorded the version as its stamp in its
+// insert (indexStamp).
 //
 // kept for one release: decisions-step
 func (r *issueRestore) indexHeldVersion(ctx context.Context, document issueDocument, written VersionResult) error {
@@ -815,8 +817,8 @@ func (r *issueRestore) indexHeldVersion(ctx context.Context, document issueDocum
 		return nil
 	}
 	held := written.held
-	if err := r.service.indexStoredVersion(ctx, r.tx, artifactOwner{IssueKey: &r.issue}, document.id,
-		written.Version.Number, written.Version.CreatedAt, held.markdown, offsetBlocks(held.offsets), held.tree); err != nil {
+	if _, err := r.service.indexStoredVersion(ctx, r.tx, artifactOwner{IssueKey: &r.issue}, document.id,
+		written.Version.Number, written.Version.CreatedAt, held.markdown, offsetBlocks(held.offsets), held.tree, nil); err != nil {
 		return fmt.Errorf("index version %d of %s: %w", written.Version.Number, document.address, err)
 	}
 	return nil

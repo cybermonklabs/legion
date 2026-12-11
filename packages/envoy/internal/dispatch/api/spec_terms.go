@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // The list of terms of The Spec (R50): what the approved covered documents under a root define,
@@ -49,10 +50,9 @@ func (j *specFormJudge) approvedUnder(ctx context.Context, root string) (approve
 // person's approval of a covered document decides against the list and then changes it, so it
 // takes this lock before it reads the list: of two approvals under one root at one time, the
 // second reads the list once the first committed, with the first one's terms in it, and a second
-// definition in it is refused. It is the single-key form, keyed as the api package's other
-// transaction locks are (lockProjectRankAllocation).
+// definition in it is refused. It uses the single-key transaction form, as rankorder.Lock does.
 func lockSpecTerms(ctx context.Context, q queryer, root string) error {
-	if err := q.QueryRow(ctx, `select pg_advisory_xact_lock(hashtext('spec-terms:' || $1))`, root).Scan(nil); err != nil {
+	if err := advisorystore.LockSpecTerms(root).Scan(ctx, q, nil); err != nil {
 		return fmt.Errorf("lock the list of terms of %s: %w", root, err)
 	}
 	return nil

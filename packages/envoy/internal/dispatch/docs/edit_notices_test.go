@@ -147,7 +147,9 @@ func TestEditNoticeNamesThePersonWhoEditedLast(t *testing.T) {
 // a settlement that waited on its locks longer than the quiet time still commits a notice that is
 // not due yet, so the card never goes out before the document has been quiet that long.
 func TestEditNoticeQuietStartsWhenTheNoticeIsWrittenNotWhenItsTransactionBegan(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it holds the read and the sweep after the settlement to the notice's 500 ms
+	// quiet window, which the settlement's 1 s wait must outlast, and among the package's parallel
+	// tests (the whole package on a 4-CPU Job) the sweep found the notice already due.
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	service.editNoticeQuiet = 500 * time.Millisecond

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // passRetry is the schedule of a repository's wait after a pass that did not complete, or after a
@@ -130,7 +131,7 @@ func (e *Evaluator) reservePost(ctx context.Context, installation string, now ti
 		return 0, time.Time{}, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err = tx.Exec(ctx, `select pg_advisory_xact_lock($1,hashtext($2))`, int32(0x4d575254), installation); err != nil {
+	if _, err = advisorystore.LockMergeWindowPostBudget(installation).Exec(ctx, tx); err != nil {
 		return 0, time.Time{}, err
 	}
 	if _, err = tx.Exec(ctx, `delete from merge_window_post_attempts where installation=$1 and attempted_at <= $2 and not unresolved`, installation, now.Add(-time.Hour)); err != nil {

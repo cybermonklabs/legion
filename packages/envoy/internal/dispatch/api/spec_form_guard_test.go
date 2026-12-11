@@ -156,11 +156,11 @@ func moduleRelative(source string) string {
 // Queue here), so the restore of a withdrawn ask and of a retracted one are writers through it;
 // askOpeningChangeCensus names the functions that hand it a change that can leave an ask open.
 var askOpeningWriterCensus = map[string]string{
-	"openApprovalAsk": "internal/dispatch/api/reviews.go",
-	"Queue":           "internal/dispatch/asks/settle.go",
-	"openAsk":         "internal/dispatch/api/asks.go",
-	"createAskBlock":  "internal/dispatch/docs/ask_blocks.go",
-	"writeAsks":       "cmd/dispatch-seed/write_items.go",
+	"openApprovalAsk":      "internal/dispatch/api/reviews.go",
+	"Queue":                "internal/dispatch/asks/settle.go",
+	"openAsk":              "internal/dispatch/api/asks.go",
+	"createMintedAskBlock": "internal/dispatch/docs/ask_blocks.go",
+	"writeAsks":            "cmd/dispatch-seed/write_items.go",
 }
 
 // askOpeningChangeCensus is every function that builds a change of an ask's answer state that can
