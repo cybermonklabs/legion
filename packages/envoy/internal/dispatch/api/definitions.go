@@ -306,7 +306,9 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := bindRequestKeyRecovery(ctx, tx, definitionRecovery{DefinitionID: id}); err != nil {
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		return queueRequestKeyRecovery(ctx, b, definitionRecovery{DefinitionID: id})
+	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -360,7 +362,7 @@ func (s *server) boundDefineStatements(ctx context.Context, tx pgx.Tx, deadline 
 }
 
 // definitionRecovery is the recovery point a keyed Define commits with its definition
-// (bindRequestKeyRecovery): the definition, which a repeat whose answer the key did not keep is
+// (queueRequestKeyRecovery): the definition, which a repeat whose answer the key did not keep is
 // answered (replayDefinition).
 type definitionRecovery struct {
 	DefinitionID string `json:"definition_id"`
