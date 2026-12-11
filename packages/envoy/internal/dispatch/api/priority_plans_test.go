@@ -201,8 +201,8 @@ func readPriorityPlans(t *testing.T, served *server, plans *explainedStatements,
 }
 
 // explainedStatements are the plans auto_explain sends as notices on the connections it is the
-// notice handler of: each statement's text, the server process that ran it, and the shared buffers
-// its top plan node touched, hit plus read. Its notice method is the pgconn.NoticeHandler; a plan
+// notice handler of: each statement's text, the server process that ran it, and the shared and temp
+// blocks its top plan node touched. Its notice method is the pgconn.NoticeHandler; a plan
 // it cannot read is kept as a fault, which take fails the test on, since a notice handler runs
 // inside pgx's read of the connection and cannot stop the test itself.
 type explainedStatements struct {
@@ -216,7 +216,7 @@ type explainedStatement struct {
 	backend uint32
 	text    string
 	buffers float64
-	plan    json.RawMessage
+	temp    float64
 }
 
 // notice keeps the plan an auto_explain notice carries: `duration: <ms> ms  plan:` and, under
@@ -228,8 +228,8 @@ func (e *explainedStatements) notice(connection *pgconn.PgConn, notice *pgconn.N
 		return
 	}
 	var explained struct {
-		Text string          `json:"Query Text"`
-		Plan json.RawMessage `json:"Plan"`
+		Text string       `json:"Query Text"`
+		Plan analyzedNode `json:"Plan"`
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -237,16 +237,11 @@ func (e *explainedStatements) notice(connection *pgconn.PgConn, notice *pgconn.N
 		e.faults = append(e.faults, fmt.Sprintf("read the plan of a notice (%v): %.200s", err, notice.Message))
 		return
 	}
-	var root analyzedNode
-	if err := json.Unmarshal(explained.Plan, &root); err != nil {
-		e.faults = append(e.faults, fmt.Sprintf("read the root of an auto_explain plan: %v", err))
-		return
-	}
 	e.statements = append(e.statements, explainedStatement{
 		backend: connection.PID(),
 		text:    explained.Text,
-		buffers: root.SharedHitBlocks + root.SharedReadBlocks,
-		plan:    explained.Plan,
+		buffers: explained.Plan.SharedHitBlocks + explained.Plan.SharedReadBlocks,
+		temp:    explained.Plan.TempReadBlocks + explained.Plan.TempWriteBlocks,
 	})
 }
 

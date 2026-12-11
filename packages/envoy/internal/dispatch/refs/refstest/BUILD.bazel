@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "refstest",
@@ -21,4 +21,10 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/refs/refstest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/internal/dispatch/store"],
+)
+
+go_test(
+    name = "refstest_test",
+    srcs = ["frozen_backlink_count_test.go"],
+    embed = [":refstest"],
 )

@@ -18,8 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// PostgreSQL may choose a generic plan after five custom executions. auto_explain
-// observes the request's plan without executing another measured query.
+// The connection starts with generic plans forced; auto_explain observes each
+// request's actual plan without executing another measured query.
 func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -50,63 +50,107 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `analyze comment_blocks,comment_block_refs,graph_nodes`); err != nil {
 		t.Fatal(err)
 	}
+	// A no-count read must leave every statement it ran under the generic session plan.
+	// Run it before counted reads so their custom counts cannot contaminate this check.
 	plans.take(t)
-	controlReq := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+fixture.key, nil)
-	controlReq.Header.Set("Authorization", "Bearer agent-token")
-	controlReq = controlReq.WithContext(refs.WithCountStatement(controlReq.Context(), refstest.Main1c54deaeStatement(t)))
-	control := httptest.NewRecorder()
-	handler.ServeHTTP(control, controlReq)
-	if control.Code != http.StatusOK {
-		t.Fatalf("pre-change control: status %d: %s", control.Code, control.Body.String())
+	noCountReq := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+fixture.key+"?referenced_by_count=none", nil)
+	noCountReq.Header.Set("Authorization", "Bearer agent-token")
+	noCountResponse := httptest.NewRecorder()
+	handler.ServeHTTP(noCountResponse, noCountReq)
+	if noCountResponse.Code != http.StatusOK {
+		t.Fatalf("no-count read: status %d: %s", noCountResponse.Code, noCountResponse.Body.String())
 	}
-	foundControl := false
-	for _, plan := range plans.take(t) {
+	noCountPlans := plans.take(t)
+	if len(noCountPlans) == 0 {
+		t.Fatal("no-count read reported no plans")
+	}
+	rowSQL := issueRowStatementAt(ctx)
+	foundRow := false
+	for _, plan := range noCountPlans {
+		if plan.backend != backend {
+			t.Fatalf("no-count read ran on backend %d, want %d", plan.backend, backend)
+		}
 		if issueCountStatement(plan.text) {
-			if foundControl || plan.backend != backend {
-				t.Fatal("the pre-change control counted the issue more than once or on another connection")
-			}
-			foundControl = true
-			t.Logf("pre-change control: issue backlink count touched %.0f shared buffers", plan.buffers)
-			if plan.buffers <= 1500 {
-				t.Errorf("pre-change control touched %.0f shared buffers, within the 1500 bound", plan.buffers)
-			}
+			t.Fatal("no-count read reported an issue backlink count")
+		}
+		foundRow = foundRow || plan.text == rowSQL
+		var generic, custom int64
+		if err := single.Pool.QueryRow(ctx, `select generic_plans, custom_plans from pg_prepared_statements where statement = $1`, plan.text).Scan(&generic, &custom); err != nil {
+			t.Fatalf("read no-count statement's prepared plans: %v\n%s", err, plan.text)
+		}
+		if generic == 0 || custom != 0 {
+			t.Errorf("no-count statement ran %d generic and %d custom plans, want generic and no custom:\n%s", generic, custom, plan.text)
 		}
 	}
-	if !foundControl {
-		t.Fatal("the pre-change control reported no issue backlink plan")
+	if !foundRow {
+		t.Fatal("no-count read reported no issue-row plan")
 	}
-	first := bytes.Clone(control.Body.Bytes())
-	var countSQL string
-	for i := range 7 {
+	t.Logf("no-count read: checked %d statements for generic-only planning", len(noCountPlans))
+
+	readCount := func(label string, requestContext context.Context) ([]byte, explainedStatement) {
+		t.Helper()
 		plans.take(t)
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+fixture.key, nil)
 		req.Header.Set("Authorization", "Bearer agent-token")
+		if requestContext != nil {
+			req = req.WithContext(requestContext)
+		}
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, req)
 		if response.Code != http.StatusOK {
-			t.Fatalf("read %d: status %d: %s", i+1, response.Code, response.Body.String())
+			t.Fatalf("%s: status %d: %s", label, response.Code, response.Body.String())
 		}
-		if !bytes.Equal(first, response.Body.Bytes()) {
-			t.Fatalf("read %d changed the pre-change answer", i+1)
-		}
+		var count explainedStatement
 		found := false
 		for _, plan := range plans.take(t) {
 			if issueCountStatement(plan.text) {
-				if found || plan.backend != backend {
-					t.Fatalf("read %d counted the issue more than once or on another connection", i+1)
+				if found {
+					t.Fatalf("%s reported more than one issue backlink plan", label)
 				}
-				found = true
-				countSQL = plan.text
-				t.Logf("read %d: issue backlink count touched %.0f shared buffers", i+1, plan.buffers)
-				if plan.buffers > 1500 {
-					t.Errorf("read %d: issue count touched %.0f shared buffers, want at most 1500", i+1, plan.buffers)
+				if plan.backend != backend {
+					t.Fatalf("%s counted on backend %d, want %d", label, plan.backend, backend)
 				}
+				count, found = plan, true
 			}
 		}
 		if !found {
-			t.Fatalf("read %d reported no issue backlink plan", i+1)
+			t.Fatalf("%s reported no issue backlink plan", label)
+		}
+		return bytes.Clone(response.Body.Bytes()), count
+	}
+	controlContext := refs.WithCountStatement(ctx, refstest.Main1c54deaeStatement(t))
+	first, control := readCount("pre-change control", controlContext)
+	t.Logf("pre-change control: issue backlink count touched %.0f shared buffers", control.buffers)
+	if control.buffers <= 1500 {
+		t.Errorf("pre-change control touched %.0f shared buffers, within the 1500 bound", control.buffers)
+	}
+	const reads = 7
+	var countSQL string
+	for i := range reads {
+		body, plan := readCount("counted read", nil)
+		if !bytes.Equal(first, body) {
+			t.Fatalf("read %d changed the pre-change answer", i+1)
+		}
+		if countSQL != "" && countSQL != plan.text {
+			t.Fatalf("read %d used a different issue count statement", i+1)
+		}
+		countSQL = plan.text
+		t.Logf("read %d: issue backlink count touched %.0f shared buffers", i+1, plan.buffers)
+		if plan.buffers > 1500 {
+			t.Errorf("read %d: issue count touched %.0f shared buffers, want at most 1500", i+1, plan.buffers)
 		}
 	}
+	if control.text == countSQL {
+		t.Fatal("pre-change control used the current issue count statement")
+	}
+	var rowGeneric, rowCustom int64
+	if err := single.Pool.QueryRow(ctx, `select generic_plans, custom_plans from pg_prepared_statements where statement = $1`, rowSQL).Scan(&rowGeneric, &rowCustom); err != nil {
+		t.Fatalf("read the issue row's prepared plans: %v", err)
+	}
+	if rowGeneric == 0 || rowCustom != 0 {
+		t.Errorf("issue row ran %d generic and %d custom plans, want generic and no custom", rowGeneric, rowCustom)
+	}
+	t.Logf("issue row before count: %d generic plans, %d custom plans", rowGeneric, rowCustom)
 
 	// The tuple history makes a 4 MB sort spill while the same custom plan fits in 8 MB.
 	// It is added after the buffer-cost comparison so the two controls measure their own fixtures.
@@ -123,29 +167,10 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	if err := refs.QueueBacklinkCounts(ctx, batch, model.Actor{}, "issue", []string{fixture.key}, nil, map[string]int{}); err != nil {
 		t.Fatal(err)
 	}
-	var queued *pgx.QueuedQuery
-	for _, candidate := range batch.QueuedQueries {
-		if issueCountStatement(candidate.SQL) {
-			if queued != nil {
-				t.Fatal("the independent control obtained more than one issue count")
-			}
-			queued = candidate
-		}
+	if len(batch.QueuedQueries) != 1 || batch.QueuedQueries[0].SQL != countSQL {
+		t.Fatal("the independent control did not obtain exactly the issue count statement that ran")
 	}
-	if queued == nil || queued.SQL != countSQL {
-		t.Fatal("the independent control did not obtain the issue count statement that ran")
-	}
-	tempBlocks := func(raw json.RawMessage) float64 {
-		t.Helper()
-		var root struct {
-			Read    float64 `json:"Temp Read Blocks"`
-			Written float64 `json:"Temp Written Blocks"`
-		}
-		if err := json.Unmarshal(raw, &root); err != nil {
-			t.Fatalf("decode count plan: %v", err)
-		}
-		return root.Read + root.Written
-	}
+	queued := batch.QueuedQueries[0]
 	for _, control := range []struct {
 		memory string
 		spills bool
@@ -155,37 +180,24 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	} {
 		plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, queued.SQL,
 			[]string{"set local plan_cache_mode = force_custom_plan", "set local work_mem = '" + control.memory + "'"}, queued.Arguments...)
-		blocks := tempBlocks(plan)
+		var root analyzedNode
+		if err := json.Unmarshal(plan, &root); err != nil {
+			t.Fatalf("decode independent %s count plan: %v", control.memory, err)
+		}
+		blocks := root.TempReadBlocks + root.TempWriteBlocks
 		t.Logf("independent %s custom plan: %.0f temp blocks", control.memory, blocks)
 		if (blocks > 0) != control.spills {
 			t.Errorf("independent %s custom plan used %.0f temp blocks; spill wanted %v", control.memory, blocks, control.spills)
 		}
 	}
 
-	plans.take(t)
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+fixture.key, nil)
-	request.Header.Set("Authorization", "Bearer agent-token")
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusOK {
-		t.Fatalf("tuple-history read: status %d: %s", response.Code, response.Body.String())
+	_, plan := readCount("tuple-history read", nil)
+	if plan.text != countSQL {
+		t.Fatal("the tuple-history read used another issue count statement")
 	}
-	found := false
-	for _, plan := range plans.take(t) {
-		if issueCountStatement(plan.text) {
-			if found || plan.backend != backend || plan.text != countSQL {
-				t.Fatal("the tuple-history read counted the issue more than once, on another connection, or using another statement")
-			}
-			found = true
-			blocks := tempBlocks(plan.plan)
-			t.Logf("actual issue count plan: %.0f temp blocks", blocks)
-			if blocks != 0 {
-				t.Errorf("the issue read spilled %.0f temp blocks despite its local work_mem", blocks)
-			}
-		}
-	}
-	if !found {
-		t.Fatal("the tuple-history read reported no issue backlink plan")
+	t.Logf("actual issue count plan: %.0f temp blocks", plan.temp)
+	if plan.temp != 0 {
+		t.Errorf("the issue read spilled %.0f temp blocks despite its local work_mem", plan.temp)
 	}
 	var generic, custom int64
 	err := single.Pool.QueryRow(ctx, `select generic_plans, custom_plans from pg_prepared_statements where statement = $1`, countSQL).Scan(&generic, &custom)
@@ -193,8 +205,8 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 		t.Fatalf("read the issue count's prepared plans: %v", err)
 	}
 	t.Logf("issue count plans: %d generic, %d custom", generic, custom)
-	if generic != 0 || custom < 8 {
-		t.Errorf("the issue count ran %d generic and %d custom plans, want 0 generic and at least 8 custom", generic, custom)
+	if generic != 0 || custom < reads+1 {
+		t.Errorf("the issue count ran %d generic and %d custom plans, want 0 generic and at least %d custom", generic, custom, reads+1)
 	}
 	var mode string
 	if err := single.Pool.QueryRow(ctx, `show plan_cache_mode`).Scan(&mode); err != nil || mode != "force_generic_plan" {

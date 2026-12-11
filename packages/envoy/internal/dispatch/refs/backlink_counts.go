@@ -121,9 +121,9 @@ func backlinkCountStatement(ctx context.Context, who model.Actor, toKind string,
 // CountStatement is a test's rewrite of a count's statement: given the statement this build sends
 // for toKind's addresses (backlinkCountSQL), with the kinds it excludes and whether it binds one
 // address as itself, it answers the statement to send in its place, which binds the same
-// parameters. A test reads a route's whole answer under two statements this way - main's at
-// 16d6d3e2 and this build's, or this build's with an arm counted twice - and compares the two
-// answers.
+// parameters. Tests compare route answers against frozen statements from main at 16d6d3e2 and
+// 1c54deae, and use statements with a count or an arm doubled as negative controls. They also
+// use the frozen statements as slow controls for count plan checks.
 type CountStatement func(statement, toKind string, excludeKinds []string, one bool) string
 
 // countStatementKey is the context key WithCountStatement stores a rewrite under.
