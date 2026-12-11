@@ -4137,6 +4137,8 @@ A failed pass is logged at ERROR and runs again about 30 s later; a progress row
 Once both fills' records read `done`, a listing of the present that names an `advances` key (`GET /api/v1/issues` and `GET /api/v2/issues`, unpaged or paged, pinned or not) sends the resolved text, which takes each row's repository, priority and component owner from `issue_resolved` and climbs no listed row's chain; only the priority filter keeps its own walk from its candidates (`issuePriorityFilterTerms`), as in every text (`listingResolved` in `internal/dispatch/api/issue_queries.go`).
 Until then it sends what the release before sends: the stored text once `priority_members`' fill is done, which walks each row's chain for its other values, else the walking text; a listing that names no `advances` key, and a listing at a cut (`as_of`), keep the walking texts, since the table holds the present alone.
 The texts answer the same bytes (`TestAPriorityListAnswersAsTheMergeBaseAnswers`, `TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheResolvedFill`, `TestAPriorityListAnswersAlikeWhileTheResolvedFillRuns`).
+The resolved text materializes one narrow, statement-local `listed_resolved` term for its subjects: issue key, resolved priority and its source, repository and depth flag, and component owner.
+Both the component-owner terms and the priority/repository join read it, so they share one read of `issue_resolved` under the statement's snapshot, not a cross-request cache.
 A process reads the record at its first such listing, again at most once a second while it reads not done, and keeps a done answer for its life.
 `graphcensus.CensusIssueResolved` compares the table with the listing's walks (`refs.IssueChainTerm` and the terms over it) in one repeatable-read transaction: it prints `census: issue_resolved table=N walk=N table_md5=… walk_md5=… only_in_table=N only_in_walk=N`, up to 20 rows of each kind of difference, and then `census: issue_resolved ok` or `census: issue_resolved REFUSED (N difference(s))`.
 The tests run it; the `census` subcommand does not.
@@ -4204,7 +4206,21 @@ There a status outside the lifecycle, which only a direct write of the database 
 Once the fills of the membership, of the fields and of the order read `done`, a page of one priority's issues and nothing else (`GET /api/v1/issues?advances=<id>` with no key but `open`, `limit`, `offset` and `after`) reads that priority's entries of the index in the listing's order with no sort, from the first entry at an offset or from the row after its cursor, stops once it holds `limit` and one more, joins `issues` for the page's keys alone, and counts its `total` as an index-only scan of the same entries (`priorityPageQuery` in `internal/dispatch/api/priority_page.go`).
 At an offset it still reads the entries before the page, and a page of open issues reads the closed entries it skips, so a page near the end of a priority's open issues can read every closed entry after them.
 On the corpus of production's counts, the first and the next page of 200 of the largest priority's open issues each read 201 rows of the index with no sort, under a custom and a generic plan alike, and the count fetched no row of the table's heap (`TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex`).
-It answers what the listing's text answers, which every other listing still sends (`TestAPriorityPageAnswersAsTheGeneralListing`), and until the server has read the three fills done the page sends the listing's text too.
+It answers what the general listing's text answers (`TestAPriorityPageAnswersAsTheGeneralListing`).
+The indexed single-priority listing and its pages use the same resolution terms and statement builder (`priorityPageQuery`).
+With no page requested, `/api/v1/issues?advances=<id>` and its `open` form read every matching member in the stored order, without a limit and with the same columns and resolution joins.
+The builder also serves `/api/v2/issues`' corresponding offset pages, keeping that version's envelope and default limit.
+It filters by the one priority and `open` alone, so unrelated filter arms do not reduce the generic plan's membership estimate.
+The complete listing compares issue, primary-artifact and component-owner keys in byte order (`collate "C"`), as the component-member set read already does.
+The database's collation is deterministic, so these comparisons keep the same equality.
+They cannot use default-collation key indexes for repeated probes when the generic plan underestimates the complete list.
+Pages keep their default-collation joins and can use indexed lookups for their few rows.
+The scanner reuses one request-local row and scan-target list, clearing the row between scans while each returned summary keeps independently owned data.
+It reserves result capacity from the complete count, capped by the page's limit and remaining count when paged.
+It sorts summaries in place by their statement-assigned positions, with comparisons that read only those positions.
+The primary-artifact join keeps `is_primary` and its unique index, but does not repeat a subject-membership test: its join to each listed issue already restricts it to that issue.
+An issue with no primary artifact still answers an empty artifact id, and a missing resolution row keeps the left joins' nulls and the project's repository fallback.
+Other filters and every historical read keep the general text, and until the server has read the membership, fields and ordering fills done these listings send the general text too.
 Only the page's own statement answers `next_after`, so until then a page that more rows follow carries none, and a caller pages it by `total`, `limit` and `offset` (`GET /api/v1/issues`).
 A page read from a cursor answers `offset` 0: its issues are the rows after the cursor's row, not those at `[offset, offset+limit)`.
 `graphcensus.CensusPriorityMembers` compares the two values of each row with its issue's beside the seven.

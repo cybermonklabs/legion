@@ -225,7 +225,7 @@ func issueComponentsTermsWith(chain string, byteOrder bool) string {
 // statement defines before them with each subject's key, its owner's key, and the owner's mode and
 // reason: comp_members groups the members of those owners alone by owner key in byte order, and
 // comp joins each owner to its group. issueComponentsTermsWith's byte-order form and
-// issueComponentsTermsResolved both end in them, so the two read the members alike.
+// issueComponentsTermsResolvedWith("") both end in them, so the two read the members alike.
 //
 // cm.owner_key carries collate "C" and o.owner_key the database's default collation. Of two
 // implicit collations Postgres takes the one that is not the default, and only two different
@@ -242,20 +242,23 @@ const issueComponentsMembersByOwner = `, comp_members as (
 		from comp_owner o left join comp_members cm on cm.owner_key = o.owner_key
 	)`
 
-// issueComponentsTermsResolved are issueComponentsTermsOn read from issue_resolved rather than
-// climbed, for the resolved listing texts once the fill of issue_resolved is done (listingResolved):
+// issueComponentsTermsResolvedWith are issueComponentsTermsOn read from the statement's listed_resolved
+// (issueResolvedTerms) rather than climbed, once the fill of issue_resolved is done (listingResolved):
 // comp_owner takes each subject's owner, the nearest issue of its own project on its chain with
 // an issue_components row, from the subject's stored row (component_owner), which the walk's rule
 // wrote (migration 20261205103100), and the owner's mode and reason from that issue_components row
 // by the owner's key, as the walk's comp_owner reads them; the members follow as the byte-order
 // form reads them (issueComponentsMembersByOwner). A subject with no owner has no row, as the walk
-// answers none for it.
-const issueComponentsTermsResolved = `comp_owner as (
+// answers none for it. keyCollation sets the owner lookup's key equality: default equality for
+// pages and general listings, byte equality for the complete indexed listing's set read
+// (priorityPageQuery).
+func issueComponentsTermsResolvedWith(keyCollation string) string {
+	return `comp_owner as (
 		select r.issue_key as key, r.component_owner as owner_key, ic.mode, ic.reason
-		from issue_resolved r
-		join issue_components ic on ic.issue_key = r.component_owner
-		where r.issue_key in (select key from subjects)
+		from listed_resolved r
+		join issue_components ic on ic.issue_key = r.component_owner` + keyCollation + `
 	)` + issueComponentsMembersByOwner
+}
 
 // issueComponentsMemberArrays split the members `m` of an owner, joined to the project's component
 // model `x` by issueComponentsModelJoin, into the ids the model still holds and the ids a re-import

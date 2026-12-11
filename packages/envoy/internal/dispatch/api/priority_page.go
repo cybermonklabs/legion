@@ -1,13 +1,13 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/url"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -31,14 +31,23 @@ import (
 // answers: the same issues, in the same order, with the same columns and the same total
 // (TestAPriorityPageAnswersAsTheGeneralListing). A paged answer of it carries next_after, the
 // cursor of its last row, when more rows follow; `after` reads the page after that row.
+//
+// The same builder also answers the complete listing when no page was requested. It reads every
+// matching member in the index's order, without a limit, and resolves the same columns and joins.
+// Its membership estimate comes from priority_id and open alone, not the general text's unrelated
+// filter arms. The complete form compares issue, primary-artifact and component-owner keys in
+// byte order, as the component-member set read does (issueComponentsMembersByOwner). Equality is
+// unchanged under the database's deterministic collation, but these joins cannot turn into one
+// probe of a default-collation key index per member when the generic plan underestimates the list.
+// Pages keep their default-collation joins, which can probe the indexes for their few rows.
 
-// priorityPageKeys are the query keys a page of one priority's issues carries: one `advances` id
-// and its page, open or not. A request that carries any other key, a filter, `pinned`, `moved`,
-// `own`, `route_status` or a cut, is answered by the listing's text.
+// priorityPageKeys are the query keys an indexed listing of one priority's issues carries:
+// one `advances` id, open or not, and optionally its page. Any other key, including `pinned`,
+// `moved`, `own`, `route_status` or a cut, keeps the general listing's text.
 var priorityPageKeys = []string{"advances", "open", "limit", "offset", "after"}
 
-// priorityPageRequest answers the priority a request asks a page of one priority's issues of,
-// where it is one: ids, none and some are its `advances` values as parseAdvancesFilter reads them,
+// priorityPageRequest answers the priority a request asks a listing of one priority's issues of,
+// paged or complete: ids, none and some are its `advances` values as parseAdvancesFilter reads them,
 // exactly one id and no keyword, and query names no key but priorityPageKeys.
 func priorityPageRequest(query url.Values, ids []string, none, some bool) (string, bool) {
 	if len(ids) != 1 || none || some {
@@ -52,13 +61,12 @@ func priorityPageRequest(query url.Values, ids []string, none, some bool) (strin
 	return ids[0], true
 }
 
-// priorityPageSource says whether a page of one priority's issues sends its own statement, and
-// which values that statement reads each row's repository, priority and component owner from: the
-// listing's source for a request that names an `advances` key (listingSource), stored or
-// resolved, once the fills of priority_members' fields (priorityMembersFieldsFilled) and of its
-// order (priorityMembersOrderFilled) are done too, since the statement reads the status, the close,
-// the rank and the creation time of each member from the table. Until then, and where a test turned
-// it off (server.priorityPageOff), the page sends the listing's text.
+// priorityPageSource says whether a listing of one priority's issues uses its indexed statement,
+// and which values it reads each row's repository, priority and component owner from: the listing's
+// source for a request that names an `advances` key (listingSource), stored or resolved, once the
+// fills of priority_members' fields (priorityMembersFieldsFilled) and of its order
+// (priorityMembersOrderFilled) are done too. Until then, and where a test turns it off
+// (server.priorityPageOff), the complete listing and its pages send the general listing's text.
 func (s *server) priorityPageSource(ctx context.Context) (issueListingSource, bool) {
 	if s.priorityPageOff {
 		return listingWalk, false
@@ -162,20 +170,21 @@ const (
 			and live.id = $1 and live.state = '` + prioritystore.StateLive + `')`
 )
 
-// priorityPageFrom is where a page of one priority's issues starts: at an offset, or after a
-// cursor's row (priorityPageCursor).
+// priorityPageFrom is where a listing of one priority's issues starts: at an offset, after a
+// cursor's row (priorityPageCursor), or at the first member with no page cut.
 type priorityPageFrom int
 
 const (
 	priorityPageAtOffset priorityPageFrom = iota
 	priorityPageAfter
+	priorityPageAll
 )
 
-// priorityPageQuery writes the statement of a page of one priority's issues that starts from
-// from, with each row's values read as source reads them (listingReadsOf, stored or resolved). $1 is
-// the priority, $2 whether the page lists open issues alone and $3 its limit; $4 is the offset at
-// priorityPageAtOffset, and the cursor's status place, rank, creation time and key are $4 to $7
-// after a cursor's row.
+// priorityPageQuery writes the statement of a listing of one priority's issues, with each row's
+// values read as source reads them (listingReadsOf, stored or resolved). $1 is the priority and
+// $2 whether it lists open issues alone. priorityPageAll reads the complete listing and binds no
+// other parameter. A page binds its limit at $3; $4 is the offset at priorityPageAtOffset, and
+// the cursor's status place, rank, creation time and key are $4 to $7 after a cursor's row.
 //
 // The cursor's row comparison is in the index's order, so it is the index's own condition (as
 // myRepliesDismissedCursor is). The page reads $3 + 1 rows: the one past the page says whether
@@ -195,60 +204,74 @@ const (
 // them: at an offset it reads each entry before the offset, which the limit then skips, and on a
 // page of open issues alone it reads each closed entry it meets, which the filter throws away, so
 // a page near the end of a priority's open issues can read each closed entry after them.
+//
+// The complete form keeps every member in priority_page and counts that term, with no second
+// membership scan and no synthetic empty-page row.
 func priorityPageQuery(source issueListingSource, from priorityPageFrom) string {
-	reads := listingReadsOf(source, listingPageSeed)
 	cursor, offset, position := "", "\n\t\toffset $4", "p.place - $4"
 	if from == priorityPageAfter {
 		cursor, offset, position = `
 		  and (`+priorityPageOrder+`) > ($4::integer, $5::text, $6::timestamptz, $7::text)`, "", "p.place"
 	}
+	limit := "\n\t\tlimit $3 + 1"
+	more := `exists (select 1 from priority_page p where ` + position + ` > $3)`
+	count := `select count(*) as total
+		from priority_members m
+		where ` + priorityPageMembers + ` and ` + priorityPageLive
+	listed := `select p.key, p.place, true as in_page from priority_page p where ` + position + ` <= $3
+		union all
+		select (select m.issue_key from priority_members m where ` + priorityPageMembers + ` limit 1), 0, false
+		where not exists (select 1 from priority_page) and (select c.total from priority_page_count c) > 0`
+	keyCollation := ""
+	if from == priorityPageAll {
+		limit, offset, more = "", "", "false"
+		keyCollation = ` collate "C"`
+		count = `select count(*) as total from priority_page`
+		listed = `select p.key, p.place, true as in_page from priority_page p`
+	}
+	reads := listingReadsOf(source, listingPageSeed, keyCollation)
 	return `with recursive priority_page as materialized (
 		select m.issue_key as key, row_number() over (order by ` + priorityPageOrder + `) as place
 		from priority_members m
 		where ` + priorityPageMembers + ` and ` + priorityPageLive + cursor + `
-		order by ` + priorityPageOrder + `
-		limit $3 + 1` + offset + `
+		order by ` + priorityPageOrder + limit + offset + `
 	), priority_page_count as materialized (
-		select count(*) as total
-		from priority_members m
-		where ` + priorityPageMembers + ` and ` + priorityPageLive + `
+		` + count + `
 	), listed as (
-		select p.key, p.place, true as in_page from priority_page p where ` + position + ` <= $3
-		union all
-		select (select m.issue_key from priority_members m where ` + priorityPageMembers + ` limit 1), 0, false
-		where not exists (select 1 from priority_page) and (select c.total from priority_page_count c) > 0
+		` + listed + `
 	), subjects as (
 		select key from listed
 	), ` + reads.walk + reads.advancesTerms + `, ` + reads.valueTerms + `
 	select (select c.total from priority_page_count c) as total,
-	       exists (select 1 from priority_page p where ` + position + ` > $3) as more,
+	       ` + more + ` as more,
 	       listed.in_page, listed.place,
 	       ` + issueSummaryColumns(issueAdvancesColumns, reads.values) + `
-	from listed join issues i on i.key = listed.key
+	from listed join issues i on i.key = listed.key` + keyCollation + `
 	` + issueSummaryJoins(true, reads.values, priorityPageMovedJoin) + `
 `
 }
 
-// priorityPageMovedJoin is the listing's move read (backlogMoveLateral) gated off: a page of one
-// priority's issues names no `moved` (priorityPageKeys), so its rows answer the move's two cells
-// null as a listing without it does, and the statement binds no parameter of the move's gate.
+// priorityPageMovedJoin is the listing's move read (backlogMoveLateral) gated off: an indexed
+// listing of one priority's issues names no `moved` (priorityPageKeys), so its rows answer the
+// move's two cells null and the statement binds no parameter of the move's gate.
 var priorityPageMovedJoin = backlogMoveLateral("i", "false")
 
-// priorityPageShapes are the two texts of one source a page of one priority's issues picks from
-// by where it starts (priorityPageFrom).
+// priorityPageShapes are the complete listing and the two paged texts of one source, written by
+// the same builder (priorityPageQuery).
 type priorityPageShapes struct {
-	atOffset, after string
+	unpaged, atOffset, after string
 }
 
 func priorityPageShapesOf(source issueListingSource) priorityPageShapes {
 	return priorityPageShapes{
+		unpaged:  priorityPageQuery(source, priorityPageAll),
 		atOffset: priorityPageQuery(source, priorityPageAtOffset),
 		after:    priorityPageQuery(source, priorityPageAfter),
 	}
 }
 
-// priorityPageSources are the texts a page of one priority's issues sends, of each of the two
-// sources it is sent from (priorityPageSource), and priorityPageTexts the package's.
+// priorityPageSources are the indexed listings of one priority's issues, complete or paged,
+// of each source priorityPageSource serves, and priorityPageTexts the package's.
 type priorityPageSources struct {
 	stored, resolved priorityPageShapes
 }
@@ -262,10 +285,13 @@ func (sources priorityPageSources) of(source issueListingSource) priorityPageSha
 	return sources.stored
 }
 
-// priorityPageStatement is the text and the arguments of page of priority's issues, open ones
-// alone where open, read from source.
-func priorityPageStatement(source issueListingSource, priority string, open bool, page issuePage) (string, []any) {
+// priorityPageStatement is the text and the arguments of a listing of one priority's issues,
+// open ones alone where open, read from source: the complete listing where page is nil.
+func priorityPageStatement(source issueListingSource, priority string, open bool, page *issuePage) (string, []any) {
 	texts := priorityPageTexts.of(source)
+	if page == nil {
+		return texts.unpaged, []any{priority, open}
+	}
 	arguments := []any{priority, open, page.limit}
 	if after := page.after; after != nil {
 		return texts.after, append(arguments, after.Status, after.Rank, after.CreatedAt, after.Key)
@@ -273,19 +299,29 @@ func priorityPageStatement(source issueListingSource, priority string, open bool
 	return texts.atOffset, append(arguments, page.offset)
 }
 
-// listPriorityPage answers page of priority's issues, open ones alone where open, from its own
-// statement read from source: the page's rows, finished as every listing's are
-// (finishIssueListing), with the count of the priority's members, and, where more rows follow, the
-// cursor of its last row as next_after.
-func (s *server) listPriorityPage(w http.ResponseWriter, r *http.Request, source issueListingSource, priority string, open bool, page issuePage) {
+// readPriorityPage reads the complete listing or page of one priority's issues, finished as
+// every listing is (finishIssueListing). Both API versions use the same statement and scan,
+// and write their own envelope. A refusal is written here and answers ok false.
+func (s *server) readPriorityPage(w http.ResponseWriter, r *http.Request, source issueListingSource, priority string, open bool, page *issuePage) (issues []model.IssueSummary, total int, more, ok bool) {
 	text, arguments := priorityPageStatement(source, priority, open, page)
-	issues, total, more, err := s.scanPriorityPage(r.Context(), text, arguments)
+	issues, total, more, err := s.scanPriorityPage(r.Context(), text, arguments, page)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
+		return nil, 0, false, false
+	}
+	issues, ok = s.finishIssueListing(w, r, issues, page != nil, "")
+	return issues, total, more, ok
+}
+
+// listPriorityPage answers the complete listing or page of one priority's issues in /api/v1's
+// shape, with next_after on a page where more rows follow.
+func (s *server) listPriorityPage(w http.ResponseWriter, r *http.Request, source issueListingSource, priority string, open bool, page *issuePage) {
+	issues, total, more, ok := s.readPriorityPage(w, r, source, priority, open, page)
+	if !ok {
 		return
 	}
-	issues, ok := s.finishIssueListing(w, r, issues, true, "")
-	if !ok {
+	if page == nil {
+		WriteJSON(w, http.StatusOK, issues)
 		return
 	}
 	answer := page.holding(issues, total)
@@ -295,27 +331,41 @@ func (s *server) listPriorityPage(w http.ResponseWriter, r *http.Request, source
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// scanPriorityPage runs a page of one priority's issues (priorityPageQuery) and returns the page's
+// priorityPageScanRows orders summaries in place, comparing only their statement-assigned places.
+type priorityPageScanRows struct {
+	issues []model.IssueSummary
+	places []int64
+}
+
+func (p *priorityPageScanRows) Len() int           { return len(p.issues) }
+func (p *priorityPageScanRows) Less(i, j int) bool { return p.places[i] < p.places[j] }
+func (p *priorityPageScanRows) Swap(i, j int) {
+	p.places[i], p.places[j] = p.places[j], p.places[i]
+	p.issues[i], p.issues[j] = p.issues[j], p.issues[i]
+}
+
+// scanPriorityPage runs a listing of one priority's issues (priorityPageQuery) and returns its
 // rows at their places, the count of the priority's members it lists, and whether more rows follow,
-// which the same statement made of the same snapshot. The row the statement answers for an empty
-// page carries that count alone, and is dropped before it is resolved, as scanIssuePage drops it.
-func (s *server) scanPriorityPage(ctx context.Context, text string, arguments []any) ([]model.IssueSummary, int, bool, error) {
+// which the same statement made of the same snapshot. The row a paged statement answers for an
+// empty page carries that count alone, and is dropped before it is resolved, as scanIssuePage does.
+//
+// page bounds the initial result capacity; nil requests the complete listing.
+func (s *server) scanPriorityPage(ctx context.Context, text string, arguments []any, page *issuePage) ([]model.IssueSummary, int, bool, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, text, arguments...)
 	if err != nil {
 		return nil, 0, false, err
 	}
 	defer rows.Close()
-	type placed struct {
-		place int64
-		issue model.IssueSummary
-	}
-	page := []placed{}
+	listed := priorityPageScanRows{issues: []model.IssueSummary{}}
+	var row issueSummaryRow
+	var inPage bool
+	var place int64
 	total, more := 0, false
+	targets := row.targets(&total, &more, &inPage, &place)
 	for rows.Next() {
-		var row issueSummaryRow
-		var inPage bool
-		var place int64
-		if err := rows.Scan(row.targets(&total, &more, &inPage, &place)...); err != nil {
+		// Keep the target addresses, not the arrays or pointees retained by earlier results.
+		row = issueSummaryRow{}
+		if err := rows.Scan(targets...); err != nil {
 			return nil, 0, false, err
 		}
 		if !inPage {
@@ -325,15 +375,20 @@ func (s *server) scanPriorityPage(ctx context.Context, text string, arguments []
 		if err != nil {
 			return nil, 0, false, err
 		}
-		page = append(page, placed{place: place, issue: issue})
+		if listed.places == nil {
+			capacity := total
+			if page != nil {
+				capacity = min(page.limit, max(total-page.offset, 0))
+			}
+			listed.issues = make([]model.IssueSummary, 0, capacity)
+			listed.places = make([]int64, 0, capacity)
+		}
+		listed.issues = append(listed.issues, issue)
+		listed.places = append(listed.places, place)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, 0, false, err
 	}
-	slices.SortFunc(page, func(a, b placed) int { return cmp.Compare(a.place, b.place) })
-	issues := make([]model.IssueSummary, 0, len(page))
-	for _, row := range page {
-		issues = append(issues, row.issue)
-	}
-	return issues, total, more, nil
+	sort.Sort(&listed)
+	return listed.issues, total, more, nil
 }
