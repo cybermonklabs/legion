@@ -1,7 +1,6 @@
 /** @stack real the seed's approvals, claim, blockers and pins are the server's own, and one row
  *  writes each control's value through Dispatch and reads it back after a reload */
 import AxeBuilder from "@axe-core/playwright";
-import { assigneeControlName } from "../web/src/features/issue/AssigneeControl";
 import { dueDateTextControlName } from "../web/src/features/issue/DueDateControl";
 import { labelsControlName } from "../web/src/features/issue/IssueLabels";
 import { repoControlName, repoTextControlName } from "../web/src/features/issue/RepoControl";
@@ -42,6 +41,7 @@ import {
   putIssueState,
   putProjectDefaultRepository,
 } from "./api";
+import { listOf } from "./filters";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import {
   closeDetails,
@@ -88,6 +88,7 @@ import {
   UNPINNED_COMMENT,
 } from "./issue-page-h";
 import { withIssuePage } from "./issue-page-option";
+import { assigneeTrigger, issueHeader } from "./issue-page-p";
 import { type LegionStateSeed, seedLegionState } from "./legion-state-seed";
 import { routeSocketRoundTrips, spendPageClock } from "./round-trips";
 import { safariPress } from "./safari-press";
@@ -1334,25 +1335,25 @@ test("each control in Details saves and reads back", async ({ browser }) => {
       "TWO resolves to no repository, but its Repository row does not read None"
     ).toHaveText(CONTROL_LABELS.none);
     await addControl(page).click();
-    // Add lists Assignee only where the header draws the assignee's control, which the menu
-    // focuses, and only while TWO has no assignee: an issue someone is assigned to has a value for
-    // it, and Add lists no property that has one. The header is read once it is drawn.
+    // Add lists each property TWO has no value for, in `IssueAddMenu`'s order, and Assignee among
+    // them: TWO has no assignee, and the header draws the assignee's control, which Add's Assignee
+    // presses. Both facts are read as a reader and Dispatch give them, never through the lookup
+    // Add makes itself: the control by its role and the name a reader hears (`assigneeTrigger`),
+    // and TWO's assignee as Dispatch reads it. An Add that cannot find the control fails on its
+    // menu, not on a guard of this row. The header is read once its heading is drawn.
     const twoStored = await getIssue(two);
     await expect(
       issuePage(page).getByRole("heading", { level: 1, name: twoStored.title })
     ).toBeVisible();
-    // One read is the header's answer here: the assignee's control waits on no read, so a header
-    // that draws it draws it in the commit that drew the heading awaited above.
-    const assigneeControls = await page
-      .locator(`[aria-label="${assigneeControlName(two)}"]`)
-      .count();
-    const listsAssignee = assigneeControls > 0 && twoStored.assignee === null;
+    const assignee = assigneeTrigger(page, two);
+    await expect(assignee, "the header draws no assignee control for TWO").toBeVisible();
+    expect(twoStored.assignee, "TWO has an assignee, so Add would list none").toBeNull();
     await expect(
       openMenu(page).getByRole("menuitem"),
       "the Add menu lists other than TWO's empty fields, in `IssueAddMenu`'s order"
     ).toHaveText([
       PROPERTY_LABELS.parent,
-      ...(listsAssignee ? [PROPERTY_LABELS.assignee] : []),
+      PROPERTY_LABELS.assignee,
       PROPERTY_LABELS.labels,
       PROPERTY_LABELS.route,
       PROPERTY_LABELS.due_date,
@@ -1361,6 +1362,29 @@ test("each control in Details saves and reads back", async ({ browser }) => {
       PROPERTY_LABELS.components,
       PROPERTY_LABELS.advances,
     ]);
+    // Add's Assignee closes Details, which covers the header's control on a phone, and two frames
+    // on presses that control, which opens its list. Escape closes the list, picks nothing and
+    // hands the focus back to the control.
+    await openMenu(page)
+      .getByRole("menuitem", { exact: true, name: PROPERTY_LABELS.assignee })
+      .click();
+    await expect(
+      listOf(assignee),
+      "Add's Assignee opened no list of the header's assignee control"
+    ).toBeVisible();
+    await expect(
+      assignee,
+      "the header's assignee control does not say its list is open"
+    ).toHaveAttribute("aria-expanded", "true");
+    await expect(marginShell(page), "Add's Assignee left Details open").toBeHidden();
+    await page.keyboard.press("Escape");
+    await expect(listOf(assignee)).toHaveCount(0);
+    // The focus is on the assignee's control, which takes a typed character as its list's search
+    // (`MultiSelect`), so `Shift+M` would open that list again: Details is opened by its own
+    // control in the header, whose press leaves the focus where it is.
+    await issueHeader(page).getByTestId("issue-details-control").click();
+    await expect(marginShell(page), "Details' control opened no Details").toBeVisible();
+    await addControl(page).click();
     await openMenu(page)
       .getByRole("menuitem", { exact: true, name: PROPERTY_LABELS.parent })
       .click();
