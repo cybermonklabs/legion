@@ -11,6 +11,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -333,6 +334,11 @@ func pendingWalk(t *testing.T, stack *pendingStack, approver string, states []st
 	var all []wire.PendingEntry
 	var pages []wire.PendingResponse
 	seen := map[string]bool{}
+	var previous struct {
+		At      time.Time `json:"at"`
+		ID      string    `json:"id"`
+		Expired bool      `json:"expired"`
+	}
 	for {
 		status, answer, _ := pendingDirect(t, stack, query.Encode())
 		pages = append(pages, answer)
@@ -344,10 +350,27 @@ func pendingWalk(t *testing.T, stack *pendingStack, approver string, states []st
 		if after == "" {
 			return all, pages, true
 		}
-		if seen[after] || len(answer.Pending) == 0 || len(pages) > 10 {
+		if seen[after] || len(pages) >= 256 {
+			return all, pages, false
+		}
+		var cursor struct {
+			Key struct {
+				At      time.Time `json:"at"`
+				ID      string    `json:"id"`
+				Expired bool      `json:"expired"`
+			} `json:"key"`
+		}
+		raw, err := base64.RawURLEncoding.DecodeString(after)
+		if err != nil || json.Unmarshal(raw, &cursor) != nil || cursor.Key.At.IsZero() || cursor.Key.ID == "" {
+			return all, pages, false
+		}
+		key := cursor.Key
+		if previous.ID != "" && (previous.Expired && !key.Expired ||
+			previous.Expired == key.Expired && !(key.At.Before(previous.At) || key.At.Equal(previous.At) && key.ID < previous.ID)) {
 			return all, pages, false
 		}
 		seen[after] = true
+		previous = key
 		query.Set("after", after)
 	}
 }
@@ -532,7 +555,11 @@ func pendingHidden(t *testing.T, stack *pendingStack, ids []string, e *pendingEv
 	for _, states := range [][]string{nil, {"pending", "expired"}} {
 		all, pages, ok := pendingWalk(t, &checked, "alice@example.com", states, "100")
 		status, legacy, _ := pendingDirect(t, &checked, pendingQuery("alice@example.com", states, ""))
-		visible = visible && ok && len(pages) == 3 && len(pages[0].Pending) == 100 && len(pages[1].Pending) == 100 && len(pages[2].Pending) == 51 &&
+		continuedHidden := false
+		for _, page := range pages {
+			continuedHidden = continuedHidden || page.NextAfter != nil && *page.NextAfter != "" && len(page.Pending) < 100
+		}
+		visible = visible && ok && continuedHidden &&
 			pendingSame(all, ids, stack.exports["AGENT_SECRETS_URL"], true) &&
 			status == 200 && legacy.NextAfter == nil && pendingSame(legacy.Pending, ids, stack.exports["AGENT_SECRETS_URL"], false)
 		answers = append(answers, map[string]any{"states": states, "pages": pages, "legacy": legacy})

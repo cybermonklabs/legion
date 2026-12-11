@@ -151,6 +151,11 @@ var pendingReaderContracts = []callerRow{
 		why:   "not readers: schema names/query declarations, v1-only route compatibility fixture and visual-shot allowlist describe the complete Dispatch relay without fetching or truncating it",
 	},
 	{
+		files: pendingFiles("packages/envoy/cmd/cipherd/", `page_accounting_process_test.go page_accounting_process_matrix_test.go`),
+		tests: []namedTest{goTest("packages/envoy/cmd/cipherd", "TestCipherdPageAccountingProcess")},
+		why:   "tagged actual-process accounting readers: nonce-bounded wire capture, distinct candidate and full loading-envelope budgets, independent authoritative visibility/cursor equality, hidden-prefix traversal and same-head membership-migrate reference; no deployed reader",
+	},
+	{
 		files: pendingFiles("packages/envoy/cmd/dispatch-route-adopt/testdata/", `main_routes_shapes.go.txt main_routes_table.go.txt old_read_classes.go.txt old_routes_shapes.go.txt old_routes_table.go.txt`),
 		why:   "adoption fixtures only: frozen Go text for the route-layout migration, not compiled serving routes or broker callers",
 	},

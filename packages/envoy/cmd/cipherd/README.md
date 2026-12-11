@@ -156,6 +156,64 @@ Only the extra hidden-candidate and provider-refusal rows configure actual broke
 That provider supplies synthetic access facts, not pending responses.
 It changes no serving setting, query or paging contract.
 
+### Page-accounting process driver
+
+The `hotreadsprocess,multiprocess` build also adds `TestCipherdPageAccountingProcess`.
+It uses the supplied-binary `dev-stack.sh` stack, real Dispatch and disposable PostgreSQL 18.
+Build mode retains the exact sources, binaries and separate causal controls; run mode never invokes a compiler.
+All credentials and signed bodies are synthetic.
+The private capture directory contains complete SQL, parameter OIDs, format vectors, NULL bytes, result rows and EXPLAIN envelopes.
+Do not publish that directory as ordinary broker logs.
+
+From `packages/envoy`, with absolute paths:
+
+```sh
+go test -tags 'hotreadsprocess multiprocess' -c -o "$TMPDIR/page-accounting-bootstrap.test" ./cmd/cipherd
+PAGE_ACCOUNTING_ACTION=build PAGE_ACCOUNTING_SOURCE_ROOT="$SOURCE_ROOT" \
+  PAGE_ACCOUNTING_CAPTURE="$OUT/build" \
+  "$TMPDIR/page-accounting-bootstrap.test" -test.run '^TestCipherdPageAccountingProcess$' -test.timeout=2h -test.v
+PAGE_ACCOUNTING_ACTION=run PAGE_ACCOUNTING_LABEL=head PAGE_ACCOUNTING_SOURCE_ROOT="$SOURCE_ROOT" \
+  PAGE_ACCOUNTING_INPUTS="$OUT/build/head" PAGE_ACCOUNTING_CAPTURE="$OUT/head" \
+  PAGE_ACCOUNTING_POSTGRES_URL="$DISPOSABLE_POSTGRES_URL" \
+  PAGE_ACCOUNTING_MEMBERSHIP_MIGRATE_REF="$MEMBERSHIP_OUT/head/evidence.jsonl" \
+  "$OUT/build/head/bin/driver" -test.run '^TestCipherdPageAccountingProcess$' -test.timeout=12h -test.v
+```
+
+The default corpus retains one million grants, at least 10,000 enrollments, 602 body inputs and four real-writer controls.
+The same run grows irrelevant history and other-approver records tenfold without changing selected identities or keys.
+`PAGE_ACCOUNTING_SCALE=smoke` uses smaller history and body fixtures and reports `SMOKE_PASS`, never a full result.
+The 1,000-hidden-record traversal remains in smoke mode.
+Each HTTP page has its own completed nonce-bounded `pgrelay.StartCapture` window.
+The driver replays the captured SQL and losslessly decoded bindings through the shared `explaintest.ExplainEnvelopeIn` helper with TEXT serialization.
+Forced custom, forced generic, fresh default and warmed default plans are retained separately, before explicit vacuum and after it.
+Every call must use one selection batch, at most one loading statement and one read-only REPEATABLE READ snapshot.
+The bounds are `C <= 101`, `S < 457`, `H <= 41*C` and `T = S + H <= 4,597`; zero candidates execute no loading SQL.
+Hidden and unverifiable candidates count once in `C`.
+The evidence retains each traversal's call count and uncapped total, including `hidden_1000_then_one_visible_traversal`.
+Each response must finish before the route's four-second deadline.
+The tenfold response-time distribution has a two-second p99 target, not a two-second per-call cap.
+
+The writer comparisons reuse the inventoried native operations of the membership driver.
+Exact judge/deadline rows use the existing test-database comparison-clock pattern on the actual broker connection.
+They compare all filters immediately before, exactly at and immediately after each boundary, without a sweep, then after a native sweep.
+The `membership_migrate_ref` row requires passing same-head M4 evidence for concurrent old/new writers, rollback, activation and concurrent-index validity.
+Neither a unit test nor a smoke result supplies that reference.
+
+Run each retained control with its own label, inputs and fresh capture directory:
+`history_scan`, `per_id_loading`, `drop_loading_from_total`, `multiply_denominator`,
+`second_visible_lookahead`, `second_selection_batch`, `empty_cursor_on_short_page`,
+`delete_overdue_membership_on_dismiss`, `delay_interval_until_sweep`,
+`disable_old_writer_trigger` and `stale_backfill_resurrect`.
+Only `control=CAUGHT` with exactly the declared failure reason is a caught control.
+Setup failures and unrelated failures report `UNKNOWN`.
+Fast local checks of the numeric and real-wire trace validators are:
+
+```sh
+BROKER_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
+  go test -tags 'hotreadsprocess multiprocess' ./cmd/cipherd \
+  -run '^TestPageAccounting(Evidence|Trace)Controls$' -count=1 -parallel=1 -timeout=85s -v
+```
+
 ### Membership initialization process driver
 
 The `hotreadsprocess,multiprocess` build adds `TestCipherdMembershipMigrateProcess`.
