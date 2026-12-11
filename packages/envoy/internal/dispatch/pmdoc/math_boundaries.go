@@ -89,13 +89,15 @@ type textBrace struct {
 // by a formula's index among them, the offsets in its source of each `{` whose `\text{` is
 // written apart (writtenApart), escaped is each text `}` written `\}`, in the order they are
 // written, lines is each text space written as a line ending, in that order too, padded is each
-// code span whose value is written after a line ending and before a space, and explicitWWW is
-// each www link written as an explicit link (boundaryWWWNodes).
+// code span whose value is written after a line ending and before a space, fences holds the
+// boundary-only fences chosen for code spans using slots, and explicitWWW is each www link
+// written as an explicit link (boundaryWWWNodes).
 type formulaWriting struct {
 	apart       map[int][]int
 	escaped     []textBrace
 	lines       []textBrace
 	padded      []*Node
+	fences      map[*Node]string
 	explicitWWW map[*Node]bool
 }
 
@@ -157,6 +159,7 @@ type boundaryScan struct {
 	codeChecked, codeAllowed bool
 	lines                    []textBrace
 	padded                   []*Node
+	fences                   map[*Node]string
 	// restarting is whether the scan has just ended a line at a prose slot and reads on from the
 	// byte after it: offset resumeFrom of nodes[resumeNode].
 	restarting             bool
@@ -169,7 +172,7 @@ type boundaryScan struct {
 func formulaBoundaries(nodes []*Node, block boundaryBlock) formulaWriting {
 	explicit := boundaryWWWNodes(nodes, block)
 	s := scanFormulaBoundaries(nodes, block, explicit, false)
-	writing := formulaWriting{apart: s.apart, lines: s.lines, padded: s.padded, explicitWWW: explicit}
+	writing := formulaWriting{apart: s.apart, lines: s.lines, padded: s.padded, fences: s.fences, explicitWWW: explicit}
 	for _, brace := range s.braces {
 		if brace.escaped {
 			writing.escaped = append(writing.escaped, brace.textBrace)
@@ -488,11 +491,10 @@ func (s *boundaryScan) lineSlot() int {
 
 // opensBlockAfter reports whether the node after nodes[index], whose slot is written under marks,
 // could open a block where it starts a written line: a footnote reference, which a colon after it
-// makes a definition's label, or a code span that holds a line feed and two backticks in a row,
-// whose fence of three or more backticks a reader takes for a code block's where its line holds no
-// other backtick. The fence starts the line where every other mark of the code continues across
-// the slot, whatever those marks are, since only the marks it opens write a delimiter before it;
-// the browser editor's writer reads the same case as a code span that is the text's next sibling.
+// makes a definition's label, or a multiline code span for which neither a one- nor two-backtick
+// fence is free and whose first line holds no backtick. The boundary writer uses such a short
+// fence where one is free (boundaryCodeFence), so only a longer fence can open a code block. A
+// fence starts the line only where every other mark of the code continues across the slot.
 func (s *boundaryScan) opensBlockAfter(index int, marks []Mark) bool {
 	if index+1 == len(s.nodes) {
 		return false
@@ -515,12 +517,12 @@ func (s *boundaryScan) opensBlockAfter(index int, marks []Mark) bool {
 		}
 	}
 	first, _, multiline := strings.Cut(next.Text, "\n")
-	return multiline && strings.Contains(next.Text, "``") && !strings.Contains(first, "`")
+	return multiline && len(boundaryCodeFence(next.Text)) >= 3 && !strings.Contains(first, "`")
 }
 
-// padsWithLine reports whether the current node opens a code span that can offer padding. Its
-// first written line is judged only if a closer needs it (endsLine, codeStartsLine), not for
-// every code span on a line holding an incomplete group.
+// padsWithLine reports whether the current node opens a code span that can offer padding. All
+// written value lines, including the last line with its padding and closing fence, are judged
+// only if a closer needs padding (endsLine, codeStartsLine), once for each code span.
 // Both readers take one line ending off the start of a code span's value and one space off its
 // end, as its padding, where the value holds anything else, as a value holding a `}` does.
 func (s *boundaryScan) padsWithLine(index int) bool {
@@ -529,21 +531,48 @@ func (s *boundaryScan) padsWithLine(index int) bool {
 		(index == 0 || s.nodes[index-1].Type != "text" || !HasMark(s.nodes[index-1], "inlineCode"))
 }
 
-// codeStartsLine reports whether a padded code span's value may open its own line: it holds more
-// than spaces and line feeds, and the writer's line-start judgement keeps the line it opens
-// (paddedCodeLine) in the paragraph, as endLine judges a line. The browser editor writes a code
-// span the scan reads with Go's line endings (boundaryCodeSpan), so it judges the same line. No
-// byte of the value is changed.
+// codeStartsLine reports whether padding can put value on its own lines without changing the
+// paragraph. Both engines judge every written value line, including the last line followed by
+// the padding space and boundaryCodeFence. No line ending or byte of the value is changed.
 func codeStartsLine(value string) bool {
 	if strings.Trim(value, " \n") == "" {
 		return false
 	}
-	line := paddedCodeLine(value)
+	fence := boundaryCodeFence(value)
+	for {
+		end := strings.IndexAny(value, "\r\n")
+		if end < 0 {
+			return codeLineKeeps(value + " " + fence)
+		}
+		if !codeLineKeeps(value[:end]) {
+			return false
+		}
+		width := 1
+		if value[end] == '\r' && end+1 < len(value) && value[end+1] == '\n' {
+			width++
+		}
+		value = value[end+width:]
+	}
+}
+
+// codeLineKeeps is the common line-start judgement for a code value written after a line ending.
+func codeLineKeeps(line string) bool {
 	bare := strings.TrimLeft(line, " \t")
 	if _, refused := browserLineReason(strings.TrimSpace(bare)); refused || htmlBlockStart(bare, true) {
 		return false
 	}
 	return lineReadsAsText("|\nx`\n", line, "x"+line, "", "")
+}
+
+// keepCodeFence commits the short-fence spelling when a code span uses a boundary slot.
+func (s *boundaryScan) keepCodeFence() {
+	if s.code == nil {
+		return
+	}
+	if s.fences == nil {
+		s.fences = make(map[*Node]string)
+	}
+	s.fences[s.code] = boundaryCodeFence(s.code.Text)
 }
 
 // text reads bytes the writer can escape without changing their value, from offset from on: prose
@@ -733,6 +762,7 @@ func (s *boundaryScan) join(first, last, after, afterLast int) (int, int) {
 // is, and else before the value of the code span the brace stands in.
 func (s *boundaryScan) endsLine(opener *boundaryOpener) bool {
 	if s.slot.node > opener.formula {
+		s.keepCodeFence()
 		s.endLineAtSlot()
 		return true
 	}
@@ -740,6 +770,7 @@ func (s *boundaryScan) endsLine(opener *boundaryOpener) bool {
 		s.codeChecked, s.codeAllowed = true, codeStartsLine(s.code.Text)
 	}
 	if s.code != nil && s.codeAllowed {
+		s.keepCodeFence()
 		s.padded = append(s.padded, s.code)
 		s.endLine()
 		return true

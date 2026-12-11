@@ -1706,15 +1706,13 @@ func mathKeptFormulaTexts() []mathKeptFormulaText {
 			Formulas: []string{`\verb|\text{a|`},
 			Written:  "**Before $\\verb|\\text{a|$\n`}` after.**\n",
 		},
-		// Backticks in the would-be info string keep this three-backtick span from opening a
-		// code block on the next line, so its prose slot remains usable. The browser writes the
-		// span with one-backtick fences, as it did before this rule: the value's run of two
-		// backticks closes no one-backtick fence, so either reader reads the same code value.
+		// Backticks in the would-be info string keep the source's three-backtick span from
+		// opening a code block. Both boundary writers now use its free one-backtick fence,
+		// which cannot open a block even without backticks in the first value line.
 		{
-			Markdown:       "Before $\\verb|\\text{a|$\n```x}``\ny``` after.\n",
-			Formulas:       []string{`\verb|\text{a|`},
-			Written:        "Before $\\verb|\\text{a|$\n```x}``\ny``` after.\n",
-			BrowserWritten: "Before $\\verb|\\text{a|$\n`x}``\ny` after.\n",
+			Markdown: "Before $\\verb|\\text{a|$\n```x}``\ny``` after.\n",
+			Formulas: []string{`\verb|\text{a|`},
+			Written:  "Before $\\verb|\\text{a|$\n`x}``\ny` after.\n",
 		},
 		// Both references and definitions use the math grammar's label spelling. The first
 		// source has no line slot; the second shows that a decoded brace needs no forced LF.

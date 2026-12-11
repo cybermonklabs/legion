@@ -275,6 +275,11 @@ func (r *renderer) wwwMayFollow() bool {
 // another: an autolink stops at any `<`, and the backslash comes before a `<`, which no closer of
 // raw HTML holds and a tag holds only inside a quoted value.
 //
+// In a math rendering a bare URL's boundary is checked against that writing too: a text dollar
+// after a link is written `\$`, whose backslash the GFM tokenizer reads on into the URL, even
+// where the unescaped dollar could start a formula. Such URLs are written with their boundary
+// explicit (an angle autolink for a protocol URL, a full link for www).
+//
 // A spelling that orders marks otherwise than as written is never kept once it fuses a delimiter
 // run (runSpelling.discardsFused), so its writing is thrown away here and in the search
 // (inlineWithEscapes) - except where the run's segments are recorded (runSegments), whose search
@@ -286,9 +291,36 @@ func (r *renderer) writeInlineRun(nodes []*Node, prefix string, context inlineCo
 	r.openers = r.openers[:0]
 	r.markRuns = r.markRuns[:0]
 	r.segments.reset(from)
-	fused = r.writeInlineNodes(nodes, prefix, context, spelling)
+	fused = r.writeInlineNodes(nodes, prefix, context, spelling, nil)
 	if r.err != nil || fused && spelling.discardsFused() && r.segments == nil {
 		return fused
+	}
+	var bounded map[*Node]bool
+	for index, link := range r.bareLinks {
+		// Include the first byte of the next URL, which is not trailing punctuation, so this
+		// scan decides the boundary without reading the same suffix for every adjacent link.
+		stop := r.b.Len()
+		if index+1 < len(r.bareLinks) {
+			stop = r.bareLinks[index+1].from + 1
+		}
+		length, _ := literalURL(r.b.Bytes()[link.from:stop], &literalDomains{from: -1, end: -1})
+		if length == link.to-link.from {
+			continue
+		}
+		if bounded == nil {
+			bounded = make(map[*Node]bool)
+		}
+		bounded[link.node] = true
+	}
+	if len(bounded) > 0 {
+		r.b.Truncate(from)
+		r.openers = r.openers[:0]
+		r.markRuns = r.markRuns[:0]
+		r.segments.reset(from)
+		fused = r.writeInlineNodes(nodes, prefix, context, spelling, bounded)
+		if r.err != nil || fused && spelling.discardsFused() && r.segments == nil {
+			return fused
+		}
 	}
 	written := r.b.Bytes()
 	var escaped []angleOpener
@@ -305,7 +337,7 @@ func (r *renderer) writeInlineRun(nodes []*Node, prefix string, context inlineCo
 	r.escapedOpeners = escaped
 	r.markRuns = r.markRuns[:0]
 	r.segments.reset(from)
-	fused = r.writeInlineNodes(nodes, prefix, context, spelling)
+	fused = r.writeInlineNodes(nodes, prefix, context, spelling, bounded)
 	r.escapedOpeners = nil
 	return fused
 }
@@ -316,6 +348,12 @@ type angleOpener struct {
 	at     int
 	node   *Node
 	offset int
+}
+
+// bareLinkSpan is a URL written bare in a math rendering, before the following markdown is known.
+type bareLinkSpan struct {
+	from, to int
+	node     *Node
 }
 
 // autolinkAt reports whether markdown written after a `<` closes it into an autolink, as goldmark
@@ -503,12 +541,14 @@ func (r *renderer) withEscapedBraces(node *Node, resource bool, written string) 
 
 // writeInlineNodes writes nodes in spelling for writeInlineRun, recording each text `<` it writes
 // as it is (angleOpener).
-func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inlineContext, spelling runSpelling) (fused bool) {
+func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inlineContext, spelling runSpelling, bounded map[*Node]bool) (fused bool) {
 	escapePipes := context.boundaries.cell
+	r.bareLinks = r.bareLinks[:0]
 	r.htmlLine = 0
 	writing := formulaBoundaries(nodes, context.boundaries)
 	r.escapedBraces, r.explicitWWW = writing.escaped, writing.explicitWWW
 	r.lineSlots, r.lineCode, r.slotLineAt = writing.lines, writing.padded, 0
+	r.codeFences = writing.fences
 	var active []Mark
 	position := inlinePosition{atLineStart: context.startsLine, atTextStart: true}
 	segment := 0
@@ -532,7 +572,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			// Every delimiter a mark closes or opens with ends in punctuation, a symbol or a space,
 			// which a www URL may follow, so the link is written again only where no mark closed or
 			// opened before it: the first writing wrote nothing and changed no state to take back.
-			bareHere := wwwBare && !r.explicitWWW[n]
+			bareHere := wwwBare && !r.explicitWWW[n] && !bounded[n]
 			var next, following []Mark
 			var common int
 			var flankFirst bool
@@ -578,7 +618,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				position.atLineStart, position.atTextStart, position.afterMarker = false, false, false
 				continue
 			}
-			if isAngleURLLink(n, marks, escapePipes) || spelling.angleURLs && isBareURLLink(n, marks, escapePipes) {
+			if isAngleURLLink(n, marks, escapePipes) || (spelling.angleURLs || bounded[n]) && isBareURLLink(n, marks, escapePipes) {
 				// An autolink's text is literal to both parsers, so it takes no escape.
 				r.writeSyntax("<" + n.Text + ">")
 				position.atLineStart, position.atTextStart, position.afterMarker = false, false, false
@@ -595,7 +635,11 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				// them, so its text takes no escape either. A www URL begins only after some
 				// characters; where its run does not read back, the angleURLs spelling writes it as
 				// an explicit link.
+				from := r.b.Len()
 				r.writeSyntax(n.Text)
+				if r.math {
+					r.bareLinks = append(r.bareLinks, bareLinkSpan{from: from, to: r.b.Len(), node: n})
+				}
 				position.atLineStart, position.atTextStart, position.afterMarker = false, false, false
 				continue
 			}
@@ -761,12 +805,16 @@ func (r *renderer) endLine(continues bool) {
 }
 
 // shiftOffsets moves by bytes each offset the inline run being written recorded past after - a
-// text `<` written as it is (openers), a delimiter run beside a text (markRuns) and a cut of a run
-// whose segments are recorded (runSegments.shift) - where the writer wrote by more bytes at after.
-// Each is recorded in the order it is written, so those past after are the last ones recorded.
+// text `<` (openers), a bare URL span (bareLinks), a mark's delimiter run (markRuns), and recorded
+// cuts (runSegments.shift) - where the writer wrote by more bytes at after. Each is recorded in
+// writing order, so those past after are the last ones recorded.
 func (r *renderer) shiftOffsets(after, by int) {
 	for index := len(r.openers) - 1; index >= 0 && r.openers[index].at > after; index-- {
 		r.openers[index].at += by
+	}
+	for index := len(r.bareLinks) - 1; index >= 0 && r.bareLinks[index].from > after; index-- {
+		r.bareLinks[index].from += by
+		r.bareLinks[index].to += by
 	}
 	for index := len(r.markRuns) - 1; index >= 0 && r.markRuns[index].start > after; index-- {
 		r.markRuns[index].start += by
@@ -823,6 +871,9 @@ func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone boo
 		nodes, index = nodes[index:index+1], 0
 	}
 	r.inlineCodeFence, r.inlineCodePadded = inlineCodeFence(nodes, index)
+	if fence := r.codeFences[nodes[index]]; fence != "" {
+		r.inlineCodeFence = fence
+	}
 	r.writeSyntax(r.inlineCodeFence)
 	if len(r.lineCode) > 0 && r.lineCode[0] == nodes[index] {
 		// The span's value stands after a line ending, which the text writer writes, and before a
@@ -870,15 +921,33 @@ func codeSpanFence(value string) string {
 	return strings.Repeat("`", longestRun(value, '`')+1)
 }
 
-// paddedCodeLine is the line a code span padded with a line ending (renderer.lineCode) opens.
-// Such a span is written fence, line ending, value, space, fence (openInlineMark,
-// writeInlineText, closeInlineMark), so the line holds the value up to its first line ending, a
-// CR or a line feed, or, where it holds none, the value, the space and the fence.
-func paddedCodeLine(value string) string {
-	if end := strings.IndexAny(value, "\r\n"); end >= 0 {
-		return value[:end]
+// boundaryCodeFence prefers a free one- or two-backtick run, neither of which can open a fenced
+// code block when a boundary slot starts the span's line. If neither is free, use the ordinary
+// fence. Only code spans using a boundary slot take this spelling; base grammar stays unchanged.
+func boundaryCodeFence(value string) string {
+	longest, short := 0, uint8(0)
+	for at := 0; at < len(value); {
+		if value[at] != '`' {
+			at++
+			continue
+		}
+		start := at
+		for at < len(value) && value[at] == '`' {
+			at++
+		}
+		width := at - start
+		longest = max(longest, width)
+		if width <= 2 {
+			short |= 1 << (width - 1)
+		}
 	}
-	return value + " " + codeSpanFence(value)
+	if short&1 == 0 {
+		return "`"
+	}
+	if short&2 == 0 {
+		return "``"
+	}
+	return strings.Repeat("`", longest+1)
 }
 
 // inlineCodePadding reports whether a code span's text is written with a space inside each

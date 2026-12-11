@@ -101,6 +101,9 @@ type renderer struct {
 	// openers is each text `<` the inline run being written wrote as it is (angleOpener), and
 	// escapedOpeners those of them its writing again escapes (writeInlineRun).
 	openers, escapedOpeners []angleOpener
+	// bareLinks records bare URL spans in a math rendering so writeInlineRun can check their
+	// boundaries against the following markdown as written, including its dollar escapes.
+	bareLinks []bareLinkSpan
 	// escapedBraces is each `}` of the inline run being written, in its text, an image's alt text
 	// or a link's or an image's resource (textBrace), that is written `\}`, so no `\text{` group a
 	// formula on its line leaves open closes around the formula's closing dollar
@@ -120,6 +123,8 @@ type renderer struct {
 	lineSlots  []textBrace
 	lineCode   []*Node
 	slotLineAt int
+	// codeFences holds the boundary-only fence chosen where a code span uses a line slot.
+	codeFences map[*Node]string
 	// segments records cuts and spellings while a run is searched or written by segments.
 	segments *runSegments
 	// markRuns records delimiter runs beside text for the first writing's flanking check.

@@ -55,9 +55,13 @@
 // formula, code, raw HTML, or text written as its own link cannot be escaped there. Both writers
 // first keep it off the formula's line by writing a prose space as a soft line ending or by
 // putting a line ending in code-span padding; both forms keep the reader's tree and formula bytes.
-// The browser's writer writes a code span this scan reads, after a formula holding an open group,
-// with Go's line endings wherever the next line continues the paragraph, rather than as spaces,
-// so both engines read and write the same lines, and judge padding on the same first line.
+// The browser writes code values this scan reads with Go's line endings, never folding a line
+// into a space. A boundary slot uses a free one- or two-backtick fence where available, so a
+// longer fence does not turn a readable inline span into a code block. Both engines accept
+// padding only where every written value line continues the paragraph, including the last
+// line's padding space and closing fence. The browser caches each line verdict for the write.
+// Math-grammar bare URL boundaries are checked against the following Markdown as written:
+// the backslash escaping a text dollar must not let a URL absorb that text and a later formula.
 // In an editor-only tree with no such line slot, a verb holding an apparent opener is split before
 // its brace, preserving its literal content. Only a refused open text group uses \text {.
 // Read and the position walk use that contextual source; Update preserves the live typed source.

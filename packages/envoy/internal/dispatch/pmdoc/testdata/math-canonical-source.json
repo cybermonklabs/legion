@@ -3685,6 +3685,186 @@
       "written": "$\\text{a$`\n}\n#x `\n"
     },
     {
+      "name": "code padding refuses a last-line list opener",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\verb|\\text{a|"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "}\nx`y``z\n-",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\verb|\\text|\\verb|{a|"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "}\nx`y``z\n-",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$\\verb|\\text|\\verb|{a|$```}\nx`y``z\n-```\n"
+    },
+    {
+      "name": "code padding refuses indented meta",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\verb|\\text{a|"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "  <meta x>}",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\verb|\\text|\\verb|{a|"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "  <meta x>}",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$\\verb|\\text|\\verb|{a|$`  <meta x>}`\n"
+    },
+    {
+      "name": "code padding reuses repeated line verdicts",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\verb|\\text{a|"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "}\nx\nx\nx",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\verb|\\text{a|"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "}\nx\nx\nx",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$\\verb|\\text{a|$`\n}\nx\nx\nx `\n"
+    },
+    {
       "name": "refused text group before adjacent raw HTML",
       "tree": {
         "type": "doc",
@@ -4549,13 +4729,13 @@
                 "text": "}\nx`y``z",
                 "marks": [
                   {
+                    "type": "inlineCode"
+                  },
+                  {
                     "type": "strong",
                     "attrs": {
                       "marker": "*"
                     }
-                  },
-                  {
-                    "type": "inlineCode"
                   }
                 ]
               }
@@ -4587,13 +4767,13 @@
                 "text": "}\nx`y``z",
                 "marks": [
                   {
+                    "type": "inlineCode"
+                  },
+                  {
                     "type": "strong",
                     "attrs": {
                       "marker": "*"
                     }
-                  },
-                  {
-                    "type": "inlineCode"
                   }
                 ]
               }
@@ -5430,6 +5610,630 @@
         ]
       },
       "written": "| h |\n| --- |\n| $\\text {a$ $}$ |\n"
+    },
+    {
+      "name": "angle URL before a text dollar in a cell 8848",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "table",
+            "content": [
+              {
+                "type": "table_header_row",
+                "content": [
+                  {
+                    "type": "table_header",
+                    "attrs": {
+                      "alignment": null,
+                      "colspan": 1,
+                      "colwidth": null,
+                      "rowspan": 1
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "h"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "table_row",
+                "content": [
+                  {
+                    "type": "table_cell",
+                    "attrs": {
+                      "alignment": null,
+                      "colspan": 1,
+                      "colwidth": null,
+                      "rowspan": 1
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Before "
+                          },
+                          {
+                            "type": "text",
+                            "text": "https://u/a%7D",
+                            "marks": [
+                              {
+                                "type": "link",
+                                "attrs": {
+                                  "href": "https://u/a%7D",
+                                  "title": null
+                                }
+                              }
+                            ]
+                          },
+                          {
+                            "type": "text",
+                            "text": "$\\text{"
+                          },
+                          {
+                            "type": "math_inline",
+                            "content": [
+                              {
+                                "type": "text",
+                                "text": "x"
+                              }
+                            ]
+                          },
+                          {
+                            "type": "text",
+                            "text": "}\\text{\\char"
+                          },
+                          {
+                            "type": "text",
+                            "text": "\\alpha\\verb|=$ ",
+                            "marks": [
+                              {
+                                "type": "inlineCode"
+                              }
+                            ]
+                          },
+                          {
+                            "type": "text",
+                            "text": "}` after."
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "table",
+            "content": [
+              {
+                "type": "table_header_row",
+                "content": [
+                  {
+                    "type": "table_header",
+                    "attrs": {
+                      "alignment": null,
+                      "colspan": 1,
+                      "colwidth": null,
+                      "rowspan": 1
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "h"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "table_row",
+                "content": [
+                  {
+                    "type": "table_cell",
+                    "attrs": {
+                      "alignment": null,
+                      "colspan": 1,
+                      "colwidth": null,
+                      "rowspan": 1
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Before "
+                          },
+                          {
+                            "type": "text",
+                            "text": "https://u/a%7D",
+                            "marks": [
+                              {
+                                "type": "link",
+                                "attrs": {
+                                  "href": "https://u/a%7D",
+                                  "title": null
+                                }
+                              }
+                            ]
+                          },
+                          {
+                            "type": "text",
+                            "text": "$\\text{"
+                          },
+                          {
+                            "type": "math_inline",
+                            "content": [
+                              {
+                                "type": "text",
+                                "text": "x"
+                              }
+                            ]
+                          },
+                          {
+                            "type": "text",
+                            "text": "}\\text{\\char"
+                          },
+                          {
+                            "type": "text",
+                            "text": "\\alpha\\verb|=$ ",
+                            "marks": [
+                              {
+                                "type": "inlineCode"
+                              }
+                            ]
+                          },
+                          {
+                            "type": "text",
+                            "text": "}` after."
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "| h |\n| --- |\n| Before <https://u/a%7D>\\$\\text{$x$}\\text{\\char`\\alpha\\verb\\|=$ `}\\` after. |\n"
+    },
+    {
+      "name": "angle URL before a text dollar in a cell 12100",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "table",
+            "content": [
+              {
+                "type": "table_header_row",
+                "content": [
+                  {
+                    "type": "table_header",
+                    "attrs": {
+                      "alignment": null,
+                      "colspan": 1,
+                      "colwidth": null,
+                      "rowspan": 1
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "h"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "table_row",
+                "content": [
+                  {
+                    "type": "table_cell",
+                    "attrs": {
+                      "alignment": null,
+                      "colspan": 1,
+                      "colwidth": null,
+                      "rowspan": 1
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Before "
+                          },
+                          {
+                            "type": "text",
+                            "text": "https://u/a%7D",
+                            "marks": [
+                              {
+                                "type": "link",
+                                "attrs": {
+                                  "href": "https://u/a%7D",
+                                  "title": null
+                                }
+                              }
+                            ]
+                          },
+                          {
+                            "type": "text",
+                            "text": "$\\text{"
+                          },
+                          {
+                            "type": "math_inline",
+                            "content": [
+                              {
+                                "type": "text",
+                                "text": "x"
+                              }
+                            ]
+                          },
+                          {
+                            "type": "text",
+                            "text": "}\\text{\\char"
+                          },
+                          {
+                            "type": "text",
+                            "text": "\\alpha\\verb*!\\!\\verb*!|\\!\\verb*!|\\!\\verb*!|;b!$ ",
+                            "marks": [
+                              {
+                                "type": "inlineCode"
+                              }
+                            ]
+                          },
+                          {
+                            "type": "text",
+                            "text": "}` after."
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "table",
+            "content": [
+              {
+                "type": "table_header_row",
+                "content": [
+                  {
+                    "type": "table_header",
+                    "attrs": {
+                      "alignment": null,
+                      "colspan": 1,
+                      "colwidth": null,
+                      "rowspan": 1
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "h"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "table_row",
+                "content": [
+                  {
+                    "type": "table_cell",
+                    "attrs": {
+                      "alignment": null,
+                      "colspan": 1,
+                      "colwidth": null,
+                      "rowspan": 1
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Before "
+                          },
+                          {
+                            "type": "text",
+                            "text": "https://u/a%7D",
+                            "marks": [
+                              {
+                                "type": "link",
+                                "attrs": {
+                                  "href": "https://u/a%7D",
+                                  "title": null
+                                }
+                              }
+                            ]
+                          },
+                          {
+                            "type": "text",
+                            "text": "$\\text{"
+                          },
+                          {
+                            "type": "math_inline",
+                            "content": [
+                              {
+                                "type": "text",
+                                "text": "x"
+                              }
+                            ]
+                          },
+                          {
+                            "type": "text",
+                            "text": "}\\text{\\char"
+                          },
+                          {
+                            "type": "text",
+                            "text": "\\alpha\\verb*!\\!\\verb*!|\\!\\verb*!|\\!\\verb*!|;b!$ ",
+                            "marks": [
+                              {
+                                "type": "inlineCode"
+                              }
+                            ]
+                          },
+                          {
+                            "type": "text",
+                            "text": "}` after."
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "| h |\n| --- |\n| Before <https://u/a%7D>\\$\\text{$x$}\\text{\\char`\\alpha\\verb*!\\!\\verb*!\\|\\!\\verb*!\\|\\!\\verb*!\\|;b!$ `}\\` after. |\n"
+    },
+    {
+      "name": "short boundary fence before a last-line dash",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\text{a"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " "
+              },
+              {
+                "type": "text",
+                "text": "}\n``\n-",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\text{a"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " "
+              },
+              {
+                "type": "text",
+                "text": "}\n``\n-",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$\\text{a$\n`}\n``\n-`\n"
+    },
+    {
+      "name": "short boundary fence before a list-like value",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\text{a"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " "
+              },
+              {
+                "type": "text",
+                "text": "- }\n``z",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\text{a"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " "
+              },
+              {
+                "type": "text",
+                "text": "- }\n``z",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$\\text{a$\n`- }\n``z`\n"
+    },
+    {
+      "name": "short boundary fence before indented meta",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\text{a"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " "
+              },
+              {
+                "type": "text",
+                "text": "  <meta x>}\n``z",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\text{a"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " "
+              },
+              {
+                "type": "text",
+                "text": "  <meta x>}\n``z",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$\\text{a$\n`  <meta x>}\n``z`\n"
     },
     {
       "name": "display lone CR in a quote",
@@ -9226,8 +10030,7 @@
       "formulas": [
         "\\verb|\\text{a|"
       ],
-      "written": "Before $\\verb|\\text{a|$\n```x}``\ny``` after.\n",
-      "browser_written": "Before $\\verb|\\text{a|$\n`x}``\ny` after.\n"
+      "written": "Before $\\verb|\\text{a|$\n`x}``\ny` after.\n"
     },
     {
       "markdown": "Before $\\verb|\\text{a|$[^a\\}].\n\n[^a\\}]: Note.\n",

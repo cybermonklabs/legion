@@ -101,6 +101,20 @@ func mathBoundaryRows(t *testing.T) []mathBoundaryRow {
 	// span the scan reads keeps it in the browser too, where its next line continues the paragraph.
 	keep("padded code keeps a line feed before a protected character",
 		doc(para(formula(`\text{a`), text("}\n#x", code))), "$\\text{a$`\n}\n#x `\n")
+	// Padding must keep every value line, not only the line holding the triggering brace. Here
+	// the last line plus the padding space and fence is a list opener, so padding is refused.
+	rows = append(rows, mathBoundaryRow{name: "code padding refuses a last-line list opener",
+		tree:      doc(para(formula(`\verb|\text{a|`), text("}\nx`y``z\n-", code))),
+		canonical: doc(para(formula(`\verb|\text|\verb|{a|`), text("}\nx`y``z\n-", code))),
+		written:   "$\\verb|\\text|\\verb|{a|$```}\nx`y``z\n-```\n"})
+	// Goldmark alone opens an HTML block at meta, even after the line's indentation.
+	rows = append(rows, mathBoundaryRow{name: "code padding refuses indented meta",
+		tree:      doc(para(formula(`\verb|\text{a|`), text("  <meta x>}", code))),
+		canonical: doc(para(formula(`\verb|\text|\verb|{a|`), text("  <meta x>}", code))),
+		written:   "$\\verb|\\text|\\verb|{a|$`  <meta x>}`\n"})
+	keep("code padding reuses repeated line verdicts",
+		doc(para(formula(`\verb|\text{a|`), text("}\nx\nx\nx", code))),
+		"$\\verb|\\text{a|$`\n}\nx\nx\nx `\n")
 	// Unlike verb content, a real open text group is already a KaTeX error and may be spaced
 	// in an editor-only tree with no line slot.
 	rows = append(rows, mathBoundaryRow{name: "refused text group before adjacent raw HTML",
@@ -142,7 +156,7 @@ func mathBoundaryRows(t *testing.T) []mathBoundaryRow {
 		{"later raw HTML", &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(`<i data-x="}">`)}}}, `<i data-x="}">`},
 		// A fence of three backticks opens no code block behind the strong delimiter, so the space
 		// before this code stays a slot (opensBlockAfter).
-		{"later strong code span with a fence", text("}\nx`y``z", strong, code), "**```}\nx`y``z```**"},
+		{"later strong code span with a fence", text("}\nx`y``z", code, strong), "**```}\nx`y``z```**"},
 	} {
 		// Each tree is Markdown-readable with a soft line ending at its space. Keep the source,
 		// rather than recording the old spaced-opener fallback.
@@ -188,6 +202,48 @@ func mathBoundaryRows(t *testing.T) []mathBoundaryRow {
 			return true
 		})
 		rows = append(rows, mathBoundaryRow{name: row.name, tree: tree, canonical: canonical, written: row.written})
+	}
+	// Seed 2026121121, indices 8848 and 12100. The outer dollars are text, not a formula:
+	// only `$x$` pairs. Writing the text's first dollar as `\$` must not let the preceding
+	// GFM URL absorb it and that formula. These rows start with the Markdown reading, not a
+	// hand-built approximation of its code span and table-pipe escapes.
+	for _, row := range []struct{ name, code string }{
+		{"angle URL before a text dollar in a cell 8848", "\\alpha\\verb\\|=$ "},
+		{"angle URL before a text dollar in a cell 12100", "\\alpha\\verb*!\\!\\verb*!\\|\\!\\verb*!\\|\\!\\verb*!\\|;b!$ "},
+	} {
+		markdown := "| h |\n| --- |\n| Before <https://u/a%7D>$\\text{$x$}\\text{\\char`" + row.code + "`}` after. |\n"
+		tree, err := ParseRendered(markdown, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if formulas := formulaSources(tree, "math_inline"); len(formulas) != 1 || formulas[0] != "x" {
+			t.Fatalf("%s reads the formulas %q, want x", row.name, formulas)
+		}
+		Walk(tree, func(node *Node) bool {
+			node.Attrs = node.Attrs.withoutID()
+			return true
+		})
+		keep(row.name, tree, "| h |\n| --- |\n| Before <https://u/a%7D>\\$\\text{$x$}\\text{\\char`"+row.code+"`}\\` after. |\n")
+	}
+	// These Markdown-readable spans hold no run of one backtick. A boundary slot uses that
+	// short fence instead of Go's ordinary three-backtick fence, which would start a block.
+	for _, row := range []struct{ name, markdown string }{
+		{"short boundary fence before a last-line dash", "$\\text{a$\n`}\n``\n-`\n"},
+		{"short boundary fence before a list-like value", "$\\text{a$\n`- }\n``z`\n"},
+		{"short boundary fence before indented meta", "$\\text{a$\n`  <meta x>}\n``z`\n"},
+	} {
+		tree, err := ParseRendered(row.markdown, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if formulas := formulaSources(tree, "math_inline"); len(formulas) != 1 || formulas[0] != `\text{a` {
+			t.Fatalf("%s reads the formulas %q, want the held source", row.name, formulas)
+		}
+		Walk(tree, func(node *Node) bool {
+			node.Attrs = node.Attrs.withoutID()
+			return true
+		})
+		keep(row.name, tree, row.markdown)
 	}
 	// A CR that no line feed follows ends a display formula's line for micromark, and so for Go's
 	// reader there (lastLineColumns): both writers write the container's prefix after it, and each

@@ -1564,7 +1564,16 @@ export function withMathBoundaries(root: Handle, keepsCodeLine: (line: string) =
       (...args: Parameters<Handle>) => boundaryCodeSpans.get(args[0]) ?? writeCode(...args),
       { peek: writeCode.peek ?? defaultHandlers.inlineCode.peek }
     );
-    writeMathBoundaries(node as MathWriteNode, state, keepsCodeLine);
+    // All textblocks and slot restarts in this write share each reader-backed line verdict.
+    let codeLines: Map<string, boolean> | undefined;
+    writeMathBoundaries(node as MathWriteNode, state, (line) => {
+      const cached = codeLines?.get(line);
+      if (cached !== undefined) return cached;
+      const kept = keepsCodeLine(line);
+      codeLines ??= new Map();
+      codeLines.set(line, kept);
+      return kept;
+    });
     writeDigitsAfterFormulas(node as MathWriteNode);
     return root(node, parent, state, info);
   };
@@ -1738,49 +1747,42 @@ export function isMathBoundarySoftBreak(node: object): boolean {
 }
 
 /**
- * A code span the boundary scan reads after a formula holding an open text group, in a textblock
- * whose lines end at line endings: the one spelling of it, which the scan reads (`literal`, the
- * value between the fence and its padding) and the code handler writes (`written`). Its fence and
- * space padding are those mdast-util-to-markdown 2.1.2's inlineCode writer chooses
- * (lib/handle/inline-code.js): the shortest backtick run the value holds no run of, and a space
- * inside each fence where the value is not all spaces and line endings and its ends are both one,
- * or either a backtick. Where `padded`, the value goes instead between a line ending and a space,
- * which both readers take off the span's ends. Each line ending of the value stays as it is, as
- * pmdoc writes it, where the line after it as written continues the paragraph (`keepsLine`, the
- * writer's line-start judgement), rather than becoming the space that writer writes before a
- * character it protects. Elsewhere it is a space, and so is every line ending before one that is
- * a space, so each line judged is a whole written line.
+ * The boundary-only fence: prefer a free one- or two-backtick run, which cannot open a fenced code
+ * block at a slot's line start; otherwise use Go's longest run plus one. Until a slot is chosen,
+ * `short` is false and the span uses Go's ordinary fence. Base-grammar spans use the library.
+ */
+function boundaryCodeFence(value: string, short = true): string {
+  let longest = 0;
+  let taken = 0;
+  for (const match of value.matchAll(/`+/g)) {
+    const width = match[0].length;
+    longest = Math.max(longest, width);
+    if (width <= 2) taken |= 1 << (width - 1);
+  }
+  if (short && (taken & 1) === 0) return "`";
+  if (short && (taken & 2) === 0) return "``";
+  return "`".repeat(longest + 1);
+}
+
+/**
+ * One spelling for a code span read by the boundary scan. Its literal value and line endings stay
+ * unchanged, as in Go. A chosen prose slot or padding uses boundaryCodeFence's short fence;
+ * otherwise it uses Go's ordinary fence. Padding is a leading line ending and trailing space,
+ * accepted only after every written value line passes the same judgement as Go (paddedSpelling).
  */
 function boundaryCodeSpan(
   value: string,
   padded: boolean,
-  keepsLine: (line: string) => boolean
-): { written: string; literal: string; fence: string } {
-  let fence = "`";
-  while (new RegExp(`(^|[^\`])${fence}([^\`]|$)`).test(value)) fence += "`";
+  short = false
+): { written: string; fence: string } {
+  const fence = boundaryCodeFence(value, short);
   const spaced =
     !padded &&
     /[^ \r\n]/.test(value) &&
     ((/^[ \r\n]/.test(value) && /[ \r\n]$/.test(value)) || /^`|`$/.test(value));
   const space = spaced ? " " : "";
   const close = `${padded ? " " : space}${fence}`;
-  const parts: string[] = [];
-  let lineEnd = value.length;
-  let whole = true;
-  for (let at = value.length - 1; at >= 0; at--) {
-    const char = value.charAt(at);
-    if (char !== "\n" && char !== "\r") continue;
-    // A CR LF is one line ending.
-    const start = char === "\n" && value.charAt(at - 1) === "\r" ? at - 1 : at;
-    const line = value.slice(at + 1, lineEnd);
-    whole = whole && keepsLine(lineEnd === value.length ? `${line}${close}` : line);
-    parts.push(line, whole ? value.slice(start, at + 1) : " ");
-    lineEnd = start;
-    at = start;
-  }
-  parts.push(value.slice(0, lineEnd));
-  const literal = parts.reverse().join("");
-  return { written: `${fence}${padded ? "\n" : space}${literal}${close}`, literal, fence };
+  return { written: `${fence}${padded ? "\n" : space}${value}${close}`, fence };
 }
 
 /**
@@ -1850,10 +1852,11 @@ class MathBoundaryScan {
   private readonly apart = new Map<MathWriteNode, number[]>();
   private readonly pieces: BoundaryPiece[] = [];
   private readonly lines = new Map<MathWriteNode, number[]>();
+  private readonly slottedCodes = new WeakSet<object>();
   private reading = false;
   private heldCount = 0;
   // The written padded spelling of the code span the scan reads (boundaryCodeSpan), null where its
-  // line refuses padding, and undefined until a closer in it needs padding.
+  // value lines refuse padding, and undefined until a closer in it needs padding.
   private paddedCode: string | null | undefined;
   private index = 0;
   private slot: BoundarySlot | undefined;
@@ -1892,7 +1895,7 @@ class MathBoundaryScan {
               definitionAfter ||
               (next?.type === "inlineCode" &&
                 next.value?.includes("\n") === true &&
-                next.value.includes("``") &&
+                boundaryCodeFence(next.value).length >= 3 &&
                 !next.value.slice(0, next.value.indexOf("\n")).includes("`")),
           },
         });
@@ -2048,32 +2051,33 @@ class MathBoundaryScan {
     return `[^${label}]`;
   }
 
-  // The value of the code span `piece` as the scan reads its lines. After a formula holding an
-  // open text group, where lines end at line endings, the code handler writes the scan's spelling
-  // of it (boundaryCodeSpan), whose line endings are pmdoc's where the next line continues the
-  // paragraph, so the scan reads the written lines; elsewhere the writer writes it as it does.
+  // A code span reached while a formula holds an open group is written with Go's literal lines.
+  // When its closer uses a prose slot, keep the short fence on the visit after the slot restart.
   private codeValue(piece: Extract<BoundaryPiece, { kind: "code" }>): string {
-    if (!this.reading || this.heldCount === 0 || !this.lineBreaks) {
+    const slotted = this.slottedCodes.has(piece.node);
+    if (!slotted && (!this.reading || this.heldCount === 0 || !this.lineBreaks)) {
       boundaryCodeSpans.delete(piece.node);
       return piece.value;
     }
-    const spelled = boundaryCodeSpan(piece.value, false, this.keepsCodeLine);
+    const spelled = boundaryCodeSpan(piece.value, false, slotted);
     boundaryCodeSpans.set(piece.node, spelled.written);
-    return spelled.literal;
+    return piece.value;
   }
 
-  // The padded spelling of the code span `piece` (boundaryCodeSpan), or null where padding cannot
-  // stand: its value holds only spaces and line endings, or the writer's line-start judgement
-  // refuses the line the value opens, which with pmdoc's line endings is the line pmdoc's
-  // codeStartsLine judges. It is judged only when a closer needs padding, once even in a cascade.
+  // Judge every value line as written after padding, including the last with its space and fence.
+  // No line ending becomes a space. The per-write callback caches verdicts across slot restarts.
   private paddedSpelling(piece: Extract<BoundaryPiece, { kind: "code" }>): string | null {
     if (!this.lineBreaks) return null;
     if (this.paddedCode === undefined) {
       this.paddedCode = null;
       if (/[^ \n]/.test(piece.value)) {
-        const { written, literal, fence } = boundaryCodeSpan(piece.value, true, this.keepsCodeLine);
-        const end = literal.search(/[\r\n]/);
-        if (this.keepsCodeLine(end < 0 ? `${literal} ${fence}` : literal.slice(0, end)))
+        const { written, fence } = boundaryCodeSpan(piece.value, true, true);
+        const lines = piece.value.split(/\r\n?|\n/);
+        if (
+          lines.every((line, index) =>
+            this.keepsCodeLine(index === lines.length - 1 ? `${line} ${fence}` : line)
+          )
+        )
           this.paddedCode = written;
       }
     }
@@ -2103,6 +2107,7 @@ class MathBoundaryScan {
       const open = this.stack[this.stack.length - 1];
       if (open.held) {
         if (this.slot !== undefined && this.slot.piece > open.piece) {
+          if (piece?.kind === "code") this.slottedCodes.add(piece.node);
           this.endLineAtSlot(this.slot);
           return;
         }
