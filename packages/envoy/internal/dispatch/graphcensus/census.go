@@ -105,8 +105,9 @@ type projection struct {
 	emptyAgrees bool
 	// mayBeEmpty says a deployment can hold no row of this kind - no run of the command bar, no
 	// lens - so a census that checked zero rows of it proves nothing of it and refuses nothing for
-	// it either (Unpopulated leaves it out). The run and frame kinds and the visibility and state
-	// kinds of a run, a lens, a finding, a risk, a constraint and a lens kind are such kinds.
+	// it either (Unpopulated leaves it out). The run and frame kinds, the folder kind and the
+	// visibility and state kinds of a run, a lens, a finding, a risk, a constraint and a lens kind
+	// are such kinds.
 	mayBeEmpty bool
 }
 
@@ -261,8 +262,8 @@ func (r *StoreReport) Unpopulated() []string {
 // unmarked row of it is a store nothing of that kind was written to yet, and is no refusal
 // (projection.emptyAgrees). A table of the earlier release whose rows no backfill has marked yet
 // is not that store: its kind checked no row while rows stand, and it refuses. A kind a
-// deployment may hold none of - a run and its frames, and the visibility and state of a run, a
-// lens, a finding, a risk, a constraint and a lens kind - is the other: it
+// deployment may hold none of - a run and its frames, a folder, and the visibility and state of a
+// run, a lens, a finding, a risk, a constraint and a lens kind - is the other: it
 // refuses nothing on zero rows alone (projection.mayBeEmpty); a driver over a corpus that holds
 // them still reads the count.
 //
