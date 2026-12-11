@@ -206,10 +206,16 @@ func (readBack askReadBack) commit(ctx context.Context, ledger *docs.Ledger, id 
 func (s *server) openAsk(
 	w http.ResponseWriter, r *http.Request, owner owner, input createAskInput, readBack askReadBack,
 ) (model.Ask, *writeAdvice, *model.Suggestions, bool) {
-	input.Question = pmdoc.LineFeeds(input.Question)
-	for index := range input.Options {
-		input.Options[index].Label = pmdoc.LineFeeds(input.Options[index].Label)
-		input.Options[index].Description = pmdoc.LineFeeds(input.Options[index].Description)
+	// The question and each option's label and description are read for display as the trees the
+	// server reads them into (texttrees.VisitAskTexts), so each is stored with line feeds alone but
+	// in the body of a display formula, whose bytes are the formula's (displayLineFeedsIn).
+	if err := displayLineFeedsIn(&input.Question); err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
+	}
+	if err := displayOptionLineFeeds(input.Options); err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
 	}
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
@@ -504,16 +510,23 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		writeError(w, r, apicode.InvalidAsk, "ask edit requires at least one field")
 		return model.Ask{}, false
 	}
-	// A block ask's text is written into its document, where text reaches the parser with line
-	// feeds alone (pmdoc.LineFeeds); the ask's row takes the same text.
+	// The question and the options are read for display as the trees the server reads them into
+	// (texttrees.VisitAskTexts), so each is read with line feeds alone but in the body of a display
+	// formula, whose bytes are the formula's (displayLineFeedsIn). A block ask's `:::ask` block is
+	// written them with line feeds alone, as it reads them back (writeAskEdit).
 	if input.Question != nil {
-		question := pmdoc.LineFeeds(*input.Question)
+		question := *input.Question
+		if err := displayLineFeedsIn(&question); err != nil {
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, false
+		}
 		input.Question = &question
 	}
 	if input.Options != nil {
-		options := make([]model.AskOption, len(*input.Options))
-		for index, option := range *input.Options {
-			options[index] = model.AskOption{Label: pmdoc.LineFeeds(option.Label), Description: pmdoc.LineFeeds(option.Description)}
+		options := slices.Clone(*input.Options)
+		if err := displayOptionLineFeeds(options); err != nil {
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, false
 		}
 		input.Options = &options
 	}
@@ -720,8 +733,14 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 		if err != nil {
 			return model.Ask{}, previous, nil, err
 		}
+		// The block holds the question and the options as text, written as text or, for a
+		// rewrite's question, as paragraphs alone, so no display formula stands in them, and it
+		// reads each carriage return of them back as a line feed (docs' parseAskBlockLeniently).
+		// So the block is written them with line feeds alone (pmdoc.LineFeeds), and the row takes
+		// what the block parses back to.
 		edit := docs.AskBlockEdit{
-			Question: wording.Question, Options: wording.Options, Multiple: wording.Multiple, Urgency: wording.Urgency,
+			Question: lineFeedsOf(wording.Question), Options: optionLineFeedsOf(wording.Options),
+			Multiple: wording.Multiple, Urgency: wording.Urgency,
 			QuestionMarkdown: wording.QuestionMarkdown,
 			QuestionRead:     wording.QuestionRead,
 		}

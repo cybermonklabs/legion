@@ -722,10 +722,15 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 ) {
 	// A summary is trimmed and must hold text, so "" below means the request named none. It
 	// becomes part of the request's question, which every reader is shown as the tree the server
-	// reads it into, so it is read with line feeds alone (pmdoc.LineFeeds), as a comment's body is.
+	// reads it into, so it is read as the question holds it (approvalSummaryLineFeeds).
 	var summary string
 	if input.Summary != nil {
-		summary = strings.TrimSpace(pmdoc.LineFeeds(*input.Summary))
+		lined, err := approvalSummaryLineFeeds(strings.TrimSpace(*input.Summary))
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		summary = lined
 		if summary == "" {
 			writeError(w, r, apicode.SummaryInput, "summary is blank; say what the human is approving, or omit it")
 			return
@@ -1147,10 +1152,13 @@ func (s *server) renewApprovalAsk(
 	if err != nil {
 		return nil, err
 	}
-	// Read with line feeds alone, as requestApproval reads the request's summary: a question
+	// Read as requestApproval reads the request's summary (approvalSummaryLineFeeds): a question
 	// written before the route read summaries that way may hold a CR LF or a lone carriage return,
 	// and the same summary sent again over it is still a retry.
-	openSummary = pmdoc.LineFeeds(openSummary)
+	openSummary, err = approvalSummaryLineFeeds(openSummary)
+	if err != nil {
+		return nil, err
+	}
 	if summary == "" {
 		summary = openSummary
 	}
@@ -1238,6 +1246,22 @@ func (s *server) renewApprovalAsk(
 		return nil, err
 	}
 	return appended, nil
+}
+
+// approvalSummaryLineFeeds is a trimmed summary as its request's question stores it
+// (docs.ApprovalQuestion): with line feeds alone but in the body of a display formula, whose bytes
+// are the formula's (pmdoc.DisplayGrammar.LineFeeds), each read where the question holds it, after
+// "Approve …?" on the question's first line. So a `$$` that starts the summary opens no formula,
+// as it opens none in the question, and its line endings are converted as the question's are. A
+// read that panicked is the error, pmdoc.ErrPanic, which the write answers as its own error, 500
+// INTERNAL_ERROR (writeHandlerError).
+func approvalSummaryLineFeeds(summary string) (string, error) {
+	const after = "? "
+	lined, err := pmdoc.DisplayGrammarNow().LineFeeds(after + summary)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimPrefix(lined, after), nil
 }
 
 // renewedApprovalDocuments is the open request's documents, each keeping the requested_version

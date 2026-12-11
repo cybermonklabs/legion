@@ -1584,7 +1584,8 @@ func HoldsALoneCR(text string) bool {
 // written as a line feed (loneCRsAsLineFeeds). Both are one byte, so the result is as long as
 // text, and a CR LF stays the two bytes it is. Text that holds no lone carriage return
 // (HoldsALoneCR), text whose only carriage returns open CR LFs among it, is answered as it is,
-// with no copy.
+// with no copy. A text a reader is shown as a display tree, whose display formulas keep their
+// bytes, is written so with DisplayGrammar.LoneCRLineFeeds instead.
 func LoneCRLineFeeds(text string) string {
 	if !HoldsALoneCR(text) {
 		return text

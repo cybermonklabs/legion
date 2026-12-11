@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -160,16 +159,15 @@ func (s *server) writeConstraint(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// The standard, or the measurement where it names none, is the constraint's text, which a
-	// reference to it shows as the tree the server reads it into (refs' standing text), so each is
-	// read with line feeds alone (pmdoc.LineFeeds), as a comment's body is.
-	input.Standard = pmdoc.LineFeeds(input.Standard)
-	input.Measurement = pmdoc.LineFeeds(input.Measurement)
-	// The reference, the value and where it was taken are stored with line feeds alone too, as
-	// every text a write stores is.
-	input.Reference = pmdoc.LineFeeds(input.Reference)
-	input.Value = pmdoc.LineFeeds(input.Value)
-	input.TakenWhere = pmdoc.LineFeeds(input.TakenWhere)
+	// Each field of the shape is a text a reader is shown as the tree the server reads it into
+	// (constraintRead.texts), the standard, or the measurement where it names none, being the
+	// constraint's text, which a reference to it shows so too (refs' standing text). So each is read
+	// with line feeds alone but in the body of a display formula, whose bytes are the formula's
+	// (displayLineFeedsIn), as a comment's body is.
+	if err := displayLineFeedsIn(&input.Standard, &input.Measurement, &input.Reference, &input.Value, &input.TakenWhere); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if refusal := input.constraintShape(); refusal != "" {
 		writeError(w, r, apicode.ConstraintInput, refusal)
 		return

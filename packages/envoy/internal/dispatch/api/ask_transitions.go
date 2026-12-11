@@ -451,9 +451,14 @@ func (s *server) resolveAsk(w http.ResponseWriter, r *http.Request) {
 func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor model.Actor, kind, reason string, readBack askReadBack) (model.Ask, bool) {
 	kind = strings.TrimSpace(kind)
 	// The reason is markdown every reader of the resolution is shown as the tree the server reads
-	// it into, so it is read with line feeds alone (pmdoc.LineFeeds), as a comment's body is,
-	// before any rule below reads it.
-	reason = strings.TrimSpace(pmdoc.LineFeeds(reason))
+	// it into, so it is read with line feeds alone but in the body of a display formula, whose
+	// bytes are the formula's (displayLineFeedsIn), as a comment's body is, before any rule below
+	// reads it.
+	if err := displayLineFeedsIn(&reason); err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, false
+	}
+	reason = strings.TrimSpace(reason)
 	if kind != "retracted" && kind != "resolved" {
 		writeError(w, r, apicode.InvalidResolution,
 			`resolution kind must be "retracted" or "resolved", not `+strconv.Quote(kind))
@@ -580,10 +585,15 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 	if !ok {
 		return model.Ask{}, false
 	}
-	// Read with line feeds alone, as recordResolution reads a reason (pmdoc.LineFeeds).
+	// Read as recordResolution reads a reason (displayLineFeedsIn).
 	note := ""
 	if input.Note != nil {
-		note = strings.TrimSpace(pmdoc.LineFeeds(*input.Note))
+		note = *input.Note
+		if err := displayLineFeedsIn(&note); err != nil {
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, false
+		}
+		note = strings.TrimSpace(note)
 	}
 	// The note is the resolution's reason and rides the ask.resolved event, so it takes the
 	// event's bound; before the transition opens its transaction, so nothing is written.

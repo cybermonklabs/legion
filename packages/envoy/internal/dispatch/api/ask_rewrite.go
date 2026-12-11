@@ -516,7 +516,11 @@ func (s *server) applyAskRewrite(ctx context.Context, run askRewriteRun, read, r
 	if ask.BlockID != nil {
 		rewritten, event, err = s.rewriteDecisionBlock(documentCtx, tx, ledger, ask, scope, rewrite, questionRead, record)
 	} else {
-		rewritten, _, event, err = s.writeAskEdit(documentCtx, tx, ledger, ask, scope, rewriteWording(rewrite), reviewerActor, &record)
+		var wording askWording
+		if wording, err = rewriteWording(rewrite); err != nil {
+			return "", err
+		}
+		rewritten, _, event, err = s.writeAskEdit(documentCtx, tx, ledger, ask, scope, wording, reviewerActor, &record)
 	}
 	if reason := s.askRewriteRefusal(err); reason != "" {
 		return reason, nil
@@ -570,27 +574,38 @@ func (s *server) rewriteDecisionBlock(ctx context.Context, tx pgx.Tx, ledger *do
 	if ask.BlockID == nil {
 		return model.Ask{}, nil, fmt.Errorf("ask %q is no decision block", ask.ID)
 	}
-	wording := rewriteWording(rewrite)
+	wording, err := rewriteWording(rewrite)
+	if err != nil {
+		return model.Ask{}, nil, err
+	}
 	wording.QuestionMarkdown, wording.QuestionRead = true, questionRead
 	rewritten, _, event, err := s.writeAskEdit(ctx, tx, ledger, ask, scope, wording, reviewerActor, &record)
 	return rewritten, event, err
 }
 
-// rewriteWording is a rewrite's wording as an edit of an ask writes it: its question, with the
-// line feeds a block's text reaches the parser with (pmdoc.LineFeeds), its choice, and, where it
-// names them, its options' labels and descriptions with no id, since a stored ask's option ids
-// are the index's to mint.
-func rewriteWording(rewrite reviewer.Text) askWording {
-	question, multiple := pmdoc.LineFeeds(rewrite.Body), rewrite.Multiple
+// rewriteWording is a rewrite's wording as an edit of an ask writes it: its question, read for
+// display as the ask's question is (texttrees.VisitAskTexts), so with line feeds alone but in the
+// body of a display formula, whose bytes are the formula's (displayLineFeedsIn), which a decision
+// block is written with line feeds alone (writeAskEdit); its choice; and, where it names them, its
+// options' labels and descriptions, read the same way, with no id, since a stored ask's option ids
+// are the index's to mint. A read of their line endings that panicked is the error, pmdoc.ErrPanic.
+func rewriteWording(rewrite reviewer.Text) (askWording, error) {
+	question, multiple := rewrite.Body, rewrite.Multiple
+	if err := displayLineFeedsIn(&question); err != nil {
+		return askWording{}, err
+	}
 	wording := askWording{Question: &question, Multiple: &multiple}
 	if rewrite.Options != nil {
 		options := make([]model.AskOption, len(rewrite.Options))
 		for i, option := range rewrite.Options {
-			options[i] = model.AskOption{Label: pmdoc.LineFeeds(option.Label), Description: pmdoc.LineFeeds(option.Description)}
+			options[i] = model.AskOption{Label: option.Label, Description: option.Description}
+		}
+		if err := displayOptionLineFeeds(options); err != nil {
+			return askWording{}, err
 		}
 		wording.Options = &options
 	}
-	return wording
+	return wording, nil
 }
 
 // handlerRefusal is how a route would answer a handler's error: its status, and the code and the

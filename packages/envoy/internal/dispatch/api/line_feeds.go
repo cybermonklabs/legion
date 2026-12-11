@@ -4,9 +4,11 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -21,6 +23,55 @@ func lineFeedsOf(text *string) *string {
 		return &lined
 	}
 	return text
+}
+
+// optionLineFeedsOf is options with each label and description with line feeds alone
+// (pmdoc.LineFeeds), as lineFeedsOf is a text: nil for nil, options itself where none holds a
+// carriage return, and otherwise a new slice, so the options the caller decoded are left as they
+// were.
+func optionLineFeedsOf(options *[]model.AskOption) *[]model.AskOption {
+	if options == nil || !slices.ContainsFunc(*options, func(option model.AskOption) bool {
+		return strings.Contains(option.Label, "\r") || strings.Contains(option.Description, "\r")
+	}) {
+		return options
+	}
+	lined := make([]model.AskOption, len(*options))
+	for index, option := range *options {
+		option.Label, option.Description = pmdoc.LineFeeds(option.Label), pmdoc.LineFeeds(option.Description)
+		lined[index] = option
+	}
+	return &lined
+}
+
+// displayLineFeedsIn writes each of texts in place as a write stores a text a reader is shown as
+// the tree the server reads it into: with line feeds alone but in the body of a display formula,
+// whose bytes are the formula's (pmdoc.DisplayGrammar.LineFeeds), so the display read of what is
+// stored gives each formula the source it was sent with. A read of a text's line endings that
+// panicked is the error, pmdoc.ErrPanic, which the write answers as it answers an error of its
+// own, 500 INTERNAL_ERROR (writeHandlerError), and never as a refusal of its input; that text and
+// the ones after it are left as they were.
+func displayLineFeedsIn(texts ...*string) error {
+	grammar := pmdoc.DisplayGrammarNow()
+	for _, text := range texts {
+		lined, err := grammar.LineFeeds(*text)
+		if err != nil {
+			return err
+		}
+		*text = lined
+	}
+	return nil
+}
+
+// displayOptionLineFeeds writes each option's label and description in place as an ask stores
+// them (displayLineFeedsIn), since each is read for display as the ask's question is
+// (texttrees.VisitAskTexts). A read that panicked is the error, as displayLineFeedsIn's is.
+func displayOptionLineFeeds(options []model.AskOption) error {
+	for index := range options {
+		if err := displayLineFeedsIn(&options[index].Label, &options[index].Description); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // warnOfALoneCR warns that a later release will refuse an identifier's lone carriage return

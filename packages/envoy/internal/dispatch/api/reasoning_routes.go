@@ -41,7 +41,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -441,13 +440,21 @@ func (s *server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input le
 	}
 	// The verdict and each finding are the lens's text and its findings', which a reference to
 	// one shows as the tree the server reads it into (refs' standing text), so each is read with
-	// line feeds alone (pmdoc.LineFeeds), as a comment's body is.
+	// line feeds alone but in the body of a display formula, whose bytes are the formula's
+	// (displayLineFeedsIn), as a comment's body is.
 	if input.Verdict != nil {
-		verdict := pmdoc.LineFeeds(*input.Verdict)
+		verdict := *input.Verdict
+		if err := displayLineFeedsIn(&verdict); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		input.Verdict = &verdict
 	}
-	for index, text := range input.Findings {
-		input.Findings[index] = pmdoc.LineFeeds(text)
+	for index := range input.Findings {
+		if err := displayLineFeedsIn(&input.Findings[index]); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	if blankText(input.Kind) {
 		writeError(w, r, apicode.LensKindRequired,
@@ -588,8 +595,11 @@ func (s *server) addLensFinding(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// Read with line feeds alone, as a lens's own findings are (invokeLens).
-	input.Text = pmdoc.LineFeeds(input.Text)
+	// Read as a lens's own findings are (invokeLens).
+	if err := displayLineFeedsIn(&input.Text); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if blankText(input.Text) {
 		writeError(w, r, apicode.FindingInput, "text is required: the finding's text")
 		return
@@ -704,14 +714,14 @@ func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// The heading is the risk's text, which a reference to it shows as the tree the server reads
-	// it into (refs' standing text), so it is read with line feeds alone (pmdoc.LineFeeds), as a
-	// comment's body is.
-	input.Heading = pmdoc.LineFeeds(input.Heading)
-	// The early warning and the prevention are stored with line feeds alone too, as every text a
-	// write stores is.
-	input.EarlyWarning = pmdoc.LineFeeds(input.EarlyWarning)
-	input.Prevention = pmdoc.LineFeeds(input.Prevention)
+	// The heading is the risk's text, which a reference to it shows as the tree the server reads it
+	// into (refs' standing text), and the early warning and the prevention are shown so too
+	// (riskTexts.texts), so each is read with line feeds alone but in the body of a display
+	// formula, whose bytes are the formula's (displayLineFeedsIn), as a comment's body is.
+	if err := displayLineFeedsIn(&input.Heading, &input.EarlyWarning, &input.Prevention); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	for _, required := range []struct{ name, value string }{
 		{"lens", input.Lens}, {"heading", input.Heading},
 		{"early_warning", input.EarlyWarning}, {"prevention", input.Prevention},

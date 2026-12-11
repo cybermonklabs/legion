@@ -176,6 +176,29 @@ func (g DisplayGrammar) LineFeeds(text string) (string, error) {
 	return displayReader.withMath(g.math, g.keepMathCode).lineFeeds(text, true)
 }
 
+// LoneCRLineFeeds is text as g's display read reads its lone carriage returns: LoneCRLineFeeds of
+// it, each lone carriage return written as a line feed in place and each CR LF kept, but in the
+// body of each display formula the display reader reads in g, which keeps every byte as written
+// (markdownReader.loneCRsAsLineFeeds), as LineFeeds keeps it. The architecture importer stores a
+// component's prose so: a note that holds no lone carriage return keeps the bytes and the digest
+// it had, and the display read of what is stored gives each formula the source the note wrote. A
+// text that holds no lone carriage return is answered as it is, with no copy. A read that panics
+// is ErrPanic.
+func (g DisplayGrammar) LoneCRLineFeeds(text string) (string, error) {
+	if !HoldsALoneCR(text) {
+		return text, nil
+	}
+	written := []byte(text)
+	wrote, err := displayReader.withMath(g.math, g.keepMathCode).loneCRsAsLineFeeds(text, written, true)
+	if err != nil {
+		return "", err
+	}
+	if !wrote {
+		return text, nil
+	}
+	return string(written), nil
+}
+
 // RenderingLineFeeds is markdown, a stored rendering, as ParseRendered reads its line endings in
 // the grammar math names (a stored version's StampReadsMath): LineFeeds of it, but in the body of
 // each dollar fence that grammar reads, which keeps every byte as written (lineFeeds). A

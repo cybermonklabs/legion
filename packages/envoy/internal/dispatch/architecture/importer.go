@@ -646,8 +646,8 @@ func heldElsewhere(ctx context.Context, tx pgx.Tx, source model.ArchitectureSour
 // the source row — one transaction, so a reader never sees a half-projected
 // model. Every other source's components stay. The snapshot keeps each file
 // as committed; the components' rows, their digests and their display trees
-// all take the prose with its lone carriage returns read as line feeds
-// (proseLineFeeds).
+// all take the prose with its lone carriage returns read as line feeds but in
+// the body of a display formula (proseLineFeeds).
 func (i *Importer) project(
 	ctx context.Context,
 	source loadedSource,
@@ -656,7 +656,11 @@ func (i *Importer) project(
 	files map[string][]byte,
 	parsed notes.Model,
 ) (model.ArchitectureSource, error) {
-	parsed.Components = proseLineFeeds(parsed.Components)
+	lineFed, err := proseLineFeeds(parsed.Components)
+	if err != nil {
+		return model.ArchitectureSource{}, fmt.Errorf("read the line endings of the components' prose: %w", err)
+	}
+	parsed.Components = lineFed
 	encoded, err := json.Marshal(snapshotFiles(files))
 	if err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("encode architecture snapshot: %w", err)
@@ -812,13 +816,20 @@ func (i *Importer) storeComponentTrees(ctx context.Context, project string, pars
 	}
 }
 
-// proseLineFeeds is components with each prose's lone carriage returns written as line feeds
-// (pmdoc.LoneCRLineFeeds): components itself where no prose holds one, and otherwise a copy made
-// once, as only prose changes, so the caller's model stays as notes.Parse read it.
-func proseLineFeeds(components []notes.Component) []notes.Component {
+// proseLineFeeds is components with each prose's lone carriage returns written as line feeds but
+// in the body of a display formula, whose bytes are the formula's
+// (pmdoc.DisplayGrammar.LoneCRLineFeeds), since a component's prose is a text a reader is shown as
+// the tree the server reads it into (storeComponentTrees): components itself where no prose
+// changes, and otherwise a copy made once, as only prose changes, so the caller's model stays as
+// notes.Parse read it. A read of a prose's line endings that panicked is the error, pmdoc.ErrPanic.
+func proseLineFeeds(components []notes.Component) ([]notes.Component, error) {
+	grammar := pmdoc.DisplayGrammarNow()
 	out, copied := components, false
 	for index := range components {
-		prose := pmdoc.LoneCRLineFeeds(components[index].Prose)
+		prose, err := grammar.LoneCRLineFeeds(components[index].Prose)
+		if err != nil {
+			return nil, err
+		}
 		if prose == components[index].Prose {
 			continue
 		}
@@ -827,7 +838,7 @@ func proseLineFeeds(components []notes.Component) []notes.Component {
 		}
 		out[index].Prose = prose
 	}
-	return out
+	return out, nil
 }
 
 // recordComponentFacts records, in the import's transaction, when each component of parsed was

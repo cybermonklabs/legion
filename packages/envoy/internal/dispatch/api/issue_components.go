@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -76,10 +75,16 @@ func parseIssueComponents(raw json.RawMessage) (*componentsInput, bool, error) {
 		return parsed, true, nil
 	case "none":
 		// The reason is markdown every reader of the issue is shown as the tree the server reads it
-		// into, so it is read with line feeds alone (pmdoc.LineFeeds), as a comment's body is.
+		// into, so it is read with line feeds alone but in the body of a display formula, whose
+		// bytes are the formula's (displayLineFeedsIn), as a comment's body is. A read of its line
+		// endings that panicked is no refusal of the reason: it is answered as it is.
 		reason := ""
 		if input.Reason != nil {
-			reason = strings.TrimSpace(pmdoc.LineFeeds(*input.Reason))
+			reason = *input.Reason
+			if err := displayLineFeedsIn(&reason); err != nil {
+				return nil, true, err
+			}
+			reason = strings.TrimSpace(reason)
 		}
 		if reason == "" {
 			return nil, true, errorf(apicode.ComponentsInput, "components.reason must say why the issue is not architectural for mode none")

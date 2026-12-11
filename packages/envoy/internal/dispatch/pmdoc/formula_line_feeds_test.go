@@ -197,3 +197,30 @@ func TestADisplayFormulasCarriageReturnsLeaveTheCodeAfterItInPlace(t *testing.T)
 		t.Errorf("the display read of %q draws code at %v, want %v, the bytes %q", text, places.code, want, "code")
 	}
 }
+
+// A text whose CR LFs its writer keeps - an architecture note's prose, written through
+// DisplayGrammar.LoneCRLineFeeds - keeps every byte of its display formula's body on a build that
+// creates math, a CR LF and a lone carriage return among them, and is written with each other lone
+// carriage return a line feed and each other CR LF as it stands, so the display read of it gives the
+// formula the source the text wrote. A text that holds no lone carriage return is answered as it is,
+// and in the base grammar, which reads no formula, the text is LoneCRLineFeeds of it.
+func TestALoneCRWriteKeepsEachCarriageReturnOfItsDisplayFormula(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	defer CreateStagedForTest()()
+	read := lineEndingsOf(t)
+	const text = "Lead.\r\r$$\ra\r\nb\rc\n$$\r\nAfter.\r"
+	const written = "Lead.\n\n$$\na\r\nb\rc\n$$\r\nAfter.\n"
+	if got := read(DisplayGrammarNow().LoneCRLineFeeds(text)); got != written {
+		t.Errorf("DisplayGrammarNow().LoneCRLineFeeds(%q) = %q, want %q", text, got, written)
+	}
+	if got, want := formulaSources(ReadForDisplay(written, DisplayLatest), "math_block"), []string{"a\r\nb\rc"}; !slices.Equal(got, want) {
+		t.Errorf("the written text %q draws the display sources %q, want %q", written, got, want)
+	}
+	const crlf = "Lead.\r\n\r\n$$\r\na\r\nb\r\n$$\r\n"
+	if got := read(DisplayGrammarNow().LoneCRLineFeeds(crlf)); got != crlf {
+		t.Errorf("DisplayGrammarNow().LoneCRLineFeeds(%q) = %q, want the text as it is", crlf, got)
+	}
+	if got := read(DisplayRenderingGrammar(false).LoneCRLineFeeds(text)); got != LoneCRLineFeeds(text) {
+		t.Errorf("the base grammar's LoneCRLineFeeds(%q) = %q, want LoneCRLineFeeds' %q", text, got, LoneCRLineFeeds(text))
+	}
+}
