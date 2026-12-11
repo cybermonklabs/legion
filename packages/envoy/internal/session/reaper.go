@@ -174,7 +174,7 @@ func (r *SessionRegistry) ReapSessions(ctx context.Context, reaper SessionReaper
 	reaped := 0
 	for _, candidate := range candidates {
 		deleted, err := r.deleteGone(ctx, candidate, func(judged goneCandidate) error {
-			return reaper.Known.recordLastHeartbeat(ctx, judged.sessionID, candidate.lastSeen, reaper.KnownWrites)
+			return reaper.Known.recordLastHeartbeat(ctx, judged.sessionID, judged.lastSeen, reaper.KnownWrites)
 		})
 		if err != nil {
 			r.logger().Warn("session reaper kept a record it could not delete",

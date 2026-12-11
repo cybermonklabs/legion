@@ -139,7 +139,7 @@ func (r *Registry) Reap(live func(sessionID string) (bool, error), heartbeat fun
 		basis, heartbeatKnown := c.updatedAt, false
 		if !c.stopped {
 			last := heartbeat(c.sessionID)
-			basis, heartbeatKnown = max(c.updatedAt, last), last > 0
+			basis, heartbeatKnown = c.updatedAt, last > 0
 			if now-basis <= allowanceMs {
 				continue
 			}
