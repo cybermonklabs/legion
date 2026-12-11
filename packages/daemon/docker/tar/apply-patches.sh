@@ -23,8 +23,6 @@
 # an added patch's header is not valid; 2 for a wrong argument.
 #
 # It is POSIX sh: it runs under Alpine's busybox ash and under Debian's and Ubuntu's dash.
-# scripts/e2e/lib/worker-tar.test.ts calls patch_header and check_header, and runs the whole script
-# over a copy of Ubuntu's series with a stand-in for patch.
 set -eu
 LC_ALL=C
 export LC_ALL
@@ -68,7 +66,7 @@ check_header() {
   esac
 }
 
-# print_header FILE: the header of FILE, each line indented by four spaces.
+# An unreadable patch must reach apply_patch or check_header so the script reports exit 1.
 print_header() {
   patch_header "$1" '    ' || :
 }
