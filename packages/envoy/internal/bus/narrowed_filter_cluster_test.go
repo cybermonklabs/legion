@@ -32,6 +32,7 @@ import (
 func TestASessionConsumerKeepsANarrowedFilterSubjectOnAThreeCopyStream(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
+	cluster.AwaitStatistics(t)
 	ctx := context.Background()
 	const session = "ses_a"
 	agent := contracts.LegacyAgentSubject(session)

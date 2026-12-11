@@ -111,6 +111,7 @@ func (b *behindMember) answeredCreates() []error {
 func TestABucketStartOnAClusterOfThreeMembers(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
+	cluster.AwaitStatistics(t)
 	for _, row := range []struct {
 		name  string
 		check func(*testing.T, *testnats.Cluster)

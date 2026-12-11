@@ -207,6 +207,7 @@ func TestAStreamReadTheServerNeverAnswersIsGivenUpOn(t *testing.T) {
 func TestAStartThatFindsItsBucketSendsTheStreamReadAgain(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
+	cluster.AwaitStatistics(t)
 	conn, js := setUpJetStream(t, cluster.Servers[0].URL())
 	config := &nats.KeyValueConfig{Bucket: "envoy_found_read_test", Storage: nats.FileStorage, Replicas: 3}
 	if _, err := EnsureKeyValue(t.Context(), conn, js, config); err != nil {

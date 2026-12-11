@@ -20,6 +20,7 @@ import (
 func TestTwoStartsOnAFreshClusterBothReadTheStreamOneOfThemCreated(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
+	cluster.AwaitStatistics(t)
 	type start struct {
 		member string
 		client *Client

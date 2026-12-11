@@ -55,6 +55,7 @@ func TestCaptureStreamInfoAnswers(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	cluster.AwaitReady(t)
+	cluster.AwaitStatistics(t)
 	ctx := testwait.Context(t)
 	client, err := ConnectLettingRetries(t, Connect, cluster.URLs(), answered(t)...)
 	if err != nil {

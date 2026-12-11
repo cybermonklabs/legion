@@ -138,6 +138,7 @@ func TestAStartWhoseReadOfTheLeaderIsLostAnswersWithinTheReadLimit(t *testing.T)
 	start := time.Now()
 	fake := clocktest.New(start)
 	cluster := testnats.StartCluster(t, 3)
+	cluster.AwaitStatistics(t)
 	config := &nats.KeyValueConfig{Bucket: "envoy_held_read_test", Storage: nats.FileStorage, Replicas: 3}
 	setUp, setUpJS := setUpJetStream(t, cluster.Servers[0].URL())
 	if _, err := EnsureKeyValue(t.Context(), setUp, setUpJS, config); err != nil {
@@ -282,6 +283,7 @@ func TestARaiseWhoseAnswerAndNextReadAreLostStillLands(t *testing.T) {
 	start := time.Now()
 	fake := clocktest.New(start)
 	cluster := testnats.StartCluster(t, 3)
+	cluster.AwaitStatistics(t)
 	const bucket = "envoy_lost_update_test"
 	// The bucket is created on a connection of its own, whose start's limits read the wall clock
 	// (setUpJetStream).

@@ -36,6 +36,7 @@ const testStreamMaxBytes = 8 << 20
 func startClusterJetStream(t *testing.T) (*testnats.Cluster, nats.JetStreamContext) {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
+	cluster.AwaitStatistics(t)
 	return cluster, rawJetStream(t, cluster.URL())
 }
 
@@ -562,9 +563,9 @@ func TestARefusedRaiseNamesTheReplicaSetting(t *testing.T) {
 	}
 }
 
-// stopAFollower waits until the JetStream meta leader of cluster, every member of which runs,
-// counts every member with its JetStream statistics (Cluster.AwaitReady), stops a member other
-// than that leader, waits until JetStream is ready without it, and returns its index.
+// stopAFollower waits until every member of cluster, all of which must be running, holds every
+// member's JetStream statistics (Cluster.AwaitStatistics). It stops a member other than the
+// JetStream meta leader, waits until JetStream is ready without it, and returns its index.
 //
 // nats-server v2.15.1's meta leader places a stream's copies, and places one on a member only
 // while it holds that member's JetStream statistics, which reach it in the member's STATSZ: a
@@ -573,13 +574,14 @@ func TestARefusedRaiseNamesTheReplicaSetting(t *testing.T) {
 // "no suitable peers for placement, peer offline". A stop marks the member offline and keeps its
 // statistics (server/events.go:1728-1734), and a follower's stop leaves the leader leading, the
 // two members left being a quorum, so the leader that counted the follower still places a copy on
-// it. A stopped leader would leave the placement to the member elected next, which holds the
-// stopped member's statistics only if one of its STATSZ has arrived since the route between the
-// two registered, which records none (server/route.go:2375-2388); in a cluster that has just
-// formed, none may have.
+// it. AwaitReady checks only the leader's records, so AwaitStatistics runs after it and before the
+// stop: whichever member leads then holds the follower's statistics. A newly formed cluster's
+// other members may not have received a STATSZ yet; registering a route records no statistics
+// (server/route.go:2375-2388).
 func stopAFollower(t *testing.T, cluster *testnats.Cluster) int {
 	t.Helper()
 	cluster.AwaitReady(t)
+	cluster.AwaitStatistics(t)
 	stopped := (metaLeader(t, cluster) + 1) % len(cluster.Servers)
 	cluster.Servers[stopped].Stop(t)
 	cluster.AwaitReady(t)
@@ -691,6 +693,7 @@ func TestOneServerStoppedAStartOfAThreeCopyDeploymentWritesNothing(t *testing.T)
 func TestOneServerStoppedACreateAtThreeCopiesLandsAndTheStoppedMemberCatchesUp(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
+	cluster.AwaitStatistics(t)
 	stopped := stopAFollower(t, cluster)
 	client, err := ConnectOwningStream(cluster.URLs(), answered(t, WithReplicas(3))...)
 	if err != nil {

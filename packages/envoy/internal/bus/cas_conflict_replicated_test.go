@@ -66,6 +66,7 @@ func leaderBucket(t *testing.T, cluster *testnats.Cluster, bucket string) (nats.
 func TestAWriteThatLosesToAReplicatingWriteOnAClusterOfThreeMembers(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
+	cluster.AwaitStatistics(t)
 	for _, row := range []struct {
 		name  string
 		check func(*testing.T, *testnats.Cluster)

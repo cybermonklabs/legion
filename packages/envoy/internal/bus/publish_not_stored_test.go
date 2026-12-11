@@ -26,6 +26,7 @@ func TestARetryOfAGitHubDeliveryTheFullClusterStreamRefusedIsStoredOnceTheStream
 	t.Parallel()
 	const limit = 16 << 10
 	cluster := testnats.StartCluster(t, 3)
+	cluster.AwaitStatistics(t)
 	client := startOnCluster(t, cluster, WithReplicas(3), WithStreamMaxBytes(limit))
 	js := cluster.JetStream(t)
 	testnats.AwaitSettledStream(t, js, Stream)
@@ -152,6 +153,7 @@ func TestAWindowSendTheFullStreamRefusedIsStoredOnceAndAPassedDeadlineSendsNothi
 	t.Parallel()
 	const limit = 16 << 10
 	cluster := testnats.StartCluster(t, 3)
+	cluster.AwaitStatistics(t)
 	client := startOnCluster(t, cluster, WithReplicas(3), WithStreamMaxBytes(limit))
 	js := cluster.JetStream(t)
 	testnats.AwaitSettledStream(t, js, Stream)

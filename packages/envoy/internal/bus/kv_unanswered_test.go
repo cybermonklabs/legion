@@ -481,6 +481,7 @@ func TestAnUnansweredRaiseIsSentAgainAndTheStartGoesOn(t *testing.T) {
 	start := time.Now()
 	fake := clocktest.New(start)
 	cluster := testnats.StartCluster(t, 3)
+	cluster.AwaitStatistics(t)
 	relay := testnats.StartUnansweredRelayOn(t, cluster.Servers[0].URL(), updateSubject(bucket))
 	client := relayedClient(t, relay, WithClock(fake))
 	js := client.JS()
