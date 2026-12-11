@@ -107,35 +107,35 @@ function putLineBreak(
 
 /**
  * Replaces `from`-`to` of `tr`'s document, two positions in one text block, with `text`, and puts
- * the caret after it. In a code block each line break of `text` (CR LF, CR or LF) is a line feed of
- * the code text; elsewhere each is what `putLineBreak` makes of it where it lands. Its words take
- * the marks an insert there gives a text: `storedMarks`, else the marks at `from`, or those across
- * the range. Each of its characters also carries the authorship mark a typed character carries in
- * `state`'s editor, the editor `tr` starts from (`markAsTyped`): `./authored-tracker.ts` marks a
- * keystroke's text only where it stands in one text block as it was typed, and a line break that
- * becomes a space, or does what Enter does, leaves it standing otherwise.
+ * the caret after it. `text` holds each line break as one LF, as `lineFeedText` gives it, so a code
+ * block takes `text` as it is, each LF a line feed of the code text; elsewhere each LF is what
+ * `putLineBreak` makes of it where it lands. Its words take the marks an insert there gives a text:
+ * `state`'s stored marks, else the marks at `from`, or those across the range. Each of its
+ * characters also carries the authorship mark a typed character carries in `state`'s editor, the
+ * editor `tr` starts from (`markAsTyped`): `./authored-tracker.ts` marks a keystroke's text only
+ * where it stands in one text block as it was typed, and a line break that becomes a space, or does
+ * what Enter does, leaves it standing otherwise.
  */
 function putWholeText(
   state: EditorState,
   tr: Transaction,
   from: number,
   to: number,
-  text: string,
-  storedMarks: readonly Mark[] | null
+  text: string
 ): Transaction {
   const { doc } = tr;
   const { schema } = doc.type;
   const $from = doc.resolve(from);
-  const lines = text.split(LINE_BREAK);
   const marks =
-    storedMarks ?? (from === to ? $from.marks() : $from.marksAcross(doc.resolve(to))) ?? Mark.none;
+    state.storedMarks ??
+    (from === to ? $from.marks() : $from.marksAcross(doc.resolve(to))) ??
+    Mark.none;
   if ($from.parent.type.spec.code) {
-    const code = lines.join("\n");
-    tr.insertText(code, from, to);
-    markAsTyped(state, tr, from, from + code.length);
-    return tr.setSelection(TextSelection.create(tr.doc, from + code.length));
+    tr.insertText(text, from, to);
+    markAsTyped(state, tr, from, from + text.length);
+    return tr.setSelection(TextSelection.create(tr.doc, from + text.length));
   }
-  const [first, ...rest] = lines;
+  const [first, ...rest] = text.split("\n");
   tr.replaceWith(from, to, first ? schema.text(first, marks) : []);
   if (first) markAsTyped(state, tr, from, from + first.length);
   let caret = from + first.length;
@@ -165,26 +165,22 @@ function canPutOver(selection: Selection): boolean {
 }
 
 /**
- * Puts `text` in place of `from`-`to` of `tr`'s document, as `putWholeText` does in `state`'s
- * editor. A range that runs across text blocks, or the whole document (`all`), is deleted first, as
- * the browser's own edit deletes a selection, and the text goes in where the deletion leaves the
- * caret: the blocks the range ran across become one, which holds the text.
+ * Puts `text` in place of `selection` in a transaction of `state`, as `putWholeText` does in
+ * `state`'s editor. A selection that runs across text blocks, or over the whole document
+ * (`AllSelection`), is deleted first, as the browser's own edit deletes a selection, and the text
+ * goes in where the deletion leaves the caret: the blocks the selection ran across become one,
+ * which holds the text.
  */
-function putOver(
-  state: EditorState,
-  tr: Transaction,
-  from: number,
-  to: number,
-  all: boolean,
-  text: string,
-  storedMarks: readonly Mark[] | null
-): Transaction {
+function putOver(state: EditorState, selection: Selection, text: string): Transaction {
+  const { tr } = state;
+  const { from, to } = selection;
+  const all = selection instanceof AllSelection;
   if (!all && tr.doc.resolve(from).sameParent(tr.doc.resolve(to)))
-    return putWholeText(state, tr, from, to, text, storedMarks);
+    return putWholeText(state, tr, from, to, text);
   tr.setSelection(all ? new AllSelection(tr.doc) : TextSelection.create(tr.doc, from, to));
   tr.deleteSelection();
   const at = tr.selection.from;
-  return putWholeText(state, tr, at, at, text, storedMarks);
+  return putWholeText(state, tr, at, at, text);
 }
 
 export const wholeTextInputPlugin = $prose(
@@ -204,10 +200,8 @@ export const wholeTextInputPlugin = $prose(
             const { selection } = view.state;
             if (!canPutOver(selection)) return false;
             const { from, to } = selection;
-            const all = selection instanceof AllSelection;
             const { text } = lineFeedText(data);
-            const insert = () =>
-              putOver(view.state, view.state.tr, from, to, all, text, view.state.storedMarks);
+            const insert = () => putOver(view.state, selection, text);
             // No rule runs on a text that holds a line break.
             const inputRules = customInputRulesKey.get(view.state)?.props.handleTextInput;
             const handled = view.someProp("handleTextInput", (handle) =>

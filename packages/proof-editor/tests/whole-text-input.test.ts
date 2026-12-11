@@ -641,9 +641,7 @@ for (const place of MARKS_AT_BREAKS) {
           const caret = place.caret(view.state.doc);
           placeCaret(view, caret);
           expect(insertText(view, place.words).defaultPrevented).toBe(true);
-          const expected = place.characters.flatMap(([words, authored]) =>
-            [...words].map((character): [string, unknown[]] => [character, authored ? typed : []])
-          );
+          const expected = charactersOf(place.characters, typed);
           expect(markedCharacters(view.state.doc)).toEqual(expected);
           if (place.blocks !== undefined) expect(blocks(view.state.doc)).toEqual(place.blocks);
         },
@@ -750,10 +748,10 @@ function typedMark(view: EditorView): unknown {
  *  `typed`, the marks of a typed character, or none. */
 function charactersOf(
   runs: readonly (readonly [string, boolean])[],
-  typed: unknown
+  typed: unknown[]
 ): [string, unknown[]][] {
   return runs.flatMap(([words, authored]) =>
-    [...words].map((character): [string, unknown[]] => [character, authored ? [typed] : []])
+    [...words].map((character): [string, unknown[]] => [character, authored ? typed : []])
   );
 }
 
@@ -1021,7 +1019,7 @@ for (const selection of COMPOSED_SELECTIONS) {
         ).toEqual(
           updates.map((update) => [selection.at + update.length, selection.at + update.length])
         );
-        const expected = charactersOf(selection.characters, typedMark(view));
+        const expected = charactersOf(selection.characters, [typedMark(view)]);
         expect(blocks(view.state.doc)).toEqual([["paragraph", selection.paragraph]]);
         expect(markedCharacters(view.state.doc)).toEqual(expected);
         expect(markedCharacters(sharedDocument(ydoc, view))).toEqual(expected);
@@ -1068,7 +1066,7 @@ for (const { how, next, ends } of [
         { first: overEveryBlock, next },
         "Zed\nMore"
       );
-      const typed = typedMark(view);
+      const typed = [typedMark(view)];
       expect(reads[0].characters, "after the first update").toEqual(
         charactersOf([["Zed", true]], typed)
       );
@@ -1119,7 +1117,7 @@ for (const [how, first, paragraphs] of [
       expect(blocks(view.state.doc)).toEqual(paragraphs.map(([type, words]) => [type, words]));
       const expected = charactersOf(
         paragraphs.map(([, words]): [string, boolean] => [words, false]),
-        null
+        []
       );
       expect(markedCharacters(view.state.doc)).toEqual(expected);
       expect(markedCharacters(sharedDocument(ydoc, view))).toEqual(expected);
@@ -1144,7 +1142,7 @@ test("a composition of Zed over the whole document that a write of the page meet
       () => view.dispatch(view.state.tr.insertText("Kilo ", 1))
     );
     expect(blocks(view.state.doc)).toEqual([["paragraph", "Zed"]]);
-    const expected = charactersOf([["Zed", false]], null);
+    const expected = charactersOf([["Zed", false]], []);
     expect(markedCharacters(view.state.doc)).toEqual(expected);
     expect(markedCharacters(sharedDocument(ydoc, view))).toEqual(expected);
   });
@@ -1164,7 +1162,7 @@ test("a composition at a caret whose later update holds a line break is marked a
       { first: atTheCaret, next: (view, added) => splitAtTheCaret(view, added.slice(1)) },
       "Zed\nMore"
     );
-    const typed = typedMark(view);
+    const typed = [typedMark(view)];
     expect(reads[0].characters, "after the first update").toEqual(
       charactersOf(
         [

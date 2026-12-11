@@ -46,7 +46,7 @@ cleanup() {
   trap - EXIT
   [ -z "$work" ] || rm -rf -- "$work"
   if [ -n "$evidence" ]; then
-    printf 'Evidence kept: %s\nReport: %s/report.json\nAttachments: %s/test-results\n' \
+    printf 'Evidence kept: %s\nReport, with the saved-Markdown attachments: %s/report.json\nPlaywright files: %s/test-results\n' \
       "$evidence" "$evidence" "$evidence"
   fi
   if [ "$status" -ne 0 ]; then
@@ -65,6 +65,10 @@ tree=$work/repo
 
 stage=fetch
 repository=https://github.com/cybermonklabs/legion.git
+# `git -C` does not override these: an inherited one would point the commands below at the
+# caller's repository, index or object store instead of the fresh checkout.
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+  GIT_ALTERNATE_OBJECT_DIRECTORIES
 git init --quiet "$tree"
 GIT_TERMINAL_PROMPT=0 git -C "$tree" -c credential.helper= -c protocol.version=2 \
   -c gc.auto=0 -c maintenance.auto=false fetch --depth=1 --no-tags "$repository" "$commit"
@@ -114,10 +118,13 @@ stage=browser-rows
 status=0
 # The spec file goes first: Playwright's --project takes a list, and reads a file written after it
 # without `=` as one more project name.
+# Under pipefail a failure of Bun or of tee leads to the `||`: keep Bun's status where it failed,
+# else tee's, so a log tee could not write fails the run too.
 bun run e2e -- 'e2e/whole-text-input\.e2e\.ts$' --project=chromium --workers=1 --retries=0 \
   -g "$pattern" \
   --reporter=list,json,./e2e/failure-reporter.ts --output="$evidence/test-results" \
-  2>&1 | tee "$evidence/playwright.log" || status=${PIPESTATUS[0]}
+  2>&1 | tee "$evidence/playwright.log" ||
+  status=$((PIPESTATUS[0] ? PIPESTATUS[0] : PIPESTATUS[1]))
 
 # Playwright fails an empty selection itself. Also read the report, so skipped rows, a changed
 # title or a successful exit without any executed row cannot be recorded as a successful check.

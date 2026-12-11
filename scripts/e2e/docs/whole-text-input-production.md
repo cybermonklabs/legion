@@ -37,6 +37,7 @@ An unmerged driver copied from an evidence attachment is not sufficient.
   The script fetches that commit with `--depth=1 --no-tags` into a fresh directory under `TMPDIR`.
   It checks out detached, verifies `HEAD`, and prints the commit, driver path and local checkout path.
   It never fetches into or changes the caller's checkout.
+  Before its first Git command it unsets any inherited `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY` and `GIT_ALTERNATE_OBJECT_DIRECTORIES`, which `git -C` does not override.
 
 - `TMPDIR` must be an existing absolute writable directory with room for the checkout, dependencies, builds and reports.
   Use a machine or a build Job with resources for a client build, a Go build, Chromium and Postgres.
@@ -105,6 +106,7 @@ Missing commands, invalid inputs, a missing driver at the commit or a different 
 The existing harness reports missing browser libraries, pgvector or other startup failures through Playwright.
 An install or build failure exits non-zero.
 A Playwright failure keeps its non-zero status even though its output also goes through `tee`.
+A `tee` failure, which leaves `playwright.log` incomplete, fails the run with `tee`'s status even when Playwright passed.
 After Playwright ends, the driver reads its JSON report and requires exactly the two literal titles in Chromium, each passed on one attempt.
 A missing report, zero rows, a skipped row, a changed title or an incomplete run fails rather than becoming a pass.
 The script's cleanup trap removes only the exact checkout directory it created, on success or failure.
@@ -121,15 +123,18 @@ It contains:
 
 - `playwright.log`: the build and browser command's output, including the single stack's server output.
 
-- `report.json`: Playwright's row results and attachment references.
+- `report.json`: Playwright's row results and each row's attachments.
+  An attachment a row made from a file names that file in its `path`.
+  An attachment a row made from its text, as each `markdown <place>.json` is, has no `path` and no file of its own: its `body` holds that text, base64-encoded.
 
-- `test-results/`: the row attachments, including each row's `markdown outer.json`, plus failure traces when Playwright writes them.
+- `test-results/`: the files Playwright writes for a row, such as failure traces when it writes them; no saved-Markdown JSON is among them.
 
 Each saved-Markdown JSON holds `before`, `after` and `shapes`.
 The `Case <n>.` sections in `before` and `after` correspond to the same index in `shapes`.
 Copy the saved Markdown before and after each input case into the check result, not merely a pass count.
 Include `**Zed**` and the second shape explicitly, and retain the full attachments for all nine inserted-text shapes and all seven composition shapes.
-The JSON report references attachment files in `test-results/`, so preserve both together.
+Each saved-Markdown JSON exists only in `report.json`, as the base64 `body` of the row's `markdown outer.json` attachment, so keep `report.json`.
+After each row's result line, the driver prints `Saved Markdown attachment: markdown outer.json` and that JSON decoded, on its own output rather than in `playwright.log`.
 
 The result records both commits, the driver's path at the production commit, the exact command and exit status.
 It also records where the production GET, dependency installation, client build, local Dispatch and browser rows ran.

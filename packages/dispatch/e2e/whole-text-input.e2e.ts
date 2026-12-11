@@ -637,8 +637,8 @@ for (const place of BLOCK_PLACES) {
   });
 }
 
-// No input rule runs on a text that holds a line break, since none matches the whole of it: a
-// build that ran the rules on each line would make `Zed` bold here.
+// A text that holds a line break goes in with no input rule run, even where a rule's pattern could
+// cover the whole of it: a build that ran the rules on each line would make `Zed` bold here.
 // SLOW(>=2s): Opens a real spec, puts the text in, and reads the Markdown the server saves.
 // @webkit @firefox: the edit the engine makes for a text inserted in one piece, as the rows above.
 test("**Zed** and a line break put in as one inserted text keep the delimiters as typed text @firefox @webkit", async ({
@@ -835,8 +835,9 @@ async function recordCompositions(page: Page): Promise<() => Promise<[string, st
  * one `Input.insertText`, and expects the editor to draw the one paragraph the selection leaves
  * with `Zed` in its place, the caret right after `Zed`, every character of `Zed` the typist's and
  * no other character anyone's, and the server to save that paragraph. The selection is read before
- * the composition, and the page's composition events after it: the first a `compositionstart`,
- * and the last a `compositionend` carrying `Zed`. Attaches every read.
+ * the composition, and the page's composition events after it: one `compositionstart`, the first;
+ * `compositionupdate`s carrying `steps` in order; and the last a `compositionend` carrying `Zed`.
+ * Attaches every read.
  */
 async function expectComposedOver(
   page: Page,
@@ -907,10 +908,17 @@ async function expectComposedOver(
       .toBe(`${selection.paragraph}\n`);
     expect(blocksOf(markdown)).toEqual([`paragraph 0: ${selection.paragraph}`]);
     events = await compositions();
-    expect(sent, "the one composition the row drove").toEqual([
-      ...steps.map((step) => ["Input.imeSetComposition", step]),
-      ["Input.insertText", "Zed"],
-    ]);
+    expect(
+      events.filter(([type]) => type === "compositionstart").length,
+      "the page's compositionstart events"
+    ).toBe(1);
+    // Chromium sends one more update as the commit lands, carrying the committed text again, so an
+    // update that repeats the one before it is set aside.
+    const updates = events.filter(([type]) => type === "compositionupdate").map(([, data]) => data);
+    expect(
+      updates.filter((data, index) => data !== updates[index - 1]),
+      "the texts of the page's compositionupdate events, each repeat of the one before set aside"
+    ).toEqual(steps);
     expect(events[0]?.[0], "the page's first composition event").toBe("compositionstart");
     expect(events.at(-1), "the page's last composition event").toEqual(["compositionend", "Zed"]);
   } finally {
@@ -947,16 +955,13 @@ for (const selection of COMPOSED_SELECTIONS) {
   }
 }
 
-/** Puts `words` in with `put` at the end of `Alpha`, in a spec of the paragraphs `Alpha` and
- *  `Other`, types `Zed` and Enter there in another such spec, and expects each editor to draw the
- *  paragraphs `AlphaZed`, an empty one and `Other`, with `Zed` the typist's and the rest no one's,
- *  and the server to save the same Markdown for both, with no backslash after `AlphaZed`. Attaches
- *  the Markdown the server saved before and after each input. */
-async function expectWhatEnterGives(
-  page: Page,
-  words: string,
-  put: (words: string) => Promise<void>
-): Promise<void> {
+/** Puts `Zed` and a line break in as one inserted text at the end of `Alpha`, in a spec of the
+ *  paragraphs `Alpha` and `Other`, types `Zed` and Enter there in another such spec, and expects
+ *  each editor to draw the paragraphs `AlphaZed`, an empty one and `Other`, with `Zed` the typist's
+ *  and the rest no one's, and the server to save the same Markdown for both, with no backslash
+ *  after `AlphaZed`. Attaches the Markdown the server saved before and after each input. */
+async function expectWhatEnterGives(page: Page): Promise<void> {
+  const words = "Zed\n";
   await createProject({ key: "CORE", name: "Core" });
   const drawn = ["paragraph 0: AlphaZed", "paragraph 0: ", "paragraph 0: Other"];
   const authored: Authorship = [[unmarked("Alpha"), typed("Zed")], [], [unmarked("Other")]];
@@ -978,7 +983,7 @@ async function expectWhatEnterGives(
     await page.keyboard.type("Zed");
     await page.keyboard.press("Enter");
   });
-  const whole = await saved("Words put in whole", () => put(words));
+  const whole = await saved("Words put in whole", () => page.keyboard.insertText(words));
   await test.info().attach("markdown paragraph end.json", {
     body: JSON.stringify({ before, enter, whole }, null, 2),
     contentType: "application/json",
@@ -997,19 +1002,16 @@ async function expectWhatEnterGives(
 test("words that end in a line break put in as one inserted text at the end of a paragraph give what Zed and Enter give @firefox @webkit", async ({
   page,
 }) => {
-  await expectWhatEnterGives(page, "Zed\n", (words) => page.keyboard.insertText(words));
+  await expectWhatEnterGives(page);
 });
 
-/** Puts `**Zed**` and a line break in with `put` at the end of `Alpha`, in a spec of the paragraphs
- *  `Alpha` and `Other`, and expects the editor to draw `Alpha**Zed**`, its delimiters typed text,
- *  then the empty paragraph Enter makes there (as in `expectWhatEnterGives`) and `Other`, with each
- *  character of `**Zed**` the typist's and the rest no one's, and the server to save the paragraphs
- *  `Alpha**Zed**` and `Other` with no hard break. Attaches the Markdown the server saved before and
- *  after. */
-async function expectDelimitersBeforeEnter(
-  page: Page,
-  put: (words: string) => Promise<void>
-): Promise<void> {
+/** Puts `**Zed**` and a line break in as one inserted text at the end of `Alpha`, in a spec of the
+ *  paragraphs `Alpha` and `Other`, and expects the editor to draw `Alpha**Zed**`, its delimiters
+ *  typed text, then the empty paragraph Enter makes there (as in `expectWhatEnterGives`) and
+ *  `Other`, with each character of `**Zed**` the typist's and the rest no one's, and the server to
+ *  save the paragraphs `Alpha**Zed**` and `Other` with no hard break. Attaches the Markdown the
+ *  server saved before and after. */
+async function expectDelimitersBeforeEnter(page: Page): Promise<void> {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
     project: "CORE",
@@ -1027,7 +1029,7 @@ async function expectDelimitersBeforeEnter(
     expect(blocksOf(before), "the Markdown the server saves for the seed").toEqual(seed);
     await openSpec(page, issue.key, "Other");
     await placeCaret(page, "after", "Alpha");
-    await put("**Zed**\n");
+    await page.keyboard.insertText("**Zed**\n");
     await expect.poll(() => drawnParagraphs(documentEditor(page))).toEqual(drawn);
     await expectAuthorship(page, authored, "the words");
     await expect
@@ -1056,19 +1058,19 @@ async function expectDelimitersBeforeEnter(
 test("**Zed** and a line break put in as one inserted text at the end of a paragraph keep the delimiters as typed text before the block Enter makes @firefox @webkit", async ({
   page,
 }) => {
-  await expectDelimitersBeforeEnter(page, (words) => page.keyboard.insertText(words));
+  await expectDelimitersBeforeEnter(page);
 });
 
-/** Puts `words` in with `put` in a spec of `spec`, where `caret` puts the caret, by default at the
- *  end of `Alpha`, presses `keys` there in another such spec, and expects both editors to draw the
- *  same paragraphs, each character in them by the same person, and the server to save the same
- *  Markdown for both. The keys leave the typist's authorship mark on each character they type and
- *  on no other. Attaches the Markdown the server saved before and after each input. */
+/** Puts `words` in as one inserted text in a spec of `spec`, where `caret` puts the caret, by
+ *  default at the end of `Alpha`, presses `keys` there in another such spec, and expects both
+ *  editors to draw the same paragraphs, each character in them by the same person, and the server
+ *  to save the same Markdown for both. The keys leave the typist's authorship mark on each
+ *  character they type and on no other. Attaches the Markdown the server saved before and after
+ *  each input. */
 async function expectWhatTheKeysGive(
   page: Page,
   spec: string,
   words: string,
-  put: (words: string) => Promise<void>,
   keys: readonly string[],
   caret: () => Promise<void> = () => placeCaret(page, "after", "Alpha")
 ): Promise<void> {
@@ -1094,7 +1096,7 @@ async function expectWhatTheKeysGive(
   );
   const enter = await settledValue("the Markdown saved for the keys", keysSaved);
   const wholeSaved = await open("Words put in whole");
-  await put(words);
+  await page.keyboard.insertText(words);
   let whole = "";
   let wholeAuthorship: Authorship = [];
   try {
@@ -1143,11 +1145,7 @@ for (const { name, spec } of BLOCK_ENDS) {
   test(`words that end in two line breaks put in as one inserted text ${name} give what Zed, Enter and Enter give @firefox @webkit`, async ({
     page,
   }) => {
-    await expectWhatTheKeysGive(page, spec, "Zed\n\n", (words) => page.keyboard.insertText(words), [
-      "Zed",
-      "Enter",
-      "Enter",
-    ]);
+    await expectWhatTheKeysGive(page, spec, "Zed\n\n", ["Zed", "Enter", "Enter"]);
   });
 }
 
@@ -1162,13 +1160,8 @@ for (const { name, spec } of BLOCK_ENDS) {
 test(`words that end in a line break put in as one inserted text ${PLACES.outer.name} give what Zed and Enter give @firefox @webkit`, async ({
   page,
 }) => {
-  await expectWhatTheKeysGive(
-    page,
-    "- - Bravo\n\nOther\n",
-    "Zed\n",
-    (words) => page.keyboard.insertText(words),
-    ["Zed", "Enter"],
-    () => caretIn(page, "outer", 0)
+  await expectWhatTheKeysGive(page, "- - Bravo\n\nOther\n", "Zed\n", ["Zed", "Enter"], () =>
+    caretIn(page, "outer", 0)
   );
 });
 
