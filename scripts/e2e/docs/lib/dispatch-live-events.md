@@ -11,6 +11,9 @@ bun scripts/e2e/lib/dispatch-live-events.ts --url https://<dispatch host> \
 
 `--user <email>` takes the place of `--bearer-file` against a server in header identity (the e2e harness), and `--cookie-file <file>` against one in cookie identity:
 the file holds the `Cookie` request header a browser signed in to the deployment sends it, copied from the developer tools' Network panel.
+With `--cookie-file` or `--user`, the probe sends `web_build=dev` by default because a signed-in person's live socket requires a nonempty build.
+`--web-build <build>` overrides it; an empty value is a usage error.
+With `--bearer-file`, the probe sends no build unless `--web-build` is given, because bearer callers are exempt.
 `--from-whoami` starts the feed where a page starts its first one (INFRA-292):
 it reads `GET /auth/whoami` as that person, prints `{"whoami": {"event_head": <id>, "login": …}}`, waits `--subscribe-after <s>` seconds (`{"subscribing_in": <s>}`) and subscribes from that `event_head`, so a write committed in the wait - after whoami answered, before the socket opened - is replayed to it;
 whoami names a person, so it takes `--cookie-file` or `--user` and no `--since`.
@@ -19,4 +22,4 @@ The lines are `{"event": …}` for each event, `{"close": <code>, "reason": …}
 The cursor is Dispatch's own `events_start.since` at every subscribe, since Dispatch starts a feed at what it was asked or below it, never above:
 a `--since` past its head, and a resume across a reset of its event log, both start lower, and the events after that start are new rather than duplicates.
 So an audit that counts the `event` lines counts each event once, however often the feed reopened.
-`dispatch-live-events.test.ts` (`bun test scripts/e2e/lib`) runs it against a Bun websocket server that rotates, ends the feed, repeats events, clamps a start and answers whoami a head under a cookie.
+`dispatch-live-events.test.ts` (`bun test scripts/e2e/lib`) checks that a whoami refusal that echoes the cookie is printed in one bounded line with the cookie redacted.

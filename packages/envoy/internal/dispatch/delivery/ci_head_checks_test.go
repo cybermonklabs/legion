@@ -25,9 +25,10 @@ import (
 // a revision that is not newer than the head's stored one, acknowledges a revision only once its
 // rows commit, applies two revisions of one head one after the other, acknowledges, counts and logs
 // a message that is no revision and writes nothing of it, and logs its counts each hour. Each test
-// runs on a NATS account and a database of its own, with the stream and the durable made as the
-// declaration makes them (testnats.CIRevisionsInterim), and publishes each revision as intake does:
-// its recorded bytes or the contract's own text (cievidence.EncodeRevision) on the head's subject.
+// runs on a NATS server and a database of its own, with the stream and the durable taken from
+// topology.Declared() through testnats.CIRevisions, with one replica for the fixture's single
+// server. It publishes each revision as intake does: its recorded bytes or the contract's own text
+// (cievidence.EncodeRevision) on the head's subject.
 
 // TestARevisionIsStoredInIntakesSourceOrder: One run of a head moves through its states in
 // intake's revisions, each stored as the revision holds it: queued, in progress, completed. A later

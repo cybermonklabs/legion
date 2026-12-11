@@ -1,7 +1,6 @@
 package cistore
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -20,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -32,8 +32,8 @@ func connectNATS(t testing.TB) (*natsgo.Conn, func()) {
 	return conn, conn.Close
 }
 
-// openStore opens the store on conn with the package's own options, then the caller's (WithClock
-// among them), and waits for its cache to be ready.
+// openStore opens with the test's IO timeout clock, then the caller's options, and waits for its
+// cache. An explicit WithClock replaces that default for tests that measure the store's bounds.
 func openStore(t testing.TB, conn *natsgo.Conn, options ...Option) *Store {
 	t.Helper()
 	return openStoreWithTTL(t, conn, time.Hour, options...)
@@ -42,7 +42,8 @@ func openStore(t testing.TB, conn *natsgo.Conn, options ...Option) *Store {
 // openStoreWithTTL is openStore with the bucket's expiry ttl.
 func openStoreWithTTL(t testing.TB, conn *natsgo.Conn, ttl time.Duration, options ...Option) *Store {
 	t.Helper()
-	st, err := Open(t.Context(), conn, logging.New("test"), append([]Option{WithReplicas(1), WithTTL(ttl)}, options...)...)
+	defaults := []Option{WithReplicas(1), WithTTL(ttl), WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))}
+	st, err := Open(t.Context(), conn, logging.New("test"), append(defaults, options...)...)
 	if err != nil {
 		t.Fatalf("open cistore: %v", err)
 	}
@@ -62,14 +63,10 @@ func standingFake() *clocktest.Fake {
 	return clocktest.New(time.Date(2026, 9, 7, 4, 0, 0, 0, time.UTC))
 }
 
-// stampsOn is a store's clock whose moments read fake and whose waits run on the real clock: the
-// moments the store stamps (a record's LastEventAt, a claim's ClaimedAt, a refreshed claim's) and
-// the moment runSummaryTick runs a pass at are fake's, which the row moves, while the backoff after
-// a lost compare-and-swap and a caller's RecordWait are pauses of the call that makes them, which
-// on fake, moved only between the row's calls, would never end. It is for a row whose store loses
-// a compare-and-swap, by design or on a defect: a stale copy's read, another writer's write.
-func stampsOn(fake *clocktest.Fake) clock.Clock {
-	return clocktest.WithNow(clock.Real(), fake.Now)
+// stampsOn keeps fake timestamps and real compare-and-swap backoffs, while IO timeouts use the
+// test's wall-clock give-up. Moving the stamp clock must not end a pending IO call.
+func stampsOn(t testing.TB, fake *clocktest.Fake) clock.Clock {
+	return clocktest.TimeoutsAtGiveUp(t, clocktest.WithNow(clock.Real(), fake.Now))
 }
 
 // recordFor returns f's error, or an error once the shared wait gives up on f's return: a record
@@ -610,6 +607,29 @@ func TestDottedRepositoriesRecordUnderTheirOwnKeys(t *testing.T) {
 	}
 }
 
+// The marks' repository spellings use Key's lossless segments but compare letter case aside.
+// A dotted name stays separate from the name with an underscore, and each match keeps the case
+// actually stored so a caller can read the bucket under that spelling.
+func TestTheMarksKeepCaseAndDottedRepositorySpellings(t *testing.T) {
+	var spellings KeySpellings
+	for _, repo := range []string{".GitHub..v2.", ".github..V2.", "_GitHub__v2_"} {
+		spellings.add(Key("Example-Org", repo, "42", "abc"))
+	}
+	found := map[string]bool{}
+	for owner, repo := range spellings.Of("example-org", ".GITHUB..V2.") {
+		if Key(owner, repo, "42", "abc") != owner+"."+repo+".pr42.abc" {
+			t.Fatalf("the stored spelling %s/%s is rewritten by Key", owner, repo)
+		}
+		found[owner+"/"+repo] = true
+	}
+	if len(found) != 2 || !found["Example-Org/=GitHub==v2="] || !found["Example-Org/=github==V2="] {
+		t.Fatalf("the dotted repository's spellings are %v, want both stored letter cases and no underscore spelling", found)
+	}
+	for range spellings.Of("another-org", ".github..v2.") {
+		t.Fatal("the spellings of another owner matched")
+	}
+}
+
 // A record written before a dot in a key segment became `=` sits under its old key until the TTL,
 // and the summary loop addresses every cached record by the key its identity builds now: the cache
 // holds a record only under that key, so an old-key record is never cached, claimed or published,
@@ -646,7 +666,7 @@ func TestARecordUnderAnOldKeySpellingIsNotCached(t *testing.T) {
 	}
 	waitCacheChecks(t, s, owner, "example-repo", number, sha, 1)
 
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	for range 3 {
 		runSummaryTick(s, pub, 0, logging.NewWithWriter("test", &logs))
 	}

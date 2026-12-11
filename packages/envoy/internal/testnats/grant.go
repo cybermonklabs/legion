@@ -110,17 +110,31 @@ const grantedAdmin = "admin"
 type Granted struct {
 	*Server
 	AdminURL string
+	// fileStoreLimit is the JetStream file store limit Regrant keeps on reload.
+	fileStoreLimit FileStoreLimit
 }
 
 func StartGranted(t testing.TB, users ...GrantedUser) *Granted {
 	t.Helper()
-	server, uri := StartConfig(t, grantedConfig(users), []string{"-js"}, false)
+	return noFileStoreLimit.startGranted(t, users...)
+}
+
+// StartGranted is StartGranted with the standalone server taking l as its JetStream file store limit.
+func (l FileStoreLimit) StartGranted(t testing.TB, users ...GrantedUser) *Granted {
+	t.Helper()
+	l.require(t)
+	return l.startGranted(t, users...)
+}
+
+func (l FileStoreLimit) startGranted(t testing.TB, users ...GrantedUser) *Granted {
+	t.Helper()
+	server, uri := StartConfig(t, grantedConfig(users, l), nil, false)
 	admin, err := url.Parse(uri)
 	if err != nil {
 		t.Fatalf("parse the server's URL %s: %v", uri, err)
 	}
 	admin.User = url.UserPassword(grantedAdmin, grantedAdmin)
-	return &Granted{Server: server, AdminURL: admin.String()}
+	return &Granted{Server: server, AdminURL: admin.String(), fileStoreLimit: l}
 }
 
 // Regrant makes users the server's users, each holding exactly its grant, beside the admin, and
@@ -129,18 +143,18 @@ func StartGranted(t testing.TB, users ...GrantedUser) *Granted {
 // test, with the server's reason, when the server refused the configuration.
 func (g *Granted) Regrant(t testing.TB, users ...GrantedUser) {
 	t.Helper()
-	if err := g.Reload(t, grantedConfig(users)); err != nil {
+	if err := g.Reload(t, grantedConfig(users, g.fileStoreLimit)); err != nil {
 		t.Fatalf("NATS refused the new grants: %v", err)
 	}
 }
 
-func grantedConfig(users []GrantedUser) string {
+func grantedConfig(users []GrantedUser, limit FileStoreLimit) string {
 	entries := []string{fmt.Sprintf("{ user: %q, password: %q }", grantedAdmin, grantedAdmin)}
 	for _, user := range users {
 		entries = append(entries, fmt.Sprintf("{ nkey: %q, permissions: { publish: %s, subscribe: %s } }",
 			user.Public, grantRulesConfig(user.Grant.Publish), grantRulesConfig(user.Grant.Subscribe)))
 	}
-	return nkeyConfig(strings.Join(entries, ", "))
+	return nkeyConfig(strings.Join(entries, ", "), limit)
 }
 
 func grantRulesConfig(rules GrantRules) string {

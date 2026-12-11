@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // roleRouteListener stands in for the Envoy listener of one Dispatch deployment in the tests of a
@@ -41,7 +42,7 @@ func newRoleRouteListener(t *testing.T) *roleRouteListener {
 	t.Helper()
 	listener := &roleRouteListener{holders: map[string]string{}, lapsed: map[string]bool{}, successors: map[string][]string{}, principals: map[string]string{}}
 	listener.server = httptest.NewServer(http.HandlerFunc(listener.serve))
-	t.Cleanup(listener.server.Close)
+	testcleanup.Add(t, listener.server.Close)
 	return listener
 }
 

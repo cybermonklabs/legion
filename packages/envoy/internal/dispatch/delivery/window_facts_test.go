@@ -564,11 +564,11 @@ func TestReadWindowKeepsAnApprovalReplacedBetweenItsReads(t *testing.T) {
 // different check, and an older settlement can come last; none of them loses a failure or brings
 // one back. Beside its failed checks the fact names each check that passed (a run concluded
 // success, neutral or skipped, a status in state success) and each that still runs (a run with no
-// conclusion, a pending status): a name passed only where each of its runs and statuses passed,
-// and failed wherever one failed. A run that concluded with another word in no failed group, such
-// as action_required, neither passed nor runs. The three lists come from the reduced view alone,
-// never from the row's failed_checks column: a column that names a check the view holds passed,
-// which no writer stores, leaves that check passed and in no other list.
+// conclusion or one of pending or waiting, a pending status): a name passed only where each of its
+// runs and statuses passed, and failed wherever one failed. A run that concluded with another word
+// in no failed group, such as action_required, neither passed nor runs. The three lists come from
+// the reduced view alone, never from the row's failed_checks column: a column that names a check
+// the view holds passed, which no writer stores, leaves that check passed and in no other list.
 func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
 	t.Parallel()
 	ok, failed := "success", "failure"
@@ -617,6 +617,14 @@ func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
 			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 1, []windowSettledRun{{"ci-ok", 100, ""}, {"docs", 101, "neutral"}, {"lint", 102, "skipped"}},
 				cistore.StatusRef{Context: "deploy", State: "pending", CreatedAt: "2026-01-01T00:01:00Z"}))
 		}, "checks=h1 failed=[] passed=[docs lint] running=[ci-ok deploy] unread=false"},
+		{"pending and waiting conclusions still run", func(t *testing.T, ctx context.Context, pool *store.Pool) {
+			seedApprovedSeven(t, ctx, pool, "h1")
+			recordWindowSettlement(t, ctx, pool, cistore.Summary{SHA: "h1", Generation: 1,
+				CheckRuns: []cistore.CheckRunRef{
+					{Name: "build", ID: 100, Conclusion: "pending"},
+					{Name: "ci-ok", ID: 101, Conclusion: "waiting"},
+				}})
+		}, "checks=h1 failed=[] passed=[] running=[build ci-ok] unread=false"},
 		{"a running check that completes", func(t *testing.T, ctx context.Context, pool *store.Pool) {
 			seedApprovedSeven(t, ctx, pool, "h1")
 			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 1, []windowSettledRun{{"ci-ok", 100, ""}}))

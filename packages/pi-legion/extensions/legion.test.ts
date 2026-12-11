@@ -13,7 +13,7 @@ import {
   test,
 } from "bun:test";
 import { readFileSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import {
@@ -80,11 +80,13 @@ import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
 import {
+  memoryRoot,
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
-import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
+import { jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { logger } from "@oh-my-pi/pi-utils";
 import type { ConnectionOptions, NatsConnection } from "nats";
 import type envoyEntryDefault from "../../pi-envoy/extensions/envoy";
@@ -438,9 +440,8 @@ const temporaryPaths: string[] = [];
 const paneStateDirectory = temporaryDirectories("legion-pane-state");
 const controllerStateDirectory = temporaryDirectories("legion-controller");
 /** The working directory of every pane and context a test makes, and its `LEGION_WORKSPACE`: one
- * of the test's own, removed after it, since the capability report's disk row reads a pane's
- * repository and the jj overlay resolves its workspace, and a fixed path is one another row or
- * another run can write. */
+ * of the test's own, removed after it, since the jj overlay resolves its workspace, and a fixed
+ * path is one another row or another run can write. */
 const paneWorkspaceDirectory = temporaryDirectories("legion-pane-workspace");
 
 /** The home the suite's one `jj git init` runs under, so no configuration of the developer's
@@ -449,8 +450,24 @@ const jjHomeDirectory = temporaryDirectory("legion-jj-home");
 
 /** The repository every workspace in this file is a copy of: one `jj git init` before the tests.
  * A copy spawns no process, so a test's workspace costs none of bun's 5 s test timeout, which a
- * `jj` process, whose run time is the machine's load, would otherwise spend. */
+ * `jj` process, whose run time is the machine's load, would otherwise spend. The template and its
+ * copies are made on the memory root (`memoryRoot`): "a resumed worker restores its phase"
+ * copies it seven times, and run alone in a 2-CPU cgroup it took 7.7-9.8 s with TMPDIR on a dev
+ * box's shared disk, timing out 1 run of 3, and 2.0-2.3 s on /dev/shm. */
 let jjTemplate = "";
+const jjWorkspaceRoot = memoryRoot();
+
+/** The jj binary this host's `jj` runs (`jjBinary`), which every jj of this file's own runs: the
+ * first `jj` on PATH can be a wrapper that finds its jj from the HOME and PATH it is given, which
+ * here are the test's, and may change what jj does. */
+let jjProgram = "";
+
+/** A directory holding `jj` as a link to `jjProgram`, which each row puts first on this process's
+ * PATH (the `beforeEach` below; `restoreEnvironment` puts the caller's PATH back after each row):
+ * the code under test starts `jj` by name, from this process's PATH, under the HOME `createPi`
+ * sets, where a wrapper first on the caller's PATH finds no jj (a mise shim says "jj is not a
+ * valid shim") or runs another one. */
+const jjBinDirectory = temporaryDirectory("legion-jj-bin");
 
 // The template the beforeAll below builds is `jj git init`'s, and every workspace a row here runs
 // in is a copy of it, so a host with no jj builds nothing and runs none of them. Read once, at
@@ -461,23 +478,20 @@ const skip = skipWithout("jj");
 
 beforeAll(async () => {
   if (skip) return;
-  jjTemplate = await mkdtemp(path.join(os.tmpdir(), "legion-omp-extension-template-"));
-  const child = Bun.spawn(["jj", "git", "init", jjTemplate], {
-    stdout: "ignore",
-    stderr: "pipe",
-    env: { PATH: process.env.PATH ?? "", ...versionControlEnvironment(jjHomeDirectory) },
-  });
-  const exitCode = await child.exited;
-  if (exitCode !== 0) {
-    // A spawn killed under the runner exits non-zero with nothing on stderr, so name the code and
-    // signal too: the empty stderr alone reads as jj refusing the command (LEGION-243).
-    const stderr = (await new Response(child.stderr as ReadableStream<Uint8Array>).text()).trim();
-    const signal = child.signalCode === null ? "" : `, signal ${child.signalCode}`;
-    throw new Error(
-      `jj git init exited ${exitCode}${signal}: ${stderr === "" ? "no stderr" : stderr}`
-    );
-  }
+  jjProgram = await jjBinary(jjHomeDirectory);
+  await symlink(jjProgram, path.join(jjBinDirectory, "jj"));
+  jjTemplate = await mkdtemp(path.join(jjWorkspaceRoot, "legion-omp-extension-template-"));
+  await runTool(
+    jjProgram,
+    jjHomeDirectory,
+    { PATH: process.env.PATH ?? "", ...versionControlEnvironment(jjHomeDirectory) },
+    ["git", "init", jjTemplate]
+  );
 }, COLD_LOAD_GUARD_MS);
+beforeEach(() => {
+  if (skip) return;
+  process.env.PATH = `${jjBinDirectory}:${process.env.PATH ?? ""}`;
+});
 
 afterAll(async () => {
   // The template was never built when the file skipped, and there is nothing to remove.
@@ -827,7 +841,7 @@ async function createSubagentTranscriptPaths(): Promise<{
   return { parentFile, childFile };
 }
 async function createJjWorkspace(): Promise<string> {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "legion-omp-extension-"));
+  const directory = await mkdtemp(path.join(jjWorkspaceRoot, "legion-omp-extension-"));
   temporaryPaths.push(directory);
   await cp(jjTemplate, directory, { recursive: true });
   return directory;
@@ -835,32 +849,34 @@ async function createJjWorkspace(): Promise<string> {
 
 /** `key` at repository scope for the repo `directory` belongs to, as `jj config list` prints it
  * (`user.name = "…"`), or `""` when the repository scope does not set it. `--repo` is the scope;
- * `-R` names the repo. `--include-overridden` (its `# ` marker stripped) keeps the answer the same
- * when the process running the tests — a Legion pane — carries `JJ_USER`/`JJ_EMAIL`, which would
- * otherwise hide the repository value. */
+ * `-R` names the repo, which is also where it runs. `--include-overridden` (its `# ` marker
+ * stripped) keeps the answer the same when the process running the tests — a Legion pane —
+ * carries `JJ_USER`/`JJ_EMAIL`, which would otherwise hide the repository value. It runs with the
+ * environment this process started with (`runTool` with no `env`), not `process.env`, whose HOME
+ * this file points at a directory that does not exist, where jj cannot read a repository's config. */
 async function jjRepoConfig(directory: string, key: string): Promise<string> {
-  const child = Bun.spawn(
-    ["jj", "config", "list", "--repo", "--include-overridden", "-R", directory, key],
-    { stdout: "pipe", stderr: "pipe" }
-  );
-  const [exitCode, stdout, stderr] = await Promise.all([
-    child.exited,
-    new Response(child.stdout as ReadableStream<Uint8Array>).text(),
-    new Response(child.stderr as ReadableStream<Uint8Array>).text(),
+  const listed = await runTool(jjProgram, directory, undefined, [
+    "config",
+    "list",
+    "--repo",
+    "--include-overridden",
+    "-R",
+    directory,
+    key,
   ]);
-  if (exitCode !== 0) throw new Error(`jj config list failed: ${stderr}`);
-  return stdout.trim().replace(/^# /, "");
+  return listed.replace(/^# /, "");
 }
 
 async function setJjRepoConfig(directory: string, key: string, value: string): Promise<void> {
-  const child = Bun.spawn(
-    ["jj", "config", "set", "--repo", "-R", directory, key, JSON.stringify(value)],
-    { stdout: "ignore", stderr: "pipe" }
-  );
-  if ((await child.exited) !== 0) {
-    const stderr = await new Response(child.stderr as ReadableStream<Uint8Array>).text();
-    throw new Error(`jj config set failed: ${stderr}`);
-  }
+  await runTool(jjProgram, directory, undefined, [
+    "config",
+    "set",
+    "--repo",
+    "-R",
+    directory,
+    key,
+    JSON.stringify(value),
+  ]);
 }
 
 interface DaemonRequest {
@@ -869,8 +885,9 @@ interface DaemonRequest {
 }
 
 /** A capability host where every check passes: `oracle` and `deep-worker` resolve, the search
- * provider answers, no MCP server is configured, nothing is on disk to discover, and both commands
- * exit 0. `overrides` replace members. */
+ * provider answers, no MCP server is configured, the workspace holds nothing to discover, and both
+ * commands exit 0. Every member answers from memory, so no row of a measurement waits on the
+ * machine's disk. `overrides` replace members. */
 function fakeCapabilityHost(overrides: Partial<CapabilityHost> = {}): CapabilityHost {
   return {
     discoverAgents: async () => ({ agents: [{ name: "oracle" }, { name: "deep-worker" }] }),
@@ -885,6 +902,8 @@ function fakeCapabilityHost(overrides: Partial<CapabilityHost> = {}): Capability
     },
     discoverExtensionPaths: async () => [],
     loadSkills: async () => ({ skills: [] }),
+    namesIn: async () => [],
+    kindOf: async () => undefined,
     run: async (command) =>
       command === "gh"
         ? { code: 0, stdout: "legion-reviewer[bot]\n", stderr: "" }
@@ -1099,8 +1118,9 @@ async function claimPane(options: {
     exits.push(code);
     throw new Error("process would exit");
   });
-  // The pane measures its six capability rows through this host, never the production one, which
-  // reaches Oh My Pi's own modules and runs the pane's `gh` and `dispatch`.
+  // The pane measures its six capability rows through this host, never the production one
+  // (`ompCapabilityHost`), since that one reaches modules that exist only inside Oh My Pi's bundle
+  // and runs the pane's commands.
   setLegionCapabilityHostForTests(options.capabilityHost ?? (() => fakeCapabilityHost()));
   const intervals: (() => void)[] = [];
   const timers: { readonly callback: () => void | Promise<void>; readonly delayMs: number }[] = [];
@@ -1355,8 +1375,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       injectedUserTurns: new Map(),
       bootstrappedSession: { file: undefined },
       startupTurn: undefined,
-      taskValues: { taker: undefined },
-      taskTurnPending: undefined,
     });
 
     test("a worker whose process has no Envoy plugin logs one line naming @sjawhar/pi-envoy, the version it needs and none, exits, and claims nothing", async () => {
@@ -4554,7 +4572,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
      * resolve. `capabilityHost` replaces the recording host the pane measures through, called
      * once per measurement and handed the session's own `calls`: a host that throws on its first
      * call is how a measurement that fails outright is made. `workspace` is the session's working
-     * directory, the repository its disk row reads.
+     * directory.
      */
     const capabilitySession = async (
       options: {
@@ -4734,18 +4752,17 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     // the row holds the clock they run on (Bun's fake timers), and which row fails its budget is
     // the row's own choice, not the machine's speed: the first measurement's clock moves past the
     // check budget once every row but the search has answered, and the second's never moves.
-    // Every row but the disk row answers from memory. The session's repository carries one
-    // skill, so the disk row reads the disk and then asks the host for the skills it loaded:
-    // that call is the moment its reading is done. The waits for what happens on the real
+    // Every row answers from memory. The host's reads of the session's repository hold one skill,
+    // so the repository-extensions row walks them and then asks the host for the skills it
+    // loaded: that call is the moment its reading is done. The waits for what happens on the real
     // clock begin before the fake one starts, on the real clock, whose deadlines they keep.
     test("a row that failed on its budget is measured again, and the second report is a measurement of its own", async () => {
       const budgets = { checkMs: 250, reportMs: 2000 };
       setLegionCapabilityBudgetsForTests(budgets);
       const measuredFrom = Date.UTC(2026, 10, 14, 9, 30);
       const workspace = paneWorkspaceDirectory();
-      const skill = path.join(workspace, ".omp", "skills", "probe", "SKILL.md");
-      await mkdir(path.dirname(skill), { recursive: true });
-      await writeFile(skill, "---\nname: probe\ndescription: a skill the disk row finds\n---\n");
+      const skills = path.join(workspace, ".omp", "skills");
+      const skill = path.join(skills, "probe", "SKILL.md");
       const skillsAsked = Promise.withResolvers<void>();
       let searches = 0;
       const session = await capabilitySession({
@@ -4753,13 +4770,17 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         workspace,
         host: {
           // The first measurement's search never answers, so that row fails on its budget; the
-          // second's answers.
+          // second's answers. Every other row settles in microtasks, the host answering from
+          // memory, and they run before any timer can fire: on any machine, only this row meets
+          // the check budget.
           runSearchQuery: () => {
             searches += 1;
             return searches === 1
               ? Promise.withResolvers<SearchQueryResult>().promise
               : Promise.resolve(searchAnswer);
           },
+          namesIn: async (directory) => (directory === skills ? ["probe"] : []),
+          kindOf: async (file) => (file === skill ? "file" : undefined),
           loadSkills: async () => {
             skillsAsked.resolve();
             return { skills: [{ filePath: skill }] };
@@ -4768,14 +4789,14 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       });
 
       await ticks(session.pane, IMPLEMENTER_DUE_TICK - 1);
-      const diskRead = settled(
-        "the first measurement's disk row to ask for the skills",
+      const skillsRead = settled(
+        "the first measurement's repository-extensions row to ask for the skills",
         skillsAsked.promise
       );
       jest.useFakeTimers({ now: measuredFrom });
       try {
         await ticks(session.pane, 1);
-        await diskRead;
+        await skillsRead;
         // The host answers from memory, so every row but the search has answered once the
         // microtasks queued so far have run; then the check budget runs out, and the measurement
         // ends and its report is sent on the clock it started on.
@@ -7152,10 +7173,8 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       // claim's transport attempts. So the row holds the clock they run on (Bun's fake timers)
       // and moves it a millisecond a turn until the command gives up, and the stand-ins answer in
       // memory between: the tries wait as long as the product says, and the row spends none of it.
-      // A claim that never gives up fails, by name, once the real time left before the row's
-      // deadline (`timeLeft`, read before the fake clock starts) has passed.
+      // A claim that never gives up fails, by name, at the row's deadline read in real time.
       await loggedWarnings(async () => {
-        const boundMs = timeLeft();
         jest.useFakeTimers();
         try {
           let ended = false;
@@ -7168,8 +7187,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
               ended = true;
             }
           );
-          await turnsUntil(() => ended, "the typed claim to give up after its counted tries", {
-            boundMs,
+          await turnsUntil("the typed claim to give up after its counted tries", () => ended, {
             each: () => jest.advanceTimersByTime(1),
             state: () => `${claims} role claims answered 503, ${notices.length} notices`,
           });
@@ -8679,7 +8697,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       natsSubscribeObserver = (subject) => {
         if (subject === relaySubject) reopened.resolve();
       };
-      const boundMs = timeLeft();
       jest.useFakeTimers();
       natsConnectGates.set("omp-ses_controller_first", async () => undefined);
       failingConnect.reject(new Error("nats: connection refused"));
@@ -8693,10 +8710,8 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         reopenedYet = true;
       });
       // turnsUntil takes a turn of the event loop after each move; a relay that never comes back
-      // fails, by name, once the real time left before the row's deadline (`timeLeft`, read before
-      // the fake clock starts) has passed.
-      await turnsUntil(() => reopenedYet, "the relay subject subscribed again", {
-        boundMs,
+      // fails, by name, at the row's deadline read in real time.
+      await turnsUntil("the relay subject subscribed again", () => reopenedYet, {
         each: () => {
           if (jest.getTimerCount() > 0) jest.advanceTimersByTime(60_000);
         },

@@ -56,8 +56,9 @@ func runRateReading(ctx context.Context, client *githubapp.Client, log *slog.Log
 	return reading
 }
 
-// newHostRateReading is newRateReading named by the process's host name: runRateReading's reading
-// on clock, which says what time it is and waits for the next pass.
+// newHostRateReading is newRateReading named by the process's host name, on clk
+// (clock.Real() where it is nil). The reading's own resets and GitHub's answers are compared on
+// it, so a test that moves it runs a pass due at a reset's last minute at once.
 func newHostRateReading(client *githubapp.Client, log *slog.Logger, clk clock.Clock, beforeReset time.Duration) *rateReading {
 	process, err := os.Hostname()
 	if err != nil {

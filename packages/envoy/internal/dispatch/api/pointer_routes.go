@@ -73,7 +73,9 @@ type pointerWritten struct {
 // stands under the issue (FindNodeUnderIssue), but for a constrained_by at a constraint, which
 // stands under the issue or, one of the catalogue, under none: it is read once through refs.Node
 // and placed by its IssueKey, and a constraint of another issue is no far end of this one,
-// answering FindNodeUnderIssue's 404 as one that does not exist.
+// answering FindNodeUnderIssue's 404 as one that does not exist. A check of a document whose block
+// index is owed is read as documentBlockNode reads it, so it is 409 BLOCK_INDEX_OWED while the
+// index is owed.
 func pointerEnd(ctx context.Context, q store.Queryer, who model.Actor, key, kind, address string) (model.GraphNode, storedEnd, error) {
 	if kind == graphstore.TupleHasKind {
 		node, err := lensKindNamed(ctx, q, who, address)
@@ -82,7 +84,7 @@ func pointerEnd(ctx context.Context, q store.Queryer, who model.Actor, key, kind
 	decoded, id, ok := decodeNodeAddress(address)
 	constraint := kind == graphstore.TupleConstrainedBy && decoded == graphstore.KindConstraint
 	if ok && (kind == graphstore.TuplePreventedBy || constraint) {
-		node, found, err := refs.Node(ctx, q, who, decoded, id, true)
+		node, found, err := nodeOf(ctx, q, who, "", decoded, id)
 		if err != nil {
 			return model.GraphNode{}, storedEnd{}, err
 		}

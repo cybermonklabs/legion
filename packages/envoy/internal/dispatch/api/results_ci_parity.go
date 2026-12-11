@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -52,9 +53,10 @@ var ciParityOutcomeNames = [ciParityOutcomes]string{
 }
 
 // ciParityFieldNames is the parity list's compared fields, as a row of ci_parity_mismatches names
-// each: the `ci` member's state, case and result (model.CheckCI), and the derived result's verdict,
-// observed text, actor and time, and the URL of the run it was derived from, compared apart from
-// the observed text that carries it, so a missing passing-run URL is named in a row of its own.
+// each: the `ci` member's state, case and result id (model.CheckCI), and the derived result's
+// verdict, observed text, App slug (actor id) and completion time (created_at). The run's URL is
+// compared apart from the observed text that carries it, so a missing passing-run URL is named
+// in a row of its own.
 var ciParityFieldNames = [...]string{
 	"ci.state", "ci.case", "ci.result", "result.verdict", "result.observed", "result.actor_id", "result.created_at", "run.url",
 }
@@ -62,7 +64,7 @@ var ciParityFieldNames = [...]string{
 // ciParityValues is the value of each of ciParityFieldNames in one answer at one head: answer, its
 // `ci`, and result, the result derived from run there, nil where none is. The fields of a result
 // are "" where none is derived.
-func ciParityValues(answer *model.CheckCI, result *model.CheckResult, run *ciRun) [len(ciParityFieldNames)]string {
+func ciParityValues(answer *model.CheckCI, result *displaymodel.CheckResult, run *ciRun) [len(ciParityFieldNames)]string {
 	values := [len(ciParityFieldNames)]string{answer.State, answer.Case, answer.Result}
 	if result != nil {
 		values[3], values[4], values[5], values[6], values[7] = result.Verdict, result.Observed, result.Actor.ID,
@@ -87,10 +89,11 @@ type ciCopyRead struct {
 }
 
 // readCICopy reads what the copy holds of heads and of their checks named in names, in one
-// statement (delivery.ReadCIHeadCopies) on a hold mark of its own (store.ForConcurrentRead), since
-// it runs beside the reads of GitHub, and chooses the run of each name at each head by the choice
-// the read of GitHub makes (newerCIRun). The copy keys each head by its canonical repository,
-// lower-cased, and its commit, and stores each run under its canonical name, as a check names it.
+// statement (delivery.ReadCIHeadCopies) on a hold mark of its own (store.ForConcurrentRead).
+// readCIHeads runs it beside the reads of GitHub under the same ciReadDeadline. Both reads choose
+// the run of each name at each head by newerCIRun, and ciAnswerAtHead derives both answers. The
+// copy keys each head by its canonical repository, lower-cased, and its commit, and stores each
+// run under its canonical name, as a check names it.
 func (s *server) readCICopy(ctx context.Context, heads []delivery.NewestHead, names map[string]struct{}) ciCopyRead {
 	reading, err := store.ForConcurrentRead(ctx)
 	if err != nil {
@@ -128,12 +131,20 @@ func ciRunOfCopy(check delivery.CopiedCheck) ciRun {
 	}
 }
 
-// ciParity is one results read's comparison: the copy it read, the outcomes it counted, and the rows
-// of ci_parity_mismatches and the heads to enroll it hands to the record (recordCIParity). A nil
-// one, a read-only read's or a read's with the comparison left out (ciParityState.off), compares
-// and counts nothing. The read serves GitHub's answer whatever the copy holds: the copy's answer
-// is compared and never served, and a copy that cannot be read is an outcome of the comparison,
-// never an error of the read.
+// ciParity is one writer-authorized results read's comparison, on both
+// GET /api/v1/issues/{key}/results and GET /api/v2/issues/{key}/checks (readIssueChecks): the copy
+// it read, the outcomes it counted, and the rows of ci_parity_mismatches and the heads to enroll
+// it hands to the record (recordCIParity). The read serves GitHub's answer whatever the copy holds:
+// the copy's answer is compared and never served, and a copy that cannot be read is an outcome
+// of the comparison, never an error of the read.
+//
+// A nil comparison, including every broker-issued or personal read-only token's read, compares
+// and counts nothing. A present-time read-only read derives and serves GitHub's answer with the
+// same GitHub calls as its writer, but sends no statement to ci_heads, ci_head_checks,
+// ci_head_statuses or ci_parity_mismatches. It logs no mismatch, enrolls no head and stores none
+// of its request-local answers. The closed list of writes readWritesNothing permits is unchanged;
+// parity adds none to it. ciParityState.off also leaves out the comparison, for tests.
+// A read at a cut derives no CI answer, compares nothing and writes no parity or enrollment row.
 type ciParity struct {
 	issueKey string
 	renames  refs.Renames
@@ -173,7 +184,7 @@ func (c *ciParity) githubUnreadable() {
 // Two observations of one run, one check-run id both hold, are compared field by field where the CI
 // evidence contract's order finds them equal, finds that neither settles the other, as of two
 // completed observations that differ, or finds the copy's further on.
-func (c *ciParity) compare(p provedCI, head delivery.NewestHead, job jobAtHead, words lineWords, run *ciRun, answer *model.CheckCI, result *model.CheckResult) {
+func (c *ciParity) compare(p provedCI, head delivery.NewestHead, job jobAtHead, words lineWords, run *ciRun, answer *model.CheckCI, result *displaymodel.CheckResult) {
 	if c == nil {
 		return
 	}
@@ -264,16 +275,17 @@ const (
 // wait for it. It is handed once the read's CI answer is made, and the read reads nothing the record
 // writes after that. A read whose copy matches hands nothing, and writes nothing.
 //
-// The record runs on ctx detached from its cancellation and its access-log line (detachedFrom), so
-// a read whose client went away still records what it found, on a hold mark of its own
-// (store.ForConcurrentWorker), as every detached run of this server takes one, bounded by
-// githubapp.LimitRecordTimeout, which bounds the one-statement write of GitHub's rate limit on the
-// same kind of context. Each row it answers new or changed logs one line ci_parity_mismatch at INFO
-// with both values, each cut to ciObservedOutputRunes: the lines are the parity run's record for a
-// reader with no read of the database, and no fault of Dispatch's, whose read served GitHub's
-// answer, so they log at the level of the access log every such reader reads. A record that fails
-// is logged at WARN and changes nothing the read answered; a copy that could not be read is logged
-// at WARN with its error beside its count.
+// Outcomes are counted before the detached record starts, so shutdown's final count flush need
+// not wait for a recorder to see its count. The record runs on ctx detached from its cancellation
+// and its access-log line (detachedFrom), so a read whose client went away still records what it
+// found, on a hold mark of its own (store.ForConcurrentWorker). It is bounded at 5 s by
+// githubapp.LimitRecordTimeout, which also bounds the one-statement write of GitHub's rate limit.
+// Each row it answers new or changed logs one ci_parity_mismatch line at INFO with issue, check,
+// repo, head, field, copy and github. Each value is cut to ciObservedOutputRunes (2,000 runes).
+// The lines are the parity run's record for a reader with no read of the database, and no fault
+// of Dispatch's, whose read served GitHub's answer, so they log at the access log's level.
+// A record that fails is logged at WARN and changes nothing the read answered; a copy that could
+// not be read is logged at WARN with its error beside its count.
 func (s *server) recordCIParity(ctx context.Context, parity *ciParity) {
 	s.ciParity.count(parity.counts)
 	if err := parity.copied.err; err != nil {
@@ -286,7 +298,7 @@ func (s *server) recordCIParity(ctx context.Context, parity *ciParity) {
 	recording := store.ForConcurrentWorker(detachedFrom(ctx))
 	now := s.clock().Now()
 	issueKey, rows, enroll := parity.issueKey, parity.rows, parity.enroll
-	s.detached.goDetached(func() {
+	s.detached.Go(func() {
 		ctx, cancel := context.WithTimeout(recording, githubapp.LimitRecordTimeout)
 		defer cancel()
 		changed, err := delivery.RecordCIParity(ctx, s.deps.Store.Pool, rows, enroll, now)
@@ -323,7 +335,8 @@ type ciParityState struct {
 	off bool
 }
 
-// ciParityMetric counts each comparison of one check at one head, by its outcome.
+// ciParityMetric counts each comparison of one check at one head on
+// envoy_dispatch_ci_parity_total{outcome}, using the labels in ciParityOutcomeNames.
 const ciParityMetric = "envoy_dispatch_ci_parity_total"
 
 func registerCIParity(registry *metrics.Registry) *metrics.Counter {
@@ -371,8 +384,11 @@ func (c *ciParityState) stopHours() {
 	c.hours.Wait()
 }
 
-// flush logs the rest of the hour once HTTP has drained and every read has counted its outcome.
-// A second call logs nothing unless another outcome has been counted since.
+// flush logs the rest of the hour once HTTP has fully drained and every read has counted its
+// outcome, including comparisons made after stopHours joined the hour loop without flushing.
+// Shutdown calls it once before the late detached-work join; each count is logged once.
+// A remainder with no outcome stays silent. A second call logs nothing unless another outcome
+// has been counted since.
 func (c *ciParityState) flush() {
 	c.stopHours()
 	if c.hour != nil {
@@ -380,10 +396,16 @@ func (c *ciParityState) flush() {
 	}
 }
 
-// incomplete logs a notice when shutdown abandons its HTTP drain. Counts from the remainder
-// may go unreported, and mismatch evidence can be missing even if late recorders log before
-// process exit. The remainder must not be interpreted as zero or complete evidence. The
-// background wait has already joined the hour loop, and this notice waits for no future work.
+// incomplete logs ci_parity_incomplete at WARN instead of a final ci_parity_hour when shutdown
+// abandons its HTTP drain. Shutdown calls it exactly once, with the registered process's instance
+// and the shutdown reason; from is the hour's interval start. It logs no outcome-count fields,
+// and no final, partial or lower-bound hour line is emitted for this unfinished remainder.
+// Counts and mismatch rows or ci_parity_mismatch lines can be missing through process exit,
+// even if some late mismatch lines exist. Readers must treat a noticed interval or missing
+// expected final hour evidence as unknown, not a healthy zero or complete parity proof.
+// The notice identifies incomplete evidence, not measured production loss. The background wait
+// has already joined the hour loop; this notice waits for no unfinished HTTP producer or recorder.
+// A normal zero remainder may stay silent, and SIGKILL promises no final log.
 func (c *ciParityState) incomplete(instance, reason string) {
 	if c.hour != nil {
 		c.log().Warn(ciParityIncompleteLine, "instance", instance, "from", c.hour.IntervalStart(), "reason", reason)

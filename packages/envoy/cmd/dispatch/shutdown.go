@@ -58,7 +58,7 @@ func closeNATSOnExit(client string, closeClient func()) {
 // its drain budget waiting for durable appends and running settlements, sized so a burst of writes
 // still landing when shutdown begins has room to finish, not only the ones already queued - and
 // keeps a 5 s reserve past it. That reserve is not just time to read back which settlements
-// committed: docs.Service.Shutdown's own wait for its per-room workers (service.go's waitGroup)
+// committed: docs.Service.Shutdown's own wait for its per-room workers (its WaitContext)
 // runs under this whole timeout, not the drain budget alone, because a settlement the budget cut
 // short may still be mid-render or mid-commit, which no context interrupts once the database has
 // taken the query. service_test.go's own measured example - a 1 MiB document's settlement took
@@ -101,8 +101,10 @@ const drainPollInterval = 250 * time.Millisecond
 // on the wall clock, so a test whose database stops answering waits out silentProbes before exit.
 // probeTimeout can only shorten a probe: HealthyOn derives the store's deadline from its context,
 // so a shorter context ends the probe sooner, and none waits past the store's bound.
-// One test hands closePool production's probe and pause on a clocktest.Fake and moves the fake
-// through them (TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering).
+// Two tests use a clocktest.Fake with production's probe and pause: closePool's row
+// (TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering), and the stop with the
+// database unanswering, on the fake its other waits run on
+// (TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget).
 type silenceBounds struct {
 	clock               clock.Clock
 	probeTimeout, pause time.Duration
@@ -131,6 +133,12 @@ var processStarted = time.Now()
 
 // afterDrainHooks records complete parity counts after HTTP drains, or the unknown interval
 // when that drain is abandoned, and joins late detached work only on the drained path.
+// waitBackground stops and joins the hour loop earlier without flushing its remainder. Once
+// waitUntilIdle sees actual HTTP producer completion, flushParity logs that remainder, including
+// late comparisons, once; waitDetached then joins late detached work before the pool closes.
+// If database silence abandons the HTTP drain, incompleteParity emits one count-free WARN instead.
+// It adds no wait for unfinished HTTP producers or recorders and changes neither the
+// database-silence exit timing nor unrelated shutdown diagnostics.
 // Its zero value has no work to do.
 type afterDrainHooks struct {
 	flushParity      func()
@@ -192,10 +200,12 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 // waitBackground then waits for the delivery hub, every live socket and their subscriptions to
 // finish their lifetime-driven shutdown. The exit deadline ends agent-stream joins and any
 // queued-message publish still waiting on NATS; the wait still joins delivery's database work.
-// waitIntakes waits for the intakes to finish their stop (the GitHub intakes'
-// delivery.StartIntakes stop and the Legion state
-// intake's legion.StartIntake stop, both held durables), which began at the signal beside the HTTP
-// drain and document shutdown. A message in its handler finishes and is acknowledged, or is
+// waitIntakes waits for the GitHub intakes' delivery.StartIntakes stop, the Legion state
+// intake's legion.StartIntake stop (both held durables), and the unleased CI revisions reader
+// (delivery.CIRevisions.Run). All begin stopping at the signal beside the HTTP drain and document
+// shutdown. The revisions reader finishes the revision in hand and its final hourly counts before
+// this wait returns and before the database pool closes. A message in an intake handler finishes
+// and is acknowledged, or is
 // given up and handed back to NATS, delivery's intakeStopBudget (15 s) after the signal at the latest.
 // A hand-back still pending then is settled when waitIntakes closes each intake's NATS client
 // through its durable, sent in its close flush or dropped with the connection; waitIntakes then
@@ -234,7 +244,8 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 // the outbox run on c, the wall clock in production (serveUntilStopped). A test moves a fake
 // clock through them (TestShutdownGivesUpOnAnOutboxThatNeverStopsByTheExitDeadline).
 // In waitUntilIdle, waitUntilDone and closePool, probes.clock times the health probes and the
-// pauses between them. Every caller of shutdown uses the wall clock (shutdownProbes).
+// pauses between them. Every process uses the wall clock (shutdownProbes); the stop's row uses the
+// same fake as c.
 func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service, pool *store.Pool, waitBackground, waitIntakes, deregister func(), afterDrain afterDrainHooks, outboxStopped <-chan struct{}, httpDrain time.Duration, exitDeadline time.Time, probes silenceBounds) {
 	drained := make(chan struct{})
 	go func() {

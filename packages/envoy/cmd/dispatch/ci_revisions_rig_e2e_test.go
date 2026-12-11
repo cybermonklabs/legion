@@ -48,13 +48,14 @@ type revisionsRig struct {
 }
 
 // startRevisionsRig starts the row's NATS server, with the Dispatch user under dispatchGrant of
-// replacements and a host user under the host grant, and makes the declared stream with no durable
-// on it, and opens the row's database.
+// replacements and a host user under the host grant, makes the stream from topology.Declared()
+// with one replica for the fixture's single server and no durable, and opens the row's database.
+// The server's file store limit covers the declared stream's unchanged byte reservation.
 func startRevisionsRig(t *testing.T, replacements ...string) *revisionsRig {
 	t.Helper()
 	dispatchSeed, dispatchPublic := testnats.User(t)
 	hostSeed, hostPublic := testnats.User(t)
-	server := testnats.StartGranted(t,
+	server := testnats.LargeFileStoreLimit.StartGranted(t,
 		testnats.GrantedUser{Public: dispatchPublic, Grant: dispatchGrant(replacements...)},
 		testnats.GrantedUser{Public: hostPublic, Grant: testnats.HostGrant(t, revisionsMachine)},
 	)
@@ -64,7 +65,7 @@ func startRevisionsRig(t *testing.T, replacements ...string) *revisionsRig {
 	if err != nil {
 		t.Fatalf("open the admin's JetStream: %v", err)
 	}
-	stream, _ := testnats.CIRevisionsInterim()
+	stream, _ := testnats.CIRevisions(t)
 	if _, err := admin.AddStream(&stream); err != nil {
 		t.Fatalf("make the revisions stream: %v", err)
 	}
@@ -130,11 +131,11 @@ func (rig *revisionsRig) selectDurable(t *testing.T, name string) {
 	}
 }
 
-// addDurable makes the durable name in the declared shape, as provisioning makes Dispatch's, from
-// the stream sequence from on, or from the stream's start where from is 0.
+// addDurable takes Dispatch's durable from topology.Declared(), with one replica for the fixture's
+// single server, names it name, and starts it at sequence from, or at the stream's start when from is 0.
 func (rig *revisionsRig) addDurable(t *testing.T, name string, from uint64) {
 	t.Helper()
-	_, durable := testnats.CIRevisionsInterim()
+	_, durable := testnats.CIRevisions(t)
 	durable.Durable = name
 	if from > 0 {
 		durable.DeliverPolicy = natsgo.DeliverByStartSequencePolicy

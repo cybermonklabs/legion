@@ -27,6 +27,9 @@ const (
 	ciParityIncompleteMessage = "ci_parity_incomplete"
 	deregisteredMessage       = "dispatch: deregistered this server process"
 	httpDrainEndedMessage     = "dispatch: settle documents with requests still in flight"
+	// quickShutdownSlack is the fixed slack for real-process exit after quickHTTPDrain and the
+	// failed probes in testCIParityAbandonedLateDrain.
+	quickShutdownSlack = 250 * time.Millisecond
 )
 
 var ciParityHourOutcomes = []string{"match", "mismatch", "copy_behind", "head_absent", "incomplete", "unresolved", "copy_unreadable", "github_unreadable"}
@@ -35,7 +38,7 @@ var ciParityHourOutcomes = []string{"match", "mismatch", "copy_behind", "head_ab
 // and marks the unfinished interval unknown when shutdown abandons its HTTP drain.
 func TestCIParityLogsAReadAfterTheInitialHTTPDrain(t *testing.T) {
 	// Not parallel: the healthy held ask must finish inside the read's 10 s GitHub bound;
-	// the abandoned row measures the original no-NATS exit bound with quickShutdownSlack.
+	// the abandoned row measures the real-process exit bound with quickShutdownSlack.
 	t.Run("healthy drain", testCIParityHealthyLateDrain)
 	t.Run("abandoned drain", testCIParityAbandonedLateDrain)
 }

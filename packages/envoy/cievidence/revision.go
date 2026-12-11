@@ -28,6 +28,21 @@ const revisionCompression = 6
 // megabyte of compression state, and Envoy publishes up to 1,000 revisions a second.
 var revisionWriters sync.Pool
 
+// bufferSink forwards writes to buf so a pooled flate.Writer can release its output buffer before
+// returning to revisionWriters without resetting the compressor a second time.
+type bufferSink struct {
+	buf *bytes.Buffer
+}
+
+func (s *bufferSink) Write(p []byte) (int, error) {
+	return s.buf.Write(p)
+}
+
+type revisionWriter struct {
+	sink   *bufferSink
+	writer *flate.Writer
+}
+
 // Revision is one revision of a head's record, published on the head's subject (HeadSubject). It
 // carries the head's whole record at one committed version, held runs left out, and the inclusive
 // range of record changes it carries: from LowestSeq, the first change it carries, to Seq, the
@@ -90,19 +105,26 @@ func EncodeRevision(r Revision) ([]byte, error) {
 		return nil, fmt.Errorf("cievidence: the revision %d of %s: its JSON is %d bytes, above %d", r.Seq, r.Head(), len(text), DecodedRevisionBytes)
 	}
 	var compressed bytes.Buffer
-	writer, _ := revisionWriters.Get().(*flate.Writer)
-	if writer == nil {
-		if writer, err = flate.NewWriter(&compressed, revisionCompression); err != nil {
+	pooled, _ := revisionWriters.Get().(*revisionWriter)
+	if pooled == nil {
+		sink := &bufferSink{buf: &compressed}
+		writer, err := flate.NewWriter(sink, revisionCompression)
+		if err != nil {
 			return nil, err
 		}
+		pooled = &revisionWriter{sink: sink, writer: writer}
 	} else {
-		writer.Reset(&compressed)
+		pooled.sink.buf = &compressed
+		pooled.writer.Reset(pooled.sink)
 	}
-	defer revisionWriters.Put(writer)
-	if _, err := writer.Write(text); err != nil {
+	defer func() {
+		pooled.sink.buf = nil
+		revisionWriters.Put(pooled)
+	}()
+	if _, err := pooled.writer.Write(text); err != nil {
 		return nil, err
 	}
-	if err := writer.Close(); err != nil {
+	if err := pooled.writer.Close(); err != nil {
 		return nil, err
 	}
 	return compressed.Bytes(), nil
@@ -125,12 +147,13 @@ func (e *NotARevisionError) Error() string {
 // decompress further. It decodes strictly and fails closed, with a *NotARevisionError: a text that
 // does not decompress, that decompresses to more than DecodedRevisionBytes (16 MiB), that holds
 // any byte after the end of its compressed stream, whose JSON is not one JSON object, that holds a
-// member the contract does not know, that names another kind, that breaks a rule of the contract
-// (a held run, a range of no changes, a head GitHub cannot name, an output above its bound), that
-// is not the JSON EncodeRevision writes of the revision it holds (a member missing, at any depth,
-// or written otherwise), or whose head's subject is not subject. Any caller can have the server
-// store a JetStream API answer on a subject of the stream, as the reply of its request, so such an
-// answer is refused like any other text that is no revision.
+// repeated decoded member name in any JSON object at any depth, that holds a member the contract
+// does not know, that names another kind, that breaks a rule of the contract (a held run, a range
+// of no changes, a head GitHub cannot name, an output above its bound), that is not the JSON
+// EncodeRevision writes of the revision it holds (a member missing, at any depth, or written
+// otherwise), or whose head's subject is not subject. Any caller can have the server store a
+// JetStream API answer on a subject of the stream, as the reply of its request, so such an answer
+// is refused like any other text that is no revision.
 func DecodeRevision(subject string, data []byte) (Revision, error) {
 	refuse := func(format string, args ...any) (Revision, error) {
 		return Revision{}, &NotARevisionError{Subject: subject, Reason: fmt.Sprintf(format, args...)}
@@ -142,32 +165,49 @@ func DecodeRevision(subject string, data []byte) (Revision, error) {
 	// The JSON EncodeRevision writes, as a reader most often takes it: decoded once, it passes
 	// every rule, and written again it is plain byte for byte, so the full reading below would
 	// take it too. Any other JSON, and every JSON refused, takes the full reading, which names why.
-	if text, err := decodeRevisionText(plain); err == nil && text.Kind == revisionKind &&
-		text.Revision.problem() == "" && HeadSubject(text.Head()) == subject {
-		if canonical, err := json.Marshal(text); err == nil && bytes.Equal(canonical, plain) {
-			return text.Revision, nil
+	text, textErr := decodeRevisionText(plain)
+	var (
+		problem      string
+		own          string
+		canonical    []byte
+		canonicalErr error
+	)
+	if textErr == nil && text.Kind == revisionKind {
+		problem = text.Revision.problem()
+		if problem == "" {
+			own = HeadSubject(text.Head())
+			if own == subject {
+				canonical, canonicalErr = json.Marshal(text)
+				if canonicalErr == nil && bytes.Equal(canonical, plain) {
+					return text.Revision, nil
+				}
+			}
 		}
 	}
-	var given any
-	if err := json.Unmarshal(plain, &given); err != nil {
+	given, repeated, err := decodeUniqueJSON(plain)
+	if err != nil {
 		return refuse("it is not one JSON value: %v", err)
+	}
+	if repeated != "" {
+		return refuse("its member %s is repeated", repeated)
 	}
 	if _, ok := given.(map[string]any); !ok {
 		return refuse("it is not a JSON object")
 	}
-	text, err := decodeRevisionText(plain)
-	if err != nil {
-		return refuse("%v", err)
+	if textErr != nil {
+		return refuse("%v", textErr)
 	}
 	if text.Kind != revisionKind {
 		return refuse("its kind is %q, not %q", text.Kind, revisionKind)
 	}
-	if reason := text.Revision.problem(); reason != "" {
-		return refuse("%s", reason)
+	if problem != "" {
+		return refuse("%s", problem)
 	}
-	canonical, err := json.Marshal(text)
-	if err != nil {
-		return refuse("%v", err)
+	if canonical == nil && canonicalErr == nil {
+		canonical, canonicalErr = json.Marshal(text)
+	}
+	if canonicalErr != nil {
+		return refuse("%v", canonicalErr)
 	}
 	var want any
 	if err := json.Unmarshal(canonical, &want); err != nil {
@@ -176,7 +216,7 @@ func DecodeRevision(subject string, data []byte) (Revision, error) {
 	if member := firstDifference("", given, want); member != "" {
 		return refuse("its member %s is not as the contract writes it", member)
 	}
-	if own := HeadSubject(text.Head()); own != subject {
+	if own != subject {
 		return refuse("it is a revision of %s, whose subject is %s", text.Head(), own)
 	}
 	return text.Revision, nil
@@ -199,6 +239,94 @@ func inflateRevision(data []byte) ([]byte, string) {
 		return nil, fmt.Sprintf("it holds bytes after the end of its compressed stream (%d)", compressed.Len())
 	}
 	return plain, ""
+}
+
+// maxRevisionJSONDepth matches encoding/json's nesting bound so a deeply nested text cannot
+// exhaust the call stack while decoding.
+const maxRevisionJSONDepth = 10000
+
+// decodeUniqueJSON decodes data, one JSON value, as json.Unmarshal into any does, while refusing
+// any JSON object at any depth that repeats a decoded member name. Where an object repeats a
+// member, repeated names its path and err is nil.
+func decodeUniqueJSON(data []byte) (value any, repeated string, err error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	value, repeated, err = decodeUniqueJSONValue(decoder, "", 0)
+	if err != nil || repeated != "" {
+		return nil, repeated, err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		if err == nil {
+			err = fmt.Errorf("more than one JSON value")
+		}
+		return nil, "", err
+	}
+	return value, "", nil
+}
+
+// decodeUniqueJSONValue reads the next JSON value from decoder at path, returning the path of the
+// first repeated decoded member name in any object at or below path.
+func decodeUniqueJSONValue(decoder *json.Decoder, path string, depth int) (any, string, error) {
+	token, err := decoder.Token()
+	if err != nil {
+		return nil, "", err
+	}
+	delim, ok := token.(json.Delim)
+	if !ok {
+		return token, "", nil
+	}
+	if depth >= maxRevisionJSONDepth {
+		return nil, "", fmt.Errorf("exceeded max depth")
+	}
+	switch delim {
+	case '{':
+		object := map[string]any{}
+		for decoder.More() {
+			keyToken, err := decoder.Token()
+			if err != nil {
+				return nil, "", err
+			}
+			name, ok := keyToken.(string)
+			if !ok {
+				return nil, "", fmt.Errorf("expected object member name, got %T", keyToken)
+			}
+			member := path + "." + name
+			if _, exists := object[name]; exists {
+				return nil, member, nil
+			}
+			value, repeated, err := decodeUniqueJSONValue(decoder, member, depth+1)
+			if err != nil || repeated != "" {
+				return nil, repeated, err
+			}
+			object[name] = value
+		}
+		end, err := decoder.Token()
+		if err != nil {
+			return nil, "", err
+		}
+		if end != json.Delim('}') {
+			return nil, "", fmt.Errorf("expected closing brace, got %v", end)
+		}
+		return object, "", nil
+	case '[':
+		items := []any{}
+		for decoder.More() {
+			value, repeated, err := decodeUniqueJSONValue(decoder, fmt.Sprintf("%s[%d]", path, len(items)), depth+1)
+			if err != nil || repeated != "" {
+				return nil, repeated, err
+			}
+			items = append(items, value)
+		}
+		end, err := decoder.Token()
+		if err != nil {
+			return nil, "", err
+		}
+		if end != json.Delim(']') {
+			return nil, "", fmt.Errorf("expected closing bracket, got %v", end)
+		}
+		return items, "", nil
+	default:
+		return nil, "", fmt.Errorf("unexpected delimiter %q", delim)
+	}
 }
 
 // decodeRevisionText decodes data's first JSON value strictly: a member the contract does not
@@ -230,9 +358,11 @@ func firstDifference(path string, given, want any) string {
 				return difference
 			}
 		}
-		for _, name := range slices.Sorted(maps.Keys(given)) {
-			if _, ok := want[name]; !ok {
-				return path + "." + name
+		if len(given) > len(want) {
+			for _, name := range slices.Sorted(maps.Keys(given)) {
+				if _, ok := want[name]; !ok {
+					return path + "." + name
+				}
 			}
 		}
 		return ""

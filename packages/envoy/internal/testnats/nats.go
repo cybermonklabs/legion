@@ -1070,6 +1070,29 @@ const (
 	rigLameDuckGrace = time.Second
 )
 
+// ListenOn makes host the address of every listener opts has: the client and monitoring ports, and
+// whichever cluster, gateway, leafnode, websocket and MQTT ports its configuration opens, whatever
+// host the configuration names for any of them, so nothing of the server answers on an address
+// another server had. natsd imposes it on the server a script starts.
+func ListenOn(opts *natsserver.Options, host string) {
+	opts.Host = host
+	opts.HTTPHost = host
+	for _, listener := range []struct {
+		port int
+		host *string
+	}{
+		{opts.Cluster.Port, &opts.Cluster.Host},
+		{opts.Gateway.Port, &opts.Gateway.Host},
+		{opts.LeafNode.Port, &opts.LeafNode.Host},
+		{opts.Websocket.Port, &opts.Websocket.Host},
+		{opts.MQTT.Port, &opts.MQTT.Host},
+	} {
+		if listener.port != 0 {
+			*listener.host = host
+		}
+	}
+}
+
 // serverOptions parses the configuration at path and serverArgs as nats-server parses its own
 // command line, then imposes what this rig owns: host, the server's loopback address, for its
 // client and monitoring listeners, a port for each the server picks, the test's own store, no
@@ -1115,7 +1138,8 @@ func serverOptions(path string, serverArgs []string, store, host string) (*natss
 	return opts, nil
 }
 
-// logCapture is the server's logger: it keeps every line the server logs, for Server.Log.
+// logCapture is the server's logger: it keeps every line the server logs, for Server.Log. A helper
+// process's output (processOutput) keeps every byte the helper prints in one too, through Write.
 type logCapture struct {
 	mu    sync.Mutex
 	text  strings.Builder
@@ -1147,6 +1171,13 @@ func (c *logCapture) String() string {
 	return c.text.String()
 }
 
+// Write appends p as it is, every byte of it, to what String reads.
+func (c *logCapture) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.text.Write(p)
+}
+
 // clearFatal forgets a fatal error an earlier run of the server logged, before the next (launch).
 func (c *logCapture) clearFatal() {
 	c.mu.Lock()
@@ -1172,6 +1203,14 @@ func Start(t testing.TB) (*Server, string) {
 	return server, server.URL()
 }
 
+// Start is Start with the standalone server taking l as its JetStream file store limit.
+func (l FileStoreLimit) Start(t testing.TB) (*Server, string) {
+	t.Helper()
+	l.require(t)
+	server := start(t, l.jetStreamConfig(), nil)
+	return server, server.URL()
+}
+
 // StartNkeyAuthorized runs a NATS server with JetStream that accepts only clients authenticating
 // as the nkey user whose public key is user, shut down when the test ends, and returns its client
 // URL once the server refuses a client with no credential (awaitAuth).
@@ -1185,7 +1224,7 @@ func StartNkeyAuthorized(t testing.TB, user string) string {
 // client URL, for a test that must stop and start it under a connected client.
 func StartNkeyAuthorizedServer(t testing.TB, user string) (*Server, string) {
 	t.Helper()
-	return startNkeyConfig(t, nkeyConfig(fmt.Sprintf("{ nkey: %q }", user)))
+	return startNkeyConfig(t, nkeyConfig(fmt.Sprintf("{ nkey: %q }", user), noFileStoreLimit))
 }
 
 // NkeyGrant is a NATS test server, started by StartNkeyGranted, whose one nkey user may publish
@@ -1250,11 +1289,11 @@ func SubscribeGrantConfig(user string, allow ...string) string {
 // grantConfig is the configuration of a server with JetStream whose one nkey user may use direction
 // (publish or subscribe) only on the subjects allow names.
 func grantConfig(user, direction string, allow []string) string {
-	return nkeyConfig(fmt.Sprintf("{ nkey: %q, permissions: { %s: { allow: %s } } }", user, direction, quotedList(allow)))
+	return nkeyConfig(fmt.Sprintf("{ nkey: %q, permissions: { %s: { allow: %s } } }", user, direction, quotedList(allow)), noFileStoreLimit)
 }
 
-func nkeyConfig(entry string) string {
-	return fmt.Sprintf("jetstream {}\nauthorization {\n  users = [ %s ]\n}\n", entry)
+func nkeyConfig(entry string, limit FileStoreLimit) string {
+	return fmt.Sprintf("%s\nauthorization {\n  users = [ %s ]\n}\n", limit.jetStreamConfig(), entry)
 }
 
 // startNkeyConfig runs a NATS server with JetStream and the debug and protocol trace in its log,

@@ -10,6 +10,7 @@ import type {
   WriteAdvice,
   WriteSuggestion,
 } from "@legion/contracts";
+import { SESSION_WRITES_SINCE_HUMAN_MAX } from "@legion/contracts";
 import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import type { ExecFn } from "../dispatch-cwd";
@@ -427,6 +428,25 @@ describe("Dispatch write advice", () => {
       'Posted. You\'ve sent 6 messages on DSP-42 with no human response. Stop posting here until a human replies. Their reply ends this: post then what you held back. See the `dispatch` skill, "Structure over stream".'
     );
     expect(result.details.advice).toEqual(rawAdvice);
+  });
+
+  // Dispatch counts a session's writes up to SESSION_WRITES_SINCE_HUMAN_MAX and sends that number
+  // for any count at or above it, so the line says "or more" there; a server from before the cap
+  // sends an exact count above it, which the line prints as it is.
+  test.each([
+    [SESSION_WRITES_SINCE_HUMAN_MAX - 1, `${SESSION_WRITES_SINCE_HUMAN_MAX - 1} messages`],
+    [SESSION_WRITES_SINCE_HUMAN_MAX, `${SESSION_WRITES_SINCE_HUMAN_MAX} or more messages`],
+    [SESSION_WRITES_SINCE_HUMAN_MAX + 918, `${SESSION_WRITES_SINCE_HUMAN_MAX + 918} messages`],
+  ])("says how many writes at %i as Dispatch counted them", async (count, sent) => {
+    const result = await executeWrite(
+      "dispatch_message",
+      { issue: "DSP-42", body: "Progress" },
+      advice({ session_writes_since_human: count })
+    );
+
+    expect(result.text).toEndWith(
+      `Posted. You've sent ${sent} on DSP-42 with no human response. Stop posting here until a human replies. Their reply ends this: post then what you held back. See the \`dispatch\` skill, "Structure over stream".`
+    );
   });
 
   // On an issue Legion runs, the posts are records Legion's roles keep for each other and no

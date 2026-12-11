@@ -150,8 +150,8 @@ type outbox struct {
 	// later GraphQL answer than the read's; and mergeStateWait is how long a read row waits
 	// before it reads again. The two rows that read a pull request use them: the merge-queue read
 	// (mergeQueueRead) and the second read of a conflicting head (conflictConfirm), whose every
-	// read is bounded by issueRead. queueMergeStateFollow hands an issue's pull request, as the
-	// row's own read of the record held it, to the merge-state reader to follow GitHub's merge
+	// read is bounded by issueRead. queueMergeStateFollow hands a pull request, as the row's own
+	// read of the record held it, to the merge-state reader to follow GitHub's merge
 	// state for, which the second read does when its last attempt read no answer. All four are the
 	// workflow runtime's own
 	// (workflowRuntime.readPullRequest, workflowRuntime.applyMergeability,
@@ -164,7 +164,23 @@ type outbox struct {
 	readPullRequest       func(context.Context, record.PullRequest) (githubrest.Client, githubPullRequest, error)
 	applyMergeability     func(ctx context.Context, github githubrest.Client, pr record.PullRequest, pull githubPullRequest, readAt time.Time, eventID string) (intake.PullRequestMergeability, error)
 	mergeStateWait        func() time.Duration
-	queueMergeStateFollow func(issue string, follow *record.PullRequest)
+	queueMergeStateFollow func(follow *record.PullRequest)
+	// readLinkedPullRequest is the read of a pull request an issue links, in its own repository
+	// (workflowRuntime.readLinkedPullRequest), and linkHead the decoder's index taking that pull
+	// request's head branch and the repository GitHub answered it in once the read's fact has
+	// committed (workflowRuntime.setLinkHead): what the pull_request_link_read row runs
+	// (pullRequestLinkRead). Set by attach after newOutbox; a test that builds the outbox by hand
+	// leaves them nil, and the row then fails with an error that names the missing read.
+	readLinkedPullRequest func(ctx context.Context, issue, repo string, number int) (linkRead, error)
+	linkHead              func(repo string, number int, answered, branch string)
+	// openPullRequestsOn is the list of the open pull requests of a repository on a branch, with
+	// the implement App (workflowRuntime.openPullRequestsOn), and heardSpelling the spelling GitHub
+	// intake hears a recorded repository under (workflowRuntime.heardSpelling): what the
+	// pull_request_branch_read row reads and names its facts by (pullRequestBranchRead), as the
+	// per-issue read does. Set by attach after newOutbox; a test that builds the outbox by hand
+	// leaves them nil, and the row then fails with an error that names the missing read.
+	openPullRequestsOn func(ctx context.Context, repo, branch string) ([]githubrest.PullRequest, error)
+	heardSpelling      func(repo string) string
 	// deployment is the roles a step can name as the running workflow engine holds them
 	// (workflow.Engine.Deployment), which attach takes from the runtime's engine. It is read when
 	// judging merge-forward messages (workflow.MergeForwardAt): a row queued for a role of the
@@ -314,9 +330,10 @@ type outboxNotices interface {
 
 // outboxTrees is the store's tree barrier (store.Store) as the outbox runs it: an issue close's
 // suspension, an idle release's own two decisions, the check of its workspace, the merged heads
-// that check's read is sent (readIssueWorkspace) and the decline
-// that check can record, a finished issue's drop of the record of its pods' disks, a stop's wait
-// for a stored claim's machine, a workflow tree close's cleanup, the reopen of a tree past its
+// that check's read is sent (readIssueWorkspace) and the decline that check can record, the read
+// and the use of a person's confirmation that the workspace of a pod no path can read may go, a
+// finished issue's drop of the record of its pods' disks, a stop's wait for a stored claim's
+// machine, a workflow tree close's cleanup, the reopen of a tree past its
 // linger for a retro after a close, a delivery wake and the open resume that refuses one, a
 // project pause's stop of a role and which pause stopped a role, and the end of a pause's hold of
 // a pod a deletion took. The delivery wake's take waits for any release of the issue that still
@@ -340,7 +357,9 @@ type outboxTrees interface {
 	MergedHeads(ctx context.Context, project, issue string) ([]string, error)
 	DeclineLeftPodClose(ctx context.Context, project, issue string, decline store.IdleReleaseDecline) (bool, error)
 	LeftPodTurned(ctx context.Context, project, issue string, turnStart time.Time) (bool, error)
-	ReleaseIdleIssue(ctx context.Context, project, issue string, decide store.IdleReleaseDecide) (bool, error)
+	PodReleaseConfirmationNow(ctx context.Context, project, issue, pod string) (store.PodReleaseConfirmation, bool, error)
+	UsePodReleaseConfirmation(ctx context.Context, project, issue, pod string, id int64, act store.PodReleaseAct, at time.Time) (bool, error)
+	ReleaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issue string, decide store.IdleReleaseDecide) (bool, error)
 	ClearIssueRelease(ctx context.Context, project, issue string) error
 	DeleteIssuePodDisks(ctx context.Context, issue string) error
 	NoteReleaseTeardown(ctx context.Context, project, issue string, release int64, teardown store.ReleaseTeardown) error
@@ -550,9 +569,9 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 			// for a turn, a task behind the claim's pending delivery, a tree's cleanup reservation,
 			// a close waiting for its stops, a claim release Dispatch has yet to allow, a child's
 			// architect's first start waiting for its tree to run again, or a next change's start
-			// waiting for the head its last pull request merged. The row runs again on its
-			// backoff, logged when it first waits and as a warning once it has waited long, unless
-			// the wait ends on its own.
+			// waiting for the head of the merge the change's branch starts from. The row runs again
+			// on its backoff, logged when it first waits and as a warning once it has waited long,
+			// unless the wait ends on its own.
 			level := slog.LevelDebug
 			switch {
 			case row.Attempts == 0:
@@ -1155,10 +1174,10 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 // launch the wake pacing parked (parkedWait), which that launch's turn ends, a role message a
 // pause held waiting for the role a pause stopped to hold its topic (roleMessage's wait on
 // notify.ErrNoHolder), which the role's return or an end of its debt ends (heldMessageOwed), a
-// next change's start waiting for the head its last pull request merged (mergedHeadWait), of which
-// the owning architect is told once and which a merge the record takes or GitHub's answer ends,
-// and a notice held for an owning architect that is coming (noticeAnswered, architectComing),
-// which the queued start that brings the architect back ends.
+// next change's start waiting for the head of the merge the change's branch starts from
+// (mergedHeadWait), of which the owning architect is told once and which a merge the record takes
+// or GitHub's answer ends, and a notice held for an owning architect that is coming
+// (noticeAnswered, architectComing), which the queued start that brings the architect back ends.
 func routineWait(err error) bool {
 	var routine interface{ Routine() bool }
 	return errors.As(err, &routine) && routine.Routine()
@@ -1324,6 +1343,10 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.conflictConfirm(ctx, row, value)
 	case record.MergeForwardMessage:
 		return r.mergeForwardMessage(ctx, row, value)
+	case record.PullRequestLinkRead:
+		return r.pullRequestLinkRead(ctx, row, value)
+	case record.PullRequestBranchRead:
+		return r.pullRequestBranchRead(ctx, row, value)
 	case record.CloseRead:
 		return r.closeRead(ctx, row, value)
 	case record.CloseWaitPublish:
@@ -1385,9 +1408,10 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 	// Somebody moved the issue after the row read it, so the write this row carries is
 	// superseded and the row finishes having written nothing. A kind with something of its own
 	// to settle when that happens — a hand-over's fence — has just settled it above, which is
-	// why the shared answer is taken after the rule rather than before it.
+	// why the shared answer is taken after the rule rather than before it. A set-back finishes
+	// with the seeds the move may owe (finishUnwrittenReading).
 	if statusMoved(payload, issue) {
-		return nil
+		return r.finishUnwrittenReading(ctx, row, payload)
 	}
 	if over, err := r.overAcceptance(ctx, row, payload, issue); err != nil || over {
 		return err
@@ -1498,7 +1522,7 @@ func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload 
 		if read.Status != payload.ObservedStatus {
 			r.log.Info("outbox status write finished without writing: its issue was moved to another status after the row read it",
 				"row", row.ID, "issue", row.Issue, "status", payload.Status, "observed", payload.ObservedStatus, "dispatch", read.Status)
-			return nil
+			return r.finishUnwrittenReading(ctx, row, payload)
 		}
 		wanted, err := rule.stillWanted(ctx, r, row, payload, read)
 		if err != nil || !wanted {
@@ -1700,7 +1724,7 @@ func (reassertRule) firstAttempt(ctx context.Context, r *outbox, row record.Outb
 	if issue.LastSeq <= payload.ObservedSeq {
 		return true, nil
 	}
-	return r.setBackOwed(ctx, row, payload)
+	return r.setBackStands(ctx, row, payload)
 }
 
 func (reassertRule) stillWanted(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, _ dispatch.Issue) (bool, error) {
@@ -1709,41 +1733,162 @@ func (reassertRule) stillWanted(ctx context.Context, r *outbox, row record.Outbo
 	// kept (workflow's keepStatus), and the issue's being out of the workflow in Dispatch's eyes
 	// is the very thing being undone. What is left is the question of the first attempt, asked
 	// again of the events that came since.
-	return r.setBackOwed(ctx, row, payload)
+	return r.setBackStands(ctx, row, payload)
+}
+
+// setBackStands answers setBackOwed for payload, the set-back row carries. Where that set-back has
+// no write left to make, the row finishes here, with the seeds that the events setBackOwed read may
+// owe (finishUnwritten).
+func (r *outbox) setBackStands(ctx context.Context, row record.OutboxRow, payload record.StatusWrite) (bool, error) {
+	owed, events, err := r.setBackOwed(ctx, row, payload)
+	if err != nil || owed {
+		return owed, err
+	}
+	return false, r.finishUnwritten(ctx, row, events)
 }
 
 // setBackOwed says whether the set-back payload still has a write to make: no event after the
 // write it undoes (payload.ObservedSeq) changed the issue's status, other than the daemon's own
 // (intake.StatusChange.DaemonActor). A later status change is a move this row must not write
-// over: the owning architect's move of a child, which the workflow takes as a person's
-// (dispatch://INFRA-3178 R3), a person's, or the session's own next status, which a set-back of
-// its own answers. Only Dispatch's log can say that such a change came, because the row runs
-// within milliseconds of the write it undoes, before the consumer can apply a later event. A
-// comment, a message or a write of the status the issue already shows changes no status, so the
-// set-back still writes (intake.StatusChangeOf). The write itself stays fenced on the sequence of
-// the issue read made before this check (writeStatus), so a change that lands after that read is
-// refused ISSUE_CHANGED, and the retry asks this again. For that reason the first attempt asks
-// this only when that read shows an event after the write the row undoes
-// (reassertRule.firstAttempt). A row with no sequence, which an earlier release queued, is owed
-// its write as that release judged it.
-func (r *outbox) setBackOwed(ctx context.Context, row record.OutboxRow, payload record.StatusWrite) (bool, error) {
+// over: the owning architect's move of a child, which the workflow takes as a person's, a
+// person's, or the session's own next status, which a set-back of its own answers. The workflow
+// drops the row itself as it applies such a change's event (workflow's retireSupersededSetBacks),
+// and only Dispatch's log can say that such a change came before that event reaches the daemon,
+// since the row runs within milliseconds of the write it undoes. A comment, a message or a write of
+// the status the issue already shows changes no status, so the set-back still writes
+// (intake.StatusChangeOf). The write itself stays fenced on the sequence of the issue read made
+// before this check (writeStatus), so a change that lands after that read is refused
+// ISSUE_CHANGED, and the retry asks this again. For that reason the first attempt asks this only
+// when that read shows an event after the write the row undoes (reassertRule.firstAttempt). A row
+// with no sequence, which an earlier release queued, is owed its write as that release judged it,
+// and reads no events. It answers the events it read, nil where it read none.
+func (r *outbox) setBackOwed(ctx context.Context, row record.OutboxRow, payload record.StatusWrite) (bool, []json.RawMessage, error) {
 	if payload.ObservedSeq == 0 {
-		return true, nil
+		return true, nil, nil
 	}
 	events, err := r.dispatch.EventsAfter(ctx, row.Issue, payload.ObservedSeq)
 	if err != nil {
-		return false, fmt.Errorf("read the Dispatch events of %s after %d before its set-back: %w", row.Issue, payload.ObservedSeq, err)
+		return false, nil, fmt.Errorf("read the Dispatch events of %s after %d before its set-back: %w", row.Issue, payload.ObservedSeq, err)
 	}
 	change, err := intake.FirstStatusChange(events, false)
 	if err != nil {
-		return false, fmt.Errorf("read a Dispatch event of %s after %d before its set-back: %w", row.Issue, payload.ObservedSeq, err)
+		return false, nil, fmt.Errorf("read a Dispatch event of %s after %d before its set-back: %w", row.Issue, payload.ObservedSeq, err)
 	}
 	if change == nil {
-		return true, nil
+		return true, events, nil
 	}
 	r.log.Info("outbox set-back finished without writing: the issue's status changed after the write it undoes",
 		"row", row.ID, "issue", row.Issue, "seq", change.Seq, "actor", change.Actor.Name())
-	return false, nil
+	return false, events, nil
+}
+
+// finishUnwrittenReading is finishUnwritten for a path that holds none of the issue's events: a
+// set-back (record.ReassertStatusRow) that finds the issue moved to a third status (statusMoved,
+// writeStatus) reads the events after the write it undoes (payload.ObservedSeq) once here. The
+// rule's first attempt (reassertRule.firstAttempt) can have read them already, through
+// setBackStands, but it gives none of them to this path. Every other kind finishes as it does,
+// settle's finish deleting the row, and reads nothing, and so does a set-back with no sequence,
+// which an earlier release queued and for which setBackOwed reads no events either. A read that
+// fails is logged, and the row finishes the same way, queuing no seed, rather than retrying while
+// it holds the issue's later status rows.
+func (r *outbox) finishUnwrittenReading(ctx context.Context, row record.OutboxRow, payload record.StatusWrite) error {
+	if payload.Kind != record.ReassertStatusRow || payload.ObservedSeq == 0 {
+		return nil
+	}
+	events, err := r.dispatch.EventsAfter(ctx, row.Issue, payload.ObservedSeq)
+	if err != nil {
+		r.log.Warn("outbox set-back finished without writing and queued no seed: the issue's events after the write it undoes could not be read",
+			"row", row.ID, "issue", row.Issue, "after", payload.ObservedSeq, "error", err)
+		return nil
+	}
+	return r.finishUnwritten(ctx, row, events)
+}
+
+// finishUnwritten finishes row, a set-back that writes nothing, where events, the issue's Dispatch
+// events after the write it undoes, end on a person's move to an accepted status: the newest event
+// of them that changed the status (intake.NewestStatusChangeTo) is a user's, neither a session's
+// nor the daemon's, to a status record.AcceptedStatus takes. In that one transaction it deletes the
+// row under the lease this run holds (record.Store.FinishLeasedOutbox) and queues the pending-basis
+// seed of each step waiting on the issue (queueWaitingSeeds), so the seed reads Dispatch again;
+// settle's finish that follows finds the row finished and deletes nothing. Such a move's event may
+// never reach the daemon, and the one seed a cue queued before it may have read the status the
+// set-back was over and found no acceptance (workflow's pendingBasisRead); nothing else would read
+// the wait again. Its read is a fact of its own, or the same read left unspent, so it is no
+// duplicate. The seed's verdict reads the copy of Dispatch before its own read
+// (record.SeedAcceptance), so a seed queued on any other finish could take the copy's stale session
+// retro for an acceptance. Where the person's move is the newest change, the status the seed reads
+// is the person's.
+//
+// A newest change that is a session's, or one to a status that accepts nothing, queues no seed and
+// finishes the row as every other row finishes, through settle's finish: a session's change gets a
+// set-back of its own when its event arrives, and a session's retro alone accepts nothing. So do
+// events of which one does not decode (intake.NewestStatusChangeTo's error), which is logged: the
+// row would otherwise fail on every attempt, holding the issue's later status rows. A lease that no
+// longer holds the row (record.ErrOutboxLeaseLost) means the row is gone, dropped by the change's
+// own event (workflow's retireSupersededSetBacks) or by another path that has done what the wait
+// needs, or that another lane claimed it after this lease lapsed and finishes it itself, so this
+// run queues nothing. The status repair reads the queued seeds after the pending status writes, so
+// it sees one of the two rows whichever side of this commit it reads (workflow's correctStatuses,
+// rule 8).
+func (r *outbox) finishUnwritten(ctx context.Context, row record.OutboxRow, events []json.RawMessage) error {
+	change, err := intake.NewestStatusChangeTo(events)
+	if err != nil {
+		r.log.Warn("outbox set-back finished without writing and queued no seed: an event of the issue after the write it undoes could not be read",
+			"row", row.ID, "issue", row.Issue, "error", err)
+		return nil
+	}
+	if change == nil || !change.Actor.Person() || !record.AcceptedStatus(change.Status) {
+		return nil
+	}
+	var deleted bool
+	var queued int
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		deleted, queued = false, 0
+		if err := r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
+			if errors.Is(err, record.ErrOutboxLeaseLost) {
+				return nil
+			}
+			return err
+		}
+		deleted = true
+		var err error
+		queued, err = r.queueWaitingSeeds(ctx, tx, row.Issue)
+		return err
+	}); err != nil {
+		return fmt.Errorf("finish the set-back of %s and queue the seeds of the steps waiting on it: %w", row.Issue, err)
+	}
+	if deleted {
+		r.log.Info("outbox set-back finished without writing under a person's move to an accepted status, and queued the seeds of the steps waiting on its issue",
+			"row", row.ID, "issue", row.Issue, "seq", change.Seq, "status", change.Status, "actor", change.Actor.Name(), "seeds", queued)
+	}
+	return nil
+}
+
+// queueWaitingSeeds queues, in tx, the pending-basis seed of each step of another root that waits,
+// closed, on a request of issue (workflow.PendingOn), as the boot queues them (queueBasisSeeds): each
+// carries its root's generation, read from the root's record in this daemon's own project, and a
+// root of another project, or one out of the workflow or whose tree lingers (record.Stopped), gets
+// none, as queueBasisSeedsOfOtherProjects reads them. It answers how many it queued.
+func (r *outbox) queueWaitingSeeds(ctx context.Context, tx pgx.Tx, issue string) (int, error) {
+	gates, err := workflow.PendingOn(ctx, r.records, tx, issue)
+	if err != nil || len(gates) == 0 {
+		return 0, err
+	}
+	keys := make([]string, 0, len(gates))
+	for _, gate := range gates {
+		keys = append(keys, gate.Issue)
+	}
+	roots, err := r.records.IssuesOf(ctx, tx, r.dispatchProject, slices.Compact(keys))
+	if err != nil {
+		return 0, err
+	}
+	generations := make(map[string]uint64, len(roots))
+	for _, root := range roots {
+		if !record.Stopped(root) {
+			generations[root.Key] = root.Generation
+		}
+	}
+	return queueBasisSeeds(ctx, r.records, tx, gates, generations, r.now().UTC())
 }
 
 // refused leaves nothing behind: the status the record kept is unchanged by a refusal, and the
@@ -2516,7 +2661,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	issue, tree, recomposed, err := r.readNoticeTree(ctx, row, payload)
 	if errors.Is(err, errNoticeRowGone) {
 		r.log.Info("outbox notice finished without publishing: its row was deleted under its lease", "row", row.ID, "kind", payload.Kind, "issue", row.Issue)
-		return nil
+		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: its outbox row was deleted before it ran")
 	}
 	var superseded changesSuperseded
 	if errors.As(err, &superseded) {
@@ -2526,7 +2671,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	}
 	if errors.Is(err, errNoticeUnroutable) {
 		r.log.Error("outbox notice finished undelivered: it has no architect", "row", row.ID, "kind", payload.Kind, "issue", row.Issue, "error", err)
-		return nil
+		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: the issue has no architect the notice can reach")
 	}
 	if err != nil {
 		return err
@@ -2620,7 +2765,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		}
 		r.log.Info("outbox notice finished undelivered: its architect stopped with its finished tree",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "state", held.State, "stopping", held.Stopping)
-		return nil
+		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: its architect stopped with its finished tree")
 	}
 	// A notice whose owning architect's pod was released is that architect's still (holdsRole),
 	// and this is the wake that brings it back for it: the row waits on its backoff, as it waits
@@ -3293,6 +3438,10 @@ func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, topic,
 // The topic the daemon published controller notices to before dispatch://INFRA-1585,
 // notifications.legion.<project>.controller, is still readable at the listener for the daemons of
 // other projects at earlier releases; this daemon publishes nothing there.
+//
+// A controller notice of a pod that no path can read (record.WorkspaceNoReaderNotice) writes its
+// delivery on the controller's half of the store's record of that read once the listener takes it
+// (noReaderNoticeEnded); while it waits, it writes nothing.
 func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
 	if r.notices == nil {
 		return errors.New("controller notice executor has no Envoy publisher")
@@ -3331,7 +3480,7 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 	case err != nil:
 		return fmt.Errorf("publish the controller notice for %s to %s: %w", row.Issue, topic, err)
 	}
-	return nil
+	return r.noReaderNoticeEnded(ctx, row, record.Notice(payload), store.NoReaderController, store.NoReaderDelivered)
 }
 
 // controllerHolds is nil once the session that holds the project's controller registration is
@@ -3906,15 +4055,18 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// A task of a next change written before the generation's start at the branch ran
 		// starts the working copy at the branch its merge moved before it is sent
 		// (record.SuperviseRequest.StartAt, supervise.Delivery.StartAt). The start carries the
-		// final head the issue's last pull request merged, which the shim's frame requires
+		// final head of the merge the change's branch starts from, which the shim's frame requires
 		// (shimwire.StartAtBranch), and that head is found here, before any claim is created or
 		// told of the start (startMergedHead): the head the start was written with, else the head
-		// the issue's merge snapshot names now, else the merged pull request's head read from
-		// GitHub. Where none of them gives one, the role's start waits: the owning architect is
-		// told once which head is missing (noStartMergedHead), and the row answers a routine
-		// wait (mergedHeadWait), so no claim is created, no role starts and no task is queued.
-		// The row runs again on its backoff, and the attempt that finds a head starts the role
-		// at the branch with that head.
+		// the issue's start merge names now (record.Issue.NextChangeStart.Head), else the head
+		// GitHub answers for the pull request that start merge names. Where none of them gives one,
+		// the role's start waits: the owning architect is told once which head is missing
+		// (noStartMergedHead), and the row answers a routine wait (mergedHeadWait), so no claim is
+		// created, no role starts and no task is queued. The row runs again on its backoff, and the
+		// attempt that finds a head starts the role at the branch with that head. A start that
+		// carries no start at the branch skips all of this and waits for no head: a start of a next
+		// change whose run merged nothing in the issue's own repository carries none (workflow's
+		// nextChangeStartAt).
 		carriesTask := payload.Task != "" || payload.Awaiting != nil || payload.News
 		var startAt runtime.StartAt
 		if at := payload.StartAt; at != nil && carriesTask {
@@ -4254,9 +4406,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// and a retro's start name no phase, so neither is ever one of these: each look's task, and
 		// the retro's, is delivered, its row id its delivery's, and a delivery with no phase is held
 		// by nothing (supervise's phaseHolds), so the task reaches the role the record names
-		// whatever the issue's phase.
+		// whatever the issue's phase. A newer entry's start of another plan task is delivered too:
+		// it replaces the kept task rather than repeating its work (Delivery.SupersededByPlanTask).
 		held, gave := machine.Claim(), false
-		if (payload.ResumeTask || supervise.FailedOrRetired(state) || releasedHold) && keepsStartTask(held, payload) {
+		if (payload.ResumeTask || supervise.FailedOrRetired(state) || releasedHold) && keepsStartTask(held, task) {
 			r.log.Info("outbox start of a claim that holds its phase's task; not delivered again", "row", row.ID, "issue", issue.Key,
 				"role", payload.Role, "phase", payload.Phase, "held", held.Pending.ID)
 			// Which entry the claim is recorded as given here is the entry of the task it is
@@ -4519,10 +4672,15 @@ func claimToStop(machine *supervise.Machine) (supervise.Claim, bool) {
 // (supervise.Delivery.NewsOnly) the phase's task: a retry of a failed claim that holds only that is
 // given its own task, which takes the news task's place where the retry carries an entry, and so
 // the news with it (supervise's Machine.supersedes), and otherwise waits behind the news task until
-// a turn has taken it.
-func keepsStartTask(held supervise.Claim, payload record.SuperviseRequest) bool {
+// a turn has taken it. A newer entry's start of another plan task in the same run is not held
+// back either (supervise.Delivery.SupersededByPlanTask). StartedBy can already have installed that
+// start through Machine.queue; a pending task with this start's id is its own delivery, not
+// earlier work to keep. It still reaches Handle to send it and settle the start's kept decisions.
+// start is the delivery the outbox already built, the same one it gives StartedBy and Handle.
+func keepsStartTask(held supervise.Claim, start *supervise.RequestDeliver) bool {
 	pending := held.Pending
-	return pending != nil && payload.Phase != "" && pending.StillWorked(payload.Generation, payload.Phase, held.State)
+	return pending != nil && start != nil && start.Phase != "" && pending.ID != start.ID &&
+		pending.StillWorked(start.Generation, start.Phase, held.State) && !pending.SupersededByPlanTask(*start)
 }
 
 // claimsOfIssue is the machine of every claim of issue the daemon supervises, whatever its role
@@ -4995,12 +5153,13 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
 	// starts true.
 	ended, authorized := true, false
 	if err := suspender.SuspendIssue(ctx, row.Issue, value.Tree, func(ctx context.Context) (bool, error) {
-		// A close that a launcher's clean read let through takes the pod that read found clean or
-		// nothing (record.IssueSuspend.PodUID), read under the pod lock: a pod that took its place
-		// is one no read showed clean, so the suspension finishes without acting, and the next
-		// pass decides that pod.
+		// A close takes the pod its check read, or was queued over, or nothing
+		// (record.IssueSuspend.PodUID): the pod a clean read found clean, or the pod a person's
+		// confirmation let go where no path could read it. It is read under the pod lock: a pod
+		// that took its place is one no read showed clean and no person confirmed, so the
+		// suspension finishes without acting, and the next pass decides that pod.
 		if value.PodUID != "" && !r.holdsPod(row.Issue, value.PodUID) {
-			r.log.Info("outbox: the pod the close's launcher read is no longer the issue's pod; the suspension takes nothing",
+			r.log.Info("outbox: the pod the close's check read is no longer the issue's pod; the suspension takes nothing",
 				"issue", row.Issue, "readPod", value.PodUID)
 			ended = false
 			return false, nil
@@ -5102,16 +5261,17 @@ func (r *outbox) podDeleted(ctx context.Context, issue, why string) error {
 // record's first write, so it is logged once, by the attempt whose record lands, and a teardown
 // that gave up on its record logs none.
 //
-// A release whose launcher read the workspace first takes the pod that read found clean or
-// nothing (record.IssueRelease.PodUID), and whether the runtime still holds that pod is read under
-// its pod lock, before the store is. Where the runtime no longer holds it, the store is read
-// without a commit (store.Store.IssueRelease), which cancels a release for two causes only,
+// A release takes the pod it was marked over or nothing (record.IssueRelease.PodUID): the pod its
+// check read and found clean, through a role or the pod's launcher, or the pod a person's
+// confirmation let go where no path could read it. Whether the runtime still holds that pod is
+// read under its pod lock, before the store is. Where the runtime no longer holds it, the store is
+// read without a commit (store.Store.IssueRelease), which cancels a release for two causes only,
 // store.ReleaseCauseOvertaken and store.ReleaseCauseUnauthorized (store.ReleaseCausePaused is the
 // workspace check's alone, IssueReleaseCheck), and the daemon changes one answer of it:
 // store.ReleaseActs for a mark that is neither committed nor recorded (!Committed && !PodTaken)
 // becomes a cancel with store.ReleaseCauseOvertaken, since the pod in the old pod's place is one
-// no read showed clean, and a line says so. Every other answer stands, and a cancel keeps the hold
-// that releaseHold gives its cause:
+// no read showed clean and no person confirmed, and a line says so. Every other answer stands, and
+// a cancel keeps the hold that releaseHold gives its cause:
 //
 //   - store.ReleaseOver, a release whose mark no row holds any more, does nothing and records no
 //     hold;
@@ -5163,7 +5323,7 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 	// it can fail once the pod is gone, and the teardown that runs again then acts and never
 	// cancels.
 	//
-	// Where the runtime no longer holds the pod the launcher read (record.IssueRelease.PodUID),
+	// Where the runtime no longer holds the pod the release was marked over (record.IssueRelease.PodUID),
 	// that read commits nothing, since a committed release cannot be cancelled, and the daemon
 	// changes one answer of it only: store.ReleaseActs for a mark that is neither committed nor
 	// recorded (!Committed && !PodTaken) becomes a cancel with store.ReleaseCauseOvertaken.
@@ -5183,7 +5343,7 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 			return false, err
 		}
 		if gone && inner.Act == store.ReleaseActs && !inner.Committed && !inner.PodTaken {
-			r.log.Info("outbox: the pod the release's launcher read is no longer the issue's pod; the teardown takes nothing and the release is cancelled",
+			r.log.Info("outbox: the pod the release was marked over is no longer the issue's pod; the teardown takes nothing and the release is cancelled",
 				"issue", row.Issue, "readPod", payload.PodUID)
 			inner.Act, inner.Cause = store.ReleaseCancel, store.ReleaseCauseOvertaken
 		}
@@ -5769,13 +5929,22 @@ func (r *outbox) seedGateDocument(ctx context.Context, row record.OutboxRow, pay
 	// whose last_seq is no place in that log, so it stays out of the floor.
 	carried := approval.IssueKey != "" && approval.IssueKey != row.Issue
 	read := intake.ReadApproval(approval, since, readAt, carried)
+	// An approval Dispatch does not record as a person's reads as none: the seed logs it, once for
+	// this read, before it decides anything.
+	shown := approval
+	shown.IssueKey = cmp.Or(approval.IssueKey, row.Issue)
+	intake.LogRefusedApproval(r.log, payload.ArtifactID, shown)
 	verdict := approval.DigestOwed != nil
 	if read.Kind == intake.DispatchArtifactVersion && !verdict && approval.LatestVersion == payload.Version {
 		return nil
 	}
+	// The fact is Dispatch's record of the review the read shows, so it carries that review's kind
+	// and carry as the read gave them (intake.ApprovalRead), which every reader of the fact reads
+	// (intake.DispatchArtifact.OpensGate, Carry, PersonApproval).
 	fact := intake.DispatchArtifact{Key: cmp.Or(approval.IssueKey, row.Issue), ArtifactID: payload.ArtifactID, Kind: read.Kind, Version: read.Version,
 		Reason: read.Reason, Mark: read.Mark, Actor: read.Actor, Latest: approval.LatestVersion, RequestWaitsOnAgent: approval.AskID != "" && approval.WaitingOn == "agent",
-		DigestOwed: read.DigestOwed, Verdict: read.Verdict, VerdictMark: read.VerdictMark, CurrentSHA256: read.CurrentSHA256}
+		DigestOwed: read.DigestOwed, Verdict: read.Verdict, VerdictMark: read.VerdictMark, CurrentSHA256: read.CurrentSHA256,
+		ReviewKind: read.ReviewKind, CarriesVersion: read.CarriesVersion, CarryKnown: read.CarryKnown}
 	found := ""
 	if verdict {
 		// The id names the latest version too: a read of an approval below it carries its version
@@ -5875,35 +6044,63 @@ func basisReview(review dispatch.Review, approval dispatch.Approval) intake.Basi
 // issue, and of the request's close where the document's approval shows it closed (readBasis),
 // and applies the read as a fact of its own (intake.PendingBasisRead), never the gate seed's, so
 // the read reaches the root's step alone and not the ancestor's own gate. It is the one read that
-// opens or ends such a wait: the registration queues it, the boot queues it for every such step,
-// and every event that is a cue for the step queues it (workflow's pendingBasisCue). The workflow
-// judges it by its one verdict (workflow's judgeBasisRead): the person's approval of the version,
-// as the document's latest review of its latest version, opens the step on an ancestor that still
-// meets R1's first condition, and a changes request on that version, a newer version of the
-// document, the request no longer open, which the end names with whoever closed it, or the
-// ancestor's leave ends the wait. The workflow applies the fact only while the step still waits on
-// that request and registration in that generation, so a read of a wait that has opened or ended
-// since changes nothing. The fact's id names the step, the request, the registration it reads for
-// (the seed's RegisteredAt, which record.PendingBasisSeedOf normalized once as it queued the seed)
-// and what the read found (basisReadFound), so the same read again of the same wait is a
+// opens such a wait, and it ends one on what Dispatch shows; an event no session made, of the
+// ancestor's issue, while the copy of Dispatch shows it in retro (workflow's endPendingOnLeave),
+// and a parent's move to awaiting_children (workflow's endsAcceptedBases), end one in the
+// transaction of the act that makes them and queue no seed. The registration queues it, the boot
+// queues it for every such step, every other event that is a cue for the step queues it
+// (workflow's pendingBasisCue), and so does a set-back that finishes without writing under a
+// person's move to an accepted status
+// (finishUnwritten), whose event may never reach the daemon. The workflow judges it by its one
+// verdict (workflow's judgeBasisRead): the person's approval of the version, as the document's
+// latest review of its latest version, opens the step on an ancestor that still meets R1's first
+// condition, and a changes request on that version, a newer version of the document, the request
+// no longer open, which the end names with whoever closed it, or the ancestor's leave ends the
+// wait. The workflow applies the fact only while the step still waits on that request and
+// registration in that generation, so a read of a wait that has opened or ended since changes
+// nothing. The fact's id names the step, the request, the registration it reads for (the seed's
+// RegisteredAt, which record.PendingBasisSeedOf normalized once as it queued the seed) and what the
+// read found (basisReadFound, and the version a carry opens, carryFound, computed once together
+// and read by the id and by each line below), so the same read again of the same wait is a
 // duplicate, while a read of a later registration on the same request or a read that finds
-// anything else, another closer included, is a fact of its own. A failed read, of any of the
-// three, is the row's error, and the row is retried on its backoff (permanentRefusal names no
-// pending-basis seed): no event waits on it.
+// anything else, another closer included, is a fact of its own. A read that finds what an earlier
+// read of the same wait found is that duplicate, which ApplyFact drops before any handler runs, so
+// no workflow line follows it; the seed writes one line of its own for it, naming what it found,
+// since the same silence otherwise hides every seed whose world did not change, a step whose
+// ancestor a status write had just put back among them. The one exception is a read that changed
+// nothing while the ancestor status it read is one the daemon sets back: the workflow leaves that
+// fact unspent (intake.Result.Unspent), so the same read once that set-back is gone is judged
+// again, and the seed writes a line for it too. A failed read, of any of the four, is the row's
+// error, and the row is retried on its backoff (permanentRefusal names no pending-basis seed): no
+// event waits on it.
 func (r *outbox) seedPendingBasis(ctx context.Context, row record.OutboxRow, payload record.PendingBasisSeed) error {
 	if r.dispatch == nil {
 		return errors.New("pending-basis seed executor has no Dispatch client")
 	}
-	read, err := readBasis(ctx, r.dispatch, payload)
+	read, opens, err := readBasis(ctx, r.dispatch, payload, r.log)
 	if err != nil {
 		return err
 	}
 	fact := intake.PendingBasisRead{Issue: row.Issue, Step: payload.Step, Generation: payload.Generation, RegisteredAt: payload.RegisteredAt,
 		ArtifactID: payload.ArtifactID, BasisArtifactID: payload.BasisArtifactID, BasisVersion: payload.BasisVersion, Ask: payload.Ask, Read: read}
+	found := basisReadFound(read) + carryFound(opens, payload.BasisVersion)
 	id := fmt.Sprintf("pending-basis:%s:%d:%s:%s:%d:%s:%d:%s", row.Issue, payload.Generation, payload.Step, payload.Ask, payload.RegisteredAt.UnixMicro(),
-		payload.BasisArtifactID, payload.BasisVersion, basisReadFound(read))
-	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", id, fact, r.handlers...); err != nil {
+		payload.BasisArtifactID, payload.BasisVersion, found)
+	result, err := intake.ApplyFact(ctx, r.pool, "outbox", id, fact, r.handlers...)
+	if err != nil {
 		return fmt.Errorf("apply the pending-basis seed of %s: %w", row.Issue, err)
+	}
+	switch {
+	case result.Duplicate:
+		r.log.Info("outbox pending-basis seed read what an earlier read of the same wait found, so its fact is a duplicate and changes nothing",
+			"row", row.ID, "issue", row.Issue, "step", payload.Step, "ask", payload.Ask, "basis", payload.BasisArtifactID,
+			"basis_version", payload.BasisVersion, "ancestor", read.Approval.IssueKey, "ancestor_status", read.Ancestor.Status,
+			"found", found)
+	case result.Unspent:
+		r.log.Info("outbox pending-basis seed read a status the daemon sets back and changed nothing, so its fact is left unspent and the same read is judged again",
+			"row", row.ID, "issue", row.Issue, "step", payload.Step, "ask", payload.Ask, "basis", payload.BasisArtifactID,
+			"basis_version", payload.BasisVersion, "ancestor", read.Approval.IssueKey, "ancestor_status", read.Ancestor.Status,
+			"found", found)
 	}
 	return nil
 }
@@ -5917,30 +6114,64 @@ func (r *outbox) seedPendingBasis(ctx context.Context, row record.OutboxRow, pay
 // request the third call shows still open is no close Dispatch shows: its approval and its ask
 // were read either side of a reopen that restored it, so that read is an error, and the seed's
 // next run reads all three again.
-func readBasis(ctx context.Context, client dispatch.Client, seed record.PendingBasisSeed) (intake.BasisRead, error) {
+//
+// Only a person's approval, or Dispatch's carry of one, opens the step. An approval the read shows
+// that is no person's (intake.RefusedApproval) is logged with log right after the approval read,
+// before the next read (intake.NotAPersonsApprovalLine), so the line is written whatever follows:
+// a later read that fails, or a fact the workflow drops. Where the approval is a person's standing
+// carry at a version above the basis version that carries a version below it
+// (dispatch.CarryReadsReviews), it reads the document's reviews once (intake.BasisRead.Reviews),
+// for dispatch.CarryOpens to find whether Dispatch carried the same approval onto the basis
+// version. The two reads are two requests, so a review committed between them can stand before
+// the carry: where the list's newest review is not the approval read's carry
+// (dispatch.Approval.Shows), that newest review is logged where it is an approval that is no
+// person's, and the read is an error, so the seed applies nothing and its next run reads again.
+// Otherwise each approval that is no person's which the scan passes over is logged, naming that
+// review. It answers, beside the read, whether the carry opens the step (dispatch.CarryOpens,
+// asked once of the read), for the fact's id (carryFound).
+func readBasis(ctx context.Context, client dispatch.Client, seed record.PendingBasisSeed, log *slog.Logger) (intake.BasisRead, bool, error) {
 	approval, err := client.Approval(ctx, seed.BasisArtifactID)
 	if err != nil {
-		return intake.BasisRead{}, fmt.Errorf("read Dispatch approval %s: %w", seed.BasisArtifactID, err)
+		return intake.BasisRead{}, false, fmt.Errorf("read Dispatch approval %s: %w", seed.BasisArtifactID, err)
+	}
+	intake.LogRefusedApproval(log, seed.BasisArtifactID, approval)
+	var reviews []dispatch.Review
+	if dispatch.CarryReadsReviews(approval, seed.BasisVersion) {
+		if reviews, err = client.Reviews(ctx, seed.BasisArtifactID); err != nil {
+			return intake.BasisRead{}, false, fmt.Errorf("read Dispatch reviews of %s, below its carry to version %d: %w", seed.BasisArtifactID, *approval.Version, err)
+		}
+		if len(reviews) == 0 || !approval.Shows(reviews[0]) {
+			if len(reviews) > 0 {
+				intake.LogRefusedReview(log, approval.IssueKey, seed.BasisArtifactID, reviews[0])
+			}
+			return intake.BasisRead{}, false, fmt.Errorf("Dispatch's reviews of %s moved since its approval read: the newest review is not the carry to version %d that read showed",
+				seed.BasisArtifactID, *approval.Version)
+		}
+	}
+	// A read with no reviews is decided by the approval alone, and its scan passes over nothing.
+	opens, passed := dispatch.CarryOpens(approval, reviews, seed.BasisVersion)
+	for _, review := range passed {
+		intake.LogRefusedReview(log, approval.IssueKey, seed.BasisArtifactID, review)
 	}
 	ancestor, err := client.IssueRow(ctx, approval.IssueKey)
 	if err != nil {
-		return intake.BasisRead{}, fmt.Errorf("read Dispatch issue %s, the ancestor whose document %s is: %w", approval.IssueKey, seed.BasisArtifactID, err)
+		return intake.BasisRead{}, false, fmt.Errorf("read Dispatch issue %s, the ancestor whose document %s is: %w", approval.IssueKey, seed.BasisArtifactID, err)
 	}
-	read := intake.BasisRead{Approval: approval, Ancestor: intake.AncestorRead{Status: ancestor.Status, HandedOver: ancestor.HandedOver}}
+	read := intake.BasisRead{Approval: approval, Ancestor: intake.AncestorRead{Status: ancestor.Status, HandedOver: ancestor.HandedOver}, Reviews: reviews}
 	if !workflow.RequestClosed(approval, seed.BasisVersion, seed.Ask) {
-		return read, nil
+		return read, opens, nil
 	}
 	ask, err := client.Ask(ctx, seed.Ask)
 	if err != nil {
-		return intake.BasisRead{}, fmt.Errorf("read Dispatch ask %s, the approval request of version %d of %s that its approval shows closed: %w",
+		return intake.BasisRead{}, false, fmt.Errorf("read Dispatch ask %s, the approval request of version %d of %s that its approval shows closed: %w",
 			seed.Ask, seed.BasisVersion, seed.BasisArtifactID, err)
 	}
 	if ask.State == "open" {
-		return intake.BasisRead{}, fmt.Errorf("Dispatch shows approval request %s of version %d of %s open, though the document's approval shows it closed",
+		return intake.BasisRead{}, false, fmt.Errorf("Dispatch shows approval request %s of version %d of %s open, though the document's approval shows it closed",
 			seed.Ask, seed.BasisVersion, seed.BasisArtifactID)
 	}
 	read.Closed = &intake.BasisClose{Actor: ask.ClosedBy, State: ask.State}
-	return read, nil
+	return read, opens, nil
 }
 
 // basisReadFound names what read found, for the id of the fact that carries it: the document's
@@ -5961,6 +6192,18 @@ func basisReadFound(read intake.BasisRead) string {
 	}
 	return fmt.Sprintf("%s:%d:%d:%d:%s:%s:%s:%t:%s:%s", approval.State, approval.LatestVersion, version, record.EventMark{Seq: approval.Seq, At: approval.At}.ID(),
 		approval.By.Name(), approval.AskID, read.Ancestor.Status, read.Ancestor.HandedOver, closer, closed) + approval.DigestFound()
+}
+
+// carryFound names, for the id of the fact that carries a read, the version Dispatch's carry of a
+// person's approval opens: `:carry-opens:<version>` where the read's carry opens the step waiting
+// on version (opens, readBasis's dispatch.CarryOpens), and nothing where it does not, so two reads
+// that agree in everything basisReadFound names and decide differently on the carry are two facts,
+// and a read that shows no such carry keeps the id it always had.
+func carryFound(opens bool, version int) string {
+	if opens {
+		return fmt.Sprintf(":carry-opens:%d", version)
+	}
+	return ""
 }
 
 // seedReparent reads, for the row's issue, a root that ran as a tree of its own and that a person
@@ -5988,11 +6231,12 @@ func (r *outbox) seedReparent(ctx context.Context, row record.OutboxRow, payload
 
 // reparentBasisVersion is the version of parent's primary document that R1's path can rest a
 // child root on, 0 where the path is closed: parent carries the legion label, Dispatch shows it
-// not accepted (record.AcceptedStatus), a person's approval of its primary document stands for its
-// latest version (dispatch.Approval.Stands, R5 of dispatch://INFRA-6065), whatever version that
-// person approved, and that latest version marks a requirement block that names an id, as
-// register_gate reads one (dispatchblocks.RequirementIDs). The version is that latest one, the
-// version a basis names (api's registrationBasis).
+// not accepted (record.AcceptedStatus), a person's approval of its primary document
+// (dispatch.Approval.ByPerson) stands for its latest version (dispatch.Approval.Stands), whatever
+// version that person approved, and that latest version marks a requirement block that names an
+// id, as register_gate reads one (dispatchblocks.RequirementIDs). The version is that latest one,
+// the version a basis names (api's registrationBasis). An approval that is no person's closes the
+// path, and is logged (intake.NotAPersonsApprovalLine) before the read answers 0.
 func (r *outbox) reparentBasisVersion(ctx context.Context, parent string) (int, error) {
 	issue, err := r.dispatch.IssueRow(ctx, parent)
 	if err != nil {
@@ -6005,7 +6249,12 @@ func (r *outbox) reparentBasisVersion(ctx context.Context, parent string) (int, 
 	if err != nil {
 		return 0, fmt.Errorf("read Dispatch approval %s, the primary document of %s: %w", issue.PrimaryArtifactID, parent, err)
 	}
-	if !approval.Stands() || !approval.By.Person() {
+	if intake.LogRefusedApproval(r.log, issue.PrimaryArtifactID, approval) {
+		return 0, nil
+	}
+	// An approval that stands is approved, in either mode (dispatch.Approval.Stands), and an
+	// approved one that is no person's returned above, so one that stands here is a person's.
+	if !approval.Stands() {
 		return 0, nil
 	}
 	version := approval.LatestVersion
@@ -6417,7 +6666,7 @@ func podMade(lack runtime.PodLack, slot claim.Agent, role claim.Role) string {
 // (releaseUnownedPod, which takes a pod under an unused hold too) ends the wait, and nothing is
 // told.
 func (r *outbox) podlessWaitNotice(ctx context.Context, issue string, role claim.Role, pod, made string) (*record.ControllerNotice, error) {
-	claims, err := r.supervisor.Claims(ctx)
+	claims, err := r.supervisor.IssueClaims(ctx, issue)
 	if err != nil {
 		return nil, fmt.Errorf("read the claims of %s for the wait of its %s: %w", issue, role, err)
 	}
@@ -6496,24 +6745,34 @@ func podWaitWithNoReleaseWords(issue, pod string, role claim.Role, made string) 
 
 // podWaitDeclinedWords is what the controller is told of role of issue that waits on pod, the
 // issue's pod made as made says (podMade), while the decline on record holds the pod (hold,
-// workflow.NoRoleDiskHold's answer): what the read of the workspace found, or that the last read
-// failed (workflow.IdleHoldUnownedWorkspaceUnread), and what ends the wait. The words are for a
-// wait of an issue whose claims record no process in the pod and none waits on it, so no update
-// round opens, and the idle release, which reads the same decline by the same rule, holds the pod.
-// The controller agent reads it in its session and people read it in its history, so it follows
-// ASD-STE100.
+// workflow.NoRoleDiskHold's answer). For a read that found work, or for a last read that failed
+// (workflow.IdleHoldUnownedWorkspaceUnread), it says what the read found and what ends the wait.
+// For a pod no path can read (workflow.IdleHoldUnownedWorkspaceNoReader), it gives the read's
+// facts and points to the steps that the controller's copy of the notice of that pod gives
+// (record.WorkspaceNoReaderNotice, noReaderControllerSteps) and to the full rules
+// (noReaderRules). The words are for a wait of an issue whose claims record no process in the pod
+// and none waits on it, so no update round opens, and the idle release, which reads the same
+// decline by the same rule, holds the pod. The controller agent reads it in its session and people
+// read it in its history, so it follows ASD-STE100.
 func podWaitDeclinedWords(issue, pod string, role claim.Role, made string, hold workflow.IdleHold) string {
+	if hold == workflow.IdleHoldUnownedWorkspaceNoReader {
+		return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s. "+
+			"No path in the pod can read its workspace, so the daemon cannot show that the workspace holds nothing that no branch or tag on origin holds. "+
+			"No role runs in the pod, so the daemon keeps the pod and opens no update round for it. "+
+			"The workspace-no-reader notice of this pod says what the read found. Follow the steps of that notice. %s",
+			role, issue, pod, issue, made, noReaderRules)
+	}
 	found := "The last read of its workspace that did not fail found work that no branch or tag on origin holds."
 	ends := fmt.Sprintf("The wait ends when a role of %s starts or runs a turn, or when the pod goes. Have a role push that work first.", issue)
+	then := "Then the idle release reads the workspace again before it releases the pod. " +
+		fmt.Sprintf("If no role of %s runs, start one in this pod, for example with `legion claims resume`.", issue)
 	if hold == workflow.IdleHoldUnownedWorkspaceUnread {
 		found = "The last read of its workspace failed."
 		ends = fmt.Sprintf("The wait ends one hour after that read, when a role of %s starts or runs a turn, or when the pod goes.", issue)
 	}
 	return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s. %s "+
-		"No role runs in the pod, so the daemon keeps the pod and opens no update round for it. %s "+
-		"Then the idle release reads the workspace again before it releases the pod. "+
-		"If no role of %s runs, start one in this pod, for example with `legion claims resume`. You are told this once.",
-		role, issue, pod, issue, made, found, ends, issue)
+		"No role runs in the pod, so the daemon keeps the pod and opens no update round for it. %s %s You are told this once.",
+		role, issue, pod, issue, made, found, ends, then)
 }
 
 // enqueueNotice writes one controller notice of issue in a transaction of its own on the pool,
@@ -7030,13 +7289,14 @@ func (r *outbox) createBranch(ctx context.Context, issue record.Issue) error {
 	return ghbranch.Create(ctx, github, repo, workspace.Bookmark(issue.Key), issue.DefaultBranch, r.privateNameRules)
 }
 
-// startBranchAtBase moves the branch of issue's next change to the head of the base its last pull
-// request merged into (ghbranch.Reset), as the implement App, as createBranch writes a branch: from
-// the merged head alone, a missing branch made there, a tip that already holds the base left. The
-// move is GitHub's GraphQL updateRefs, made only while the branch still points at the merged head,
-// so a push that lands after the row's read stays on the branch. A base GitHub no longer has, or
-// one the merge snapshot does not name, is the recorded default branch. A tip that is neither the
-// merged head nor holds the base is left where it stands: its commits are someone's work. The
+// startBranchAtBase moves the branch of issue's next change to the head of the base the merge it
+// starts from merged into (record.BranchFrom, from the issue's start merge, Issue.NextChangeStart)
+// (ghbranch.Reset), as the implement App, as createBranch writes a branch: from the merged head
+// alone, a missing branch made there, a tip that already holds the base left. The move is GitHub's
+// GraphQL updateRefs, made only while the branch still points at the merged head, so a push that
+// lands after the row's read stays on the branch. A base GitHub no longer has, or one the start
+// merge does not name, is the recorded default branch. A tip that is neither the merged head nor
+// holds the base is left where it stands: its commits are someone's work. The
 // owning architect is told so (`next-change-workspace`), and has the base merged forward before the
 // change's work goes on, which the start of the working copy at the branch also says to the role
 // whose task's send runs it, where the branch is behind the base (supervise's startedNote). Only a
@@ -7082,31 +7342,31 @@ func (r *outbox) startBranchAtBase(ctx context.Context, row record.OutboxRow, is
 		issue.Key, result.Base, result.Outcome)
 }
 
-// startMergedHead is the final head the issue's last pull request merged, for a next change's start
-// (supervise), from the first of three places that names one: the head the start was written with
-// (record.StartAt.MergedHead, rule 1); the head the issue's merge snapshot names at this attempt
-// (record.Merge.Head, rule 2), which a merge the record takes after the start was written gives;
-// and the merged pull request's head read from GitHub (mergedHeadFromGitHub, rule 3). When GitHub
-// answers a head, startMergedHead writes it onto the issue's merge snapshot in a transaction of
-// its own (record.Store.FillMergeHead) before answering it, so the record names the head from then
-// on: every later role start of the change reads it from the snapshot without reading GitHub
-// again, and the state's `why` reads `waiting` only while no place has given one (projection's
-// nextChangeStartWaitReason). A failed write returns its error so the row runs again on its
-// backoff, as a failed GitHub read does. It is "" where none of the three places gives a head,
-// and the caller's start then waits (noStartMergedHead, mergedHeadWait).
+// startMergedHead is the final head of the merge a next change's branch starts from, for that
+// change's start (supervise), from the first of three places that names one: the head the start
+// was written with (record.StartAt.MergedHead, rule 1); the head the issue's start merge names at
+// this attempt (record.Issue.NextChangeStart.Head, rule 2), which the start of the change read
+// before its clear; and that pull request's head read from GitHub (mergedHeadFromGitHub, rule 3).
+// When GitHub answers a head, startMergedHead writes it onto the start merge in a transaction of
+// its own (record.Store.FillNextChangeStartHead) before answering it, so the record names the
+// head from then on: every later role start of the change reads it from the record without
+// reading GitHub again, and the state's `why` reads `waiting` only while no place has given one
+// (projection's nextChangeStartWaitReason). A failed write returns its error so the row runs again
+// on its backoff, as a failed GitHub read does. It is "" where none of the three places gives a
+// head, and the caller's start then waits (noStartMergedHead, mergedHeadWait).
 func (r *outbox) startMergedHead(ctx context.Context, issue record.Issue, at record.StartAt) (string, error) {
 	if at.MergedHead != "" {
 		return at.MergedHead, nil
 	}
-	if issue.Merge.Head != "" {
-		return issue.Merge.Head, nil
+	if issue.NextChangeStart.Head != "" {
+		return issue.NextChangeStart.Head, nil
 	}
 	head, err := r.mergedHeadFromGitHub(ctx, issue)
 	if err != nil || head == "" {
 		return head, err
 	}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := r.records.FillMergeHead(ctx, tx, issue.Key, issue.Merge.Number, head)
+		_, err := r.records.FillNextChangeStartHead(ctx, tx, issue.Key, issue.NextChangeStart.Number, head)
 		return err
 	}); err != nil {
 		return "", fmt.Errorf("the start of %s's next change: %w", issue.Key, err)
@@ -7114,39 +7374,56 @@ func (r *outbox) startMergedHead(ctx context.Context, issue record.Issue, at rec
 	return head, nil
 }
 
-// mergedHeadFromGitHub reads the final head the issue's last pull request merged, for a next
-// change's start whose record carries none (supervise, rule 3): the head GitHub answers for the
-// merged pull request the snapshot names (issue.Merge.Number), read as the implement App as the
-// branch move reads (pullRequestOnGitHub). It returns "" with no error where the snapshot names no
-// pull request, and the caller's start then waits (noStartMergedHead, mergedHeadWait).
+// mergedHeadFromGitHub reads the final head of the merge a next change's branch starts from, for
+// that change's start whose record carries none (supervise, rule 3): the head GitHub answers for
+// the pull request the issue's start merge names (record.Issue.NextChangeStart.Number), of the
+// issue's own repository, where the branch stands, read as the implement App as the branch move
+// reads (pullRequestOnGitHub). The merge snapshot can be a linked merge of another repository, so
+// this never reads it. It returns "" with no error where the start merge names no pull request,
+// and the caller's start then waits (noStartMergedHead, mergedHeadWait).
 func (r *outbox) mergedHeadFromGitHub(ctx context.Context, issue record.Issue) (string, error) {
-	if issue.Merge.Number == 0 {
+	number := issue.NextChangeStart.Number
+	if number == 0 {
 		return "", nil
 	}
-	pull, _, err := r.pullRequestOnGitHub(ctx, issue, issue.Merge.Number)
+	pull, _, err := r.pullRequestOnGitHub(ctx, issue, number)
 	if err != nil {
-		return "", fmt.Errorf("read the merged head of %s's pull request #%d for its next change's start: %w", issue.Key, issue.Merge.Number, err)
+		return "", fmt.Errorf("read the merged head of %s's pull request #%d for its next change's start: %w", issue.Key, number, err)
 	}
 	return pull.Head.SHA, nil
 }
 
-// pullRequestOnGitHub reads pull request number of issue's repository from GitHub
-// (GET /pulls/{number}), as the implement App on the repository GitHub holds the record's one
-// under now, as the branch move reads (branchClient, github_reads' readPullRequest), and answers
-// it with that repository. The token's mint and the call are bounded by branchRowTimeout, so a
-// GitHub that never answers holds the caller's lane no longer than a branch row's call, and an
-// outbox with no token manager answers an error rather than a read. The next change's start reads
-// the merged head with it (mergedHeadFromGitHub), and the close read the fields an incomplete
-// merge snapshot lacks (closeRead's completeSnapshotFromGitHub).
+// pullRequestOnGitHub reads pull request number of issue's repository from GitHub, the
+// repository the issue's record names (pullRequestOnGitHubIn): the pull request the issue's start
+// merge names, whose merged head a next change's start reads (mergedHeadFromGitHub), and the pull
+// request a merge snapshot that names no repository names (snapshotPullRequestOnGitHub), whose
+// fields an incomplete snapshot lacks the close read reads (closeRead's
+// completeSnapshotFromGitHub).
 func (r *outbox) pullRequestOnGitHub(ctx context.Context, issue record.Issue, number int) (githubPullRequest, ghrepo.Repository, error) {
+	recorded, err := issue.Repository()
+	if err != nil {
+		return githubPullRequest{}, ghrepo.Repository{}, err
+	}
+	return r.pullRequestOnGitHubIn(ctx, recorded, number)
+}
+
+// pullRequestOnGitHubIn reads pull request number of recorded, a repository the record names,
+// from GitHub (GET /pulls/{number}), as the implement App on the repository GitHub holds recorded
+// under now (repositories.serving), as the branch move reads an issue's own repository
+// (branchClient) and the read of a link a linked pull request's (servedClient, readLink), and
+// answers it with that repository. The token's mint and the call are bounded by branchRowTimeout,
+// so a GitHub that never answers holds the caller's lane no longer than a branch row's call, and
+// an outbox with no token manager answers an error rather than a read.
+func (r *outbox) pullRequestOnGitHubIn(ctx context.Context, recorded ghrepo.Repository, number int) (githubPullRequest, ghrepo.Repository, error) {
 	if r.tokens == nil {
 		return githubPullRequest{}, ghrepo.Repository{}, errors.New("the outbox has no GitHub App token manager")
 	}
 	reading, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()
-	github, repo, err := r.branchClient(reading, issue)
+	repo := r.repositories.serving(recorded)
+	github, err := implementClient(reading, r.tokens, r.githubAPI, repo)
 	if err != nil {
-		return githubPullRequest{}, ghrepo.Repository{}, err
+		return githubPullRequest{}, ghrepo.Repository{}, fmt.Errorf("mint the implement App token for %s: %w", repo, err)
 	}
 	var pull githubPullRequest
 	if err := github.Get(reading, fmt.Sprintf("/pulls/%d", number), &pull); err != nil {
@@ -7156,12 +7433,12 @@ func (r *outbox) pullRequestOnGitHub(ctx context.Context, issue record.Issue, nu
 }
 
 // noStartMergedHead tells the owning architect that the daemon starts no role of issue's next
-// change at branch, because it knows no head the last pull request merged, from the record or from
-// GitHub (supervise): the start the shim's frame would refuse is not sent, and each role's start
-// waits (mergedHeadWait) until a head is recorded on the issue's merge or read from GitHub. It
-// tells once per issue generation (noStartMergedHeadSource), so the starts of the change's several
-// roles, and each attempt of each, tell it once. The branch row tells the architect of the same
-// want in its own words (branchLeftNotice); this names the start.
+// change at branch, because it knows no head of the merge the change's branch starts from, from
+// the record or from GitHub (supervise): the start the shim's frame would refuse is not sent, and
+// each role's start waits (mergedHeadWait) until a head is recorded on the issue's start merge or
+// read from GitHub. It tells once per issue generation (noStartMergedHeadSource), so the starts of
+// the change's several roles, and each attempt of each, tell it once. The branch row tells the
+// architect of the same want in its own words (branchLeftNotice); this names the start.
 func (r *outbox) noStartMergedHead(ctx context.Context, issue record.Issue, payload record.SuperviseRequest, branch string) error {
 	row, err := record.NewOutboxRow(issue.Key, noStartMergedHeadNotice(issue, payload, branch), r.now().UTC())
 	if err != nil {
@@ -7179,14 +7456,15 @@ func (r *outbox) noStartMergedHead(ctx context.Context, issue record.Issue, payl
 	return nil
 }
 
-// mergedHeadWait is the wait of a next change's start that knows no head the issue's last pull
-// request merged (supervise): the row is kept and runs again on its backoff, with no claim created,
-// no role started and no task queued, until an attempt finds a head (startMergedHead). The wait is
-// routine (routineWaiting), since the owning architect is told once which head is missing
-// (noStartMergedHead), and a merge the record takes or GitHub's answer ends it rather than an
-// operator, so its row stays at debug after its first attempt however long it waits.
+// mergedHeadWait is the wait of a next change's start that knows no head of the merge the change's
+// branch starts from (supervise): the row is kept and runs again on its backoff, with no claim
+// created, no role started and no task queued, until an attempt finds a head (startMergedHead).
+// The wait is routine (routineWaiting), since the owning architect is told once which head is
+// missing (noStartMergedHead), and GitHub's answer, which startMergedHead writes onto the issue's
+// start merge, ends it rather than an operator, so its row stays at debug after its first attempt
+// however long it waits.
 func mergedHeadWait(issue record.Issue, payload record.SuperviseRequest, branch string) error {
-	return routineWaiting{err: wait.Errorf("the start of %s's %s at %s for its next change waits for the head its last pull request merged, which neither the record nor GitHub names",
+	return routineWaiting{err: wait.Errorf("the start of %s's %s at %s for its next change waits for the head of the merge the change's branch starts from, which neither the record nor GitHub names",
 		issue.Key, payload.Role, branch)}
 }
 
@@ -7202,24 +7480,25 @@ func noStartMergedHeadKey(issue record.Issue, payload record.SuperviseRequest) s
 }
 
 // noStartMergedHeadNotice is the owning architect's notice that the daemon starts no role of
-// issue's next change at branch, for want of the head the last pull request merged, and that each
-// role's start waits until that head is recorded or read.
+// issue's next change at branch, for want of the head of the merge the change's branch starts
+// from, and that each role's start waits until that head is recorded or read.
 func noStartMergedHeadNotice(issue record.Issue, payload record.SuperviseRequest, branch string) record.Notice {
 	return record.Notice{Kind: "next-change-workspace", Role: claim.RoleArchitect, Phase: payload.Phase,
-		Reason: fmt.Sprintf("Legion starts no role of the next change of %s at %s: it knows no head that the last pull request merged, from the record or from GitHub. Each role's start waits, and runs at %s once that head is recorded on the issue's merge or read from GitHub.", issue.Key, branch, branch)}
+		Reason: fmt.Sprintf("Legion starts no role of the next change of %s at %s: it knows no head of the merge the change's branch starts from, from the record or from GitHub. Each role's start waits, and runs at %s once that head is recorded on the issue or read from GitHub.", issue.Key, branch, branch)}
 }
 
 // branchLeftNotice is the owning architect's notice of a next change's branch left where it
 // stands (startBranchAtBase): where its tip is, why Legion did not move it, and that the task of
 // the next change that starts the working copy at the branch is told to merge the base forward.
-// A merge snapshot that names only its pull request gives no merged head (record.BranchFrom), and
-// then the notice says Legion does not know it rather than print an empty commit.
+// A start merge that names only its pull request gives no merged head (record.BranchFrom,
+// Issue.NextChangeStart), and then the notice says Legion does not know it rather than print an
+// empty commit.
 func branchLeftNotice(issue string, from record.BranchFrom, result ghbranch.Result) record.Notice {
 	branch := workspace.Bookmark(issue)
 	why := fmt.Sprintf("Its tip is not the merged head %s and does not hold the head %s of %s, so Legion did not move it.",
 		from.MergedHead, result.Head, result.Base)
 	if from.MergedHead == "" {
-		why = fmt.Sprintf("Legion does not know the head that the last pull request merged. The tip does not hold the head %s of %s, so Legion did not move it.",
+		why = fmt.Sprintf("Legion does not know the head of the merge the next change's branch starts from. The tip does not hold the head %s of %s, so Legion did not move it.",
 			result.Head, result.Base)
 	}
 	return record.Notice{Kind: "next-change-workspace", Role: claim.RoleArchitect,

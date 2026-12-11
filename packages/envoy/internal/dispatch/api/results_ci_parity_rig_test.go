@@ -308,7 +308,7 @@ func (r ciParityRig) settle(t *testing.T) {
 	t.Helper()
 	waited := make(chan struct{})
 	go func() {
-		r.served.detached.wait()
+		r.served.detached.Wait()
 		close(waited)
 	}()
 	testwait.Receive(t, "the record of the read's comparison, on the server's background work", waited)
