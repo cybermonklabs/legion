@@ -28,7 +28,6 @@ import (
 //     launcher's cleanup removes it;
 //   - GitLocksOf, the launcher's sweep's read, each answer removed as the sweep removes it;
 //   - RemoveStaleGitLocks, workspace-init's removal of the same list;
-//   - removeLocksUnder on a git directory, as the review clone's refresh calls it on its .git;
 //   - RemoveStaleCacheLocks, removeLocksUnder and the removal of objects/pack/tmp_*, as the
 //     repository cache's start calls it.
 //
@@ -83,9 +82,6 @@ func TestEachRemovalFollowsNoLink(t *testing.T) {
 		}},
 		{"RemoveStaleGitLocks, workspace-init's", func(t *testing.T, ws Workspace, _ string) {
 			_ = RemoveStaleGitLocks(ws, time.Now(), func(string) {})
-		}},
-		{"removeLocksUnder on the git directory, the review clone's refresh", func(t *testing.T, _ Workspace, gitDir string) {
-			_ = removeLocksUnder(gitDir, time.Now(), func(string) {}, "a test's sweep")
 		}},
 		{"RemoveStaleCacheLocks, the repository cache's start", func(t *testing.T, _ Workspace, gitDir string) {
 			_ = RemoveStaleCacheLocks(gitDir, time.Now(), func(string) {})

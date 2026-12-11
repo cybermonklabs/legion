@@ -147,7 +147,7 @@ It refuses:
   listener's own `machineId`: the set names that machine's durable consumer and queue group.
 - `listenerMachineId`: the user of one listener alone, which no session shares, granted
   `ListenerHostPermissions(listenerMachineId)`: the listener's own set, the session consumers'
-  calls and the task bucket's reads included, with a plain `notifications.>` subscribe nothing
+  calls included, with a plain `notifications.>` subscribe nothing
   uses any more. Give it that
   listener's `machineId`. Use it where the listener's process is the only one holding the seed,
   so it keeps its sessions' consumers; a host whose sessions connect as the same user takes
@@ -242,14 +242,10 @@ the fresh consumer naming mode and never makes the bucket itself
 the queue group every listener shares, `envoy-roles`, beside the machine's own, since each user
 runs a listener.
 
-`ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions`, and no
-other set, also hold the reads of the task bucket `legion_tasks`: its stream's info, its direct
-and stored-message gets, its watch's consumer create and delete and their flow-control replies.
-No listener of this release reads the bucket: the reads stay for a listener of an earlier release,
-whose task relay read it, since the broker's NATS auth service answers every listener it admits
-with the grant of the broker's own release. They hold no create, update or write of the bucket.
-The bucket is not one of the listener's buckets, so a `machineId`, `dispatchMachineId` or
-`sessionUser` user holds nothing of it. A `daemon: true` user holds nothing of it either.
+The listener, listener-host, webhook-listener, host, Dispatch, session and edge grants hold no
+subject of the task bucket `legion_tasks`.
+The topology service keeps its declared store's provisioning calls
+([Permission sets](../README.md#permission-sets)).
 
 `nkey` is the public key `envoy-infra seed generate` prints, and the seed stays in the secret
 store it wrote (see [NATS seeds](../README.md#nats-seeds)): a host's listener reads it from there
@@ -940,12 +936,12 @@ neither variable for a hub that sets neither input, so such a hub keeps its VM. 
 or removing either input changes the listener's `docker run` command in the cloud-config, so it
 replaces the VM once, with the outage below, and the new VM's listener starts with every sender's
 count full (the docs site's Envoy page, "The sender limit").
-The release that adds the Legion task bucket `legion_tasks` adds the bucket's reads to
-`ListenerPermissions`, and so to `ListenerHostPermissions` and `WebhookListenerHostPermissions`,
-while `HostPermissions`, `DispatchPermissions`, `SessionPermissions` and `DaemonPermissions` gain
-nothing of it; that changes the rendered users of every hub with a `listener` or a
-`listenerMachineId` user: upgrading such a hub to it replaces its VM once, with the outage below,
-and a hub with neither keeps its VM.
+The release that removes the task bucket's reads from `ListenerPermissions` also removes them
+from `ListenerHostPermissions` and `WebhookListenerHostPermissions`.
+This changes the rendered users of every hub with a `listener` or a `listenerMachineId` user.
+Upgrading such a hub replaces its VM once, with the outage below.
+A hub with neither keeps its VM.
+A clustered hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no

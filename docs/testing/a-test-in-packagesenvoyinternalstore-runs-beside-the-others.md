@@ -6,7 +6,8 @@ Subtests that share one fixture run in order, and a `// Sequential:` comment abo
 Nothing checks the marker in this package.
 
 Each test owns what it uses.
-The package's tests share one NATS server per test binary (`testnats.Main` in `TestMain`), and each test that asks takes an account of its own on it, so `TestMain` declares `testnats.Accounts(1024)`: the package runs more test and subtest names than the server's 256 first accounts, and a reload for more accounts holds every client of the server while the parallel tests run.
+The package's tests share one NATS server per test binary (`testnats.Main` in `TestMain`), and each test that asks takes an account of its own on it.
+`testnats.URL` registers each account on the running server without reloading it or holding other tests' clients.
 A test that needs a server of its own starts one (`kvchunktest.SmallPayloadNATS`, `startRoleViewServer`), and no test names a fixed port.
 
 A test that reads log lines reads a logger of its own: it passes `WithLogger` to `Open`, sets `Registry.log` on a registry it builds without `Open`, or gives a watcher it builds `kvwatch.WithLogger` (`ownLogs`, `ownJSONLogs`).
