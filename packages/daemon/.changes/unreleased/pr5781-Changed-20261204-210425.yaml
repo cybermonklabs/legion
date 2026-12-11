@@ -98,9 +98,8 @@ body: |-
     pull-requests).
     The role prompts say that a fix in another repository can be a second pull request of the same
     issue, linked on it, and that the work of an issue ends when no pull request of the issue is
-    open. Before a rollback, run the ways back of migrations 20261206031656 and 20261204192929,
-    newest first (docs/rollbacks/20261206031656_next_change_follows_repo.md and
-    docs/rollbacks/20261204192929_pull_requests_by_repository_and_number.md).
+    open. Before a rollback, run each migration's way back from the last paragraph of its header,
+    in the order "The ways back a rollback runs" in docs/kubernetes.md prints.
 time: 2026-12-04T21:04:25Z
 custom:
     Issue: pr5781

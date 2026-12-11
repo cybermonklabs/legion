@@ -1,7 +1,6 @@
 package mergewindow_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -847,7 +846,7 @@ func TestEvaluatorPostOrderTriesAFailingMintOncePerBackoff(t *testing.T) {
 				want = 0
 			}
 			requireAttempts("five passes a second apart inside the first backoff", want)
-			// The first backoff is five seconds, and the second ten (passBackoff).
+			// The first backoff is five seconds, and the second ten (passRetryAfter).
 			h.Clock.Set(start.Add(5 * time.Second))
 			h.Pass()
 			requireAttempts("the pass at the retry time", 2*want)
@@ -1534,7 +1533,7 @@ func TestEvaluatorPostOrderHoldsAMintForTheWaitGitHubNames(t *testing.T) {
 func TestATokenThatCannotWriteChecksPostsNothing(t *testing.T) {
 	t.Parallel()
 	x := newPair(t)
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	x.h.Evaluator.Log = slog.New(slog.NewJSONHandler(&logged, nil))
 	x.h.GitHub.SetChecksPermission("read")
 	x.h.Approve(2, x.q)
