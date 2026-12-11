@@ -46,6 +46,7 @@ import {
   closeAccount,
   dispatchAnswered,
   refusalWithCode,
+  searchNotRun,
   unsettledWithAccount,
   withAccount,
   writeMayHaveLanded,
@@ -583,16 +584,20 @@ export async function searchCommand(
   // The schema holds the vocabulary (`SEARCH_KINDS`), and Dispatch refuses a kind outside it,
   // so the values are passed on as they were written rather than checked twice.
   const kind = optionalStringArray(args, "kind") as SearchResultKind[] | undefined;
-  const search = await client.search(
-    query,
-    {
-      ...(project === undefined ? {} : { project }),
-      ...(limit === undefined ? {} : { limit }),
-      ...(offset === undefined ? {} : { offset }),
-      ...(kind === undefined ? {} : { kind }),
-    },
-    reading.cut
-  );
+  const search = await client
+    .search(
+      query,
+      {
+        ...(project === undefined ? {} : { project }),
+        ...(limit === undefined ? {} : { limit }),
+        ...(offset === undefined ? {} : { offset }),
+        ...(kind === undefined ? {} : { kind }),
+      },
+      reading.cut
+    )
+    .catch((error: unknown) => {
+      throw searchNotRun(error);
+    });
   return searchAnswer(search, query, offset, linkBase, reading.cut?.asOf);
 }
 

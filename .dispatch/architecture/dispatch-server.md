@@ -13,4 +13,5 @@ The boot log reports the container and Go limits when set from the container, or
 `DISPATCH_MEMORY_TRACE` names a file that receives memory samples every 50 ms (`memory_trace.go`).
 Samples include Go runtime memory classes, process resident memory and the container's `memory.current`.
 With the setting unset, the server samples nothing and writes no trace file.
-`packages/envoy/cmd/dispatch/README.md` describes the settings and sample fields.
+`packages/envoy/cmd/dispatch/settings_local.go` describes the trace setting for the generated configuration reference.
+`packages/envoy/cmd/dispatch/doc.go` documents startup, the sample fields and their interpretation.

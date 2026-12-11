@@ -76,6 +76,23 @@ var repackPause func()
 // each enterBase just before it moves the base to base (moveBase), where it holds no lock.
 var baseMovePause func(base string)
 
+// remergePause is nil in production. A test sets it (export_test.go's PauseRemerge) to stop each
+// re-merge of a forward-merge answer, of the merge commit merge, just before its git merge-tree
+// (forwardMergeOnly), where it holds the store's read lock and the merge's flight in the re-merge
+// memo.
+var remergePause func(merge string)
+
+// gitWaitDelay bounds how long a git command takes to return once its context has ended, which
+// kills git, or once git has exited on its own (exec.Cmd.WaitDelay). A process git started, such
+// as the fetch of a lazy promisor blob read and that fetch's upload-pack, can live on holding
+// git's output pipes, and execute would otherwise wait for it to exit while its caller holds the
+// store's read lock, which keeps a base move and a maintenance pass's third stage, and then every
+// question, waiting. Once the delay has run, os/exec closes those pipes, whether or not that
+// process still runs, and execute returns what it read; a git that had exited with success then
+// answers an error that wraps exec.ErrWaitDelay, since its output may be cut short. A serial test
+// shortens it through export_test.go's SetGitWaitDelay.
+var gitWaitDelay = 10 * time.Second
+
 // fetchedRefs holds a ref for each commit the clone fetched, refs/fetched/<stamp>/<sha>, where
 // <stamp> is the fetch's time in nanoseconds since 1970, in 20 digits. git's fetch offers the
 // server the commits its refs reach, so with them a fetch transfers only what the clone lacks;
@@ -936,7 +953,9 @@ func (r *repository) judgeUnchanged(ctx context.Context, token, base string, q Q
 // Re-merges can fetch blobs under token and write loose objects, which the next comparison's
 // base move sets aside (moveBase). The range reads only the requested base, not r's recorded
 // base, and the re-merge memo keeps only a boolean by merge SHA. Moving the recorded base
-// invalidates neither, so forwardAll need not enterBase.
+// invalidates neither, so forwardAll need not enterBase. The memo keeps a verdict only from a
+// re-merge that git finished: one whose ctx ended answers ctx's error (execute), which the memo
+// does not keep, so the next request re-merges that merge again.
 func (r *repository) forwardMergeOnly(ctx context.Context, token, base string, pair ForwardMergePair) (bool, []string, error) {
 	defer r.worked(ctx)
 	r.objects.RLock()
@@ -993,6 +1012,9 @@ func (r *repository) forwardMergeOnly(ctx context.Context, token, base string, p
 		conflicted, err := r.conflictMerges.get(ctx, commit[0], func() (bool, error) {
 			if len(commit) > 4 {
 				return true, nil
+			}
+			if pause := remergePause; pause != nil {
+				pause(commit[0])
 			}
 			out, err := g.run(ctx, nil, "merge-tree", "--write-tree", "--", commit[2], commit[3])
 			if exitOne(err) {
@@ -1295,6 +1317,11 @@ func discardPackFile(path, trash string) error {
 // (a GIT_DIR, a HOME, a locale, a proxy) changes what git reads, runs or prints, and Dispatch reads
 // its environment only through cmd/dispatch's settings table (internal/textcheck). git finds its
 // own helpers through its exec path. Remote calls name their origin without storing it.
+// A git whose ctx ends is killed, and execute then answers ctx.Err() whatever git's exit was, so
+// no caller reads a killed git's exit status as git's answer (exitOne). It returns within
+// gitWaitDelay of that end, or of git's own exit, even where a process git started still holds
+// git's output open; a git that exited with success then answers an error that wraps
+// exec.ErrWaitDelay (gitWaitDelay).
 func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, args ...string) ([]byte, error) {
 	config := []string{"-c", "core.hooksPath=/dev/null", "-c", "merge.renormalize=false", "-c", "core.fsmonitor=false", "-c", "protocol.allow=never", "-c", "credential.helper=", "-c", "core.attributesFile=/dev/null", "-c", "gc.auto=0", "-c", "maintenance.auto=false"}
 	if withRemote {
@@ -1305,6 +1332,7 @@ func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, 
 	}
 	cmd := exec.CommandContext(ctx, "git", append(config, args...)...)
 	cmd.Dir = g.dir
+	cmd.WaitDelay = gitWaitDelay
 	env := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "HOME=" + g.repo.home, "XDG_CONFIG_HOME=" + g.repo.home, "GIT_TERMINAL_PROMPT=0", "GIT_ATTR_NOSYSTEM=1", "LC_ALL=C", "GIT_AUTHOR_NAME=CI test", "GIT_AUTHOR_EMAIL=ci-test@example.com", "GIT_COMMITTER_NAME=CI test", "GIT_COMMITTER_EMAIL=ci-test@example.com", "GIT_AUTHOR_DATE=2000-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2000-01-01T00:00:00Z"}
 	if g.shared {
 		env = append(env, "GIT_OBJECT_DIRECTORY="+filepath.Join(g.repo.dir, "objects"))

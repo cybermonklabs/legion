@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -247,12 +248,17 @@ func deliveryErrorText(err error) string {
 const listenerTakeoverWindow = 12 * time.Second
 
 // takeoverFirstBackoff is the wait before a sender's first retry; each later wait doubles it,
-// up to takeoverMaxBackoff, so a short blip costs a quarter second and a full take-over a try
-// every two seconds.
+// up to takeoverMaxBackoff (takeoverBackoff), so a short blip costs a quarter second and a full
+// take-over a try every two seconds.
 const (
 	takeoverFirstBackoff = 250 * time.Millisecond
 	takeoverMaxBackoff   = 2 * time.Second
 )
+
+// takeoverBackoff is the schedule of a sender's waits between its tries at a listener being
+// replaced, read by the wait it last used (Next): takeoverFirstBackoff doubling up to
+// takeoverMaxBackoff.
+var takeoverBackoff = retry.Backoff{Base: takeoverFirstBackoff, Cap: takeoverMaxBackoff}
 
 // retryableDeliveryFailure reports whether a failure a try recorded is one a later try can
 // outlast: a listener take-over's or outage's - the listener unreachable
@@ -309,7 +315,7 @@ func (s *server) newTakeoverRetry() takeoverRetry {
 	return takeoverRetry{
 		clock:   s.clock(),
 		first:   s.clock().Now(),
-		backoff: takeoverFirstBackoff,
+		backoff: takeoverBackoff.Next(0),
 		window:  cmp.Or(s.deps.ListenerTakeoverWindow, listenerTakeoverWindow),
 	}
 }
@@ -397,7 +403,7 @@ func (r *takeoverRetry) again(ctx context.Context, failure string) bool {
 	if r.clock.Sleep(ctx, r.backoff) != nil {
 		return false
 	}
-	r.backoff = min(2*r.backoff, takeoverMaxBackoff)
+	r.backoff = takeoverBackoff.Next(r.backoff)
 	return true
 }
 
@@ -587,7 +593,7 @@ func (s *server) finishCutSettle(ctx context.Context, err error, finish func(con
 		return
 	}
 	finishing := store.ForConcurrentWorker(detachedFrom(ctx))
-	s.detached.goDetached(func() {
+	s.detached.Go(func() {
 		if err := finish(finishing); err != nil {
 			slog.Error("dispatch: finish the settle of a delivery attempt a bound of the server's ended",
 				append(attempt, "error", err)...)

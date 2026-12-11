@@ -39,10 +39,15 @@
  * holding a line feed on a line no hard break node opens, after text, after a soft line break and
  * after a line feed in text, which each writer must write as it is.
  *
- * Then a heading of level 1, one of level 2 and one of level 3 in a quote, and a table cell, each
- * holding the text `x`, a hard break and `<div>` or HTML whose second line is `- y`: there neither
- * writer judges the line the break opens or a later line of the HTML, and each must write exactly
- * the markdown of its row, the HTML as it is.
+ * Then a heading of level 1 and one of level 2, each holding the text `x`, a hard break and
+ * `<div>`, `<meta\ta="b">` or HTML whose second line is `- y`: remark writes such a heading setext,
+ * its lines as a paragraph's, so both writers judge the line the break opens and each later line of
+ * the HTML as in a paragraph. Each must write exactly the markdown of its row, and the headless
+ * engine must read that and Go's writing back as the tree, the HTML's later line with its one space.
+ * Then a heading of level 3 at the top level and in a quote, and a table cell, each holding the
+ * text `x`, a hard break and `<div>` or HTML whose second line is `- y`: there neither writer
+ * judges the line the break opens or a later line of the HTML, and each must write exactly the
+ * markdown of its row, the HTML as it is.
  *
  * The last tests hold both writers to Go's writing of every row of the grid Go's test of the rule
  * writes (`TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine`, in
@@ -506,20 +511,93 @@ for (const [name, content, written] of offBreakRows) {
   }
 }
 
+/**
+ * Each row: the level of a heading holding the text `x`, a hard break and inline HTML, the HTML,
+ * what both writers write, the HTML the headless engine reads that back with, and what Go writes.
+ * remark writes a heading of level 1 or 2 holding a break setext, its lines as a paragraph's, so
+ * both writers judge the line the break opens and each later line of the HTML as in a paragraph
+ * (`htmlOnBreakLines` in src/hard-break-before-html.ts): the break is a backslash and a line
+ * ending; `<div>`, on which both readers open a block of HTML at the start of a line, goes four
+ * columns in, and so does `<meta\ta="b">`, on which goldmark opens one where nothing follows the
+ * tag on its line, as the underline on the next line does not; and the second line of HTML whose
+ * second line, `- y`, opens a list at a line's start goes four columns in, the line after it bare.
+ * remark's underline is as long as the heading's last line, Go's `===` or `---`. The engine reads
+ * both writings back as the tree, the span's second line with the one space it keeps of the four.
+ * `TestBothWritersKeepAHardBreakBeforeInlineHTMLInASetextHeadingAsInAParagraph` in
+ * packages/envoy/internal/dispatch/pmdoc pins the same bytes and has Go's reader read both back.
+ */
+const setextRows: readonly (readonly [
+  level: 1 | 2,
+  html: string,
+  written: string,
+  read: string,
+  goWritten: string,
+])[] = [
+  [1, "<div>", "x\\\n    <div>\n=========\n", "<div>", "x\\\n    <div>\n===\n"],
+  [
+    1,
+    '<span a="\n- y\n">',
+    'x\\\n<span a="\n    - y\n">\n==\n',
+    '<span a="\n - y\n">',
+    'x\\\n<span a="\n    - y\n">\n===\n',
+  ],
+  [
+    1,
+    '<meta\ta="b">',
+    'x\\\n    <meta\ta="b">\n================\n',
+    '<meta\ta="b">',
+    'x\\\n    <meta\ta="b">\n===\n',
+  ],
+  [2, "<div>", "x\\\n    <div>\n---------\n", "<div>", "x\\\n    <div>\n---\n"],
+  [
+    2,
+    '<span a="\n- y\n">',
+    'x\\\n<span a="\n    - y\n">\n--\n',
+    '<span a="\n - y\n">',
+    'x\\\n<span a="\n    - y\n">\n---\n',
+  ],
+  [
+    2,
+    '<meta\ta="b">',
+    'x\\\n    <meta\ta="b">\n----------------\n',
+    '<meta\ta="b">',
+    'x\\\n    <meta\ta="b">\n---\n',
+  ],
+];
+
+for (const [level, html, written, read, goWritten] of setextRows) {
+  test(`both writers keep a hard break before ${JSON.stringify(html)} in a heading of level ${level} as in a paragraph`, async () => {
+    const engine = await createHeadlessProof();
+    const heading = (value: string): DocumentJSON => ({
+      type: "doc",
+      content: [
+        { type: "heading", attrs: { level }, content: [textNode("x"), breakNode, htmlNode(value)] },
+      ],
+    });
+    expect(await bothWritings(engine, heading(html))).toEqual([written, written]);
+    const wanted = withoutBlockIds(
+      documentFromJSON(engine.schema, heading(read)).toJSON() as DocumentJSON
+    );
+    for (const markdown of [written, goWritten]) {
+      expect(withoutBlockIds(engine.parseMarkdown(markdown).toJSON() as DocumentJSON)).toEqual(
+        wanted
+      );
+    }
+  });
+}
+
 /** The HTML values of the rows below: `<div>`, on which both readers open a block of HTML at the
  *  start of a line, and HTML whose second line, `- y`, opens a list there. */
 const blockHtml = ["<div>", '<span a="\n- y\n">'] as const;
 
 /**
- * Each row: a heading or a table cell, the block holding the text `x`, a hard break and inline HTML
- * (`blockHtml`), and what both writers write for each HTML value. Neither writer judges the line
- * the break opens there or a later line of the HTML (`htmlOnBreakLines` in
- * src/hard-break-before-html.ts), so the break and the HTML are written as the defaults write them,
- * the HTML as it is. A heading of level 1 or 2 holding a break is written setext, where
- * `containerPhrasing` writes a space for the line ending the break writes before the HTML. A
- * heading of level 3 is written ATX, and a table cell as a cell, where the break is a space; the
- * heading stands in a quote, whose marker opens each later line of the HTML.
- * `TestInlineHTMLAfterAHardBreakInAHeadingOrATableCellIsWrittenAsItIs` in
+ * Each row: a heading of level 3 or a table cell, the block holding the text `x`, a hard break and
+ * inline HTML (`blockHtml`), and what both writers write for each HTML value. Neither writer
+ * judges the line the break opens there or a later line of the HTML (`htmlOnBreakLines` in
+ * src/hard-break-before-html.ts), so the break and the HTML are written as the defaults write
+ * them, the HTML as it is. A heading of level 3 is written ATX, on one line, and a table cell as a
+ * cell, where the break is a space; in a quote, the quote's marker opens each later line of the
+ * HTML. `TestInlineHTMLAfterAHardBreakInAnATXHeadingOrATableCellIsWrittenAsItIs` in
  * packages/envoy/internal/dispatch/pmdoc holds Go's writer to the same rule.
  */
 const blockRows: readonly (readonly [
@@ -528,14 +606,9 @@ const blockRows: readonly (readonly [
   written: readonly [div: string, span: string],
 ])[] = [
   [
-    "a heading of level 1",
-    (content) => ({ type: "heading", attrs: { level: 1 }, content }),
-    ["x\\ <div>\n========\n", 'x\\ <span a="\n- y\n">\n==\n'],
-  ],
-  [
-    "a heading of level 2",
-    (content) => ({ type: "heading", attrs: { level: 2 }, content }),
-    ["x\\ <div>\n--------\n", 'x\\ <span a="\n- y\n">\n--\n'],
+    "a heading of level 3",
+    (content) => ({ type: "heading", attrs: { level: 3 }, content }),
+    ["### x <div>\n", '### x <span a="\n- y\n">\n'],
   ],
   [
     "a heading of level 3 in a quote",
