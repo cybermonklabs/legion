@@ -21,13 +21,13 @@ func TestATakeoverRecordThatNothingMovesIsWrittenOncePerRefresh(t *testing.T) {
 	t.Parallel()
 	rig := newCrashRig(t)
 	const a, b, role = "ses_rw_a", "ses_rw_b", "rw"
-	rig.gone(a)
-	rig.claim(rig.away, a, role)
-	first := rig.sendTo(a, role, 1, "before the takeover")
-	next := rig.relayed(b, answerDone)
-	rig.claim(rig.mux, b, role)
+	rig.gone(t, a)
+	rig.claim(t, rig.away, a, role)
+	first := rig.sendTo(t, a, role, 1, "before the takeover")
+	next := rig.relayed(t, b, answerDone)
+	rig.claim(t, rig.mux, b, role)
 	crashAwaitEvents(t, next, first, nil, "the new holder, from the claim's own pass")
-	rig.idle(rig.cfg(), role)
+	rig.idle(t, rig.cfg(), role)
 	records, err := rig.harness.client.TakeoverRecords(rig.ctx, role)
 	if err != nil || len(records) != 1 {
 		t.Fatalf("the takeover records of %s: %d, %v; want one", role, len(records), err)
@@ -55,7 +55,7 @@ func TestATakeoverRecordThatNothingMovesIsWrittenOncePerRefresh(t *testing.T) {
 	// refresh.
 	t.Run("control: a pass that copies writes the record at once", func(t *testing.T) {
 		before, at := writes.Load(), latest.Record.Next
-		rig.lateForward(a, role, "stored after the record's last write")
+		rig.lateForward(t, a, role, "stored after the record's last write")
 		pass(t, listeners[0])
 		if got := writes.Load() - before; got != 1 {
 			t.Fatalf("the pass that copied wrote the record %d times; want 1", got)

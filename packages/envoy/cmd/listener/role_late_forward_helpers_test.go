@@ -138,7 +138,7 @@ type lateWithdrawal struct {
 // forward's one withdrawal mark.
 func withdrawLateForwardTo(t *testing.T, rig *crashRig, a, b, role, message string) lateWithdrawal {
 	t.Helper()
-	rig.gone(a)
+	rig.gone(t, a)
 	if recorder := rig.claimThrough(rig.away, a, role, lateForwardProcess); recorder.Code != http.StatusOK {
 		t.Fatalf("%s claims %s: status %d %s; want 200", a, role, recorder.Code, recorder.Body.String())
 	}
@@ -150,11 +150,11 @@ func withdrawLateForwardTo(t *testing.T, rig *crashRig, a, b, role, message stri
 	if b == "" {
 		releaseRoleThrough(t, rig.away, rig.harness.registry, a, role, lateForwardProcess)
 	} else {
-		rig.claim(rig.mux, b, role)
+		rig.claim(t, rig.mux, b, role)
 	}
 	// The claim's own handover reads a's subject; once it has ended, nothing copies the forward
 	// before its withdrawal mark lands, so the mark lands first in every row.
-	rig.idle(rig.cfg(), role)
+	rig.idle(t, rig.cfg(), role)
 	rig.clock.advance(56 * time.Minute)
 	release()
 	first := testwait.Receive(t, "the held publish's answer once its forward was released", answered)
@@ -192,13 +192,13 @@ func withdrawalMarks(t *testing.T, rig *crashRig, role, eventID string) int {
 func comeBack(t *testing.T, rig *crashRig, a, role, message string, seq uint64, claim bool) *sessionStandIn {
 	t.Helper()
 	back := startSessionStandIn(t, rig.url, a, answerDone)
-	rig.register(rig.mux, a, "epoch-2")
+	rig.register(t, rig.mux, a, "epoch-2")
 	awaitAcked(t, rig.consumers, a, seq)
 	if got := framesOf(crashDrain(back, time.Second), message); len(got) != 0 {
 		t.Fatalf("%s received the forward %d times from its own subject, want none: the row loses nothing to retry for", a, len(got))
 	}
 	if claim {
-		rig.claim(rig.mux, a, role)
+		rig.claim(t, rig.mux, a, role)
 	}
 	return back
 }

@@ -30,7 +30,7 @@ func TestARetryWhoseWithdrawalCannotBeReadIsAnsweredAnError(t *testing.T) {
 	rig, _ := newLateForwardRig(t)
 	const a, b, role = "ses_lateretry_unreadable_a", "ses_lateretry_unreadable_b", "lateretry-unreadable"
 	const message = "a withdrawn forward whose mark cannot be read"
-	toB := rig.relayed(b, answerDone)
+	toB := rig.relayed(t, b, answerDone)
 	withdrawn := withdrawLateForwardTo(t, rig, a, b, role, message)
 	back := comeBack(t, rig, a, role, message, withdrawn.seq, true)
 
@@ -98,7 +98,7 @@ func TestARetryWhoseHolderMovesBeforeItsForwardPastAWithdrawnFrameReachesTheNewH
 	rig, _ := newLateForwardRig(t)
 	const a, b, role = "ses_lateretry_moved_a", "ses_lateretry_moved_b", "lateretry-moved"
 	const message = "a withdrawn forward whose role moves under its retry"
-	toB := rig.relayed(b, answerDone)
+	toB := rig.relayed(t, b, answerDone)
 	withdrawn := withdrawLateForwardTo(t, rig, a, b, role, message)
 	back := comeBack(t, rig, a, role, message, withdrawn.seq, true)
 
@@ -116,8 +116,8 @@ func TestARetryWhoseHolderMovesBeforeItsForwardPastAWithdrawnFrameReachesTheNewH
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", withdrawn.body) }()
 	testwait.Receive(t, "the retry's read of the withdrawn frame's mark", reading)
-	rig.claim(rig.mux, b, role)
-	rig.idle(rig.cfg(), role)
+	rig.claim(t, rig.mux, b, role)
+	rig.idle(t, rig.cfg(), role)
 	close(resume)
 
 	answer := requireAnswered(t, "the retry", testwait.Receive(t, "the retry's answer", answered), b)
@@ -147,9 +147,9 @@ func TestARetryDuringItsFramesWithdrawalIsAnsweredBeforeTheMarkLands(t *testing.
 	rig, _ := newLateForwardRig(t)
 	const a, b, role = "ses_lateretry_window_a", "ses_lateretry_window_b", "lateretry-window"
 	const message = "a retry inside its frame's withdrawal"
-	toB := rig.relayed(b, answerDone)
-	rig.gone(a)
-	rig.claim(rig.away, a, role)
+	toB := rig.relayed(t, b, answerDone)
+	rig.gone(t, a)
+	rig.claim(t, rig.away, a, role)
 	body := keyedRoleMessage(t, role, crashSender, message)
 	marking, mark := make(chan struct{}), make(chan struct{})
 	var once, landed sync.Once
@@ -168,25 +168,25 @@ func TestARetryDuringItsFramesWithdrawalIsAnsweredBeforeTheMarkLands(t *testing.
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
 	testwait.Receive(t, "the publish's forward to "+a+" passing its fence and waiting", held)
-	rig.claim(rig.mux, b, role)
-	rig.idle(rig.cfg(), role)
+	rig.claim(t, rig.mux, b, role)
+	rig.idle(t, rig.cfg(), role)
 	rig.clock.advance(56 * time.Minute)
 	release()
 	testwait.Receive(t, "the withdrawal reading B's claim and waiting before its mark", marking)
-	rig.claim(rig.away, a, role)
-	rig.idle(rig.cfg(), role)
+	rig.claim(t, rig.away, a, role)
+	rig.idle(t, rig.cfg(), role)
 	retry := rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body)
 	t.Logf("the retry inside the withdrawal answered %d %s", retry.Code, retry.Body.String())
-	rig.idle(rig.cfg(), role)
+	rig.idle(t, rig.cfg(), role)
 	land()
 	first := testwait.Receive(t, "the first publish's answer once its mark was published", answered)
 	t.Logf("the first publish answered %d %s", first.Code, first.Body.String())
 	frame := firstFrameOf(t, rig, a, message)
 
-	rig.claim(rig.mux, b, role)
-	rig.idle(rig.cfg(), role)
+	rig.claim(t, rig.mux, b, role)
+	rig.idle(t, rig.cfg(), role)
 	back := comeBack(t, rig, a, role, message, frame.seq, false)
-	rig.idle(rig.cfg(), role)
+	rig.idle(t, rig.cfg(), role)
 	gotB := framesOf(crashDrain(toB, 3*time.Second), message)
 	gotA := framesOf(crashDrain(back, time.Second), message)
 	if (retry.Code == http.StatusOK || first.Code == http.StatusOK) && len(gotA)+len(gotB) == 0 {

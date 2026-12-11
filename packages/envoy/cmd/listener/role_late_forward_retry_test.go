@@ -92,7 +92,7 @@ func TestARetryOfAWithdrawnLateForwardReachesTheRolesHolderOnce(t *testing.T) {
 			var toB *sessionStandIn
 			holderB := ""
 			if !row.noHolder {
-				toB = rig.relayed(b, answerDone)
+				toB = rig.relayed(t, b, answerDone)
 				holderB = b
 			}
 			withdrawn := withdrawLateForwardTo(t, rig, a, holderB, role, message)
@@ -133,7 +133,7 @@ func TestARetryOfAWithdrawnLateForwardReachesTheRolesHolderOnce(t *testing.T) {
 			if got := pastForwards(t, rig, agent); got != past {
 				t.Fatalf("%s's subject holds %d forwards past a withdrawn frame after the second retry, %d before it: the id past the withdrawn frame differs between listeners", a, got, past)
 			}
-			rig.idle(*third.delivery, role)
+			rig.idle(t, *third.delivery, role)
 			extra := framesOf(crashDrain(toHolder, 2*time.Second), message)
 			t.Logf("after the second retry %s received the message %d more times", a, len(extra))
 			if len(extra) > 1 || (len(extra) == 1 && extra[0].item.EventID != answer.EventID) {
@@ -152,16 +152,16 @@ func TestAForwardPastAWithdrawnFrameKeepsTheFramesEventID(t *testing.T) {
 	rig, _ := newLateForwardRig(t)
 	const a, b, role = "ses_lateretry_unread_a", "ses_lateretry_unread_b", "lateretry-unread"
 	const message = "a withdrawn forward its holder still holds unread"
-	rig.relayed(b, answerDone)
+	rig.relayed(t, b, answerDone)
 	withdrawn := withdrawLateForwardTo(t, rig, a, b, role, message)
-	rig.claim(rig.away, a, role)
+	rig.claim(t, rig.away, a, role)
 
 	answer := requireAnswered(t, "the retry", rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", withdrawn.body), a)
 	if answer.EventID != withdrawn.eventID {
 		t.Fatalf("the retry's 200 names event %s, want the withdrawn forward's, %s", answer.EventID, withdrawn.eventID)
 	}
 	back := startSessionStandIn(t, rig.url, a, answerDone)
-	rig.register(rig.mux, a, "epoch-2")
+	rig.register(t, rig.mux, a, "epoch-2")
 	got := framesOf(crashAwaitEvents(t, back, []string{withdrawn.eventID}, nil, a+", from its own consumer"), message)
 	got = append(got, framesOf(crashDrain(back, 3*time.Second), message)...)
 	t.Logf("%s was sent the message %d times", a, len(got))
@@ -183,21 +183,21 @@ func TestARetryOfALateForwardATakeoverCopiedFirstForwardsNothingMore(t *testing.
 	rig, listenerURL := newLateForwardRig(t)
 	const a, b, role = "ses_lateretry_copied_a", "ses_lateretry_copied_b", "lateretry-copied"
 	const message = "a late forward a takeover copied first"
-	toB := rig.relayed(b, answerDone)
-	rig.gone(a)
-	rig.claim(rig.away, a, role)
+	toB := rig.relayed(t, b, answerDone)
+	rig.gone(t, a)
+	rig.claim(t, rig.away, a, role)
 	body := keyedRoleMessage(t, role, crashSender, message)
 	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{beforeWithdraw: func(r string, _ uint64) {
 		if r == role {
-			rig.sweep(rig.cfg(), role)
+			rig.sweep(t, rig.cfg(), role)
 		}
 	}})
 	held, release := rig.holdForward(message)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
 	testwait.Receive(t, "the publish's forward to "+a+" passing its fence and waiting", held)
-	rig.claim(rig.mux, b, role)
-	rig.idle(rig.cfg(), role)
+	rig.claim(t, rig.mux, b, role)
+	rig.idle(t, rig.cfg(), role)
 	rig.clock.advance(56 * time.Minute)
 	release()
 	first := requireAnswered(t, "the held publish, whose forward a takeover copied first",
@@ -234,7 +234,7 @@ func TestARetryForwardsPastEachWithdrawnFrameOfItsChain(t *testing.T) {
 	rig, listenerURL := newLateForwardRig(t)
 	const a, b, role = "ses_lateretry_chain_a", "ses_lateretry_chain_b", "lateretry-chain"
 	const message = "a message whose forward past its withdrawn frame is withdrawn too"
-	rig.relayed(b, answerDone)
+	rig.relayed(t, b, answerDone)
 	withdrawn := withdrawLateForwardTo(t, rig, a, b, role, message)
 	back := comeBack(t, rig, a, role, message, withdrawn.seq, true)
 	first := requireAnswered(t, "the first retry", rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", withdrawn.body), a)
@@ -244,8 +244,8 @@ func TestARetryForwardsPastEachWithdrawnFrameOfItsChain(t *testing.T) {
 	}
 	awaitAcked(t, rig.consumers, a, got[0].seq)
 
-	rig.claim(rig.mux, b, role)
-	rig.idle(rig.cfg(), role)
+	rig.claim(t, rig.mux, b, role)
+	rig.idle(t, rig.cfg(), role)
 	agent := contracts.LegacyAgentSubject(a)
 	var past contracts.Envelope
 	for _, held := range rig.stored(agent) {
@@ -258,7 +258,7 @@ func TestARetryForwardsPastEachWithdrawnFrameOfItsChain(t *testing.T) {
 	if withdrawn, err := withdrawLateForward(ctx, rig.cfg(), role, a, past, got[0].seq, bus.Keep{}); err != nil || !withdrawn {
 		t.Fatalf("the forward past the first withdrawn frame was withdrawn %v (%v), want its mark stored", withdrawn, err)
 	}
-	rig.claim(rig.mux, a, role)
+	rig.claim(t, rig.mux, a, role)
 
 	second := requireAnswered(t, "a retry on another listener", rig.send(rig.routesOf(listenerURL, "another-machine"), http.MethodPost, "/v1/messages/publish", withdrawn.body), a)
 	heardOnce(t, back, a+", past the second withdrawn frame", message, withdrawn.eventID)
@@ -281,10 +281,10 @@ func TestAKeyReusedForAnotherRoleMeetsTheFirstRolesWithdrawnFrame(t *testing.T) 
 	rig, _ := newLateForwardRig(t)
 	const a, b, role, other = "ses_lateretry_reuse_a", "ses_lateretry_reuse_b", "lateretry-reuse", "lateretry-reuse-other"
 	const message = "a key a sender reused for another role"
-	toB := rig.relayed(b, answerDone)
+	toB := rig.relayed(t, b, answerDone)
 	withdrawn := withdrawLateForwardTo(t, rig, a, b, role, message)
 	comeBack(t, rig, a, role, message, withdrawn.seq, false)
-	rig.claim(rig.mux, a, other)
+	rig.claim(t, rig.mux, a, other)
 	var fields map[string]any
 	if err := json.Unmarshal([]byte(withdrawn.body), &fields); err != nil {
 		t.Fatal(err)
@@ -327,8 +327,8 @@ func TestWhatADuplicateReadsOfTheKeptLane(t *testing.T) {
 	rig, _ := newLateForwardRig(t)
 	const a, role = "ses_lateretry_cost_a", "lateretry-cost"
 	const message = "a message whose retry meets its forward as a duplicate"
-	rig.relayed(a, answerDone)
-	rig.claim(rig.mux, a, role)
+	rig.relayed(t, a, answerDone)
+	rig.claim(t, rig.mux, a, role)
 	body := keyedRoleMessage(t, role, crashSender, message)
 	first := requireAnswered(t, "the first publish", rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body), a)
 	lane := bus.KeptRoleSubject(role)
@@ -340,7 +340,7 @@ func TestWhatADuplicateReadsOfTheKeptLane(t *testing.T) {
 			t.Fatalf("store kept copy %d: %v", i, err)
 		}
 	}
-	rig.idle(rig.cfg(), role)
+	rig.idle(t, rig.cfg(), role)
 
 	for _, phase := range []struct {
 		what string
@@ -371,10 +371,10 @@ func TestWhatADuplicateReadsOfTheKeptLane(t *testing.T) {
 
 	const lateA, lateB, lateRole = "ses_lateretry_cost_late_a", "ses_lateretry_cost_late_b", "lateretry-cost-late"
 	const lateMessage = "a message whose retry meets its withdrawn frame as a duplicate"
-	rig.relayed(lateB, answerDone)
+	rig.relayed(t, lateB, answerDone)
 	withdrawn := withdrawLateForwardTo(t, rig, lateA, lateB, lateRole, lateMessage)
 	back := comeBack(t, rig, lateA, lateRole, lateMessage, withdrawn.seq, true)
-	rig.idle(rig.cfg(), lateRole)
+	rig.idle(t, rig.cfg(), lateRole)
 
 	late := watchSendCost(t, rig, lateRole, lateA)
 	started := time.Now()
@@ -419,7 +419,7 @@ func TestALateSendDoesNotWithdrawAFrameAnotherRequestStoredInTime(t *testing.T) 
 			rig, listenerURL := newLateForwardRig(t)
 			const a, b, role = "ses_lateretry_intime_a", "ses_lateretry_intime_b", "lateretry-intime"
 			const message = "a frame another request stored in time"
-			rig.gone(a)
+			rig.gone(t, a)
 			if recorder := rig.claimThrough(rig.away, a, role, lateForwardProcess); recorder.Code != http.StatusOK {
 				t.Fatalf("%s claims %s: status %d %s; want 200", a, role, recorder.Code, recorder.Body.String())
 			}
@@ -439,7 +439,7 @@ func TestALateSendDoesNotWithdrawAFrameAnotherRequestStoredInTime(t *testing.T) 
 				frameEvent = requireAnswered(t, "the retry on another listener", rig.send(another, http.MethodPost, "/v1/messages/publish", body), a).EventID
 			}
 			releaseRoleThrough(t, rig.away, rig.harness.registry, a, role, lateForwardProcess)
-			rig.idle(rig.cfg(), role)
+			rig.idle(t, rig.cfg(), role)
 			release()
 			first := testwait.Receive(t, "the first publish's answer once its forward was released", answered)
 			t.Logf("the first publish answered %d %s", first.Code, first.Body.String())
@@ -450,10 +450,10 @@ func TestALateSendDoesNotWithdrawAFrameAnotherRequestStoredInTime(t *testing.T) 
 				t.Fatalf("the first publish's 200 names event %s, want the other request's frame's, %s", answer.EventID, frameEvent)
 			}
 
-			toB := rig.relayed(b, answerDone)
+			toB := rig.relayed(t, b, answerDone)
 			frame := rig.awaitStored(contracts.LegacyAgentSubject(a), frameEvent, "the other request's frame on "+a+"'s own subject")
 			comeBack(t, rig, a, role, message, frame.seq, false)
-			rig.claim(rig.mux, b, role)
+			rig.claim(t, rig.mux, b, role)
 			heardOnce(t, toB, b, message, frameEvent)
 		})
 	}
@@ -506,7 +506,7 @@ func TestAKeptRetryDrainedIntoAWithdrawnFrameReachesTheHolder(t *testing.T) {
 	if err := json.Unmarshal(kept.Body.Bytes(), &answer); err != nil || kept.Code != http.StatusAccepted || !answer.Kept {
 		t.Fatalf("the retry, with no live holder, answered %d %s, want 202 kept", kept.Code, kept.Body.String())
 	}
-	rig.idle(rig.cfg(), role)
+	rig.idle(t, rig.cfg(), role)
 
 	back := comeBack(t, rig, a, role, message, withdrawn.seq, true)
 	heardOnce(t, back, a, message, withdrawn.eventID)
@@ -542,10 +542,10 @@ func TestAKeptKeyConflictDoesNotBlockTheNextCopy(t *testing.T) {
 	if err := json.Unmarshal(next.Body.Bytes(), &queued); err != nil || next.Code != http.StatusAccepted || !queued.Kept {
 		t.Fatalf("send behind conflicting copy: got %d %s, want 202 kept", next.Code, next.Body.String())
 	}
-	rig.idle(rig.cfg(), second)
+	rig.idle(t, rig.cfg(), second)
 	cfg := rig.cfg()
 	setTakeoverFaults(t, cfg, takeoverFaultSet{skipClaimHandover: func(role string) bool { return role == second }})
-	rig.claim(rig.mux, a, second)
+	rig.claim(t, rig.mux, a, second)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	lane := keptLane{role: second}
@@ -585,9 +585,9 @@ func TestASecondLateSendOfOneFrameForwardsPastItsWithdrawal(t *testing.T) {
 	rig, _ := newLateForwardRig(t)
 	const a, b, role = "ses_lateretry_twice_a", "ses_lateretry_twice_b", "lateretry-twice"
 	const message = "a frame two late sends meet"
-	toB := rig.relayed(b, answerDone)
-	rig.gone(a)
-	rig.claim(rig.away, a, role)
+	toB := rig.relayed(t, b, answerDone)
+	rig.gone(t, a)
+	rig.claim(t, rig.away, a, role)
 	body := keyedRoleMessage(t, role, crashSender, message)
 
 	// The first two forwards of the message each wait at a gate of their own, in the order they
@@ -614,8 +614,8 @@ func TestASecondLateSendOfOneFrameForwardsPastItsWithdrawal(t *testing.T) {
 	testwait.Receive(t, "the first send's forward to "+a+" waiting", arrived)
 	go func() { secondAnswered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
 	testwait.Receive(t, "the second send's forward to "+a+" waiting", arrived)
-	rig.claim(rig.mux, b, role)
-	rig.idle(rig.cfg(), role)
+	rig.claim(t, rig.mux, b, role)
+	rig.idle(t, rig.cfg(), role)
 	rig.clock.advance(56 * time.Minute)
 	open(0)
 	first := testwait.Receive(t, "the first send's answer", firstAnswered)
@@ -651,7 +651,7 @@ func TestADrainDuplicateOfItsOwnForwardOfALongKeptCopyStoresNothingMore(t *testi
 	rig, _ := newLateForwardRig(t)
 	const a, role = "ses_lateretry_drained_a", "lateretry-drained"
 	const message = "a copy kept 55 minutes whose forward's acknowledgement is lost"
-	kept := rig.publish(role, message)
+	kept := rig.publish(t, role, message)
 	if kept.status != http.StatusAccepted || !kept.Kept {
 		t.Fatalf("the publish to a role nobody holds answered %d %s, want 202 kept", kept.status, kept.raw)
 	}
@@ -663,13 +663,13 @@ func TestADrainDuplicateOfItsOwnForwardOfALongKeptCopyStoresNothingMore(t *testi
 		}
 		return ack, nil
 	})
-	toA := rig.relayed(a, answerDone)
-	rig.claim(rig.mux, a, role)
-	rig.idle(rig.cfg(), role)
+	toA := rig.relayed(t, a, answerDone)
+	rig.claim(t, rig.mux, a, role)
+	rig.idle(t, rig.cfg(), role)
 	if !lost.Load() {
 		t.Fatal("the drain never forwarded the kept copy: the row loses no acknowledgement")
 	}
-	rig.sweep(rig.cfg(), role)
+	rig.sweep(t, rig.cfg(), role)
 	heardOnce(t, toA, a, message, kept.EventID)
 	if events := rig.kept(role); len(events) != 1 {
 		t.Fatalf("role %s's kept lane holds %v after the drain met its own forward as a duplicate, want the one kept copy", role, events)
@@ -688,9 +688,9 @@ func TestAForwardTheStreamStoredInTimeAndAcknowledgedLateIsNotWithdrawn(t *testi
 	rig, _ := newLateForwardRig(t)
 	const a, b, role = "ses_lateretry_lateack_a", "ses_lateretry_lateack_b", "lateretry-lateack"
 	const message = "a forward stored in time whose acknowledgement comes late"
-	toB := rig.relayed(b, answerDone)
-	rig.gone(a)
-	rig.claim(rig.away, a, role)
+	toB := rig.relayed(t, b, answerDone)
+	rig.gone(t, a)
+	rig.claim(t, rig.away, a, role)
 	body := keyedRoleMessage(t, role, crashSender, message)
 	stored, gate := make(chan struct{}), make(chan struct{})
 	var heldOnce, releaseOnce sync.Once
@@ -707,7 +707,7 @@ func TestAForwardTheStreamStoredInTimeAndAcknowledgedLateIsNotWithdrawn(t *testi
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
 	testwait.Receive(t, "the publish's forward to "+a+" stored and its acknowledgement held", stored)
-	rig.claim(rig.mux, b, role)
+	rig.claim(t, rig.mux, b, role)
 	rig.clock.advance(56 * time.Minute)
 	release()
 	first := requireAnswered(t, "the publish whose forward the stream stored in time",
@@ -716,7 +716,7 @@ func TestAForwardTheStreamStoredInTimeAndAcknowledgedLateIsNotWithdrawn(t *testi
 		t.Fatalf("the kept lane holds %d withdrawal marks, want none: the frame was stored in time", marks)
 	}
 	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{})
-	rig.sweep(rig.cfg(), role)
+	rig.sweep(t, rig.cfg(), role)
 	heardOnce(t, toB, b, message, first.EventID)
 }
 
@@ -729,7 +729,7 @@ func TestAnEdgeListenerMeetingALateFrameAnswersItUnsettled(t *testing.T) {
 	rig, _ := newLateForwardRig(t)
 	const a, b, role = "ses_lateretry_edge_a", "ses_lateretry_edge_b", "lateretry-edge"
 	const message = "a late frame an edge listener meets"
-	rig.relayed(b, answerDone)
+	rig.relayed(t, b, answerDone)
 	withdrawLateForwardTo(t, rig, a, b, role, message)
 	frame := firstFrameOf(t, rig, a, message)
 	before := rig.kept(role)
@@ -790,9 +790,9 @@ func TestARetryAfterTheHourLeavesACopyAnotherSessionReceivedStanding(t *testing.
 			rig, _ := newLateForwardRig(t)
 			const h, x, role = "ses_lateretry_delivered_h", "ses_lateretry_delivered_x", "lateretry-delivered"
 			const message = "a frame whose copy another session received"
-			toX := rig.relayed(x, answerDone)
-			rig.gone(h)
-			rig.claim(rig.away, h, role)
+			toX := rig.relayed(t, x, answerDone)
+			rig.gone(t, h)
+			rig.claim(t, rig.away, h, role)
 			body := keyedRoleMessage(t, role, crashSender, message)
 			var first listenerwire.PublishResponse
 			if row.late {
@@ -812,18 +812,18 @@ func TestARetryAfterTheHourLeavesACopyAnotherSessionReceivedStanding(t *testing.
 			}
 			frame := rig.awaitStored(contracts.LegacyAgentSubject(h), first.EventID, "the frame on "+h+"'s own subject")
 
-			rig.claim(rig.mux, x, role)
-			rig.idle(rig.cfg(), role)
+			rig.claim(t, rig.mux, x, role)
+			rig.idle(t, rig.cfg(), role)
 			heardOnce(t, toX, x, message, first.EventID)
 			back := comeBack(t, rig, h, role, message, frame.seq, true)
-			rig.idle(rig.cfg(), role)
+			rig.idle(t, rig.cfg(), role)
 			rig.clock.advance(roleKeepWindow + time.Minute)
 
 			retry := requireAnswered(t, "the retry more than an hour after the copy", rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body), h)
 			if retry.EventID != first.EventID {
 				t.Fatalf("the retry's 200 names event %s, want the frame's, %s", retry.EventID, first.EventID)
 			}
-			rig.idle(rig.cfg(), role)
+			rig.idle(t, rig.cfg(), role)
 			if got := framesOf(crashDrain(back, 3*time.Second), message); len(got) != 0 {
 				t.Fatalf("%s received the message %d times after the retry, want none: %s received it from the copy", h, len(got), x)
 			}

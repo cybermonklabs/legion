@@ -65,7 +65,7 @@ func TestAStandInClosedWhileAReplysFlushWaitsReportsNothing(t *testing.T) {
 	t.Parallel()
 	proxy := testnats.StartProxy(t, testnats.URL(t))
 	passed := t.Run("the stand-in's own test", func(t *testing.T) {
-		standIn := startSessionStandInOn(t, testnats.Connect(t, proxy.URL()), "ses_standin_flush_cancelled", nil)
+		standIn := startSessionStandInOn(t, t, testnats.Connect(t, proxy.URL()), "ses_standin_flush_cancelled", nil)
 		proxy.FreezeServerReplies()
 		ctx, cancel := context.WithCancel(standIn.flushes)
 		flushes := &askedContext{Context: ctx, asked: make(chan struct{})}

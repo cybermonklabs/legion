@@ -27,16 +27,16 @@ func TestATakeoverRecordWhoseHolderTookTheRoleBackCopiesOnlyWhatItDidNotRead(t *
 		}
 		return answerDone(frame)
 	}
-	first := rig.relayed(a, answerA)
-	rig.claim(rig.mux, a, role)
+	first := rig.relayed(t, a, answerA)
+	rig.claim(t, rig.mux, a, role)
 	agent := contracts.LegacyAgentSubject(a)
 	before := rig.onLane(role, "before B")
 	rig.awaitStored(agent, before.EventID, "the forward to A before B took the role")
 	crashAwaitEvents(t, first, []string{before.EventID}, nil, "A reads the message sent before B took the role")
 	awaitAcked(t, rig.consumers, a, rig.seqOn(agent, before.EventID))
 
-	rig.gone(b)
-	rig.claim(rig.away, b, role)
+	rig.gone(t, b)
+	rig.claim(t, rig.away, b, role)
 	// The claim's handover runs in a goroutine of its own, so the control waits for its pass's
 	// write rather than for the role's guard, which that goroutine may not hold yet.
 	testwait.Until(t, "a takeover record of "+a+" that moved its sequence after "+b+" took the role", func() ([]crashRecord, bool) {
@@ -48,9 +48,9 @@ func TestATakeoverRecordWhoseHolderTookTheRoleBackCopiesOnlyWhatItDidNotRead(t *
 		}
 		return records, false
 	})
-	rig.idle(rig.cfg(), role)
+	rig.idle(t, rig.cfg(), role)
 
-	rig.claim(rig.mux, a, role)
+	rig.claim(t, rig.mux, a, role)
 	// The handover of A's claim runs a pass of the record while A holds the role, which sets the
 	// record back to reading A's floor anew.
 	testwait.Until(t, "the takeover record of "+a+" set back while "+a+" holds the role", func() ([]crashRecord, bool) {
@@ -62,7 +62,7 @@ func TestATakeoverRecordWhoseHolderTookTheRoleBackCopiesOnlyWhatItDidNotRead(t *
 		}
 		return records, true
 	})
-	rig.idle(rig.cfg(), role)
+	rig.idle(t, rig.cfg(), role)
 
 	read := make([]string, 0, 3)
 	for i := range 3 {
@@ -76,10 +76,10 @@ func TestATakeoverRecordWhoseHolderTookTheRoleBackCopiesOnlyWhatItDidNotRead(t *
 	rig.awaitStored(agent, unread.EventID, "the forward A leaves unread")
 	crashAwaitEvents(t, first, []string{unread.EventID}, nil, "A receives the fourth and does not read it")
 
-	next := rig.relayed(c, answerDone)
-	rig.claim(rig.mux, c, role)
+	next := rig.relayed(t, c, answerDone)
+	rig.claim(t, rig.mux, c, role)
 	got := crashAwaitEvents(t, next, []string{unread.EventID}, nil, "C, handed the message A did not read")
-	got = append(got, rig.throughHandover(next, c, role)...)
+	got = append(got, rig.throughHandover(t, next, c, role)...)
 	var replayed []string
 	for _, frame := range got {
 		if slices.Contains(read, frame.item.EventID) {

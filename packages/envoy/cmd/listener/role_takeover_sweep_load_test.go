@@ -429,8 +429,8 @@ func TestAnExpiredTakeoverFinishesWhenItsLastForwardDisappears(t *testing.T) {
 	t.Parallel()
 	rig := newCrashRig(t)
 	const role, previous = "takeover-lost-tail", "ses_takeover_lost_tail"
-	first := rig.lateForward(previous, role, "the forward the pass copies")
-	rig.lateForward(previous, role, "the forward removed during the pass")
+	first := rig.lateForward(t, previous, role, "the forward the pass copies")
+	rig.lateForward(t, previous, role, "the forward removed during the pass")
 	forwards := rig.stored(contracts.LegacyAgentSubject(previous))
 	if len(forwards) != 2 {
 		t.Fatalf("the previous holder's subject holds %d forwards, want two", len(forwards))
@@ -485,13 +485,13 @@ func TestATakeoverRecordEndsWithinItsLifeWhilePassesKeepRunning(t *testing.T) {
 	// bound is the record's life and one sweep interval; lateAt, when the row stores its late
 	// forward, is inside the fence after the claim and before the record's hour ends.
 	const bound, lateAt = time.Hour + roleWakeInterval, 50 * time.Minute
-	rig.gone(a)
-	rig.claim(rig.away, a, role)
-	first := rig.sendTo(a, role, 1, "before the takeover")
-	next := rig.relayed(b, answerDone)
-	rig.claim(rig.mux, b, role)
+	rig.gone(t, a)
+	rig.claim(t, rig.away, a, role)
+	first := rig.sendTo(t, a, role, 1, "before the takeover")
+	next := rig.relayed(t, b, answerDone)
+	rig.claim(t, rig.mux, b, role)
 	crashAwaitEvents(t, next, first, nil, "the new holder, from the claim's own pass")
-	rig.idle(rig.cfg(), role)
+	rig.idle(t, rig.cfg(), role)
 	var ended atomic.Bool
 	var afterEnd atomic.Int32
 	setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{beforeRecordWrite: func(r, previous string, _ uint64, finished bool) {
@@ -511,10 +511,10 @@ func TestATakeoverRecordEndsWithinItsLifeWhilePassesKeepRunning(t *testing.T) {
 	for elapsed := roleWakeInterval; elapsed <= bound+3*roleWakeInterval; elapsed += roleWakeInterval {
 		rig.clock.advance(roleWakeInterval)
 		if elapsed == lateAt {
-			late = rig.lateForward(a, role, "a forward that resolved the previous holder before the claim")
+			late = rig.lateForward(t, a, role, "a forward that resolved the previous holder before the claim")
 		}
 		for _, cfg := range listeners {
-			rig.sweep(cfg, role)
+			rig.sweep(t, cfg, role)
 		}
 		if endedBy == 0 && rig.onlyRecord(role, a).Finished {
 			endedBy = elapsed

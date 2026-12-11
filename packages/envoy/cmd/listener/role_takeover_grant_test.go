@@ -132,17 +132,17 @@ func TestATakeoverCopyCompletesOnTheListenerThatHoldsTheGrant(t *testing.T) {
 	rig := newCrashRigOn(t, listenerURL)
 	const a, b, role = "ses_grant_a", "ses_grant_b", "grant"
 	setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{skipClaimHandover: func(r string) bool { return r == role }})
-	rig.gone(a)
-	rig.claim(rig.away, a, role)
-	unread := rig.sendTo(a, role, 1, "before the takeover")
-	next := rig.relayed(b, answerDone)
+	rig.gone(t, a)
+	rig.claim(t, rig.away, a, role)
+	unread := rig.sendTo(t, a, role, 1, "before the takeover")
+	next := rig.relayed(t, b, answerDone)
 	heard := hear(t, next)
-	rig.claim(rig.mux, b, role)
+	rig.claim(t, rig.mux, b, role)
 	dispatch := rig.dispatchListener(dispatchURL)
 	wire := watchTakeoverWire(t, listenerURL)
 
 	runTakenRoleDrain(rig.ctx, dispatch, role)
-	rig.sweep(dispatch, role)
+	rig.sweep(t, dispatch, role)
 	if reads := wire.count(dispatch.client); reads.records != 0 || reads.previous != 0 {
 		t.Fatalf("the listener without the grant read %d takeover records and %d previous holders' subjects, want none", reads.records, reads.previous)
 	}
@@ -154,9 +154,9 @@ func TestATakeoverCopyCompletesOnTheListenerThatHoldsTheGrant(t *testing.T) {
 	}
 	requireNoneHeard(t, heard, b, unread...)
 
-	rig.sweep(rig.cfg(), role)
+	rig.sweep(t, rig.cfg(), role)
 	heard.awaitEach(t, "the new holder to receive the message the previous holder did not read", unread...)
-	rig.heardThroughHandover(heard, b, role)
+	rig.heardThroughHandover(t, heard, b, role)
 	if n := heard.count(unread[0]); n != 1 {
 		t.Fatalf("the new holder received the unread message %d times, want once", n)
 	}

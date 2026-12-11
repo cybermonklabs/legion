@@ -225,34 +225,35 @@ func answerDone(relayedFrame) []string { return []string{relayReplyReceived, rel
 
 func startSessionStandIn(t *testing.T, url, sessionID string, answer func(relayedFrame) []string) *sessionStandIn {
 	t.Helper()
-	return startSessionStandInOn(t, testnats.Connect(t, url), sessionID, answer)
+	return startSessionStandInOn(t, t, testnats.Connect(t, url), sessionID, answer)
 }
 
 // startSessionStandInOn is startSessionStandIn on a connection the test opened itself: one through
-// a proxy it can cut, or one a server whose users are granted authenticates.
-func startSessionStandInOn(t *testing.T, conn *natsgo.Conn, sessionID string, answer func(relayedFrame) []string) *sessionStandIn {
+// a proxy it can cut, or one a server whose users are granted authenticates. Setup assertions belong
+// to t; owner takes asynchronous errors and owns the stand-in's cleanup and flush context.
+func startSessionStandInOn(t, owner *testing.T, conn *natsgo.Conn, sessionID string, answer func(relayedFrame) []string) *sessionStandIn {
 	t.Helper()
-	standIn := &sessionStandIn{t: t, conn: conn, flushes: testnats.Context(t), frames: make(chan relayedFrame, 256)}
-	t.Cleanup(standIn.close)
+	standIn := &sessionStandIn{t: owner, conn: conn, flushes: testnats.Context(owner), frames: make(chan relayedFrame, 256)}
+	owner.Cleanup(standIn.close)
 	if _, err := standIn.conn.Subscribe(bus.DeliverSubject(sessionID), func(msg *natsgo.Msg) {
 		if msg.Header.Get(bus.ConnectionProbeHeader) == "1" {
 			standIn.probeReply.Store(&msg.Reply)
 			standIn.probed.Add(1)
 			if !standIn.silent.Load() {
 				if err := msg.Respond([]byte(relayReplyDone)); err != nil && !standIn.closedUnder(err) {
-					t.Errorf("answer the connection probe of %s: %v", sessionID, err)
+					owner.Errorf("answer the connection probe of %s: %v", sessionID, err)
 				}
 			}
 			return
 		}
 		frame := relayedFrame{msg: msg}
 		if err := json.Unmarshal(msg.Data, &frame.item); err != nil {
-			t.Errorf("decode a frame for %s: %v", sessionID, err)
+			owner.Errorf("decode a frame for %s: %v", sessionID, err)
 			return
 		}
 		seq, err := strconv.ParseUint(msg.Header.Get(relayHeaderStreamSeq), 10, 64)
 		if err != nil {
-			t.Errorf("frame for %s carries stream sequence %q: %v", sessionID, msg.Header.Get(relayHeaderStreamSeq), err)
+			owner.Errorf("frame for %s carries stream sequence %q: %v", sessionID, msg.Header.Get(relayHeaderStreamSeq), err)
 		}
 		frame.seq = seq
 		if !standIn.silent.Load() && answer != nil {

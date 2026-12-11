@@ -290,26 +290,26 @@ func (rig *crashRig) send(mux *http.ServeMux, method, path, body string) *httpte
 }
 
 // register registers sessionID in consumer mode at epoch through mux.
-func (rig *crashRig) register(mux *http.ServeMux, sessionID, epoch string) {
-	rig.t.Helper()
+func (rig *crashRig) register(t *testing.T, mux *http.ServeMux, sessionID, epoch string) {
+	t.Helper()
 	if recorder := rig.send(mux, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(sessionID, epoch)); recorder.Code != http.StatusOK {
-		rig.t.Fatalf("register %s at %s: status %d %s", sessionID, epoch, recorder.Code, recorder.Body.String())
+		t.Fatalf("register %s at %s: status %d %s", sessionID, epoch, recorder.Code, recorder.Body.String())
 	}
 }
 
 // relayed is a session this listener relays: its stand-in, which answers each frame as answer
 // says, and its registration through the listener's own routes.
-func (rig *crashRig) relayed(sessionID string, answer func(relayedFrame) []string) *sessionStandIn {
-	rig.t.Helper()
-	standIn := startSessionStandIn(rig.t, rig.url, sessionID, answer)
-	rig.register(rig.mux, sessionID, "epoch-1")
+func (rig *crashRig) relayed(t *testing.T, sessionID string, answer func(relayedFrame) []string) *sessionStandIn {
+	t.Helper()
+	standIn := startSessionStandInOn(t, rig.t, testnats.Connect(t, rig.url), sessionID, answer)
+	rig.register(t, rig.mux, sessionID, "epoch-1")
 	return standIn
 }
 
 // gone registers sessionID through the routes of the machine whose listener is gone.
-func (rig *crashRig) gone(sessionID string) {
-	rig.t.Helper()
-	rig.register(rig.away, sessionID, "epoch-1")
+func (rig *crashRig) gone(t *testing.T, sessionID string) {
+	t.Helper()
+	rig.register(t, rig.away, sessionID, "epoch-1")
 }
 
 // claimThrough is sessionID's outright claim of role through mux, naming instance as its process
@@ -319,9 +319,9 @@ func (rig *crashRig) claimThrough(mux *http.ServeMux, sessionID, role, instance 
 	return postRoleClaim(mux, sessionID, role, instance, false)
 }
 
-func (rig *crashRig) claim(mux *http.ServeMux, sessionID, role string) {
-	rig.t.Helper()
-	grantRoleClaim(rig.t, mux, sessionID, role, "", false)
+func (rig *crashRig) claim(t *testing.T, mux *http.ServeMux, sessionID, role string) {
+	t.Helper()
+	grantRoleClaim(t, mux, sessionID, role, "", false)
 }
 
 // release hands role back for sessionID's process instance through the unsubscribe route, and
@@ -357,29 +357,29 @@ const crashSender = "ses_crash_sender"
 // publish publishes message to role's topic through the publish route from crashSender, a session
 // that holds no role here: a publish that names no session is refused, not kept, when no live
 // session holds the role (roleSend.noHolder), and the rows read a kept copy.
-func (rig *crashRig) publish(role, message string) crashPublished {
-	rig.t.Helper()
+func (rig *crashRig) publish(t *testing.T, role, message string) crashPublished {
+	t.Helper()
 	body, err := json.Marshal(roleMessage(role, crashSender, message))
 	if err != nil {
-		rig.t.Fatal(err)
+		t.Fatal(err)
 	}
 	recorder := rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", string(body))
 	answer := crashPublished{status: recorder.Code, raw: recorder.Body.String()}
 	if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
-		rig.t.Fatalf("decode the publish answer %s: %v", answer.raw, err)
+		t.Fatalf("decode the publish answer %s: %v", answer.raw, err)
 	}
 	return answer
 }
 
 // sendTo publishes n messages to role through the publish route, each answered 200 for holder and
 // so stored on holder's own subject, and returns their event ids.
-func (rig *crashRig) sendTo(holder, role string, n int, what string) []string {
-	rig.t.Helper()
+func (rig *crashRig) sendTo(t *testing.T, holder, role string, n int, what string) []string {
+	t.Helper()
 	events := make([]string, 0, n)
 	for i := range n {
-		answer := rig.publish(role, fmt.Sprintf("%s %d", what, i+1))
+		answer := rig.publish(t, role, fmt.Sprintf("%s %d", what, i+1))
 		if answer.status != http.StatusOK || answer.Holder != holder || answer.Kept {
-			rig.t.Fatalf("publish to %s: status %d %s; want 200 stored for %s", role, answer.status, answer.raw, holder)
+			t.Fatalf("publish to %s: status %d %s; want 200 stored for %s", role, answer.status, answer.raw, holder)
 		}
 		events = append(events, answer.EventID)
 	}
@@ -399,13 +399,13 @@ func (rig *crashRig) onLane(role, message string) contracts.Envelope {
 // lateForward stores on previous's own subject a forward of a new role message of role - its
 // envelope under the forward mark, under the forward's message id - as a forward that resolved
 // previous before the claim moved is stored when the stream takes it late, and returns its event id.
-func (rig *crashRig) lateForward(previous, role, message string) string {
-	rig.t.Helper()
+func (rig *crashRig) lateForward(t *testing.T, previous, role, message string) string {
+	t.Helper()
 	item := newEnvelope("agent", contracts.RoleTopicPrefix+role, message)
 	subject := contracts.LegacyAgentSubject(previous)
 	forward, msgID := lateForwardOf(subject, item)
 	if err := rig.harness.client.PublishStoredAs(rig.ctx, subject, forward, msgID); err != nil {
-		rig.t.Fatalf("store the late forward on %s: %v", subject, err)
+		t.Fatalf("store the late forward on %s: %v", subject, err)
 	}
 	return item.EventID
 }
@@ -538,9 +538,9 @@ func (rig *crashRig) onlyRecord(role, previous string) crashRecord {
 // guard, or has and has not ended. Waiting for the guard alone returned before such a goroutine
 // took it, and the row then read a takeover record its pass went on to write over (cmd/listener
 // TestAPassCannotWriteOverARecordAnotherPassMoved, envoy-go-race job 139604119157).
-func (rig *crashRig) idle(cfg listenerDeliveryHandlerConfig, role string) {
-	rig.t.Helper()
-	awaitKeptHandoversIdle(rig.t, &cfg, role)
+func (rig *crashRig) idle(t *testing.T, cfg listenerDeliveryHandlerConfig, role string) {
+	t.Helper()
+	awaitKeptHandoversIdle(t, &cfg, role)
 }
 
 // idle reports whether no handover of role is under way on the listener g belongs to: none was
@@ -560,9 +560,9 @@ func (g *roleKeepGuards) idle(role string) bool {
 
 // sweep runs one pass of cfg's kept-lane sweep (sweepOnce) once cfg is idle for role: the sweep
 // passes over a role whose guard a handover holds.
-func (rig *crashRig) sweep(cfg listenerDeliveryHandlerConfig, role string) {
-	rig.t.Helper()
-	rig.idle(cfg, role)
+func (rig *crashRig) sweep(t *testing.T, cfg listenerDeliveryHandlerConfig, role string) {
+	t.Helper()
+	rig.idle(t, cfg, role)
 	sweepOnce(rig.ctx, cfg)
 }
 
@@ -707,22 +707,22 @@ func crashAwaitEvents(t *testing.T, standIn *sessionStandIn, want []string, coun
 // for (sessionRelays.takeOverFrame) - and the wait then sees that handover. A frame that comes
 // from another listener's relay or handover is not covered: each caller's sessions are relayed
 // here and their handovers run here.
-func (rig *crashRig) throughHandover(standIn *sessionStandIn, sessionID, role string) []relayedFrame {
-	rig.t.Helper()
-	frames := rig.throughMarker(standIn, sessionID)
-	rig.idle(rig.cfg(), role)
-	return append(frames, rig.throughMarker(standIn, sessionID)...)
+func (rig *crashRig) throughHandover(t *testing.T, standIn *sessionStandIn, sessionID, role string) []relayedFrame {
+	t.Helper()
+	frames := rig.throughMarker(t, standIn, sessionID)
+	rig.idle(t, rig.cfg(), role)
+	return append(frames, rig.throughMarker(t, standIn, sessionID)...)
 }
 
 // throughMarker stores a marker on sessionID's own subject and returns every frame standIn,
 // sessionID's process, receives before it, with the test binary's deadline as its only bound
 // (testwait.Receive).
-func (rig *crashRig) throughMarker(standIn *sessionStandIn, sessionID string) []relayedFrame {
-	rig.t.Helper()
-	marker := rig.storeMarker(sessionID)
+func (rig *crashRig) throughMarker(t *testing.T, standIn *sessionStandIn, sessionID string) []relayedFrame {
+	t.Helper()
+	marker := rig.storeMarker(t, sessionID)
 	var frames []relayedFrame
 	for {
-		frame := testwait.Receive(rig.t, fmt.Sprintf("%s to receive the marker %s stored on its own subject; frames before it %v", sessionID, marker, frameEvents(frames)), standIn.frames)
+		frame := testwait.Receive(t, fmt.Sprintf("%s to receive the marker %s stored on its own subject; frames before it %v", sessionID, marker, frameEvents(frames)), standIn.frames)
 		if frame.item.EventID == marker {
 			return frames
 		}
@@ -735,23 +735,23 @@ func (rig *crashRig) throughMarker(standIn *sessionStandIn, sessionID string) []
 // no handover of role runs on the listener, a second. heard keeps the order the frames arrived in,
 // so it then holds every frame sessionID was sent before the second marker, and a row counts in it
 // what a handover so far sent sessionID, a copy sent twice among it.
-func (rig *crashRig) heardThroughHandover(heard *heardFrames, sessionID, role string) {
-	rig.t.Helper()
-	first := rig.storeMarker(sessionID)
-	heard.awaitEach(rig.t, sessionID+" to receive the marker "+first+" stored on its own subject", first)
-	rig.idle(rig.cfg(), role)
-	second := rig.storeMarker(sessionID)
-	heard.awaitEach(rig.t, sessionID+" to receive the marker "+second+" stored on its own subject once no handover of role "+role+" ran", second)
+func (rig *crashRig) heardThroughHandover(t *testing.T, heard *heardFrames, sessionID, role string) {
+	t.Helper()
+	first := rig.storeMarker(t, sessionID)
+	heard.awaitEach(t, sessionID+" to receive the marker "+first+" stored on its own subject", first)
+	rig.idle(t, rig.cfg(), role)
+	second := rig.storeMarker(t, sessionID)
+	heard.awaitEach(t, sessionID+" to receive the marker "+second+" stored on its own subject once no handover of role "+role+" ran", second)
 }
 
 // storeMarker stores a message to sessionID itself on its own subject, no role message, and
 // returns its event id.
-func (rig *crashRig) storeMarker(sessionID string) string {
-	rig.t.Helper()
+func (rig *crashRig) storeMarker(t *testing.T, sessionID string) string {
+	t.Helper()
 	subject := contracts.LegacyAgentSubject(sessionID)
 	marker := newEnvelope("agent", subject, "a marker to "+sessionID)
 	if err := rig.harness.client.PublishStoredAs(rig.ctx, subject, marker, marker.EventID); err != nil {
-		rig.t.Fatalf("store the marker on %s: %v", subject, err)
+		t.Fatalf("store the marker on %s: %v", subject, err)
 	}
 	return marker.EventID
 }

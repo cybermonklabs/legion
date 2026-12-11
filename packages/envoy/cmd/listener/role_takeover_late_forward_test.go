@@ -5,6 +5,8 @@ package main
 
 import (
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -30,10 +32,10 @@ func TestAForwardStoredAfterItsFenceIsNoDeliveryAndTheResendReachesTheNewHolderO
 	t.Parallel()
 	rig := newCrashRig(t)
 	const a, b, role = "ses_late_a", "ses_late_b", "late"
-	previous := rig.relayed(a, answerDone)
+	previous := rig.relayed(t, a, answerDone)
 	heardA := hear(t, previous)
-	rig.claim(rig.mux, a, role)
-	next := rig.relayed(b, answerDone)
+	rig.claim(t, rig.mux, a, role)
+	next := rig.relayed(t, b, answerDone)
 	heardB := hear(t, next)
 
 	held, release := rig.holdForward("the forward held past its fence")
@@ -42,14 +44,14 @@ func TestAForwardStoredAfterItsFenceIsNoDeliveryAndTheResendReachesTheNewHolderO
 	// #5402's; each asks the same helper of its own acknowledgement.
 	item := rig.onLane(role, "the forward held past its fence")
 	testwait.Receive(t, "the forward to reach the hold", held)
-	rig.claim(rig.mux, b, role)
+	rig.claim(t, rig.mux, b, role)
 	rig.clock.advance(roleKeepWindow + roleWakeInterval)
 	// A pass that found neither the previous holder's consumer nor a resume record of its floor
 	// ends and leaves the record to the next sweep (runTakeoverPass, FloorMissed), so the row
 	// sweeps until the record ends, as the listener's own five-minute sweeps would.
 	var ended bool
 	for range 3 {
-		rig.sweep(rig.cfg(), role)
+		rig.sweep(t, rig.cfg(), role)
 		if ended = rig.onlyRecord(role, a).Finished; ended {
 			break
 		}
@@ -69,14 +71,14 @@ func TestAForwardStoredAfterItsFenceIsNoDeliveryAndTheResendReachesTheNewHolderO
 		t.Fatalf("the held forward was reported delivered:\n%s", logs)
 	}
 
-	resent := rig.publish(role, "the forward held past its fence")
+	resent := rig.publish(t, role, "the forward held past its fence")
 	if resent.status != 200 || resent.Holder != b {
 		t.Fatalf("the send again answered %d %s; want 200 for %s", resent.status, resent.raw, b)
 	}
 	heardB.awaitEach(t, "the new holder to receive the message sent again", resent.EventID)
 	// A first: its relay judges the held forward, stored late on its subject, before its marker.
-	rig.heardThroughHandover(heardA, a, role)
-	rig.heardThroughHandover(heardB, b, role)
+	rig.heardThroughHandover(t, heardA, a, role)
+	rig.heardThroughHandover(t, heardB, b, role)
 	if n := heardB.count(resent.EventID); n != 1 {
 		t.Fatalf("the new holder received the message sent again %d times, want exactly once", n)
 	}
@@ -86,10 +88,10 @@ func TestAForwardStoredAfterItsFenceIsNoDeliveryAndTheResendReachesTheNewHolderO
 
 	t.Run("control: a forward stored inside its wait is delivered", func(t *testing.T) {
 		const c, control = "ses_late_c", "late-control"
-		holder := rig.relayed(c, answerDone)
+		holder := rig.relayed(t, c, answerDone)
 		heard := hear(t, holder)
-		rig.claim(rig.mux, c, control)
-		sent := rig.publish(control, "a forward with nothing holding it")
+		rig.claim(t, rig.mux, c, control)
+		sent := rig.publish(t, control, "a forward with nothing holding it")
 		if sent.status != 200 || sent.Holder != c {
 			t.Fatalf("the control publish answered %d %s; want 200 for %s", sent.status, sent.raw, c)
 		}
@@ -108,13 +110,13 @@ func TestAPassCannotWriteOverARecordAnotherPassMoved(t *testing.T) {
 	t.Parallel()
 	rig := newCrashRig(t)
 	const a, b, role = "ses_moved_a", "ses_moved_b", "moved"
-	rig.gone(a)
-	rig.claim(rig.away, a, role)
-	rig.sendTo(a, role, 1, "before the takeover")
-	next := rig.relayed(b, answerDone)
+	rig.gone(t, a)
+	rig.claim(t, rig.away, a, role)
+	rig.sendTo(t, a, role, 1, "before the takeover")
+	next := rig.relayed(t, b, answerDone)
 	_ = next
-	rig.claim(rig.mux, b, role)
-	rig.idle(rig.cfg(), role)
+	rig.claim(t, rig.mux, b, role)
+	rig.idle(t, rig.cfg(), role)
 	records, err := rig.harness.client.TakeoverRecords(rig.ctx, role)
 	if err != nil || len(records) != 1 {
 		t.Fatalf("the takeover records of %s: %d, %v; want one", role, len(records), err)
@@ -153,20 +155,32 @@ func TestAPassCannotWriteOverARecordAnotherPassMoved(t *testing.T) {
 	}
 }
 
-// crashRig.publish names the role's lane, so the publish route forwards through the role lane's
-// forwarder, whose seam the hold is on (crashRig.holdForward). This keeps that true: a change that
-// moved the route off the forwarder would leave the rows above holding nothing.
+// A publish to the role's lane forwards through the role lane's forwarder, whose seam the hold is
+// on (crashRig.holdForward). This keeps that true: a change that moved the route off the forwarder
+// would leave the rows above holding nothing.
 func TestTheHoldSeamIsOnThePathARolePublishTakes(t *testing.T) {
 	t.Parallel()
 	rig := newCrashRig(t)
 	const holder, role = "ses_seam", "seam"
-	standIn := rig.relayed(holder, answerDone)
+	standIn := rig.relayed(t, holder, answerDone)
 	heard := hear(t, standIn)
-	rig.claim(rig.mux, holder, role)
+	rig.claim(t, rig.mux, holder, role)
+	body := string(mustJSON(t, roleMessage(role, crashSender, "the seam's own message")))
 	held, release := rig.holdForward("the seam's own message")
-	go rig.publish(role, "the seam's own message")
+	var response *httptest.ResponseRecorder
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		response = rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body)
+	}()
+	t.Cleanup(func() {
+		release()
+		testwait.Receive(t, "the publish route's request ending at the row's end", finished)
+	})
 	testwait.Receive(t, "the publish route's forward to reach the hold", held)
 	release()
+	testwait.Receive(t, "the publish route's request to return", finished)
+	requireAnswered(t, "the seam's own publish", response, holder)
 	testwait.Eventually(t, "the forward delivered", func() bool { return len(heard.all()) > 0 })
 	if subject := contracts.LegacyAgentSubject(holder); len(rig.stored(subject)) == 0 {
 		t.Fatalf("nothing is stored on %s after the forward", subject)

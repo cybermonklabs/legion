@@ -29,11 +29,11 @@ func TestATakeoverRecordThatWaitedWhileItsHolderKeptTheRoleCopiesNoOlderHour(t *
 		t.Run(name, func(t *testing.T) {
 			rig := newCrashRig(t)
 			const a, b, c, role = "ses_dormant_a", "ses_dormant_b", "ses_dormant_c", "dormant"
-			keeper := rig.relayed(a, answerDone)
-			rig.claim(rig.mux, a, role)
+			keeper := rig.relayed(t, a, answerDone)
+			rig.claim(t, rig.mux, a, role)
 			agent := contracts.LegacyAgentSubject(a)
 			if waiting {
-				rig.gone(b)
+				rig.gone(t, b)
 				setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{beforeClaimTry: func(r, previous string) error {
 					if r == role && previous == a {
 						return errors.New("the listener stopped after the takeover record and before the claim write")
@@ -51,12 +51,12 @@ func TestATakeoverRecordThatWaitedWhileItsHolderKeptTheRoleCopiesNoOlderHour(t *
 					t.Fatalf("control: no takeover record of %s from %s after the claim that never landed", role, a)
 				}
 			}
-			read := rig.sendTo(a, role, 3, "read by A")
+			read := rig.sendTo(t, a, role, 3, "read by A")
 			crashAwaitEvents(t, keeper, read, nil, "A reads its three role messages")
 			awaitAcked(t, rig.consumers, a, rig.seqOn(agent, read[len(read)-1]))
 			for range 8 {
 				rig.clock.advance(15 * time.Minute)
-				rig.sweep(rig.cfg(), role)
+				rig.sweep(t, rig.cfg(), role)
 				if kept := rig.kept(role); len(kept) != 0 {
 					t.Fatalf("role %s's kept lane holds %v while %s holds the role; want nothing", role, kept, a)
 				}
@@ -72,11 +72,11 @@ func TestATakeoverRecordThatWaitedWhileItsHolderKeptTheRoleCopiesNoOlderHour(t *
 				_, err := rig.harness.client.JS().ConsumerInfo(bus.Stream, consumer)
 				return err != nil
 			})
-			rig.relayed(c, answerDone)
-			rig.claim(rig.mux, c, role)
-			rig.idle(rig.cfg(), role)
+			rig.relayed(t, c, answerDone)
+			rig.claim(t, rig.mux, c, role)
+			rig.idle(t, rig.cfg(), role)
 			for range 3 {
-				rig.sweep(rig.cfg(), role)
+				rig.sweep(t, rig.cfg(), role)
 			}
 
 			var copied []string

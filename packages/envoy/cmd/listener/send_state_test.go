@@ -434,7 +434,7 @@ func TestASendReadsASessionWhoseConnectionClosedAsStopped(t *testing.T) {
 
 	const checked = "ses_cut_connection"
 	proxy := testnats.StartProxy(t, rig.url)
-	plugin := startSessionStandInOn(t, testnats.Connect(t, proxy.URL()), checked, answerDone)
+	plugin := startSessionStandInOn(t, t, testnats.Connect(t, proxy.URL()), checked, answerDone)
 	rig.register(t, checked, deliveryModes(nil))
 
 	connected := rig.send(t, checked, nil)

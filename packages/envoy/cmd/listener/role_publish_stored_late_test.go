@@ -63,16 +63,16 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 			rig := newCrashRig(t)
 			const a, b, role = "ses_publate_a", "ses_publate_b", "publate"
 			const message = "a publish whose forward waits past its fence"
-			rig.gone(a)
-			rig.claim(rig.away, a, role)
-			next := rig.relayed(b, answerDone)
+			rig.gone(t, a)
+			rig.claim(t, rig.away, a, role)
+			next := rig.relayed(t, b, answerDone)
 			body := keyedRoleMessage(t, role, crashSender, message)
 			var faults takeoverFaultSet
 			withdrawals := 0
 			faults.beforeWithdraw = func(string, uint64) {
 				withdrawals++
 				if tc.takenFirst {
-					rig.sweep(rig.cfg(), role)
+					rig.sweep(t, rig.cfg(), role)
 				}
 			}
 			if tc.markError != nil {
@@ -84,12 +84,12 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 			answered := make(chan *httptest.ResponseRecorder, 1)
 			go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
 			testwait.Receive(t, "the publish's forward to "+a+" passing its fence and waiting", held)
-			rig.claim(rig.mux, b, role)
+			rig.claim(t, rig.mux, b, role)
 			// B's claim starts a handover in a goroutine of its own (runTakenRoleDrain), whose pass
 			// copies A's subject to the kept lane. The row waits for it to end while the forward is
 			// still held: a pass that ran after the release could copy the forward before its
 			// withdrawal mark, and a "withdrawn" row would be answered 200, as "taken first" is.
-			rig.idle(rig.cfg(), role)
+			rig.idle(t, rig.cfg(), role)
 			rig.clock.advance(tc.stall)
 			release()
 			first := testwait.Receive(t, "the held publish's answer once its forward was released", answered)
@@ -145,9 +145,9 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 				retry := rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body)
 				wantEvent = retryEventID(retry)
 			}
-			rig.sweep(rig.cfg(), role)
-			rig.sweep(rig.cfg(), role)
-			got := rig.throughHandover(next, b, role)
+			rig.sweep(t, rig.cfg(), role)
+			rig.sweep(t, rig.cfg(), role)
+			got := rig.throughHandover(t, next, b, role)
 			heardUnder(t, got, message, wantEvent, "the role's holder "+b)
 			received := len(framesOf(got, message))
 			if received != 1 {
@@ -156,7 +156,7 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 			if tc.wantStatus == http.StatusServiceUnavailable {
 				retry := rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body)
 				retryEvent := retryEventID(retry)
-				again := rig.throughHandover(next, b, role)
+				again := rig.throughHandover(t, next, b, role)
 				heardUnder(t, again, message, retryEvent, "the role's holder "+b+", from the retry")
 				events := map[string]bool{}
 				for _, frame := range framesOf(append(got, again...), message) {
@@ -182,9 +182,9 @@ func TestALateForwardWhoseHolderStillHoldsTheRoleIsNotWithdrawn(t *testing.T) {
 	rig := newCrashRig(t)
 	const a, b, role = "ses_publate_same_a", "ses_publate_same_b", "publate-same"
 	const message = "a late forward to a holder that keeps its role"
-	rig.gone(a)
-	rig.claim(rig.away, a, role)
-	next := rig.relayed(b, answerDone)
+	rig.gone(t, a)
+	rig.claim(t, rig.away, a, role)
+	next := rig.relayed(t, b, answerDone)
 	body := keyedRoleMessage(t, role, crashSender, message)
 	held, release := rig.holdForward(message)
 	answered := make(chan *httptest.ResponseRecorder, 1)
@@ -197,10 +197,10 @@ func TestALateForwardWhoseHolderStillHoldsTheRoleIsNotWithdrawn(t *testing.T) {
 	if marks := withdrawalMarks(t, rig, role, ""); marks != 0 {
 		t.Fatalf("the kept lane holds %d withdrawal marks of a forward whose holder still holds the role, want none", marks)
 	}
-	rig.claim(rig.mux, b, role)
-	rig.sweep(rig.cfg(), role)
-	rig.sweep(rig.cfg(), role)
-	got := rig.throughHandover(next, b, role)
+	rig.claim(t, rig.mux, b, role)
+	rig.sweep(t, rig.cfg(), role)
+	rig.sweep(t, rig.cfg(), role)
+	got := rig.throughHandover(t, next, b, role)
 	heardUnder(t, got, message, delivered.EventID, b+", from the takeover's copy")
 	received := len(framesOf(got, message))
 	if received != 1 {
@@ -238,9 +238,9 @@ func TestASenderChosenKeyCannotForgeAWithdrawalMark(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForKeptRoleMessage(t, rig.harness.client, role, item.EventID)
-	next := rig.relayed(b, answerDone)
-	rig.claim(rig.mux, b, role)
-	rig.sweep(rig.cfg(), role)
+	next := rig.relayed(t, b, answerDone)
+	rig.claim(t, rig.mux, b, role)
+	rig.sweep(t, rig.cfg(), role)
 	got := crashAwaitEvents(t, next, []string{item.EventID}, nil, "the claimant, from the kept copy")
 	if len(got) == 0 {
 		t.Fatal("the claimant received nothing")

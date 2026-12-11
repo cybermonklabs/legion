@@ -69,8 +69,8 @@ func requireTakeoverKeepFrame(t *testing.T, rig *crashRig, role, key string, fra
 func requireKeepFrameExpiry(t *testing.T, rig *crashRig, role, originalKey string, copy storedEnvelope) {
 	t.Helper()
 	rig.clock.advance(copy.at.Add(3*time.Hour + time.Minute).Sub(rig.clock.Now()))
-	rig.sweep(rig.cfg(), role)
-	rig.idle(rig.cfg(), role)
+	rig.sweep(t, rig.cfg(), role)
+	rig.idle(t, rig.cfg(), role)
 	notice, err := rig.harness.client.LastStoredMessage(t.Context(), bus.KeptExpiredSubject(role))
 	if err != nil {
 		t.Fatalf("read expiry for %s: %v", copy.item.EventID, err)
@@ -98,10 +98,10 @@ func TestATakeoverCopyKeepsTheKeepTimeOfTheMessageItCopies(t *testing.T) {
 			rig := newCrashRig(t)
 			post := keepFrameRoutes(t, rig.deps)
 			const a, b, c, role, key = "ses_keep_frame_a", "ses_keep_frame_b", "ses_keep_frame_c", "keep-frame", "original"
-			rig.gone(a)
-			rig.gone(b)
+			rig.gone(t, a)
+			rig.gone(t, b)
 			if !tc.kept {
-				rig.claim(rig.away, a, role)
+				rig.claim(t, rig.away, a, role)
 			}
 			fields := map[string]any{"source": "dispatch", "message": "unread", "keep_for": "3h", "idempotency_key": key}
 			wantKey, status := "publish."+key, http.StatusOK
@@ -120,9 +120,9 @@ func TestATakeoverCopyKeepsTheKeepTimeOfTheMessageItCopies(t *testing.T) {
 				t.Fatalf("send = %d %s (%v), want %d with an event", answer.Code, answer.Body.String(), err, status)
 			}
 			if tc.kept {
-				rig.claim(rig.away, a, role)
+				rig.claim(t, rig.away, a, role)
 			}
-			rig.idle(rig.cfg(), role)
+			rig.idle(t, rig.cfg(), role)
 			agent := contracts.LegacyAgentSubject(a)
 			previous, ok := copiesStoredEvent(rig.stored(agent), sent.EventID)
 			if !ok {
@@ -135,7 +135,7 @@ func TestATakeoverCopyKeepsTheKeepTimeOfTheMessageItCopies(t *testing.T) {
 			if err := rig.claimThrough(rig.away, b, role, lateForwardProcess); err.Code != http.StatusOK {
 				t.Fatalf("takeover claim: %d %s", err.Code, err.Body.String())
 			}
-			rig.idle(rig.cfg(), role)
+			rig.idle(t, rig.cfg(), role)
 			if tc.again {
 				requireTakeoverKeepFrame(t, rig, role, wantKey, previous, false)
 				agent = contracts.LegacyAgentSubject(b)
@@ -144,7 +144,7 @@ func TestATakeoverCopyKeepsTheKeepTimeOfTheMessageItCopies(t *testing.T) {
 					t.Fatalf("no first takeover forward of %s on %s", sent.EventID, agent)
 				}
 				requireKeepFrame(t, rig.harness.client, agent, previous.seq, wantKey)
-				rig.gone(c)
+				rig.gone(t, c)
 				// Store the claim without draining, then remove it before the takeover pass.
 				setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{skipClaimHandover: func(r string) bool { return r == role }})
 				if claimed := rig.claimThrough(rig.away, c, role, lateForwardProcess); claimed.Code != http.StatusOK {
@@ -154,8 +154,8 @@ func TestATakeoverCopyKeepsTheKeepTimeOfTheMessageItCopies(t *testing.T) {
 			} else {
 				rig.release(b, role, lateForwardProcess)
 			}
-			rig.sweep(rig.cfg(), role)
-			rig.idle(rig.cfg(), role)
+			rig.sweep(t, rig.cfg(), role)
+			rig.idle(t, rig.cfg(), role)
 			copy := requireTakeoverKeepFrame(t, rig, role, wantKey, previous, false)
 			requireKeepFrameExpiry(t, rig, role, wantKey, copy)
 		})
@@ -164,9 +164,9 @@ func TestATakeoverCopyKeepsTheKeepTimeOfTheMessageItCopies(t *testing.T) {
 		rig := newCrashRig(t)
 		post := keepFrameRoutes(t, rig.deps)
 		const a, b, role = "ses_keep_old_a", "ses_keep_old_b", "keep-old"
-		rig.gone(a)
-		rig.gone(b)
-		rig.claim(rig.away, a, role)
+		rig.gone(t, a)
+		rig.gone(t, b)
+		rig.claim(t, rig.away, a, role)
 		fields := map[string]any{"topic": contracts.RoleTopicPrefix + role, "source": "dispatch", "message": "old frame", "keep_for": "3h", "idempotency_key": "long"}
 		long := requireAnswered(t, "long keep", post("publish", fields), a)
 		// A default keep names a source session: the publish route takes source dispatch only with
@@ -180,9 +180,9 @@ func TestATakeoverCopyKeepsTheKeepTimeOfTheMessageItCopies(t *testing.T) {
 			t.Fatal(err)
 		}
 		rig.clock.advance(90 * time.Minute)
-		rig.claim(rig.away, b, role)
-		rig.sweep(rig.cfg(), role)
-		rig.idle(rig.cfg(), role)
+		rig.claim(t, rig.away, b, role)
+		rig.sweep(t, rig.cfg(), role)
+		rig.idle(t, rig.cfg(), role)
 		frame := rig.awaitStored(contracts.LegacyAgentSubject(a), long.EventID, "the old long frame")
 		requireTakeoverKeepFrame(t, rig, role, "publish.long", frame, false)
 		if n := copiesOf(rig.stored(bus.KeptRoleSubject(role)), short.EventID); n != 0 {
@@ -193,7 +193,7 @@ func TestATakeoverCopyKeepsTheKeepTimeOfTheMessageItCopies(t *testing.T) {
 		rig := newCrashRig(t)
 		post := keepFrameRoutes(t, rig.deps)
 		const a, role = "ses_keep_relay", "keep-relay"
-		rig.gone(a)
+		rig.gone(t, a)
 		if claim := rig.claimThrough(rig.away, a, role, lateForwardProcess); claim.Code != http.StatusOK {
 			t.Fatalf("claim: %d %s", claim.Code, claim.Body.String())
 		}
@@ -204,7 +204,7 @@ func TestATakeoverCopyKeepsTheKeepTimeOfTheMessageItCopies(t *testing.T) {
 		rig.release(a, role, lateForwardProcess)
 		// No takeover record was written: only the returning relay can copy the released role's frame.
 		startSessionStandIn(t, rig.url, a, answerDone)
-		rig.register(rig.mux, a, "epoch-2")
+		rig.register(t, rig.mux, a, "epoch-2")
 		awaitAcked(t, rig.consumers, a, frame.seq)
 		requireTakeoverKeepFrame(t, rig, role, "publish.relay", frame, false)
 	})
@@ -227,7 +227,7 @@ func checkKeepFrameLateRetry(t *testing.T, mark, drainRetry bool) {
 	rig := newCrashRig(t)
 	post := keepFrameRoutes(t, rig.deps)
 	const a, role, text = "ses_keep_late", "keep-late", "late keep frame"
-	rig.gone(a)
+	rig.gone(t, a)
 	if claim := rig.claimThrough(rig.away, a, role, lateForwardProcess); claim.Code != http.StatusOK {
 		t.Fatalf("claim: %d %s", claim.Code, claim.Body.String())
 	}
@@ -266,11 +266,11 @@ func checkKeepFrameLateRetry(t *testing.T, mark, drainRetry bool) {
 			t.Fatalf("retry with no holder = %d %s, want 202", answer.Code, answer.Body.String())
 		}
 	}
-	rig.claim(rig.away, a, role)
-	rig.idle(rig.cfg(), role)
+	rig.claim(t, rig.away, a, role)
+	rig.idle(t, rig.cfg(), role)
 	if !mark {
 		requireAnswered(t, "retry that settles the late frame", post("publish", fields), a)
-		rig.idle(rig.cfg(), role)
+		rig.idle(t, rig.cfg(), role)
 	}
 	copy := requireTakeoverKeepFrame(t, rig, role, "publish.late", frame, mark)
 	storedCursor, err := rig.harness.client.LastStoredMessage(t.Context(), "notifications.envoy.kept.for.180.cursor."+role)
@@ -314,8 +314,8 @@ func TestAMarkedSendToAHolderThatIsNotLiveIsKept(t *testing.T) {
 	rig := newCrashRig(t)
 	post := keepFrameRoutes(t, rig.deps)
 	const a, role = "ses_keep_unresponsive", "keep-unresponsive"
-	rig.gone(a)
-	rig.claim(rig.away, a, role)
+	rig.gone(t, a)
+	rig.claim(t, rig.away, a, role)
 	rig.harness.sessionClock.Advance(session.LiveWindow + time.Minute)
 	fields := map[string]any{"role": role, "target_session": a, "source": "dispatch", "message": "for a live holder", "keep_for": "3h", "idempotency_key": "stop"}
 	agent := contracts.LegacyAgentSubject(a)

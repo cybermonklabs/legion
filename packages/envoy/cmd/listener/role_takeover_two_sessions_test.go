@@ -25,11 +25,11 @@ func twoSessionStart(t *testing.T, row string) (*crashRig, string, *sessionStand
 	t.Helper()
 	rig := newCrashRig(t)
 	a, b, role := "ses_cr"+row+"_a", "ses_cr"+row+"_b", "cr"+row
-	rig.gone(a)
-	rig.claim(rig.away, a, role)
-	sent := rig.sendTo(a, role, 1, "for "+a+", which does not read it")
-	next := rig.relayed(b, answerDone)
-	rig.claim(rig.mux, b, role)
+	rig.gone(t, a)
+	rig.claim(t, rig.away, a, role)
+	sent := rig.sendTo(t, a, role, 1, "for "+a+", which does not read it")
+	next := rig.relayed(t, b, answerDone)
+	rig.claim(t, rig.mux, b, role)
 	for _, frame := range crashAwaitEvents(t, next, sent, nil, b+", handed the copy of what "+a+" did not read") {
 		if frame.item.EventID == sent[0] {
 			awaitAcked(t, rig.consumers, b, frame.seq)
@@ -72,21 +72,21 @@ func crashTakenBackBeforeItsRelayRan(t *testing.T) {
 			rig, event, toB := twoSessionStart(t, row.suffix)
 			a, b, role := "ses_cr"+row.suffix+"_a", "ses_cr"+row.suffix+"_b", "cr"+row.suffix
 			if row.claimBackFirst {
-				rig.claim(rig.away, a, role)
+				rig.claim(t, rig.away, a, role)
 			}
 			back := startSessionStandIn(t, rig.url, a, answerDone)
-			rig.register(rig.mux, a, "epoch-2")
+			rig.register(t, rig.mux, a, "epoch-2")
 			var earlier []relayedFrame
 			if row.claimBackFirst {
 				earlier = crashAwaitEvents(t, back, []string{event}, nil, a+", which took the role back before its relay ran")
 			} else {
 				awaitAcked(t, rig.consumers, a, rig.seqOn(contracts.LegacyAgentSubject(a), event))
-				rig.claim(rig.mux, a, role)
+				rig.claim(t, rig.mux, a, role)
 			}
-			if got := twoSessionReceived(append(earlier, rig.throughHandover(back, a, role)...), event); got != row.wantA {
+			if got := twoSessionReceived(append(earlier, rig.throughHandover(t, back, a, role)...), event); got != row.wantA {
 				t.Fatalf("%s received %s %d times, want %d", a, event, got, row.wantA)
 			}
-			if got := twoSessionReceived(rig.throughHandover(toB, b, role), event); got != 0 {
+			if got := twoSessionReceived(rig.throughHandover(t, toB, b, role), event); got != 0 {
 				t.Fatalf("B received %s %d more times after the copy, want none", event, got)
 			}
 		})
@@ -126,7 +126,7 @@ func crashRelayOfTheReleaseBefore(t *testing.T) {
 			}
 		}
 		awaitAcked(t, rig.consumers, a, rig.seqOn(contracts.LegacyAgentSubject(a), event))
-		if got := twoSessionReceived(rig.throughHandover(toB, b, role), event); got != 0 {
+		if got := twoSessionReceived(rig.throughHandover(t, toB, b, role), event); got != 0 {
 			t.Fatalf("B received %s %d more times after the copy, want none", event, got)
 		}
 	})
@@ -135,12 +135,12 @@ func crashRelayOfTheReleaseBefore(t *testing.T) {
 		rig, event, toB := twoSessionStart(t, "15c")
 		const a, b, role = "ses_cr15c_a", "ses_cr15c_b", "cr15c"
 		back := startSessionStandIn(t, rig.url, a, answerDone)
-		rig.register(rig.mux, a, "epoch-2")
+		rig.register(t, rig.mux, a, "epoch-2")
 		awaitAcked(t, rig.consumers, a, rig.seqOn(contracts.LegacyAgentSubject(a), event))
-		if got := twoSessionReceived(rig.throughHandover(back, a, role), event); got != 0 {
+		if got := twoSessionReceived(rig.throughHandover(t, back, a, role), event); got != 0 {
 			t.Fatalf("%s received %s %d times, want none", a, event, got)
 		}
-		if got := twoSessionReceived(rig.throughHandover(toB, b, role), event); got != 0 {
+		if got := twoSessionReceived(rig.throughHandover(t, toB, b, role), event); got != 0 {
 			t.Fatalf("B received %s %d more times after the copy, want none", event, got)
 		}
 	})
@@ -159,14 +159,14 @@ func takeBack(t *testing.T, suffix string) (read, unread contracts.Envelope, bef
 	rig := newCrashRig(t)
 	a, b, role := "ses_cr"+suffix+"_a", "ses_cr"+suffix+"_b", "cr"+suffix
 	frames := 0
-	first := rig.relayed(a, func(frame relayedFrame) []string {
+	first := rig.relayed(t, a, func(frame relayedFrame) []string {
 		frames++
 		if frames == 1 {
 			return answerDone(frame)
 		}
 		return crashAnswerReceived(frame)
 	})
-	rig.claim(rig.mux, a, role)
+	rig.claim(t, rig.mux, a, role)
 	agent := contracts.LegacyAgentSubject(a)
 	read = rig.onLane(role, "on the role lane, read by A")
 	crashAwaitEvents(t, first, []string{read.EventID}, nil, a+"'s first frame, read")
@@ -179,8 +179,8 @@ func takeBack(t *testing.T, suffix string) (read, unread contracts.Envelope, bef
 	}
 	first.close()
 	awaitNoRelaySubscriber(t, rig.url, a)
-	rig.gone(b)
-	rig.claim(rig.away, b, role)
+	rig.gone(t, b)
+	rig.claim(t, rig.away, b, role)
 	rig.awaitStored(contracts.LegacyAgentSubject(b), unread.EventID, "the walk's forward of the copy to "+b)
 	// A's new epoch restarts its relay at its floor, which deletes the consumer holding the frame
 	// A received alone and creates it again, so the row waits for the server to take A's done for
@@ -188,10 +188,10 @@ func takeBack(t *testing.T, suffix string) (read, unread contracts.Envelope, bef
 	awaitAckState(t, rig.consumers, a, 1, rig.seqOn(agent, read.EventID))
 	awaitSessionConsumerStored(t, rig.lane, a)
 	back := startSessionStandIn(t, rig.url, a, answerDone)
-	rig.register(rig.mux, a, "epoch-2")
+	rig.register(t, rig.mux, a, "epoch-2")
 	awaitAcked(t, rig.consumers, a, rig.seqOn(agent, unread.EventID))
-	rig.claim(rig.mux, a, role)
-	return read, unread, before, rig.throughHandover(back, a, role)
+	rig.claim(t, rig.mux, a, role)
+	return read, unread, before, rig.throughHandover(t, back, a, role)
 }
 
 // (16) The take-back: the copy of the frame B did not read reaches A. Its dedupe key is its own
@@ -252,13 +252,13 @@ func crashCopyReachesTheNewHolderOnce(t *testing.T) {
 	rig, event, toB := twoSessionStart(t, "18")
 	a, b, role := "ses_cr18_a", "ses_cr18_b", "cr18"
 	back := startSessionStandIn(t, rig.url, a, answerDone)
-	rig.register(rig.mux, a, "epoch-2")
+	rig.register(t, rig.mux, a, "epoch-2")
 	awaitAcked(t, rig.consumers, a, rig.seqOn(contracts.LegacyAgentSubject(a), event))
-	rig.sweep(rig.cfg(), role)
-	if got := twoSessionReceived(rig.throughHandover(back, a, role), event); got != 0 {
+	rig.sweep(t, rig.cfg(), role)
+	if got := twoSessionReceived(rig.throughHandover(t, back, a, role), event); got != 0 {
 		t.Fatalf("A received %s %d times while B holds the role, want none", event, got)
 	}
-	if got := twoSessionReceived(rig.throughHandover(toB, b, role), event); got != 0 {
+	if got := twoSessionReceived(rig.throughHandover(t, toB, b, role), event); got != 0 {
 		t.Fatalf("B received %s %d more times after the copy, want none", event, got)
 	}
 	crashRequireOneEach(t, "role "+role+"'s kept lane", rig.kept(role), []string{event})
