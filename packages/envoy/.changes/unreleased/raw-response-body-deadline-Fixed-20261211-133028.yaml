@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  GitHub proxy response reads time out after 30 seconds waiting for body bytes without counting pauses between reads.
+  Completed, cancelled and failed streams release their deadline timer.
+  Artifact version downloads remain unbounded.
+time: 2026-12-11T13:30:28Z
+custom:
+    Issue: raw-response-body-deadline
