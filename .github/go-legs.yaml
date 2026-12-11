@@ -185,6 +185,8 @@ packages/envoy:
       - internal/dispatch/envoy
       - internal/dispatch/rank
       - internal/dispatch/text
+      - internal/dispatch/text/mentions
+      - internal/dispatch/text/nuljson
       - dispatchbody
       - dispatchwire/live
       - internal/dispatch/config
@@ -277,6 +279,7 @@ packages/envoy:
       - internal/config
       - internal/serverwait
       - internal/testnats/cmd/natsd
+      - internal/testnats/cmd/loopbackhost
       - internal/weborigin
       - loadtest/listenerclient
       - internal/envconf
