@@ -26,6 +26,8 @@ Two lanes, one input.
 `pull-request` runs the projects a pull request is held to (.github/ci-notes/ci.md#what-the-lane-input-reads) over the rows tagged `@pr` and no others, with the fake-embedder job, which holds a check of the pull request it is on, and the ask-card job, which runs the ask card's rows the full real-stack share of the `@pr` rows cannot hold ([its section](#ask-card)); `full` runs every parallel project, the three `-alone` ones, `chromium-bus`, the two-process job, the visual review and that same embedder job, over every row, the ask card's among them.
 If a pull-request run selects `full`, the router does not also select `pull-request`: its rows and embedder already run in `full` on that same head.
 A pull request without that full selection still runs its ordinary `pull-request` lane.
+Scheduled main also runs that caller alongside the full lane for the daily target pairs.
+Its grouped pull-request-or-schedule gate is read by the central ci-ok classifier, so a selected caller that skips, fails, is cancelled or is absent fails the daily verdict too.
 The merge queue, a labelled pull request, a workflow_dispatch and the nightly run pay for the rest,
 each of which has the wall time for them. The reference rows are a preview on a pull request that
 gates nothing; the pull-request lane's own legs run them after their rows
@@ -308,7 +310,7 @@ built that one itself rather than taking it from here: an artifact of it would h
 single build, uploaded and downloaded once for one reader, with its minute in front of every job
 that waits for this one.
 
-For the full lane only, this same producer also calls `ensureLegacyPre6421WebDist` from `packages/dispatch/e2e/legacy-web-dist.ts` once.
+For the full lane only, this same producer also calls `packages/dispatch/e2e/legacy-web-dist.ts#ensureLegacyPre6421WebDist` once.
 The helper uses the existing pinned commit and builder, with the historical row's existing 300,000 ms allowance.
 It uploads the helper's output root separately as `<job>-legacy-dashboard`, containing `web/` and its sibling `COMMIT`.
 Full-lane shards download that artifact to `packages/dispatch/out/dispatch-e2e-legacy-dashboard` and set `DISPATCH_E2E_LEGACY_WEB_DIST` to its absolute `web/` path before declaring bytes.
@@ -739,6 +741,8 @@ The browser image carries the pinned SeaweedFS `weed` binary because a job insid
 Each shard target's `.github/scripts/dispatch-browser-shard-suite.sh` starts that binary itself on 127.0.0.1:18333.
 Its data and log live in the target's fresh private directory under RUNNER_TEMP, never in a preceding workflow step's directory.
 Cleanup stops that process and preserves its complete log in cached test outputs.
+The wrapper sends TERM and allows 25 s before SIGKILL and a cleanup error.
+SeaweedFS 3.97 waits 10 s after stopping volume heartbeats before shutdown; the grace period leaves another 15 s for the remaining shutdown work.
 
 The three flags after `-dir` are the image's, not weed's own defaults, and they come
 with the binary because its entrypoint does not: that image's /entrypoint.sh adds
@@ -1032,6 +1036,8 @@ The cached record also keeps `file-store-prepared.txt` (collection and lane buck
 Cleanup signals the owned direct child when a process group is not established yet, then bounds the group and child before reaping.
 Browser teardown receives INT with a 30 s grace period; in-flight preparation and the sampler receive TERM with 5 s each before a forced kill.
 Cleanup keeps the original suite or signal status and prints a diagnostic when a grace period expires.
+The store's separate TERM grace is 25 s; a forced kill fails an otherwise successful target and retains the remaining runtime diagnostics.
+The lifecycle companion advances a stand-in clock past 10 s and to 25 s while signalling real owned processes, covering graceful exit, forced termination and preservation of suite and signal failures without a fixed shutdown sleep.
 The existing shard-record harness invokes the lifecycle companion once; its focused command remains `bash .github/scripts/dispatch-browser-shard-suite.test.sh`.
 
 The log glob reads the run directory `e2e/harness-pool.ts` made under the target's own TMPDIR.

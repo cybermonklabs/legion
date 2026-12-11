@@ -105,12 +105,13 @@ jobs:
       - name: Prepare the pinned historical dashboard once for the full lane
         if: inputs.lane == 'full'
         id: legacy-dashboard
+        working-directory: packages/dispatch
         env:
           TMPDIR: ${{ runner.temp }}
         run: >-
           bun -e 'import { appendFileSync } from "node:fs";
           import { dirname } from "node:path";
-          import { ensureLegacyPre6421WebDist } from "./packages/dispatch/e2e/legacy-web-dist.ts";
+          import { ensureLegacyPre6421WebDist } from "./e2e/legacy-web-dist.ts";
           const { dist } = await ensureLegacyPre6421WebDist(AbortSignal.timeout(300_000));
           appendFileSync(process.env.GITHUB_OUTPUT, `root=${dirname(dist.dir)}\n`);'
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

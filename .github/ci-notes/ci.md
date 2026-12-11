@@ -955,8 +955,13 @@ push and its attestation's scopes). docs-pages.yaml publishes the site to GitHub
 ci-ok judges each job by one of four classes, and no list beside the jobs names them: each
 job's own `if:` says which (.github/scripts/ci-ok-classes.jq). A job CI_OK_EXEMPT does not
 name is selected by the one output of `changes` its `if:` tests for 'true', only where the run
-selects as a pull request when its `if:` also holds `needs.changes.outputs.pull_request == 'true'` (#a-dispatch-that-selects-as-a-pull-request); a job whose `if:` tests no
-output runs on every change. A job whose `if:` also holds `github.event_name == 'merge_group'` is
+selects as a pull request when its `if:` also holds `needs.changes.outputs.pull_request == 'true'` (#a-dispatch-that-selects-as-a-pull-request).
+The grouped alternative `(needs.changes.outputs.pull_request == 'true' || github.event_name == 'schedule')` also admits scheduled runs.
+The classifier records those jobs in `pull_request_on_schedule`, and the verdict step and early report pass that exception as `PULL_REQUEST_ON_SCHEDULE`.
+On schedule, ci-ok requires their selected callers to succeed: skipped, failed, cancelled or absent callers fail the verdict.
+This exception admits no merge group, plain dispatch or pull-request-review run.
+A job whose `if:` tests no output runs on every change.
+A job whose `if:` also holds `github.event_name == 'merge_group'` is
 selected on a merge group only, which no other run, a dispatch that selects as a pull request among
 them, judges as one (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only).
 A test that an output is not 'true' counts as a test of that output:
@@ -2733,10 +2738,10 @@ the `@pr` rows and then, in the same legs, Chromium over the reference rows' spe
 (.github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs); and
 dispatch-browser `full`, which runs every project, the three `-alone` ones, the two-process job
 and the visual review over every row.
-Which lane a run gets is which caller runs: dispatch-browser-pr on a
-pull request alone, and dispatch-browser wherever its `dispatch_browser` output is true, which
-a pull request gets only under `lane:dispatch_browser`
-(.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane). On the pull-request lane
+Which lane a run gets is which caller runs: dispatch-browser-pr on a run that selects as a pull request or on scheduled main, and dispatch-browser wherever its `dispatch_browser` output is true.
+A pull request selects the full caller only under `lane:dispatch_browser`
+(.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane).
+On the pull-request lane
 the alone, multiprocess and visual jobs of the called file are skipped by their own `if:`, as
 jobs of a lane it does not run.
 The ask-card job runs on the pull-request lane alone; the full lane's shards run its rows there.
@@ -2784,6 +2789,8 @@ change reaches them runs the dispatch-browser job on the full lane, whose shard 
 same `:e2e_data` and which holds every one of them, and ci-ok needs that job.
 Scheduled main also runs `dispatch-browser-pr`, alongside the full caller, to give all eighteen shard targets their own matching daily pairs.
 Reference execution and output-restoration failures are not ignored on that scheduled guard.
+The caller admits the daily run by its `schedule` event, as the other scheduled ci.yaml jobs do: GitHub starts that event only on the default branch, main.
+It does not compare `github.ref` to a branch in an Actions expression, whose equality ignores case; the changes job's shell-derived `ref_is_main` remains the exact-ref convention where a caller must distinguish dispatched refs.
 
 Which changes start them. The unit's targets read what the lane's own do: every lane's shard
 targets name `:e2e_data` (packages/dispatch/BUILD.bazel), and `bazel query 'deps(//packages/dispatch:e2e_references_shard_1)

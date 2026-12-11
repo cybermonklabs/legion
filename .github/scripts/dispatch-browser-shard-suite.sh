@@ -138,10 +138,12 @@ finish() {
   fi
   if [ -n "$store" ]; then
     kill "$store" 2>/dev/null
-    deadline=$((SECONDS + 10))
+    # SeaweedFS 3.97 waits 10 s after stopping volume heartbeats before shutdown.
+    # Leave another 15 s for the remaining shutdown work before forcing it down.
+    deadline=$((SECONDS + 25))
     while [ -n "$(proc_start "$store")" ] && [ "$SECONDS" -lt "$deadline" ]; do sleep 0.1; done
     if [ -n "$(proc_start "$store")" ]; then
-      echo "::error::the target's file store did not stop within 10 s"
+      echo "::error::the target's file store did not stop within 25 s"
       kill -KILL "$store" 2>/dev/null
       cleanup_status=1
     fi

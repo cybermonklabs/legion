@@ -8,9 +8,13 @@
 #                      of `changes` for 'true', apart from pull_request, mapped to that output:
 #                      ci-ok.sh holds the job to success when the output is 'true' (ci-ok.jq);
 #   pull_request_only  those of them whose `if:` also holds `needs.changes.outputs.pull_request ==
-#                      'true'`: selected only on a run that selects as a pull request, which a
+#                      'true'`: selected on a run that selects as a pull request, which a
 #                      pull_request run does and a dispatch naming as-pull-request-labels does too
-#                      (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request);
+#                      (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request), or on
+#                      schedule when pull_request_on_schedule names the job;
+#   pull_request_on_schedule
+#                      the pull_request_only jobs whose grouped `(pull_request == 'true' ||
+#                      github.event_name == 'schedule')` term also admits a scheduled run;
 #   merge_group_only   those of them whose `if:` also holds `github.event_name == 'merge_group'`,
 #                      the test rule 13 of check-workflow-files.sh reads a merge-group-only job by
 #                      (`.github/scripts/ci_workflow_rules.py#MERGE_GROUP_ONLY`), which an `if:`
@@ -41,6 +45,11 @@ def exempt: (.env.CI_OK_EXEMPT // "[]") | fromjson;
 # is selected by.
 def pull_request_term: "needs\\.changes\\.outputs\\.pull_request\\s*==\\s*'[Tt][Rr][Uu][Ee]'";
 
+# The existing grouped alternative to the pull-request gate, not an independent schedule term
+# elsewhere in the condition. This is an exception within that class, not another selector.
+def pull_request_schedule_term:
+  "\\(\\s*" + pull_request_term + "\\s*\\|\\|\\s*github\\.event_name\\s*==\\s*'schedule'\\s*\\)";
+
 # The term that admits a job only on a merge_group run: the event's own name, which a dispatch or
 # an approval's run never carries, whatever it selects as.
 def merge_group_term: "github\\.event_name\\s*==\\s*'merge_group'";
@@ -61,9 +70,11 @@ exempt as $exempt
    | {job: .key, outputs: (.value | tested_outputs),
       classed: ((.value | tested_outputs | length) <= 1 and (.value | not_true_outputs | length) == 0),
       pull_request: ((.value.if // "") | tostring | test(pull_request_term)),
+      pull_request_on_schedule: ((.value.if // "") | tostring | test(pull_request_schedule_term)),
       merge_group: ((.value.if // "") | tostring | test(merge_group_term))}]
 | {selected_by: (map(select(.classed and (.outputs | length) == 1) | {key: .job, value: .outputs[0]}) | from_entries),
    pull_request_only: [.[] | select(.classed and (.outputs | length) == 1 and .pull_request) | .job],
+   pull_request_on_schedule: [.[] | select(.classed and (.outputs | length) == 1 and .pull_request_on_schedule) | .job],
    merge_group_only: [.[] | select(.classed and (.outputs | length) == 1 and .merge_group) | .job],
    always_run: [.[] | select(.classed and (.outputs | length) == 0) | .job],
    unclassified: (map(select(.classed | not) | {key: .job, value: .outputs}) | from_entries)}
