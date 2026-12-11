@@ -1224,7 +1224,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		probed := hasEntry && target.Delivery == session.DeliveryConsumer
 		connected := make(chan bool, 1)
 		if probed {
-			go func() { connected <- probeSessionConnection(ctx, d.clk(), d.client, targetSession, logger) }()
+			go func() { connected <- probeSessionConnection(ctx, d.clk(), d.client, d.delivery, targetSession, logger) }()
 		} else {
 			connected <- hasEntry
 		}

@@ -1878,7 +1878,7 @@ func TestConnectionProbesAreNotCountedAsSent(t *testing.T) {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 	ctx := testwait.Context(t)
-	if !probeSessionConnection(ctx, clock.Real(), rig.harness.client, sessionID, logging.New("test")) {
+	if !probeSessionConnection(ctx, clock.Real(), rig.harness.client, &rig.relays.cfg, sessionID, logging.New("test")) {
 		t.Fatal("the probe read the session stopped while it holds its relay subject")
 	}
 	testwait.Receive(t, "the connection probe", received)

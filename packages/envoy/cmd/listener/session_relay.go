@@ -245,10 +245,10 @@ type sessionRelays struct {
 	sessions  *session.SessionRegistry
 	machineID string
 	logger    *logging.Logger
-	// inbox is the listener's reply inbox, or an edge listener's receipt subject under its
-	// machine's family (natsgrant.EdgeRelayReplyPrefix; startSessionRelays), and replyPrefix it and
-	// a dot: a frame's reply subject is replyPrefix<session id>.<token> (bus.SessionReplySubject),
-	// and one subscription to the inbox's wildcard hears every reply.
+	// inbox is the relay's session reply inbox (sessionReplyInbox): a plain reply inbox, or an
+	// edge listener's receipt subject under its machine's family (natsgrant.EdgeRelayReplyPrefix),
+	// and replyPrefix it and a dot: a frame's reply subject is replyPrefix<session id>.<token>
+	// (bus.SessionReplySubject), and one subscription to the inbox's wildcard hears every reply.
 	inbox       string
 	replyPrefix string
 	// pauseFirst and pauseMax bound a paused relay's backoff; receiptWait bounds how long its
@@ -830,21 +830,32 @@ type relayFrame struct {
 // prompt client no more than its socket holds, however large the session's backlog.
 const relayEdgeInFlight = 16
 
+// sessionReplyInbox names a fresh inbox for relay frames and connection probes
+// (bus.SessionReplySubject), independently of the configured API inbox prefix.
+// A non-edge listener uses _INBOX.<nuid>: its session's unchanged publish grant admits
+// _INBOX.*.<session id>.> (bus.SessionReplies), and its own grant subscribes _INBOX.>.
+// Adding the configured prefix's tokens would put those replies outside the session's grant.
+//
+// An edge listener uses its machine's receipt family and a nuid instead: sessions answer over
+// relay sockets, and the edge grant publishes every machine's receipts and subscribes its own
+// (natsgrant.EdgeRelayReplyPrefix). A nil cfg is a non-edge test's routes without delivery config.
+func (cfg *listenerDeliveryHandlerConfig) sessionReplyInbox() string {
+	if cfg == nil || cfg.edge == nil {
+		return nats.NewInbox()
+	}
+	return natsgrant.EdgeRelayReplyPrefix(cfg.machineID) + "." + nuid.Next()
+}
+
 // startSessionRelays starts the relay of delivery's session consumers and makes it delivery's
 // relay (sessionDelivery.relay). It relays nothing until setOwned(true).
 //
-// An edge listener's relay (cfg.edge set) takes its receipts under its own machine's receipt
-// family (natsgrant.EdgeRelayReplyPrefix) and a nuid of its own rather than under a reply inbox:
-// the session of an edge listener answers its frames over its relay socket, whose replica may be
-// another machine's, and the edge's grant publishes every machine's receipts and subscribes only
-// its own machine's, and no reply inbox (natsgrant.Edge). So the replica serving the socket
-// publishes the client's receipt on the owner's subject, which the owner alone reads. Its
-// consumers hold at most relayEdgeInFlight frames in flight; it is started before /v1 opens, so
-// before any consumer is created.
+// Its frames' reply subjects are under an inbox of its own (sessionReplyInbox), which it
+// subscribes on the session consumers' connection. An edge listener's consumers hold at most
+// relayEdgeInFlight frames in flight. The relay starts before /v1 opens and before any consumer
+// is created.
 func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerConfig) (*sessionRelays, error) {
-	inbox := delivery.consumers.NewInbox()
+	inbox := cfg.sessionReplyInbox()
 	if cfg.edge != nil {
-		inbox = natsgrant.EdgeRelayReplyPrefix(cfg.machineID) + "." + nuid.Next()
 		delivery.consumers.SetMaxAckPending(relayEdgeInFlight)
 	}
 	m := &sessionRelays{
