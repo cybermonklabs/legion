@@ -166,6 +166,7 @@ func connectTemplate(server url.URL, end time.Time, bounded bool) (*pgx.Conn, er
 		return nil, fmt.Errorf("parse the template connection's URL: %w", err)
 	}
 	config.RuntimeParams["application_name"] = templateApplicationName(os.Getpid())
+	advisorystore.TraceConn(config)
 	conn, err := pgx.ConnectConfig(context.Background(), config)
 	if err != nil {
 		return nil, fmt.Errorf("open the template connection: %w", err)
@@ -200,6 +201,7 @@ func (c *templateConn) reconnectWhereLost(end time.Time, bounded bool) error {
 		_ = c.conn.Close(closing) // a connection that failed its ping has nothing left to say
 		cancelClose()
 	}
+	advisorystore.ReportClosed(c.conn)
 	conn, err := connectTemplate(c.server, end, bounded)
 	if err != nil {
 		return err
