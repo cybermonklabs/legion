@@ -10,7 +10,28 @@ create table pending_memberships (
   expired tstzrange,
   dismissed boolean not null default false,
   computed boolean not null default false,
-  revision bigint not null default 0
+  revision bigint not null default 0,
+  -- The bounds of stored_pending and pending as timestamps, the keys the page's
+  -- partial indexes hold after the creation order: a B-tree compares them with
+  -- now() inside the index scan, before any heap visit. A range containment is
+  -- no B-tree operator, so the scan would check it only after each row's
+  -- visibility check, which reads the heap page of a row not yet all-visible.
+  -- Every derived range is half-open, [lower, upper), so it contains now() when
+  -- lower <= now() < upper, and an unbounded side reads as an infinity. An empty
+  -- range contains nothing and reads null, which no comparison matches. A
+  -- derived stored_pending is unbounded above, so its lower bound decides it.
+  stored_pending_from timestamptz generated always as (
+    case when stored_pending is not null and not isempty(stored_pending)
+         then coalesce(lower(stored_pending), '-infinity'::timestamptz) end
+  ) stored,
+  pending_from timestamptz generated always as (
+    case when pending is not null and not isempty(pending)
+         then coalesce(lower(pending), '-infinity'::timestamptz) end
+  ) stored,
+  pending_until timestamptz generated always as (
+    case when pending is not null and not isempty(pending)
+         then coalesce(upper(pending), 'infinity'::timestamptz) end
+  ) stored
 );
 
 create table pending_membership_generations (

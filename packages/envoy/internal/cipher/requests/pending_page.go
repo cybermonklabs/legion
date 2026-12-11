@@ -88,16 +88,17 @@ func encodePendingCursor(key pendingKey, login string, states PendingStates) str
 
 // pendingAnchorArm selects one family's newest candidates per distinct approver.
 // Separate cursor shapes keep the range predicate reachable in generic plans.
+// A family's range holds now() when its bounds, the key columns its partial
+// index ends with, compare so: the B-tree checks them before any heap visit.
 func pendingAnchorArm(column string, after bool) string {
-	family := column
+	family, active := column, "x.pending is not null and x.pending_from <= now() and x.pending_until > now()"
 	if column == "stored_pending" {
-		family = "stored-pending"
+		family, active = "stored-pending", "x.stored_pending is not null and x.stored_pending_from <= now()"
 	}
 	rangeSQL := ""
 	if after {
 		rangeSQL = " and (x.created_at,x.record_id) < ($3::timestamptz,$4::text)"
 	}
-	active := "x." + column + " is not null and x." + column + " @> now()"
 	return `select m.record_id,m.created_at,m.family from unnest($1::text[]) a(approver)
 	cross join lateral (
 		select x.record_id,x.created_at,'` + family + `'::text as family from pending_memberships x
