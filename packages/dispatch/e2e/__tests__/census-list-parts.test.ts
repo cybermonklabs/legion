@@ -3281,6 +3281,18 @@ const cases: {
     source:
       'import {StatusPill} from "../../components/list/status"; import {statusLabel} from "../project/board-model"; export function Head({status}: {status: string}) { const Mark = StatusPill; return <Mark>{statusLabel(status)}</Mark>; }',
   },
+  {
+    name: "a words const with only a type query and a status mark use passes",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {StatusPill} from "../../components/list/status"; import {statusLabel} from "../project/board-model"; export function Head({status}: {status: string}) { const words = statusLabel(status); type Label = typeof words; return <StatusPill>{words}</StatusPill>; }',
+  },
+  {
+    name: "a words const passed only to the status mark passes",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {StatusPill} from "../../components/list/status"; import {statusLabel} from "../project/board-model"; export function Head({status}: {status: string}) { const words = statusLabel(status); return <StatusPill>{words}</StatusPill>; }',
+  },
 ];
 for (const row of cases)
   test(
