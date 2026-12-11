@@ -46,6 +46,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -1062,19 +1063,22 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	// The document service admits a socket by its sign-in cookie alone, so its heartbeat re-checks
 	// that cookie and nothing the request carries beside it (signInStillResolves). Both of its
 	// socket routes are mounted here, behind the same layers.
-	documentSocketHandler := func(pattern string, serve http.HandlerFunc) http.Handler {
-		return accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillResolves,
-			trackTransactions(s.refuseUnstorableParameters(pattern, serve))), s.clock())
+	mountDocumentSocket := func(path routing.Path, serve http.HandlerFunc) {
+		pattern := path.Pattern()
+		path.Handle(mux, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillResolves,
+			trackTransactions(s.refuseUnstorableParameters(pattern, serve))), s.clock()))
 	}
 	if websocket, ok := deps.Docs.(interface {
 		ServeHTTP(http.ResponseWriter, *http.Request)
 	}); ok {
-		documentSocketPath.Handle(mux, documentSocketHandler(documentSocketPath.Pattern(), websocket.ServeHTTP))
+		mountDocumentSocket(documentSocketPath, websocket.ServeHTTP)
 	}
 	if follow, ok := deps.Docs.(interface {
 		ServeFollowHTTP(http.ResponseWriter, *http.Request)
 	}); ok {
-		documentFollowSocketPath.Handle(mux, documentSocketHandler(documentFollowSocketPath.Pattern(), follow.ServeFollowHTTP))
+		// A follower's socket: the document socket's route with contracts.DocumentFollowSocketSuffix,
+		// under an access-log route of its own.
+		mountDocumentSocket(documentFollowSocketPath, follow.ServeFollowHTTP)
 	}
 	liveSocketPath.Handle(mux, s.liveSocketHandler(s.serveLiveSocket))
 	return s

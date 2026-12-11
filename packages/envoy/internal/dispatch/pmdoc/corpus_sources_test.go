@@ -33,7 +33,6 @@ func TestEveryLiveCharacterReachesTheServedCharacterItDraws(t *testing.T) {
 	}
 	drawnOtherwise := map[string]string{
 		"corpus/empty.md": "the display reader supplies one empty paragraph, which draws no byte and keeps no ID",
-		"corpus-display/unknown-directive-lone-cr.md": "ParseRendering reads the CR-separated lines as one paragraph; display normalizes the line endings and draws the directive's fence lines separately",
 	}
 	// Keep the missing-ID result to one line per inventory, without losing the
 	// names of documents or suppressing any independent character failures.
@@ -92,17 +91,6 @@ func TestEveryLiveCharacterReachesTheServedCharacterItDraws(t *testing.T) {
 					if markdown != "" || len(offsets) != 0 || len(served.Children) != 1 || served.Children[0].Type != "paragraph" || TextContent(served.Children[0]) != "" || servedStampIDs(served)[0] != "" {
 						t.Errorf("%s: expected %s, got markdown %q, offsets %v, tree %+v", name, reason, markdown, offsets, served)
 					}
-				case "corpus-display/unknown-directive-lone-cr.md":
-					fenceWithoutSources := len(served.Children) > 1 && len(sources.Textblocks) > 1 &&
-						len(sources.Textblocks[1]) == 0 && strings.HasPrefix(TextContent(served.Children[1]), ":::mystery")
-					if len(live.Children) != 1 || live.Children[0].Type != "paragraph" || !fenceWithoutSources {
-						t.Errorf("%s: expected %s; live blocks: %s; served blocks: %s; source-less fence: %t", name, reason, BlockNames(live.Children), BlockNames(served.Children), fenceWithoutSources)
-					}
-					for i, id := range servedStampIDs(served) {
-						if id != "" {
-							t.Errorf("%s: split paragraph's served block %d kept ID %q, want none", name, i, id)
-						}
-					}
 				}
 				continue
 			}
@@ -156,7 +144,8 @@ func TestEveryLiveCharacterReachesTheServedCharacterItDraws(t *testing.T) {
 					continue
 				}
 				want := liveChar.char
-				if want == '\r' {
+				// A raw CR is normalized to LF; a character reference still draws CR.
+				if want == '\r' && markdown[span.From] == '\r' {
 					want = '\n'
 				}
 				if drawn.char != want {

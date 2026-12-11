@@ -172,6 +172,7 @@ func TestStampAnchorMarks(t *testing.T) {
 	}
 	single := func(block, offset int, text string) []stampedText { return []stampedText{at(block, offset, text)} }
 	strong, emphasis := Mark{Type: "strong"}, Mark{Type: "emphasis"}
+	inlineCode := Mark{Type: "inlineCode"}
 	link := func(url string) Mark {
 		return Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(url), Title: Null[string]()}}}
 	}
@@ -202,9 +203,9 @@ func TestStampAnchorMarks(t *testing.T) {
 		{Type: "table_row", Children: []*Node{{Type: "table_cell", Children: []*Node{synthParagraph(synthText("a|"), marked("cell"))}}}},
 	}}
 	noSources := func() *Node {
-		// CR is not a line ending for the writer's escaping rules. The display
-		// read normalizes it, so the opening becomes a literal directive fence.
-		return synthParagraph(synthText("lead\r\r:::"), marked("mystery"), synthText("\rbody\r:::"))
+		// Inline code keeps raw CRs; the display read normalizes them into
+		// separate lines, including a source-less literal directive fence.
+		return synthParagraph(synthText("lead\r\r:::", inlineCode), synthText("mystery", inlineCode, comment), synthText("\rbody\r\r:::", inlineCode))
 	}
 
 	for _, row := range []struct {
@@ -223,7 +224,7 @@ func TestStampAnchorMarks(t *testing.T) {
 		{name: "CR of code CRLF", live: code(synthText("a"), marked("\r"), synthText("\nbc")), want: single(0, 1, "\n"), spelled: "```\na\r\nbc\n```\n"},
 		{name: "respelling restores first writing", live: unreadable, want: single(0, -1, "lorem ipsum")},
 		{name: "respelling keeps later writing", live: prose(synthText("Note:", emphasis, strong), synthText(" ", emphasis), synthText("see below", emphasis, comment)), want: single(0, 6, "see below"), spelled: "***Note:** see below*\n"},
-		{name: "lone CRs split the paragraph", live: synthDoc(stampIdentified("split", synthParagraph(marked("a\r\rb")))), want: []stampedText{at(0, 0, "a"), at(1, 0, "b")}, ids: []string{"", ""}},
+		{name: "lone CRs split the paragraph", live: synthDoc(stampIdentified("split", synthParagraph(synthText("a\r\rb", inlineCode, comment)))), want: []stampedText{at(0, 1, "a"), at(1, 0, "b")}, ids: []string{"", ""}},
 		{name: "two paragraphs with line feeds", live: synthDoc(synthParagraph(synthText("a\n"), marked("b")), synthParagraph(synthText("a\nb\n"))), want: single(0, 2, "b"), breaks: 2},
 		{name: "adjacent lists with equal final items", live: synthDoc(list(synthText("a\n"), synthText("b c"), synthText("hit")), list(synthText("ab\n"), synthText("c"), marked("hit"))), want: single(5, 0, "hit")},
 		{name: "escaped asterisks", live: prose(marked("**not"), synthText(" bold**")), want: single(0, 0, "**not"), spelled: `\*\*not bold\*\*` + "\n"},

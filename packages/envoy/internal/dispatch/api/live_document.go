@@ -24,6 +24,8 @@ import (
 // reader of asks: both forms answer one token) and the count (docs.API.EditorCount), as the read
 // that found the change gave them. The view takes no resume: a page that reconnects subscribes
 // again and is sent a new start.
+// A page whose document subscription is refused INVALID_FRAME treats that process as serving
+// no document view, not as reporting that the document has no editors.
 //
 // Access is the text read's (textDocument): a subscription is refused ARTIFACT_NOT_FOUND for an id
 // that names no artifact or is no id, NOT_DOCUMENT for an artifact that is no document, and the code

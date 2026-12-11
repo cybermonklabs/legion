@@ -44,6 +44,10 @@ func TestRenderWithSourcesNamesTheBytesOfEachWrittenCharacter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Parse(unreadableRun): %v", err)
 	}
+	segmented, err := Parse(noOneSpelling)
+	if err != nil {
+		t.Fatalf("Parse(noOneSpelling): %v", err)
+	}
 	const bareURL, angleURL = "https://x.com/a", "https://x.com/a`b"
 
 	for _, row := range []struct {
@@ -59,21 +63,31 @@ func TestRenderWithSourcesNamesTheBytesOfEachWrittenCharacter(t *testing.T) {
 		{"leading ordered list marker", prose("1. a"), []fragment{spelled("1", `\.`), literal(" a"), syntax("\n")}},
 		{"hard break", document(paragraph(text("a"), hardBreak, text("b"))), []fragment{spelled("a", "\\\n", "b"), syntax("\n")}},
 		{"code block CR LF", document(code), []fragment{syntax("```\n"), literal("a\r\nb"), syntax("\n```\n")}},
+		{"carriage return reference after a backslash", prose("a\\\rb"), []fragment{
+			literal("a"), spelled(`\\`, "&#13;"), literal("b"), syntax("\n"),
+		}},
 		{"table cell pipe", document(table), []fragment{syntax("| "), literal("h"), syntax(" |\n| --- |\n| "), spelled("a", `\|`, "b"), syntax(" |\n")}},
 		{"heading", document(heading), []fragment{syntax("## "), literal("Heading"), syntax("\n")}},
 		// Render keeps the line ending, but it draws no character in the paragraph.
 		{"trailing line feed", prose("a\n"), []fragment{spelled("a", ""), syntax("\n\n")}},
 		{"multibyte", prose("aéz"), []fragment{literal("aéz"), syntax("\n")}},
 		{"astral", prose("a😀z"), []fragment{literal("a😀z"), syntax("\n")}},
-		{"respelling restores first writing", unreadable, []fragment{
+		{"respelling by segments", segmented, []fragment{
+			literal("p "), spelled("&#126;", `\\`, "&#97;"), syntax("*"), spelled("&#126;"), syntax("*"),
+			literal(" a"), syntax("*"), literal("a"), syntax("*~~*"), spelled("&#126;"), syntax("*~~\n"),
+		}},
+		{"respelling a complex run by segments", unreadable, []fragment{
 			syntax("["), literal("ax@y.zz"), syntax("](mailto:ax@y.zz)</b>"), literal("#!"),
-			syntax("<b>*"), literal(".~~a"), syntax("***"), literal("]-"), syntax("**"),
+			syntax("<b>*"), literal(".~~"), spelled("&#97;"), syntax("***"), literal("]-"), syntax("**"),
 			literal("@"), syntax("*"), literal("@"), syntax("*"), literal(" "),
 			spelled(`\*`, `\*`), literal("Which here?"), spelled(`\*`, `\*`),
 			literal("Careful. http: www.q z@ http://a.bc ~x "), spelled(`\*`), literal("a "), spelled(`\_`), literal("b "),
-			syntax("**"), literal("a."), syntax("**"), literal("b awww.q "),
-			syntax("*"), literal("a"), spelled("&#32;"), syntax("****"), literal("b"), syntax("***"),
+			syntax("**"), literal("a."), syntax("**"), spelled("&#98;"), literal(" awww.q "),
+			syntax("*"), literal("a"), spelled("&#32;"), syntax("****"), spelled("&#98;"), syntax("***"),
 			literal(" lorem ipsum"), syntax("\n"),
+		}},
+		{"respelling restores first writing", document(paragraph(text(`\a`), text("_", emphasis))), []fragment{
+			literal(`\a`), syntax("*"), literal("_"), syntax("*\n"),
 		}},
 		{"respelling keeps later writing", document(paragraph(text("Note:", emphasis, strong), text(" see below", emphasis))), []fragment{
 			syntax("***"), literal("Note:"), syntax("**"), literal(" see below"), syntax("*\n"),

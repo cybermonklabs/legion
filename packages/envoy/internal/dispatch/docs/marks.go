@@ -149,7 +149,7 @@ func versionPlace(ctx context.Context, artifactID string, number int, quote stri
 	if !found {
 		return pmdoc.QuotePlace{}, ErrQuoteVersionMissing
 	}
-	tree, err := pmdoc.ParseRenderingWithStoredIDs(stored)
+	tree, err := pmdoc.ParseRenderingWithStoredIDs(pmdoc.LineFeeds(stored))
 	if err != nil {
 		return pmdoc.QuotePlace{}, documentSchemaError(err)
 	}

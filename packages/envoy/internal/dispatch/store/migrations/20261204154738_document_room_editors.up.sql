@@ -11,6 +11,9 @@
 -- foreign key to server_processes, since adding one would take SHARE ROW EXCLUSIVE on
 -- server_processes, which every page reads and every process heartbeats into. No statement here
 -- names server_processes, so the migration takes no lock on it.
+--
+-- The previous build neither reads nor writes these new tables. Rolling back the image
+-- leaves them unused and needs no schema rollback.
 
 -- The document's deletion removes its editor rows. The process id belongs to the document
 -- service, not the server_processes registry.
