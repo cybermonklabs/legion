@@ -424,6 +424,25 @@ image carries a helm of its own (Helm 3.22.1 on ubuntu-24.04 image 20261116.376.
 2026-11-23), so the version is also what tells the helm this install wrote from the image's.
 .github/actions/install-helm finds no helm already installed and fetches every time, so this
 step, unlike the elan steps, takes nothing away before it.
+The arm64 half proves the helm-aarch64 row the same way, in
+.github/workflows/ci-job-tool-fallback-arm.yaml, because that row is the helm the envoy-infra-go
+job installs for the infra/gcp live tests on its arm64 runner. Its healthy install-helm reads
+get.helm.sh before the fault, beside the other healthy arm64 installs, and the step that reads
+what those served holds the helm it put on PATH to the row's version. After the stand-in curl,
+a probe of get.helm.sh marks the fault proxy's log, a second install-helm must read the copy of
+the arm64 tarball in the package, and the step after it holds that helm to the row's version
+and reads the proxy's 504s for get.helm.sh since the probe. Both installs carry
+`timeout-minutes: 11`, as every install step of the two jobs does, and neither takes anything
+away before it, for the reason above. Each install of either row prints the action's
+`helm-install` record: the absolute path and SHA-256 of the executable it wrote, the row, the
+source whose bytes passed the row's digest (`helm-releases` where get.helm.sh served them,
+`ghcr-mirror` where the copy did) and that executable's raw answer to
+`version --template '{{.Version}}'`. The helm row is the x86_64 build this job and the
+envoy-go-checks job install, and the helm-aarch64 row the arm64 build the arm64 half and the
+envoy-infra-go job install; no job installs the other architecture's row. Two of the arm64
+half's fourteen ladders and one of its six probes belong to its two helm installs, and its limit
+of 49 minutes, which its workflow's comment adds up, is the one exception to the rule that a
+job's ceiling only goes down (.github/ci-notes/ci.md#the-arm64-half-of-the-tool-fallback-proof).
 
 ## The twenty corrupted payloads, and case 1 of them
 

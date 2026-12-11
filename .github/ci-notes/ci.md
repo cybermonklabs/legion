@@ -410,7 +410,7 @@ ubuntu-24.04, each a reason of its own machine and not of the job's code:
   * a tool with no arm64 row in .github/ci-tools.yaml: the Pulumi CLI, its docker plugin and
     uv, which only x86_64 jobs install (envoy-smoke, daemon-go, tool-fallback). A tool that has
     one is installed from its `-aarch64` row there, as changie (test and tooling-checks), crane
-    (ci-images), mise and jj (pi-shared) and elan (formal-models) are;
+    (ci-images), mise and jj (pi-shared), elan (formal-models) and helm (envoy-infra-go) are;
   * the pinned Oh My Pi build, which .omp-pin names and whose release ships linux-x64 alone:
     daemon-go, plugin-pack, step-models-chain, pi-envoy and pi-legion (pi-legion-build installs
     none, and runs on arm64);
@@ -2351,18 +2351,33 @@ The `tool_fallback` output selects this job as it selects `tool-fallback`: both 
 actions over the same manifest through the same helper, and both declare their units under the
 same output so neither can drift from the other.
 After the Bun halves it proves the other arm64 rows the same way: crane-aarch64,
-changie-aarch64, gotestsum-aarch64, mise-aarch64, jj-aarch64 and elan-aarch64, each installed once
-from its release asset and once under the fault, where each must read its ghcr copy and each
-install's own 504 is read after a probe of its own (the called file's comments say how). Those
-faulted installs read the copies the ci-images job fills, so this job needs that job for order and
+changie-aarch64, gotestsum-aarch64, mise-aarch64, jj-aarch64, elan-aarch64 and helm-aarch64.
+Each is installed once from its primary and once under the fault, where it must read its ghcr copy.
+Each install's own 504 is read after a probe of its own (the called file's comments say how).
+The helm-aarch64 primary is get.helm.sh, not a GitHub release asset.
+The rig faults that host too, so the helm probe and refusal reading name get.helm.sh rather than github.com.
+envoy-infra-go installs helm-aarch64 for its infra/gcp live tests on the same runner architecture.
+This job drives both sources of that row; the helm row, the x86_64 build envoy-go-checks installs
+for render-nats.sh, is proved by tool-fallback on an x86_64 runner.
+Those faulted installs read the copies the ci-images job fills, so this job needs that job for order and
 carries `!cancelled()`, as tool-fallback does and for the reason
 #the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red
 gives.
 `setup-bazel`'s arm64 rows are proved the same way by a second job of the called file,
 `tool-fallback-arm-bazel`, which reports ci-ok under this job's name. They have a job of their own
-because this job's `timeout-minutes` ceiling is 44 of the 45 minutes it may have (a job's ceiling
-only goes down), and their fetches would add 12.4 minutes; the called file's comment on that job
-adds up its 17.
+because this job's budget is 48 of the 49 minutes its `timeout-minutes` gives it, and their
+fetches would add 12.4 minutes; the called file's comment on that job adds up its 17.
+The called file's comment on this job adds up the 48 from the slowest run that still passes: one
+124-second ladder for each of the fourteen fetches that can be slow and still be served (the
+healthy and faulted installs of six rows, and the second fetch each install-jj makes), 28.9
+minutes rounded up to 29; the six probes before the faulted installs, two requests of at most
+15 s each, 3; the readings, the stand-in and the removals, 1; and the Bun halves, 15.
+The limit is the next minute up, 49.
+A job's ceiling only goes down, with one exception: this job's 49.
+Two of its fourteen ladders and one of its six probes belong to the healthy and faulted
+helm-aarch64 installs, and a lower limit would cancel a run that passes during the outage this job
+exists to survive.
+
 ## Why the tool-fallback-arm job needs no other scope
 
 contents: read is the checkout's; actions: read and checks: write are the ci-ok-report
@@ -3282,10 +3297,22 @@ runs every untagged test of core, seed and gcp, so the `envoy-infra-go` unit der
 filter at run time with `.github/scripts/go-tagged-tests.sh` (reading the tests' own build tags,
 not changed paths). Each `bazel test` target gets `--test_timeout=1500` (25 m), which
 fires before the runner cancels this job at its 32-minute ceiling, so a hung test prints the dump
-that names it. The gcp natslive tests pull no image: they install helm, nats-server, the config
+that names it. The gcp natslive tests pull no image: they install nats-server, the config
 reloader and the exporter with `go install`, at the versions the clustered hub runs, and render
-the bundled chart from the path in the hub's registration. The per-target compile runs in the lint
-job's notices step.
+the bundled chart from the path in the hub's registration. Each render runs the helm on PATH only
+where its answer to `version --template '{{.Version}}'` is exactly the version of helmTool, the
+pin in packages/envoy/infra/gcp/clusteredhub_helm_test.go, and otherwise installs that version
+with go install into a directory of its own and checks the executable's Go build metadata. The
+job's install-helm step, the step before the live tests, puts the helm-aarch64 row's helm on
+PATH on this arm64 runner, and .github/scripts/check-ci-tools.sh holds that row, like the helm
+row the x86_64 jobs install, to helmTool's version, so each render runs that helm rather than
+building one. The action logs one `helm-install` line: the absolute path and SHA-256 of the
+executable it installed, the row, the source that served the verified tarball and what that
+executable answers. Each render logs one `helm-render` line: the executable it ran and the
+SHA-256 of that file read when it renders, the version it read and its evidence, and whether it
+built helm from source. A render that ran the installed helm is bound to that install only where
+its path and SHA-256 equal the `helm-install` line's; an equal version string alone binds
+nothing. The per-target compile runs in the lint job's notices step.
 
 ## The checks whose subject is text: each module's internal/textcheck package, the Dispatch
 

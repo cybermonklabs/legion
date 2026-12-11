@@ -7,7 +7,21 @@ Only Go results executed in this invocation become test2json `*.jsonl` files und
 Each test's `Elapsed` is its own logged duration, while the package terminal's `Elapsed` is that result's BEP `testAttemptDurationMillis` divided by 1000.
 Bazel events have no `Time`: the log is converted after execution, so a timestamp would describe conversion, not the test.
 The CPU wrapper does not run on a cache hit, so a reused pass contributes no execution events and no CPU seconds to this run.
-Where a Go job also uploads `go-test-events-<job id>` (such as `envoy-go`'s CPU record jobs, and any standalone `go test` script), those files hold one JSON object per line, where `<job id>` is the check run id from the jobs API and the job's URL.
+Where a Go job also uploads `go-test-events-<job id>` (such as `envoy-go`'s CPU record jobs, `envoy-infra-go`, `envoy-infra-build`, `dispatch-memory`, `dispatch-memory-cistore`, and any standalone `go test` script), those files hold one JSON object per line, where `<job id>` is the check run id from the jobs API and the job's URL.
+
+Before Bazel starts, a test leg keeps its selected labels as `go-test-events/bazel/<job>-<unit>-<leg>/targets.txt` and appends one line to `go-test-events/bazel/invocations.jsonl`: the directory's `name`, `job`, `unit`, `leg`, `legs`, `command`, `workflow` (the caller's workflow file), `runtime_id` (`LEGION_TEST_RUNTIME_ID`), `flags` and `startup_flags` (each the list of words Bazel gets), `run_id` and `run_attempt`.
+That line is the record that the invocation was expected, even where Bazel writes no complete BEP file.
+After Bazel, the leg's directory holds the BEP file as `bep.json`, and `executed.jsonl` holds one `{id, events}` line for each executed Go result: its whole BEP result id, configuration included, and the name of its events file, `bazel-<unit>-<leg>-<package with / as ->-<name>-<run>-<shard>-<attempt>.jsonl`.
+That name holds no configuration and spells `/` as `-`, so a result whose name another result already wrote is not converted, rather than written over it.
+Nor is a result whose duration is missing or is not a whole non-negative `testAttemptDurationMillis` (or, where that is absent, a proto3 `testAttemptDuration`); the step names each result it does not convert and fails.
+A second test step of the same job, unit and leg runs nothing and fails, since it would write over the first one's evidence.
+In `envoy-infra-go`, `envoy-infra-build`, `dispatch-memory` and `dispatch-memory-cistore`, the step right before the upload, `.github/actions/go-test-events-check`, runs `.github/scripts/go-test-events-check.sh` over the directory, which holds the ledger.
+It refuses, naming the invocation and the result, a missing or cut BEP file, a selected target the BEP does not configure, a missing result of a configured `go_test` target, an invalid duration, a missing, duplicate, misnamed or colliding mapping, a reused result with a mapping, a mapped events file that is missing, keeps `Time`, has no package `pass` or `fail`, or whose package `Elapsed` is not that result's BEP duration, and a BEP whose command, options, run or runtime identity is not the line's.
+A failed complete result is evidence, as a passed one is.
+An invocation that selected no `go_test` target, or whose Go results were all reused, passes with no events file and claims no execution: its ledger and BEP file are the provenance the upload publishes.
+The script prints a `result` line for each Go result, with seconds only where the result's events are complete and bound to its BEP duration, and an `invocation` line for each invocation; its header lists the columns and every refusal.
+A directory with no ledger, a native caller's, keeps the existing check: the job fails when it holds no `*.jsonl` file.
+
 Without `-v`, a package that passes prints only its `ok` line, so the job's log names no test and gives no test a time;
 `test.log`, `test.xml`, and `*.jsonl` events name each test, its result, and its elapsed seconds.
 

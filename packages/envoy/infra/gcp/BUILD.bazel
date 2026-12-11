@@ -76,6 +76,7 @@ go_test(
         "clusteredhub_callout_live_test.go",
         "clusteredhub_construct_test.go",
         "clusteredhub_exporter_live_test.go",
+        "clusteredhub_helm_test.go",
         "clusteredhub_kube_test.go",
         "clusteredhub_listener_live_test.go",
         "clusteredhub_listener_livez_live_test.go",

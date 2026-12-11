@@ -1,7 +1,10 @@
 name: Upload the go test events
 description: >-
   Uploads `$RUNNER_TEMP/go-test-events/<name>.jsonl`, one file per go test run, written by
-  gotestsum's `--jsonfile` or by a script's `tee`. The artifact is named `go-test-events-<check run id>`,
+  gotestsum's `--jsonfile` or by a script's `tee`, and every other file of that directory: in a job
+  that runs .github/actions/bazel-test, the `bazel/` ledgers and BEP files that action keeps there,
+  the only record of an invocation that executed no Go result (.github/actions/go-test-events-check).
+  The artifact is named `go-test-events-<check run id>`,
   so a reader can fetch the job's events by the id in its URL.
   The calling step uses `if: always()` when any of the job's go test steps has no condition of
   its own. Otherwise it uses `if: always() && (A || B)`, joining the go test steps' conditions

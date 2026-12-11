@@ -6444,8 +6444,23 @@ The record also holds `expected.tsv` (every forcing and test must pass), `status
 The script checks the source and frozen hashes after the last run.
 
 The `natslive` tests run a real nats-server: those of `core` and `seed` from the published NATS
-images, on Docker, and those of `gcp` from helm and the NATS tools they `go install` first, which
-takes minutes on a cold cache.
+images, on Docker, and those of `gcp` from the NATS tools they `go install` first, which takes
+minutes on a cold cache.
+For chart renders, `gcp` uses the Helm executable `exec.LookPath` finds on `PATH` only when its
+`version --template '{{.Version}}'` succeeds and answers exactly the version pinned by `helmTool`
+in `gcp/clusteredhub_helm_test.go`.
+Otherwise it installs that pin with `go install` into the render's temporary directory and
+validates the executable's command path, main module and version, with no module replacement.
+A failed template command fails the test without another attempt.
+Each actual render logs a `helm-render` JSON receipt with its executable's absolute path, the
+SHA-256 of that file read when the render runs, the checked version and its evidence (`cli` or
+`buildinfo`), PATH or source-install selection, complete setup time (including any install),
+install time and template time.
+A PATH render is bound to the Helm a CI job installed only when its path and SHA-256 equal those
+of the job's `helm-install` record (`.github/actions/install-helm` at the repository root); an
+equal version string alone binds nothing.
+Raw CLI output is recorded separately from the checked version and identifies its candidate
+executable; source installs use Go build metadata, not an unstamped CLI development version.
 
 The `pulumilive` tests need the `pulumi` CLI, `ENVOY_SMOKE_HELD_PORT_IMAGE` and
 `ENVOY_INFRA_DOCKER_PLUGIN`; without them a test fails and prints the commands that build both.

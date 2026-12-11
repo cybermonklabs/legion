@@ -16,9 +16,10 @@ once for every rule that walks it. Each refusal is an Annotation naming the file
 check-workflow-files.sh prints each as a workflow command of its own.
 
 The readers below serve these rules: the loader that refuses a repeated key, the calls of a
-workflow, a step's label and conditions, the lines of a run: script that hold a go command, the
-directory a step runs in, what around a step can change what it compiles, and the first line a
-step's script differs from a pinned text in.
+workflow, a step's label and conditions, the readers of executable Go commands and their source
+spans, with every shell refusal kind (unterminated, stdin, dynamic, unsupported), the directory a
+step runs in, what around a step can change what it compiles, and the first line a step's script
+differs from a pinned text in.
 """
 
 import json
@@ -36,6 +37,7 @@ import yaml
 from ci_router_outputs import (STRING, Evaluator, Refused, Unknown, Unresolved, embedded_expressions, input_enabled,
                                interpolate, resolved_matrix, runs, substitute_embedded, text_of, workflow_inputs)
 
+from shell_commands import Unclassified, commands_of
 from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, UniqueKeyLoader, events,
                             merge_group_check_name, one_line)
 
@@ -205,9 +207,72 @@ def script_lines(text: str) -> list:
 GO_COMMAND = re.compile(r"\bgo\s+(?:-C\s+\S+\s+)?(?:test|vet|build|run|list|install|generate)\b")
 
 
+def prints_only(words: list) -> bool:
+    """Whether a command only prints its arguments: an `echo`, or a `printf` whose first argument is
+    not a -v, which would assign the text to a variable a later command may run."""
+    return words[0] == "echo" or (words[0] == "printf" and not (len(words) > 1 and words[1].startswith("-v")))
+
+
+def executed_commands(text: str, pattern: re.Pattern) -> list:
+    """Each command a run: script executes whose words match `pattern`, as the first and the last
+    line it spans, counted from 0. The script is read whole by
+    shell_commands.commands_of, so a quote, a continuation, a substitution and a here-document carry
+    from one line to the next, and each command, one a substitution, a separator or an
+    interpreter's -c or eval starts among them, is read for itself. A command that only prints
+    (prints_only) runs none of its words; any other is matched on its words joined by spaces,
+    wherever a match falls in them for opaque repository wrappers. Known wrapper carriers are
+    excluded by role, while their resolved executable records retain the invocation's source.
+    Every Unclassified kind propagates to a refusal rather than an empty reading."""
+    found = []
+    for command in commands_of(text):
+        if command.role != "command":
+            continue
+        joined = " ".join(command.words)
+        if not prints_only(command.words) and pattern.search(joined):
+            start, end = command.span
+            found.append((text.count("\n", 0, start), text.count("\n", 0, max(start, end - 1))))
+    return found
+
+
+def source_lines(lines: list, first: int, last: int) -> str:
+    """Lines first to last of a script split at \\n, each stripped of spaces and tabs as script_lines
+    strips a line, joined by \\n: the text a command a script executes is named by."""
+    return "\n".join(line.strip(" \t") for line in lines[first:last + 1])
+
+
+def executed_lines(text: str, pattern: re.Pattern) -> list:
+    """The source of each command of executed_commands(text, pattern), in the script's order: the
+    whole lines it spans (source_lines), one text for commands whose lines overlap, so a line that
+    holds two of them is named once. A line a comment would start, inside a quote, is kept: the
+    command after the quote's close is on it. Raises shell_commands.Unclassified as
+    executed_commands does."""
+    merged: list = []
+    for first, last in sorted(executed_commands(text, pattern)):
+        if merged and first <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], last)
+        else:
+            merged.append([first, last])
+    lines = text.split("\n")
+    return [source_lines(lines, first, last) for first, last in merged]
+
+
 def go_lines(text: str) -> list:
-    """The lines of a run: script that hold a go command, stripped, comments aside."""
-    return [line for line in script_lines(text) if GO_COMMAND.search(line)]
+    """The source of each go command a run: script executes (executed_lines over GO_COMMAND): an
+    echo's or a printf's text is no go command, and one in a substitution, after a separator or
+    after a quote that spans lines is. Each is the whole lines its command spans, stripped. Raises
+    shell_commands.Unclassified, which a caller turns into a refusal (unread_shell), never into no
+    go command."""
+    return executed_lines(text, GO_COMMAND)
+
+
+def unread_shell(why) -> str:
+    """Kind-correct refusal guidance after the implicated step's context."""
+    remedy = {"unterminated": "close the incomplete shell syntax",
+              "stdin": "make the interpreter's script visible in run:",
+              "dynamic": "use a visible literal script or command instead of generated code",
+              "unsupported": "use a shell form this bounded reader supports"}[why.kind]
+    return (f"has an unclassified run: script ({why}), so no rule here can tell which "
+            f"go commands it runs; {remedy}")
 
 
 def run_default(holder: dict, key: str):
@@ -1589,9 +1654,11 @@ def check_binaries_fill(fills: list, problems: list) -> None:
     installs, and that Go's default GOARCH changes the key of every object - and the readers'
     restore-keys carry no Go version and, of the architecture, only runner.arch, so an entry a
     fill on another Go saved is restored, and every object of it misses. And each step of
-    the reader's job whose run: holds a go command (go_lines) must be the reader's step of a pair:
-    the fill does not run any other, so the job restores the entry and that step's own packages
-    miss on every run, with nothing failing.
+    the reader's job that executes a go command (go_lines: a step that only prints one runs none)
+    must be the reader's step of a pair: the fill does not run any other, so the job restores the
+    entry and that step's own packages miss on every run, with nothing failing; an unpaired step
+    with an unclassified run: is refused with its step and kind (unterminated, stdin, dynamic
+    or unsupported), never read as running no go command.
 
     What this rule does not compare: a job's `if:` - the fill job's is
     `(inputs.only || 'all') == 'all'`, the selection every fill job of ci-caches.yaml but the
@@ -1701,8 +1768,14 @@ def check_binaries_fill(fills: list, problems: list) -> None:
         paired = {str(reader_step) for reader_step, _, _ in pairs}
         for step in jobs[1].get("steps") or []:
             step = step or {}
-            commands = go_lines(str(step.get("run", "")))
-            if commands and str(step.get("name", "")) not in paired:
+            if str(step.get("name", "")) in paired:
+                continue
+            try:
+                commands = go_lines(str(step.get("run", "")))
+            except Unclassified as why:
+                problems.append(error(reader_path, f"job {reader_job}'s step \"{step_label(step)}\" {unread_shell(why)}"))
+                continue
+            if commands:
                 problems.append(error(reader_path, f"job {reader_job}'s step \"{step_label(step)}\" runs `{commands[0]}`, "
                                                    f"and no pair of {TABLE}'s BINARIES_FILLS names it: job {fill_job} of "
                                                    f"{CACHE_WORKFLOW} does not run that step, so this job restores the "

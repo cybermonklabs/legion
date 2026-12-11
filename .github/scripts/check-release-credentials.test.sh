@@ -18,6 +18,11 @@
 # Each case builds a miniature repository under a temporary directory, with the real script and
 # the shell_commands.py and workflow_conditions.py modules it imports symlinked into it and the five
 # workflows written green, and mutates one file.
+# The shell-context rows are SemanticCase data: each gives the raw parser's, dependency
+# classification's, deploy-key permission's and the before-checkout rule's own expected result.
+# The rows run first through those real functions in process (the check's definitions loaded,
+# never its workflow loop; one structured record names each failing row and reader), then through
+# the miniature repositories.
 #
 # Run from anywhere: .github/scripts/check-release-credentials.test.sh
 # CI runs it in ci.yaml's test job.
@@ -787,6 +792,27 @@ check "names the first step at its line" \
 check "names the second step at its line" \
   "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^      - name: Read the other tag$'): job 'pi_envoy_publish' step 'Read the other tag' runs .github/scripts/release-push.sh, but no actions/checkout")"
 check "reports both" "$(contains "$out" '^2 release credential problem(s)$')"
+
+# Rule 6 reads each step before the checkout by the commands its run: executes: a release-push.sh
+# an echo prints is no call, one after a substitution and a separator is, and a run: the
+# tokeniser cannot read to its end may hold one, so it is refused.
+echo "case: before the checkout, a printed release-push.sh is no call, and one after a substitution and a separator is"
+root=$(fixture release-push-printed-before-checkout)
+mutate "$root/$RELEASE" "      - uses: actions/checkout@$SHA"$'\n' $'      - name: Say what comes next\n        run: echo "release-push.sh tagged pi-envoy-v"\n'"      - uses: actions/checkout@$SHA"$'\n' 2
+run_check "$root"
+check "a printed call: exits 0" "$(is "$status" 0)"
+root=$(fixture release-push-resumed-before-checkout)
+mutate "$root/$RELEASE" "      - uses: actions/checkout@$SHA"$'\n' $'      - name: Read the tag\n        run: echo "$(date)"; release-push.sh tagged pi-envoy-v\n'"      - uses: actions/checkout@$SHA"$'\n' 2
+run_check "$root"
+check "a call after a substitution and a separator: exits 1" "$(is "$status" 1)"
+check "names the step at its line" \
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^      - name: Read the tag$'): job 'pi_envoy_publish' step 'Read the tag' runs .github/scripts/release-push.sh, but no actions/checkout")"
+root=$(fixture unread-before-checkout)
+mutate "$root/$RELEASE" "      - uses: actions/checkout@$SHA"$'\n' $'      - name: Leave a quote open\n        run: echo "never closed\n'"      - uses: actions/checkout@$SHA"$'\n' 2
+run_check "$root"
+check "a run: it cannot read to its end: exits 1" "$(is "$status" 1)"
+check "refused as a step that may run the script before the checkout" \
+  "$(contains "$out" "job 'pi_envoy_publish' step 'Leave a quote open'.*\\[unterminated\\].*before any actions/checkout")"
 
 echo "case: the deploy key as a checkout's ssh-key"
 root=$(fixture ssh-key)
@@ -1853,6 +1879,632 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the command inside \$(…)" "$(contains "$out" "step 'Dollar paren' runs 'bun'")"
 check "names the command inside backticks" "$(contains "$out" "step 'Backticks' runs 'bun'")"
+
+# A substitution's close resumes the command it stands in, so the words after it are that
+# command's arguments: an echo's here, which run nothing. The commands a substitution, a nested or
+# a process substitution holds, and one after a separator, still run.
+echo "case: words after a substitution stay the arguments of the command it is part of"
+root=$(fixture resumed-arguments)
+add_push_tag_step "$root" 'Resumed after a substitution' $'          echo "$(date)" bun install\n'
+add_push_tag_step "$root" 'Resumed inside a word' $'          echo "$(date)go" list\n'
+run_check "$root"
+check "exits 0: bun and go there are echo's arguments" "$(is "$status" 0)"
+check "names neither step" "$(is "$(contains "$out" "step 'Resumed")" false)"
+
+echo "case: a nested substitution, a process substitution and a command after a separator still run"
+root=$(fixture substitution-forms)
+add_push_tag_step "$root" 'Nested substitution' $'          echo "$(echo "$(bun install)")"\n'
+add_push_tag_step "$root" 'Process substitution' $'          diff <(bun pm ls) /dev/null\n'
+add_push_tag_step "$root" 'After a separator' $'          echo "$(date)"; bun install\n'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the command a nested substitution runs" "$(contains "$out" "step 'Nested substitution' runs 'bun'")"
+check "names the command a process substitution runs" "$(contains "$out" "step 'Process substitution' runs 'bun'")"
+check "names the command after the separator" "$(contains "$out" "step 'After a separator' runs 'bun'")"
+
+echo "case: a push-tag that follows a substitution as an echo's argument allows no deploy key"
+root=$(fixture push-tag-resumed)
+mutate "$root/$RELEASE" $'          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-tag "$TAG"\n' $'          echo "$(date)" "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-tag "$TAG"\n' 1
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "refuses the deploy key in that step" \
+  "$(contains "$out" "job 'pi_envoy_publish' names secrets.DEPLOY_KEY at step 'Push tag' env.DEPLOY_KEY")"
+
+# The whole run: is read at once, so a quote that spans lines is data, and a command after its
+# close runs; a quoted here-document is data whose quotes leave nothing open after it, and an
+# unquoted one's substitutions run.
+echo "case: a quote across lines is data, and a command after its close runs"
+root=$(fixture cross-line-printed)
+add_push_tag_step "$root" 'Printed across lines' $'          echo "first line\n          bun install"\n'
+run_check "$root"
+check "exits 0: bun inside the quote runs nothing" "$(is "$status" 0)"
+root=$(fixture cross-line-run)
+add_push_tag_step "$root" 'Run after the close' $'          echo "first line\n          second line"; bun install\n'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the command after the quote's close" "$(contains "$out" "step 'Run after the close' runs 'bun'")"
+
+echo "case: a quoted here-document is data, its apostrophe hides no command after it, and an unquoted one's substitution runs"
+root=$(fixture heredoc-apostrophe)
+add_push_tag_step "$root" 'After a quoted here-document' $'          cat <<\'EOF2\'\n          it\'s data\n          EOF2\n          go build ./...\n'
+run_check "$root"
+check "the go build after it: exits 1" "$(is "$status" 1)"
+check "names go" "$(contains "$out" "step 'After a quoted here-document' runs 'go'")"
+root=$(fixture heredoc-quoted)
+add_push_tag_step "$root" 'Quoted here-document' $'          cat <<\'EOF\'\n          $(bun install)\n          EOF\n'
+run_check "$root"
+check "a substitution in a quoted body: exits 0" "$(is "$status" 0)"
+root=$(fixture heredoc-unquoted)
+add_push_tag_step "$root" 'Unquoted here-document' $'          cat <<EOF\n          $(bun install)\n          EOF\n'
+run_check "$root"
+check "a substitution in an unquoted body: exits 1" "$(is "$status" 1)"
+check "names bun" "$(contains "$out" "step 'Unquoted here-document' runs 'bun'")"
+
+# Exercise the real workflow decisions, not a second token reader. Each row names every reader's
+# own expected result: the raw reader raises its typed refusal, and dependency classification,
+# deploy-key permission and the before-checkout rule each keep their own policy. A refusal is
+# dependency code, grants no deploy-key permission and is refused before the checkout; supported
+# data stays harmless, and nested executable code is still dependency code.
+echo "case: shell contexts reach all three credential decisions"
+rows_status=0
+rows_out=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - "$work/shell-contexts" "$check_script" <<'PY'
+# SemanticCase rows: credential policy
+# Each row gives every reader's own expected result. raw is commands_of, which raises a typed
+# refusal (None asks only that it reads without one). dependency is dependency_code: the commands
+# it names as dependency code, by name, or its typed refusal. deploy_key is deploy_key_allowed for
+# a step that holds the key and runs the script, followed by the push unless the script holds it.
+# checkout is rule 6 for the script in a step before any checkout: nothing, a release-push.sh
+# call, or its typed refusal. These scripts are only classified; no fixture executes one.
+import json
+import re
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+KINDS = ("unterminated", "stdin", "dynamic", "unsupported")
+PUSH = '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-tag "$TAG"'
+CALLS = "release-push.sh before the checkout"
+
+
+@dataclass(frozen=True)
+class Refuses:
+    kind: str
+
+
+@dataclass(frozen=True)
+class Runs:
+    """The dependency commands dependency_code names; none for a step that runs none."""
+    names: tuple = ()
+
+
+@dataclass(frozen=True)
+class Records:
+    records: tuple
+
+
+@dataclass(frozen=True)
+class SemanticCase:
+    label: str
+    script: str
+    raw: object
+    dependency: object
+    deploy_key: bool
+    checkout: object
+    push: bool = True
+
+
+def dependency(label, script, *names):
+    return SemanticCase(label, script, None, Runs(names or ("bun",)), True, None)
+
+
+def data(label, script, checkout=None):
+    return SemanticCase(label, script, None, Runs(), True, checkout)
+
+
+def refusal(label, script, kind):
+    assert kind in KINDS, kind
+    return SemanticCase(label, script, Refuses(kind), Refuses(kind), False, Refuses(kind))
+
+
+def holds_push(label, script, deploy_key, dependency=Runs(), checkout=CALLS):
+    """A script that holds the push itself: the deploy-key reader reads it as written."""
+    raw = dependency if isinstance(dependency, Refuses) else None
+    return SemanticCase(label, script, raw, dependency, deploy_key, checkout, push=False)
+
+
+rows = [
+    dependency("ansi-quote", "printf $'x\\'y\\n'\nbun install\necho it\\'s"),
+    dependency("ansi-executable", "$'\\x62\\x75\\x6e' install"),
+    data("ansi-data", "printf $'one\\ttwo\\n'"),
+    dependency("case", 'v="$(case $m in a) bun install ;; b|c) bun pm ls ;; esac)"'),
+    data("case-data", "case bun in bun|install) echo ok ;; *) echo other ;; esac"),
+    dependency("parameter", 'echo "$(echo ${x%)*}; bun install)"'),
+    dependency("parameter-substitution", 'echo "${x:-$(bun install)}"'),
+    dependency("legacy", "echo `bun install`"),
+    data("literal-legacy", r"echo \`bun install\`"),
+    refusal("nested-legacy", r"echo `echo \`bun install\``", "unsupported"),
+    refusal("quoted-nested-legacy", r'echo `echo "\`bun install\`"`', "unsupported"),
+    dependency("shift", "n=$((1 << 2)); (( n = n >> 1 )); bun install"),
+    data("quoted-arithmetic", 'echo "$((1 << 2))" "${#parents[@]}"'),
+    dependency("arithmetic-substitution", "n=$((1 + $(bun install; printf 2)))"),
+    dependency("arithmetic-for", "for ((i=0; i<2; i++)); do bun install; done"),
+    dependency("arithmetic-heredoc", "((n=1<<2)); cat <<'EOF'\nit's data\nEOF\nbun install"),
+    data("array-data", 'args=(bun install); args+=(more); echo "${args[@]}"'),
+    data("array-argument", 'paths=(one two); "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" handed "${paths[@]}"',
+         checkout=CALLS),
+    dependency("array-substitution", 'args=("$(bun install)"); echo "${args[@]}"'),
+    refusal("array-command", 'args=(bun install); "${args[@]}"', "dynamic"),
+    refusal("array-append", 'args=(bun); args+=(install); "${args[@]}"', "dynamic"),
+    refusal("scalar-command", "cmd='bun install'; $cmd", "dynamic"),
+    refusal("scalar-quoted", 'cmd="bun install"; "$cmd"', "dynamic"),
+    refusal("scalar-append", "cmd=bun; cmd+=' install'; $cmd", "dynamic"),
+    refusal("variable-eval", "script='bun install'; eval \"$script\"", "dynamic"),
+    refusal("variable-c", "script='bun install'; bash -c \"$script\"", "dynamic"),
+    refusal("substitution-eval", 'eval "$(echo bun install)"', "dynamic"),
+    refusal("actions-script", "bash -c '${{ inputs.script }}'", "dynamic"),
+    dependency("literal-dollar", "bash -c 'bun install \"$1\"' ignored package"),
+    dependency("literal-prefix", 'bash -c "bun install $pkg"'),
+    refusal("source-process", "source <(echo 'bun install')", "dynamic"),
+    refusal("dot-process", ". <(echo 'bun install')", "dynamic"),
+    refusal("shell-process", "bash <(echo 'bun install')", "dynamic"),
+    refusal("generated-file", "printf '%s\\n' 'bun install' > \"$dir/script\"; bash \"$dir/script\"", "dynamic"),
+    data("command-log", "printf '%s\\n' 'bun install' > \"$dir/command\""),
+    refusal("open-quote", 'echo "unclosed', "unterminated"),
+    refusal("env-split", "env -S 'bash -c true'", "unsupported"),
+    refusal("extended-case", "case x in @(x|y)) bun install ;; esac", "unsupported"),
+]
+# Each script below reads with no refusal, runs bun as dependency code, and leaves the push after it
+# its key permission: a case closed at the end of the run or of a script handed to bash -c, sh -c
+# or eval, a case after then, else or do, in a group, in a quoted substitution or before a
+# redirection, and a `-c` script after `--` or after options.
+# These scripts are classified as data, never executed by this fixture.
+for name, script in (
+    ("EOF case keeps its final esac", "case x in x) bun install ;; esac"),
+    ("EOF bash", "bash -c 'case x in x) bun install ;; esac'"),
+    ("EOF sh", "sh -c 'case x in x) bun install ;; esac'"),
+    ("EOF eval", "eval 'case x in x) bun install ;; esac'"),
+    ("then case", "if true; then case x in x) bun install ;; esac; fi"),
+    ("else case", "if false; then :; else case x in x) bun install ;; esac; fi"),
+    ("do case", "for value in x; do case x in x) bun install ;; esac; done"),
+    ("group case", "{ case x in x) bun install ;; esac; }"),
+    ("quoted case", 'echo "$(if true; then case x in x) bun install ;; esac; fi)"'),
+    ("redirect case", "case x in x) bun install ;; esac>result"),
+    ("c terminator", "bash -c -- 'bun install'"),
+    ("c option operand", "bash -c -o pipefail 'bun install'"),
+    ("c combined", "bash -ec -o pipefail -- 'bun install'"),
+):
+    rows.append(dependency(name, script))
+for name, script in (
+    ("generated script identity survives a literal path alias",
+     "file=script.sh; printf '%s\\n' 'bun install' > \"$file\"; bash script.sh"),
+    ("generated input alias", "file=script.sh; printf '%s\\n' 'bun install' > script.sh; bash \"$file\""),
+    ("subshell file effects", "(printf '%s\\n' 'bun install' > script.sh); bash script.sh"),
+    ("substitution file effects", "x=$(printf '%s\\n' 'bun install' > script.sh); bash script.sh"),
+    ("process file effects", "cat <(printf '%s\\n' 'bun install' > script.sh); bash script.sh"),
+    ("heredoc file effects", "cat <<EOF\n$(printf '%s\\n' 'bun install' > script.sh)\nEOF\nbash script.sh"),
+    ("interpreter file effects", "bash -c \"printf '%s\\\\n' 'bun install' > script.sh\"; bash script.sh"),
+    ("eval file effects", "eval \"printf '%s\\\\n' 'bun install' > script.sh\"; bash script.sh"),
+    ("runtime scalar", "cmd=$(printf '%s' 'bun install'); $cmd"),
+    ("runtime quoted", 'cmd=$(printf %s bun); "$cmd" install'),
+    ("runtime declaration", "declare cmd=$(printf %s bun); $cmd install"),
+    ("runtime local", "local cmd=$(printf %s bun); $cmd install"),
+    ("runtime export", "export cmd=$(printf %s bun); $cmd install"),
+    ("runtime readonly", "readonly cmd=$(printf %s bun); $cmd install"),
+    ("runtime typeset", "typeset cmd=$(printf %s bun); $cmd install"),
+    ("runtime array", 'args=("$(printf %s bun)"); "${args[@]}" install'),
+    ("runtime array append", 'args=(b); args+=("$(printf %s un)"); "${args[@]}" install'),
+    ("runtime scalar append", "cmd=b; cmd+=$(printf %s un); $cmd install"),
+    ("for command", "for cmd in 'bun install'; do $cmd; done"),
+    ("for runtime", "for cmd in \"$(printf %s bun)\"; do $cmd install; done"),
+    ("adjacent parameters", "cmd='bun install'; suffix=; $cmd$suffix"),
+    ("braced adjacent parameters", "cmd='bun install'; suffix=; ${cmd}${suffix}"),
+    ("subshell output target", "(printf '%s\\n' 'bun install') > script.sh; bash script.sh"),
+    ("case output target", "case x in x) printf '%s\\n' 'bun install' ;; esac>script.sh; bash script.sh"),
+    ("runtime alias", "cmd=$(printf '%s' 'bun install'); alias=$cmd; $alias"),
+    ("runtime adjacent alias", "cmd=$(printf %s bun); suffix=; alias=$cmd$suffix; $alias install"),
+    ("multiword alias", "cmd='bun install'; alias=$cmd; $alias"),
+    ("runtime origin reassigned", "cmd=$(printf '%s' 'bun install'); alias=$cmd; cmd=echo; $alias"),
+    ("multiword origin reassigned", "cmd='bun install'; alias=$cmd; cmd=echo; $alias"),
+):
+    rows.append(refusal(name, script, "dynamic"))
+rows += [
+    refusal("unclosed case in substitution", 'echo "$(case x in x) bun install)"', "unterminated"),
+    refusal("unclosed case in backticks", "echo `case x in x) bun install`", "unterminated"),
+]
+for flags in ("-c --", "-c -o", "-c -o pipefail", "-c --rcfile", "-co pipefail"):
+    rows.append(refusal("missing c operand " + flags, "bash " + flags, "unsupported"))
+for name, script in (
+    ("EOF data", "case bun in bun|install) echo ok ;; esac"),
+    ("same-line data", 'echo "$(if true; then case bun in bun|install) echo ok ;; esac; fi)"'),
+    ("unused runtime", 'cmd=$(printf %s bun); echo "$cmd"'),
+    ("unused for", 'for cmd in "bun install"; do echo "$cmd"; done'),
+    ("child binding scope", 'tool=bun; (tool="bun install"); "$tool" install'),
+    ("literal one-word alias", 'tool=bun; "$tool" install'),
+    ("literal path alias", 'tool=/usr/bin/bun; "$tool" install'),
+    ("parameter path alias", 'directory="$RUNNER_TEMP/tools"; tool="$directory/bin/tool"; "$tool" --version'),
+    ("parameter one-word alias", 'tool=bun; alias=$tool; "$alias" install'),
+    ("opaque head", '"$unbound" install'),
+    ("opaque wrapper", "xargs bun install"),
+):
+    rows.append(data(name, script))
+# Indexed writes are data, not command heads. Only their executable substitutions run.
+rows += [
+    data("indexed literal", "args[index]=value"),
+    data("indexed literal append", "args[index]+=value"),
+    data("indexed tracked", "declare -A args=(); index=$(printf key); args[$index]=value"),
+    data("indexed tracked append", "declare -A args=(); index=$(printf key); args[$index]=one; args[$index]+=two"),
+    data("indexed CodeQL constructor", "declare -A extracted=(); module=$(printf module); extracted[$module]=1"),
+    data("indexed declaration", "declare args[0]=value"),
+    data("indexed runtime data", 'declare -A args=(); args[run]=$(printf "%s" "bun install"); printf "%s" "${args[@]}"'),
+    data("indexed one-word alias", 'declare -A args=(); args[run]=bun; "${args[@]}" install'),
+    dependency("indexed index substitution", "declare -A args=(); args[$(bun install; printf key)]=value"),
+    dependency("indexed append index substitution", "declare -A args=(); args[$(bun install; printf key)]+=value"),
+    dependency("indexed value substitution", "declare -A args=(); index=key; args[$index]=$(bun install)"),
+    dependency("indexed append value substitution", "declare -A args=(); index=key; args[$index]+=$(bun install)"),
+    dependency("indexed before command", "index=0; args[$index]=value bun install"),
+    refusal("indexed literal command", 'declare -A args=(); args[run]="bun install"; "${args[@]}"', "dynamic"),
+    refusal("indexed append command", 'declare -A args=(); args[run]=bun; args[run]+=" install"; "${args[@]}"', "dynamic"),
+    refusal("indexed runtime command", 'declare -A args=(); args[run]=$(printf %s bun); "${args[@]}" install', "dynamic"),
+    refusal("indexed declaration command", 'declare -a args=(); declare args[0]="bun install"; "${args[@]}"', "dynamic"),
+    refusal("indexed command alias", 'declare -A args=(); args[run]="bun install"; alias="${args[@]}"; $alias', "dynamic"),
+    refusal("indexed named element command", 'declare -A args=(); args[run]=$(printf %s bun); "${args[run]}" install', "dynamic"),
+    refusal("indexed numeric element command", 'declare -a args=(); args[0]=$(printf %s bun); "${args[0]}" install', "dynamic"),
+]
+# Frozen CodeQL run block, classified only. Its real go command remains dependency code.
+codeql = """extract="$CODEQL_EXTRACTOR_GO_ROOT/tools/$CODEQL_PLATFORM/go-extractor"
+works=$(git ls-files -- '*go.work')
+if [ -z "$works" ]; then
+  echo "::error::git ls-files found no go.work, so this step would extract no Go"
+  exit 1
+fi
+declare -A extracted=()
+left_out=()
+for work in $works; do
+  dir=$(dirname "$work")
+  uses=$(cd "$dir" && go work edit -json | jq -r '.Use[].DiskPath')
+  patterns=()
+  for use in $uses; do
+    module=$(realpath "$dir/$use")
+    rel=$(realpath --relative-to="$dir" "$module")
+    case $rel in
+      .. | ../*) left_out+=("$module") ;;
+      *)
+        if [ -z "${extracted[$module]:-}" ]; then
+          if [ "$rel" = . ]; then patterns+=(./...); else patterns+=("./$rel/..."); fi
+          extracted[$module]=1
+        fi
+        ;;
+    esac
+  done
+  if [ "${#patterns[@]}" -gt 0 ]; then
+    (cd "$dir" && "$extract" -mod=readonly "${patterns[@]}")
+  fi
+done
+for module in "${left_out[@]}"; do
+  if [ -z "${extracted[$module]:-}" ]; then
+    echo "::error::no go.work whose directory holds $module uses it, so no run extracted it"
+    exit 1
+  fi
+done
+"""
+rows.append(dependency("indexed CodeQL literal parse-only", codeql, "go"))
+wrappers = ("", "env -i ", "env -u NAME ", "env --unset=NAME ", "env -uNAME ",
+            "env --ignore-environment -- A=one ", "exec -cl -a name ", "exec env -i ",
+            "/usr/bin/env ", "command -p -- ", "nohup -- ", "sudo -n -u user -g group -- ",
+            "time -p -- ", "timeout -s TERM -k 2 10 ", "timeout --signal=TERM --kill-after=2 10 ",
+            "timeout -sTERM -k2 10 ", "nice ", "nice -n 3 ", "nice --adjustment=3 ")
+wrappers += tuple("/usr/bin/" + wrapper for wrapper in wrappers if wrapper and not wrapper.startswith("/"))
+for index, wrapper in enumerate(wrappers):
+    for shell in ("bash", "/bin/bash"):
+        label = f"wrapped-{index}-{shell.replace('/', '-')}"
+        rows += [refusal(label, wrapper + shell, "stdin"),
+                 refusal(label + "-heredoc", wrapper + shell + " <<'EOF'\nbun install\nEOF", "stdin"),
+                 refusal(label + "-s", wrapper + shell + " -s -- arg", "stdin"),
+                 # sudo stays dependency code beside the command it runs.
+                 dependency(label + "-c", wrapper + shell + " -c 'bun install'",
+                            *(("sudo", "bun") if "sudo" in wrapper else ("bun",))),
+                 refusal(label + "-dynamic", wrapper + shell + ' -c "$script"', "dynamic")]
+for shell in ("bash", "sh", "dash", "zsh", "/bin/sh", "/usr/bin/zsh"):
+    rows += [data(shell + "-query", shell + " --version"),
+             data(shell + "-help", shell + " --help"),
+             refusal(shell + "-e", shell + " -e", "stdin"),
+             data(shell + "-file", shell + " -e ordinary.sh")]
+for flags in ("--rcfile /dev/null", "--init-file file", "-o pipefail", "+o pipefail",
+              "-O extglob", "+O extglob", "-eo pipefail", "--noprofile --norc"):
+    rows += [refusal(flags, "bash " + flags, "stdin"),
+             data(flags + "-file", "bash " + flags + " ordinary.sh")]
+# Bash takes an rc or init file as the next word and refuses the `=` spelling as an invalid option.
+for flags in ("--rcfile=/dev/null", "--init-file=file"):
+    rows += [refusal(flags, "bash " + flags, "unsupported"),
+             refusal(flags + "-file", "bash " + flags + " ordinary.sh", "unsupported")]
+# env's options end at its first assignment, so a `--` after one is the program: no dependency head.
+rows.append(data("env double dash after an assignment", "env A=one -- bun install"))
+# Comments stay comments in case and array contexts: the dependency reader sees the arm's real
+# command head, and a comment's apostrophe or parenthesis opens nothing.
+rows += [
+    dependency("comments stay comments in case and array contexts", "case $m in\n# (legacy)\na) bun install ;;\nesac"),
+    dependency("comment between arms", "case b in\na) echo one ;;\n  # (b) is next\nb) bun install ;;\nesac"),
+    dependency("trailing arm comment", "case b in\na) echo one ;; # (x)\nb) bun install ;;\nesac"),
+    dependency("apostrophe comment in case", "case $m in\n  # it's a comment\n  a) bun install ;;\nesac"),
+    dependency("comment in a quoted substitution case", 'v="$(case $m in\n# (c)\na) bun install ;; esac)"'),
+    data("commented array literal", 'args=(one # (two) it\'s\nbun install)\necho "${args[@]}"'),
+    dependency("hash forms that are no comment", 'echo "${#a[@]}" $# ${x#p} $((16#ff)) a#b \\#c "#d"; bun install'),
+    dependency("bracket hash pattern", "case '#' in [#]) bun install ;; esac"),
+]
+# The deploy key's restricted permission forms: a push in a case arm, in a quoted substitution,
+# behind `bash -c` with `--` or an option, run as the script of `bash` or `bash -e`, or after an
+# indexed write of data keeps its key permission; a push behind `command` or `sudo`, through xargs,
+# from a stored command or a generated script, after a stored command in an array, or with an rc or
+# init-file option gets none.
+rows += [
+    holds_push("credential policy keeps its restricted permission forms: EOF push", "case x in x) " + PUSH + " ;; esac", True),
+    holds_push("then push", "if true; then case x in x) " + PUSH + " ;; esac; fi", True),
+    holds_push("quoted push", 'echo "$(if true; then case x in x) ' + PUSH + ' ;; esac; fi)"', True),
+    holds_push("c terminator push", "bash -c -- '" + PUSH + "'", True),
+    holds_push("c option push", "bash -c -o pipefail '" + PUSH + "'", True),
+    holds_push("new wrapper push", "command bash -c -- '" + PUSH + "'", False),
+    holds_push("privileged push", "sudo bash -c -- '" + PUSH + "'", False, Runs(("sudo",))),
+    # The opaque wrapper is deliberately outside command-head dependency and checkout recognition.
+    holds_push("opaque wrapper push", "xargs " + PUSH, False, checkout=None),
+    holds_push("generated push", "file=script.sh; printf '%s\\n' '" + PUSH + "' > \"$file\"; bash script.sh", False,
+               Refuses("dynamic"), Refuses("dynamic")),
+    holds_push("stored push", "cmd=$(printf '%s' '" + PUSH + "'); $cmd", False, Refuses("dynamic"), Refuses("dynamic")),
+    holds_push("indexed data before push", 'declare -A args=(); index=$(printf key); args[$index]=value; ' + PUSH, True),
+    holds_push("indexed stored command before push",
+               'declare -A args=(); args[run]=$(printf %s command); "${args[@]}"; ' + PUSH, False,
+               Refuses("dynamic"), Refuses("dynamic")),
+    # Credential rc options do not gain permission, separated or with =.
+    # Bash refuses the `=` spellings outright, so the reader refuses them as unsupported.
+    holds_push("credential rc options do not gain permission", "bash --rcfile=/dev/null " + PUSH, False,
+               Refuses("unsupported"), Refuses("unsupported")),
+    holds_push("init-file with =", "bash --init-file=/dev/null " + PUSH, False, Refuses("unsupported"), Refuses("unsupported")),
+    holds_push("separated rcfile", "bash --rcfile /dev/null " + PUSH, False),
+    holds_push("separated init-file", "bash --init-file /dev/null " + PUSH, False),
+    holds_push("rcfile with = before -c", "bash --rcfile=/dev/null -c '" + PUSH + "'", False,
+               Refuses("unsupported"), Refuses("unsupported")),
+    holds_push("init-file with = behind env", "env bash --init-file=/dev/null " + PUSH, False,
+               Refuses("unsupported"), Refuses("unsupported")),
+    holds_push("plain bash push", "bash " + PUSH, True),
+    holds_push("bash -e push", "bash -e " + PUSH, True),
+]
+
+# Readers.
+# The definitions of the real check, not its workflow-main loop: each reader below is the real
+# consumer. commands_of raises; the three policy readers return a value, and any exception one of
+# them raises fails its row, even one of the expected kind.
+check_script = Path(sys.argv[2])
+source = check_script.read_text().split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
+policy = {"__name__": "credential_policy_rows"}
+exec(compile(source.split("\nfor path in WORKFLOWS:", 1)[0], str(check_script), "exec"), policy)
+from shell_commands import Unclassified, commands_of  # noqa: E402
+Mapping = policy["Mapping"]
+
+
+@dataclass(frozen=True)
+class Raised:
+    type: str
+    kind: object
+    text: str
+
+
+@dataclass(frozen=True)
+class Unexpected:
+    value: object
+
+
+@dataclass(frozen=True)
+class Failure:
+    label: str
+    script: str
+    reader: str
+    expected: object
+    actual: object
+
+
+def render(failure):
+    return json.dumps({"label": failure.label, "script": failure.script, "reader": failure.reader,
+                       "expected": repr(failure.expected), "actual": repr(failure.actual)})
+
+
+def evaluate(cases, readers):
+    """Every (row, reader) result that differs from the row's own expectation for that reader."""
+    failures = []
+    for case in cases:
+        for name, raises, read in readers:
+            expected = getattr(case, name)
+            try:
+                actual = read(case)
+            except Exception as exc:  # noqa: BLE001 - every exception is that row's typed result
+                actual = Raised(type(exc).__name__, getattr(exc, "kind", None), str(exc))
+                if raises and isinstance(exc, Unclassified) and expected == Refuses(exc.kind):
+                    continue
+                failures.append(Failure(case.label, case.script, name, expected, actual))
+                continue
+            if expected is None and name == "raw" and isinstance(actual, Records):
+                continue
+            if actual != expected:
+                failures.append(Failure(case.label, case.script, name, expected, actual))
+    return failures
+
+
+def step_of(run):
+    step = Mapping(name="Shell context", run=run)
+    step.lines = {}
+    return step
+
+
+def raw_reader(case):
+    return Records(tuple((command.role, tuple(command.words)) for command in commands_of(case.script)))
+
+
+def dependency_reader(case):
+    found = policy["dependency_code"](step_of(case.script), policy["NO_SCOPE"], policy["NO_SCOPE"], set())
+    if found is None:
+        return Runs()
+    if refused := re.fullmatch(r"has an unclassified run: \(\[([a-z]+)\] .*\)", found, re.S):
+        return Refuses(refused[1])
+    if found.startswith("runs "):
+        return Runs(tuple(re.findall(r"'([^']+)'", found)))
+    return Unexpected(found)
+
+
+def deploy_key_reader(case):
+    run = case.script + "\n" + PUSH if case.push else case.script
+    return policy["deploy_key_allowed"]([{"run": run}], ("steps", 0, "env", "DEPLOY_KEY"), "${{ secrets.DEPLOY_KEY }}")
+
+
+def checkout_reader(case):
+    policy["problems"].clear()
+    step = step_of(case.script)
+    job = Mapping(steps=[step], permissions={})
+    job.lines = {}
+    workflow = Mapping()
+    workflow.lines = {}
+    policy["check_job"](Path("fixture.yaml"), "before", job, 1, [step], workflow)
+    found = [p for p in policy["problems"] if "before any actions/checkout" in p or "but no actions/checkout before" in p]
+    if not found:
+        return None
+    if len(found) == 1:
+        if refused := re.search(r"\(\[([a-z]+)\] ", found[0]):
+            return Refuses(refused[1])
+        if "but no actions/checkout before" in found[0]:
+            return CALLS
+    return Unexpected(tuple(found))
+
+
+READERS = (("raw", True, raw_reader), ("dependency", False, dependency_reader),
+           ("deploy_key", False, deploy_key_reader), ("checkout", False, checkout_reader))
+
+# Each inventory reader reports its own failure: an injected error fails only its own row and
+# reader, and the next row is still read. Raising and annotation readers have different failure
+# contracts: a policy reader that raises fails its row even with the expected kind.
+def broken_raw(case):
+    if case.label == "self-test refusal":
+        raise RuntimeError("injected")
+    return raw_reader(case)
+
+
+def raising_dependency(case):
+    raise Unclassified("stdin", "injected")
+
+
+probe = [refusal("self-test refusal", "bash", "stdin"), dependency("self-test runs", "bun install")]
+got = [(f.label, f.reader, f.actual.type, f.actual.kind)
+       for f in evaluate(probe, (("raw", True, broken_raw), ("dependency", False, raising_dependency),
+                                 ("deploy_key", False, deploy_key_reader)))]
+want = [("self-test refusal", "raw", "RuntimeError", None),
+        ("self-test refusal", "dependency", "Unclassified", "stdin"),
+        ("self-test runs", "dependency", "Unclassified", "stdin")]
+failed = got != want
+if failed:
+    print(f"each inventory reader reports its own failure; raising and annotation readers have different "
+          f"failure contracts: expected {want!r}, actual {got!r}")
+failures = evaluate(rows, READERS)
+for failure in failures:
+    print(render(failure))
+print(f"read {len(rows)} rows with {len(READERS)} readers each: {len(failures)} failed")
+
+
+def spec(value):
+    if isinstance(value, Refuses):
+        return "refused:" + value.kind
+    if isinstance(value, Runs):
+        return "runs:" + ", ".join(f"'{name}'" for name in value.names) if value.names else "none"
+    return {None: "none", CALLS: "release-push", True: "allowed", False: "denied"}[value]
+
+
+# The same rows, for the miniature workflows below.
+with open(sys.argv[1], "w") as output:
+    for index, case in enumerate(rows):
+        fields = (f"{index}-{case.label.replace('/', '-')}", case.script, "push" if case.push else "held",
+                  spec(case.dependency), spec(case.deploy_key), spec(case.checkout))
+        output.write("".join(field + "\0" for field in fields))
+sys.exit(int(failed or bool(failures)))
+PY
+) || rows_status=$?
+check "every row matches each credential reader's own expectation in process" "$(is "$rows_status" 0)"
+if [ "$rows_status" -ne 0 ]; then printf '%s\n' "$rows_out"; fi
+
+# add_key_step <root> <name> <run lines>: a publish step that holds the deploy key and runs the
+# lines as written.
+add_key_step() {
+  add_publish_step "$1" "      - name: $2"$'\n        env:\n          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n          TAG: ${{ steps.handed.outputs.tag }}\n        run: |\n'"$3"
+}
+while IFS= read -r -d '' name && IFS= read -r -d '' script && IFS= read -r -d '' push &&
+  IFS= read -r -d '' dependency && IFS= read -r -d '' deploy && IFS= read -r -d '' checkout; do
+  root=$(fixture "context-$name")
+  indented=
+  while IFS= read -r line; do indented+="          $line"$'\n'; done <<<"$script"
+  if [ "$push" = push ]; then
+    add_push_tag_step "$root" 'Shell context' "$indented"
+  else
+    add_key_step "$root" 'Shell context' "$indented"
+  fi
+  run_check "$root"
+  expected=1
+  [ "$dependency" = none ] && [ "$deploy" = allowed ] && expected=0
+  check "$name: credential verdict" "$(is "$status" "$expected")"
+  case $dependency in
+    none)
+      check "$name: no dependency code" "$(is "$(has "$out" "holds a credential, but step 'Shell context'")" false)" ;;
+    refused:*)
+      check "$name: dependency refusal names step and kind" \
+        "$(contains "$out" "job 'pi_envoy_publish' holds a credential, but step 'Shell context'.*\\[${dependency#refused:}\\]")" ;;
+    runs:*)
+      check "$name: dependency code names its step and commands" \
+        "$(has "$out" "job 'pi_envoy_publish' holds a credential, but step 'Shell context' runs ${dependency#runs:};")" ;;
+  esac
+  key_named=$(has "$out" "names secrets.DEPLOY_KEY at step 'Shell context' env.DEPLOY_KEY")
+  check "$name: deploy-key permission $deploy" "$(is "$key_named" "$([ "$deploy" = denied ] && echo true || echo false)")"
+  [ "$checkout" = none ] && continue
+  # The same script before checkout must not become a successful empty script reading.
+  root=$(fixture "before-context-$name")
+  mutate "$root/$RELEASE" "      - uses: actions/checkout@$SHA" \
+    $'      - name: Shell before checkout\n        run: |\n'"$indented""      - uses: actions/checkout@$SHA" 1
+  run_check "$root"
+  check "$name: before-checkout verdict" "$(is "$status" 1)"
+  if [ "$checkout" = release-push ]; then
+    check "$name: before-checkout call" \
+      "$(has "$out" "job 'pi_envoy_build' step 'Shell before checkout' runs .github/scripts/release-push.sh, but no actions/checkout")"
+  else
+    check "$name: before-checkout source and kind" \
+      "$(contains "$out" "job 'pi_envoy_build' step 'Shell before checkout'.*\\[${checkout#refused:}\\].*before any actions/checkout")"
+  fi
+done < "$work/shell-contexts"
+
+echo "case: resolving wrappers never expands deploy-key permission"
+for wrapper in 'sudo ' 'command ' 'nohup ' 'timeout 10 ' 'nice ' 'env -i ' '/usr/bin/env '; do
+  root=$(fixture "push-wrapper-${wrapper//[^a-z]/}")
+  mutate "$root/$RELEASE" '          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-tag "$TAG"' \
+    "          $wrapper"'"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-tag "$TAG"' 1
+  run_check "$root"
+  check "$wrapper grants no key permission" \
+    "$(contains "$out" "names secrets.DEPLOY_KEY at step 'Push tag' env.DEPLOY_KEY")"
+done
+for wrapper in 'env ' 'exec ' 'time ' 'bash ' 'sh -e '; do
+  root=$(fixture "push-transparent-${wrapper//[^a-z]/}")
+  mutate "$root/$RELEASE" '          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-tag "$TAG"' \
+    "          $wrapper"'"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-tag "$TAG"' 1
+  run_check "$root"
+  check "$wrapper retains its direct deploy-key permission" "$(is "$status" 0)"
+done
+
+echo "case: a run: the tokeniser cannot read to its end is refused, never read as running nothing"
+root=$(fixture unread-run)
+add_push_tag_step "$root" 'Open quote' $'          echo "never closed\n'
+
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the step as dependency code a credentialed job cannot run" \
+  "$(contains "$out" "job 'pi_envoy_publish' holds a credential, but step 'Open quote'.*\\[unterminated\\]")"
+check "and allows its deploy key nothing" \
+  "$(contains "$out" "job 'pi_envoy_publish' names secrets.DEPLOY_KEY at step 'Open quote' env.DEPLOY_KEY")"
+root=$(fixture stdin-shell)
+add_push_tag_step "$root" 'Piped to a shell' $'          echo bun install | sh\n'
+run_check "$root"
+check "a shell that reads its script from its standard input: exits 1" "$(is "$status" 1)"
+check "names the step as dependency code a credentialed job cannot run" \
+  "$(contains "$out" "job 'pi_envoy_publish' holds a credential, but step 'Piped to a shell'.*\\[stdin\\]")"
 
 echo "case: a redirection's target is not a command; the same path in command position is"
 root=$(fixture redirect-target)

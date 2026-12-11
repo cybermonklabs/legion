@@ -23,11 +23,20 @@ description: >-
   pass or fail, it uploads `bazel-bep-<job>-<unit>-<leg>`: the BEP file and each target's
   testlogs directory, test.xml, test.log and the test's own outputs, unzipped
   (--nozip_undeclared_test_outputs). test-results.jsonl records each BEP test result as executed,
-  local reuse or remote reuse. Only executed Go results are converted with `go tool test2json`
+  local reuse or remote reuse. Before Bazel starts, a test leg keeps its targets as
+  `go-test-events/bazel/<job>-<unit>-<leg>/targets.txt` and appends its identity to
+  `go-test-events/bazel/invocations.jsonl`: the directory name, job, unit, leg, leg count,
+  command, workflow file, test runtime identity, flags and startup flags as Bazel gets them, and
+  the run and its attempt. A second test step of the same job, unit and leg runs nothing and fails.
+  Only executed Go results are converted with `go tool test2json`
   into `*.jsonl` files under `$RUNNER_TEMP/go-test-events/`, whether or not CPU sampling is enabled,
   and the leg's `go-test-events/bazel/<job>-<unit>-<leg>/executed.jsonl` names each one's file by
-  its BEP result id. Replayed test logs remain in the BEP artifact, not in the current run's events
-  or CPU evidence. .github/actions/go-test-events-upload uploads the execution events.
+  its whole BEP result id. A result whose duration is missing or not a whole non-negative
+  testAttemptDurationMillis (or, without it, a proto3 testAttemptDuration), or whose file name
+  another result already wrote, is named and not converted, and the step fails. Replayed test logs
+  remain in the BEP artifact, not in the current run's events or CPU evidence.
+  .github/actions/go-test-events-check holds that evidence complete, and
+  .github/actions/go-test-events-upload uploads it.
 
   With `list-only`, the action reads the leg's targets as above, writes them to the output
   `labels` and keeps them in the leg's directory, and stops: it runs and uploads nothing, so a
@@ -217,11 +226,29 @@ runs:
         [ "$COMMAND" != test ] || extra+=(--nozip_undeclared_test_outputs)
         export LEGION_TEST_RUNTIME_ID
         if [ "$COMMAND" = test ]; then
+          # The leg's selection and identity, kept before Bazel starts: the record that this
+          # invocation was expected even where Bazel writes no complete BEP file, which
+          # .github/actions/go-test-events-check reconciles with the BEP file and the events. A
+          # second step of the same job, unit and leg would write over the first one's BEP file,
+          # selection and events, so it runs nothing.
           evidence="$RUNNER_TEMP/go-test-events/bazel/$JOB-$UNIT-$LEG"
+          if [ -e "$evidence" ]; then
+            echo "::error::bazel-test: an earlier step of this job ran $JOB/$UNIT leg $LEG and keeps its evidence in go-test-events/bazel/$JOB-$UNIT-$LEG, which a second run of the leg would write over, so this step runs nothing" >&2
+            exit 1
+          fi
           mkdir -p "$evidence"
           cp "$out/targets.txt" "$evidence/targets.txt"
           : > "$evidence/executed.jsonl"
-          jq -nc --arg name "$JOB-$UNIT-$LEG" '{name: $name}' >> "$RUNNER_TEMP/go-test-events/bazel/invocations.jsonl"
+          jq -nc --arg name "$JOB-$UNIT-$LEG" --arg job "$JOB" --arg unit "$UNIT" --arg leg "$LEG" \
+            --arg legs "$legs" --arg command "$COMMAND" --arg workflow "$WORKFLOW_FILE" \
+            --arg runtime_id "$LEGION_TEST_RUNTIME_ID" --arg run_id "$GITHUB_RUN_ID" \
+            --arg run_attempt "$GITHUB_RUN_ATTEMPT" \
+            --argjson flags "$(jq -nc '$ARGS.positional' --args -- "${flags[@]}")" \
+            --argjson startup_flags "$(jq -nc '$ARGS.positional' --args -- "${startup[@]}")" \
+            '{name: $name, job: $job, unit: $unit, leg: $leg, legs: $legs, command: $command,
+              workflow: $workflow, runtime_id: $runtime_id, flags: $flags,
+              startup_flags: $startup_flags, run_id: $run_id, run_attempt: $run_attempt}' \
+            >> "$RUNNER_TEMP/go-test-events/bazel/invocations.jsonl"
         fi
         if [ -n "$GO_CPU_EXEC" ]; then
           cpu="$RUNNER_TEMP/go-test-events/cpu"
@@ -270,6 +297,11 @@ runs:
     # each file under the result's BEP id in the leg's executed.jsonl, which go_cpu_record.py reads.
     # test2json -t keeps each test's Elapsed. Use the result's BEP time for package Elapsed and
     # drop conversion-time Time stamps, so go_cpu_record.py still takes its window from CPU rows.
+    # The BEP time is testAttemptDurationMillis / 1000 where the result holds that field, else
+    # proto3's testAttemptDuration; any other value present is refused, and neither falls back to
+    # the other or to 0. The file name holds no configuration and spells `/` as `-`, so a name
+    # another result already wrote is refused rather than written over. Each refused result is
+    # named and converted no further, the others are converted, and the step fails.
     - name: Keep each Go test target's test2json events
       if: always() && inputs.list-only != 'true'
       shell: bash
@@ -279,11 +311,32 @@ runs:
         LEG: ${{ inputs.leg }}
       run: |
         set -euo pipefail
+        # No redirection writes over a file: an events file is written only where none is.
+        set -o noclobber
         [ -f "$OUT/bep.json" ] || exit 0
         grep -qF 'go_test rule' "$OUT/bep.json" || exit 0
         events="$RUNNER_TEMP/go-test-events"
         mkdir -p "$events"
+        refused=$(mktemp)
+        trap 'rm -f "$refused"' EXIT
         jq -rs '
+          # The seconds of a testResult, or why it has none. 315576000000 s is the largest
+          # google.protobuf.Duration.
+          def reading:
+            315576000000 as $max |
+            if .testAttemptDurationMillis != null then
+              .testAttemptDurationMillis as $m |
+              if ($m | type) == "string" and ($m | test("^[0-9]{1,15}$")) and ($m | tonumber) <= $max * 1000 then
+                {seconds: ($m | tonumber / 1000)}
+              elif ($m | type) == "number" and $m >= 0 and $m == ($m | floor) and $m <= $max * 1000 then
+                {seconds: ($m / 1000)}
+              else {why: "its testAttemptDurationMillis \($m | tojson) is no whole number of milliseconds from 0 to \($max * 1000)"} end
+            elif .testAttemptDuration != null then
+              .testAttemptDuration as $d |
+              if ($d | type) == "string" and ($d | test("^[0-9]{1,12}([.][0-9]{1,9})?s$")) and ($d | rtrimstr("s") | tonumber) <= $max then
+                {seconds: ($d | rtrimstr("s") | tonumber)}
+              else {why: "its testAttemptDuration \($d | tojson) is no duration of the form <seconds>[.<up to 9 digits>]s from 0 to \($max)s"} end
+            else {why: "it has neither testAttemptDurationMillis nor testAttemptDuration"} end;
           [ .[] | select(.id.targetConfigured and .configured.targetKind == "go_test rule") |
             .id.targetConfigured.label ] as $go |
           .[] | select(.id.testResult) |
@@ -293,16 +346,16 @@ runs:
           .id.testResult as $id |
           .testResult as $res |
           ($res.testActionOutput[]? | select(.name == "test.log")) as $log |
-          (if $res.testAttemptDurationMillis != null then
-             $res.testAttemptDurationMillis | tonumber / 1000
-           elif ($res.testAttemptDuration // "" | test("^[0-9]+(\\.[0-9]+)?s$")) then
-             $res.testAttemptDuration | rtrimstr("s") | tonumber
-           else
-             "::error::bazel-test: executed result \($id.label) (\($id.run // 1)/\($id.shard // 0)/\($id.attempt // 1)) has no testAttemptDurationMillis or testAttemptDuration\n" | halt_error(1)
-           end) as $elapsed |
-          [$id.label, ($id.run // 1), ($id.shard // 0), ($id.attempt // 1), $log.uri, ($id | tojson), $elapsed] | @tsv
+          ($res | reading) as $reading |
+          [$id.label, ($id.run // 1), ($id.shard // 0), ($id.attempt // 1), $log.uri, ($id | tojson),
+           ($reading.seconds // "-"), ($reading.why // "")] | @tsv
         ' "$OUT/bep.json" |
-          while IFS=$'\t' read -r label run shard attempt uri id elapsed; do
+          while IFS=$'\t' read -r label run shard attempt uri id elapsed why; do
+            if [ -n "$why" ]; then
+              echo "::error::bazel-test: executed result $label run $run shard $shard attempt $attempt has no duration: $why, so its events are not converted" >&2
+              echo "$id" >> "$refused"
+              continue
+            fi
             target=${label#"${label%%//*}"}
             target=${target#//}
             package=${target%%:*}
@@ -326,6 +379,15 @@ runs:
               exit 1
             fi
             file="bazel-$UNIT-$LEG-${package//\//-}-$name-$run-$shard-$attempt.jsonl"
+            if [ -e "$events/$file" ]; then
+              owner=$(jq -sc --arg events "$file" 'map(select(.events == $events) | .id) | first // "none"' "$events"/bazel/*/executed.jsonl)
+              # This result's own file, from a run of this step over the same BEP file (the step
+              # runs after a run step that refused a second run of the leg): nothing to write.
+              [ "$owner" != "$id" ] || continue
+              echo "::error::bazel-test: executed result $id would write $file, which already holds the events of result $owner, so its events are not converted" >&2
+              echo "$id" >> "$refused"
+              continue
+            fi
             go tool test2json -t -p "$path${package#"$module"}" < "$log" |
               jq -c --argjson elapsed "$elapsed" '
                 del(.Time) |
@@ -335,6 +397,7 @@ runs:
             jq -nc --argjson id "$id" --arg events "$file" '{id: $id, events: $events}' \
               >> "$events/bazel/$(basename "$OUT")/executed.jsonl"
           done
+        [ ! -s "$refused" ]
 
     # include-hidden-files: a target of a package under .github keeps its test.log under
     # testlogs/.github/, which upload-artifact leaves out by default. The directory holds only the

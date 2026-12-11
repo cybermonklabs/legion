@@ -1,0 +1,17 @@
+//packages/envoy/cmd/cipher:cipher_alone_test
+//packages/envoy/cmd/dispatch:dispatch_alone_test
+//packages/envoy/internal/cipher/natscallout:natscallout_alone_test
+//packages/envoy/internal/cipher/secretstore/gcp:gcp_alone_test
+//packages/envoy/internal/cistore:cistore_alone_test
+//packages/envoy/internal/dispatch/api:api_alone_test
+//packages/envoy/internal/dispatch/architecture:architecture_alone_test
+//packages/envoy/internal/dispatch/delivery:delivery_alone_test
+//packages/envoy/internal/dispatch/docs:docs_alone_test
+//packages/envoy/internal/dispatch/duty:duty_alone_test
+//packages/envoy/internal/dispatch/embedqueue:embedqueue_alone_test
+//packages/envoy/internal/dispatch/outbox:outbox_alone_test
+//packages/envoy/internal/dispatch/store/storetest:storetest_alone_test
+//packages/envoy/internal/dispatch/textversions:textversions_alone_test
+//packages/envoy/internal/legionagents:legionagents_alone_test
+//packages/envoy/internal/pglisten:pglisten_alone_test
+//packages/envoy/loadtest:loadtest_alone_test

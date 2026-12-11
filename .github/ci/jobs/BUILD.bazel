@@ -106,6 +106,14 @@ filegroup(
 )
 
 filegroup(
+    name = "action_go_test_events_check",
+    srcs = [
+        "//.github/actions:go-test-events-check/action.yml",
+        "//.github/scripts:go-test-events-check.sh",
+    ],
+)
+
+filegroup(
     name = "action_go_test_events_upload",
     srcs = [
         "//.github/actions/go-test-events-upload:all_files",
@@ -637,6 +645,8 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_go_test_events_check",
+        ":action_go_test_events_upload",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
         "//:.github/workflows/ci-job-dispatch-memory.yaml",
@@ -768,6 +778,7 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_go_cpu_report",
         ":action_go_cpu_start",
+        ":action_go_test_events_check",
         ":action_go_test_events_upload",
         ":action_install_jj",
         ":action_install_model_tools",
@@ -776,7 +787,6 @@ job_steps_test(
         ":envoy_go_roundtrips_go_srcs",
         ":pg_connection_ceiling",
         "//:.github/workflows/ci-job-envoy-go.yaml",
-        "//.github/actions:go-test-events-check/action.yml",
         "//.github/scripts:go-cpu-exec.py",
         "//.github/scripts:go-tagged-tests.sh",
         "//.github/scripts:go_build_tags.py",
@@ -922,6 +932,7 @@ job_steps_test(
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_ci_unit_result",
+        ":action_go_test_events_check",
         ":action_go_test_events_upload",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-envoy-infra-go.yaml",
@@ -944,6 +955,9 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_go_test_events_check",
+        ":action_go_test_events_upload",
+        ":action_install_helm",
         ":action_pull_test_images",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-envoy-infra-go.yaml",
@@ -1330,6 +1344,7 @@ job_steps_test(
         ":action_install_crane",
         ":action_install_elan",
         ":action_install_gotestsum",
+        ":action_install_helm",
         ":action_install_jj",
         ":action_setup_bazel",
         ":action_setup_bun",

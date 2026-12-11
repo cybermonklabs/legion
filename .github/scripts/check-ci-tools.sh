@@ -73,14 +73,22 @@
 #      install one tool and check one archive.
 #      The `pulumi-docker` row's `version` is `packages/envoy/infra/internal/pulumitest/pulumitest.go#const DockerPluginVersion`, the constant the live programs
 #      pin the plugin at.
-#      The `helm` row's `version` is the version of the last
+#      The `helm` and `helm-aarch64` rows' `version` is the version of the last
 #      `HELM=helm.sh/helm/v<major>/cmd/helm@v<version>` line of
-#      packages/envoy/loadtest/cluster/render-nats.sh, without its leading `v`. The render runs
-#      an installed helm only where that helm answers this version, and
-#      .github/actions/install-helm installs this row's, so a row at another version installs a
-#      helm the render passes over for the one it builds with `go run`. That file is read only
-#      where a helm row exists, and then a file that is missing, is not readable as text, or
-#      holds no such line is refused too.
+#      packages/envoy/loadtest/cluster/render-nats.sh, without its leading `v`, and it is the
+#      version of the last `const helmTool = "helm.sh/helm/v<major>/cmd/helm@v<version>"` line of
+#      packages/envoy/infra/gcp/clusteredhub_helm_test.go, without its leading `v` too. Each of
+#      those two renders runs an installed helm only where that helm answers its own pin's
+#      version, and builds one with `go run` or `go install` otherwise.
+#      .github/actions/install-helm installs the helm row on an x86_64 runner, where the
+#      envoy-go-checks job runs render-nats.sh, and the helm-aarch64 row on an arm64 runner,
+#      where the envoy-infra-go job runs the infra/gcp live tests. Neither render reads the other
+#      architecture's row, but the two rows are one release of helm for two machines (the
+#      -aarch64 clause below), so each row is held to each pin directly: four comparisons, each
+#      refusal naming its own row, its version, the pin's file and value, and which to move.
+#      Both files are read only where a helm row exists, and then a file that is missing, is not
+#      readable as text, or holds no such line is refused too, naming each helm row the tree
+#      holds.
 #      The `bazel` row's `version` is the content of .bazelversion, which is read where a bazel
 #      row exists or the file does. .github/actions/setup-bazel refuses a mismatch before it
 #      installs the row's binary in bazelisk's cache. After setup, BAZELISK_VERIFY_SHA256 holds
@@ -267,9 +275,14 @@ WORKER_DOCKERFILE = Path("packages/daemon/docker/worker.Dockerfile")
 # constant, so the row that fetches the plugin carries what it holds.
 PULUMITEST = Path("packages/envoy/infra/internal/pulumitest/pulumitest.go")
 # The file helm's version is pinned in: the load test's NATS render runs an installed helm only
-# where it answers the version this file's HELM= line names, so the row that installs helm
-# carries that version.
+# where it answers the version this file's HELM= line names, so the rows that install helm
+# carry that version.
 RENDER_NATS = Path("packages/envoy/loadtest/cluster/render-nats.sh")
+# The other file helm's version is pinned in: the infra/gcp live tests' renders run an installed
+# helm only where it answers the version after the `@` of this file's const helmTool, so the rows
+# that install helm carry that version too. It is the small untagged file that holds that
+# constant beside the selector test, not the live-test file that renders with it.
+GCP_HELM = Path("packages/envoy/infra/gcp/clusteredhub_helm_test.go")
 GITHUB = Path(".github")
 # Rule 3's npm half reads these two directories and nothing else; its release-asset half and
 # its download-host half read every file under .github/, and so does rule 4.
@@ -338,6 +351,8 @@ MEMBER_FIELDS = ("primary_member", "mirror_member", "npm_member", "second_member
 VERSION_TOKEN = re.compile(r"\d+(?:\.\d+)+")
 # The suffix of a row that is the arm64 build of the row named without it (rule 2).
 ARM64_SUFFIX = "-aarch64"
+# The two rows that install helm, each held to both of helm's pins (rule 2).
+HELM_ROWS = ("helm", "helm-aarch64")
 
 
 def one_of(words: tuple[str, ...]) -> str:
@@ -437,6 +452,9 @@ DOCKER_PLUGIN_VERSION = re.compile(r'^const\s+DockerPluginVersion\s*=\s*"([^"]*)
 # read the same way: the value of the last `HELM=` line, the module path and its `@v<version>`,
 # whichever major version that path names.
 HELM_MODULE = re.compile(r"""^HELM=["']?(helm\.sh/helm/v\d+/cmd/helm@v[^\s"']+)["']?\s*$""")
+# The helm module the infra/gcp live tests install where no helm of its version is installed,
+# read as const DockerPluginVersion is: one line, one value, and the last one the file declares.
+HELM_TOOL = re.compile(r'^const\s+helmTool\s*=\s*"(helm\.sh/helm/v\d+/cmd/helm@v[^"\s]+)"\s*$')
 # A URL ends at whitespace or at a quote of any of the three kinds a YAML or a shell line uses.
 # GitHub serves one release asset at many addresses, and a rule that compares text reaches only
 # the ones it spells out. Every form below was measured against github.com on 2026-11-09 with
@@ -819,10 +837,10 @@ if pulumitest_text is None:
 
 def last_arg(pattern: re.Pattern[str], text: str) -> str:
     """The value the last line of <text> matching <pattern> captures: the last
-    `ARG <name>=<value>` the Dockerfile declares, the last `const DockerPluginVersion` the Go
-    file does, or the last `HELM=` line render-nats.sh does. A later bare `ARG <name>`
-    re-declares the build argument in another stage and carries no value, so it is no match of
-    these patterns."""
+    `ARG <name>=<value>` the Dockerfile declares, the last `const DockerPluginVersion` or
+    `const helmTool` the Go file does, or the last `HELM=` line render-nats.sh does. A later bare
+    `ARG <name>` re-declares the build argument in another stage and carries no value, so it is no
+    match of these patterns."""
     found = ""
     for line in text.splitlines():
         match = pattern.match(line)
@@ -899,14 +917,18 @@ if MODEL_TOOLS.is_dir() or any(
             problems.append(f"{CI_TOOLS}:{line}: {message}")
 
 # render-nats.sh is read only where a helm row exists: a tree that holds no helm row holds no
-# version that file decides, so nothing here depends on it.
+# version that file decides, so nothing here depends on it. Its refusals name each helm row the
+# tree holds, since each of them answers to its HELM= line.
 helm_module = helm_version = ""
-if "helm" in rows_by_name:
+held_rows = [name for name in HELM_ROWS if name in rows_by_name]
+held_noun = "row" if len(held_rows) == 1 else "rows"
+held = f"{one_of(tuple(held_rows))} {held_noun}" if held_rows else ""
+if held_rows:
     render_nats_text = read_text(RENDER_NATS)
     if render_nats_text is None:
         problems.append(
-            f"{RENDER_NATS}:1: this file is missing or is not readable as text, and the helm row "
-            f"of {CI_TOOLS} carries the version its HELM= line pins"
+            f"{RENDER_NATS}:1: this file is missing or is not readable as text, and its HELM= "
+            f"line pins the version of the {held} of {CI_TOOLS}"
         )
     else:
         helm_module = last_arg(HELM_MODULE, render_nats_text)
@@ -914,8 +936,28 @@ if "helm" in rows_by_name:
         if not helm_module:
             problems.append(
                 f"{RENDER_NATS}:1: this file declares no "
-                f"HELM=helm.sh/helm/v<major>/cmd/helm@v<version> line, and the helm row of "
-                f"{CI_TOOLS} carries what it pins"
+                f"HELM=helm.sh/helm/v<major>/cmd/helm@v<version> line, and that line pins "
+                f"the version of the {held} of {CI_TOOLS}"
+            )
+
+# clusteredhub_helm_test.go is read where render-nats.sh is, and for the same reason. Its
+# refusals name each helm row the tree holds, since each of them answers to its constant.
+helm_tool = helm_tool_version = ""
+if held_rows:
+    gcp_helm_text = read_text(GCP_HELM)
+    if gcp_helm_text is None:
+        problems.append(
+            f"{GCP_HELM}:1: this file is missing or is not readable as text, and its const "
+            f"helmTool pins the version of the {held} of {CI_TOOLS}"
+        )
+    else:
+        helm_tool = last_arg(HELM_TOOL, gcp_helm_text)
+        helm_tool_version = helm_tool.rpartition("@v")[2]
+        if not helm_tool:
+            problems.append(
+                f'{GCP_HELM}:1: this file declares no const helmTool = '
+                f'"helm.sh/helm/v<major>/cmd/helm@v<version>", and that constant pins the '
+                f"version of the {held} of {CI_TOOLS}"
             )
 
 # .bazelversion is read where a bazel row exists or the file does: setup-bazel needs both pins
@@ -1008,14 +1050,24 @@ for row in readable:
             f"install the plugin this row names at the version that constant holds: move this "
             f"row to the constant's version, or the constant to the row's."
         )
-    if name == "helm" and helm_version and version != helm_version:
+    if name in HELM_ROWS and helm_version and version != helm_version:
         problems.append(
-            f"{CI_TOOLS}:{key_line(row, 'version')}: the helm row's version is {version} and "
-            f"{RENDER_NATS} pins HELM={helm_module}, whose version is {helm_version}. The render "
-            f"runs an installed helm only where it answers v{helm_version}, and "
-            f".github/actions/install-helm installs this row's, so the render passes this row's "
-            f"helm over and builds its own with go run: move this row to the HELM= line's "
-            f"version, or that line to the row's."
+            f"{CI_TOOLS}:{key_line(row, 'version')}: the {name} row's version is {version} and "
+            f"{RENDER_NATS} pins HELM={helm_module}, whose version is {helm_version}. That render "
+            f"runs an installed helm only where it answers v{helm_version} and builds its own "
+            f"with go run otherwise, and the helm and helm-aarch64 rows are one release of helm "
+            f"for x86_64 and arm64, so each carries that line's version whichever of them a job "
+            f"installs: move this row to the HELM= line's version, or that line to the row's."
+        )
+    if name in HELM_ROWS and helm_tool_version and version != helm_tool_version:
+        problems.append(
+            f"{CI_TOOLS}:{key_line(row, 'version')}: the {name} row's version is {version} and "
+            f'{GCP_HELM} pins const helmTool = "{helm_tool}", whose version is '
+            f"{helm_tool_version}. The infra/gcp live tests' renders run an installed helm only "
+            f"where it answers v{helm_tool_version} and build their own with go install "
+            f"otherwise, and the helm and helm-aarch64 rows are one release of helm for x86_64 "
+            f"and arm64, so each carries that constant's version whichever of them a job "
+            f"installs: move this row to the constant's version, or the constant to the row's."
         )
     if name == "bazel" and bazel_pin and version != bazel_pin:
         problems.append(

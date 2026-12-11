@@ -10,8 +10,10 @@ They carry no `Time`, so `bazel_window` still uses the binary's CPU rows for inv
 `InvocationRow.wall_s` for a Bazel invocation is that result's BEP test time.
 Bazel cache hits do not start the wrapper and contribute no execution events or CPU rows.
 Their raw BEP files and pre-execution invocation ledger are kept under `bazel/` beside `cpu/`, with each invocation's `executed.jsonl`, which names the events file of each result that invocation executed by the result's BEP id.
+Each ledger line holds the invocation's identity (`docs/testing/which-tests-a-ci-job-ran.md`), of which the reader reads the `name` alone, so a row's key, the events file's name, and its CPU window do not depend on the other fields.
 The reader accepts zero new events and rows only when complete BEP evidence accounts for every selected target and proves every Go result was reused.
 It reports those results as reused, not as binaries that ran with zero CPU.
+Its predicate requires every Go result to pass, so it reads a failed complete job as missing evidence; `.github/actions/go-test-events-check`, the completeness check a job runs before its upload, reads the same files with failed results as evidence, and neither reads the other's verdict.
 
 A row holds the job's id (`job`) and the step's (`step`), the binary's directory (`cwd`, relative to the workspace), its base name and arguments (`binary`, `args`), its wall seconds, and its user and system CPU seconds (`user_s`, `sys_s`).
 Those CPU seconds are the binary's own and those of every process it started and waited for: the `go build` that a test runs, a database it starts, a `go run` it makes.
