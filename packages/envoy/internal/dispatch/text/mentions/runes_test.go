@@ -1,4 +1,4 @@
-package text
+package mentions
 
 import (
 	"encoding/json"
@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // headRefsRow is one cut HeadRefs is held to: text cut at limit runes with ellipsis, read against
@@ -26,16 +28,16 @@ type headRefsRow struct {
 var linkTails = strings.Repeat("](dispatch://CORE-1)", (1<<20)/len("](dispatch://CORE-1)"))
 
 // TestHeadRefsMatchesTheSharedHeadTable holds HeadRefs to its rule through the table the
-// dashboard's headRefs is held to as well (`testdata/head-refs.json`, which
+// dashboard's headRefs is held to as well (text's `testdata/head-refs.json`, which
 // `packages/dispatch/web/src/features/refs/head-refs.test.ts` reads), so the two copies cut every
 // row alike: a reference or a code span that crosses the cut moves the cut back to its start, and
 // so does a reference the head would read that the text does not write, while a text with no
 // reference at the cut, a URL of anywhere else, and a reference no cut can keep whole are cut as
-// HeadRunes cuts them, with the link or the code span that cut lands in closed after it. A text
-// that starts with a byte order mark is cut as the text without it, behind the mark, and one that
-// starts with two is cut as a text whose first character is the second mark.
+// text.HeadRunes cuts them, with the link or the code span that cut lands in closed after it. A
+// text that starts with a byte order mark is cut as the text without it, behind the mark, and one
+// that starts with two is cut as a text whose first character is the second mark.
 func TestHeadRefsMatchesTheSharedHeadTable(t *testing.T) {
-	raw, err := os.ReadFile("testdata/head-refs.json")
+	raw, err := os.ReadFile("../testdata/head-refs.json")
 	if err != nil {
 		t.Fatalf("read table: %v", err)
 	}
@@ -47,7 +49,7 @@ func TestHeadRefsMatchesTheSharedHeadTable(t *testing.T) {
 		t.Fatal("the shared head table is empty")
 	}
 	for _, row := range rows {
-		if got := HeadRefs(row.Text, row.Limit, row.Ellipsis, NewOrigins(row.Origin)); got != row.Head {
+		if got := HeadRefs(row.Text, row.Limit, row.Ellipsis, text.NewOrigins(row.Origin)); got != row.Head {
 			t.Errorf("%s: HeadRefs(%.80q, %d, %q, %q) = %.200q, want %.200q",
 				row.Name, row.Text, row.Limit, row.Ellipsis, row.Origin, got, row.Head)
 		}
@@ -78,7 +80,7 @@ func TestHeadRefsReadsAWindowOfTheText(t *testing.T) {
 		{Name: "a line of 1 MiB cut as a first line", Text: linkTails, Limit: 160, Ellipsis: "…", Head: strings.Repeat(unit, 7) + "](…"},
 		{Name: "a line of 1 MiB cut as an excerpt", Text: linkTails, Limit: 240, Head: strings.Repeat(unit, 12)},
 	} {
-		if got := HeadRefs(row.Text, row.Limit, row.Ellipsis, NewOrigins(row.Origin)); got != row.Head {
+		if got := HeadRefs(row.Text, row.Limit, row.Ellipsis, text.NewOrigins(row.Origin)); got != row.Head {
 			t.Errorf("%s: HeadRefs(%.80q, %d, %q, %q) = %.200q, want %.200q",
 				row.Name, row.Text, row.Limit, row.Ellipsis, row.Origin, got, row.Head)
 		}
@@ -91,21 +93,21 @@ func TestHeadRefsReadsAWindowOfTheText(t *testing.T) {
 // one link is the inline one, six bytes on. The dashboard's link reader reads no reference
 // definition, so no shared table holds this text.
 func TestLinkRangesDropOneLeadingByteOrderMark(t *testing.T) {
-	const text = "[w]: https://x\n\n[w] and [v](dispatch://CORE-1)"
-	plain := linkRanges(text)
+	const body = "[w]: https://x\n\n[w] and [v](dispatch://CORE-1)"
+	plain := linkRanges(body)
 	if len(plain) != 2 {
-		t.Fatalf("linkRanges(%q) = %+v, want the reference link and the inline link", text, plain)
+		t.Fatalf("linkRanges(%q) = %+v, want the reference link and the inline link", body, plain)
 	}
 	want := make([]linkRange, len(plain))
 	for index, link := range plain {
 		want[index] = linkRange{open: link.open + 3, words: link.words + 3, close: link.close + 3}
 	}
-	if got := linkRanges("\ufeff" + text); !slices.Equal(got, want) {
-		t.Errorf("linkRanges(%q) = %+v, want %+v", "\ufeff"+text, got, want)
+	if got := linkRanges("\ufeff" + body); !slices.Equal(got, want) {
+		t.Errorf("linkRanges(%q) = %+v, want %+v", "\ufeff"+body, got, want)
 	}
 	inline := linkRange{open: plain[1].open + 6, words: plain[1].words + 6, close: plain[1].close + 6}
-	if got := linkRanges("\ufeff\ufeff" + text); !slices.Equal(got, []linkRange{inline}) {
-		t.Errorf("linkRanges(%q) = %+v, want %+v alone", "\ufeff\ufeff"+text, got, inline)
+	if got := linkRanges("\ufeff\ufeff" + body); !slices.Equal(got, []linkRange{inline}) {
+		t.Errorf("linkRanges(%q) = %+v, want %+v alone", "\ufeff\ufeff"+body, got, inline)
 	}
 }
 
@@ -138,16 +140,16 @@ func TestHeadRefsOfPieceReadsTheLeadingMarkAsText(t *testing.T) {
 		{"\ufeffabc", 0, "…", "…", false},
 		{"\ufeffabc", -1, "", "\ufeffabc", false},
 	} {
-		if got := HeadRefsOfPiece(row.piece, row.limit, row.ellipsis, Origins{}); got != row.head {
+		if got := HeadRefsOfPiece(row.piece, row.limit, row.ellipsis, text.Origins{}); got != row.head {
 			t.Errorf("HeadRefsOfPiece(%.80q, %d, %q) = %.200q, want %.200q", row.piece, row.limit, row.ellipsis, got, row.head)
 		}
-		if whole := HeadRefs(row.piece, row.limit, row.ellipsis, Origins{}); (whole != row.head) != row.whole {
+		if whole := HeadRefs(row.piece, row.limit, row.ellipsis, text.Origins{}); (whole != row.head) != row.whole {
 			t.Errorf("HeadRefs(%.80q, %d, %q) = %.200q: the row no longer tells the piece's cut from the whole text's as it says",
 				row.piece, row.limit, row.ellipsis, whole)
 		}
 	}
 
-	raw, err := os.ReadFile("testdata/head-refs.json")
+	raw, err := os.ReadFile("../testdata/head-refs.json")
 	if err != nil {
 		t.Fatalf("read table: %v", err)
 	}
@@ -156,10 +158,10 @@ func TestHeadRefsOfPieceReadsTheLeadingMarkAsText(t *testing.T) {
 		t.Fatalf("parse table: %v", err)
 	}
 	for _, row := range rows {
-		if strings.HasPrefix(row.Text, ByteOrderMark) {
+		if strings.HasPrefix(row.Text, text.ByteOrderMark) {
 			continue
 		}
-		origins := NewOrigins(row.Origin)
+		origins := text.NewOrigins(row.Origin)
 		if got, want := HeadRefsOfPiece(row.Text, row.Limit, row.Ellipsis, origins), HeadRefs(row.Text, row.Limit, row.Ellipsis, origins); got != want {
 			t.Errorf("%s: HeadRefsOfPiece(%.80q, %d, %q, %q) = %.200q, want HeadRefs' %.200q",
 				row.Name, row.Text, row.Limit, row.Ellipsis, row.Origin, got, want)
@@ -183,10 +185,10 @@ func TestHeadRefsCostsTheSameOnABodyOfAnyLength(t *testing.T) {
 	keys := strings.Repeat("CORE-1 ", (1<<20)/len("CORE-1 "))
 	const link = "[x](dispatch://CORE-1)"
 	links := strings.Repeat(link, (1<<20)/len(link))
-	if got, want := HeadRefs(links, 160, "…", Origins{}), strings.Repeat(link, 7)+"…"; got != want {
+	if got, want := HeadRefs(links, 160, "…", text.Origins{}), strings.Repeat(link, 7)+"…"; got != want {
 		t.Fatalf("the first cut of a line of links = %q, want %q: the cut did not read the links", got, want)
 	}
-	origins := NewOrigins("https://dispatch.example")
+	origins := text.NewOrigins("https://dispatch.example")
 	for _, body := range []struct{ name, text string }{{"links", links}, {"link tails", linkTails}, {"keys", keys}} {
 		short := body.text[:4<<10]
 		for cut := range 50 {
@@ -201,28 +203,9 @@ func TestHeadRefsCostsTheSameOnABodyOfAnyLength(t *testing.T) {
 				t.Fatalf("a line of %d bytes of %s cut at %d runes: the cut read %d bytes, where the same cut of its first %d bytes read %d; want the same",
 					len(body.text), body.name, limit, read, len(short), want)
 			}
-			if window := uint64(len(HeadRunes(body.text, limit+longestWholeReferenceRunes))); read < 2*window {
+			if window := uint64(len(text.HeadRunes(body.text, limit+longestWholeReferenceRunes))); read < 2*window {
 				t.Fatalf("a line of %d bytes of %s cut at %d runes: the cut read %d bytes; want at least %d, its %d-byte window twice over: a read the cut made is not counted",
 					len(body.text), body.name, limit, read, 2*window, window)
-			}
-		}
-	}
-}
-
-// HeadRunes answers what cutting the whole value's []rune conversion answers, for a value under,
-// at and over the limit, with runes of several widths and bytes that are no UTF-8.
-func TestHeadRunesCutsAsARuneConversion(t *testing.T) {
-	whole := func(value string, limit int) string {
-		runes := []rune(value)
-		if len(runes) <= limit {
-			return value
-		}
-		return string(runes[:limit])
-	}
-	for _, value := range []string{"", "plain", "naïve café", "日本語のテキスト", "a\xffb\xfe\xfdc", "\xff\xff"} {
-		for limit := 0; limit <= 12; limit++ {
-			if got, want := HeadRunes(value, limit), whole(value, limit); got != want {
-				t.Errorf("HeadRunes(%q, %d) = %q, want %q", value, limit, got, want)
 			}
 		}
 	}

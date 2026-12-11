@@ -604,14 +604,14 @@ func TestUploadWritesABlobTheRulesDeletedBeforeItsCopy(t *testing.T) {
 	h.requirePass(bucket.Shared.AC(pass), cacheEntry(t, s.cache, "ac", pass))
 }
 
-// expireTags are the tags of an object a lifecycle rule may delete.
+// expireTags are the tags the upload sets on each object of a pass.
 var expireTags = map[string]string{bucket.ExpireTag: "yes"}
 
 // Each object the upload writes carries its kind, run and attempt as metadata, which HeadObject
-// reads (the bucket's write log), and the tag legion-expire=yes where a lifecycle rule may delete
-// it: a pass entry, a blob and the index row of a pass; a failure entry, the row of a failure and
-// the marker carry no tag.
-func TestUploadTagsWhatTheRulesMayDelete(t *testing.T) {
+// reads (the bucket's write log), and each object of a pass, a pass entry, a blob and the index
+// row of a pass, the tag legion-expire=yes, which the index/ lifecycle rule requires of a row it
+// deletes; a failure entry, the row of a failure and the marker carry no tag.
+func TestUploadTagsEachObjectOfAPass(t *testing.T) {
 	h := newHarness(t)
 	h.gh.addRun(runSpec{id: 381, event: "merge_group", branch: "gh-readonly-queue/main/pr-23-" + strings.Repeat("b", 40), attempts: oneAttempt("failure")})
 	h.gh.addJob(381, stage(t, artifacts, "executed", 381, 1).job, t0.Add(10*time.Minute))

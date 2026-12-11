@@ -42,7 +42,7 @@ function citedInCode(body: string, facts: Parameters<typeof readTextReferences>[
 }
 
 // The reader's half of the shared text table: every row, the ones a bare key, a `#id` or an id
-// prefix writes included, read against what the row says exists. The Go reader `text.Mentions`
+// prefix writes included, read against what the row says exists. The Go reader `mentions.Mentions`
 // walks the same rows, so neither where a reference ends nor what it names can change on one
 // side alone.
 test.each(DISPATCH_TEXT_REFERENCES.map((row) => [row.body, row.origin ?? origin, row] as const))(
@@ -162,7 +162,7 @@ test("Composer preserves a project document reference with its document page hre
   }
 });
 
-// The id prefix pattern, which the server spells `text.IsIDPrefix`: a hex digit and seven or
+// The id prefix pattern, which the server spells `mentions.IsIDPrefix`: a hex digit and seven or
 // more hex digits and hyphens, read without case, and never a whole uuid.
 test.each([
   ["2a7f1c90", true],

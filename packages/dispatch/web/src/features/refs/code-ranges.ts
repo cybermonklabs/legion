@@ -114,7 +114,7 @@
  */
 
 /** A half-open range of a text, `[start, end)`, and whether it is a fenced or an indented code
- *  block rather than a code span, as the server's `codeRange` marks it where it places the
+ *  block rather than a code span, as the server's `text.CodeRange` marks it where it places the
  *  range, so a reader that wants one of the two tells them apart without working it out again. */
 export interface CodeRange {
   readonly start: number;
