@@ -344,7 +344,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 			return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, push.N, push.Run, StagingNotReady, nil, nil, b.Modes[s.Repo]))
 		}
 	}
-	var setupOnly map[int]string
+	var failedJobs []FailedJob
 	if slices.ContainsFunc(jobs, func(job RunJob) bool {
 		return job.FailedInSetupStep
 	}) {
@@ -352,9 +352,9 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		if err != nil {
 			return false, err
 		}
-		setupOnly = failures.SetupOnly
+		failedJobs = failures.Jobs
 	}
-	if recovery := recoveryOf(jobs, setupOnly); recovery.Restart {
+	if recovery := recoveryOf(jobs, failedJobs); recovery.Restart {
 		return b.cancelStaging(ctx, s, push, recovery.Works, PushOutsideCancel)
 	}
 	if push.CompletedAt.IsZero() {
@@ -419,8 +419,10 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 				works = append(works, job.Name)
 			}
 		}
-		for _, work := range setupOnly {
-			works = append(works, work)
+		for _, failure := range failedJobs {
+			if failure.SetupOnly {
+				works = append(works, failure.Name)
+			}
 		}
 		return b.cancelStaging(ctx, s, push, works, PushRunsAgain)
 	case CauseLeaves:

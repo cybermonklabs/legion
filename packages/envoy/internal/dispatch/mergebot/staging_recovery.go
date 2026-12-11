@@ -14,7 +14,7 @@ type Recovery struct {
 	Works   []string // sorted job names
 }
 
-func recoveryOf(jobs []RunJob, setupOnly map[int]string) Recovery {
+func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 	restart, setup, test := false, false, false
 	for _, job := range jobs {
 		if job.Conclusion == "failure" && job.FailedInGroupsStep {
@@ -30,10 +30,9 @@ func recoveryOf(jobs []RunJob, setupOnly map[int]string) Recovery {
 		case "", "success", "neutral", "skipped", "cancelled":
 			continue
 		}
-		knownSetup := false
-		for _, name := range setupOnly {
-			knownSetup = knownSetup || name == job.Name
-		}
+		knownSetup := slices.ContainsFunc(failures, func(failure FailedJob) bool {
+			return failure.Name == job.Name && failure.SetupOnly
+		})
 		setup = setup || knownSetup
 		test = test || !knownSetup
 	}

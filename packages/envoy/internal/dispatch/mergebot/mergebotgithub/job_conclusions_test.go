@@ -34,15 +34,16 @@ func TestNonpassingJobConclusionsCannotBecomeKnownCause(t *testing.T) {
 			if row.unknown {
 				wantFiles = 2
 			}
-			if len(failures.Files) != wantFiles || len(failures.Files[0]) == 0 || (row.unknown && failures.Files[1] != nil) {
-				t.Errorf("failed work was dropped or explained without evidence: files=%q, want %d entries", failures.Files, wantFiles)
+			files := targetFiles(failures.Jobs)
+			if len(files) != wantFiles || len(files[0]) == 0 || (row.unknown && files[1] != nil) {
+				t.Errorf("failed work was dropped or explained without evidence: files=%q, want %d entries", files, wantFiles)
 			}
 			for _, reaches := range []bool{false, true} {
 				changed := "b/b.go"
 				if reaches {
 					changed = "a/a.go"
 				}
-				cause := mergebot.FindCause(failures.Files, []mergebot.MemberChange{{Number: 7, Files: []string{changed}}})
+				cause := mergebot.FindCause(failures.Jobs, []mergebot.MemberChange{{Number: 7, Files: []string{changed}}})
 				cause.Cancelled = failures.Cancelled
 				verdict, named := cause.Verdict()
 				if row.unknown {

@@ -17,7 +17,7 @@ func TestUnreadableArtifactReturnsAReadFailureInsteadOfFinalUnknown(t *testing.T
 	}
 	gh.zipped = good
 	failures, err := reads.FailedTargets(t.Context(), repo, run)
-	if err != nil || len(failures.Files) != 1 || string(failures.Files[0]) != `{"version": 1}` {
+	if err != nil || len(failures.Jobs) != 1 || string(failures.Jobs[0].TargetsFile) != `{"version": 1}` {
 		t.Fatalf("restored artifact did not read: %+v, %v", failures, err)
 	}
 }

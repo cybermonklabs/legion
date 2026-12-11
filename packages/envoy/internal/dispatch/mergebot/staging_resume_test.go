@@ -236,7 +236,7 @@ func TestMergeBotStagingTwoOverlappingPodsEndOnce(t *testing.T) {
 	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
 	r.step(t)
 	r.g.jobs[100] = redStagingJobs()
-	r.g.failures[100] = mergebot.RunFailures{Files: [][]byte{stagingFile(t, "staging-failed-targets.json")}}
+	r.g.failures[100] = mergebot.RunFailures{Jobs: failureEntries(stagingFile(t, "staging-failed-targets.json"))}
 	entered, release := make(chan struct{}), make(chan struct{})
 	var first sync.Once
 	r.g.onJobs = func(run int64) {

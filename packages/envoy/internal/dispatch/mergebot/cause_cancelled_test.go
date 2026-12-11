@@ -31,7 +31,7 @@ func TestACancelledJobForbidsLandingAndLeavesTheOtherVerdicts(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			cause := mergebot.FindCause([][]byte{failedTargets(t, true, aTest)}, row.changes)
+			cause := mergebot.FindCause(failureEntries(failedTargets(t, true, aTest)), row.changes)
 			cause.Cancelled = row.cancelled
 
 			verdict, leaving := cause.Verdict()

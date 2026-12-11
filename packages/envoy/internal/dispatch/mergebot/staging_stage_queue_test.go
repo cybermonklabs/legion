@@ -64,7 +64,7 @@ func TestStagingQueuedSiblingKeepsRedAttributionInStageMode(t *testing.T) {
 				r.readiness.Evaluation.Admissions = slices.DeleteFunc(r.readiness.Evaluation.Admissions, func(a mergewindow.Admission) bool { return a.Number == 3 })
 			}
 			r.g.jobs[100] = redStagingJobs()
-			r.g.failures[100] = mergebot.RunFailures{Files: [][]byte{stagingFile(t, "staging-failed-targets.json")}}
+			r.g.failures[100] = mergebot.RunFailures{Jobs: failureEntries(stagingFile(t, "staging-failed-targets.json"))}
 			r.step(t)
 			st := r.first(t)
 			left := recoveryLeft(t, r)

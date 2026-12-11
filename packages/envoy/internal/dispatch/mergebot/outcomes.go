@@ -368,8 +368,8 @@ func (b *Bot) cause(ctx context.Context, repo string, run GroupRun, members []Qu
 			state.failures[key] = failures
 		}
 	}
-	artifacts := failures.Files
-	if err != nil || len(artifacts) == 0 || slices.ContainsFunc(artifacts, func(file []byte) bool { return file == nil }) {
+	artifacts := failures.Jobs
+	if err != nil || len(artifacts) == 0 || slices.ContainsFunc(artifacts, func(job FailedJob) bool { return job.TargetsFile == nil }) {
 		cause := FindCause(artifacts, nil)
 		cause.Cancelled = failures.Cancelled
 		return cause, err

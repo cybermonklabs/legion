@@ -54,17 +54,19 @@ type RemovalEvent struct {
 	At     time.Time
 }
 
-// RunFailures is what a failed run's jobs say of its failure: Files, the failed-target file of
-// each failed job of the run, a nil entry for one its file does not explain (FindCause's
-// artifacts), and Cancelled, whether a job of the run was cancelled while another failed, which
-// forbids the group to land (Cause.Cancelled; the rule is beside FailedTargetsStep).
+// FailedJob keeps a job's evidence and classification together. A nil TargetsFile
+// is unexplained work; SetupOnly identifies a known setup step with no artifact.
+type FailedJob struct {
+	Name        string
+	TargetsFile []byte
+	SetupOnly   bool
+}
+
+// RunFailures retains one entry per failed job, including unexplained work.
+// Cancelled forbids landing when a sibling was cancelled (see FailedTargetsStep).
 type RunFailures struct {
-	Files     [][]byte
+	Jobs      []FailedJob
 	Cancelled bool
-	// SetupOnly maps file positions to jobs that failed only in a known setup
-	// step and uploaded no target file. Queue outcomes keep their nil entries;
-	// staging recovery can distinguish them from unexplained test failures.
-	SetupOnly map[int]string
 }
 
 // GroupRun is one workflow run of a merge group's commit: its id, its attempt, whether it
