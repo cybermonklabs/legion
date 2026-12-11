@@ -850,6 +850,7 @@ go_test(
         "step_records_rig_test.go",
         "step_records_test.go",
         "steps_printed_test.go",
+        "stop_before_first_step_test.go",
         "stop_budget_nats_test.go",
         "stop_commit_bound_test.go",
         "stop_retry_race_test.go",
