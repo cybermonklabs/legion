@@ -250,7 +250,7 @@ type issueWriteResult struct {
 // writeHandlerError answers with the status, code and text the PATCH answers.
 func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	input, actor := call.fields, call.writer.actor
-	waits, err := resolveIssueWaits(input.Needs, input.BlockedBy, input.waits)
+	waits, err := resolveIssueWaits(input.waits)
 	if err != nil {
 		return issueWriteResult{}, err
 	}

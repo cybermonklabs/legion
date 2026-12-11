@@ -100,7 +100,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	actor := caller.actor
-	waits, err := resolveIssueWaits(input.Needs, input.BlockedBy, input.waits)
+	waits, err := resolveIssueWaits(input.waits)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

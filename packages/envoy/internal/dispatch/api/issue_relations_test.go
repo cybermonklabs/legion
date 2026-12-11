@@ -269,13 +269,8 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 		{"blocked_by", "INVALID_JSON", "bad-blocked-by-idem"},
 		{"needs", "NEEDS_INPUT", "bad-needs-idem"},
 	} {
-		req := httptest.NewRequest(http.MethodPost, "/api/v2/issues",
-			strings.NewReader(fmt.Sprintf(`{"project":"SPELL","title":"Refused relation write","%s":"bad"}`, row.field)))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-Dispatch-User", "alice")
-		req.Header.Set("Idempotency-Key", row.key)
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
+		body := map[string]any{"project": "SPELL", "title": "Refused relation write", row.field: "bad"}
+		rec := keyedRequest(t, handler, http.MethodPost, "/api/v2/issues", body, "alice", row.key)
 		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), row.code) {
 			t.Fatalf("keyed malformed %s: %d %s", row.field, rec.Code, rec.Body.String())
 		}
@@ -285,15 +280,14 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 		}
 	}
 
-	// Cached decoded waits are reused by resolveIssueWaits without reparsing the raw payload.
+	// The decoded dependency list is sorted and deduplicated before the write.
 	cached := createIssueInput{Needs: json.RawMessage(`["SPELL-2","SPELL-1","SPELL-2"]`)}
 	if err := cached.validateJSONBody(); err != nil {
 		t.Fatalf("validateJSONBody: %v", err)
 	}
-	cached.Needs = json.RawMessage(`"corrupted-after-decode"`)
-	resolved, err := resolveIssueWaits(cached.Needs, cached.BlockedBy, cached.waits)
+	resolved, err := resolveIssueWaits(cached.waits)
 	if err != nil || !slices.Equal(resolved.targets, []string{"SPELL-1", "SPELL-2"}) {
-		t.Fatalf("resolveIssueWaits reparsed instead of using cached waits: %+v, err %v", resolved, err)
+		t.Fatalf("resolveIssueWaits = %+v, err %v", resolved, err)
 	}
 
 	// A null under either name means that name was not sent. Alone or together, blocked_by:null
@@ -652,7 +646,7 @@ func TestARecoveryPointAnEarlierBuildWroteAnswersNeedsBesideBlockedBy(t *testing
 }
 
 // TestIssueBlockedByDecodeKeepsTheMainDecoderText compares the bridge's refusal with the decoder
-// reading the same member through each route's shape before the spelling bridge. The local
+// reading the same member through each route's shape without the needs member. The local
 // types keep those names and the v2 embedding, so the toolchain supplies the exact field path.
 func TestIssueBlockedByDecodeKeepsTheMainDecoderText(t *testing.T) {
 	t.Parallel()

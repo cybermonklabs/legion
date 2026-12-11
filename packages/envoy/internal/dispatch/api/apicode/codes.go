@@ -178,7 +178,6 @@ var (
 	AuthorSessionOrProjectRequired = both("AUTHOR_SESSION_OR_PROJECT_REQUIRED", http.StatusBadRequest)
 	BlockIndexOwed                 = both("BLOCK_INDEX_OWED", http.StatusConflict)
 	BlockedByInput                 = both("BLOCKED_BY_INPUT", http.StatusBadRequest)
-	NeedsInput                     = both("NEEDS_INPUT", http.StatusBadRequest)
 	BroadcastEmpty                 = both("BROADCAST_EMPTY", http.StatusBadRequest)
 	BroadcastInput                 = both("BROADCAST_INPUT", http.StatusBadRequest)
 	BroadcastNotFound              = both("BROADCAST_NOT_FOUND", http.StatusNotFound)
@@ -327,6 +326,7 @@ var (
 	MessageTargetChanged      = both("MESSAGE_TARGET_CHANGED", http.StatusConflict)
 	NearCopyCheckIDInput      = both("NEAR_COPY_CHECK_ID_INPUT", http.StatusBadRequest)
 	NearCopyCheckNotFound     = both("NEAR_COPY_CHECK_NOT_FOUND", http.StatusNotFound)
+	NeedsInput                = both("NEEDS_INPUT", http.StatusBadRequest)
 	// NegativeControlRequired is the 400 a result's record and its dry run answer a pass of a
 	// before_merge check whose input carries an empty negative_control, or one of whitespace
 	// alone: a passing before_merge result states the negative control that would have caught its

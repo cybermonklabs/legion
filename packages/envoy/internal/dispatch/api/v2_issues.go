@@ -338,18 +338,10 @@ func (s *server) patchIssueKeyedRoute(r *http.Request) (keyedRoute, bool) {
 // disappear from a write whose plan governs status and parent moves alone.
 func (body patchIssueV2Input) statusChangeInput() (statusChangeInput, error) {
 	fields := body.updateIssueInput
-	waits := fields.waits
-	if waits.field == "" {
-		var err error
-		waits, err = decodeIssueWaits(fields.Needs, fields.BlockedBy, "patchIssueV2Input")
-		if err != nil {
-			return statusChangeInput{}, err
-		}
-	}
 	if body.DesignGates != nil || fields.Title != nil || fields.Rank != nil || fields.Labels != nil ||
 		fields.LabelsAdd != nil || fields.Priority != nil || fields.Route != nil ||
 		fields.ExternalLinks != nil || fields.Assignee != nil || fields.Parent != nil ||
-		waits.provided || fields.Advances != nil || fields.AdvancesRevision != nil ||
+		fields.waits.provided || fields.Advances != nil || fields.AdvancesRevision != nil ||
 		fields.Components != nil || fields.Repo != nil || fields.DueDate != nil || fields.RefuseOpenForeignChildren {
 		return statusChangeInput{}, errorf(apicode.StatusChangeInput, "send status-change options with status, expected_sequence and actor only; send other fields separately")
 	}

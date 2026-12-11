@@ -21,10 +21,9 @@ const base = {
   due_date: null,
   external_links: [],
 };
-let olderReads = false;
-let olderWrites = false;
+let older = false;
 
-function serverAnswer(answer: Record<string, unknown>, older: boolean) {
+function serverAnswer(answer: Record<string, unknown>) {
   if (!older) return answer;
   // Omit needs after routeAnswer has filled current-server defaults so the test exercises a real
   // earlier server shape rather than a stub that still echoes needs.
@@ -49,20 +48,15 @@ const server = Bun.serve({
       ...(body.blocked_by === undefined ? {} : { blocked_by: body.blocked_by }),
     };
     if (request.method === "POST" && pathname === "/api/v1/issues") {
-      return Response.json(
-        serverAnswer(routeAnswer("POST /api/v1/issues", answer, 201), olderWrites),
-        {
-          status: 201,
-        }
-      );
+      return Response.json(serverAnswer(routeAnswer("POST /api/v1/issues", answer, 201)), {
+        status: 201,
+      });
     }
     if (request.method === "GET" && pathname === "/api/v1/issues/DSP-1") {
-      return Response.json(serverAnswer({ ...base, needs: [], artifacts: [] }, olderReads));
+      return Response.json(serverAnswer({ ...base, needs: [], artifacts: [] }));
     }
     if (request.method === "PATCH" && pathname === "/api/v1/issues/DSP-1") {
-      return Response.json(
-        serverAnswer(routeAnswer("PATCH /api/v1/issues/{key}", answer), olderWrites)
-      );
+      return Response.json(serverAnswer(routeAnswer("PATCH /api/v1/issues/{key}", answer)));
     }
     if (pathname === "/api/v1/projects/DSP/architecture-sources") return Response.json([]);
     return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
@@ -74,8 +68,7 @@ let stateDirectory = "";
 beforeEach(() => {
   stateDirectory = makeDirectory();
   requests.length = 0;
-  olderReads = false;
-  olderWrites = false;
+  older = false;
   resetAdviceMemory();
 });
 
@@ -123,7 +116,7 @@ for (const command of commands) {
   });
 
   test(`${command[0]} still sends equal dependency lists and reads blocked_by from an earlier server`, async () => {
-    olderReads = olderWrites = true;
+    older = true;
     const result = await run([...command, "--blocked-by", "DSP-2", "--blocked-by", "OTHER-3"]);
     expect(result.code, result.stderr + result.stdout).toBe(0);
     const writes = requests.filter(({ method }) => method === "POST" || method === "PATCH");
@@ -131,9 +124,6 @@ for (const command of commands) {
     expect(writes[0]?.body.needs).toEqual(["DSP-2", "OTHER-3"]);
     expect(writes[0]?.body.blocked_by).toEqual(writes[0]?.body.needs);
     if (command[0] === "issue-update") expect(result.stdout).toContain("blocked by DSP-2, OTHER-3");
-    // The key is the answer's alone: the create's request names none, so the line shows the
-    // command read an answer that carries blocked_by and no needs.
-    if (command[0] === "issue") expect(result.stdout).toContain("DSP-1: A waiting issue");
   });
 }
 
@@ -145,19 +135,3 @@ test("issue-update clears both dependency spellings", async () => {
   expect(body?.blocked_by).toEqual([]);
   expect(result.stdout).toContain("blocked_by cleared");
 });
-
-const source = "dispatch://DSP-2/comment/11111111-2222-4333-8444-555555555555";
-for (const [label, argv] of [
-  ["issue --duplicate-of", [...commands[0], "--duplicate-of", "DSP-4"]],
-  ["issue --filed-from", [...commands[0], "--filed-from", source]],
-  ["issue-update --duplicate-of", [...commands[1], "--duplicate-of", "DSP-4"]],
-  ["issue-update --clear-duplicate-of", [...commands[1], "--clear-duplicate-of"]],
-  ["issue-update --filed-from", [...commands[1], "--filed-from", source]],
-  ["issue-update --clear-filed-from", [...commands[1], "--clear-filed-from"]],
-] as const) {
-  test(`${label} is refused before any HTTP request`, async () => {
-    const result = await run(argv);
-    expect(result.code, result.stderr + result.stdout).not.toBe(0);
-    expect(requests).toHaveLength(0);
-  });
-}

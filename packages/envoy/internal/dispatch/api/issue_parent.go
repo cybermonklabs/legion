@@ -228,7 +228,7 @@ func lockDeploymentIssueDependencies(ctx context.Context, tx pgx.Tx) error {
 // writes anything (createIssueFrom), and a PATCH before a close settles the issue's documents
 // (writeIssue). For such a caller each step refuses a key that no issue holds and a key of a
 // private project that the credential does not name with one answer, the answer of a key that
-// does not exist (parentNotFound, blockedByNotFound). The write reads each key again under the
+// does not exist (parentNotFound, issueWaitsInput.notFound). The write reads each key again under the
 // locks, which is the final check: writeBlockedBy for a target, and validateIssueParent or the
 // create's own read for the parent.
 func lockIssueDependencyWrite(ctx context.Context, tx pgx.Tx, project, caller string, waits issueWaitsInput, parent string) error {
@@ -260,7 +260,7 @@ func lockIssueDependencyWrite(ctx context.Context, tx pgx.Tx, project, caller st
 // project access.CredentialCovers covers, before anything else is read. It is refused the first
 // key that no issue holds or that is of a private project the credential does not name, with the
 // answer of a key that does not exist, in the order that the reads under the locks ask: the
-// parent first (parentNotFound), then the targets in key order (blockedByNotFound). So such a
+// parent first (parentNotFound), then the targets in key order (issueWaitsInput.notFound). So such a
 // caller gets one answer, at one step, for a key that no issue holds and for a private key. A
 // caller that names no project is refused nothing here: the write's own read refuses a key that
 // no issue holds, inside the transaction. The lock step, a create's check before its near-copy
@@ -336,14 +336,6 @@ func readDependencyKeys(ctx context.Context, q queryer, keys []string) ([]depend
 // its parent), so the two answers cannot drift.
 func parentNotFound(parent string) error {
 	return errorf(apicode.ParentInput, "parent issue %s not found", parent)
-}
-
-// blockedByNotFound is the 400 BLOCKED_BY_INPUT of a blocked_by target that does not exist. A
-// credential that names one project gets it too for a target of a private project that it does
-// not name, at each step that asks about a target (foreignDependencyTargets and writeBlockedBy),
-// so the two answers cannot drift.
-func blockedByNotFound(target string) error {
-	return errorf(apicode.BlockedByInput, "blocked_by issue %s not found", target)
 }
 
 // lockIssueOwners takes the owner locks of key and of the issues in others in one statement, in the
@@ -624,16 +616,13 @@ func assertParentLeavesNoDependencyCycle(ctx context.Context, tx pgx.Tx, child, 
 // caller is the one project the request's credential names, empty for a credential that names
 // none (callerProject). A credential that names one project links a target of every project
 // that access.CredentialCovers covers. The one exception is a private project it does not name:
-// such a target answers as a target that does not exist (blockedByNotFound). writeBlockedBy asks
+// such a target answers as a target that does not exist (issueWaitsInput.notFound). writeBlockedBy asks
 // about each target of another project here, under the locks, and this is the final check.
 // lockIssueDependencyWrite asks the same before any lock is taken, and refuses in the same words.
 func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller string, waits issueWaitsInput) error {
 	targets := waits.targets
 	if slices.Contains(targets, issue) {
-		if waits.field == "blocked_by" {
-			return errorf(apicode.BlockedByInput, "%s cannot be blocked by itself", issue)
-		}
-		return errorf(apicode.NeedsInput, "needs cannot name %s itself", issue)
+		return waits.selfRefused(issue)
 	}
 	for _, target := range targets {
 		targetProject, targetPrivate, err := issueProject(ctx, tx, target)

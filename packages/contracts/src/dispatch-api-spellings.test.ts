@@ -279,7 +279,7 @@ const DIFFERENCES = SPELLED_TWICE.map(({ name, declaredName, schema }) =>
  * from one that records the carry.
  *
  * `Issue.needs` is the additional dependency spelling. The server always writes it beside
- * blocked_by; the bus accepts its absence from a server that predates the spelling bridge.
+ * blocked_by; the bus accepts its absence from a server that predates the needs member.
  */
 const TOLERATED_ABSENCES = 26;
 
