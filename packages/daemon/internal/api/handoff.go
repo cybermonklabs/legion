@@ -268,11 +268,6 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// runs, else the task that merges), and issue stands where it stands for that task from here
 	// on. A completion of no task of the plan completes no phase of it, and nothing is recorded; its
 	// refusal says so (intake.NoStepOfPlan), since the phase the issue stands in may be the role's.
-	if position.noStep {
-		refusal := intake.NoStepOfPlan(grant.Role, grant.Issue)
-		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
-		return
-	}
 	// A task of a plan of several tasks that is done, or that left the workflow, stands in done
 	// (record.StandingOfTask) while its issue runs its other tasks: no phase of it is open, so a
 	// completion of it, a late report of its last step among them, completes nothing, and it is
