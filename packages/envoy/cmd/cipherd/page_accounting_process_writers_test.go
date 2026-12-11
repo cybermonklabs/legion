@@ -28,19 +28,31 @@ import (
 
 func (s *pageAccountingSuite) reader(t *testing.T) {
 	t.Helper()
-	u, err := url.Parse(s.dsn)
+	captureDSN := pageAccountingDSN(t, s.dsn)
+	u, err := url.Parse(captureDSN)
+	if err != nil {
+		t.Fatal("invalid owned capture database URL")
+	}
+	s.relay, err = pgrelay.StartCapture(t, captureDSN, strings.TrimPrefix(u.Path, "/"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.relay, err = pgrelay.StartCapture(t, s.dsn, strings.TrimPrefix(u.Path, "/"))
+	raw, err := s.relay.URL(captureDSN)
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := s.relay.URL(s.dsn)
+	// Only the capture transport takes the normalized host. Keep the broker's
+	// pool options and TLS query unchanged; URL revalidates them for capture.
+	brokerURL, err := url.Parse(s.dsn)
+	if err != nil {
+		t.Fatal("invalid owned broker database URL")
+	}
+	brokerURL.Host = u.Host
+	brokerDSN, err := s.relay.URL(brokerURL.String())
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.start(t, raw)
+	s.start(t, brokerDSN)
 	s.nonce = membershipConnect(t, raw)
 	s.awaitSweep(t)
 }
@@ -441,7 +453,7 @@ create table page_accounting_lease_intent as select id,lease_expires_at,revoked_
 			peerPID, blockers = s.awaitPeerExpiry(t)
 			s.refuseBlockedPeerQuiescence(t, peerPID, blockers)
 			for _, kind := range []string{"request", "machine_login"} {
-				raw, err := s.relay.URL(s.dsn)
+				raw, err := s.relay.URL(pageAccountingDSN(t, s.dsn))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -563,7 +575,7 @@ type pageAccountingExpiryActor struct {
 
 func pageAccountingStartExpiry(t *testing.T, dsn, kind string) pageAccountingExpiryActor {
 	t.Helper()
-	u, err := url.Parse(dsn)
+	u, err := url.Parse(pageAccountingDSN(t, dsn))
 	if err != nil {
 		t.Fatal(err)
 	}
