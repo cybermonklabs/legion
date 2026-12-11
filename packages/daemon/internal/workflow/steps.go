@@ -290,9 +290,12 @@ var stepStopped = StepEnd{Result: ResultStopped}
 // inserted at its place's next count (record.Store.StartRun), with the entry the start raised,
 // entry (the zero RunEntry for a start that raised none), and a step record row, committed with
 // the start, carrying every identity field, the moment it started, and the commit it starts at:
-// the head of the task's own pull request (taskHead), none before the task has a pull request,
+// the head (headOf) of the task's own pull request, none before the task has a pull request,
 // since the daemon reads no branch head at a start and the first implementation step opens the
-// pull request. The run keeps that commit beside its claim (record.Run.StartCommit).
+// pull request. A start's pull request decision supplies its head and its run's recorded identity,
+// with no second ranking. At a task's first start, which names none in its text (firstStartPull),
+// the decision is the task's row read at its actual start (resolvedFirst): the one startWith
+// resolved before it composed the given task, else read here. The run keeps that commit beside its claim.
 // It carries no session: Dispatch keeps the first value it is given of each field and only the end
 // names the model, so the end writes the session and the model as one read's pair (endRun). The
 // start first ends each run of the issue that is over, the run of its own place among them
@@ -306,14 +309,25 @@ var stepStopped = StepEnd{Result: ResultStopped}
 // start (markRunStartedAtRetro), and the retro's start is the retro's alone. agent is never empty:
 // the store refuses a run with no claim, and a merge GitHub made, which no agent runs, starts no
 // run and writes its record whole (recordMadeMerge).
-func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step standing, agent claim.Token, entry record.RunEntry) error {
+func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step standing, agent claim.Token, entry record.RunEntry, pull taskPull) error {
 	issue := s.issue
 	if err := e.settleStart(ctx, tx, issue.Key, step.place); err != nil {
 		return err
 	}
-	head, err := e.taskHead(ctx, tx, s.taskID)
-	if err != nil {
+	var err error
+	if pull, err = e.resolvedFirst(ctx, tx, *s, pull); err != nil {
 		return err
+	}
+	if !pull.legacy {
+		if pull, err = e.startPull(ctx, tx, *s, pull); err != nil {
+			return err
+		}
+	}
+	head := headOf(pull.row)
+	if pull.legacy {
+		if head, err = e.taskHead(ctx, tx, s.taskID); err != nil {
+			return err
+		}
 	}
 	// The moment is the one the run's row keeps, which PostgreSQL holds to the microsecond and the
 	// end reads back, so the start and the end write one moment (endRun).
@@ -325,7 +339,7 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step st
 	var write record.StepRecord
 	place := step.place.TaskPlace()
 	run, err := e.store.StartRun(ctx, tx, s.taskID, place, record.RunStart{Claim: agent, StartedAt: now,
-		Entry: entry, Record: func(ref record.StepRef) record.StepRecord {
+		PullRequestRead: !pull.legacy, PullRequest: pull.row, Entry: entry, Record: func(ref record.StepRef) record.StepRecord {
 			write = stepWrite(issue, drawn, step.place, step.role, step.typ, string(agent), ref.Starts())
 			write.StartedAt = new(now)
 			if head != "" {
@@ -652,7 +666,7 @@ func (e *Engine) onceLatestRuns(ctx context.Context, tx pgx.Tx, issue string) la
 // step holds the issue in the holder form, so the start of that step writes the record of its agent
 // by the fresh agent's rule, as a phase worker's entry does (baselineTold): the architect's news of
 // the issue is weighed on that record and raises it alone.
-func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, step standing) error {
+func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, step standing, pull taskPull) error {
 	agent, err := e.startAgent(ctx, tx, s, step.at)
 	if err != nil {
 		return err
@@ -665,9 +679,11 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 		if err != nil {
 			return err
 		}
-		head, err := e.taskHead(ctx, tx, s.taskID)
-		if err != nil {
-			return err
+		head := headOf(pull.row)
+		if !pull.decided || pull.first {
+			if head, err = e.taskHead(ctx, tx, s.taskID); err != nil {
+				return err
+			}
 		}
 		return e.recordMadeMerge(ctx, tx, s.issue, step, latest, ran, head, head)
 	}
@@ -677,7 +693,7 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 			return err
 		}
 	}
-	return e.startStep(ctx, tx, &s, step, agent, record.RunEntry{})
+	return e.startStep(ctx, tx, &s, step, agent, record.RunEntry{}, pull)
 }
 
 // recordMadeMerge writes the record of step, the merge of issue that GitHub made before any merger
@@ -839,7 +855,8 @@ func headOf(pr *record.PullRequest) string {
 
 // taskHead is where task stands now: the head (headOf) of its own pull request, the one every read
 // of a task's pull request chooses (record.Store.PullRequestRowOfTask), read as its row alone,
-// since nothing here writes the record back. A start names it (startStep).
+// since nothing here writes the record back. A start whose caller read no pull request names it
+// (startStep).
 func (e *Engine) taskHead(ctx context.Context, tx pgx.Tx, task record.TaskID) (string, error) {
 	pr, err := e.store.PullRequestRowOfTask(ctx, tx, task)
 	if err != nil {
@@ -890,7 +907,7 @@ func (e *Engine) StartStepRecord(ctx context.Context, tx pgx.Tx, issue record.Is
 		if !ok || s.run.Kind() != "" {
 			continue
 		}
-		if err := e.startNamedStep(ctx, tx, s, step); err != nil {
+		if err := e.startNamedStep(ctx, tx, s, step, taskPull{}); err != nil {
 			return err
 		}
 	}

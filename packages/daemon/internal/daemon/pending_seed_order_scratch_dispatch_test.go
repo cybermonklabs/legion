@@ -241,9 +241,11 @@ func TestAPersonsRetroWhileTheDaemonIsDownEndsTheWaitAfterTheBoot(t *testing.T) 
 }
 
 // awaitChildrenByHand writes key's record in awaiting_children, holding its start of accepting for
-// its open child, as awaitChildren writes it (phase, status, the children wait; the task stays where
-// it stood), so a person's retro then moves no phase and awaitChildren does not run: the state a
-// parent reaches when it entered the wait before its child's step registered on its request.
+// its open child, as awaitChildren writes it (phase, status, the children wait owned by the task
+// whose start it holds; the task stays where it stood), so a person's retro then moves no phase and
+// awaitChildren does not run: the state a parent reaches when it entered the wait before its
+// child's step registered on its request. The copy of the phase is written with the wait in one
+// statement (record.Store.PutStanding), as issues_children_wait_shape holds them.
 func (r *personHandoverRig) awaitChildrenByHand(key, child string) {
 	t := r.t
 	t.Helper()
@@ -255,12 +257,29 @@ func (r *personHandoverRig) awaitChildrenByHand(key, child string) {
 		if err != nil || issue == nil {
 			return fmt.Errorf("read the record of %s: %v", key, err)
 		}
+		// The wait holds the start of the task of key's plan at its generation that stands at
+		// accepting, the one running task, which owns it (record.ChildrenWait.Owner).
+		stored, err := records.Plan(ctx, tx, key, issue.Generation)
+		if err != nil {
+			return err
+		}
+		var running []record.TaskID
+		if stored != nil {
+			for _, task := range stored.Tasks {
+				if task.State == record.TaskRunning {
+					running = append(running, task.ID)
+				}
+			}
+		}
+		if len(running) != 1 {
+			return fmt.Errorf("read the task of %s whose start its wait holds: its plan at generation %d runs %d tasks, want one", key, issue.Generation, len(running))
+		}
 		now := time.Now().UTC()
 		issue.Phase, issue.Hold, issue.Status = phase.AwaitingChildren, nil, "in_progress"
-		issue.ChildrenWait = &record.ChildrenWait{Start: phase.Accepting, Task: "The accepting work of " + key + ", held.",
+		issue.ChildrenWait = &record.ChildrenWait{Owner: running[0], Start: phase.Accepting, Task: "The accepting work of " + key + ", held.",
 			Reason: key + " waits on its open child " + child + ".", Since: now, Children: []string{child}}
 		issue.ChildrenWaitedAt = &now
-		return records.PutIssue(ctx, tx, *issue)
+		return records.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: phase.AwaitingChildren})
 	}); err != nil {
 		t.Fatalf("record %s in awaiting_children: %v", key, err)
 	}

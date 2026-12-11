@@ -824,6 +824,24 @@ func migrateThrough(t *testing.T, store *Store, version int) int {
 	return applied
 }
 
+// applyVersion applies the one embedded migration stamped version, out of stamp order when a
+// fixture built with migrateThrough stops below it. A test that reads such a fixture through this
+// release's readers applies first each later migration that adds a column those readers name.
+func applyVersion(t *testing.T, store *Store, version int) {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	at := slices.IndexFunc(all, func(migration migrations.Migration) bool { return migration.Version == version })
+	if at < 0 {
+		t.Fatalf("no embedded migration has the version %d", version)
+	}
+	if _, err := store.apply(context.Background(), all[at]); err != nil {
+		t.Fatalf("apply %s: %v", all[at].Name, err)
+	}
+}
+
 // phaseRowOf is the phases row of role on issue, read through st as the record reads a role's row
 // now where no run raised an entry (record.RoleRowNow over no runs: the row with the highest entry,
 // which the releases these migrations meet raised on the row, of rows level on it the later step),

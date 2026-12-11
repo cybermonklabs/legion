@@ -52,7 +52,8 @@ import (
 // another of the run. closeCheckOfARunThatLeft reads the same merges. No merge opens a check while
 // the issue is in the workflow, so a merge of a linked pull request that held the close, or that
 // merged while the issue ran, gets its check here or in verifying. The retro reads the pull request
-// of the issue's task (taskPullRequest, record.Store.MergePullRequestRow).
+// of the issue's task that merges (taskPullRequest: the one a queued retro's run names, else the
+// one record.Store.MergePullRequestRow ranks).
 //
 // A done is also where the retro of the issue's run is owed (retroAtClose): a run that started and
 // had no retro row gets its retro after the close. The close spares the retro's agent, which holds
@@ -227,7 +228,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 			return err
 		}
 	}
-	pr, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
+	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key)
 	if err != nil {
 		return err
 	}
@@ -894,7 +895,7 @@ func (e *Engine) reenterVerifying(ctx context.Context, tx pgx.Tx, issue record.I
 
 // closeAwaitingMerge takes the merge of merged, which waited on a pull request of its set.
 func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged record.Issue, applied *record.PullRequest, why string) (judgedMerge, error) {
-	pr, err := e.store.MergePullRequestRow(ctx, tx, merged.Key)
+	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, merged.Key)
 	if err != nil || pr == nil || pr.State != record.PullRequestMerged || pr.MergedIntoIssueBase {
 		return judgedMerge{}, err
 	}
@@ -1053,12 +1054,12 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 // guard would otherwise strand is exactly the one holding an open pull request of its merge with no
 // live tree left to merge it — green and approved, with nothing in the workflow that would ever
 // merge it. Whether that pull request is open is the one fact here that record.Issue does not
-// carry, so it is read from the pull_requests row of the member's task that merges alone
-// (record.Store.MergePullRequestRow): an open pull request of another task of its plan is no merge
-// the park stopped, and its state is all this reads, so the read loads none of what the pull
-// request remembers of its settled heads. It is read only for a member of a non-done root's tree
-// that this clause could take — one at phase.Merging that is in the workflow — so a tree of many
-// members costs a handful of reads at most.
+// carry, so it is read from the pull_requests row of the member's task that merges alone, the one
+// that task's run names, else the one the record ranks (mergeToLand): an open pull request of
+// another task of its plan is no merge the park stopped, and its state is all this reads, so the
+// read loads none of what the pull request remembers of its settled heads. It is read only for a
+// member of a non-done root's tree that this clause could take — one at phase.Merging that is in
+// the workflow — so a tree of many members costs a handful of reads at most.
 //
 // What the close does around the hand-over, for a member handed over under either rule: the same
 // expiry still queues a tree_close for every role of every member and a workspace removal for
@@ -1105,9 +1106,12 @@ func (e *Engine) unfinishedHandOvers(ctx context.Context, tx pgx.Tx, root record
 	return handed, nil
 }
 
-// mergeToLand says whether member, which awaits its merge, is left with a merge the close of its tree would end.
+// mergeToLand says whether member, which awaits its merge, is left with a merge the close of its
+// tree would end: the pull request of its task that merges, the one that task's run names, ended
+// or not, and before any run the one the record ranks (record.Store.MergeRunPullRequestRow), is
+// open, or merged while a link of its set holds the close.
 func (e *Engine) mergeToLand(ctx context.Context, tx pgx.Tx, member record.Issue) (bool, error) {
-	pr, err := e.store.MergePullRequestRow(ctx, tx, member.Key)
+	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, member.Key)
 	if err != nil || pr == nil {
 		return false, err
 	}

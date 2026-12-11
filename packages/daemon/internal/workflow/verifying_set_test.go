@@ -236,12 +236,12 @@ func relinkedEarlierRunMerge(t *testing.T, r *retroRig) time.Time {
 	merge := retroOpened.Add(2 * time.Hour)
 	r.at(2 * time.Hour)
 	mustSpend(t, "the merge of #43 after the done", r.apply("merged-43", intake.PullRequestMerged{Repo: own.Repo, Number: own.Number,
-		MergeSHA: "merge-43", HeadSHA: "head-" + child, MergedAt: merge}))
+		MergeSHA: "merge-43", HeadSHA: retroHead(43), MergedAt: merge}))
 	r.at(3 * time.Hour)
 	r.person(t, child, "todo")
 	r.at(4 * time.Hour)
 	read := linkRead(child, own.Repo, own.Number, record.PullRequestMerged, "legion/"+child)
-	read.HeadSHA, read.MergeSHA, read.MergedAt, read.UpdatedAt = "head-"+child, "merge-43", merge, merge.Add(time.Minute)
+	read.HeadSHA, read.MergeSHA, read.MergedAt, read.UpdatedAt = retroHead(43), "merge-43", merge, merge.Add(time.Minute)
 	mustSpend(t, "the clear's read of #43", r.apply("read-43-again", clearsRead(t, r.pool, read)))
 	firstStep(t, r.pool, r.engine, child)
 	r.at(4*time.Hour + 20*time.Minute)
@@ -292,7 +292,7 @@ func lateMergeRecordedNothing(t *testing.T, r *retroRig, what string, standing p
 	}
 	noMergeTold(t, r, child, "sjawhar/legion#43")
 	mustSpend(t, "the open of #44", r.apply("opened-44", intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 44, Branch: "legion/" + child,
-		Base: "main", HeadSHA: "head-44", UpdatedAt: r.clock.now.Add(20 * time.Minute)}))
+		Base: "main", HeadSHA: retroHead(44), UpdatedAt: r.clock.now.Add(20 * time.Minute)}))
 }
 
 // The issue's own merge that GitHub made before the run began is no merge of that run
@@ -354,7 +354,7 @@ func TestAnOwnMergeOfAnEarlierRunMovesNothingIntoVerifying(t *testing.T) {
 			merge := relinkedEarlierRunMerge(t, r)
 			earlierRunToldNothing(t, r.pool, "the read of the new link of #43")
 			mustSpend(t, "the open of #44", r.apply("opened-44", intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 44, Branch: "legion/" + child,
-				Base: "main", HeadSHA: "head-44", UpdatedAt: retroOpened.Add(4*time.Hour + 40*time.Minute)}))
+				Base: "main", HeadSHA: retroHead(44), UpdatedAt: retroOpened.Add(4*time.Hour + 40*time.Minute)}))
 			return merge
 		}},
 		{name: "a merge event of a row the clear kept open", drive: func(t *testing.T, r *retroRig) time.Time {
@@ -374,7 +374,7 @@ func TestAnOwnMergeOfAnEarlierRunMovesNothingIntoVerifying(t *testing.T) {
 			merge := retroOpened.Add(2 * time.Hour)
 			r.at(4*time.Hour + 20*time.Minute)
 			mustSpend(t, "the merge event of #43, delivered late", r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43,
-				MergeSHA: "merge-43", HeadSHA: "head-" + child, MergedAt: merge}))
+				MergeSHA: "merge-43", HeadSHA: retroHead(43), MergedAt: merge}))
 			lateMergeRecordedNothing(t, r, "the merge event of #43, delivered late", standing, merge)
 			return merge
 		}},
@@ -388,7 +388,7 @@ func TestAnOwnMergeOfAnEarlierRunMovesNothingIntoVerifying(t *testing.T) {
 			r.person(t, child, "todo")
 			r.at(2*time.Hour + 10*time.Minute)
 			mustSpend(t, "the close of #43 before the next run starts", r.apply("closed-43", intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 43,
-				HeadSHA: "head-" + child, UpdatedAt: r.clock.now}))
+				HeadSHA: retroHead(43), UpdatedAt: r.clock.now}))
 			if pr := storedPullRequest(t, r.pool, "sjawhar/legion", 43); pr == nil || pr.State != record.PullRequestClosed {
 				t.Fatalf("premise: after its close in a run with no start #43 is %+v, want it closed", pr)
 			}
@@ -398,7 +398,7 @@ func TestAnOwnMergeOfAnEarlierRunMovesNothingIntoVerifying(t *testing.T) {
 			merge := retroOpened.Add(2*time.Hour + 20*time.Minute)
 			r.at(3*time.Hour + 20*time.Minute)
 			mustSpend(t, "the merge event of #43, reopened and merged before the run began", r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion",
-				Number: 43, MergeSHA: "merge-43", HeadSHA: "head-" + child, MergedAt: merge}))
+				Number: 43, MergeSHA: "merge-43", HeadSHA: retroHead(43), MergedAt: merge}))
 			lateMergeRecordedNothing(t, r, "the merge event of #43 on its closed row", standing, merge)
 			return merge
 		}},
@@ -407,7 +407,7 @@ func TestAnOwnMergeOfAnEarlierRunMovesNothingIntoVerifying(t *testing.T) {
 			r.member(t, child, "LEGION-208", phase.Admitted, 0)
 			changed := retroOpened.Add(30 * time.Minute)
 			seedPR(t, r.pool, record.PullRequest{State: record.PullRequestOpen, Issue: child, Repo: "sjawhar/legion", Number: 43,
-				Branch: "legion/" + child, HeadSHA: "head-" + child, HeadUpdatedAt: changed, Failing: []string{}})
+				Branch: "legion/" + child, HeadSHA: retroHead(43), HeadUpdatedAt: changed, Failing: []string{}})
 			firstStep(t, r.pool, r.engine, child)
 			r.at(time.Hour)
 			r.person(t, child, "done")
@@ -419,9 +419,10 @@ func TestAnOwnMergeOfAnEarlierRunMovesNothingIntoVerifying(t *testing.T) {
 			r.at(4 * time.Hour)
 			firstStep(t, r.pool, r.engine, child)
 			standing := issueAt(t, r.pool, child)
+			task := readOnlyWalk(t, r.pool, r.engine, child).Task
 			r.at(4*time.Hour + 20*time.Minute)
 			mustSpend(t, "the merge event of #43 with no merged_at", r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43,
-				MergeSHA: "merge-43", HeadSHA: "head-" + child}))
+				MergeSHA: "merge-43", HeadSHA: retroHead(43)}))
 			if pr := storedPullRequest(t, r.pool, "sjawhar/legion", 43); pr == nil || pr.State != record.PullRequestMerged || pr.MergeSHA != "merge-43" ||
 				!pr.MergedAt.IsZero() {
 				t.Fatalf("after the merge event of #43 with no merged_at the record holds %+v, want #43 merged at merge-43 with no merge time: "+
@@ -432,7 +433,9 @@ func TestAnOwnMergeOfAnEarlierRunMovesNothingIntoVerifying(t *testing.T) {
 			}
 			told := false
 			for _, notice := range noticesOf(t, r.pool, child, "pr-merged") {
-				told = told || strings.Contains(notice.Reason, "sjawhar/legion#43 merged while "+child+" was in "+string(standing)+", not merging")
+				told = told || (notice.Kind == "pr-merged" && notice.Role == claim.RoleArchitect &&
+					strings.Contains(notice.Reason, child) && strings.Contains(notice.Reason, "sjawhar/legion#43") &&
+					strings.Contains(notice.Reason, fmt.Sprintf("%q", task)) && strings.Contains(notice.Reason, string(standing)))
 			}
 			if !told {
 				t.Fatalf("after the merge event of #43 with no merged_at %s's architect was told %+v, want the pr-merged notice of #43 merged outside merging",
@@ -516,7 +519,7 @@ func TestAnOwnMergeRecordedBeforeTheRunStartsIsTheRunsMerge(t *testing.T) {
 	merge := retroOpened.Add(2*time.Hour + 20*time.Minute)
 	r.at(2*time.Hour + 30*time.Minute)
 	mustSpend(t, "the merge of #43 before the next run starts", r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43,
-		MergeSHA: "merge-43", HeadSHA: "head-" + child, MergedAt: merge}))
+		MergeSHA: "merge-43", HeadSHA: retroHead(43), MergedAt: merge}))
 	if pr := storedPullRequest(t, r.pool, "sjawhar/legion", 43); pr == nil || pr.State != record.PullRequestMerged {
 		t.Fatalf("premise: after its merge in a run with no start #43 is %+v, want it merged", pr)
 	}
@@ -556,7 +559,7 @@ func releaseBeforeMergeInVerifying(t *testing.T, r *retroRig) {
 	r.member(t, child, "LEGION-208", phase.Admitted, 43)
 	firstStep(t, r.pool, r.engine, child)
 	seedPR(t, r.pool, record.PullRequest{State: record.PullRequestMerged, Issue: child, Repo: "sjawhar/legion", Number: 43,
-		Branch: "legion/" + child, HeadSHA: "head-" + child, MergeSHA: "merge-43", MergedAt: retroOpened.Add(-time.Hour), Failing: []string{}})
+		Branch: "legion/" + child, HeadSHA: retroHead(43), MergeSHA: "merge-43", MergedAt: retroOpened.Add(-time.Hour), Failing: []string{}})
 	if row, found := runRetroOf(t, r.pool, child, issueRecord(t, r.pool, child).Generation); !found || !row.startedAt.Equal(retroOpened) {
 		t.Fatalf("premise: the run_retros row of %s = %+v (found %t), want its start at %s, after #43's merge", child, row, found, retroOpened.Format(time.RFC3339))
 	}
@@ -648,7 +651,7 @@ func TestAMergeAReleaseBeforeRecordedBeforeTheRunsStartMovesTheIssueAsOnMain(t *
 			r.person(t, child, "done")
 			r.at(2 * time.Hour)
 			mustSpend(t, "the merge of #43 after the done", r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43,
-				MergeSHA: "merge-43", HeadSHA: "head-" + child, MergedAt: retroOpened.Add(2 * time.Hour)}))
+				MergeSHA: "merge-43", HeadSHA: retroHead(43), MergedAt: retroOpened.Add(2 * time.Hour)}))
 			if check := productionCheck(t, r.pool, child); check != nil {
 				t.Fatalf("premise: after the done with #43 open and its later merge the check of %s = %+v, want none", child, check)
 			}
@@ -678,9 +681,9 @@ func TestAMergeAReleaseBeforeRecordedBeforeTheRunsStartMovesTheIssueAsOnMain(t *
 			r.walkTo(t, child, phase.Reviewing)
 			merge := retroOpened.Add(-time.Hour)
 			seedPR(t, r.pool, record.PullRequest{State: record.PullRequestMerged, Issue: child, Repo: "sjawhar/legion", Number: 43,
-				Branch: "legion/" + child, HeadSHA: "head-" + child, MergeSHA: "merge-43", Base: "main", MergedAt: merge, Failing: []string{}})
+				Branch: "legion/" + child, HeadSHA: retroHead(43), MergeSHA: "merge-43", Base: "main", MergedAt: merge, Failing: []string{}})
 			seedRecord(t, r.pool, func(tx pgx.Tx) error {
-				_, err := record.NewStore().PutMergeSnapshot(t.Context(), tx, child, record.Merge{Number: 43, Head: "head-" + child, SHA: "merge-43",
+				_, err := record.NewStore().PutMergeSnapshot(t.Context(), tx, child, record.Merge{Number: 43, Head: retroHead(43), SHA: "merge-43",
 					Base: "main", Repo: "sjawhar/legion", MergedAt: merge})
 				return err
 			})
@@ -771,11 +774,14 @@ func TestAReadThatFindsAClearedLinkOpenRecordsItAndItHoldsTheClose(t *testing.T)
 	firstStep(t, r.pool, r.engine, child)
 	r.seq++
 	mustSpend(t, "the link of "+linkedPR, r.apply("linked-6990", linkEvent(t, r.pool, child, "LEGION-208", r.seq, deployLink)))
-	mustSpend(t, "the read of "+linkedPR, r.apply("read-6990", linkRead(child, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "fix/deploy")))
+	opened := linkRead(child, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "fix/deploy")
+	opened.HeadSHA = retroHead(deployLink.Number)
+	mustSpend(t, "the read of "+linkedPR, r.apply("read-6990", opened))
 	r.at(time.Hour)
 	r.person(t, child, "done")
 	r.at(2 * time.Hour)
 	closedInRun := deployClosed
+	closedInRun.HeadSHA = retroHead(deployLink.Number)
 	closedInRun.UpdatedAt = retroOpened.Add(2 * time.Hour)
 	mustSpend(t, "the close of "+linkedPR, r.apply("closed-6990", closedInRun))
 	if pr := storedPullRequest(t, r.pool, deployLink.Repo, deployLink.Number); pr == nil || pr.State != record.PullRequestClosed {
@@ -785,6 +791,7 @@ func TestAReadThatFindsAClearedLinkOpenRecordsItAndItHoldsTheClose(t *testing.T)
 	r.person(t, child, "todo")
 	r.at(4 * time.Hour)
 	closed := linkRead(child, deployLink.Repo, deployLink.Number, record.PullRequestClosed, "fix/deploy")
+	closed.HeadSHA = retroHead(deployLink.Number)
 	closed.UpdatedAt = closedInRun.UpdatedAt
 	mustSpend(t, "the clear's read of "+linkedPR, r.apply("read-6990-cleared", clearsRead(t, r.pool, closed)))
 	if pr := storedPullRequest(t, r.pool, deployLink.Repo, deployLink.Number); pr != nil {
@@ -797,6 +804,7 @@ func TestAReadThatFindsAClearedLinkOpenRecordsItAndItHoldsTheClose(t *testing.T)
 
 	r.at(4*time.Hour + 10*time.Minute)
 	reopened := linkRead(child, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "fix/deploy")
+	reopened.HeadSHA = retroHead(deployLink.Number)
 	reopened.UpdatedAt = retroOpened.Add(4*time.Hour + 10*time.Minute)
 	mustSpend(t, "a read of "+linkedPR+" that finds it open", r.apply("read-6990-reopened", reopened))
 	if pr := storedPullRequest(t, r.pool, deployLink.Repo, deployLink.Number); pr == nil || pr.State != record.PullRequestOpen || !pr.Linked || pr.Issue != child {
@@ -806,13 +814,14 @@ func TestAReadThatFindsAClearedLinkOpenRecordsItAndItHoldsTheClose(t *testing.T)
 	r.walkTo(t, child, phase.Merging)
 	r.at(4*time.Hour + 30*time.Minute)
 	mustSpend(t, "the merge of #43", r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43",
-		HeadSHA: "head-" + child, MergedAt: retroOpened.Add(4*time.Hour + 30*time.Minute)}))
+		HeadSHA: retroHead(43), MergedAt: retroOpened.Add(4*time.Hour + 30*time.Minute)}))
 	stillOpen(t, r.pool, child, phase.Merging, "the merge of #43 while "+linkedPR+" is open")
 	holdToldOnce(t, r.pool, child, linkedPR, "the merge of #43 while "+linkedPR+" is open")
 
 	r.at(5*time.Hour + 10*time.Minute)
-	mustSpend(t, "a later read of "+linkedPR+", which sees its merge", r.apply("read-6990-merged",
-		mergedDeployRead(child, retroOpened.Add(5*time.Hour), retroOpened.Add(5*time.Hour+time.Minute))))
+	merged := mergedDeployRead(child, retroOpened.Add(5*time.Hour), retroOpened.Add(5*time.Hour+time.Minute))
+	merged.HeadSHA = retroHead(deployLink.Number)
+	mustSpend(t, "a later read of "+linkedPR+", which sees its merge", r.apply("read-6990-merged", merged))
 	if pr := storedPullRequest(t, r.pool, deployLink.Repo, deployLink.Number); pr == nil || pr.State != record.PullRequestMerged || pr.MergeSHA != "merge-6990" {
 		t.Fatalf("after its merge %s is %+v, want it merged at merge-6990", linkedPR, pr)
 	}

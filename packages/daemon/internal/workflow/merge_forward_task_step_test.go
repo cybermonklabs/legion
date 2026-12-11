@@ -117,12 +117,12 @@ func TestAMergeForwardOfOneTaskAtStepHoldsAndTellsThatTasksRoleAlone(t *testing.
 	onTaskB(t, pool, engine, func(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
 		return engine.mergeForward(ctx, tx, s, pr, record.ConflictCheckNotGreen, nil)
 	})
-	if got, want := mergeForwardMessagesOf(t, pool, record.MergeForwardAsk), []record.MergeForwardMessage{
-		stepTaskMessage(t, claim.RoleImplementer, "impl-b", record.MergeForwardAsk)}; !reflect.DeepEqual(got, want) {
+	if got, want, repo := mergeForwardMessagesOf(t, pool, record.MergeForwardAsk), []record.MergeForwardMessage{
+		stepTaskMessage(t, claim.RoleImplementer, "impl-b", record.MergeForwardAsk)}, storedIssue(t, pool, "LEGION-208").GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos(want, repo)) {
 		t.Errorf("the merge forward of b's head asked %+v, want %+v: b's implementer impl-b", got, want)
 	}
-	if got, want := mergeForwardMessagesOf(t, pool, record.MergeForwardHold), []record.MergeForwardMessage{
-		stepTaskMessage(t, "critic", "crit-b", record.MergeForwardHold)}; !reflect.DeepEqual(got, want) {
+	if got, want, repo := mergeForwardMessagesOf(t, pool, record.MergeForwardHold), []record.MergeForwardMessage{
+		stepTaskMessage(t, "critic", "crit-b", record.MergeForwardHold)}, storedIssue(t, pool, "LEGION-208").GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos(want, repo)) {
 		t.Errorf("the merge forward of b's head held %+v, want %+v: b's critic crit-b", got, want)
 	}
 
@@ -131,7 +131,7 @@ func TestAMergeForwardOfOneTaskAtStepHoldsAndTellsThatTasksRoleAlone(t *testing.
 		Base: "main", HeadSHA: landed, Before: ownTaskHeadB, Sender: "legion-implementer[bot]"})
 	told := stepTaskMessage(t, "critic", "crit-b", record.MergeForwardLanded)
 	told.Landed = landed
-	if got, want := mergeForwardMessagesOf(t, pool, record.MergeForwardLanded), []record.MergeForwardMessage{told}; !reflect.DeepEqual(got, want) {
+	if got, want, repo := mergeForwardMessagesOf(t, pool, record.MergeForwardLanded), []record.MergeForwardMessage{told}, storedIssue(t, pool, "LEGION-208").GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos(want, repo)) {
 		t.Errorf("the landing on b's #45 told %+v, want %+v: b's critic crit-b", got, want)
 	}
 	toldCheckA(t, pool)
@@ -183,8 +183,8 @@ func TestTheHoldOfOneTaskAtStepFencesAndHoldsAgainThatTasksAgentAlone(t *testing
 		t.Errorf("the ready of a's check-a held %+v, want no hold", got)
 	}
 	applyRefusingNothing(t, pool, engine, intake.ClaimReady{Issue: "LEGION-208", Role: "critic", Claim: agentClaim(t, "LEGION-208", "crit-b"), Launch: 2})
-	if got, want := mergeForwardMessagesOf(t, pool, record.MergeForwardHold), []record.MergeForwardMessage{
-		stepTaskMessage(t, "critic", "crit-b", record.MergeForwardHold)}; !reflect.DeepEqual(got, want) {
+	if got, want, repo := mergeForwardMessagesOf(t, pool, record.MergeForwardHold), []record.MergeForwardMessage{
+		stepTaskMessage(t, "critic", "crit-b", record.MergeForwardHold)}, storedIssue(t, pool, "LEGION-208").GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos(want, repo)) {
 		t.Errorf("the ready of b's crit-b held %+v, want %+v: b's critic crit-b alone", got, want)
 	}
 	toldCheckA(t, pool)

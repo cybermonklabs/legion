@@ -1107,11 +1107,13 @@ type ChildrenWait struct {
 	// re-admission stay the wait's own fields below. A task of another generation, or another task
 	// of the same name a later version of the plan writes after the wait is gone, is never it: each
 	// move that opens a generation clears the wait with its owner (SetChildrenWait).
-	Owner  TaskID
-	Start  phase.Phase
-	Task   string
-	Reason string
-	Since  time.Time
+	Owner TaskID
+	Start phase.Phase
+	Task  string
+	// TaskPull is the selection made when Task was composed, unknown for legacy text.
+	TaskPull PullRequestSnapshot `json:"-"`
+	Reason   string
+	Since    time.Time
 	// Children is the key of every Dispatch child that held the parent while it waited: the open
 	// children the move into the wait named, and each child a later admission pass found open
 	// under the waiting parent (dispatch://INFRA-3320 R12).
@@ -2276,6 +2278,24 @@ type PullRequest struct {
 	// the head leave it as it is (classify's replayRun, withJudgement and advance): the arrival of
 	// a new head is what Landed records, not a reason to drop the ask.
 	MergeForward *MergeForward
+	// ForwardRead is the newest head observed in merging and its one Dispatch forward-merge
+	// answer, nil while none was observed in this stretch of work. It is independent of the
+	// merge-forward ask: making, replacing, withdrawing or landing an ask never changes it,
+	// and recording a read or its answer never changes the ask.
+	//
+	// Who writes it: Engine.readForwardMerge, after a synchronize or changed-head reopen in
+	// merging, which replaces the observation with a new identity even at a previously observed
+	// head; and Engine.forwardMergeComputed, which records its answer and frozen Clean verdict
+	// once, only while its generation, task, repository, number, base, head and identity still
+	// match and the issue still stands in merging in a tree that does not linger.
+	// What clears it: any transition into implementing (dropMergeForward), a move into
+	// awaiting_children, the issue leaving the workflow (clearMergeForward), and a new generation
+	// (Store.ClearGeneration), which end the stretch of work. A close and same-head reopen keep it.
+	//
+	// Who reads it: workflow's ForwardMergeReadAt, the outbox executor's fence before a read,
+	// and Engine.forwardMergeComputed, which applies the same fence before recording the answer.
+	// Neither pending nor answered observations move a phase, start a role or send a message.
+	ForwardRead *ForwardRead
 	// ConflictNotice is the delivery state of the notice of a confirmed conflict that no merge
 	// forward covers (workflow's tellConfirmedConflict), nil while no notice was assigned. It
 	// names the head and the issue generation it is of, and stands for that head and generation
@@ -3806,12 +3826,12 @@ type Store interface {
 	// selects and moves that row rather than creating a second row beside it. A row of that step
 	// standing beside the row of no step fails the move on the primary key.
 	MovePhaseToStep(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, task string, place int) error
-	// PullRequestOfTask, PullRequestOfRun, MergePullRequest, TaskPullRequests, PullRequestOnBranch,
-	// OpenPullRequestsOnBranch and PullRequestByNumber read pull requests whole, what each remembers
-	// of its settled heads with it, for a fact's handling that may write the record back or weighs a
-	// settlement against that memory. None reads a pull request by its issue alone: an issue's pull
-	// request is the one of the task its reader means, of the run it means (Run.PullRequest), or every
-	// task's (TaskPullRequests).
+	// PullRequestOfTask, PullRequestOfRun, PullRequestOfLatestRun, MergePullRequest,
+	// TaskPullRequests, PullRequestOnBranch, OpenPullRequestsOnBranch and PullRequestByNumber read
+	// pull requests whole, what each remembers of its settled heads with it, for a fact's handling
+	// that may write the record back or weighs a settlement against that memory. None reads a pull
+	// request by its issue alone: an issue's pull request is the one of the task its reader means,
+	// of the run it means (Run.PullRequest), or every task's (TaskPullRequests).
 	//
 	// PullRequestOfTask is the own pull request of the stored task at its generation: of the pull
 	// requests on the branch the task holds in the issue's repository (PullRequest.Task), linked or
@@ -3824,6 +3844,18 @@ type Store interface {
 	// Both refuse a zero identity before reading the store.
 	PullRequestOfTask(ctx context.Context, tx pgx.Tx, task TaskID) (*PullRequest, error)
 	PullRequestOfRun(ctx context.Context, tx pgx.Tx, ref StepRef) (*PullRequest, error)
+	// PullRequestOfLatestRun is the pull request the latest run of the stored task's place names at
+	// the task's generation, open or ended, as PullRequestOfRun reads it, and true where that place
+	// has a run there: nil and true for a run that names none, and nil and false for a place with no
+	// run of the generation, a task that has not started among them, where a reader keeps the read
+	// it makes before the task's first run (PullRequestOfTask). It reads the run's stored repository
+	// and number alone, and refuses a zero identity before reading the store.
+	PullRequestOfLatestRun(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (*PullRequest, bool, error)
+	// LatestRunPullRequest reads only that latest run's stored repository and number
+	// (Run.PullRequest), not its record or the pull request row, for a caller that holds the rows
+	// already. It distinguishes no run (nil, false) from an unnamed run (nil, true), including an
+	// ended run, and reads nothing for an unstarted place. It refuses a zero task identity.
+	LatestRunPullRequest(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (*RunPullRequest, bool, error)
 	// MergePullRequest is the own pull request of the task of issue that merges: the task of the
 	// plan at the issue's generation that merges (StoredPlan.MergingTask), or task "" where the
 	// issue has no plan rows at its generation; nil where that task has none, and where the plan
@@ -3842,16 +3874,25 @@ type Store interface {
 	// number order, repo compared without case: a read that has only a branch, a push's, answers
 	// each open pull request on it, and none for no such row.
 	OpenPullRequestsOnBranch(ctx context.Context, tx pgx.Tx, repo, branch string) ([]PullRequest, error)
-	// PullRequestRowOfTask, PullRequestRowOfRun, MergePullRequestRow, TaskPullRequestRows,
-	// PullRequestRowOnBranch, PullRequestRowByNumber and OpenPullRequestRowsOnBranch read what
-	// PullRequestOfTask, PullRequestOfRun, MergePullRequest, TaskPullRequests, PullRequestOnBranch,
+	// PullRequestRowOfTask, PullRequestRowOfRun, PullRequestRowOfLatestRun, MergePullRequestRow,
+	// TaskPullRequestRows, PullRequestRowOnBranch, PullRequestRowByNumber and
+	// OpenPullRequestRowsOnBranch read what PullRequestOfTask, PullRequestOfRun,
+	// PullRequestOfLatestRun, MergePullRequest, TaskPullRequests, PullRequestOnBranch,
 	// PullRequestByNumber and OpenPullRequestsOnBranch read, by the same query, as each pull
 	// request's row alone: none of what it remembers of its settled heads, and a record
 	// PutPullRequest refuses, naming the read. They are the reads of every reader that never writes
 	// the record back.
 	PullRequestRowOfTask(ctx context.Context, tx pgx.Tx, task TaskID) (*PullRequest, error)
 	PullRequestRowOfRun(ctx context.Context, tx pgx.Tx, ref StepRef) (*PullRequest, error)
+	PullRequestRowOfLatestRun(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (*PullRequest, bool, error)
 	MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
+	// MergeRunPullRequestRow is the row alone of the own pull request of the task of issue that
+	// merges as the run of that task's place names it at the issue's generation, open or ended
+	// (PullRequestRowOfLatestRun), and MergePullRequestRow's where that place has no run there or
+	// the issue has no plan rows: the merge a reader of the merging task's work judges
+	// (workflow's PhaseFinished, MergingAt, closeMerged's callers; FillIdleClaimsAt's MergedInMerging).
+	// PutPullRequest refuses its record, naming the read.
+	MergeRunPullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
 	TaskPullRequestRows(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequest, error)
 	// TaskPullRequestRowsOf is TaskPullRequestRows for each of issues, by issue key, in one read
 	// whatever the number of issues. An issue the record holds no such pull request for has no entry,
@@ -3899,8 +3940,9 @@ type Store interface {
 	// records.
 	PullRequestSetsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PullRequest, error)
 	// ProjectionPullRequests reads each issue's merge (PullRequestsOf), its set (PullRequestSetsOf)
-	// and each task's own pull request (PullRequestOfTask) in one statement, by issue key. It loads
-	// no settled heads, and PutPullRequest refuses its records.
+	// and each task's own pull request (PullRequestRowOfRun where the task's place has a run,
+	// PullRequestOfTask where it has none) in one read of the rows and one of the tasks' runs, by
+	// issue key. It loads no settled heads, and PutPullRequest refuses its records.
 	ProjectionPullRequests(ctx context.Context, tx pgx.Tx, issues []string) (map[string]ProjectedPullRequests, error)
 	// PutPullRequest writes pr whole, what it remembers of its settled heads with it, as the row of
 	// its repository and number, in place of the row the record holds for them in any spelling of
@@ -4420,7 +4462,8 @@ type Store interface {
 	// by issue key: what the state names (api.Issue.BranchRefused).
 	BranchRefusals(ctx context.Context, tx pgx.Tx, project string) ([]BranchRefusal, error)
 	// StartRun inserts the run of the stored task at place, open at the next count of starts,
-	// with the claim, moment, entry and record start names. TaskID supplies the generation.
+	// with the claim, moment, entry, pull request decision and record start names. An undecided
+	// pull request is chosen on the task's branch (ownOnBranch). TaskID supplies the generation.
 	// Zero task identities, places with no kind and starts with no claim are refused.
 	// Generation clears leave every run: the generation is part of the record's id already,
 	// and the count only rises across generations.
@@ -4442,10 +4485,10 @@ type Store interface {
 	// reader of a phase worker's entry reads it from (Postgres.EntryRuns, RoleEntryRun,
 	// EntryRunAt).
 	EntryRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error)
-	// GiveRunTask writes task as the task the role of the run ref names was given for that run's
-	// entry (RunEntry.Given), for a retry of the entry (workflow's restart); a run the store does
-	// not hold is refused (Postgres.GiveRunTask).
-	GiveRunTask(ctx context.Context, tx pgx.Tx, ref StepRef, task string) error
+	// GiveRunTask writes task and its composed selection as the work the role of the run ref
+	// names was given for that run's entry (RunEntry.Given, GivenPull), for a retry of the entry
+	// (workflow's restart); a run the store does not hold is refused (Postgres.GiveRunTask).
+	GiveRunTask(ctx context.Context, tx pgx.Tx, ref StepRef, task string, pull PullRequestSnapshot) error
 	// MarkSignedOff records the obligation of task's acceptance place without creating a run.
 	// Its generation comes from the stored task. The next start of the place clears it.
 	MarkSignedOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) error
@@ -5584,21 +5627,25 @@ func MergedInMerging(pr *PullRequest, at phase.Phase) bool {
 // on and whether the row of that entry's step records a completion, for a phase worker the entry
 // of its run now and that run's step's row (RoleEntryRun, RoleRowNow, over Store.EntryRuns) and
 // for the architect its own row (ArchitectRow), zero and false where the role holds none; whether
-// a merge forward of the pull request of the issue's task that merges holds the role
-// (MergeForwardHolds, whose worker at step is the role of the open run of the pull request's task
-// there); and whether that pull request is merged while the issue stands in merging
-// (MergedInMerging): the merge of an issue is the work of the task that merges, and a merged pull
-// request of another of its tasks finishes no merging. Those are the facts the idle release's
-// reminder hold reads beside each claim (workflow's IdleRelease, through PhaseOwed), and the ones
-// a backstop's writer reads of the one claim it would arm a backstop for (internal/daemon's
-// getsBackstop). It reads them through tx, the caller's own transaction: the issue's phases rows,
-// its entry runs (Store.EntryRuns), its open runs (Store.OpenRuns), the rows of its tasks' pull
-// requests (Store.TaskPullRequestRows), and the row of the pull request of its task that merges
-// alone, read with the tasks of its plan (Store.MergePullRequestRow). Whether a declared wait
-// stands (WaitStanding) it judges with WaitEndCause on the issue's complete record (Store.Issue),
-// read once and only when a run declares an open wait. The pod view carries neither the issue's
-// tree nor its status, which that rule reads. The store's idle view calls this through the reader
-// the daemon supplies (store.IdleRecords), since that package cannot import this one.
+// a merge forward of the pull request of the claim's task holds the role, the one the claim's run
+// names, an ended run's too (PullRequestOfRunIn), and for a claim that runs none, the pull request
+// of the issue's task that merges (MergeForwardHolds, whose worker at step is the role of the open
+// run of the pull request's task there); and whether the pull request of the task that merges is
+// merged while the issue stands in merging (MergedInMerging): the merge of an issue is the work of
+// the task that merges, and a merged pull request of another of its tasks finishes no merging,
+// nor does a pull request of that task's branch the merger's run does not name. Those are the
+// facts the idle release's reminder hold reads beside each claim (workflow's IdleRelease, through
+// PhaseOwed), and the ones a backstop's writer reads of the one claim it would arm a backstop for
+// (internal/daemon's getsBackstop). It reads them through tx, the caller's own transaction: the
+// issue's phases rows, its entry runs (Store.EntryRuns), its open runs (Store.OpenRuns), the rows
+// of its tasks' pull requests (Store.TaskPullRequestRows), and the row of the pull request of its
+// task that merges alone, the one that task's run names where its place has one and, before it
+// has, the one the record ranks for the merge (Store.MergeRunPullRequestRow), as workflow's
+// PhaseFinished judges it. Whether a declared wait stands (WaitStanding) it judges with
+// WaitEndCause on the issue's complete record (Store.Issue), read once and only when a run
+// declares an open wait. The pod view carries neither the issue's tree nor its status, which that
+// rule reads. The store's idle view calls this through the reader the daemon supplies
+// (store.IdleRecords), since that package cannot import this one.
 func FillIdleClaims(ctx context.Context, store Store, tx pgx.Tx, key string, generation uint64, standing pods.StepStanding, claims []pods.IdleClaim) error {
 	issue := IssueStanding(key, standing)
 	issue.Generation = generation
@@ -5627,7 +5674,7 @@ func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, issue Issue, 
 	if err != nil {
 		return err
 	}
-	merge, err := store.MergePullRequestRow(ctx, tx, issue.Key)
+	merge, err := store.MergeRunPullRequestRow(ctx, tx, issue.Key)
 	if err != nil {
 		return err
 	}
@@ -5682,13 +5729,9 @@ func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, issue Issue, 
 			if phaseAt, ok := run.Phase(); ok {
 				heldAt = phaseAt
 			}
-			pr = nil
-			for j := range prs {
-				if prs[j].Branch == run.Branch {
-					pr = &prs[j]
-					break
-				}
-			}
+			// The task's pull request the claim's run names, an ended run's too: a later row of
+			// the same branch is no run's own.
+			pr = PullRequestOfRunIn(prs, run.PullRequest)
 		}
 		claims[i].MergeForwardHeld = MergeForwardHolds(pr, issue, entries, heldAt, claims[i].Role)
 		claims[i].MergedInMerging = merged

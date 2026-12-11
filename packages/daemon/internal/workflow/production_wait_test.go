@@ -124,7 +124,7 @@ func TestAProductionCheckOpensAtTheFirstReadAndItsLookStarts(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Check c-after, when after_merge: record its result at a commit of the merge's branch that holds merge commit " + waitRootMerge + ".",
-		"Check c-live, when after_merge: record its result at the commit of the build the live system runs, which holds merge commit " + waitRootMerge + ".",
+		"Check c-live, when after_merge: record its result at the commit dispatch results names as its program's deploy, which must hold merge commit " + waitRootMerge + ".",
 	} {
 		if !strings.Contains(starts[0].Task, want) {
 			t.Fatalf("the look's task = %q, want it to say %q", starts[0].Task, want)

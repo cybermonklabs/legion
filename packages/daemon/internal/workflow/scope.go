@@ -727,10 +727,15 @@ func (e *Engine) backwardScope(ctx context.Context, tx pgx.Tx, issue record.Issu
 	}
 	if fact.Requester == claim.RoleArchitect {
 		s, ok, refusal := actScopeWith(issue, stored, fact.Task, phase.Accepting)
-		if refusal != nil || ok {
+		if refusal != nil {
 			return s, refusal, nil
 		}
+		if ok {
+			s, err := scopeWithRun(ctx, e.store, tx, s)
+			return s, nil, err
+		}
 		s, err = mergingScopeOn(issue, stored)
+		s, err = scopeWithRunResult(ctx, e.store, tx, s, err)
 		return s, nil, err
 	}
 	task := fact.Task
@@ -743,10 +748,12 @@ func (e *Engine) backwardScope(ctx context.Context, tx pgx.Tx, issue record.Issu
 	}
 	if task != "" {
 		if s, ok := scopeOn(issue, stored, task); ok {
-			return s, nil, nil
+			s, err := scopeWithRun(ctx, e.store, tx, s)
+			return s, nil, err
 		}
 	}
 	s, err := mergingScopeOn(issue, stored)
+	s, err = scopeWithRunResult(ctx, e.store, tx, s, err)
 	return s, nil, err
 }
 
@@ -781,7 +788,8 @@ func (e *Engine) heldScope(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 		case !standsHeld(s):
 			return TaskScope{}, intake.TaskNotAtPhase(issue.Key, task, s.at(), phase.Held), nil
 		}
-		return s, nil, nil
+		s, err = scopeWithRun(ctx, e.store, tx, s)
+		return s, nil, err
 	}
 	scopes := scopesOn(issue, stored)
 	// Which tasks stand held, held or stopped, is the one rule record.HeldTasks reads, which a
@@ -797,11 +805,13 @@ func (e *Engine) heldScope(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 	}
 	switch {
 	case len(held) == 0 && len(stopped) > 0:
-		return stopped[0], nil, nil
+		s, err := scopeWithRun(ctx, e.store, tx, stopped[0])
+		return s, nil, err
 	case len(held) == 0:
 		return TaskScope{}, nil, nil
 	case len(held) == 1:
-		return held[0], nil, nil
+		s, err := scopeWithRun(ctx, e.store, tx, held[0])
+		return s, nil, err
 	}
 	heldIDs := make([]string, len(held))
 	for i, s := range held {
@@ -833,49 +843,78 @@ func (e *Engine) scopeAgain(ctx context.Context, tx pgx.Tx, s TaskScope) (TaskSc
 	return e.scopeOf(ctx, tx, *issue, s.walk.Task)
 }
 
-// scopePullRequest reads the open run's branch, else the stored task's branch before its start,
-// else the issue's merge pull request for a scope with no task row.
+// scopePullRequest reads whole the own pull request of s's task: the one its applicable run names,
+// the run s holds, else the latest run of its task's place at its generation, open or ended
+// (record.Store.PullRequestOfLatestRun), none where that run names none; before that place has a
+// run, the stored task's own (record.Store.PullRequestOfTask); and for a scope with no task row,
+// the issue's merge pull request.
 func (e *Engine) scopePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope) (*record.PullRequest, error) {
-	var err error
-	if s, err = e.scopeWithPullRequestRun(ctx, tx, s); err != nil {
-		return nil, err
-	}
-	if s.run != (record.StepRef{}) {
+	switch {
+	case s.run != (record.StepRef{}):
 		return e.store.PullRequestOfRun(ctx, tx, s.run)
+	case s.taskID == (record.TaskID{}):
+		return e.store.MergePullRequest(ctx, tx, s.issue.Key)
 	}
-	if s.taskID != (record.TaskID{}) {
-		return e.store.PullRequestOfTask(ctx, tx, s.taskID)
+	pr, ran, err := e.store.PullRequestOfLatestRun(ctx, tx, s.taskID, s.walk.Place)
+	if err != nil || ran {
+		return pr, err
 	}
-	return e.store.MergePullRequest(ctx, tx, s.issue.Key)
+	return e.store.PullRequestOfTask(ctx, tx, s.taskID)
 }
 
-// scopePullRequestRow reads the same branch as scopePullRequest, as its row alone:
-// none of what it remembers of its settled heads, and a record PutPullRequest refuses.
-// It is the read of a handler that writes the record back nowhere and reads
-// neither its SettledHeads nor its head run's Settled (handoff, backward, signOff and the sign_off
-// route's judgement, SignOffRefusal, and the merge-state read after a reviewer's completion,
-// askMergeState).
+// scopePullRequestRow reads what scopePullRequest reads, by the same rule, run first
+// (runPullRequestRow), as its row alone: none of what it remembers of its settled heads, and a
+// record PutPullRequest refuses. It is the read of a handler that writes the record back nowhere
+// and reads neither its SettledHeads nor its head run's Settled (handoff, backward, signOff and the
+// sign_off route's judgement, SignOffRefusal, and the merge-state read after a reviewer's
+// completion, askMergeState).
 func (e *Engine) scopePullRequestRow(ctx context.Context, tx pgx.Tx, s TaskScope) (*record.PullRequest, error) {
-	var err error
-	if s, err = e.scopeWithPullRequestRun(ctx, tx, s); err != nil {
-		return nil, err
-	}
-	if s.run != (record.StepRef{}) {
-		return e.store.PullRequestRowOfRun(ctx, tx, s.run)
-	}
-	if s.taskID != (record.TaskID{}) {
+	pr, ran, err := runPullRequestRow(ctx, e.store, tx, s)
+	switch {
+	case err != nil || ran:
+		return pr, err
+	case s.taskID != (record.TaskID{}):
 		return e.store.PullRequestRowOfTask(ctx, tx, s.taskID)
 	}
 	return e.store.MergePullRequestRow(ctx, tx, s.issue.Key)
 }
 
-// scopeWithPullRequestRun attaches a missing run before either pull-request reader selects its
-// run, task or issue branch. scopeWithRun leaves a scope with no task row at its zero run.
-func (e *Engine) scopeWithPullRequestRun(ctx context.Context, tx pgx.Tx, s TaskScope) (TaskScope, error) {
-	if s.run == (record.StepRef{}) {
-		return scopeWithRun(ctx, e.store, tx, s)
+// runPullRequestRow is the row of the pull request s's applicable run names, and whether s has
+// such a run: the run s holds (record.Store.PullRequestRowOfRun), else the latest run of s's task
+// at its place, open or ended, of its generation (record.Store.PullRequestRowOfLatestRun). A run
+// that names no pull request is still the applicable run, true with no row, whose readers never
+// rank the task's branch again. A scope with no task row and a place with no run of that
+// generation yet answer false, where a caller keeps the lookup it makes before the task's first
+// run.
+func runPullRequestRow(ctx context.Context, store record.Store, tx pgx.Tx, s TaskScope) (*record.PullRequest, bool, error) {
+	switch {
+	case s.run != (record.StepRef{}):
+		pr, err := store.PullRequestRowOfRun(ctx, tx, s.run)
+		return pr, true, err
+	case s.taskID == (record.TaskID{}):
+		return nil, false, nil
 	}
-	return s, nil
+	return store.PullRequestRowOfLatestRun(ctx, tx, s.taskID, s.walk.Place)
+}
+
+// ownAmong is the pull request among prs, the rows of the issue's tasks
+// (record.Store.TaskPullRequests or TaskPullRequestRows), that s's applicable run names
+// (runPullRequestRow), nil where the run names none or prs holds none of it; where s has no run,
+// the first row of s's task (pullRequestOfTaskIn).
+func (e *Engine) ownAmong(ctx context.Context, tx pgx.Tx, s TaskScope, prs []record.PullRequest) (*record.PullRequest, error) {
+	own, ran, err := runPullRequestRow(ctx, e.store, tx, s)
+	switch {
+	case err != nil:
+		return nil, err
+	case !ran:
+		return pullRequestOfTaskIn(prs, s.pullRequestTask()), nil
+	case own == nil:
+		return nil, nil
+	}
+	if at := slices.IndexFunc(prs, func(pr record.PullRequest) bool { return e.samePullRequest(pr, *own) }); at >= 0 {
+		return &prs[at], nil
+	}
+	return nil, nil
 }
 
 // pullRequestTask is the task a pull request of s's task names (record.PullRequest.Task), which

@@ -184,9 +184,10 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			}
 		}
 		// The first start of a task names no pull request, as the move out of admitted never named
-		// one, and no report (readPull(nil)); its reason names what a next change carries
-		// (startReason, changing), and is empty for every other start.
-		if err := e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: from, StartReason: startReason, Readmission: readmission}, readPull(nil)); err != nil {
+		// one, and no report (firstStartPull), though its step's record still starts at the task's
+		// head; its reason names what a next change carries (startReason, changing), and is empty for
+		// every other start.
+		if err := e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: from, StartReason: startReason, Readmission: readmission}, firstStartPull); err != nil {
 			return err
 		}
 		if err := e.queueMovedNews(ctx, tx, s.issue); err != nil {
@@ -210,10 +211,12 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // guard holds the start its row chose (holdForChildren): the task, which waits for that step, moves
 // to it, running (moveTask), and the issue moves to awaiting_children in place of the start
 // (awaitChildren), holding it on the task's row with the task the step's worker would have been
-// given, composed as startReady's start composes it (task), cause, what made the task ready, as
-// what the start was for, and readmission, the person's re-admission the task's row kept for that
-// start (waitAtNoAct), which the return's start names. No role is started, and no step ends, since
-// the task stood at no act.
+// given, composed as startReady's start composes it (task) and naming no pull request of its own,
+// beside the row the first-start rule resolves for that start, or a known absence (resolvedFirst),
+// which the return's run, start commit and snapshot use; cause, what made the task ready, as what
+// the start was for; and readmission, the person's re-admission the task's row kept for that start
+// (waitAtNoAct), which the return's start names. No role is started, and no step ends, since the
+// task stood at no act.
 func (e *Engine) holdFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, first phase.Phase, cause string, open []record.OpenChild,
 	readmission *record.Readmission) error {
 	from := s.at()
@@ -221,7 +224,11 @@ func (e *Engine) holdFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, firs
 	if err := e.moveTask(ctx, tx, &moved, first, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 		return err
 	}
-	at, err := e.standingPart(ctx, tx, moved, nil, readPull(nil))
+	pull, err := e.resolvedFirst(ctx, tx, moved, firstStartPull)
+	if err != nil {
+		return err
+	}
+	at, err := e.standingPart(ctx, tx, moved, nil, pull)
 	if err != nil {
 		return err
 	}
@@ -230,6 +237,6 @@ func (e *Engine) holdFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, firs
 	// The wait is written on the issue as the task stood, its task where the move put it.
 	waiting := s
 	waiting.walk = moved.walk
-	return e.awaitChildren(ctx, tx, waiting, from, childrenHold{Start: first, Task: task(moved.issue, at, record.PhaseRow{}, ""), Cause: cause, Open: open,
-		Readmission: readmission})
+	return e.awaitChildren(ctx, tx, waiting, from, childrenHold{Start: first, Task: task(moved.issue, at, record.PhaseRow{}, ""), TaskPull: pull.snapshot(),
+		Cause: cause, Open: open, Readmission: readmission})
 }

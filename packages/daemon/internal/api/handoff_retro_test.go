@@ -382,6 +382,108 @@ func TestAnUnratedCompletionAfterItsRetrosReportIsAPhaseCompletion(t *testing.T)
 	})
 }
 
+// A reported retro beside the merge leaves its marker on the claim until a phase task's turn
+// starts. When the merger sends the work back within that run, an unrated implementing completion
+// must reach the entry fence, not ask for another retro rating. Its refusal records nothing, the
+// rated retro report remains idempotent, and the same completion applies in the returned task's turn.
+func TestAnUnratedCompletionAfterARetroReportWaitsForTheSameRunsReturnedPhaseTask(t *testing.T) {
+	const key = "LEGION-208"
+	h, engine, facts := newEntryHarness(t)
+	implementer, run := seedRetroBesideMergeClaim(t, h)
+
+	// Take the implementation entry before the retro's first task. A claim that never took an
+	// entry could adopt the unread returned task's entry instead of reaching the entry fence.
+	seedEntry(t, h, key, claim.RoleImplementer, 1)
+	machine := implementer.worksTask(t, supervise.RequestDeliver{ID: "outbox:implement:1", Task: "implement LEGION-208",
+		Phase: phase.Implementing, Generation: run, Entry: 1})
+	implementer.worksRetro(t, run)
+	seedPullRequest(t, h, key, headSHA)
+
+	rated := retroReportBy(implementer.grant(t))
+	completion(t, h.complete(rated))
+	if retro := runRetroRow(t, h, key, run); retro.EndedAt == nil || retro.EndedBy != record.RetroEndReport {
+		t.Fatalf("the record of %s run %d after the report = %+v, want the retro ended by its report", key, run, retro)
+	}
+	wantReport := intake.RetroReport{Issue: key, Claim: implementer.token, Generation: run,
+		PlanRating: record.PlanRating{Rating: retroRating, Reason: retroReason}}
+	if got := facts.recorded(); len(got) != 1 || got[0] != wantReport {
+		t.Fatalf("facts after the rated report = %#v, want the one report %#v", got, wantReport)
+	}
+	assertIssuePhase(t, h, phase.Merging)
+
+	applyEntryFact(t, h, engine, "merger-move-back", intake.BackwardMove{Issue: key,
+		Requester: claim.RoleMerger, To: phase.Implementing, Reason: "the change needs another implementation pass"})
+	assertIssuePhase(t, h, phase.Implementing)
+	if current := issueGeneration(t, h, key); current != run {
+		t.Fatalf("the issue is on run %d, want the retro's run %d: the move back must stay within the run", current, run)
+	}
+	row, start := queuedStart(t, h, key, claim.RoleImplementer)
+	if start.Phase != phase.Implementing || start.Generation != run || start.Entry != 2 {
+		t.Fatalf("the returned phase's start = %+v, want implementing entry 2 of run %d", start, run)
+	}
+	queued := fmt.Sprintf("outbox:%d", row)
+	deliverPhaseTask(t, h, implementer.token, queued, start.Task, start.Phase, start.Entry, start.Generation)
+	c := machine.Claim()
+	if pending := c.Pending; pending == nil || pending.ID != queued || pending.Phase != start.Phase ||
+		pending.Entry != start.Entry || pending.Generation != start.Generation || !pending.ConfirmedAt.IsZero() {
+		t.Fatalf("the implementer's delivery = %+v, want %s of phase %s entry %d run %d pending and unconfirmed",
+			pending, queued, start.Phase, start.Entry, start.Generation)
+	}
+	if got := c.ServingRetro(); got != supervise.RetroRun(run) {
+		t.Fatalf("with the returned phase's task queued the claim serves retro run %d, want run %d", got, run)
+	}
+	if serving, entry := c.ServingAt(run, phase.Implementing, claim.RoleImplementer); serving != run || entry != 1 {
+		t.Fatalf("the claim serves run %d entry %d, want run %d entry 1: the unread task must not supply its entry", serving, entry, run)
+	}
+	reported := len(facts.recorded())
+
+	unrated := completionOf(t, implementer, "implement", headSHA, 1)
+	recorder := h.complete(unrated)
+	if recorder.Code != http.StatusConflict {
+		t.Errorf("the unrated implementing completion = %d %s, want 409 HANDOFF_STALE_ENTRY naming queued task %s, not PLAN_RATING_REQUIRED",
+			recorder.Code, recorder.Body, queued)
+	} else {
+		var failure Failure
+		decodeInto(t, recorder, &failure)
+		if failure.Code != intake.StaleEntryCode || !strings.Contains(failure.Error, queued) {
+			t.Errorf("the unrated implementing completion's refusal = %+v, want HANDOFF_STALE_ENTRY naming queued task %s", failure, queued)
+		}
+	}
+	if got := facts.recorded(); len(got) != reported {
+		t.Errorf("facts after the refused completion = %#v, want no fact beyond the %d already recorded", got, reported)
+	}
+	if keys := completionKeys(t, h, key); len(keys) != 0 {
+		t.Errorf("the refused completion left processed completion keys %v, want none", keys)
+	}
+
+	refused(t, h.complete(rated), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
+	if got := facts.recorded(); len(got) != reported {
+		t.Fatalf("facts after the rated retro report sent again = %#v, want no fact beyond the %d already recorded", got, reported)
+	}
+
+	if err := machine.Handle(context.Background(), supervise.StreamTurnStart{Claim: implementer.token, DeliveryID: queued}); err != nil {
+		t.Fatalf("start the returned phase task's turn: %v", err)
+	}
+	completion(t, h.complete(unrated))
+	got := facts.recorded()
+	if len(got) != reported+1 {
+		t.Fatalf("facts after the same completion in the task's turn = %#v, want one new phase completion", got)
+	}
+	done := lastCompletion(t, facts)
+	if done.Issue != key || done.Role != claim.RoleImplementer || done.Claim != implementer.token ||
+		done.Generation != run || done.Entry != start.Entry || done.HandoffRecord != unrated.HandoffID ||
+		done.HandoffVersion != unrated.HandoffVersion || done.Commit != unrated.Commit {
+		t.Fatalf("the phase completion = %+v, want the same report at entry %d of run %d", done, start.Entry, run)
+	}
+	if keys := completionKeys(t, h, key); len(keys) != 1 {
+		t.Fatalf("processed completion keys after the accepted completion = %v, want its one key: the refusal spent none", keys)
+	}
+	assertIssuePhase(t, h, phase.Testing)
+	if current := issueGeneration(t, h, key); current != run {
+		t.Fatalf("the issue is on run %d after the phase completion, want run %d", current, run)
+	}
+}
+
 // A late report with no rating of the retro beside the merge that the merger's return stopped is
 // refused RETRO_NOT_OPEN, naming that stop, with nothing recorded, as the rated one is
 // (TestTheReportOfARetroBesideTheMergeIsTaken). The route reads an unrated completion as no

@@ -393,14 +393,21 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 	t.Run("a read queued before the record holds another pull request for the issue reads nothing", func(t *testing.T) {
 		rig.queuedBeforeItLeft(t, renumbered, func(t *testing.T, issue dequeueIssue) {
 			// Each pull request is a row of its own (dispatch://INFRA-5910 D1), so the record holds
-			// another pull request for the issue once the earlier row is gone beside the new one.
-			var repo string
-			var number int
-			rig.recordPullRequest(t, issue, func(pr *record.PullRequest) { repo, number, pr.Number = pr.Repo, pr.Number, pr.Number+1000 })
+			// another pull request for the issue once the earlier row is gone beside the new one. The
+			// earlier row goes first, so the write of the new one names it on the merger's open run
+			// (record.Store.PutPullRequest), which reads its pull request from then on.
 			if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-				return rig.records.DeletePullRequest(ctx, tx, repo, number)
+				pr, err := rig.records.PullRequestOnBranch(ctx, tx, issue.key, claim.IssueBranch(issue.key))
+				if err != nil || pr == nil {
+					return fmt.Errorf("read the pull request of %s: %+v, %w", issue.key, pr, err)
+				}
+				if err := rig.records.DeletePullRequest(ctx, tx, pr.Repo, pr.Number); err != nil {
+					return err
+				}
+				pr.Number += 1000
+				return rig.records.PutPullRequest(ctx, tx, *pr)
 			}); err != nil {
-				t.Fatalf("delete %s's earlier pull request %s#%d: %v", issue.key, repo, number, err)
+				t.Fatalf("replace %s's pull request with another: %v", issue.key, err)
 			}
 		}, "the record holds pull request")
 	})

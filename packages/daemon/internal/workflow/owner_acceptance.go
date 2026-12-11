@@ -157,7 +157,7 @@ func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if open < 0 {
 		return owedStep{}, false, nil
 	}
-	task, err := e.resumeTaskOn(ctx, tx, s, nil)
+	task, err := e.resumeTaskOn(ctx, tx, s, nil, taskPull{})
 	if err != nil {
 		return owedStep{}, false, err
 	}
@@ -586,14 +586,18 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 // owner run 2 with the task of the acceptance (ownersAcceptanceRepair).
 func (e *Engine) restartOwnersRun(ctx context.Context, tx pgx.Tx, s TaskScope, step standing, agent claim.Token) error {
 	issue := s.issue
-	if err := e.startStandingStep(ctx, tx, s); err != nil {
+	pull, err := e.startPull(ctx, tx, s, taskPull{})
+	if err != nil {
+		return err
+	}
+	if err := e.startStandingStep(ctx, tx, s, pull); err != nil {
 		return err
 	}
 	latest, _, err := e.store.LatestRun(ctx, tx, issue.Key, step.place)
 	if err != nil {
 		return err
 	}
-	task, err := e.resumeTaskOn(ctx, tx, s, nil)
+	task, err := e.resumeTaskOn(ctx, tx, s, nil, pull)
 	if err != nil {
 		return err
 	}

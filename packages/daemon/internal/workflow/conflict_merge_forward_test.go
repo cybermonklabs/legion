@@ -55,20 +55,27 @@ func seedConflictIssue(t *testing.T, at phase.Phase, status string, pr record.Pu
 // seedConflictIssueOn is seedConflictIssue on the plan rows ownPlan writes into the pool once the
 // issue is recorded (standsInOn), the plan of a test of a line of other steps, which places its
 // task itself; and on today's plan, which the seed at at writes (standsIn), where ownPlan is nil.
+// The pull request is recorded once the issue is and before any run of it starts, so each run
+// names it from its start and keeps it once it ends, as a run that starts while the pull request
+// is open does (record.Store.StartRun).
 func seedConflictIssueOn(t *testing.T, at phase.Phase, status string, pr record.PullRequest, ownPlan func(pool *pgxpool.Pool)) *pgxpool.Pool {
 	t.Helper()
 	pool := migratedPool(t)
-	if ownPlan == nil {
-		standsIn(t, pool, at, status)
-	} else {
-		standsInOn(t, pool, at, status, func() { ownPlan(pool) })
-	}
 	pr.State, pr.Issue, pr.Repo, pr.Number, pr.Branch, pr.Base, pr.HeadSHA =
 		record.PullRequestOpen, "LEGION-208", "sjawhar/legion", 42, "legion/LEGION-208", "main", conflictHead
 	if pr.Failing == nil {
 		pr.Failing = []string{}
 	}
-	seedPR(t, pool, pr)
+	if ownPlan == nil {
+		seedIssue(t, pool, standingRoot(at, status))
+		seedPR(t, pool, pr)
+		standsIn(t, pool, at, status)
+	} else {
+		standsInOn(t, pool, at, status, func() {
+			seedPR(t, pool, pr)
+			ownPlan(pool)
+		})
+	}
 	if at == phase.Admitted || at == phase.Done {
 		return pool
 	}

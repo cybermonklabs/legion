@@ -97,6 +97,12 @@ func TestBothKindsOfSettledHeadReadBackAsTheyWerePut(t *testing.T) {
 		putPlan(t, tx, v, tasks, steps)
 		_, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "a").ID)
 		must(t, err)
+		task := taskOf(t, tx, issue.Key, issue.Generation, "a").ID
+		place := TaskPlace{Kind: PlaceStep, Position: 1}
+		must(t, records.MoveTask(ctx, tx, task, place, TaskRunning))
+		run, err := records.StartRun(ctx, tx, task, place, runStart(place.StepPlace("a"), "legion-legion-legion-208-implementer", settledHeadsAt))
+		must(t, err)
+		end(t, tx, run.Ref)
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, read := range []struct {
@@ -106,6 +112,14 @@ func TestBothKindsOfSettledHeadReadBackAsTheyWerePut(t *testing.T) {
 			{"MergePullRequest", func() (*PullRequest, error) { return records.MergePullRequest(ctx, tx, issue.Key) }},
 			{"PullRequestOfTask", func() (*PullRequest, error) {
 				return records.PullRequestOfTask(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "a").ID)
+			}},
+			{"PullRequestOfLatestRun", func() (*PullRequest, error) {
+				pr, ran, err := records.PullRequestOfLatestRun(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "a").ID,
+					TaskPlace{Kind: PlaceStep, Position: 1})
+				if err == nil && !ran {
+					t.Fatal("PullRequestOfLatestRun found no run, want the ended implementer run")
+				}
+				return pr, err
 			}},
 			{"TaskPullRequests", func() (*PullRequest, error) {
 				prs, err := records.TaskPullRequests(ctx, tx, issue.Key)
@@ -187,12 +201,12 @@ func TestAStoredFenceNamesNotTheHeadOfItsRow(t *testing.T) {
 }
 
 // Only the whole reads load what a pull request remembers of its settled heads (PullRequestOfTask,
-// MergePullRequest, TaskPullRequests, PullRequestOnBranch, PullRequestByNumber,
-// PullRequestByBranch); a list read, and a read of the rows alone by their issue, or of the row
-// alone by its issue's merge, its issue and branch, its number or its branch, loads none of it. So
-// a record such a read made is refused by PutPullRequest, with an error that names the read, and
-// the memory the store holds is left as it was: written, it would have deleted every remembered
-// head.
+// PullRequestOfRun, PullRequestOfLatestRun, MergePullRequest, TaskPullRequests, PullRequestOnBranch,
+// PullRequestByNumber, PullRequestByBranch); a list read, and a read of the rows alone by their
+// issue, or of the row alone by its issue's merge, a run, its issue and branch, its number or its
+// branch, loads none of it. So a record such a read made is refused by PutPullRequest, with an
+// error that names the read, and the memory the store holds is left as it was: written, it would
+// have deleted every remembered head.
 func TestAListedPullRequestIsRefusedByPutPullRequest(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -203,6 +217,16 @@ func TestAListedPullRequestIsRefusedByPutPullRequest(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.PutIssue(ctx, tx, issue))
 		must(t, records.PutPullRequest(ctx, tx, pr))
+		v, tasks, steps := ownersPlan(issue.Key, issue.Generation, 1, planOwner, planGivenAt)
+		putPlan(t, tx, v, tasks, steps)
+		task := taskOf(t, tx, issue.Key, issue.Generation, "a").ID
+		_, err := records.AssignTaskBranch(ctx, tx, task)
+		must(t, err)
+		place := TaskPlace{Kind: PlaceStep, Position: 1}
+		must(t, records.MoveTask(ctx, tx, task, place, TaskRunning))
+		run, err := records.StartRun(ctx, tx, task, place, runStart(place.StepPlace("a"), "legion-legion-legion-208-implementer", settledHeadsAt))
+		must(t, err)
+		end(t, tx, run.Ref)
 	})
 	for _, list := range []struct {
 		read string
@@ -218,6 +242,18 @@ func TestAListedPullRequestIsRefusedByPutPullRequest(t *testing.T) {
 		}},
 		{"MergePullRequestRow", func(tx pgx.Tx) ([]PullRequest, error) {
 			row, err := records.MergePullRequestRow(ctx, tx, issue.Key)
+			return rowOf(row), err
+		}},
+		{"MergeRunPullRequestRow", func(tx pgx.Tx) ([]PullRequest, error) {
+			row, err := records.MergeRunPullRequestRow(ctx, tx, issue.Key)
+			return rowOf(row), err
+		}},
+		{"PullRequestRowOfLatestRun", func(tx pgx.Tx) ([]PullRequest, error) {
+			row, ran, err := records.PullRequestRowOfLatestRun(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "a").ID,
+				TaskPlace{Kind: PlaceStep, Position: 1})
+			if err == nil && !ran {
+				t.Fatal("PullRequestRowOfLatestRun found no run, want the ended implementer run")
+			}
 			return rowOf(row), err
 		}},
 		{"TaskPullRequestRows", func(tx pgx.Tx) ([]PullRequest, error) { return records.TaskPullRequestRows(ctx, tx, issue.Key) }},

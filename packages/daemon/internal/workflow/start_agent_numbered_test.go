@@ -148,7 +148,7 @@ func TestEnteringAStepThatMovesItsWorkerRepublishesTheRoleHolders(t *testing.T) 
 		if err != nil {
 			return err
 		}
-		if _, _, err = engine.enter(ctx, tx, &s, claim.RoleImplementer, "implement", "", false, nil); err != nil {
+		if _, _, err = engine.enter(ctx, tx, &s, claim.RoleImplementer, "implement", "", false, nil, taskPull{}); err != nil {
 			return err
 		}
 		after, err = issueRoleWorker(ctx, engine.store, tx, issue, claim.RoleImplementer)
@@ -190,7 +190,7 @@ func TestEnteringMergingUsesTheMergersOwnClaimInsteadOfAStaleRun(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if _, _, err = engine.enter(ctx, tx, &s, claim.RoleMerger, "merge", "", false, nil); err != nil {
+		if _, _, err = engine.enter(ctx, tx, &s, claim.RoleMerger, "merge", "", false, nil, taskPull{}); err != nil {
 			return err
 		}
 		current, err = issueRoleWorker(ctx, engine.store, tx, root, claim.RoleMerger)

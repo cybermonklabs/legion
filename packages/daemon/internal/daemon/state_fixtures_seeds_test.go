@@ -332,6 +332,12 @@ func seedTaskState(s *seeding) composition {
 				}
 			}
 		}
+		// Task a's pull request is recorded while its run is open, so the run names it and keeps it
+		// once the stop ends it, as the pull request a's agent opened is.
+		if err := s.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: repo, Number: 1250,
+			Branch: issueBranch, Base: "main", HeadSHA: "head-a", State: record.PullRequestOpen}); err != nil {
+			return err
+		}
 		if err := s.records.StopTask(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, "a"), "its owner stopped it"); err != nil {
 			return err
 		}
@@ -342,10 +348,6 @@ func seedTaskState(s *seeding) composition {
 			return err
 		}
 		if err := s.records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: 0, AdmittedAt: version.GivenAt}); err != nil {
-			return err
-		}
-		if err := s.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: repo, Number: 1250,
-			Branch: issueBranch, Base: "main", HeadSHA: "head-a", State: record.PullRequestOpen}); err != nil {
 			return err
 		}
 		const reviewHead = "head-b"

@@ -42,13 +42,16 @@ func (s *Postgres) EntryRuns(ctx context.Context, tx pgx.Tx, issues []string) ([
 // GiveRunTask writes task on the run ref names as the task its role was given for the entry the
 // run's start raised, as it was composed (RunEntry.Given): a retry of that entry hands the role the
 // entry its run stands on with a task of its own, which names the retry's reason (workflow's
-// restart), and the admission pass's hold of a parent keeps that task (workflow's entryWork). It
-// writes nothing else of the run, and refuses a run the store does not hold.
-func (s *Postgres) GiveRunTask(ctx context.Context, tx pgx.Tx, ref StepRef, task string) error {
+// restart), and the admission pass's hold of a parent keeps that task (workflow's entryWork).
+// The selection composed with it is written beside it (RunEntry.GivenPull). It writes nothing
+// else of the run, and refuses a run the store does not hold.
+func (s *Postgres) GiveRunTask(ctx context.Context, tx pgx.Tx, ref StepRef, task string, pull PullRequestSnapshot) error {
 	if ref.zero() {
 		return fmt.Errorf("give a task to %s: %w", ref.describe(), errNoRun)
 	}
-	tag, err := tx.Exec(ctx, `update step_starts set given_task = $7 where `+runKey, ref.keyArgs(storetext.Text(task))...)
+	tag, err := tx.Exec(ctx, `update step_starts set given_task = $7,
+		given_pull_known = $8, given_pull_repo = $9, given_pull_number = $10 where `+runKey,
+		ref.keyArgs(storetext.Text(task), pull.Known, pull.Repo, pull.Number)...)
 	if err != nil {
 		return fmt.Errorf("give a task to %s: %w", ref.describe(), err)
 	}

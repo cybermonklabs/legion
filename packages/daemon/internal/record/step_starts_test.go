@@ -1,6 +1,7 @@
 package record
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1048,6 +1049,18 @@ func TestAZeroTaskIDIsRefused(t *testing.T) {
 				_, err := store.PullRequestRowOfTask(t.Context(), tx, TaskID{})
 				return err
 			}},
+			{"PullRequestOfLatestRun", func(tx pgx.Tx) error {
+				_, _, err := store.PullRequestOfLatestRun(t.Context(), tx, TaskID{}, place)
+				return err
+			}},
+			{"LatestRunPullRequest", func(tx pgx.Tx) error {
+				_, _, err := store.LatestRunPullRequest(t.Context(), tx, TaskID{}, place)
+				return err
+			}},
+			{"PullRequestRowOfLatestRun", func(tx pgx.Tx) error {
+				_, _, err := store.PullRequestRowOfLatestRun(t.Context(), tx, TaskID{}, place)
+				return err
+			}},
 		} {
 			if err := op.call(tx); !errors.Is(err, errNoTask) {
 				t.Fatalf("%s of the zero TaskID = %v, want it refused", op.name, err)
@@ -1094,7 +1107,7 @@ func TestAZeroStepRefIsRefused(t *testing.T) {
 					return store.KeepStartTotals(t.Context(), tx, ref, StartTotals{})
 				}},
 				{"GiveRunTask", func(tx pgx.Tx) error {
-					return store.GiveRunTask(t.Context(), tx, ref, "given task")
+					return store.GiveRunTask(t.Context(), tx, ref, "given task", PullRequestSnapshot{})
 				}},
 				{"PullRequestOfRun", func(tx pgx.Tx) error {
 					_, err := store.PullRequestOfRun(t.Context(), tx, ref)
@@ -1198,6 +1211,79 @@ func TestAStepStartKeepsItsCommits(t *testing.T) {
 		}
 		if got := read(tx, first.Ref); got != want {
 			t.Fatalf("Run of the first run after the next start = %+v; want it as it ended: %+v", got, want)
+		}
+	})
+}
+
+// The narrow latest-run pull request reads distinguish a place with no run from a run that names
+// none, including after that run ends and a pull request opens later on the branch. They read
+// nothing at an unstarted place, fence the exact task generation and place, and keep the run
+// present when its named pull request row is gone.
+func TestTheLatestRunPullRequestReadsDistinguishNoRunFromNoPullRequest(t *testing.T) {
+	st := migratedStore(t)
+	records := NewStore()
+	ctx := t.Context()
+	inTx(t, st, func(tx pgx.Tx) {
+		issue := issueFixture(planIssue)
+		must(t, records.PutIssue(ctx, tx, issue))
+		task := runTask(t, tx, issue.Key, issue.Generation, "a")
+		branch, err := records.AssignTaskBranch(ctx, tx, task)
+		must(t, err)
+		place := TaskPlace{Kind: PlaceStep, Position: 1}
+		check := func(why string, tx pgx.Tx, task TaskID, place TaskPlace, wantRun bool, wantNumber int) {
+			t.Helper()
+			for _, read := range []struct {
+				name string
+				read func(context.Context, pgx.Tx, TaskID, TaskPlace) (*PullRequest, bool, error)
+			}{
+				{"whole", records.PullRequestOfLatestRun},
+				{"row", records.PullRequestRowOfLatestRun},
+				{"identity", func(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (*PullRequest, bool, error) {
+					named, ran, err := records.LatestRunPullRequest(ctx, tx, task, place)
+					if named == nil {
+						return nil, ran, err
+					}
+					return &PullRequest{Repo: named.Repo, Number: named.Number}, ran, err
+				}},
+			} {
+				pr, ran, err := read.read(ctx, tx, task, place)
+				if err != nil || ran != wantRun || (pr == nil) != (wantNumber == 0) ||
+					pr != nil && (pr.Number != wantNumber || !strings.EqualFold(pr.Repo, issue.Repo)) {
+					t.Fatalf("%s, %s read = %+v, ran %t, %v; want #%d, ran %t",
+						why, read.name, pr, ran, err, wantNumber, wantRun)
+				}
+			}
+		}
+		check("unstarted place reads nothing", nil, task, TaskPlace{}, false, 0)
+		check("before the first run", tx, task, place, false, 0)
+		start := runStart(place.StepPlace("a"), "legion-legion-legion-208-implementer", planGivenAt)
+		unnamed, err := records.StartRun(ctx, tx, task, place, start)
+		must(t, err)
+		check("open run naming none", tx, task, place, true, 0)
+		end(t, tx, unnamed.Ref)
+		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 41,
+			Branch: branch, Base: issue.DefaultBranch, State: PullRequestOpen, HeadSHA: "head-41", Failing: []string{}}))
+		check("ended unnamed run does not take a later row", tx, task, place, true, 0)
+		named, err := records.StartRun(ctx, tx, task, place, start)
+		must(t, err)
+		check("open named run", tx, task, place, true, 41)
+		end(t, tx, named.Ref)
+		check("ended named run", tx, task, place, true, 41)
+		check("another place has no run", tx, task, TaskPlace{Kind: PlaceStep, Position: 2}, false, 0)
+		earlier := runTask(t, tx, issue.Key, issue.Generation-1, "a")
+		check("another generation has no run", tx, earlier, place, false, 0)
+		_, err = tx.Exec(ctx, `delete from pull_requests where issue = $1 and number = 41`, issue.Key)
+		must(t, err)
+		// The identity is still stored on the run; only the row reads answer none.
+		for _, read := range []func(context.Context, pgx.Tx, TaskID, TaskPlace) (*PullRequest, bool, error){
+			records.PullRequestOfLatestRun, records.PullRequestRowOfLatestRun,
+		} {
+			if pr, ran, err := read(ctx, tx, task, place); err != nil || !ran || pr != nil {
+				t.Fatalf("the run whose pull request row is gone = %+v, ran %t, %v; want no row, ran true", pr, ran, err)
+			}
+		}
+		if kept, ran, err := records.LatestRunPullRequest(ctx, tx, task, place); err != nil || !ran || !kept.Names(issue.Repo, 41) {
+			t.Fatalf("the run whose pull request row is gone keeps %+v, ran %t, %v; want the identity of #41", kept, ran, err)
 		}
 	})
 }

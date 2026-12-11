@@ -307,7 +307,10 @@ func reviewerEntryRuns(t *testing.T, st *store.Store, keys ...string) map[string
 // after the way back and after the roll forward. The store is the release before
 // 20261207052831_step_runs's (legacyReviewBefore), which that migration converts: each issue gets
 // its plan of one task, default, and each reviewer's row the stamp of that task's reviewing step,
-// place 4. At the version before this one no reviewer's run of that step holds an entry
+// place 4. The fixture also takes 20261211171401_saved_start_pull out of order, since this
+// release's run readers and StartRun name its columns; it only adds columns with defaults, so the
+// rows read are the release's.
+// At the version before this one no reviewer's run of that step holds an entry
 // (reviewerEntryRuns) for LEGION-301 and LEGION-307, whose reviewer's places hold no run, nor for
 // LEGION-305, whose reviewer's place holds only the uncounted run of generation 1, to which the fill
 // gave entry 0; LEGION-303's recorded run holds its entry. This release's state serves the three
@@ -353,6 +356,7 @@ func TestTheLegacyReviewerRunsMigrationServesTheEarlierReviewDecision(t *testing
 		}
 	}
 	store.MigrateThrough(t, st, legacyReviewerRunsVersion-1)
+	store.ApplyVersion(t, st, store.SavedStartPullVersion)
 
 	keys := []string{"LEGION-301", "LEGION-303", "LEGION-305", "LEGION-307"}
 	const reviewer305 = "legion-legion-legion-305-reviewer"

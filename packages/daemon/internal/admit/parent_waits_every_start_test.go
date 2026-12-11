@@ -762,8 +762,13 @@ func pwPaths(t *testing.T) []pwPath {
 		paths = append(paths, pwPath{name: move.name, at: move.from,
 			seed: func(t *testing.T, pool *pgxpool.Pool) *Admission {
 				admission := pwAdmission(t, 2)
-				spSeedParent(t, pool, spParent, move.from, record.MainRule.PhaseKeepsSlot(move.from), nil)
+				// #42 is recorded once the parent is and before the seed at move.from starts any
+				// run of it, so each run names it from its start and keeps it once it ends, as a run
+				// that starts while the pull request is open does: a move back into the place of an
+				// ended run reads the pull request that run names.
+				spSeedParent(t, pool, spParent, phase.Admitted, false, nil)
 				pwPullRequest(t, pool, spParent, record.PullRequestOpen)
+				spSeedParent(t, pool, spParent, move.from, record.MainRule.PhaseKeepsSlot(move.from), nil)
 				if move.seed != nil {
 					move.seed(t, pool)
 				}

@@ -182,8 +182,9 @@ func TestTiedRunEntriesChooseTheLaterTaskAndPlace(t *testing.T) {
 }
 
 // phaseRowsStore is a Store whose Phases answers rows for every issue, whose EntryRuns answers runs
-// and whose MergePullRequestRow answers no pull request, so a reader of an issue's phases rows can
-// be handed several rows of one role in any order, with the runs whose starts raised its entries.
+// and whose MergePullRequestRow and MergeRunPullRequestRow answer no pull request, so a reader of an
+// issue's phases rows can be handed several rows of one role in any order, with the runs whose
+// starts raised its entries.
 // Every other method is the embedded store's, nil here: a reader that calls one fails the test.
 type phaseRowsStore struct {
 	Store
@@ -208,6 +209,10 @@ func (phaseRowsStore) TaskPullRequestRows(context.Context, pgx.Tx, string) ([]Pu
 }
 
 func (phaseRowsStore) MergePullRequestRow(context.Context, pgx.Tx, string) (*PullRequest, error) {
+	return nil, nil
+}
+
+func (phaseRowsStore) MergeRunPullRequestRow(context.Context, pgx.Tx, string) (*PullRequest, error) {
 	return nil, nil
 }
 

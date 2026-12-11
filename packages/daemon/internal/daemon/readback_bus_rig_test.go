@@ -200,13 +200,14 @@ func (r *busRig) rootAt(key string, at phase.Phase) record.Issue {
 		Title: key, Phase: at, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A1", LastDispatchSeq: 1, HandedOver: true}
 }
 
-// seedRoot records issue, with gates, in a tree whose lifecycle the workflow holds, and shows it
-// on the board at its status.
+// seedRoot records issue standing at its phase (seedIssueAt, which writes the copy of that phase
+// with its wait on a person in one statement, as issues_awaiting_shape holds them), with gates, in
+// a tree whose lifecycle the workflow holds, and shows it on the board at its status.
 func (r *busRig) seedRoot(issue record.Issue, gates ...record.DesignGate) {
 	r.t.Helper()
 	r.board.show(issue.Key, issue.Status)
 	r.seed("the root "+issue.Key, func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.PutIssue(ctx, tx, issue); err != nil {
+		if _, err := seedIssueAt(ctx, tx, r.records, issue, issue.Phase); err != nil {
 			return err
 		}
 		for _, gate := range gates {
