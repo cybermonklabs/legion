@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/nuljson"
 )
 
 // PostgreSQL's text and jsonb cannot hold U+0000, nor its text a byte sequence that is not UTF-8,
@@ -48,10 +49,10 @@ func unstorableText(field, value string) *apiError {
 
 // unstorableJSON refuses the first string of the JSON value data opens with - a member name or a
 // value, in the order data writes them - that holds U+0000, naming it as the caller wrote it under
-// prefix (text.NulInJSON, the one walk of a value's strings, which reads every copy of a repeated
+// prefix (nuljson.NulInJSON, the one walk of a value's strings, which reads every copy of a repeated
 // member and stops where data stops being JSON, which the route's own decoder refuses).
 func unstorableJSON(prefix string, data []byte) *apiError {
-	place, value, found := text.NulInJSON(prefix, data)
+	place, value, found := nuljson.NulInJSON(prefix, data)
 	if !found {
 		return nil
 	}
@@ -63,7 +64,7 @@ func unstorableJSON(prefix string, data []byte) *apiError {
 func unstorableForm(values map[string][]string) *apiError {
 	for _, name := range slices.Sorted(maps.Keys(values)) {
 		for _, value := range values[name] {
-			if refusal := unstorableText(text.NulEscaped(name), value); refusal != nil {
+			if refusal := unstorableText(nuljson.NulEscaped(name), value); refusal != nil {
 				return refusal
 			}
 		}
@@ -107,7 +108,7 @@ func unstorableQuery(raw string) *apiError {
 	}
 	query, _ := url.ParseQuery(raw)
 	for _, name := range slices.Sorted(maps.Keys(query)) {
-		field := "query parameter " + text.NulEscaped(name)
+		field := "query parameter " + nuljson.NulEscaped(name)
 		if refusal := unstorableText(field, name); refusal != nil {
 			return refusal
 		}
