@@ -65,7 +65,7 @@ func (b *dispatchBuild) newAurora() (databaseServer, error) {
 				return core.Object{{Key: "Sid", Value: sid}, {Key: "Effect", Value: "Allow"}, {Key: "Principal", Value: principal},
 					{Key: "Action", Value: actions}, {Key: "Resource", Value: "*"}, {Key: "Condition", Value: condition}}
 			}
-			rds := id.rdsRotation()
+			rotation := id.rdsRotation()
 			grants := []core.Object{
 				grant("BootstrapDecryptViaSecretsManager", core.Object{{Key: "AWS", Value: "arn:aws:iam::" + id.account + ":root"}}, []string{"kms:Decrypt", "kms:DescribeKey"},
 					append(core.Object{{Key: "StringEquals", Value: via}}, arnCondition("ArnLike", readers(id))...)),
@@ -75,9 +75,9 @@ func (b *dispatchBuild) newAurora() (databaseServer, error) {
 				grant("RdsManagedSecretRotation", everyone(), []string{"kms:Decrypt", "kms:GenerateDataKey*"},
 					append(core.Object{{Key: "StringEquals", Value: via}, {Key: "StringLike", Value: core.Object{
 						{Key: "kms:EncryptionContext:SecretARN", Value: "arn:aws:secretsmanager:" + id.region + ":" + id.account + ":secret:rds!cluster-*"},
-					}}}, arnCondition("ArnLike", rds)...)),
+					}}}, arnCondition("ArnLike", rotation)...)),
 			}
-			return keyPolicy(id, s.base+"-database-master-key-policy", grants, append(readers(id), rds...), nil, "")
+			return keyPolicy(id, s.base+"-database-master-key-policy", grants, append(readers(id), rotation...), nil, "")
 		}).(pulumi.StringOutput)
 		window := 30
 		if s.disposable {

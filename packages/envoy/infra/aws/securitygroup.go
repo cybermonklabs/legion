@@ -77,10 +77,19 @@ func validateTaskIngress(subnets int, group pulumi.StringInput, clients []TaskCl
 	return nil
 }
 
+// taskIngress is what newTaskSecurityGroup admits on each of ports: vpcCidr unless nil, each CIDR
+// block and each client's group.
+type taskIngress struct {
+	ports      []int
+	vpcCidr    pulumi.StringInput
+	cidrBlocks []string
+	clients    []TaskClientArgs
+}
+
 // newTaskSecurityGroup registers separate ingress rules and an egress rule. The provider removes
 // the group's default egress, so tasks wait for the rules before starting.
-func newTaskSecurityGroup(ctx *pulumi.Context, name, description string, vpcId pulumi.StringInput, ports []int,
-	vpcCidr pulumi.StringInput, blocks []string, clients []TaskClientArgs, tags pulumi.StringMap, child []pulumi.ResourceOption,
+func newTaskSecurityGroup(ctx *pulumi.Context, name, description string, vpcId pulumi.StringInput, ingress taskIngress,
+	tags pulumi.StringMap, child []pulumi.ResourceOption,
 ) (pulumi.StringOutput, []pulumi.Resource, error) {
 	group, err := ec2.NewSecurityGroup(ctx, name+"-sg", &ec2.SecurityGroupArgs{
 		VpcId: vpcId, Description: pulumi.String(description), Tags: tags,
@@ -88,31 +97,31 @@ func newTaskSecurityGroup(ctx *pulumi.Context, name, description string, vpcId p
 	if err != nil {
 		return pulumi.StringOutput{}, nil, err
 	}
-	rules := make([]pulumi.Resource, 0, len(ports)*(len(clients)+len(blocks)+1)+1)
-	for _, port := range ports {
+	rules := make([]pulumi.Resource, 0, len(ingress.ports)*(len(ingress.clients)+len(ingress.cidrBlocks)+1)+1)
+	for _, port := range ingress.ports {
 		add := func(suffix string, cidrs pulumi.StringArray, source pulumi.StringInput) error {
-			ingress, err := ec2.NewSecurityGroupRule(ctx, name+"-sg-ingress-"+suffix, &ec2.SecurityGroupRuleArgs{
+			rule, err := ec2.NewSecurityGroupRule(ctx, name+"-sg-ingress-"+suffix, &ec2.SecurityGroupRuleArgs{
 				Type: pulumi.String("ingress"), SecurityGroupId: group.ID(), Protocol: pulumi.String("tcp"),
 				FromPort: pulumi.Int(port), ToPort: pulumi.Int(port), CidrBlocks: cidrs,
 				SourceSecurityGroupId: source,
 			}, child...)
 			if err == nil {
-				rules = append(rules, ingress)
+				rules = append(rules, rule)
 			}
 			return err
 		}
-		if vpcCidr != nil {
-			if err := add(strconv.Itoa(port), pulumi.StringArray{vpcCidr}, nil); err != nil {
+		if ingress.vpcCidr != nil {
+			if err := add(strconv.Itoa(port), pulumi.StringArray{ingress.vpcCidr}, nil); err != nil {
 				return pulumi.StringOutput{}, nil, err
 			}
 		}
-		for _, block := range blocks {
+		for _, block := range ingress.cidrBlocks {
 			suffix := "cidr-" + cidrRuleName.Replace(block)
 			if err := add(suffix, pulumi.StringArray{pulumi.String(block)}, nil); err != nil {
 				return pulumi.StringOutput{}, nil, err
 			}
 		}
-		for _, client := range clients {
+		for _, client := range ingress.clients {
 			if err := add("client-"+client.Key, nil, client.SecurityGroupId); err != nil {
 				return pulumi.StringOutput{}, nil, err
 			}

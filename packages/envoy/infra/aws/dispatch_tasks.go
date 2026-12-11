@@ -2,6 +2,7 @@ package aws
 
 import (
 	"cmp"
+	"path"
 
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/cloudwatch"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ecs"
@@ -46,7 +47,7 @@ func databaseURLSecret(credentials string) []core.Object {
 }
 
 // databaseClientScript installs the endpoint's RDS roots for the plain postgres images.
-func (b *dispatchBuild) databaseClientScript(host, script string) (string, error) {
+func databaseClientScript(host, script string) (string, error) {
 	region := rdsHostRegion(host)
 	if region == "" {
 		return script, nil
@@ -55,10 +56,9 @@ func (b *dispatchBuild) databaseClientScript(host, script string) (string, error
 	if err != nil {
 		return "", err
 	}
-	return "mkdir -p /etc/ssl/rds\ncat > /etc/ssl/rds/global-bundle.pem <<'PEM'\n" + bundle + "\nPEM\n" + script, nil
+	return "mkdir -p " + path.Dir(brokerRDSCABundle) + "\ncat > " + brokerRDSCABundle + " <<'PEM'\n" + bundle + "\nPEM\n" + script, nil
 }
 
-// databaseScriptHost is unneeded when the operator disables verification.
 func (b *dispatchBuild) databaseScriptHost() pulumi.StringInput {
 	if b.args.DatabaseTls == "require" {
 		return pulumi.String("")
@@ -109,7 +109,7 @@ func (b *dispatchBuild) newRestore() error {
 	}
 	container := b.s.logical("restore")
 	definitions := pulumi.All(logs.Name, b.credentials.Arn, b.region, b.databaseScriptHost()).ApplyT(func(v []any) (string, error) {
-		script, err := b.databaseClientScript(v[3].(string), restoreScript)
+		script, err := databaseClientScript(v[3].(string), restoreScript)
 		if err != nil {
 			return "", err
 		}
@@ -288,7 +288,7 @@ func (b *dispatchBuild) newBackup() error {
 	environmentName := s.environment(b.args)
 	definitions := pulumi.All(logs.Name, b.credentials.Arn, b.backupBucket.Bucket, b.region, b.databaseScriptHost()).ApplyT(func(v []any) (string, error) {
 		group, region := v[0].(string), v[3].(string)
-		script, err := b.databaseClientScript(v[4].(string), backupDumpScript)
+		script, err := databaseClientScript(v[4].(string), backupDumpScript)
 		if err != nil {
 			return "", err
 		}

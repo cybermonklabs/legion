@@ -205,8 +205,9 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 		if network.made != nil || args.IngressFromVpcCidr {
 			vpcCidr = network.cidrOf(ctx, invoke)
 		}
-		taskGroup, groupRules, err = newTaskSecurityGroup(ctx, name, "The NATS task of "+name, network.vpcId,
-			[]int{rendering.NatsClientPort}, vpcCidr, args.IngressCidrBlocks, args.Clients, tags(name), child)
+		taskGroup, groupRules, err = newTaskSecurityGroup(ctx, name, "The NATS task of "+name, network.vpcId, taskIngress{
+			ports: []int{rendering.NatsClientPort}, vpcCidr: vpcCidr, cidrBlocks: args.IngressCidrBlocks, clients: args.Clients,
+		}, tags(name), child)
 		if err != nil {
 			return nil, err
 		}
@@ -247,7 +248,6 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 		return nil, err
 	}
 
-	// The execution role pulls images and reads secrets; the task role writes the file systems.
 	var roleWaits []pulumi.Resource
 	var executionRole pulumi.StringOutput
 	if args.ExecutionRoleArn != nil {

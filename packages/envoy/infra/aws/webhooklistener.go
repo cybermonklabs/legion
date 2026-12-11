@@ -191,8 +191,9 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 		if network.made != nil || args.IngressFromVpcCidr {
 			vpcCidr = network.cidrOf(ctx, invoke)
 		}
-		taskGroup, groupRules, err = newTaskSecurityGroup(ctx, name, "The listener task of "+name, network.vpcId,
-			[]int{rendering.ListenerPort}, vpcCidr, args.IngressCidrBlocks, args.Clients, tags, child)
+		taskGroup, groupRules, err = newTaskSecurityGroup(ctx, name, "The listener task of "+name, network.vpcId, taskIngress{
+			ports: []int{rendering.ListenerPort}, vpcCidr: vpcCidr, cidrBlocks: args.IngressCidrBlocks, clients: args.Clients,
+		}, tags, child)
 		if err != nil {
 			return nil, err
 		}
@@ -286,7 +287,6 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 		}
 	}
 
-	// The task role the component makes opens ECS Exec channels when requested.
 	var taskRole pulumi.StringOutput
 	if args.TaskRoleArn != nil {
 		taskRole = args.TaskRoleArn.ToStringOutput()

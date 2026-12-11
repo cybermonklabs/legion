@@ -42,7 +42,6 @@ const (
 // ecsTasksTrust is the trust policy of every role a component makes.
 const ecsTasksTrust = `{"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ecs-tasks.amazonaws.com"}, "Action": "sts:AssumeRole"}]}`
 
-// ecsExecPolicy is the task-role policy that opens ECS Exec channels when enabled.
 const ecsExecPolicy = `{"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": ["ssmmessages:CreateControlChannel", "ssmmessages:CreateDataChannel", "ssmmessages:OpenControlChannel", "ssmmessages:OpenDataChannel"], "Resource": "*"}]}`
 
 // minimalNatsArgs are the inputs aws:NatsService requires and nothing else.

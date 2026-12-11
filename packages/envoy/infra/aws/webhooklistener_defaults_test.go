@@ -143,7 +143,6 @@ func TestWebhookListenerRefusesASecurityGroupWithoutItsSubnets(t *testing.T) {
 	require.ErrorContains(t, err, "subnetIds names no subnet")
 }
 
-// With ingressFromVpcCidr, subnetIds alone locates the VPC and its CIDR through the provider.
 func TestWebhookListenerReadsTheVpcOfItsSubnets(t *testing.T) {
 	args := exampleListenerArgs()
 	args.SecurityGroupId = nil

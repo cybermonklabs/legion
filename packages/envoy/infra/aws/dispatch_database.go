@@ -160,7 +160,7 @@ func (b *dispatchBuild) newBootstrap() error {
 		host, pw := v[0].(string), v[1].(string)
 		tls := "sslmode=require"
 		if b.args.DatabaseTls != "require" && rdsHostRegion(host) != "" {
-			tls = "sslmode=verify-full&sslrootcert=/etc/ssl/rds/global-bundle.pem"
+			tls = "sslmode=verify-full&sslrootcert=" + brokerRDSCABundle
 		}
 		return core.PyJSON(core.Object{
 			{Key: "username", Value: s.databaseUser},
