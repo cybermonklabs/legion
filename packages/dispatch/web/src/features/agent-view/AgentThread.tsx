@@ -894,6 +894,7 @@ export function AgentThread({
   // Send and names why instead. A turn still streaming does not refuse: the session
   // decides what a message does mid-turn by its delivery mode, as at its terminal.
   const boxEmpty = useAuiState((state) => state.composer.isEmpty);
+  const boxTextEmpty = useAuiState((state) => state.composer.text === "");
   const refusal = boxEmpty && !held ? "Type a message first." : null;
   // The line under the box reads nothing until a person presses Send and the press is refused
   // (INFRA-812, R6): an empty box is where this view rests, and a reason printed there before
@@ -1116,6 +1117,8 @@ export function AgentThread({
               // The one handle a browser row reaches this box by, since its accessible name is
               // the placeholder, which says what the session is doing (`DISPATCH_WRITING_BOXES`).
               data-agent-message=""
+              // A wrapped placeholder must not resize the empty box and move the transcript.
+              maxRows={boxTextEmpty ? 1 : undefined}
               onBlur={() => setTyping(false)}
               onFocus={() => setTyping(true)}
               onKeyDownCapture={(event) => {
