@@ -1,9 +1,10 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { scrollToNearest } from "../../components/focus-place";
+import { focusLost, scrollToNearest } from "../../components/focus-place";
 import type { LandingTarget } from "../../components/SelectionBar";
 import { useAddressNavigate, useHistoryEntry } from "../../lib/page-address";
 import { placeInView } from "../doc/readers-place";
+import { takesText } from "../shell/keymap";
 import { focusOnDocument } from "../shell/roving";
 import { answerDraft } from "./answer-drafts";
 import { type InboxEntryState, inboxEntryState } from "./entry-state";
@@ -83,6 +84,19 @@ function itemAfter(drawn: readonly PlacedRow[], acted: ReadonlySet<string>): str
     }
   }
   return undefined;
+}
+
+/** WebKit reveals a collapsed caret a removed reading view strands in the list. With the focus
+ *  lost, a collapsed caret outside an editable host draws nothing, so dropping it changes
+ *  nothing the reader sees. The withdrawal's layout effect runs after the view's DOM leaves. */
+function dropStrandedCaret(): void {
+  if (!focusLost()) return;
+  const selection = window.getSelection();
+  if (selection === null || selection.rangeCount === 0 || !selection.isCollapsed) return;
+  const node = selection.getRangeAt(0).startContainer;
+  const element = node instanceof Element ? node : node.parentElement;
+  if (element !== null && takesText(element)) return;
+  selection.removeAllRanges();
 }
 
 export interface PaneSelectionOptions {
@@ -303,9 +317,6 @@ export function usePaneSelection({
    *  names the row the reader closed: read as a new address, it would select that row again. */
   const leaving = useRef<string | undefined>(undefined);
   const listAnswered = useRef(false);
-  /** Below the column's width, the row that now stands where the row the reading view showed
-   *  stood, when that row left the list on its own: the list comes back with the focus there. */
-  const returnTo = useRef<string | undefined>(undefined);
 
   const select = (id: string | undefined, mode: SelectMode = "replace"): void => {
     revealNext.current = true;
@@ -791,7 +802,10 @@ export function usePaneSelection({
     // unless it is keeping a question for an unsent answer.
     if (listedRows.current.length === 0) {
       if (listAnswered.current && paneSubject.current?.kept !== true) {
-        if (selectedId !== undefined && !leftByReader(selectedId)) onOpenRowLeft(selectedId);
+        if (selectedId !== undefined && !leftByReader(selectedId)) {
+          dropStrandedCaret();
+          onOpenRowLeft(selectedId);
+        }
         leaveView();
       }
       return;
@@ -811,15 +825,15 @@ export function usePaneSelection({
         return;
       }
     }
-    const next = handedTo() ?? nextAfterSelected();
     // The list is hidden behind the view, so a row that left on its own is not swapped for one
     // the reader never opened: the list comes back at that place, and says the row left.
     if (selectedId !== undefined && !leftByReader(selectedId)) {
-      returnTo.current = shown(visible, next) ? next : undefined;
+      dropStrandedCaret();
       onOpenRowLeft(selectedId);
       leaveView();
       return;
     }
+    const next = handedTo() ?? nextAfterSelected();
     if (shown(visible, next)) {
       select(next);
       return;
@@ -897,7 +911,9 @@ export function usePaneSelection({
   // drawn for is remembered: the column's own row, dropped as the window narrows, never had
   // one, so the focus stays where the reader has it - in the search box, say. A row a press of
   // the bar took out of the view is that press's to hand on (`landHandOff`): the list comes
-  // back with the focus where the bar's landing sends it, not on the row that is leaving.
+  // back with the focus where the bar's landing sends it, not on the row that is leaving. A row
+  // that left the list on its own has no element to take the focus, so nothing moves it or
+  // scrolls (`components/focus-place.ts`'s doc has the rule).
   // Otherwise `placeInView` records the centering scroll as the page's own.
   const lastSelected = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
@@ -906,20 +922,17 @@ export function usePaneSelection({
     if (!pane || columns || left === undefined || selectedId !== undefined) {
       return;
     }
-    const back = returnTo.current;
-    returnTo.current = undefined;
     if (focusTo.current?.acted.has(left) === true) return;
     // A recorded answer can close the reading view before its row leaves the list. Only
     // the Inbox's write hand-off places focus then; this return would focus the stale row.
     if (answerRecorded(left)) return;
-    const focusReturningRow = (id: string): boolean => {
-      const row = rowElement(id);
-      if (row === null) return focusUndrawnRow(id);
-      row.focus({ preventScroll: true });
-      placeInView(row, { block: "center" });
-      return true;
-    };
-    if (!focusReturningRow(left) && back !== undefined) focusReturningRow(back);
+    const row = rowElement(left);
+    if (row === null) {
+      focusUndrawnRow(left);
+      return;
+    }
+    row.focus({ preventScroll: true });
+    placeInView(row, { block: "center" });
   });
 
   // A landed hand-off's watch on the reader's next press goes with the list.

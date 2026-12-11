@@ -2233,15 +2233,14 @@ test.each([
  *  (`two rows`). */
 type OwnSendSize = "one row" | "two rows";
 
-/** An own Send on row X, alone in the list or beside the other row Y (`size`), its write held
- *  until `land`: an own Answer on the ask X, or an own Reply on X, the thread of an answered ask.
- *  `layout` is where it is sent from: the reading column beside the list from 1280 px (`column`),
- *  or the reading view a pick of X opens in the list's place below that width (`view`). The case
- *  puts up its own `getInbox` and `listMyReplies` from what Dispatch lists at first (`asks`,
- *  `threads`) before `render`, which draws the Inbox, inside the page's `main` where `main` says
- *  (`renderInbox`); `withoutX` is what Dispatch lists once X has left. `pickAndSend` waits for the
- *  rows in the list, picks X and sends from its column or view, and answers the rows listed before
- *  that pick. `restore` unmounts the Inbox first. */
+/** An own Answer on the ask X, or an own Reply on X, the thread of an answered ask, alone in the
+ *  list or beside the other row Y (`size`), sent from X's reading column beside the list from
+ *  1280 px (`column`) or from the reading view below that width (`view`), its write held until
+ *  `land` answers it or `refuse` refuses it. The case puts up its own `getInbox` and
+ *  `listMyReplies` from what Dispatch lists at first (`asks`, `threads`; `withoutX` once X has
+ *  left) before `render` draws the Inbox, inside the page's `main` where `main` says
+ *  (`renderInbox`); `pickAndSend` waits for the rows, picks X, sends and answers the rows listed
+ *  before that pick, and `restore` unmounts the Inbox first. */
 function heldOwnSend(
   send: "Answer" | "Reply",
   layout: "column" | "view" = "column",
@@ -2313,6 +2312,16 @@ function heldOwnSend(
         await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
       }
       return listed;
+    },
+    refuse: async () => {
+      const refusal = new ApiError(400, { error: "Dispatch refused this send." });
+      if (send === "Answer") {
+        answer.reject(refusal);
+        await answer.promise.catch(() => undefined);
+      } else {
+        reply.reject(refusal);
+        await reply.promise.catch(() => undefined);
+      }
     },
     render: ({ main = false }: { main?: boolean } = {}) => {
       const rendered = renderInbox("/", { main });
@@ -2398,8 +2407,13 @@ type OwnSendStep =
   | "answer"
   | "read-back dropping X";
 
+/** A step after an own Send that no table's order takes, only rows of their own: the write's
+ *  refusal before it answers (`refuse`), `j` with the focus in the column, which steps it on to Y,
+ *  and a live read that leaves Y out, another session having withdrawn it (`Y withdrawn`). */
+type OwnSendRowStep = "refuse" | "j" | "Y withdrawn";
+
 /** Whether `step` brings a read that leaves X out. */
-function readDropsX(step: OwnSendStep): boolean {
+function readDropsX(step: OwnSendStep | OwnSendRowStep): boolean {
   return step === "read" || step === "land dropping X" || step === "read-back dropping X";
 }
 
@@ -2693,35 +2707,35 @@ async function pressOverList(queryClient: QueryClient): Promise<() => Promise<vo
 }
 
 /** Whether the loss at step `at` of `order` is the reader's (`focusEmptyList`): the own Send's
- *  record stays armed from the press until the first read after its write is adopted, so the loss
- *  at every step is the reader's but at a live read once the write has answered with the server
- *  dropping nothing (`land`): that answer's read-back, adopted by then, was the first read after
- *  the write, and nothing of the reader's is armed at the live read. */
-function readerLoss(order: readonly OwnSendStep[], at: number): boolean {
-  return order[at] !== "read" || !order.slice(0, at).includes("land");
+ *  record stays armed from the press until the first read after its write is adopted or the write
+ *  is refused, so every loss is theirs but one at a live read once the write has answered with the
+ *  server dropping nothing (`land`), at the refusal, and at another session's withdrawal of Y
+ *  (`components/focus-place.ts`'s doc has the rule). */
+function readerLoss(order: readonly (OwnSendStep | OwnSendRowStep)[], at: number): boolean {
+  const step = order[at];
+  if (step === "refuse" || step === "Y withdrawn") return false;
+  return step !== "read" || !order.slice(0, at).includes("land");
 }
 
 /** Runs `order` after an own `send` from X's reading column or view (`heldOwnSend` in `layout`,
- *  with the list of `size`, drawn inside the page's `main` as the app draws it), with each read
- *  adopted at once, later or after a press (`OwnSendTiming`), and holds the page after every step
- *  to the rules: the list holds X exactly where `expected` says (`ownSendListing`), and each press
- *  goes down where it says (`OwnSendAfter.press`); the focus is somewhere other than the body.
- *  Where X is the only row, the list holds no row once X has left, and the step that takes X's
- *  column or view away too leaves no row and no column or view stop: from then on the focus is on
- *  the list's own stop where that loss was the reader's (`readerLoss`), else on the body, and that
- *  step moves no focus and scrolls nothing. The reader's own press between the rows comes before
- *  both: from that press until a step of theirs moves the focus again, a pick or a way back to
- *  X's row, the focus is where the press put it (`pressOverList`, `OwnSendAfter.atPress`), and
- *  nothing moves it or scrolls. Where the rules allow either (`"either"`), the page takes one of
- *  two outcomes, and any other fails: X stays listed with the focus on its row, or X leaves at
- *  that step with no column or view stop left, a loss none of the reader's, so the focus is on the
- *  body, and nothing moved it or scrolled. */
+ *  with the list of `size`, inside the page's `main`), each read adopted as `timing` says
+ *  (`OwnSendTiming`), and holds the page after every step to the rules: the list holds X where
+ *  `expected` says, each press goes down where it says (`OwnSendAfter.press`), and the focus is off
+ *  the body, but where the reader's own press between the rows put it, from that press until a step
+ *  of theirs moves it (`pressOverList`, `OwnSendAfter.atPress`), and on the body, nothing moved or
+ *  scrolled at that step, from a loss none of the reader's (`readerLoss`). A loss is the step that
+ *  leaves X, the only row, no row and no column or view stop, after which a loss of the reader's
+ *  has the focus on the list's own stop, or, beside Y, the step that last took the row the column
+ *  or view showed away from the focus in it (`paneLostAt`); where the rules allow either outcome
+ *  (`"either"`), X stays listed with the focus on its row, or X leaves at that step with no column
+ *  or view stop left, a loss none of the reader's (`components/focus-place.ts`'s doc has the
+ *  rule). */
 async function ownSendThrough(
   layout: "column" | "view",
   size: OwnSendSize,
   send: "Answer" | "Reply",
   timing: OwnSendTiming,
-  order: readonly OwnSendStep[],
+  order: readonly (OwnSendStep | OwnSendRowStep)[],
   expected: readonly OwnSendAfter[]
 ): Promise<void> {
   const own = heldOwnSend(send, layout, size);
@@ -2743,6 +2757,12 @@ async function ownSendThrough(
   });
   const queryClient = own.render({ main: true });
   const moves = watchMoves();
+  /** The row the reading column or view shows, as the page's address names it (`item`), or
+   *  undefined where neither is drawn. */
+  const paneShows = (): string | undefined =>
+    screen.queryByTestId("inbox-pane") === null
+      ? undefined
+      : (new URLSearchParams(address().split("?")[1]).get("item") ?? undefined);
   try {
     await own.pickAndSend();
     expect(screen.getByTestId("inbox-pane").contains(document.activeElement)).toBe(true);
@@ -2751,6 +2771,11 @@ async function ownSendThrough(
     let lostAt: number | undefined;
     /** Where the reader's last press between the rows put the focus (`pressOverList`). */
     let pressSpot: Element | null = null;
+    /** Beside Y, the step that last took away, from the focus in the column or reading view, the
+     *  row it showed as the step began (`paneShows`): X's, or Y's once `j` has stepped the column
+     *  on to it. A pick, Escape or Back puts the focus on a row itself and takes none; a pick of Y
+     *  clears it. */
+    let paneLostAt: number | undefined;
     for (const [at, step] of order.entries()) {
       const after = order.slice(0, at + 1).join(", ");
       const back = expected[at]?.back;
@@ -2763,6 +2788,10 @@ async function ownSendThrough(
         scrolled: moves.scrolled.length,
         scrollY: window.scrollY,
       };
+      /** Whether the focus is in the column or reading view as the step starts, whichever row it
+       *  shows, and the row it shows then. */
+      const inPane = screen.queryByTestId("inbox-pane")?.contains(document.activeElement) === true;
+      const shownBefore = paneShows();
       if (step === "pick Y") {
         await user.click(shortRow("ask-b"));
         await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
@@ -2794,12 +2823,20 @@ async function ownSendThrough(
             selected: selectedIds(),
           }).toEqual({ after, focusMoved: false, ...before });
         }
+      } else if (step === "refuse") {
+        await act(own.refuse);
+      } else if (step === "j") {
+        await user.keyboard("j");
+        await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
       } else {
         // The server leaves X out from a live read on, and from the answer of a write it
-        // dismissed X at: the reads after it read it so.
+        // dismissed X at: the reads after it read it so. Another session's withdrawal of Y leaves
+        // Y out of the reads from then on.
         if (readDropsX(step)) {
           served = own.withoutX;
           threadRows = [];
+        } else if (step === "Y withdrawn") {
+          served = served.filter((row) => row.id !== own.next.id);
         }
         // A read adopted later: the pointer travels over the list from before the read answers
         // until it has settled, and then leaves the list. A read adopted after a press: the
@@ -2825,7 +2862,7 @@ async function ownSendThrough(
             if (step === "answer") readBack = Promise.withResolvers<void>();
             const reads = getInbox.mock.calls.length;
             await act(async () => {
-              if (step === "read") await queryClient.invalidateQueries();
+              if (step === "read" || step === "Y withdrawn") await queryClient.invalidateQueries();
               else await own.land();
             });
             await waitFor(() => expect(getInbox.mock.calls.length).toBeGreaterThan(reads));
@@ -2846,13 +2883,24 @@ async function ownSendThrough(
       if (alone && lostAt === undefined && screen.queryByTestId("inbox-pane") === null) {
         lostAt = at;
       }
-      const byReader = lostAt === undefined || readerLoss(order, lostAt);
+      if (step === "pick Y") paneLostAt = undefined;
+      else if (
+        size === "two rows" &&
+        inPane &&
+        !["pick X", "Escape", "Back"].includes(step) &&
+        paneShows() !== shownBefore
+      ) {
+        paneLostAt = at;
+      }
+      const byReader =
+        (lostAt === undefined || readerLoss(order, lostAt)) &&
+        (paneLostAt === undefined || readerLoss(order, paneLostAt));
       const atPress = expected[at]?.atPress === true;
       // The focus is where the reader's own press between the rows put it, from that press until
       // they move it, else on the body from a loss none of the reader's on, and in either nothing
       // moves it or scrolls.
       const onBody = !atPress && !byReader;
-      const quiet = atPress || (lostAt === at && !byReader);
+      const quiet = atPress || ((lostAt === at || paneLostAt === at) && !byReader);
       expect({
         after,
         focusLost: focusLost(),
@@ -2902,10 +2950,11 @@ async function ownSendThrough(
 // held, each order of the reader's steps (`OwnSendStep`), with X the only row or beside Y, with
 // each read adopted at once, later or after a press (`OwnSendTiming`), leaves the focus where the
 // rules say after every step, and the list holds X exactly where the rules say
-// (`ownSendListing`): off the body, but with X the only row, once X and its column have gone, on
-// the list's own stop where the reader caused that loss, else on the body (`readerLoss`), and
-// where the reader's own press between the rows put it (`pressOverList`), from that press until a
-// step of theirs moves it.
+// (`ownSendListing`): off the body, but once X and its column have gone, with X the only row on
+// the list's own stop where the reader caused that loss, else on the body (`readerLoss`), and beside
+// Y on Y's column where the reader caused that loss, else on the body until a pick of Y, and where
+// the reader's own press between the rows put it (`pressOverList`), from that press until a step of
+// theirs moves it.
 test.each(ownSendOrders)(
   "an own %s from the reading column with %s listed, its reads adopted %s, places the focus and lists its row by the rules through %s",
   async (send, size, timing, _title, order, expected) => {
@@ -2923,6 +2972,56 @@ test.each(viewOwnSendOrders)(
     await ownSendThrough("view", size, send, timing, order, expected);
   }
 );
+
+// An own Answer, or an own Reply on an ask's thread, from X's column, X the only row or beside Y:
+// the reader back on X's row, a live read takes that row while the write is out and the column's
+// stop takes the focus, then the write is refused and X's column goes, a loss none of the
+// reader's, so the focus stays on the body and nothing scrolls (`components/focus-place.ts`'s doc
+// has the rule).
+test.each(
+  (["Answer", "Reply"] as const).flatMap((send) =>
+    OWN_SEND_SIZES.map((size) => [send, size] as const)
+  )
+)(
+  "an own %s from the reading column with %s listed, refused after a live read took its row from the reader's focus, leaves the focus on the body as its column goes",
+  async (send, size) => {
+    await ownSendThrough(
+      "column",
+      size,
+      send,
+      "at once",
+      ["pick X", "read", "refuse"],
+      [
+        { atPress: false, back: "taken", listed: true },
+        { atPress: false, listed: false },
+        { atPress: false, listed: false },
+      ]
+    );
+  }
+);
+
+// An own Answer beside Y, its row taken from the reader's focus by a live read while the write is
+// out, then its answer, whose read-back is held, `j` from the column's stop, which steps the column
+// on to Y, and another session's withdrawal of Y, which takes the column away: a loss none of the
+// reader's, so the focus stays on the body and nothing scrolls (`components/focus-place.ts`'s doc
+// has the rule).
+test("an own Answer from the reading column, its row taken from the reader's focus, then j to the other row, which another session withdraws, leaves the focus on the body", async () => {
+  await ownSendThrough(
+    "column",
+    "two rows",
+    "Answer",
+    "at once",
+    ["pick X", "read", "answer", "j", "read-back dropping X", "Y withdrawn"],
+    [
+      { atPress: false, back: "taken", listed: true },
+      { atPress: false, listed: false },
+      { atPress: false, listed: false },
+      { atPress: false, listed: false },
+      { atPress: false, listed: false },
+      { atPress: false, listed: false },
+    ]
+  );
+});
 
 // Below 1280 px, the reader sends an own Answer from X's reading view and goes Back to the Inbox
 // list, whose return puts the focus on X's row. The read the write's answer brings takes X away
@@ -9911,6 +10010,121 @@ test("in the reading column, a question withdrawn under the reader's focus hands
   }
 });
 
+// The same withdrawal under a focus in a form the reader has typed nothing into: nothing keeps the
+// question, so its row leaves the column as it leaves the list. The selection empties for a commit
+// as the row leaves (`Inbox.tsx`'s `page`), so the column, its stop with it, goes before the next
+// question's column is drawn: the form's hand-off finds its stop out of the page
+// (`useAnswerFormFocus`'s `handOffFocus`), and the focus stays on the page's body, nothing
+// scrolled, while the column shows the next question.
+test("in the reading column, a question withdrawn under the reader's focus while the column moves on to the next question leaves the focus on the body", async () => {
+  const narrow = widenToReadingPane();
+  const first = inboxIssue("ask-a", "CORE-1", "Which approach?");
+  const second = inboxIssue("ask-b", "CORE-2", "Which format?");
+  let served = [first, second];
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const getAsk = mockAskReads([first, second]);
+  const getIssue = mockIssueReads();
+  const scrolls: WatchedScroll[] = [];
+  const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <KeymapProvider>
+          <main>
+            <Inbox />
+          </main>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    expect(selectedIds()).toEqual(["ask-a"]);
+    const draft = within(pane).getByLabelText("Your answer");
+    expect((draft as HTMLTextAreaElement).value).toBe("");
+    act(() => draft.focus());
+    await afterFrameAndTasks();
+    expect(draft).toHaveFocus();
+    scrolls.length = 0;
+    // The column's own stop as the form takes the focus.
+    const stop = within(pane).getByTestId("inbox-pane-scroller");
+
+    served = [second];
+    await act(async () => {
+      queryClient.setQueryData<AskRead>(["ask-thread", "ask-a"], retracted(first));
+      await queryClient.refetchQueries({ queryKey: ["inbox"] });
+    });
+    expect(rowIds()).toEqual(["ask-b"]);
+    await waitFor(() =>
+      expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-b")).toBeTruthy()
+    );
+    expect(draft).not.toBeInTheDocument();
+    expect(stop.isConnected).toBe(false);
+    await afterFrameAndTasks();
+
+    expect(document.activeElement).toBe(document.body);
+    expect(scrolls).toEqual([]);
+  } finally {
+    view.unmount();
+    narrow();
+    stopWatching();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+// The address's `?item=` moves the column from one question in no document to the next, with no
+// press or key of the reader's armed in the column: the history's Back, pressed by a script that
+// moves no focus. The column keeps its one stop (`ReadingPane`'s `CardBody` keys only the card
+// inside `PaneFrame`), and the first question's form leaves with the focus inside it. The stop
+// shows another ask by the end of that commit, no part of the first ask's own item
+// (`useAnswerFormFocus`'s `handOffFocus`), so the focus stays on the page's body, nothing scrolled.
+test("in the reading column, an address that moves the column to another question under the focus in an answer field leaves the focus on the body", async () => {
+  const narrow = widenToReadingPane();
+  const first = inboxIssue("ask-a", "CORE-1", "Which approach?");
+  const second = inboxIssue("ask-b", "CORE-2", "Which format?");
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([first, second]);
+  const getAsk = mockAskReads([first, second]);
+  const getIssue = mockIssueReads();
+  const scrolls: WatchedScroll[] = [];
+  const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
+  const { unmount } = renderInbox(["/?item=ask-b", "/?item=ask-a"]);
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
+    const draft = await within(pane).findByLabelText("Your answer");
+    expect((draft as HTMLTextAreaElement).value).toBe("");
+    act(() => draft.focus());
+    await afterFrameAndTasks();
+    expect(draft).toHaveFocus();
+    const stop = within(pane).getByTestId("inbox-pane-scroller");
+    scrolls.length = 0;
+
+    // A click a script dispatches presses the button and moves no focus.
+    act(() => screen.getByRole("button", { name: "History back" }).click());
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    expect(within(stop).getByTestId("ask-ask-b")).toBeTruthy();
+    expect(draft).not.toBeInTheDocument();
+    expect(stop.isConnected).toBe(true);
+    expect(screen.getByTestId("inbox-pane-scroller")).toBe(stop);
+    await afterFrameAndTasks();
+
+    expect(document.activeElement).toBe(document.body);
+    expect(scrolls).toEqual([]);
+  } finally {
+    unmount();
+    narrow();
+    stopWatching();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
 // The same withdrawal in the other order the two reads can land in: the question's own read says
 // it is closed first, and the reader's `j` comes before the Inbox's read that takes its row away.
 // As when that read lands first, the row leaves the list once that read lands.
@@ -9984,18 +10198,22 @@ test("in the reading column, a j taken before the Inbox's read drops a withdrawn
 
 // A question the server takes off the list while the reader's focus is in its answer box, with
 // nothing typed there, so the column keeps nothing of it, in the shell's main content, as the app
-// shell draws it. The column goes in the commit that drops the row: React lets go of the column's
-// wrapper first and then of the card's form, whose hand-off puts the focus on the column's stop as
-// it goes (`AskCard`'s `handOffFocus`). The column drawn next for the next question takes the focus
-// on its own stop, so it is not left on the page.
-test("in the reading column, a question taken off the list under the focus in its answer box hands the focus to the next question's focus stop", async () => {
+// shell draws it, and no press or key of the reader's live when it lands. The column goes in the
+// commit that drops the row, and the column drawn next shows another question: that loss is no
+// act of the reader's, so the focus stays on the page's body and nothing scrolls, as
+// `components/focus-place.ts` answers every such loss, and the Inbox's `j` answers from there.
+test("in the reading column, a question taken off the list under the focus in its answer box with no press of the reader's leaves the focus on the body, scrolls nothing, and j then selects the next row", async () => {
+  const user = userEvent.setup();
   const narrow = widenToReadingPane();
   const first = inboxIssue("ask-a", "CORE-1", "Which approach?");
   const second = inboxIssue("ask-b", "CORE-2", "Which format?");
-  let served = [first, second];
+  const third = inboxIssue("ask-c", "CORE-3", "Which owner?");
+  let served = [first, second, third];
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
-  const getAsk = mockAskReads([first, second]);
+  const getAsk = mockAskReads([first, second, third]);
   const getIssue = mockIssueReads();
+  const scrolls: WatchedScroll[] = [];
+  const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -10018,22 +10236,30 @@ test("in the reading column, a question taken off the list under the focus in it
     act(() => answer.focus());
     await afterFrameAndTasks();
     expect(answer).toHaveFocus();
+    // Read only the scrolls after the box has taken the focus.
+    scrolls.length = 0;
 
     // A refetch the reader did not cause takes the question off the list.
-    served = [second];
+    served = [second, third];
     await act(async () => {
       await queryClient.refetchQueries({ queryKey: ["inbox"] });
     });
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
-    expect(rowIds()).toEqual(["ask-b"]);
+    expect(rowIds()).toEqual(["ask-b", "ask-c"]);
     expect(answer).not.toBeInTheDocument();
     await afterFrameAndTasks();
 
     expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-b")).toBeTruthy();
-    expect(screen.getByRole("region", { name: "Question body" })).toHaveFocus();
+    expect(document.activeElement).toBe(document.body);
+    expect(scrolls).toEqual([]);
+
+    await user.keyboard("j");
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-c"]));
+    expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-c")).toBeTruthy();
   } finally {
     view.unmount();
     narrow();
+    stopWatching();
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();

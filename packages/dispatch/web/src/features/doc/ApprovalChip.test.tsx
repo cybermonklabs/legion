@@ -1,6 +1,6 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
@@ -8,12 +8,17 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
+import {
+  keptBeforeReload,
+  keptWriteOf,
+  reloadWith,
+  signedInClient,
+} from "../../__tests__/reloaded-write";
 import { answerArtifactReviews } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, api, createArtifactReviewRequest, NetworkError } from "../../api/client";
 import type { Artifact, ArtifactApproval, ArtifactReview } from "../../api/types";
 import { ArtifactHeader } from "../artifacts/ArtifactHeader";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -24,6 +29,14 @@ import { SEND_DEADLINE_MS, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { ApprovalChip, type ApprovalChipProps } from "./ApprovalChip";
+import {
+  type FormRefusalPress,
+  pressOfKeptRetry,
+  pressOn,
+  setFormRefusal,
+  takeFormRefusalFocus,
+  useRefusalSurface,
+} from "./form-refusals";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -954,6 +967,166 @@ test("a header drawn again while its Approve is out takes the focus when Dispatc
     refused.reject(specFormRefusal());
     expect((await screen.findByRole("alert")).textContent).toBe(specFormRefusalBody.error);
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toHaveFocus());
+  } finally {
+    createArtifactReview.mockRestore();
+    view.unmount();
+  }
+});
+
+// A press whose refusal comes after the reader moved the focus out of the header, to a control a
+// live update then takes away: the focus fell to the body for no act of the press's, and the
+// refusal leaves it there rather than move it to Approve.
+test("a form refusal that comes after a live update took away the control the reader moved to leaves the focus on the body", async () => {
+  const user = userEvent.setup();
+  const refused = Promise.withResolvers<ArtifactReview>();
+  const createArtifactReview = answerArtifactReviews().mockReturnValue(refused.promise);
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const page = (elsewhere: boolean) => (
+    <QueryClientProvider client={queryClient}>
+      <ApprovalChip
+        artifact={artifact({ latest_version: 12, state: "awaiting" })}
+        variant="header"
+      />
+      {elsewhere ? <button type="button">Elsewhere</button> : null}
+    </QueryClientProvider>
+  );
+  const view = render(page(true));
+  try {
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
+    await user.click(screen.getByRole("button", { name: "Elsewhere" }));
+    view.rerender(page(false));
+    expect(document.activeElement).toBe(document.body);
+
+    refused.reject(specFormRefusal());
+    expect((await screen.findByRole("alert")).textContent).toBe(specFormRefusalBody.error);
+    await act(async () => {});
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    createArtifactReview.mockRestore();
+    view.unmount();
+  }
+});
+
+// Inside `NoTooltips` the chip takes a focus that fell to the body once the approval's read takes
+// Approve away, only while the reader has not moved the focus out of the chip since the press.
+// Here they move to another control while the approval is out, and a live update takes it away:
+// the focus on the body is no doing of the approval's, and the chip leaves it there. The approval
+// is drawn while the write is out, as the read the write waits on draws it before it ends.
+test("inside NoTooltips an approval that lands after a live update took away the control the reader moved to leaves the focus on the body", async () => {
+  const user = userEvent.setup();
+  const written = Promise.withResolvers<ArtifactReview>();
+  const createArtifactReview = answerArtifactReviews().mockReturnValue(written.promise);
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const page = (approval: UncarriedApproval, elsewhere: boolean) => (
+    <QueryClientProvider client={queryClient}>
+      <NoTooltips>
+        <ApprovalChip artifact={artifact(approval)} variant="header" />
+        {elsewhere ? <button type="button">Elsewhere</button> : null}
+      </NoTooltips>
+    </QueryClientProvider>
+  );
+  const awaiting: UncarriedApproval = { latest_version: 3, state: "awaiting" };
+  const view = render(page(awaiting, true));
+  try {
+    const approve = screen.getByRole("button", { name: "Approve" });
+    approve.focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
+    expect(approve).toHaveAttribute("aria-disabled", "true");
+
+    screen.getByRole("button", { name: "Elsewhere" }).focus();
+    view.rerender(page(awaiting, false));
+    expect(document.activeElement).toBe(document.body);
+    view.rerender(page({ latest_version: 3, state: "approved", version: 3 }, false));
+    expect(approve.isConnected).toBe(false);
+
+    await act(async () =>
+      written.resolve({
+        actor: { id: "alice", kind: "user" },
+        artifact_id: "artifact-1",
+        ask_id: null,
+        carries_version: null,
+        content_sha256: null,
+        content_sha256_source: null,
+        created_at: "2026-09-11T00:00:00Z",
+        id: "review-1",
+        kind: "person",
+        reason: null,
+        state: "approved",
+        version: 3,
+      })
+    );
+    // The write stops pending once its reads are done, and Request changes takes a press again.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Request changes" })).not.toHaveAttribute(
+        "aria-disabled"
+      )
+    );
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    createArtifactReview.mockRestore();
+    view.unmount();
+  }
+});
+
+// The page's own give-back of the focus to the body keeps the approval's watch, and the reader's
+// press there does not: a pointer press on the body itself is the reader moving on, as a press on
+// a control outside the chip is. So the approval that lands with Approve gone leaves the focus on
+// the body rather than give it to the chip.
+test("inside NoTooltips an approval that lands after the reader pressed the page's body leaves the focus on the body", async () => {
+  const user = userEvent.setup();
+  const written = Promise.withResolvers<ArtifactReview>();
+  const createArtifactReview = answerArtifactReviews().mockReturnValue(written.promise);
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const page = (approval: UncarriedApproval) => (
+    <QueryClientProvider client={queryClient}>
+      <NoTooltips>
+        <ApprovalChip artifact={artifact(approval)} variant="header" />
+      </NoTooltips>
+    </QueryClientProvider>
+  );
+  const view = render(page({ latest_version: 3, state: "awaiting" }));
+  try {
+    const approve = screen.getByRole("button", { name: "Approve" });
+    approve.focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
+
+    await user.pointer({ keys: "[MouseLeft]", target: document.body });
+    expect(document.activeElement).toBe(document.body);
+    view.rerender(page({ latest_version: 3, state: "approved", version: 3 }));
+    expect(approve.isConnected).toBe(false);
+
+    await act(async () =>
+      written.resolve({
+        actor: { id: "alice", kind: "user" },
+        artifact_id: "artifact-1",
+        ask_id: null,
+        carries_version: null,
+        content_sha256: null,
+        content_sha256_source: null,
+        created_at: "2026-09-11T00:00:00Z",
+        id: "review-1",
+        kind: "person",
+        reason: null,
+        state: "approved",
+        version: 3,
+      })
+    );
+    // The write stops pending once its reads are done, and Request changes takes a press again.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Request changes" })).not.toHaveAttribute(
+        "aria-disabled"
+      )
+    );
+    expect(document.activeElement).toBe(document.body);
   } finally {
     createArtifactReview.mockRestore();
     view.unmount();
@@ -2080,3 +2253,108 @@ test("unknown outcome: a remounted chip holds Approve busy while Pending changes
     realClock();
   }
 });
+
+for (const moved of [false, true]) {
+  test(`a kept review's form refusal ${moved ? "leaves focus on the body after the reader moved and lost their control" : "uses the still-live focus permission of its Retry"}`, async () => {
+    const user = userEvent.setup();
+    const createArtifactReview = answerArtifactReviews().mockImplementation(
+      () => new Promise<never>(() => {})
+    );
+    const doc = artifact({ latest_version: 3, state: "awaiting" });
+    const { key, kept } = await keptBeforeReload({
+      label: "Approval on Design notes",
+      request: createArtifactReviewRequest(doc.id, { state: "approved" }),
+      subject: `review:${doc.id}`,
+    });
+    const retried = Promise.withResolvers<ArtifactReview>();
+    createArtifactReview.mockReturnValue(retried.promise);
+    const { client, writes } = reloadWith(key, kept);
+    const draw = (elsewhere: boolean) => (
+      <QueryClientProvider client={client}>
+        <ApprovalChip artifact={doc} variant="header" />
+        {elsewhere ? <button type="button">Elsewhere</button> : null}
+      </QueryClientProvider>
+    );
+    const view = render(draw(true));
+    try {
+      const note = await screen.findByText(S3_REVIEW);
+      await user.click(
+        within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
+      );
+      await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(2));
+      if (moved) {
+        await user.click(screen.getByRole("button", { name: "Elsewhere" }));
+        view.rerender(draw(false));
+        expect(document.activeElement).toBe(document.body);
+      }
+      await act(async () => retried.reject(specFormRefusal()));
+      expect((await screen.findByRole("alert")).textContent).toBe(specFormRefusalBody.error);
+      if (moved) {
+        await act(async () => {});
+        expect(document.activeElement).toBe(document.body);
+      } else {
+        await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toHaveFocus());
+      }
+    } finally {
+      writes.clear();
+      view.unmount();
+    }
+  });
+}
+
+for (const state of ["live", "moved", "superseded", "uncaptured", "sibling"] as const) {
+  test(`a review's ${state} kept Retry uses only its captured focus permission across surfaces`, async () => {
+    const client = signedInClient();
+    const user = userEvent.setup();
+    const view = render(
+      <>
+        <div data-testid="review">
+          <button type="button">Retry review</button>
+          <button type="button">Approve review</button>
+        </div>
+        <button type="button">Elsewhere</button>
+      </>
+    );
+    const original = renderHook(useRefusalSurface);
+    const root = view.getByTestId("review");
+    const retry = view.getByRole("button", { name: "Retry review" });
+    await user.click(retry);
+    const captured =
+      state === "uncaptured"
+        ? undefined
+        : pressOn(original.result.current, "artifact-1@3", (node) => root.contains(node), {
+            id: 1,
+            queryClient: client,
+          });
+    if (state !== "sibling") original.unmount();
+    const replacement = renderHook(useRefusalSurface);
+    try {
+      if (state === "moved") {
+        await user.click(view.getByRole("button", { name: "Elsewhere" }));
+      } else if (state === "superseded") {
+        const elsewhere = view.getByRole("button", { name: "Elsewhere" });
+        pressOn(replacement.result.current, undefined, (node) => elsewhere.contains(node));
+      }
+      // The Retry itself then goes, or a live update removes the control the reader moved to.
+      act(() => (document.activeElement as HTMLElement).blur());
+      expect(document.activeElement).toBe(document.body);
+      const at = pressOfKeptRetry(client, 1, replacement.result.current, "artifact-1@3");
+      if (state === "live") expect<FormRefusalPress | undefined>(at).toEqual(captured);
+      setFormRefusal("artifact:artifact-1", { error: specFormRefusal(), press: at });
+      expect(
+        takeFormRefusalFocus("artifact:artifact-1", replacement.result.current, root, {
+          kind: "chip",
+        })
+      ).toBe(state === "live");
+      if (state === "sibling") {
+        expect<FormRefusalPress | undefined>(
+          pressOfKeptRetry(client, 1, original.result.current, "artifact-1@3")
+        ).toEqual(captured);
+      }
+    } finally {
+      if (state === "sibling") original.unmount();
+      replacement.unmount();
+      view.unmount();
+    }
+  });
+}

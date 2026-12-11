@@ -4846,6 +4846,115 @@ test("i on a row whose Issue list is open goes into its text box rather than shu
   }
 });
 
+// The Issue list takes the focus as its issues land only while the reader has not moved it since
+// the open. A focus on the page's body then says only that a control went, not who took it: here
+// the reader moved to another agent's mark while the list was loading, and the registry took that
+// agent away with no act of theirs. The list answering leaves the focus on the body rather than
+// pulling the reader into its text box. The rows above hold the list's own take of the focus: the
+// Issue list's text box row, opened from its toggle, and the browser row `i lands in the issue
+// picker` (`keyboard-agents.e2e.ts`), opened from the row.
+test("an issue list that answers after a live update took away the control the reader moved to leaves the focus on the body", async () => {
+  const user = userEvent.setup();
+  const page = renderAgents({ issues: [coreIssue] });
+  const held = Promise.withResolvers<IssueSummary[]>();
+  page.listIssues.mockImplementation(() => held.promise);
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    const planner = card(region, "Planner");
+    await expand(user, planner, "Planner");
+    act(() => {
+      planner.focus();
+    });
+    await user.keyboard("i");
+    const toggle = within(planner).getByRole("button", { name: pickNamed("Choose issue") });
+    await waitFor(() => expect(toggle).toHaveAttribute("aria-expanded", "true"));
+    await waitFor(() => expect(page.listIssues).toHaveBeenCalledWith({ open: true }));
+    expect(planner).toHaveFocus();
+
+    const mark = within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" });
+    act(() => mark.focus());
+    page.listAgents.mockResolvedValue([agents[0]]);
+    // The registry's own read alone, as its poll makes it: `refetchAgents` reads every query under
+    // `agents`, the held Issue list's among them, and would wait on it.
+    await act(async () => {
+      await page.queryClient.refetchQueries({ exact: true, queryKey: ["agents"] });
+    });
+    await waitFor(() => expect(mark).not.toBeInTheDocument());
+    expect(document.activeElement).toBe(document.body);
+
+    await act(async () => {
+      held.resolve([coreIssue]);
+      await held.promise;
+    });
+    const list = issueList(planner);
+    await within(list).findByRole("option", { name: "CORE-1 · Core work" });
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(document.body);
+    expect(within(list).getByRole("combobox", { name: "Issue" })).not.toHaveFocus();
+  } finally {
+    held.resolve([coreIssue]);
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+// The Issue list's open watches the places it leaves the focus in - the row itself, the toggle and
+// the list - and not every control the row draws, which holds the session's other sends with
+// controls of their own. Here a live-view send of the session, out past its deadline, shows Stop
+// trying in the row, and the reader moves to it while the list is loading: that send lands by
+// itself and its turn leaves, which drops the focus to the body, and the list answering leaves it
+// there rather than pulling the reader into its text box.
+test("an issue list that answers after another send's turn took away the control the reader moved to leaves the focus on the body", async () => {
+  const page = await renderPlannerLiveView();
+  const held = Promise.withResolvers<IssueSummary[]>();
+  page.listIssues.mockImplementation(() => held.promise);
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+
+  try {
+    await sendFromLiveView(user, "Status please");
+    await jump(1_000);
+    await backToAgents(user);
+    const planner = card(screen.getByRole("region", { name: "Agents" }), "Planner");
+    await expand(user, planner, "Planner");
+    for (const wait of [2_000, 4_000, 8_000, 15_000]) await jump(wait);
+    const other = within(planner).getByTestId("agent-send-held");
+    const stop = within(other).getByRole("button", { name: "Stop trying" });
+
+    act(() => {
+      planner.focus();
+    });
+    await user.keyboard("i");
+    await jump(0);
+    const toggle = within(planner).getByRole("button", { name: pickNamed("Choose issue") });
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(page.listIssues).toHaveBeenCalledWith({ open: true });
+    expect(planner).toHaveFocus();
+
+    act(() => stop.focus());
+    page.createAgentMessage.mockResolvedValue(message("Status please"));
+    await jump(2_000);
+    expect(other.isConnected).toBe(false);
+    expect(document.activeElement).toBe(document.body);
+
+    await act(async () => {
+      held.resolve([coreIssue]);
+      await held.promise;
+    });
+    await jump(0);
+    const list = issueList(planner);
+    expect(within(list).getByRole("option", { name: "CORE-1 · Core work" })).toBeTruthy();
+    expect(document.activeElement).toBe(document.body);
+    expect(within(list).getByRole("combobox", { name: "Issue" })).not.toHaveFocus();
+  } finally {
+    held.resolve([coreIssue]);
+    realClock();
+    page.view.unmount();
+    page.restore();
+  }
+});
+
 // One failed poll of the registry is not the agents leaving: each row keeps what it holds - here
 // a draft - and the page says the list could not be refreshed.
 test("a registry poll that fails keeps every row and what it holds, and says so", async () => {
@@ -5042,6 +5151,256 @@ test("a row back after its session left mid-send holds the send it left until it
     expect(field().value).toBe("");
   } finally {
     sent.resolve(message("Status please"));
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+// The composer's held fieldset keeps the focus in the field a send went from, so a focus on the
+// page's body as the send lands says only that a control went, not who took it. Here the reader
+// moved to another agent's mark while the send was out, and the registry then took that agent
+// away with no act of theirs: the focus fell to the body, and the send landing leaves it there
+// rather than pulling the reader back into the box they sent from.
+test("a send that lands after a live update took away the control the reader moved to leaves the focus on the body", async () => {
+  const user = userEvent.setup();
+  const sent = Promise.withResolvers<Message>();
+  const page = renderAgents();
+  page.createAgentMessage.mockImplementationOnce(() => sent.promise);
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    const planner = card(region, "Planner");
+    await expand(user, planner, "Planner");
+    const field = () => within(planner).getByRole("textbox", { name: "Comment" });
+    await type(user, field(), "Status please");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() => expect(page.createAgentMessage).toHaveBeenCalledTimes(1));
+    expect(field()).toHaveFocus();
+
+    const mark = within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" });
+    act(() => mark.focus());
+    page.listAgents.mockResolvedValue([agents[0]]);
+    await refetchAgents(page.queryClient);
+    await waitFor(() => expect(mark).not.toBeInTheDocument());
+    expect(document.activeElement).toBe(document.body);
+
+    await act(async () => {
+      sent.resolve(message("Status please"));
+      await sent.promise;
+    });
+    await waitFor(() => expect(field()).toHaveValue(""));
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(document.body);
+    expect(field()).not.toHaveFocus();
+  } finally {
+    sent.resolve(message("Status please"));
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+// The row above, with the reader's move made before the page has drawn the send out. Ctrl+Enter
+// sends in the key's own task, and React draws the send out only in a later render, so a move of
+// the reader's can come between the two. Here the key and the move to another agent's mark are
+// made in one `act`, which renders only as it ends; the registry then takes that agent away with
+// no act of theirs, the focus falls to the body, and the send landing leaves it there. A send
+// whose watch began only once the page drew it out would miss the move and pull the reader back
+// into the box they sent from.
+test("a send that lands after a live update took away the control the reader moved to before the page drew the send out leaves the focus on the body", async () => {
+  const user = userEvent.setup();
+  const sent = Promise.withResolvers<Message>();
+  const page = renderAgents();
+  page.createAgentMessage.mockImplementationOnce(() => sent.promise);
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    const planner = card(region, "Planner");
+    await expand(user, planner, "Planner");
+    const field = () => within(planner).getByRole("textbox", { name: "Comment" });
+    const choose = () =>
+      within(planner).getByRole("button", { name: pickNamed("Choose issue") }) as HTMLButtonElement;
+    await type(user, field(), "Status please");
+
+    const mark = within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" });
+    act(() => {
+      field().dispatchEvent(
+        new KeyboardEvent("keydown", {
+          bubbles: true,
+          cancelable: true,
+          code: "Enter",
+          ctrlKey: true,
+          key: "Enter",
+        })
+      );
+      // The page has not drawn the send out yet: the Issue toggle is not held for it.
+      expect(choose().disabled).toBe(false);
+      mark.focus();
+    });
+    await waitFor(() => expect(page.createAgentMessage).toHaveBeenCalledTimes(1));
+    // The page has drawn the send out, and the reader's move stands.
+    expect(choose().disabled).toBe(true);
+    expect(mark).toHaveFocus();
+
+    page.listAgents.mockResolvedValue([agents[0]]);
+    await refetchAgents(page.queryClient);
+    await waitFor(() => expect(mark).not.toBeInTheDocument());
+    expect(document.activeElement).toBe(document.body);
+
+    await act(async () => {
+      sent.resolve(message("Status please"));
+      await sent.promise;
+    });
+    await waitFor(() => expect(field()).toHaveValue(""));
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(document.body);
+    expect(field()).not.toHaveFocus();
+  } finally {
+    sent.resolve(message("Status please"));
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+// The send's own loss is still the composer's to give back. The field holds the focus through a
+// send (its fieldset is held, never disabled), so the send takes it only by its press: here a
+// press that takes the focus off the field and leaves it on the page's body before the form
+// submits. Nothing moves it after that, and the landing hands it back to the field, where the
+// reader goes on writing to the same agent.
+test("a send pressed with the focus off its field gives the focus back to the field as it lands", async () => {
+  const user = userEvent.setup();
+  const sent = Promise.withResolvers<Message>();
+  const page = renderAgents();
+  page.createAgentMessage.mockImplementationOnce(() => sent.promise);
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    const planner = card(region, "Planner");
+    await expand(user, planner, "Planner");
+    const field = () => within(planner).getByRole("textbox", { name: "Comment" });
+    await type(user, field(), "Status please");
+    // A press of Send that takes the focus off the field to the body, and gives the button none.
+    act(() => field().blur());
+    expect(document.activeElement).toBe(document.body);
+    // The composer's own form submit, which user-event has no form for.
+    fireEvent.submit(within(planner).getByRole("form", { name: "Comment composer" }));
+    await waitFor(() => expect(page.createAgentMessage).toHaveBeenCalledTimes(1));
+    expect(document.activeElement).toBe(document.body);
+
+    await act(async () => {
+      sent.resolve(message("Status please"));
+      await sent.promise;
+    });
+    await waitFor(() => expect(field()).toHaveValue(""));
+    expect(field()).toHaveFocus();
+  } finally {
+    sent.resolve(message("Status please"));
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+// Safari focuses no button a pointer press lands on: its press of Send focuses the first element
+// above Send that takes a focus, the agent's row (`article`, `tabIndex={-1}`), which holds the
+// composer's form. That focus is the send's own, and the landing gives it back to the field. The
+// press here is a click whose `mousedown` default, the move of the focus to Send, is prevented,
+// and whose `mousedown` focuses the row, as WebKit's walk does.
+test("a press of Send that puts the focus on the agent's row, as Safari's does, gives the focus back to the field as the send lands", async () => {
+  const user = userEvent.setup();
+  const sent = Promise.withResolvers<Message>();
+  const page = renderAgents();
+  page.createAgentMessage.mockImplementationOnce(() => sent.promise);
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    const planner = card(region, "Planner");
+    await expand(user, planner, "Planner");
+    const field = () => within(planner).getByRole("textbox", { name: "Comment" });
+    await type(user, field(), "Status please");
+    const send = within(planner).getByRole("button", { name: "Send" });
+    const focusAtClick: (Element | null)[] = [];
+    send.addEventListener(
+      "mousedown",
+      (event) => {
+        event.preventDefault();
+        planner.focus();
+      },
+      { once: true }
+    );
+    send.addEventListener("click", () => focusAtClick.push(document.activeElement), {
+      capture: true,
+      once: true,
+    });
+    await user.click(send);
+    expect(focusAtClick).toEqual([planner]);
+    await waitFor(() => expect(page.createAgentMessage).toHaveBeenCalledTimes(1));
+    expect(document.activeElement).toBe(planner);
+
+    await act(async () => {
+      sent.resolve(message("Status please"));
+      await sent.promise;
+    });
+    await waitFor(() => expect(field()).toHaveValue(""));
+    expect(field()).toHaveFocus();
+  } finally {
+    sent.resolve(message("Status please"));
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+// A send's watch is of its own composer's form, not of the whole box, which draws the session's
+// other sends too, each with controls of its own. Here a live-view send of the session, out past
+// its deadline, shows Stop trying in the row; the reader sends from the row's composer, a send
+// that waits behind it, and moves to that Stop trying. The live-view send then lands by itself
+// and its turn leaves, which drops the focus to the body, and the row's own send landing after it
+// leaves the focus there rather than pulling the reader back into the field.
+test("a send that lands after another send's turn took away the control the reader moved to leaves the focus on the body", async () => {
+  const page = await renderPlannerLiveView();
+  const sent = Promise.withResolvers<Message>();
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+
+  try {
+    await sendFromLiveView(user, "Status please");
+    await jump(1_000);
+    await backToAgents(user);
+    const planner = card(screen.getByRole("region", { name: "Agents" }), "Planner");
+    await expand(user, planner, "Planner");
+    for (const wait of [2_000, 4_000, 8_000, 15_000]) await jump(wait);
+    const other = within(planner).getByTestId("agent-send-held");
+    const stop = within(other).getByRole("button", { name: "Stop trying" });
+
+    const field = () => within(planner).getByRole("textbox", { name: "Comment" });
+    await type(user, field(), "Ship it");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await jump(0);
+    expect(field().closest("fieldset")?.getAttribute("aria-disabled")).toBe("true");
+    expect(field()).toHaveFocus();
+
+    act(() => stop.focus());
+    page.createAgentMessage.mockImplementation((_session, input) =>
+      input.body === "Ship it" ? sent.promise : Promise.resolve(message(input.body))
+    );
+    await jump(2_000);
+    expect(other.isConnected).toBe(false);
+    expect(page.createAgentMessage).toHaveBeenLastCalledWith(
+      "planner-session",
+      expect.objectContaining({ body: "Ship it" }),
+      expect.anything(),
+      undefined
+    );
+    expect(document.activeElement).toBe(document.body);
+
+    await act(async () => {
+      sent.resolve(message("Ship it"));
+      await sent.promise;
+    });
+    await jump(0);
+    expect(field()).toHaveValue("");
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    sent.resolve(message("Ship it"));
+    realClock();
     page.view.unmount();
     page.restore();
   }

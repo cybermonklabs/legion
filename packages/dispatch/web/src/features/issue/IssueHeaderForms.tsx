@@ -1,9 +1,9 @@
-import { type FormEvent, type ReactNode, type Ref, useEffect, useRef } from "react";
+import { type FormEvent, type ReactNode, type Ref, useCallback, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import { TruncatedText } from "../../components/TruncatedText";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { useFocusHandOff } from "../../hooks/useFocusHandOff";
+import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
 import { surfaceMutedStrongBg, textSecondaryHoverToPrimary } from "../../theme/classes";
 import {
   borderTransparent,
@@ -62,13 +62,17 @@ function useFocusOnOpen() {
 
 /**
  * The focus of an editor of Details that the reader closes. Save route or Save parent, Enter in
- * the editor's field, its Cancel, or Escape in its field takes the form away with the focus
- * inside it, and the close draws the control that opened the editor again in its place: that
- * control takes the focus (`useFocusHandOff`), so a keyboard reader goes on from the row they
- * saved or left rather than from the page's body. Only the reader's own close hands it on: the
- * editor notes it (`pressed`) as its save or its cancel closes it, and Details closing the editor
- * with it hands nothing on. Answers the ref of the form, the ref of the control that opens the
- * editor, and the editor's `onCancel` and `onSaved`.
+ * the editor's field, its Cancel, or Escape in its field closes the editor, and the close draws
+ * the control that opened it again in its place: that control takes the focus where it was inside
+ * the form as it left, or after a press of the reader's in the form, where Safari's pointer press
+ * of Save or Cancel leaves it: on the page's main element, the nearest element above the form
+ * that takes a mouse focus (`useFormFocusHandOff`). So a keyboard reader goes on from the row they
+ * saved or left rather than from the page's body. A focus that the reader has moved out of the
+ * editor by then stays where it is. Only the reader's own close hands it on: the editor notes it
+ * (`pressed`) as its save or its cancel closes it, and each editor starts with none noted, so
+ * Details closing the editor with it hands nothing on. Cancel and Escape hand the focus on too.
+ * Answers the ref of the form, the ref of the control that opens the editor, and the editor's
+ * `onCancel` and `onSaved`.
  */
 function useEditorHandOff(
   onEditingChange: (editing: boolean) => void,
@@ -81,7 +85,17 @@ function useEditorHandOff(
 } {
   const opener = useRef<HTMLButtonElement>(null);
   const pressed = useRef(false);
-  const formRef = useFocusHandOff(() => opener.current, pressed);
+  // The opener is read once the close is drawn, which is when it is on the page again.
+  const formLeft = useFormFocusHandOff(() => (pressed.current ? opener.current : null));
+  // Each editor starts with no close noted, so an earlier editor's close hands on none of this
+  // one's closes. The ref is the same in every render, so React sets it once for each form.
+  const formRef = useCallback(
+    (form: HTMLFormElement | null) => {
+      if (form !== null) pressed.current = false;
+      return formLeft(form);
+    },
+    [formLeft]
+  );
   return {
     formRef,
     onCancel: () => {

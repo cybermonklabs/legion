@@ -10,7 +10,7 @@ import { heldPress } from "../../components/held-press";
 import { PanelTrigger } from "../../components/PanelTrigger";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { KeymapProvider } from "./KeymapProvider";
-import { useDialog } from "./useDialog";
+import { type UseDialogOptions, useDialog } from "./useDialog";
 
 function Dialog({
   label,
@@ -360,16 +360,22 @@ function SheetThatOpensAnother({
   staysMounted,
   withInner = false,
   withList = false,
+  restoreFocusTo,
 }: {
   onMenu: () => void;
   staysMounted: boolean;
   withInner?: boolean;
   withList?: boolean;
+  restoreFocusTo?: UseDialogOptions["restoreFocusTo"];
 }) {
   const [sheet, setSheet] = useState(false);
   const [search, setSearch] = useState(false);
   const [inner, setInner] = useState(false);
-  const sheetDialog = useDialog<HTMLDivElement>({ onClose: () => setSheet(false), open: sheet });
+  const sheetDialog = useDialog<HTMLDivElement>({
+    onClose: () => setSheet(false),
+    open: sheet,
+    restoreFocusTo,
+  });
   return (
     <>
       <button
@@ -1614,5 +1620,106 @@ test("a dialog whose first frame is pending keeps ownership of its temporary tab
   } finally {
     view.unmount();
     frames.restore();
+  }
+});
+
+for (const target of ["saved", "veto", "override"] as const) {
+  test(`a cleanup-time ${target} return target is read once before a nested dialog inherits it`, async () => {
+    const user = userEvent.setup();
+    const override = document.body.appendChild(document.createElement("button"));
+    override.textContent = "Override";
+    let reads = 0;
+    const view = render(
+      <KeymapProvider>
+        <SheetThatOpensAnother
+          onMenu={() => {}}
+          restoreFocusTo={() => {
+            reads += 1;
+            return target === "saved" ? undefined : target === "veto" ? null : override;
+          }}
+          staysMounted={false}
+          withInner
+        />
+      </KeymapProvider>
+    );
+    const frames = holdFrames();
+    try {
+      await user.click(view.getByRole("button", { name: "Menu" }));
+      frames.run();
+      expect(reads, "the return override was read before cleanup").toBe(0);
+      await user.click(view.getByRole("button", { name: "Search" }));
+      expect(reads, "the return override was not read once at cleanup").toBe(1);
+      expect(document.activeElement, "the closing sheet took the nested dialog's focus").toBe(
+        view.getByRole("dialog", { name: "Inner" })
+      );
+      frames.run();
+      await user.keyboard("{Escape}");
+      expect(document.activeElement, "the inner dialog lost its own return into Search").toBe(
+        view.getByRole("button", { name: "First control of Search" })
+      );
+      await user.keyboard("{Escape}");
+      expect(
+        document.activeElement,
+        `the nested dialog inherited a forbidden ${target} target`
+      ).toBe(
+        target === "saved"
+          ? view.getByRole("button", { name: "Menu" })
+          : target === "veto"
+            ? document.body
+            : override
+      );
+    } finally {
+      frames.restore();
+      view.unmount();
+      override.remove();
+    }
+  });
+}
+
+test("a vetoed hidden parent gives its surviving nested dialog no return target", async () => {
+  const user = userEvent.setup();
+  const frames = holdFrames();
+  function Parent({ open, inner }: { open: boolean; inner: boolean }) {
+    const dialog = useDialog<HTMLDivElement>({
+      onClose: () => {},
+      open,
+      restoreFocusTo: () => null,
+    });
+    return (
+      <div hidden={!open} ref={dialog.containerRef}>
+        <button type="button">Parent field</button>
+        <Dialog label="Surviving child" onClose={() => {}} open={inner} />
+      </div>
+    );
+  }
+  const draw = (open: boolean, inner: boolean) => (
+    <KeymapProvider>
+      <button type="button">Persistent opener</button>
+      <Parent inner={inner} open={open} />
+    </KeymapProvider>
+  );
+  const view = render(draw(false, false));
+  try {
+    act(() => view.getByRole("button", { name: "Persistent opener" }).focus());
+    view.rerender(draw(true, true));
+    frames.run();
+    const childField = view.getByRole("button", { name: "First control of Surviving child" });
+    expect(document.activeElement, "the nested dialog took no focus before the parent closed").toBe(
+      childField
+    );
+    // happy-dom keeps a hidden control active; supply the engine's focus fixup for the hide.
+    act(() => childField.blur());
+    view.rerender(draw(false, true));
+    expect(document.activeElement, "hiding the vetoed parent moved the focus").toBe(document.body);
+    // The surviving child later closes in the hidden subtree. Its inherited parent field is
+    // still connected, but it is no permitted return target.
+    await user.keyboard("{Escape}");
+    view.rerender(draw(false, false));
+    expect(document.activeElement, "the surviving dialog restored its vetoed parent's target").toBe(
+      document.body
+    );
+  } finally {
+    frames.restore();
+    view.unmount();
   }
 });

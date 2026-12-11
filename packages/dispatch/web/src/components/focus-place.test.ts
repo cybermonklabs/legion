@@ -513,7 +513,7 @@ test("a dialog returns focus to the outer owner when the inner owner declines th
   }
 });
 
-test("a held-control landing cannot be reclaimed after the reader leaves it and comes back", async () => {
+test("a held-control landing is recognized during focusin but cannot be reclaimed after the reader leaves it", async () => {
   const main = mainOf();
   const aside = document.createElement("aside");
   document.body.append(aside);
@@ -524,10 +524,15 @@ test("a held-control landing cannot be reclaimed after the reader leaves it and 
     pressed.focus();
     armHeldControl(pressed);
     const press = pressOfWrite();
+    let permittedDuringFocus = false;
+    back.addEventListener("focusin", () => {
+      permittedDuringFocus = focusOnHeldControlLanding(press, aside);
+    });
     pressed.remove();
     await frameAndTasks();
 
     expect(document.activeElement).toBe(back);
+    expect(permittedDuringFocus).toBe(true);
     expect(focusOnHeldControlLanding(press, aside)).toBe(true);
     expect(focusOnHeldControlLanding(press, main)).toBe(false);
     outside.focus();

@@ -1,12 +1,19 @@
 import { expect, jest, test } from "bun:test";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { realClock, tick } from "../../__tests__/fake-clock";
-import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
+import {
+  keptBeforeReload,
+  keptWriteOf,
+  reloadWith,
+  signedInClient,
+} from "../../__tests__/reloaded-write";
 import { answerAskAnswers } from "../../__tests__/send-answers";
+import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, NetworkError } from "../../api/client";
+import { ApiError, answerAskRequest, NetworkError } from "../../api/client";
 import type { Artifact, Ask, InboxRow } from "../../api/types";
+import { requestRefusalKey, takeFormRefusalFocus, useRefusalSurface } from "../doc/form-refusals";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
@@ -548,3 +555,100 @@ test("a kept approval's refused own Retry is the column's one alert, in Dispatch
     realClock();
   }
 });
+
+for (const moved of [true, false]) {
+  const outcome = moved
+    ? "owes no focus after a move inside main; a later same-key stand-in takes none"
+    : "keeps its permission without a move and hands the refusal's focus to Approve";
+  test(`a kept approval's Retry pressed with WebKit's focus on main ${outcome}`, async () => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const ask = approvalRow();
+    const doc = leadDocument();
+    const answerAsk = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+    const { key, kept } = await keptBeforeReload({
+      label: "Approval of spec.md and verification.md",
+      request: answerAskRequest(ask.id, {
+        expected_edited_at: ask.edited_at,
+        selected: ["Approve"],
+      }),
+      subject: `approval:${ask.id}`,
+    });
+    const retried = Promise.withResolvers<Ask>();
+    answerAsk.mockReturnValue(retried.promise);
+    const { client, writes } = reloadWith(key, kept);
+    const draw = (review: boolean, elsewhere: boolean) => (
+      <QueryClientProvider client={client}>
+        <main tabIndex={-1}>
+          {review ? (
+            <ApprovalRequestReview
+              artifact={doc}
+              ask={ask}
+              documents={waitingDocuments}
+              onAnswered={() => undefined}
+            />
+          ) : (
+            <div data-testid="stand-in">
+              <button type="button">Approve</button>
+            </div>
+          )}
+          {elsewhere ? <button type="button">Another question</button> : null}
+        </main>
+      </QueryClientProvider>
+    );
+    const page = render(draw(true, true));
+    try {
+      const note = await screen.findByText(S3_APPROVAL);
+      act(() => screen.getByRole("main").focus());
+      const retry = within(note.parentElement as HTMLElement).getByRole("button", {
+        name: "Retry",
+      });
+      // WebKit leaves the focus on main: the press's mousedown moves no focus to Retry.
+      retry.addEventListener("mousedown", (event) => event.preventDefault(), { once: true });
+      await user.click(retry);
+      expect(document.activeElement).toBe(screen.getByRole("main"));
+      await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
+      expect(answerAsk.mock.calls[1]?.[2].key).toBe(key);
+      if (moved) {
+        act(() => screen.getByRole("button", { name: "Another question" }).focus());
+        page.rerender(draw(true, false));
+        expect(document.activeElement).toBe(document.body);
+      }
+      await act(async () => {
+        retried.reject(specFormRefusal());
+      });
+      expect((await screen.findByRole("alert")).textContent).toBe(specFormRefusalBody.error);
+
+      // A failed document read can replace the head with a card of the same request. Its
+      // later surface reads the refusal's focus permission only after the head has gone.
+      page.rerender(draw(false, !moved));
+      const replacement = renderHook(useRefusalSurface);
+      try {
+        const root = screen.getByTestId("stand-in");
+        const approve = within(root).getByRole("button", { name: "Approve" });
+        act(() => {
+          if (
+            takeFormRefusalFocus(requestRefusalKey(ask.id), replacement.result.current, root, {
+              kind: "answerForm",
+              restoreDisabled: false,
+            })
+          ) {
+            approve.focus();
+          }
+        });
+        if (moved) {
+          expect(document.activeElement).toBe(document.body);
+          expect(approve).not.toHaveFocus();
+        } else {
+          expect(approve).toHaveFocus();
+        }
+      } finally {
+        replacement.unmount();
+      }
+    } finally {
+      writes.clear();
+      page.unmount();
+      realClock();
+    }
+  });
+}
