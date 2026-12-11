@@ -14,6 +14,6 @@
 -- commit;
 create index pause_holds_recent_end on project_pause_pod_holds (project, ended_at) where ended_at is not null;
 create index pause_holds_pause_issue on project_pause_pod_holds (pause_id, issue);
-create index pause_resumes_issue on pod_resumes (project, issue, pause_id) where pause_id is not null;
-create index pause_resumes_late on pod_resumes (project, clock_at, pause_id, issue) where pause_id is not null;
+create index pause_resumes_issue on pod_resumes (project, issue) where pause_id is not null;
+create index pause_resumes_late on pod_resumes (project, clock_at) where pause_id is not null;
 create index pauses_latest_end on project_pauses (project, ended_at desc, id) where ended_at is not null;
