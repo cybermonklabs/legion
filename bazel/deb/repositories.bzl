@@ -10,8 +10,12 @@ wrapper=$(readlink -f -- "$0") || exit
 here=$(CDPATH= cd -- "$(dirname -- "$wrapper")/.." && pwd) || exit
 LD_LIBRARY_PATH="$here/root/usr/lib/{triplet}"
 export LD_LIBRARY_PATH
-exec "$here/root/{path}" "$@"
+{exports}exec "$here/root/{path}" "$@"
 """
+
+# A file of the repository that a library of the package would otherwise read from the host,
+# such as OpenSSL's configuration: empty, under the repository's own root.
+_EMPTY_CONFIG = "root/legion-empty-config/%s"
 
 def _host_runtime(rctx, machine):
     """The exact system-library closure of the declared executables, as a keyed file."""
@@ -77,6 +81,14 @@ def _deb_package_impl(rctx):
         rctx.extract(data[0], output = "root")
     rctx.delete("deb")
     _host_runtime(rctx, machine)
+
+    # Each variable of empty_config_files names an empty file of this repository, which the
+    # wrappers export, so the library that reads the variable reads no file of the host.
+    exports = ""
+    for variable in sorted(rctx.attr.empty_config_files.keys()):
+        path = _EMPTY_CONFIG % rctx.attr.empty_config_files[variable]
+        rctx.file(path, "", executable = False)
+        exports += "%s=\"$here/%s\"\nexport %s\n" % (variable, path, variable)
     build = [
         "package(default_visibility = [\"//visibility:public\"])",
         "filegroup(name = \"files\", srcs = [\"host-runtime.json\"] + glob([\"bin/**\", \"root/**\"], exclude_directories = 1))",
@@ -84,13 +96,14 @@ def _deb_package_impl(rctx):
     for name, path in rctx.attr.executables.items():
         if not rctx.path("root/" + path).exists:
             fail("deb_package: no %s in %s" % (path, rctx.attr.package))
-        rctx.file("bin/" + name, _RUNNER.format(triplet = _TRIPLET[machine], path = path), executable = True)
+        rctx.file("bin/" + name, _RUNNER.format(triplet = _TRIPLET[machine], path = path, exports = exports), executable = True)
         build.append("filegroup(name = %s, srcs = [%s], data = [\":files\"])" % (json.encode(name), json.encode("bin/" + name)))
     rctx.file("BUILD.bazel", "\n".join(build) + "\n")
 
 deb_package = repository_rule(
     implementation = _deb_package_impl,
     attrs = {
+        "empty_config_files": attr.string_dict(doc = "Each environment variable a library of the package reads a configuration file's path from, and the name of an empty file of the repository the wrappers set it to, in place of the host's file."),
         "executables": attr.string_dict(mandatory = True),
         "lock": attr.label(default = "//bazel/deb:packages.lock.json", allow_single_file = True),
         "package": attr.string(mandatory = True),

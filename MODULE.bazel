@@ -165,8 +165,11 @@ deb_package(
     package = "postgresql",
 )
 
+# libcurl's OpenSSL reads OPENSSL_CONF, else the host's openssl.cnf: an empty file of the
+# repository's own keeps that read inside the declared bytes.
 deb_package(
     name = "curl",
+    empty_config_files = {"OPENSSL_CONF": "openssl.cnf"},
     executables = {"curl": "usr/bin/curl"},
     package = "curl",
 )

@@ -57,6 +57,7 @@ The tool names are `bun`, `bun_checkout`, `carry_typescript`, `curl`, `go`, `go_
 
 - `curl` declares curl and its `libcurl4t64` from Ubuntu 24.04's archive, locked in `bazel/deb/packages.lock.json` and unpacked as the `postgresql` packages are.
   The repository declares the host libraries curl resolves in `host-runtime.json`.
+  Its wrapper sets `OPENSSL_CONF` to an empty file of the repository's own (`deb_package`'s `empty_config_files`), so libcurl's OpenSSL reads no configuration file of the host.
 
 - `go` declares `//bazel/tools:go`, with the complete SDK selected by `go.work`, not only the `go` executable.
   The wrapper puts it first on `PATH` and sets its `GOROOT`.
