@@ -206,6 +206,12 @@ function documentReadings(doc: DocumentJSON): Reading[] {
   });
 }
 
+/** `markdown`'s paragraphs, less its trailing line endings. No paragraph's Markdown holds a blank
+ *  line, so the blank lines split the text by paragraph. */
+function markdownBlocks(markdown: string): string[] {
+  return markdown.replace(/\n+$/, "").split(/\n\n+/);
+}
+
 /** The reading of each element `paragraphs` matches, as the editor draws it: its text nodes in
  *  order, each under the marks its elements up to the paragraph draw, `strong`, `em`, `del` and
  *  the authorship span (`[data-proof="authored"]`). Text in `contenteditable="false"` chrome, such
@@ -419,8 +425,7 @@ test("inline Unicode boundary fixtures preserve live text and marks", async ({ b
         contentType: "text/plain",
       });
 
-      // No paragraph's Markdown holds a blank line, so the blank lines split the text by member.
-      const blocks = written.replace(/\n+$/, "").split(/\n\n+/);
+      const blocks = markdownBlocks(written);
       const engine = documentReadings(engineDocument(written));
       const go = documentReadings(engineDocument(rendered));
       const records = DECLARED.map(({ name, reading }, at) => ({
@@ -592,7 +597,7 @@ test("live span prefixes retain two spaces", async ({ browser }) => {
       body: written,
       contentType: "text/plain",
     });
-    const typedLine = written.replace(/\n+$/, "").split(/\n\n+/).at(-1) ?? "";
+    const typedLine = markdownBlocks(written).at(-1) ?? "";
     soft(typedLine, "the authorship span around the word alone").toMatch(
       /<span data-proof="authored" data-by="[^"]*">Zed<\/span>/
     );

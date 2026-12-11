@@ -924,19 +924,16 @@ func TestRenderInlineUnicodeBoundaryFixtures(t *testing.T) {
 		}
 		names[index], seeds[index], trees[index] = fixture.Name, fixture.Seed, doc
 	}
-	readsBackInBothParsers(t, "the seed", names, seeds, engineReadings(t, seeds), trees)
-	if t.Failed() {
-		t.Fatal("a seed does not read as its fixture, so no writer is held to the inventory")
-	}
-	everyWriterReadsBack(t, names, trees)
+	everyWriterReadsBack(t, names, seeds, trees)
 }
 
-// everyWriterReadsBack writes each tree with each of this repository's three writers - Go's
-// Render, the live Proof editor (the engine's `serialize` answer) and its headless writer
-// (`serialize-headless`) - and reads each writing back with Parse and with the engine
-// (readsBackInBothParsers), in one batch of the engine's readings, so one round of
-// gen/engine-answers.sh asks them all.
-func everyWriterReadsBack(t *testing.T, names []string, trees []*Node) {
+// everyWriterReadsBack reads each source, the markdown its tree was read from, with Parse and with
+// the engine, and stops where one does not read as its tree (readsBackInBothParsers). Then it writes
+// each tree with each of this repository's three writers - Go's Render, the live Proof editor (the
+// engine's `serialize` answer) and its headless writer (`serialize-headless`) - and reads each
+// writing back with Parse and with the engine. The engine's readings come in one batch, the
+// sources' first, so one round of gen/engine-answers.sh asks them all.
+func everyWriterReadsBack(t *testing.T, names, sources []string, trees []*Node) {
 	t.Helper()
 	docs := make([]string, len(trees))
 	for index, doc := range trees {
@@ -955,13 +952,17 @@ func everyWriterReadsBack(t *testing.T, names []string, trees []*Node) {
 		{"the live Proof editor's writing", live},
 		{"the headless Proof writer's writing", headless},
 	}
-	var asked []string
+	asked := slices.Clone(sources)
 	for _, writer := range writers {
 		asked = append(asked, writer.writings...)
 	}
 	readings := engineReadings(t, asked)
+	readsBackInBothParsers(t, "the source", names, sources, readings[:len(trees)], trees)
+	if t.Failed() {
+		t.Fatal("a source does not read as its tree, so no writer is held to it")
+	}
 	for index, writer := range writers {
-		from := index * len(trees)
+		from := (index + 1) * len(trees)
 		readsBackInBothParsers(t, writer.what, names, writer.writings, readings[from:from+len(trees)], trees)
 	}
 }
@@ -984,10 +985,6 @@ func TestALetterOutsideTheBMPBesideAWhitespaceEdgedRunReadsBackFromEveryWriter(t
 				"A"+delimiter+"text"+space+delimiter+"&#x10400;Z\n")
 		}
 	}
-	parseAsTheEngine(t, markdowns)
-	if t.Failed() {
-		t.Fatal("a markdown reads otherwise in Go than in the engine, so no writer is held to it")
-	}
 	// Each tree takes block ids from a counter, so the questions the writers are asked are the same
 	// on every run (gen/engine-answers.sh).
 	names := make([]string, len(markdowns))
@@ -999,7 +996,7 @@ func TestALetterOutsideTheBMPBesideAWhitespaceEdgedRunReadsBackFromEveryWriter(t
 		}
 		names[index], trees[index] = "the reading of "+markdown, doc
 	}
-	everyWriterReadsBack(t, names, trees)
+	everyWriterReadsBack(t, names, markdowns, trees)
 }
 
 // Outside a delimiter run the writer writes a byte-order mark as it is, which goldmark reads as a

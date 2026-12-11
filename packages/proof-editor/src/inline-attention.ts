@@ -81,7 +81,7 @@ function encodeSides(outside: number, inside: number): EncodeSides {
 }
 
 /** `code` as the hexadecimal character reference mdast-util-to-markdown writes. */
-function characterReference(code: number): string {
+export function characterReference(code: number): string {
   return `&#x${code.toString(16).toUpperCase()};`;
 }
 

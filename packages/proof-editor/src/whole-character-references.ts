@@ -26,6 +26,7 @@
 
 import { $remark } from "@milkdown/kit/utils";
 import type { Processor } from "unified";
+import { characterReference } from "./inline-attention.js";
 
 /** A high surrogate written as it is and its low surrogate written as `containerPhrasing`'s
  *  reference, or the other way round. */
@@ -34,14 +35,14 @@ const SPLIT_PAIR =
 
 /** `markdown` with each surrogate pair one half of which is written as a reference written as the
  *  reference of its whole character. */
-export function joinSplitReferences(markdown: string): string {
+function joinSplitReferences(markdown: string): string {
   return markdown.replace(
     SPLIT_PAIR,
     (_pair, high: string | undefined, lowHex: string, highHex: string, low: string) => {
       const highUnit = high === undefined ? Number.parseInt(highHex, 16) : high.charCodeAt(0);
       const lowUnit = high === undefined ? low.charCodeAt(0) : Number.parseInt(lowHex, 16);
       const point = (highUnit - 0xd800) * 0x400 + (lowUnit - 0xdc00) + 0x10000;
-      return `&#x${point.toString(16).toUpperCase()};`;
+      return characterReference(point);
     }
   );
 }

@@ -12,9 +12,7 @@ _SAME_TEST_SCRIPT = same_test_script("packages/dispatch", _TEST_SCRIPT)
 
 # What every target of the package reads: its own files, the workspace packages it imports, the
 # block schema the web app imports from pmdoc (web/src/features/doc/schema.ts) with the fixture
-# table beside it, the proof editor's inventory of inline marks beside Unicode whitespace, which
-# e2e/inline-writer-boundaries.e2e.ts reads as it loads, so every Playwright listing of the suite
-# reads it, and the notices script web/vite.config.ts imports (which the scripts program,
+# table beside it, and the notices script web/vite.config.ts imports (which the scripts program,
 # web/tsconfig.scripts.json, lists). Not what a local run writes: the builds' dist and the
 # typecheck's .tsbuild.
 _LANE_DATA = glob(
@@ -34,7 +32,6 @@ _LANE_DATA = glob(
     "//packages/envoy-client:test_support",
     "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
     "//packages/proof-editor:srcs",
-    "//packages/proof-editor:tests/fixtures/inline-unicode-boundaries.json",
     "//packages/test-fixtures:srcs",
     "//scripts:third-party-notices.ts",
 ]
@@ -141,6 +138,8 @@ bun_test(
         # tsconfig.json (the comment above says which tests read them).
         "//:biome_config",
         "//packages/envoy/internal/dispatch/pmdoc/gen:tsconfig.json",
+        # Its Playwright listings load e2e/inline-writer-boundaries.e2e.ts, which reads the inventory.
+        "//packages/proof-editor:tests/fixtures/inline-unicode-boundaries.json",
     ],
     git_index = True,
     script = "test:harness",

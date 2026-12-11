@@ -19,6 +19,7 @@ import remarkStringify from "remark-stringify";
 import * as Y from "yjs";
 import { type CreateProofEditorOptions, createProofEditor } from "../src/lib";
 import { createHeadlessProof } from "../src/lib-headless.js";
+import { remarkWholeCharacterReferences } from "../src/whole-character-references.js";
 import { remarkWithoutEmptyTexts } from "../src/without-empty-texts.js";
 import { blocks, serverBlockSchema } from "./block-schema-fixture";
 import { type CostShape, measuredRowCeilingMs, parsedWithinCostBounds } from "./cpu-time";
@@ -120,7 +121,7 @@ test("live editor remarkCtx and setMarkdown processors match headless parseProce
   spies.push(parsers);
   const label = attacherLabels();
   const plugins = (processor: Processor) =>
-    pluginsOf(processor, label, [remarkParse, remarkStringify]);
+    pluginsOf(processor, label, [remarkParse, remarkStringify, remarkWholeCharacterReferences]);
 
   const live = await withDomWindow(async (window) => {
     const root = window.document.body.appendChild(window.document.createElement("div"));
@@ -198,6 +199,7 @@ test("headless serializeProcessor syntax extensions follow the parser plugin ord
   const serializer = pluginsOf(serializeProcessor, label, [
     remarkStringify,
     remarkWithoutEmptyTexts,
+    remarkWholeCharacterReferences,
   ]);
 
   expect(
