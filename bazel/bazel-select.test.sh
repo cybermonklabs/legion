@@ -515,15 +515,102 @@ check "bazel_units lists the three legs, and no unit the change did not reach" \
 check "and leaves out pi-shared and the tool-fallback jobs" \
   "$(is "$(grep -c 'pi-shared\|tool-fallback' <<<"$(units)")" 0)"
 
-echo "case: merge_group with .github/workflows/release.yaml changed: every job, whole, no query"
+echo "case: merge_group with .github/workflows/release.yaml changed: the query, and no job whole, since no job runs release.yaml"
 root=$(repo mg-workflow)
 change "$root" .github/workflows/release.yaml
-run_select "$root" merge_group "$MERGE_GROUP" go-leaf
+run_select "$root" merge_group "$MERGE_GROUP" release-yaml
+check "exits 0" "$(is "$status" 0)"
+check "plans the query: release.yaml is no workflow ci.yaml calls" "$(is "$(plan_value mode)/$(plan_value query)" query/true)"
+check "  and says so" "$(contains "$out" '^bazel-select plan: query: bazel-diff between the base and the head$')"
+check "  plan.json records the query, the file it changed, and no job whole" \
+  "$(is "$(jq -c '[.mode, .changed_workflows, .whole_jobs]' "$root.run/select/plan.json")" '["query",[".github/workflows/release.yaml"],{}]')"
+check "  and the plan prints no job that runs whole" "$(is "$(contains "$out" '^bazel-select plan: .* runs whole: ')" false)"
+check "the answer runs no job whole" "$(is "$(jq -c .whole "$root.run/select/answer.json")" '{}')"
+check "daemon-go runs the cmd/legion test through its daemon unit" \
+  "$(file_is "$reached/daemon-go/daemon.1.txt" //packages/daemon/cmd/legion:legion_test)"
+check "and its legs unit runs the textcheck test the change reached" \
+  "$(is "$(contains "$(units)" '"daemon-go":{"daemon":\[1\],"legs":\[1\]}')/$(file_is "$reached/daemon-go/legs.1.txt" //packages/daemon/internal/textcheck:textcheck_test)" true/true)"
+check "pi-shared runs: release.yaml is data of its Bun test" "$(is "$(value pi_shared)" true)"
+check "worker_image is the query's answer, false, since release.yaml is no data of the image target" \
+  "$(is "$(value worker_image)/$([ -e "$reached/worker-image/worker-image.1.txt" ] && echo listed || echo unlisted)" false/unlisted)"
+check "and no selector_failed" "$(is "$(value selector_failed)" false)"
+
+echo "case: merge_group with a called workflow changed: the job that calls it whole, the query for the rest"
+root=$(repo mg-called)
+change "$root" .github/workflows/ci-job-daemon-go.yaml
+run_select "$root" merge_group "$MERGE_GROUP" bun-lock
+check "exits 0" "$(is "$status" 0)"
+check "plans the query" "$(is "$(plan_value mode)/$(plan_value query)" query/true)"
+check "  and says so" "$(contains "$out" '^bazel-select plan: query: bazel-diff between the base and the head$')"
+check "plan.json runs daemon-go alone whole, naming the file that changed" \
+  "$(is "$(jq -c .whole_jobs "$root.run/select/plan.json")" '{"daemon-go":".github/workflows/ci-job-daemon-go.yaml, which runs this job, changed"}')"
+check "  and the plan prints it" \
+  "$(contains "$out" '^bazel-select plan: daemon-go runs whole: .github/workflows/ci-job-daemon-go.yaml, which runs this job, changed$')"
+check "the answer runs daemon-go alone whole, for that file" \
+  "$(is "$(jq -c .whole "$root.run/select/answer.json")" '{"daemon-go":".github/workflows/ci-job-daemon-go.yaml, which runs this job, changed"}')"
+check "daemon-go runs whole, its legs on every leg" "$(file_is "$reached/daemon-go/legs.3.txt" "$DAEMON_LEGS_WHOLE")"
+check "  and its daemon unit whole" "$(contains "$(units)" '"daemon-go":{"daemon":\[1\],"legs":\[1,2,3\]}')"
+check "pi-shared runs on the Bun targets the lock change reached" "$(file_is "$reached/pi-shared/pi-shared.1.txt" '//packages/pi-shared:bun_test
+//packages/pi-shared:typecheck')"
+check "and tool-fallback, which the lock change does not reach, stays false" "$(is "$(value tool_fallback)" false)"
+check "and no selector_failed" "$(is "$(value selector_failed)" false)"
+
+echo "case: merge_group with a workflow changed that two called workflows call: each job that runs it whole, and no other"
+# tool-install.yaml is no file ci.yaml calls: both tool-fallback workflows call it, and the plan
+# finds it among the files each of their jobs runs. bazel-diff's answer for a change to
+# release.yaml, another workflow file, stands for the tool's answer here.
+root=$(repo mg-called-twice)
+cat > "$root/.github/workflows/tool-install.yaml" <<'YAML'
+on: workflow_call
+jobs:
+  install:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: "true"
+YAML
+for caller in ci-job-tool-fallback.yaml ci-job-tool-fallback-arm.yaml; do
+  printf '  install:\n    uses: ./.github/workflows/tool-install.yaml\n' >> "$root/.github/workflows/$caller"
+done
+git -C "$root" add -A && git -C "$root" commit -qm 'call tool-install.yaml from both tool-fallback workflows' && git -C "$root" tag -f base >/dev/null
+change "$root" .github/workflows/tool-install.yaml
+run_select "$root" merge_group "$MERGE_GROUP" release-yaml
+tool_whole='{"tool-fallback":".github/workflows/tool-install.yaml, which runs this job, changed","tool-fallback-arm":".github/workflows/tool-install.yaml, which runs this job, changed"}'
+check "exits 0" "$(is "$status" 0)"
+check "plans the query" "$(is "$(plan_value mode)/$(plan_value query)" query/true)"
+check "  and says so" "$(contains "$out" '^bazel-select plan: query: bazel-diff between the base and the head$')"
+check "plan.json runs tool-fallback and tool-fallback-arm whole, each for the inner file, and no other job" \
+  "$(is "$(jq -cS .whole_jobs "$root.run/select/plan.json")" "$tool_whole")"
+check "  and the plan prints a line for each, and for no other job" \
+  "$(is "$(grep '^bazel-select plan: .* runs whole: ' <<<"$out" || true)" 'bazel-select plan: tool-fallback runs whole: .github/workflows/tool-install.yaml, which runs this job, changed
+bazel-select plan: tool-fallback-arm runs whole: .github/workflows/tool-install.yaml, which runs this job, changed')"
+check "the answer runs those two whole, for that file, and no other job" \
+  "$(is "$(jq -cS .whole "$root.run/select/answer.json")" "$tool_whole")"
+check "tool_fallback, which both jobs read, is true" "$(is "$(value tool_fallback)" true)"
+check "each runs its unit whole" \
+  "$(is "$(file_is "$reached/tool-fallback/tool-fallback.1.txt" 'whole
+//.github/ci/jobs:tool-fallback_steps')/$(file_is "$reached/tool-fallback-arm/tool-fallback-arm.1.txt" 'whole
+//.github/ci/jobs:tool-fallback-arm_steps')" true/true)"
+check "daemon-go runs the cmd/legion test the tool reached, not whole" \
+  "$(file_is "$reached/daemon-go/daemon.1.txt" //packages/daemon/cmd/legion:legion_test)"
+check "worker_image is the query's answer, false" \
+  "$(is "$(value worker_image)/$([ -e "$reached/worker-image/worker-image.1.txt" ] && echo listed || echo unlisted)" false/unlisted)"
+check "and no selector_failed" "$(is "$(value selector_failed)" false)"
+
+echo "case: merge_group with ci.yaml changed: every job, whole, no query"
+root=$(repo mg-ci)
+change "$root" .github/workflows/ci.yaml
+run_select "$root" merge_group "$MERGE_GROUP" go-leaf OUTCOMES="plan=success setup=skipped affected=skipped"
 check "exits 0" "$(is "$status" 0)"
 check "plans no query" "$(is "$(plan_value mode)/$(plan_value query)" workflow/)"
+check "  and says why: the group changes ci.yaml, which every job reads" \
+  "$(contains "$out" '^bazel-select plan: workflow: this merge group changes .github/workflows/ci.yaml under .github/workflows/$')"
+check "  plan.json records the mode and the why, and runs no job whole apart from the mode" \
+  "$(is "$(jq -c '[.mode, .why, .whole_jobs]' "$root.run/select/plan.json")" '["workflow","this merge group changes .github/workflows/ci.yaml under .github/workflows/",{}]')"
+check "the answer runs every job whole, for that reason" \
+  "$(is "$(jq -c '[(.whole | keys), ([.whole[]] | unique)]' "$root.run/select/answer.json")" "[$(jq -c keys <<<"$WHOLE_UNITS"),[\"this merge group changes .github/workflows/ci.yaml under .github/workflows/\"]]")"
 check "every output is true" "$(every_output_true)"
 check "every unit runs whole, on every leg" "$(is "$(units)" "$WHOLE_UNITS")"
-check "  worker-image, the job a merge group's first attempt alone runs, among them: the workflow rule starts it whole" \
+check "  worker-image, the job a merge group's first attempt alone runs, among them: the workflow mode starts it whole" \
   "$(is "$(value worker_image)/$(file_is "$reached/worker-image/worker-image.1.txt" 'whole
 //packages/daemon:worker_image')" true/true)"
 check "a whole leg's file is the line whole and the unit's patterns" "$(file_is "$reached/daemon-go/legs.2.txt" "$DAEMON_LEGS_WHOLE")"
@@ -578,20 +665,27 @@ check "the daemon's job runs: the entry ahead's change reached its legs unit's t
   "$(is "$(value daemon_go_tests)" true)"
 check "  and selector_failed is false" "$(is "$(value selector_failed)" false)"
 
-echo "case: merge_group behind a group that changes a workflow file: every job, whole, no query"
-# A workflow is no input of the targets that run the job it defines, so the plan's workflow rule
-# runs every job whole; it diffs from the plan's base, so the entry ahead's workflow file counts.
+echo "case: merge_group behind a group that changes a workflow no job runs: the query from main's commit, and no job whole"
+# A workflow is no input of the targets that run the job it defines, so the plan runs whole each
+# job whose own workflow changed; it diffs from the plan's base, so the entry ahead's workflow file
+# counts. The entry ahead changes release.yaml, which no job of ci.yaml runs, so no job runs whole,
+# and the daemon's job runs the tests the group's own entry, the Go leaf, reached.
 queue mg-behind-workflow .github/workflows/release.yaml packages/daemon/internal/lookpath/lookpath.go
 base_step "$root"
 check "the base step prints main's commit under the group, not E1" "$(is "$base_sha" "$(git -C "$root" rev-parse base)")"
 run_select "$root" merge_group "$GROUP_BEHIND" go-leaf BASE="$base_sha"
 check "exits 0" "$(is "$status" 0)"
-check "plans no query: the workflow rule" "$(is "$(plan_value mode)/$(plan_value query)" workflow/)"
+check "plans the query" "$(is "$(plan_value mode)/$(plan_value query)" query/true)"
+check "  from main's commit" \
+  "$(is "$(plan_value base)/$(jq -r .base "$root.run/select/plan.json")" "$base_sha/$base_sha")"
+check "  and says so" "$(contains "$out" '^bazel-select plan: query: bazel-diff between the base and the head$')"
 check "  naming the file the entry ahead changed" \
   "$(is "$(jq -c .changed_workflows "$root.run/select/plan.json")" '[".github/workflows/release.yaml"]')"
-check "every output is true" "$(every_output_true)"
-check "every unit runs whole, on every leg" "$(is "$(units)" "$WHOLE_UNITS")"
-check "calls no Bazel" "$(is "$queries" 0)"
+check "no job runs whole: not in plan.json, and not in the answer" \
+  "$(is "$(jq -c .whole_jobs "$root.run/select/plan.json")/$(jq -c .whole "$root.run/select/answer.json")" '{}/{}')"
+check "the daemon's job runs: its three legs hold the tests the leaf reached, not the unit whole" \
+  "$(is "$(cat "$reached/daemon-go/legs.1.txt" "$reached/daemon-go/legs.2.txt" "$reached/daemon-go/legs.3.txt" 2>/dev/null)" "$expected")"
+check "  daemon_go_tests is true, and selector_failed is false" "$(is "$(value daemon_go_tests)/$(value selector_failed)" true/false)"
 run_select "$root" merge_group "$GROUP_BEHIND" go-leaf BASE="$ahead"
 check "control: measured from E1, the event's base_sha, the plan queries, so the group would run its own entry's targets alone" \
   "$(is "$(plan_value mode)/$(jq -c .changed_workflows "$root.run/select/plan.json")" "query/[]")"
@@ -630,10 +724,10 @@ check "daemon-go runs the cmd/legion test through its daemon unit" \
   "$(file_is "$reached/daemon-go/daemon.1.txt" //packages/daemon/cmd/legion:legion_test)"
 check "and its legs unit runs the textcheck test the change reached" "$(contains "$(units)" '"daemon-go":{"daemon":\[1\],"legs":\[1\]}')"
 check "pi-shared runs: release.yaml is data of its Bun test" "$(is "$(value pi_shared)" true)"
-check "the merge group's workflow rule does not apply: worker_image is the query's answer, false, since release.yaml is no data of the image target" \
+check "release.yaml runs no job whole: worker_image is the query's answer, false, since release.yaml is no data of the image target" \
   "$(is "$(value worker_image)/$([ -e "$reached/worker-image/worker-image.1.txt" ] && echo listed || echo unlisted)" false/unlisted)"
 
-echo "case: workflow_dispatch of a branch, without every-job: the query, and the pull request's workflow rule"
+echo "case: workflow_dispatch of a branch, without every-job, with ci.yaml changed: the workflow mode, and every job whole"
 root=$(repo dispatch-branch)
 change "$root" .github/workflows/ci.yaml
 run_select "$root" workflow_dispatch '{"inputs": {"every-job": "false", "migration-base": "", "two-builds-previous": ""}, "ref": "refs/heads/x"}' go-leaf
