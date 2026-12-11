@@ -624,7 +624,9 @@ func (e *Engine) resolvedFirst(ctx context.Context, tx pgx.Tx, s TaskScope, pull
 	if err != nil {
 		return taskPull{}, err
 	}
-	return taskPull{row: pr, read: true, decided: true, first: true}, nil
+	resolved := decidedPull(pr)
+	resolved.first = true
+	return resolved, nil
 }
 
 // readTaskPull is pull where its caller read it (taskPull.read), else the row of the pull request
