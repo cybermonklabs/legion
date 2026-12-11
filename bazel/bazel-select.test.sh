@@ -1660,6 +1660,77 @@ second_plan_status=0
 check "a later plan that fails (a local run that names no base and no NO_BASE_REASON) leaves no plan.json, answer.json or effective.json of the run before" \
   "$(is "$second_plan_status/$(for name in plan answer effective; do [ ! -e "$root.run/select/$name.json" ] || echo "$name"; done)" 1/)"
 
+echo "case: effective runs an always-whole unit on every target, even with an empty affected answer or a listed subset"
+root=$(effective_repo effective-always-whole)
+change "$root" packages/daemon/internal/lookpath/lookpath.go
+run_select "$root" local '{}' go-leaf
+: > "$root.run/affected/reached.txt"
+: > "$root.run/affected/bazel-diff.txt"
+answer_again "$root"
+check "the answer lists no unit, so no bazel-reached artifact downloads" \
+  "$(is "$status/$(units)/$(find "$root.run/reached" -type f)" '0/{}/')"
+cat > "$root/.github/workflows/ci-job-lint.yaml" <<'YAML'
+on:
+  workflow_call:
+    inputs:
+      ci-ok-changes:
+        type: string
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    env:
+      BAZEL_UNIT: lint/lint
+      BAZEL_TARGETS: //tools/...
+      BAZEL_UNIT_2: lint/always
+      BAZEL_TARGETS_2: //tools/...
+    steps:
+      - id: every-run
+        uses: ./.github/actions/bazel-test
+        with:
+          job: lint
+          unit: always
+          workflow: ${{ job.workflow_file_path }}
+          changes: ${{ inputs.ci-ok-changes }}
+          always-whole: 'true'
+      - id: selected
+        uses: ./.github/actions/bazel-test
+        with:
+          job: lint
+          unit: lint
+          workflow: ${{ job.workflow_file_path }}
+          changes: ${{ inputs.ci-ok-changes }}
+      - id: runtime-whole
+        uses: ./.github/actions/bazel-test
+        with:
+          job: lint
+          unit: always
+          workflow: ${{ job.workflow_file_path }}
+          changes: ${{ inputs.ci-ok-changes }}
+          always-whole: ${{ steps.choose.outputs.whole }}
+YAML
+run_effective "$root"
+always_pair=$(pair lint | jq -c 'select(.step.id == "every-run")')
+check "always-whole ignores the failed download: admitted, whole, no warning reason, complete" \
+  "$(is "$effective_status/$(jq -c '[.admitted, .source, .why, .legs, .unresolved, .complete]' <<<"$always_pair")" \
+    '0/[true,"whole",null,1,[],true]')"
+all_tools=$(grep '^//tools[/:]' "$testdata/tests.txt" | LC_ALL=C sort)
+check "  expanding every target of the unit" \
+  "$(is "$(jq -r '.labels[]' <<<"$always_pair")" "$all_tools")"
+check "the ordinary unit still refuses the failed download while changes succeeded" \
+  "$(is "$(pair lint | jq -c 'select(.step.id == "selected") | [.source, .why, .unresolved, .complete]')" \
+    "[null,\"the download of the artifact bazel-reached ended failure while ci.yaml's first job succeeded, so this leg cannot read its targets, and its share of lint/lint whole could leave out a target another leg does not run\",[\"labels\"],false]")"
+check "an unknown always-whole input stays unresolved, with no claimed labels or complete pair" \
+  "$(is "$(pair lint | jq -c 'select(.step.id == "runtime-whole") | [.source, .labels, .unresolved, .complete]')" \
+    '[null,[],["always-whole"],false]')"
+mkdir -p "$root.run/reached/lint"
+printf '//tools/models/cmd/models:models_test\n' > "$root.run/reached/lint/always.1.txt"
+run_effective "$root"
+always_pair=$(pair lint | jq -c 'select(.step.id == "every-run")')
+check "always-whole ignores a one-target subset file: whole, no warning reason, complete" \
+  "$(is "$effective_status/$(jq -c '[.source, .why, .complete]' <<<"$always_pair")" '0/["whole",null,true]')"
+check "  still expanding every target of the unit, not the file's subset" \
+  "$(is "$(jq -r '.labels[]' <<<"$always_pair")" "$all_tools")"
+
 echo "case: effective on a held-back lane: a pull request without its label does not admit it, one with the label does, and a local run, a pull request with no labels, does not"
 root=$(effective_repo effective-lane)
 change "$root" .github/workflows/ci.yaml
@@ -1840,13 +1911,13 @@ action_root=$(repo action-step)
 for pins in ci-images ci-tools; do
   [ -s "$action_root/.github/$pins.yaml" ] || echo "# $pins fixture" > "$action_root/.github/$pins.yaml"
 done
-# run_action_step <run dir> <changes JSON> <leg> [<list-only> [<download>]]: the step for
+# run_action_step <run dir> <changes JSON> <leg> [<list-only> [<download> [<always-whole>]]]: the step for
 # daemon-go/legs (three legs, in the router above) on that leg, with RUNNER_TEMP at <run dir>,
-# list-only 'false' and the download step's outcome success unless given; sets action_status,
+# list-only and always-whole 'false' and the download step's outcome success unless given; sets action_status,
 # action_out (its output), ran (the targets bazel test was handed) and labels (the labels output it
 # wrote, empty if none).
 run_action_step() {
-  local run=$1 changes=$2 leg=$3 list_only=${4:-false} download=${5:-success}
+  local run=$1 changes=$2 leg=$3 list_only=${4:-false} download=${5:-success} always_whole=${6:-false}
   : > "$run/ran.log"
   : > "$run/ran.txt"
   : > "$run/output"
@@ -1856,7 +1927,7 @@ run_action_step() {
       STUB_TESTS="$testdata/tests.txt" RAN_LOG="$run/ran.log" RAN_TARGETS="$run/ran.txt" RUNNER_TEMP="$run" \
       GITHUB_ACTION_PATH="$script_dir/../.github/actions/bazel-test" GITHUB_WORKSPACE="$action_root" \
       GITHUB_OUTPUT="$run/output" JOB=daemon-go UNIT=legs LEG="$leg" FLAGS= STARTUP_FLAGS= COMMAND=test WORKFLOW_FILE=.github/workflows/ci.yaml \
-      GO_CPU_EXEC= LIST_ONLY="$list_only" DOWNLOAD="$download" CHANGES="$changes" \
+      GO_CPU_EXEC= LIST_ONLY="$list_only" ALWAYS_WHOLE="$always_whole" DOWNLOAD="$download" CHANGES="$changes" \
       bash --noprofile --norc -eo pipefail "$action_step" 2>&1) || action_status=$?
   ran=$(cat "$run/ran.txt")
   labels=$(sed -n 's/^labels=//p' "$run/output")
@@ -1896,6 +1967,19 @@ check "  and says why" \
   "$(contains "$action_out" "::warning::bazel-test: no changes was handed in and the artifact bazel-reached did not download, so daemon-go/legs runs whole")"
 run_action_step "$run" "$SUCCEEDED" 1 true failure
 check "list-only, the download failed, changes succeeded: exit 1, and no labels" "$(is "$action_status/$labels" 1/)"
+run="$work/action-always-whole"
+mkdir -p "$run/bazel-reached/daemon-go"
+for download in skipped failure; do
+  run_action_step "$run" "$SUCCEEDED" 1 false "$download" true
+  check "always-whole, download $download: exits 0 and runs its share of the whole unit" \
+    "$(is "$action_status/$ran" "0/$(leg_share "$DAEMON_LEGS_WHOLE" 3 1)")"
+  check "  without a fail-open warning" "$(is "$(contains "$action_out" '::warning::')" false)"
+done
+printf '//packages/daemon/internal/lookpath:lookpath_test\n' > "$run/bazel-reached/daemon-go/legs.1.txt"
+run_action_step "$run" "$SUCCEEDED" 1 false success true
+check "always-whole ignores the downloaded subset and runs its share of the whole unit" \
+  "$(is "$action_status/$ran" "0/$(leg_share "$DAEMON_LEGS_WHOLE" 3 1)")"
+check "  still without a fail-open warning" "$(is "$(contains "$action_out" '::warning::')" false)"
 # The download succeeded and holds no file for this leg, as for a leg of a fixed matrix wider than
 # the legs the answer gave the unit: the other legs run every reached target, and this one its
 # share of the unit whole.
@@ -1947,17 +2031,34 @@ check "  naming the input, and running nothing" \
 echo "case: resolve-leg is the action's rule: from the changes input, the download, bazel-reached and the leg's directory, the source, reason, legs and file the leg reads"
 run="$work/resolve-leg"
 mkdir -p "$run/bazel-reached/daemon-go" "$run/out"
-# resolved_leg <leg> [<changes> <download outcome> <list-only>]: the resolver's answer for that leg
+# resolved_leg <leg> [<changes> <download outcome> <list-only> <always-whole>]: the resolver's answer for that leg
 # of daemon-go/legs, over this run's bazel-reached, with this run's out as the leg's directory; the
 # changes are $SUCCEEDED unless given ("" for none), the download succeeded unless given, and the
-# step is not list-only unless given.
+# step is not list-only unless given. The optional always-whole argument is omitted unless given.
 resolved_leg() {
+  local -a always_whole=()
+  if [ "$#" -ge 5 ]; then always_whole=("$5"); fi
   (cd "$action_root" && "$select_script" resolve-leg "$run/bazel-reached" daemon-go legs "$1" "${2-$SUCCEEDED}" \
-    "${3:-success}" "$run/out" "${4:-false}")
+    "${3:-success}" "$run/out" "${4:-false}" "${always_whole[@]}")
 }
 printf '//packages/daemon/internal/lookpath:lookpath_test\n' > "$run/bazel-reached/daemon-go/legs.1.txt"
 check "a leg file: listed, no reason, over the unit's one leg file, read where it is" \
   "$(is "$(resolved_leg 1)" "{\"source\":\"listed\",\"why\":null,\"legs\":1,\"file\":\"$run/bazel-reached/daemon-go/legs.1.txt\"}")"
+check "an explicit ninth argument false gives the same listed leg as the eight-argument call" \
+  "$(is "$(resolved_leg 1 "$SUCCEEDED" success false false)" "$(resolved_leg 1)")"
+check "an explicit ninth argument true ignores the subset and a skipped download, with no warning reason" \
+  "$(is "$(resolved_leg 1 "$SUCCEEDED" skipped false true)" \
+    "{\"source\":\"whole\",\"why\":null,\"legs\":3,\"file\":\"$run/out/whole.txt\"}")"
+check "  writing the whole unit's patterns, not the file's one target" \
+  "$(file_is "$run/out/whole.txt" "$DAEMON_LEGS_WHOLE")"
+check "always-whole also ignores a failed download" \
+  "$(is "$(resolved_leg 1 "$SUCCEEDED" failure false true | jq -c '[.source, .why, .legs]')" '["whole",null,3]')"
+resolved_status=0
+resolved_err=$(cd "$action_root" && "$select_script" resolve-leg "$run/bazel-reached" daemon-go nosuch 1 \
+  "$SUCCEEDED" skipped "$run/out" false true 2>&1 >/dev/null) || resolved_status=$?
+check "always-whole still refuses an unknown unit through the action's error" \
+  "$(is "$resolved_status/$resolved_err" \
+    "1/::error::bazel-test: no BAZEL_UNIT of the workflows names daemon-go/nosuch, so this leg has no patterns to run whole")"
 for n in 1 2 3; do printf '%s\n' "$DAEMON_LEGS_WHOLE" > "$run/bazel-reached/daemon-go/legs.$n.txt"; done
 check "a whole file: whole, no reason, over the unit's 3 leg files, read where it is" \
   "$(is "$(resolved_leg 2)" "{\"source\":\"whole\",\"why\":null,\"legs\":3,\"file\":\"$run/bazel-reached/daemon-go/legs.2.txt\"}")"
@@ -1975,6 +2076,10 @@ resolved_err=$(resolved_leg 1 "$SUCCEEDED" failure 2>&1 >/dev/null) || resolved_
 check "a failed download while changes succeeded: the resolver refuses, exit 1, with the action's error line" \
   "$(is "$resolved_status/$resolved_err" "1/::error::bazel-test: the download of the artifact bazel-reached ended failure while ci.yaml's first job succeeded, so this leg cannot read its targets, and its share of daemon-go/legs whole could leave out a target another leg does not run")"
 resolved_status=0
+resolved_err=$(resolved_leg 1 "$SUCCEEDED" failure false false 2>&1 >/dev/null) || resolved_status=$?
+check "an explicit false preserves the failed-download refusal" \
+  "$(is "$resolved_status/$(contains "$resolved_err" '::error::bazel-test: the download of the artifact bazel-reached ended failure')" 1/true)"
+resolved_status=0
 resolved_err=$(resolved_leg 1 failure 2>&1 >/dev/null) || resolved_status=$?
 check "changes that hold no toJSON(needs.changes): the resolver refuses, exit 1, with the action's error line" \
   "$(is "$resolved_status/$resolved_err" "1/::error::bazel-test: the input changes holds no toJSON(needs.changes) with a result, so this leg cannot tell whether the first job succeeded")"
@@ -1983,11 +2088,18 @@ printf '//packages/daemon/internal/lookpath:lookpath_test\n' > "$run/out/listed.
 printf '3\n' > "$run/out/listed-legs.txt"
 check "a leg whose list-only step read its targets, in a step that is not list-only: those targets, over the legs that step wrote" \
   "$(is "$(resolved_leg 1 "$SUCCEEDED" failure)" "{\"source\":\"list-only\",\"why\":null,\"legs\":3,\"file\":\"$run/out/listed.txt\"}")"
+check "always-whole also preserves the targets a list-only step already read" \
+  "$(is "$(resolved_leg 1 "$SUCCEEDED" skipped false true)" \
+    "{\"source\":\"list-only\",\"why\":null,\"legs\":3,\"file\":\"$run/out/listed.txt\"}")"
 check "  while a list-only step reads the leg again" \
   "$(is "$(resolved_leg 1 "$SUCCEEDED" success true | jq -c '[.source, .file]')" "[\"whole\",\"$run/bazel-reached/daemon-go/legs.1.txt\"]")"
 resolved_status=0
 resolved_err=$(resolved_leg 1 failure 2>&1 >/dev/null) || resolved_status=$?
 check "  and changes that hold no toJSON(needs.changes) are refused before those targets are read" \
+  "$(is "$resolved_status/$resolved_err" "1/::error::bazel-test: the input changes holds no toJSON(needs.changes) with a result, so this leg cannot tell whether the first job succeeded")"
+resolved_status=0
+resolved_err=$(resolved_leg 1 failure skipped false true 2>&1 >/dev/null) || resolved_status=$?
+check "always-whole still refuses malformed changes before reading a saved list" \
   "$(is "$resolved_status/$resolved_err" "1/::error::bazel-test: the input changes holds no toJSON(needs.changes) with a result, so this leg cannot tell whether the first job succeeded")"
 
 echo "case: the step gives what the step with its rule written inline gives: the same targets, argv, runtime identity, outputs, annotations and artifact, on every way a leg is read"
@@ -2118,7 +2230,7 @@ step_record() {
       RAN_RUNTIME="$run/ran.runtime" RUNNER_TEMP="$run" \
       GITHUB_ACTION_PATH="$script_dir/../.github/actions/bazel-test" GITHUB_WORKSPACE="$action_root" \
       GITHUB_OUTPUT="$run/output" JOB=daemon-go UNIT=legs LEG="$leg" FLAGS= STARTUP_FLAGS= COMMAND=test \
-      WORKFLOW_FILE=.github/workflows/ci.yaml GO_CPU_EXEC= LIST_ONLY="$list_only" DOWNLOAD="$download" CHANGES="$changes" \
+      WORKFLOW_FILE=.github/workflows/ci.yaml GO_CPU_EXEC= LIST_ONLY="$list_only" ALWAYS_WHOLE=false DOWNLOAD="$download" CHANGES="$changes" \
       "$@" bash --noprofile --norc -eo pipefail "$step" 2>&1) || status=$?
   {
     printf 'status %s\n%s\n' "$status" "$out"

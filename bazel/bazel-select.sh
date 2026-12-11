@@ -126,13 +126,15 @@
 #       them, or, for a `whole` file, the leg's share of `tests(<patterns>)` (command test) or the
 #       patterns themselves on leg 1 (command build). .github/actions/bazel-test runs it.
 #
-#   resolve-leg <reached dir> <job> <unit> <leg> <changes> <download outcome> <out dir> <list-only>
+#   resolve-leg <reached dir> <job> <unit> <leg> <changes> <download outcome> <out dir> <list-only> [<always-whole>]
 #       Which file one leg reads, as .github/actions/bazel-test decides it: the one place that rule
 #       is written. <changes> is the step's `changes` input as given ("" where none was handed in),
 #       <out dir> the leg's own directory and <list-only> the step's `list-only` input. A step that
 #       is not list-only, where a list-only step of the leg read its targets into <out dir>, runs
-#       those: its listed.txt, which the action copies as it stands. Otherwise the leg runs the
-#       unit whole, on the patterns and legs the units verb reads, where changes ended other than
+#       those: its listed.txt, which the action copies as it stands. Otherwise, <always-whole>
+#       true runs the unit whole with no warning reason, ignoring bazel-reached and its download;
+#       it defaults to false. Otherwise the leg runs the unit whole, on the patterns and legs the
+#       units verb reads, where changes ended other than
 #       success, where none was handed in and the download of bazel-reached failed, or where
 #       bazel-reached holds no file for the leg, and reads the whole.txt it writes into <out dir>:
 #       the line `whole` and the unit's patterns, as the first job writes a whole unit's file; or
@@ -141,8 +143,9 @@
 #       whole-unlisted for the unit whole), why (the reason it runs the unit whole, or null), legs
 #       (the count the leg's share is taken over) and file (the file the leg reads). It refuses, as
 #       the action's own ::error::, changes that hold no toJSON(needs.changes) with a result, before
-#       anything else, a leg whose download failed while changes succeeded (its share of the unit
-#       whole could leave out a target its file named), and a unit no BAZEL_UNIT names; units it
+#       anything else, a leg whose download failed while changes succeeded unless <always-whole>
+#       is true (its share of the unit whole could leave out a target its file named), and a unit
+#       no BAZEL_UNIT names; units it
 #       cannot read it refuses as the units verb, the verb that reads them.
 #
 #   units
@@ -342,7 +345,7 @@ case "$verb" in
     ;;
   plan | answer | leg | resolve-leg | units | effective | invocation | runtime-id) ;;
   *)
-    echo "usage: bazel/bazel-select.sh event-fields [--local] | plan | answer | leg <file> <legs> <leg> <command> | resolve-leg <reached dir> <job> <unit> <leg> <changes> <download outcome> <out dir> <list-only> | units | effective | invocation <path/options> | runtime-id <workflow file>" >&2
+    echo "usage: bazel/bazel-select.sh event-fields [--local] | plan | answer | leg <file> <legs> <leg> <command> | resolve-leg <reached dir> <job> <unit> <leg> <changes> <download outcome> <out dir> <list-only> [<always-whole>] | units | effective | invocation <path/options> | runtime-id <workflow file>" >&2
     exit 2
     ;;
 esac
@@ -388,7 +391,7 @@ INVOCATION_FIELDS = {"command": RUN_SHAPE_FIELDS["bazel-test"]["command"], "star
                      "flags": RUN_SHAPE_FIELDS["bazel-test"]["flags"], "go-cpu-exec": ""}
 # The bazel-test inputs that choose a run's work, not its shape, with the action's defaults: read
 # only for the effective verb, so a runtime-selected leg never has to resolve for the units verb.
-WORK_FIELDS = {"leg": "1", "changes": ""}
+WORK_FIELDS = {"leg": "1", "changes": "", "always-whole": "false"}
 # The files the test runtime identity hashes beside the calling workflow: the service images'
 # digests and the runtime tools' versions.
 RUNTIME_PINS = (".github/ci-images.yaml", ".github/ci-tools.yaml")
@@ -1108,7 +1111,7 @@ def changes_result(changes):
     return result
 
 
-def resolve_leg(reached, job, unit, leg, changes, download, out, list_only="false", units=None):
+def resolve_leg(reached, job, unit, leg, changes, download, out, list_only="false", always_whole="false", units=None):
     """Which file leg <leg> of <job>/<unit> reads, as .github/actions/bazel-test decides it before
     it runs the leg verb on that file: the one place that rule is written, which the action runs as
     the resolve-leg verb and the effective verb calls. <changes> is the step's `changes` input
@@ -1116,15 +1119,18 @@ def resolve_leg(reached, job, unit, leg, changes, download, out, list_only="fals
     into <reached>, <out> the leg's own directory and <list-only> the step's `list-only` input.
 
     A step that is not list-only, in a leg whose list-only step already read its targets into
-    <out>, runs those (source list-only, legs as that step wrote them). Otherwise the leg runs its
-    share of the unit whole, on the unit's patterns and legs as the workflows write them (source
+    <out>, runs those (source list-only, legs as that step wrote them). Otherwise <always_whole>
+    true runs the unit whole (source whole, why None), ignoring the artifact and download outcome.
+    Otherwise the leg runs its share of the unit whole, on the unit's patterns and legs as the
+    workflows write them (source
     whole-unlisted, why the reason), where changes ended other than success, where no changes was
     handed in and the download failed, or where bazel-reached holds no file for the leg: it reads
     the whole.txt this writes into <out>. Otherwise it reads its file (source listed, or whole for
     a file that reads `whole`), whose legs are the unit's files in bazel-reached. Failed, as the
     action's own refusal, where changes holds no result (before anything else, the list-only rerun
-    included), where changes succeeded and the download did not (the other legs run their
-    own files, and this leg's share of the unit whole could leave out a target its file named),
+    included), where changes succeeded and the download did not unless <always_whole> is true
+    (the other legs run their own files, and this leg's share of the unit whole could leave out a
+    target its file named),
     and where no BAZEL_UNIT names the unit; Failed as the units verb where the units cannot be
     read."""
     result = changes_result(changes)
@@ -1132,6 +1138,18 @@ def resolve_leg(reached, job, unit, leg, changes, download, out, list_only="fals
     if list_only != "true" and listed.is_file():
         legs = int((Path(out) / "listed-legs.txt").read_text())
         return {"source": "list-only", "why": None, "legs": legs, "file": str(listed)}
+    if always_whole == "true":
+        try:
+            known = read_units({}) if units is None else units
+        except Failed as error:
+            raise Failed(str(error), "::error::bazel-select units:") from error
+        entry = known.get(job, {}).get(unit)
+        if entry is None:
+            raise Failed(f"no BAZEL_UNIT of the workflows names {job}/{unit}, so this leg has no "
+                         "patterns to run whole", ACTION_ERROR)
+        file = Path(out) / "whole.txt"
+        file.write_text(whole_body(entry["patterns"]))
+        return {"source": "whole", "why": None, "legs": entry["legs"], "file": str(file)}
     folder = Path(reached) / job
     file = folder / f"{unit}.{leg}.txt"
     whole = None
@@ -1311,7 +1329,7 @@ def run_detail(run, read):
     sub-job; each setup call's export_go_env; and each step's flags as flag_words splits them, its
     startup-flags and go-cpu-exec, every invocation field still unresolved, and a `detail` of where
     it is, its if: as a gate, its env:, its workflow input (read with job.workflow_file_path, the
-    file that defines the sub-job) and its leg and changes inputs (WORK_FIELDS), each the text it
+    file that defines the sub-job) and its work inputs (WORK_FIELDS), each the text it
     evaluates to or the written text where it cannot."""
     from ci_router_outputs import Evaluator, Refused, interpolate, text_of
 
@@ -1375,6 +1393,8 @@ def pair_of(job, unit, run, step, units, answer_record, download, scratch, ask):
         unresolved.append("leg")
     if "${{" in detail["changes"]:
         unresolved.append("changes")
+    if "${{" in detail["always-whole"]:
+        unresolved.append("always-whole")
     runtime = None
     if "${{" in detail["workflow"]:
         unresolved.append("workflow")
@@ -1394,10 +1414,11 @@ def pair_of(job, unit, run, step, units, answer_record, download, scratch, ask):
             forwarded[name] = ("inherited" if name not in started
                                else "unresolved" if started[name] is None else started[name])
     labels, source, why, legs = [], None, None, None
-    if admitted is not False and not {"leg", "changes", "command"} & set(unresolved):
+    if admitted is not False and not {"leg", "changes", "command", "always-whole"} & set(unresolved):
         try:
             command = unit_command(step["command"])
-            resolved = resolve_leg(REACHED_DIR, job, unit, str(leg), detail["changes"], download, scratch, units=units)
+            resolved = resolve_leg(REACHED_DIR, job, unit, str(leg), detail["changes"], download, scratch,
+                                   always_whole=detail["always-whole"], units=units)
             labels = leg_labels(leg_lines(resolved["file"]), resolved["legs"], leg, command, ask)
             source, why, legs = resolved["source"], resolved["why"], resolved["legs"]
             if why is None and source == "whole":
@@ -1620,9 +1641,9 @@ try:
     elif verb == "invocation":
         invocation(sys.argv[2:])
     elif verb == "resolve-leg":
-        if len(sys.argv) != 10:
+        if len(sys.argv) not in (10, 11):
             raise SystemExit("usage: bazel/bazel-select.sh resolve-leg <reached dir> <job> <unit> <leg> "
-                             "<changes> <download outcome> <out dir> <list-only>")
+                             "<changes> <download outcome> <out dir> <list-only> [<always-whole>]")
         print(json.dumps(resolve_leg(*sys.argv[2:]), separators=(",", ":")))
     elif verb == "runtime-id":
         if len(sys.argv) != 3:
