@@ -33,7 +33,11 @@ func (e *MismatchError) Error() string {
 	return fmt.Sprintf("control identity mismatch: want %+v, got %+v", e.Want, e.Got)
 }
 
-type Server struct{ server *http.Server }
+type Server struct {
+	server   *http.Server
+	listener *net.UnixListener
+	done     chan struct{}
+}
 
 func acceptPeer(conn *net.UnixConn, want uint32) error {
 	uid, err := peerUID(conn)
@@ -65,6 +69,10 @@ func (l checkedListener) Accept() (net.Conn, error) {
 }
 
 func Listen(stateDir string, id Identity, stop func()) (*Server, error) {
+	return listenWithUID(stateDir, id, stop, uint32(os.Geteuid()))
+}
+
+func listenWithUID(stateDir string, id Identity, stop func(), uid uint32) (*Server, error) {
 	path := filepath.Join(stateDir, SocketName)
 	limit := 107
 	if runtime.GOOS == "darwin" {
@@ -111,12 +119,23 @@ func Listen(stateDir string, id Identity, stop func()) (*Server, error) {
 		}
 		go stop()
 	})
-	s := &Server{server: &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}}
-	go func() { _ = s.server.Serve(checkedListener{UnixListener: listener, uid: uint32(os.Geteuid())}) }()
+	s := &Server{server: &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}, listener: listener, done: make(chan struct{})}
+	go func() {
+		defer close(s.done)
+		_ = s.server.Serve(checkedListener{UnixListener: listener, uid: uid})
+	}()
 	return s, nil
 }
 
-func (s *Server) Close() error { return s.server.Close() }
+func (s *Server) Close() error {
+	err := s.listener.Close()
+	if errors.Is(err, net.ErrClosed) {
+		err = nil
+	}
+	serverErr := s.server.Close()
+	<-s.done
+	return errors.Join(err, serverErr)
+}
 
 func client(socket string) *http.Client {
 	return &http.Client{Transport: &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {

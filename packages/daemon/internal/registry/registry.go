@@ -138,17 +138,16 @@ func Claim(path string, entry Entry) (Entry, bool, error) {
 	return held, mine, nil
 }
 
-// RemoveIf takes a stopped legion out, but only while the entry still names pid. A team the
-// registry does not carry is not an error: the daemon removes its own entry on the way out, and
-// a stop that raced it has nothing left to do. The pid test is what keeps a daemon that failed
-// to start from releasing the claim of the one that is serving.
-func RemoveIf(path, team string, pid int) error {
+// RemoveIf removes only the process incarnation in want, preserving any replacement.
+func RemoveIf(path string, want Entry) error {
 	return withLock(path, func() error {
 		entries, err := Read(path)
 		if err != nil {
 			return err
 		}
-		kept := slices.DeleteFunc(entries, func(e Entry) bool { return e.Team == team && e.PID == pid })
+		kept := slices.DeleteFunc(entries, func(e Entry) bool {
+			return e.Team == want.Team && e.PID == want.PID && e.ProcessStart == want.ProcessStart
+		})
 		if len(kept) == len(entries) {
 			return nil
 		}
@@ -166,8 +165,7 @@ func Alive(entry Entry) bool {
 		return false
 	}
 	if entry.ProcessStart != "" {
-		start, err := ProcessStart(pid)
-		return err == nil && start == entry.ProcessStart
+		return processMatches(pid, entry.ProcessStart)
 	}
 	// kept for one release: registry-legacy-process-identity
 	cmdline, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")

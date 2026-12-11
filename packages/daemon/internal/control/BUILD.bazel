@@ -28,7 +28,10 @@ go_library(
 
 go_test(
     name = "control_test",
-    srcs = ["control_test.go"],
+    srcs = [
+        "close_test.go",
+        "control_test.go",
+    ],
     embed = [":control"],
     deps = ["//packages/daemon/internal/testtmp"],
 )

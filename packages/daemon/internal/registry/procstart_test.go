@@ -2,7 +2,6 @@ package registry
 
 import (
 	"os"
-	"path/filepath"
 	"testing"
 )
 
@@ -21,7 +20,7 @@ func TestProcessStartOfThisProcessIsStable(t *testing.T) {
 }
 
 func TestAliveComparesTheProcessStart(t *testing.T) {
-	pid := startProbe(t, filepath.Join(t.TempDir(), "legion"))
+	pid := os.Getpid()
 	start, err := ProcessStart(pid)
 	if err != nil {
 		t.Fatal(err)

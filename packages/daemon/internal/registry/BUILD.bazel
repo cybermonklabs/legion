@@ -23,9 +23,21 @@ go_library(
 go_test(
     name = "registry_test",
     srcs = [
+        "procstart_darwin_test.go",
+        "procstart_linux_test.go",
         "procstart_test.go",
         "registry_test.go",
     ],
     embed = [":registry"],
-    deps = ["//packages/daemon/internal/testwait"],
+    deps = [
+        "//packages/daemon/internal/testwait",
+    ] + select({
+        "@rules_go//go/platform:darwin": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:ios": [
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
 )

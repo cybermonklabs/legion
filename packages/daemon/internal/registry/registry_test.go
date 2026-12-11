@@ -123,7 +123,7 @@ func TestRemoveIfTakesTheStoppedLegionOut(t *testing.T) {
 	path := registryFile(t)
 	mustClaim(t, path, entry("LEGION", 4321))
 	mustClaim(t, path, entry("WIDGETS", 99))
-	if err := RemoveIf(path, "LEGION", 4321); err != nil {
+	if err := RemoveIf(path, Entry{Team: "LEGION", PID: 4321}); err != nil {
 		t.Fatalf("RemoveIf: %v", err)
 	}
 
@@ -142,7 +142,7 @@ func TestRemoveIfTakesTheStoppedLegionOut(t *testing.T) {
 func TestRemoveIfOfATeamThatIsNotThereLeavesTheRegistryAlone(t *testing.T) {
 	path := registryFile(t)
 	mustClaim(t, path, entry("WIDGETS", 99))
-	if err := RemoveIf(path, "LEGION", 4321); err != nil {
+	if err := RemoveIf(path, Entry{Team: "LEGION", PID: 4321}); err != nil {
 		t.Fatalf("RemoveIf of an unregistered team: %v", err)
 	}
 	entries, err := Read(path)
@@ -160,7 +160,7 @@ func TestRemoveIfOfATeamThatIsNotThereLeavesTheRegistryAlone(t *testing.T) {
 func TestRemoveIfLeavesTheEntryAnotherProcessOwns(t *testing.T) {
 	path := registryFile(t)
 	mustClaim(t, path, entry("LEGION", 4321))
-	if err := RemoveIf(path, "LEGION", 9999); err != nil {
+	if err := RemoveIf(path, Entry{Team: "LEGION", PID: 9999}); err != nil {
 		t.Fatalf("RemoveIf of an entry another pid owns: %v", err)
 	}
 
@@ -170,6 +170,21 @@ func TestRemoveIfLeavesTheEntryAnotherProcessOwns(t *testing.T) {
 	}
 	if found.PID != 4321 {
 		t.Fatalf("entry pid = %d, want the running daemon's 4321", found.PID)
+	}
+}
+
+func TestRemoveIfLeavesAReplacementWithTheSamePID(t *testing.T) {
+	path := registryFile(t)
+	replacement := Entry{Team: "LEGION", PID: 4321, ProcessStart: "new"}
+	if err := write(path, []Entry{replacement}); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveIf(path, Entry{Team: "LEGION", PID: 4321, ProcessStart: "old"}); err != nil {
+		t.Fatal(err)
+	}
+	got, found, err := Find(path, "LEGION")
+	if err != nil || !found || got.ProcessStart != "new" {
+		t.Fatalf("replacement = %+v, %v, %v", got, found, err)
 	}
 }
 

@@ -601,7 +601,7 @@ func start(ctx context.Context, configPath string, stderr io.Writer) int {
 	}
 	// Only this process's own entry: a daemon that replaced it owns the team now.
 	defer func() {
-		if err := registry.RemoveIf(legions, cfg.Project, os.Getpid()); err != nil {
+		if err := registry.RemoveIf(legions, held); err != nil {
 			printRefusal(stderr, "legion start", err)
 		}
 	}()
@@ -711,7 +711,7 @@ func stopLegion(configPath string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "legion stop: %v\n", err)
 			return 1
 		}
-		if err := registry.RemoveIf(legions, cfg.Project, entry.PID); err != nil {
+		if err := registry.RemoveIf(legions, entry); err != nil {
 			fmt.Fprintf(stderr, "legion stop: %v\n", err)
 			return 1
 		}
