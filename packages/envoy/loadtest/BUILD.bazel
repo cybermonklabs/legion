@@ -348,7 +348,7 @@ filegroup(
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): one run at a time for run-step.sh
-# and run-series.sh (fakes go and uv; no stack).
+# and run-series.sh and native Postgres root safety (fakes go and PostgreSQL metadata; no stack).
 # keep
 harness_test(
     name = "run_step_test",
