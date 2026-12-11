@@ -14,7 +14,6 @@ import {
 
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
-import { pageGuideLineBg } from "../../theme/classes";
 import { pageQuietText } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { EVENT_FRESH } from "../refs/reference-target";
@@ -22,7 +21,7 @@ import type { PointMark } from "./current-point";
 import { useDocumentAdmissions } from "./document-admission";
 import { documentOfNode } from "./issue-artifacts";
 import type { TreeNode } from "./issue-tree";
-import { NodeRow } from "./NodeRow";
+import { DepthGuides, NodeRow } from "./NodeRow";
 import type { ThreadMark } from "./outline-thread-read";
 import { authorText, pageChrome } from "./page-structure";
 import { type AuthorKind, authorKind, CONTROL_LABELS, isReader } from "./page-words";
@@ -256,7 +255,7 @@ const QueuedNodeRow = memo(function QueuedNodeRow(props: RowDrawing): ReactNode 
   }, [atOnce, draw, drawn, paint, props, rowKey]);
   const shown = atOnce ? props : drawn;
   if (shown === undefined) return null;
-  return arrival === undefined || shown.focused ? (
+  return arrival === undefined || arrival.mayFocus?.() === false || shown.focused ? (
     <DrawNodeRow {...shown} />
   ) : (
     <DrawNodeRow {...shown} body focused placesItself={arrival.placesItself} />
@@ -344,15 +343,7 @@ function BranchMore({
       style={{ "--row-depth": depth } as CSSProperties}
       tabIndex={-1}
     >
-      {Array.from({ length: depth }, (_unused, guide) => (
-        <span
-          aria-hidden="true"
-          className={`absolute inset-y-0 w-px left-[calc(var(--guide)*23px+9px)] max-[761px]:left-[calc(var(--guide)*17px+8px)] ${pageGuideLineBg}`}
-          // biome-ignore lint/suspicious/noArrayIndexKey: a guide is its level and nothing else.
-          key={guide}
-          style={{ "--guide": guide } as CSSProperties}
-        />
-      ))}
+      <DepthGuides depth={depth} />
       <button
         className="dispatch-inline-link font-medium underline decoration-page-hair underline-offset-[3px]"
         onClick={onOpen}

@@ -325,15 +325,7 @@ export function NodeRow({
           (the prototype's `.tn > .kids`, 9 px into a level 23 px wide, and 8 px into one 17 px
           wide on a phone). The rows stand one under another, so a level's guides join into one
           line down its whole branch. */}
-      {Array.from({ length: depth }, (_unused, guide) => (
-        <span
-          aria-hidden="true"
-          className={`absolute inset-y-0 w-px left-[calc(var(--guide)*23px+9px)] max-[761px]:left-[calc(var(--guide)*17px+8px)] ${pageGuideLineBg}`}
-          // biome-ignore lint/suspicious/noArrayIndexKey: a guide is its level and nothing else.
-          key={guide}
-          style={{ "--guide": guide } as CSSProperties}
-        />
-      ))}
+      <DepthGuides depth={depth} />
       <div className={`${NODE_ROW_LAYOUT.box} ${focused ? pageFocusedRow : ""}`} data-node-card="">
         <Bullet
           collapsed={collapsed}
@@ -1638,4 +1630,16 @@ export function useClamp(
     if (!same && cuttable && element !== null) clampRedrawn(element);
   }, [cuttable, drawnFrom, words]);
   return cuttable ? clamp : undefined;
+}
+
+/** One faint guide per level above an outline row, joined down its branch (`NodeRow`, `TreeRows`). */
+export function DepthGuides({ depth }: { readonly depth: number }): ReactNode {
+  return Array.from({ length: depth }, (_unused, guide) => (
+    <span
+      aria-hidden="true"
+      className={`absolute inset-y-0 w-px left-[calc(var(--guide)*23px+9px)] max-[761px]:left-[calc(var(--guide)*17px+8px)] ${pageGuideLineBg}`}
+      key={guide}
+      style={{ "--guide": guide } as CSSProperties}
+    />
+  ));
 }

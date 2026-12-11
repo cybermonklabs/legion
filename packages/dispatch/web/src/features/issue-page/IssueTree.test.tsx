@@ -25,7 +25,7 @@ import {
   QueryClientProvider,
   type QueryKey,
 } from "@tanstack/react-query";
-import { act, cleanup, render, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, render, renderHook, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -668,7 +668,10 @@ function controlOutside(): { readonly control: HTMLElement; readonly presses: ()
       {name}
     </button>
   );
-  return { control: drawn.getByRole("button", { name }), presses: () => presses };
+  return {
+    control: within(drawn.container).getByRole("button", { name }),
+    presses: () => presses,
+  };
 }
 
 /** Details beside the outline, drawn after the tree, with a card of the margin's in it: the
@@ -9061,17 +9064,23 @@ test("a write that lands under a folded branch unfolds it and gives the reader's
     type: "comment",
   });
   const tree = renderPageTree(thread([theirs]), "alice");
-  const { container } = tree.view;
-  await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
-  // The thread is folded: nothing under it is open and unanswered.
-  expect(rowsFor(container, "comment-2")).toHaveLength(0);
+  try {
+    const { container } = tree.view;
+    await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
+    // The thread is folded: nothing under it is open and unanswered.
+    expect(rowsFor(container, "comment-2")).toHaveLength(0);
 
-  await tree.land("comment-1");
-  tree.redraw(thread([theirs, mine]));
-  await waitFor(() => expect(focusedRow(container)).toBe("comment-3"));
-  expect(rowsFor(container, "comment-2")).toHaveLength(1);
-  expect(tree.writer()?.landing).toBeUndefined();
-  await waitForRows(document.body);
+    await tree.land("comment-1");
+    tree.redraw(thread([theirs, mine]));
+    await waitFor(() => expect(focusedRow(container)).toBe("comment-3"));
+    // The landing's row is prioritized; its neighbor may still be queued after focus lands.
+    await waitForRows(container);
+    expect(rowsFor(container, "comment-2")).toHaveLength(1);
+    expect(tree.writer()?.landing).toBeUndefined();
+    await waitForRows(document.body);
+  } finally {
+    tree.view.unmount();
+  }
 });
 
 // Keeps the send's watch through the read drawing its row; the module doc of
@@ -9123,6 +9132,8 @@ test.each([true, false])(
       type: "comment",
     });
     const root = node({ children: [first], id: KEY, type: "issue" });
+    const boxes = htmlBoxes(() => new DOMRect(0, 1000, 800, 100));
+    const scrolled = spyOn(window, "scrollBy").mockImplementation(() => {});
     const tree = renderPageTree(root);
     const { container } = tree.view;
     let frames: HeldFrames | undefined;
@@ -9130,6 +9141,8 @@ test.each([true, false])(
       await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
       await waitForRows(container);
       frames = framesByHand();
+      const inserted = rowsAsInserted(tree.view.getByRole("tree"));
+      scrolled.mockClear();
       let allowed = true;
       await tree.land(KEY, "newest", () => allowed);
       tree.redraw({ ...root, children: [first, second] });
@@ -9142,12 +9155,77 @@ test.each([true, false])(
       expect(focusedRow(container), "the queued row ignored the send's focus permission").toBe(
         allowedAtDraw ? "comment-2" : "comment-1"
       );
+      expect(
+        inserted.filter((row) => row.id === "comment-2"),
+        "the queued row applied arrival props before checking the send's live permission"
+      ).toEqual([{ body: allowedAtDraw, focused: allowedAtDraw, id: "comment-2" }]);
+      if (allowedAtDraw) {
+        expect(scrolled, "the off-screen permitted arrival was never placed").toHaveBeenCalled();
+      } else {
+        expect(
+          scrolled,
+          "the refused arrival scrolled before its focus was cancelled"
+        ).not.toHaveBeenCalled();
+      }
     } finally {
       tree.view.unmount();
       frames?.restore();
+      boxes.mockRestore();
+      scrolled.mockRestore();
     }
   }
 );
+
+test("a script moving focus between outside controls revokes a wanted row before its first draw", async () => {
+  setViewport(1440);
+  const first = addressedComment("first", "The first entry.");
+  const last = {
+    ...addressedComment("last", "The reader's new entry."),
+    author: { id: "alice", kind: "user" } as const,
+  };
+  const boxes = htmlBoxes(() => new DOMRect(0, 1000, 800, 100));
+  const scrolled = spyOn(window, "scrollBy").mockImplementation(() => {});
+  let frames: HeldFrames | undefined;
+  try {
+    const tree = renderPageTree(issueOf([first]));
+    const from = controlOutside().control;
+    const to = controlOutside().control;
+    expect(from, "the outside controls must be distinct").not.toBe(to);
+    await waitFor(() => expect(focusedRow(tree.view.container)).toBe("first"));
+    await waitForRows(tree.view.container);
+    await act(async () => from.focus());
+    frames = framesByHand();
+    const inserted = rowsAsInserted(tree.view.getByRole("tree"));
+    await tree.land(KEY);
+    tree.redraw(issueOf([first, last]));
+    expect(tree.writer()?.landing, "the write did not queue its row's focus").toBeUndefined();
+    expect(
+      rowsFor(tree.view.container, "last"),
+      "the row mounted before the focus departure"
+    ).toEqual([]);
+    scrolled.mockClear();
+    await act(async () => to.focus());
+    await waitForRows(tree.view.container);
+    expect(
+      inserted.filter((row) => row.id === "last"),
+      "the wanted row mounted with a body or focused look after a script moved on"
+    ).toEqual([{ body: false, focused: false, id: "last" }]);
+    expect(
+      scrolled,
+      "the wanted row placed itself before cancelling its focus"
+    ).not.toHaveBeenCalled();
+    await frames.run();
+    expect(document.activeElement, "the wanted row took focus from the second control").toBe(to);
+  } finally {
+    try {
+      cleanup();
+    } finally {
+      frames?.restore();
+      boxes.mockRestore();
+      scrolled.mockRestore();
+    }
+  }
+});
 
 // The reviewer's finding on the landing: one the writer already holds as the tree mounts was
 // asked for while no outline was drawn - under a view drawn in the tree's place, or before a
@@ -14451,6 +14529,33 @@ function watchRowsAdded(each: (row: HTMLElement) => void): () => void {
   return () => watch.disconnect();
 }
 
+/** Records a row's body and focused look synchronously at React's DOM insertion, before layout
+ *  or passive effects can change them. The wrappers belong to this tree alone and leave the page
+ *  with it, as `MultiSelect.test.tsx`'s `dropFocusOnMove` does. */
+function rowsAsInserted(tree: HTMLElement) {
+  const inserted: { body: boolean; focused: boolean; id: string }[] = [];
+  const read = (row: Node) => {
+    if (!(row instanceof HTMLElement) || row.dataset.nodeRow === undefined) return;
+    inserted.push({
+      body: row.querySelector("[data-node-body]") !== null,
+      focused: row.querySelector("[data-node-card]")?.className.includes(pageFocusedRow) === true,
+      id: row.dataset.nodeId ?? "",
+    });
+  };
+  const { appendChild, insertBefore } = tree;
+  tree.appendChild = <T extends Node>(row: T): T => {
+    const added = appendChild.call(tree, row) as T;
+    read(row);
+    return added;
+  };
+  tree.insertBefore = <T extends Node>(row: T, before: Node | null): T => {
+    const added = insertBefore.call(tree, row, before) as T;
+    read(row);
+    return added;
+  };
+  return inserted;
+}
+
 // An address landing draws its rows outward from the row the address names: that row first,
 // then the rows nearest it, one below before one above at the same distance. A load with no
 // named row draws them from the top, in their order. The clock is held, and with it the time a
@@ -15490,6 +15595,57 @@ test("a row the page lands on is drawn with its body from its first draw, and ta
   }
 });
 
+test.each(["first row", "waiting question"] as const)(
+  "a script's focus departure revokes the opening's queued %s before it mounts",
+  async (which) => {
+    setViewport(1440);
+    const target =
+      which === "first row"
+        ? addressedComment("target", "The first entry.")
+        : node({
+            id: "target",
+            question: true,
+            reference: buildDispatchReference({ id: "target", key: KEY, kind: "ask" }),
+            text: "Do we ship it behind a flag?",
+            type: "ask",
+            waiting: true,
+          });
+    const boxes = htmlBoxes(() => new DOMRect(0, 1000, 800, 100));
+    const scrolled = spyOn(window, "scrollBy").mockImplementation(() => {});
+    const frames = framesByHand();
+    try {
+      const from = controlOutside().control;
+      const to = controlOutside().control;
+      expect(from, "the outside controls must be distinct").not.toBe(to);
+      const view = renderTree(issueOf([target]));
+      const inserted = rowsAsInserted(view.getByRole("tree"));
+      expect(rowsFor(view.container, "target"), "the opening's row was not queued").toEqual([]);
+      await act(async () => {
+        from.focus();
+        to.focus();
+      });
+      await waitForRows(view.container);
+      expect(inserted, "the opening applied arrival props after focus left").toEqual([
+        { body: false, focused: false, id: "target" },
+      ]);
+      expect(
+        scrolled,
+        "the opening's row placed itself before cancelling its focus"
+      ).not.toHaveBeenCalled();
+      await frames.run();
+      expect(document.activeElement, "the opening took focus from the second control").toBe(to);
+    } finally {
+      try {
+        cleanup();
+      } finally {
+        frames.restore();
+        boxes.mockRestore();
+        scrolled.mockRestore();
+      }
+    }
+  }
+);
+
 // A row still waiting to be drawn whose props change - a read that draws its words again - keeps
 // its place in the queue, and its turn draws it by its latest props.
 test("a row whose props change while it waits to be drawn keeps its place in the draw order, and is drawn by its new props", async () => {
@@ -15805,6 +15961,61 @@ test("below 1024 px, j onto a deep row still to be drawn zooms nowhere and unfol
     ]);
   } finally {
     view.unmount();
+    frames?.restore();
+  }
+});
+
+test("a focus-loss handoff waits for an undrawn row without pinning its frontier ancestors open", async () => {
+  setViewport(390);
+  const before = ["first", "second", "third"].map((id) => addressedComment(id, `The ${id} entry.`));
+  const question = (open: boolean) =>
+    node({
+      id: "ask-1",
+      question: open,
+      reference: buildDispatchReference({ id: "ask-1", key: KEY, kind: "ask" }),
+      text: "Do we ship it behind a flag?",
+      type: "ask",
+    });
+  const after = (open: boolean) =>
+    issueOf([
+      {
+        ...addressedComment("head", "The new thread's head."),
+        children: [
+          {
+            ...addressedComment("reply", "The question's parent."),
+            children: [question(open)],
+          },
+        ],
+      },
+    ]);
+  const tree = renderPageTree(issueOf(before));
+  const { container } = tree.view;
+  let frames: HeldFrames | undefined;
+  try {
+    await waitFor(() => expect(focusedRow(container)).toBe("first"));
+    await pressOnFocus("Shift");
+    await tree.land("third", "self");
+    await waitFor(() => expect(focusedRow(container)).toBe("third"));
+    await waitForRows(container);
+    frames = framesByHand();
+    tree.redraw(after(true));
+    expect(drawnRowIds(container), "a replacement row mounted before the handoff waited").toEqual(
+      []
+    );
+    await waitForRows(container);
+    expect(focusedRow(container), "the selected replacement took no focus once drawn").toBe(
+      "ask-1"
+    );
+    expect(drawnRowIds(container)).toEqual(["head", "reply", "ask-1"]);
+    expect(container.querySelector("[data-crumb]"), "the handoff zoomed the tree").toBeNull();
+    tree.redraw(after(false));
+    await waitForRows(container);
+    expect(
+      drawnRowIds(container),
+      "the handoff pinned ancestors open after the frontier closed"
+    ).toEqual(["head"]);
+  } finally {
+    tree.view.unmount();
     frames?.restore();
   }
 });

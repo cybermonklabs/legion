@@ -22,6 +22,8 @@ export const ROW_PAINT_PENDING_ATTRIBUTE = "data-row-paint-pending";
 export interface Arrival {
   readonly key: string;
   readonly placesItself: boolean;
+  /** The caller's live permission, read immediately before a row applies the arrival's props. */
+  readonly mayFocus?: () => boolean;
 }
 
 /** What a tree places after a slice's batch (`RowPaint`'s `aroundSlices`). It reads the geometry
@@ -64,8 +66,8 @@ export class RowPaint {
   /** Draws row `key` as the page's own focus will leave it, and before the rows nothing needs
    *  (`#next`), until the answer is handed to `arrived`. Each call is its own arrival, so two
    *  landings on one row stay apart. */
-  arrive(key: string, placesItself: boolean): Arrival {
-    const arrival = { key, placesItself };
+  arrive(key: string, placesItself: boolean, mayFocus?: () => boolean): Arrival {
+    const arrival = { key, mayFocus, placesItself };
     holdIn(this.#arrivals, key, arrival);
     this.#arrivalChanged(key);
     return arrival;
@@ -320,19 +322,22 @@ function holdIn<K, V>(sets: Map<K, Set<V>>, key: K, value: V): () => void {
 
 /** Draws row `key` as the page's own focus will leave it (`RowPaint`'s `arrive`), before the rows
  *  nothing waits on (`#next`), and wakes the effect that calls this in the batch that draws it
- *  (`awaitDraw`), until the answer is called. `movedOn` is the caller's own watch on the reader:
- *  once it aborts, the reader has moved on, and the row is drawn by its own props again. The wait
- *  stays, so the batch that draws the row runs the effect again and it finds them gone on. */
+ *  (`awaitDraw`), until the answer is called. `movedOn` is the caller's own live permission watch:
+ *  once it aborts, the row is drawn by its own props again. `mayFocus` is also read immediately
+ *  before applying those overrides, since permission can change without an event. The wait stays,
+ *  so the batch that draws the row runs the effect again and finds the move ended. */
 export function arriveWhileWaiting(
   paint: RowPaint,
   key: string,
   placesItself: boolean,
-  movedOn: AbortSignal | undefined
+  movedOn: AbortSignal | undefined,
+  mayFocus?: () => boolean
 ): () => void {
-  const arrival = paint.arrive(key, placesItself);
+  const arrival = paint.arrive(key, placesItself, mayFocus);
   const drawn = paint.awaitDraw([key]);
   const end = () => paint.arrived(arrival);
-  movedOn?.addEventListener("abort", end, { once: true });
+  if (movedOn?.aborted === true) end();
+  else movedOn?.addEventListener("abort", end, { once: true });
   return () => {
     movedOn?.removeEventListener("abort", end);
     end();
