@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -912,6 +913,48 @@ func TestACheckDispatchCouldNotPlaceIsReadAgainOnTheBackoff(t *testing.T) {
 			t.Fatalf("close_read rows after a check with no result = %d, want none: it waits for evidence", got)
 		}
 	})
+}
+
+// Approval JSON keeps the body's grammar in close_reads. An older snapshot with no provenance
+// is refreshed, not called changed and not allowed to close the issue. The refreshed equal bytes
+// in different grammars do need approval.
+func TestALegacyApprovalReadingIsRefreshedAndNewGrammarPersists(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	rig.seedRoot(phase.Merging, "retro")
+	rig.mergeRoot()
+	block := dispatch.DocumentBlock{ID: "c-after", Type: "check", Text: "$x$", Math: true}
+	answer := answerOf(waitRoot, nil, noResult("c-after", waitRootMerge))
+	answer.Approval = &record.CheckApproval{Version: 1, Approved: []dispatch.DocumentBlock{block},
+		Current: []dispatch.DocumentBlock{block}, GrammarRead: true}
+	rig.ranOut(waitRoot, "close_read")
+	rig.read(waitRoot, answer)
+	var raw []byte
+	if err := rig.pool.QueryRow(t.Context(), "select answer from close_reads where issue = $1", waitRoot).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var reloaded record.CheckReadAnswer
+	if err := json.Unmarshal(raw, &reloaded); err != nil {
+		t.Fatal(err)
+	}
+	if approval := reloaded.Approval; approval == nil || !approval.GrammarRead || !approval.Approved[0].Math || !approval.Current[0].Math {
+		t.Fatalf("reloaded approval = %+v, want both true grammars and their provenance", approval)
+	}
+	answer.Approval.GrammarRead = false
+	rig.read(waitRoot, answer)
+	if wait := rig.stored(waitRoot); wait.Unread == nil || wait.Unapproved != nil || !strings.Contains(wait.Unread.Cause, "rendering grammar") {
+		t.Fatalf("legacy snapshot wait = %+v, want only a grammar refresh, not changed checks", wait)
+	}
+	if rows := issueOutboxOf(t, rig.pool, waitRoot, "close_read"); len(rows) != 1 || !rows[0].nextAt.After(rig.now) {
+		t.Fatalf("legacy snapshot queued %+v, want one refreshed read", rows)
+	}
+	answer.Approval.GrammarRead = true
+	answer.Approval.Approved[0].Math = false
+	rig.ranOut(waitRoot, "close_read")
+	rig.read(waitRoot, answer)
+	if wait := rig.stored(waitRoot); wait.Unread != nil || wait.Unapproved == nil || !slices.Equal(wait.Unapproved.Checks, []string{"c-after"}) {
+		t.Fatalf("refreshed grammar change wait = %+v, want c-after awaiting approval", wait)
+	}
 }
 
 // A pass for an earlier merge does not replace the newest merge's check. A reason holds the

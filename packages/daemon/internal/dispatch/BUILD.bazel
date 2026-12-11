@@ -15,6 +15,7 @@ go_library(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/tlsalert",
+        "//packages/envoy/dispatchblocks",
         "//packages/envoy/httpoutage",
     ],
 )

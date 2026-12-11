@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -256,8 +257,11 @@ type PlanTask struct {
 	Task        string
 	PlanVersion int
 	BlockText   string
-	Needs       []string
-	PartOf      string
+	// Math is the effective grammar bound to this exact BlockText and PlanVersion, nil where
+	// no writer recorded it or an older writer changed either without updating its binding.
+	Math   *bool
+	Needs  []string
+	PartOf string
 	// ParentRef is the block's `parent` whole, as the version gave it (plan.Task.ParentRef), "" for
 	// none: a later version that changes it for a running task is refused (plan.RunningChange).
 	ParentRef string
@@ -591,7 +595,14 @@ func NamedSteps(steps []PlanStep) []plan.Step {
 	return named
 }
 
-// Block returns the task attributes stored on this row. NamedSteps reads the steps from separate rows.
+// MathKnown reports whether the row records its text's grammar, or the shared grammar rule
+// proves its text reads alike in both grammars. A missing binding never guesses at dollar text.
+func (t *PlanTask) MathKnown() bool {
+	return t.Math != nil || dispatch.GrammarIndependent(t.BlockText)
+}
+
+// Block returns the stored block. Call MathKnown before comparing its text: an unknown grammar
+// must be reconstructed from the document's version. NamedSteps reads the separately stored steps.
 func (t *PlanTask) Block() plan.Task {
 	return plan.Task{
 		ID:        t.Task,
@@ -601,6 +612,7 @@ func (t *PlanTask) Block() plan.Task {
 		Owner:     t.OwnerRole,
 		Merges:    t.Merges,
 		Text:      t.BlockText,
+		Math:      t.Math != nil && *t.Math,
 	}
 }
 
@@ -791,15 +803,17 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 		if needs == nil {
 			needs = []string{}
 		}
-		if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, part_of, parent_ref, owner_role, merges,
+		if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text,
+			block_math, block_math_text, block_math_version, needs, part_of, parent_ref, owner_role, merges,
 			steps_by_default, state, stopped_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves, cap_told)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+			values ($1, $2, $3, $4, $5, $21, $5, $4, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
 			on conflict (issue, generation, task) do update set plan_version = excluded.plan_version, block_text = excluded.block_text,
+			block_math = excluded.block_math, block_math_text = excluded.block_math_text, block_math_version = excluded.block_math_version,
 			needs = excluded.needs, part_of = excluded.part_of, parent_ref = excluded.parent_ref, owner_role = excluded.owner_role,
 			merges = excluded.merges, steps_by_default = excluded.steps_by_default`,
 			v.Issue, int64(v.Generation), task.Task, task.PlanVersion, task.BlockText, needs, task.PartOf, task.ParentRef, task.OwnerRole, task.Merges,
 			task.StepsByDefault, task.State, task.StoppedReason, task.Place.Kind, task.Place.Position,
-			task.Counts.Pass, task.Counts.Rounds, task.Counts.ConflictRounds, moves, task.Counts.CapTold); err != nil {
+			task.Counts.Pass, task.Counts.Rounds, task.Counts.ConflictRounds, moves, task.Counts.CapTold, task.Math); err != nil {
 			return fmt.Errorf("%s: task %s: %w", describe, task.Task, err)
 		}
 	}
@@ -1061,7 +1075,10 @@ func (s *Postgres) PlanTasksOf(ctx context.Context, tx pgx.Tx, project string) (
 // planTaskColumns is the columns of a plan_tasks row, named by their table so a read joined to
 // another table names no column twice, in the order scanPlanTasks reads them.
 const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.task, plan_tasks.plan_version,
-	plan_tasks.block_text, plan_tasks.needs, plan_tasks.part_of, plan_tasks.parent_ref, plan_tasks.owner_role, plan_tasks.merges,
+	plan_tasks.block_text,
+	case when plan_tasks.block_math_text = plan_tasks.block_text and plan_tasks.block_math_version = plan_tasks.plan_version
+		then plan_tasks.block_math end as block_math,
+	plan_tasks.needs, plan_tasks.part_of, plan_tasks.parent_ref, plan_tasks.owner_role, plan_tasks.merges,
 	plan_tasks.steps_by_default, plan_tasks.state, plan_tasks.stopped_reason, plan_tasks.running_kind, plan_tasks.position,
 	plan_tasks.pass, plan_tasks.rounds, plan_tasks.conflict_rounds, plan_tasks.backward_moves, plan_tasks.cap_told,
 	plan_tasks.branch, plan_tasks.join_conflicts, plan_tasks.hold_reason,
@@ -1101,7 +1118,7 @@ type planTaskScan struct {
 
 func (s *planTaskScan) targets() []any {
 	task := &s.read
-	return []any{&task.Issue, &s.generation, &task.Task, &task.PlanVersion, &task.BlockText, &task.Needs, &task.PartOf, &task.ParentRef,
+	return []any{&task.Issue, &s.generation, &task.Task, &task.PlanVersion, &task.BlockText, &task.Math, &task.Needs, &task.PartOf, &task.ParentRef,
 		&task.OwnerRole, &task.Merges, &task.StepsByDefault, &task.State, &task.StoppedReason, &task.Place.Kind, &task.Place.Position,
 		&task.Counts.Pass, &task.Counts.Rounds, &task.Counts.ConflictRounds, &s.moves, &task.Counts.CapTold,
 		&task.Branch, &task.JoinConflicts, &task.HoldReason, &task.HeldStart.Start, &task.HeldStart.Task, &task.HeldStart.Reason, &s.heldReadmission,
@@ -1277,17 +1294,20 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 	if taken {
 		return fmt.Errorf("%s: generation %d holds a plan already", describe, to)
 	}
-	tasks := `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, part_of, parent_ref, owner_role, merges,
-		steps_by_default, state)
-		select issue, $3, task, plan_version, block_text, needs, part_of, parent_ref, owner_role, merges, steps_by_default, 'waiting'
+	tasks := `insert into plan_tasks (issue, generation, task, plan_version, block_text, block_math, block_math_text, block_math_version,
+		needs, part_of, parent_ref, owner_role, merges, steps_by_default, state)
+		select issue, $3, task, plan_version, block_text, block_math, block_math_text, block_math_version,
+		needs, part_of, parent_ref, owner_role, merges, steps_by_default, 'waiting'
 		from plan_tasks where issue = $1 and generation = $2`
 	var names []string
 	if carried {
-		tasks = `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, part_of, parent_ref, owner_role, merges,
+		tasks = `insert into plan_tasks (issue, generation, task, plan_version, block_text, block_math, block_math_text, block_math_version,
+			needs, part_of, parent_ref, owner_role, merges,
 			steps_by_default, state, stopped_reason, hold_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves,
 			cap_told, branch, join_conflicts, children_wait_start, children_wait_task, children_wait_reason, children_wait_readmission,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission)
-			select issue, $3, task, plan_version, block_text, needs, part_of, parent_ref, owner_role, merges, steps_by_default,
+			select issue, $3, task, plan_version, block_text, block_math, block_math_text, block_math_version,
+			needs, part_of, parent_ref, owner_role, merges, steps_by_default,
 			state, stopped_reason, hold_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves,
 			cap_told, branch, join_conflicts, children_wait_start, children_wait_task, children_wait_reason, children_wait_readmission,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission

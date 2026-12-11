@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/steprecord"
@@ -217,15 +218,17 @@ func TestRegisterPlanTakesARoleTheDeploymentDefines(t *testing.T) {
 	}
 }
 
-// planReadFailing is the record store whose read of an issue's plan fails while fail is set, as a
-// database that refuses the read would. Every other read and write is the store's own.
+// planReadFailing fails a registration's post-fact read while fail is set, and its pre-fact read
+// too where beforeFact is set. Other reads and writes use the real store.
 type planReadFailing struct {
 	record.Store
-	fail bool
+	fail, beforeFact bool
+	reads            int
 }
 
 func (p *planReadFailing) Plan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*record.StoredPlan, error) {
-	if p.fail {
+	p.reads++
+	if p.fail && (p.beforeFact || p.reads%2 == 0) {
 		return nil, errors.New("the read of the plan failed")
 	}
 	return p.Store.Plan(ctx, tx, issue, generation)
@@ -252,6 +255,14 @@ func TestARegistrationWhoseReadOfTheRecordFailsIsAnsweredRecordUnavailable(t *te
 	const unread = "Legion took version 4 of the plan, but could not read where its tasks stand; give register_plan the same version again to read them"
 	given := []intake.Fact{givenPlan("LEGION-208", 1, architect.token, planDoc, 4, implementerReviewer...)}
 
+	records.beforeFact = true
+	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4), http.StatusInternalServerError, "RECORD_UNAVAILABLE",
+		"could not read the plan in force; retry register_plan")
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("a failed pre-fact record read recorded %+v, want nothing", got)
+	}
+	records.beforeFact, records.reads = false, 0
+
 	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4), http.StatusInternalServerError, "RECORD_UNAVAILABLE", unread)
 	if got := facts.recorded(); !reflect.DeepEqual(got, given) {
 		t.Fatalf("facts after the first registration = %#v, want %#v: the version is taken though its answer could not be read", got, given)
@@ -264,6 +275,53 @@ func TestARegistrationWhoseReadOfTheRecordFailsIsAnsweredRecordUnavailable(t *te
 	}
 	if got, want := facts.recorded(), slices.Repeat(given, 3); !reflect.DeepEqual(got, want) {
 		t.Fatalf("facts = %#v, want %#v: one for each registration of the one version", got, want)
+	}
+}
+
+// A legacy row has no grammar provenance. register_plan reconstructs the held version before it
+// records its comparison fact, keeping the returned text and grammar together and binding them
+// to the exact old text and version. A failed required read records no fact. The response still
+// exposes only task ids and steps, never the internal text or grammar.
+func TestRegisterPlanReconstructsLegacyGrammarBeforeRecordingItsFact(t *testing.T) {
+	h, facts, statuses := planHarness(t)
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPlan(ctx, tx,
+			record.PlanVersion{Issue: "LEGION-208", Generation: 1, Version: 1, Source: record.PlanSourceOwner,
+				ArtifactID: planDoc, GivenBy: architect.token, GivenAt: time.Now().UTC()},
+			[]record.PlanTask{{Issue: "LEGION-208", Generation: 1, Task: "a", PlanVersion: 1, BlockText: "$x$", State: record.TaskWaiting}}, nil)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	current := taskBlock("a", "implementer reviewer")
+	current.Text, current.Math = "$x$", true
+	statuses.givePlan(planDoc, 4, current)
+	// Version 1 is deliberately absent, while version 4 is readable.
+	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4), http.StatusBadGateway, "DISPATCH_FAILED",
+		"Dispatch read of "+planDoc+" at version 1 failed; retry register_plan")
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("the missing held version recorded %+v, want no comparison fact", got)
+	}
+	var marked bool
+	if err := h.store.Pool().QueryRow(t.Context(), "select exists (select 1 from processed_events where source = 'api' and event_id = $1)",
+		"plan:LEGION-208:1:"+planDoc+":4").Scan(&marked); err != nil || marked {
+		t.Fatalf("failed acquisition marked the fact=%t, error %v; want false", marked, err)
+	}
+	earlier := current
+	earlier.Text, earlier.Math = `\$x\$`, false
+	statuses.givePlan(planDoc, 1, earlier)
+	got := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4)
+	if got.Code != http.StatusOK || strings.Contains(got.Body.String(), "Math") || strings.Contains(got.Body.String(), "$x$") {
+		t.Fatalf("register the reconstructed snapshot = %d %s, want the unchanged public answer", got.Code, got.Body)
+	}
+	recorded := facts.recorded()
+	if len(recorded) != 1 {
+		t.Fatalf("facts = %+v, want one after successful acquisition", recorded)
+	}
+	fact := recorded[0].(intake.PlanGiven)
+	want := []intake.HeldTaskText{{Task: "a", Version: 1, StoredText: "$x$", Text: `\$x\$`, Math: false}}
+	if !reflect.DeepEqual(fact.HeldTexts, want) || !fact.Plan.Tasks[0].Math {
+		t.Fatalf("fact = %+v, want bound held snapshot %+v and current math=true", fact, want)
 	}
 }
 

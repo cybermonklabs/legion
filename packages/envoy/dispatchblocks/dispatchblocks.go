@@ -25,6 +25,13 @@ import (
 // the contract's boundary): Read reads a version stamped at or above it in the math grammar.
 const MathRendererVersion = pmdoc.MathRendererVersion
 
+// GrammarOf is the effective grammar of text cut from the rendering stamped stamp.
+// It is false for an unstamped rendering and for text that reads alike in either grammar.
+// Apply it to the compared block's body, not the document that holds it.
+func GrammarOf(text string, stamp *int) bool {
+	return pmdoc.GrammarOf(text, pmdoc.StampReadsMath(stamp))
+}
+
 // Block is one typed block of a document version: its id as the markdown writes it ("" for a
 // block whose markdown names none), its type as the block schema names it (`requirement`,
 // `check`, `plan_task`, …) and every reference its `block[]` attributes hold, a block's

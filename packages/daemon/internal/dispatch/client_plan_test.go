@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchblocks"
+
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
@@ -281,6 +283,53 @@ func TestPlanDocumentReadsTheBlocksOfThatVersion(t *testing.T) {
 			}
 			if document.IssueKey != "LEGION-12" || len(document.Blocks) != 2 || document.Blocks[0].ID != "a" || document.Blocks[1].ID != "b" {
 				t.Fatalf("plan document = %+v, want %s of LEGION-12 with its two blocks a and b", document, row.artifact)
+			}
+		})
+	}
+}
+
+// The blocks route stamps its returned rendering, which may differ from the stored rendering.
+// Each body's effective grammar is computed separately: another block's formula lends no grammar
+// to a dollar-free task. The control is PlanDocument without Math, or with the document's Math.
+func TestPlanDocumentKeepsEachBodysEffectiveGrammar(t *testing.T) {
+	const markdown = ":::plan_task{#a}\n$x$\n:::\n\n:::plan_task{#b}\nBuild the widget.\n:::\n"
+	second := strings.Index(markdown, ":::plan_task{#b}")
+	for _, row := range []struct {
+		name  string
+		stamp any
+		math  bool
+	}{
+		{"absent", nil, false},
+		{"null", nil, false},
+		{"below boundary", dispatchblocks.MathRendererVersion - 1, false},
+		{"boundary", dispatchblocks.MathRendererVersion, true},
+		{"later math renderer", dispatchblocks.MathRendererVersion + 7, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			response := map[string]any{"number": 1, "markdown": markdown, "blocks": []map[string]any{
+				{"id": "a", "type": "plan_task", "from": 0, "to": second - 2},
+				{"id": "b", "type": "plan_task", "from": second, "to": len(markdown) - 1},
+			}}
+			if row.name != "absent" {
+				response["renderer_version"] = row.stamp
+			}
+			encoded, err := json.Marshal(response)
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := servingVersion(t, http.StatusOK, encoded)
+			document, err := New(server.URL, BearerTransport(dispatchToken, nil)).PlanDocument(t.Context(), "plan-1", 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(document.Blocks) != 2 || document.Blocks[0].Text != "$x$" || document.Blocks[0].Math != row.math ||
+				document.Blocks[1].Text != "Build the widget." || document.Blocks[1].Math {
+				t.Fatalf("blocks = %+v, want dollar text in math=%t and a base-grammar dollar-free task", document.Blocks, row.math)
+			}
+			blocks := []plan.Block{plan.Block(document.Blocks[0]), plan.Block(document.Blocks[1])}
+			given, err := plan.FromBlocks("plan-1", "dispatch://ACME-1/artifact/plan-md", 1, blocks)
+			if err != nil || len(given.Tasks) != 2 || given.Tasks[0].Math != row.math || given.Tasks[1].Math {
+				t.Fatalf("FromBlocks = %+v, %v; want each body's effective grammar preserved", given, err)
 			}
 		})
 	}

@@ -185,6 +185,25 @@ type CheckApproval struct {
 	Version  int                      `json:"version"`
 	Approved []dispatch.DocumentBlock `json:"approved,omitempty"`
 	Current  []dispatch.DocumentBlock `json:"current,omitempty"`
+	// GrammarRead marks a snapshot whose blocks retain the grammar of their own text.
+	// Older JSON has no mark; its grammar-dependent checks must be read again.
+	GrammarRead bool `json:"grammar_read,omitempty"`
+}
+
+// NeedsGrammarRead reports whether an older approval snapshot lacks the grammar needed to compare
+// its check text. Dollar-free text reads alike in either grammar and needs no reconstruction.
+func (a *CheckApproval) NeedsGrammarRead() bool {
+	if a == nil || a.Version == 0 || a.GrammarRead {
+		return false
+	}
+	for _, blocks := range [][]dispatch.DocumentBlock{a.Approved, a.Current} {
+		for _, block := range blocks {
+			if block.Type == checkBlockType && !dispatch.GrammarIndependent(block.Text) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // checkBlockType is the block type of a check in a document version's blocks.
@@ -248,7 +267,11 @@ func CloseWaitOf(f CloseFacts) CloseWait {
 			wait.Checks = append(wait.Checks, state)
 		}
 	}
-	wait.Unapproved = unapprovedSince(answer.Approval)
+	if answer.Approval.NeedsGrammarRead() {
+		wait.Unread = true
+	} else {
+		wait.Unapproved = unapprovedSince(answer.Approval)
+	}
 	return wait
 }
 
@@ -516,7 +539,7 @@ func unapprovedSince(approval *CheckApproval) bool { return len(UnapprovedChecks
 // the close like any other check. Where no version is approved, no approved set exists to
 // weaken, and it is nil.
 func UnapprovedChecks(approval *CheckApproval) []string {
-	if approval == nil || approval.Version == 0 {
+	if approval == nil || approval.Version == 0 || approval.NeedsGrammarRead() {
 		return nil
 	}
 	current := make(map[string]dispatch.DocumentBlock, len(approval.Current))
@@ -541,7 +564,7 @@ func UnapprovedChecks(approval *CheckApproval) []string {
 // or, where the approved block holds neither subject nor program, the same once both are taken
 // out of each.
 func sameCheckBlock(approved, now dispatch.DocumentBlock) bool {
-	if approved.Text != now.Text {
+	if approved.Text != now.Text || approved.Math != now.Math {
 		return false
 	}
 	if maps.Equal(approved.Attributes, now.Attributes) {

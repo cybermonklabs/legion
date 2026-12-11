@@ -251,7 +251,7 @@ func (r *outbox) readCheckApproval(ctx context.Context, issue, artifactID string
 	if err != nil {
 		return record.CheckApproval{}, fmt.Errorf("read version %d: %w", approval.LatestVersion, err)
 	}
-	read := record.CheckApproval{Version: approved, Current: current.Blocks}
+	read := record.CheckApproval{Version: approved, Current: current.Blocks, GrammarRead: true}
 	if approved > 0 {
 		earlier, err := r.dispatch.PlanDocument(ctx, artifactID, approved)
 		if err != nil {

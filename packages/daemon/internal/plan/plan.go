@@ -154,6 +154,8 @@ type Task struct {
 	// Text is the block's text, which says what each step must do and which a later version
 	// changes a task by (ChangedTasks).
 	Text string
+	// Math is Text's effective rendering grammar. A grammar change is a text change, not topology.
+	Math bool
 }
 
 // NamesSteps says whether t's block names a step at all.

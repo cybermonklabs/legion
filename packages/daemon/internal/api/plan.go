@@ -193,8 +193,12 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		s.writeRefusal(w, r, intake.PlanRefused(refusals))
 		return
 	}
+	held, ok := s.heldTaskTexts(w, r, req.Issue, generation, given)
+	if !ok {
+		return
+	}
 	if !s.factTaken(w, r, fmt.Sprintf("plan:%s:%d:%s:%d", req.Issue, generation, artifactID, req.Version),
-		intake.PlanGiven{Issue: req.Issue, Generation: generation, Plan: given, GivenBy: grant.Claim}) {
+		intake.PlanGiven{Issue: req.Issue, Generation: generation, Plan: given, GivenBy: grant.Claim, HeldTexts: held}) {
 		return
 	}
 	running, err := s.runningAt(r.Context(), req.Issue, generation)
@@ -225,6 +229,61 @@ func (s *server) runningAt(ctx context.Context, issue string, generation uint64)
 		return err
 	})
 	return running, err
+}
+
+// heldTaskTexts reconstructs legacy task text before the comparison fact is recorded. It reads
+// each needed version once, outside the workflow transaction, and keeps its text and grammar
+// together. The fact binds the reconstruction to the stored text and version; if another writer
+// changes either before apply, the workflow compares nothing and the registration can be retried.
+func (s *server) heldTaskTexts(w http.ResponseWriter, r *http.Request, issue string, generation uint64, next plan.Plan) ([]intake.HeldTaskText, bool) {
+	if s.pool == nil || s.records == nil {
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the plan in force; retry register_plan")
+		return nil, false
+	}
+	var stored *record.StoredPlan
+	err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		stored, err = s.records.Plan(ctx, tx, issue, generation)
+		return err
+	})
+	if err != nil {
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the plan in force; retry register_plan")
+		return nil, false
+	}
+	if stored == nil || stored.Version.ArtifactID != next.ArtifactID || next.Version <= stored.Version.Version {
+		return nil, true
+	}
+	var texts []intake.HeldTaskText
+	versions := map[int]dispatch.DocumentVersion{}
+	for i := range stored.Tasks {
+		task := &stored.Tasks[i]
+		if task.MathKnown() {
+			continue
+		}
+		document, read := versions[task.PlanVersion]
+		if !read {
+			document, err = s.dispatch.PlanDocument(r.Context(), stored.Version.ArtifactID, task.PlanVersion)
+			if err != nil || document.IssueKey != issue {
+				s.refuseDispatchRead(w, r, fmt.Sprintf("%s at version %d", stored.Version.ArtifactID, task.PlanVersion), registerPlanRoute)
+				return nil, false
+			}
+			versions[task.PlanVersion] = document
+		}
+		found := false
+		for _, block := range document.Blocks {
+			if block.ID == task.Task && block.Type == plan.TaskBlockType {
+				texts = append(texts, intake.HeldTaskText{Task: task.Task, Version: task.PlanVersion, StoredText: task.BlockText,
+					Text: block.Text, Math: block.Math})
+				found = true
+				break
+			}
+		}
+		if !found {
+			s.refuseDispatchRead(w, r, fmt.Sprintf("task %s of %s at version %d", task.Task, stored.Version.ArtifactID, task.PlanVersion), registerPlanRoute)
+			return nil, false
+		}
+	}
+	return texts, true
 }
 
 // planOwner authorizes register_plan for an architect of the issue's tree, and answers the
@@ -337,7 +396,7 @@ func (s *server) planAt(w http.ResponseWriter, r *http.Request, artifactID, refe
 	}
 	blocks := make([]plan.Block, len(document.Blocks))
 	for i, block := range document.Blocks {
-		blocks[i] = plan.Block{ID: block.ID, Type: block.Type, Attributes: block.Attributes, Text: block.Text}
+		blocks[i] = plan.Block(block)
 	}
 	given, err := plan.FromBlocks(artifactID, reference, version, blocks)
 	if err != nil {

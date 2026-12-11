@@ -326,6 +326,8 @@ func unreadCause(issue record.Issue, view closeView) string {
 		return "the read began before the entry into verifying"
 	case view.answer == nil:
 		return undecodedReadCause
+	case view.answer.Approval.NeedsGrammarRead():
+		return "the approval's check text has no recorded rendering grammar; the document must be read again"
 	}
 	var said []string
 	for _, check := range view.answer.Results.Checks {

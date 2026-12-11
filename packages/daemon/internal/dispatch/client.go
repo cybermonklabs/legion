@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchblocks"
 	"github.com/sjawhar/envoy/httpoutage"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -1154,7 +1155,10 @@ func (c *HTTPClient) DocumentVersion(ctx context.Context, artifactID string, ver
 // /api/v1/artifacts/{id}/versions/{version}?blocks=true, whose blocks Dispatch reads from that
 // version's own text, then GET /api/v1/artifacts/{id} for the issue carrying it. Each block's
 // text is its body, cut from the markdown of the same answer at the block's byte range, without
-// its opening line and its closing fence. A Dispatch that answers no blocks key predates that read
+// its opening line and its closing fence. Its effective grammar is read from that body's bytes
+// and the returned rendering's stamp, not the original stored stamp. An absent or null wire stamp
+// means base grammar; missing provenance on a persisted snapshot is a different case.
+// A Dispatch that answers no blocks key predates that read
 // and gives ErrNoBlocks. An answer for another version, or a block whose range is not a fenced
 // block of its markdown, is an error naming it; a refusal of Dispatch's passes through (Missing).
 // A stored file's version answers ErrStoredFile, never a plan with no blocks.
@@ -1188,7 +1192,9 @@ func (c *HTTPClient) PlanDocument(ctx context.Context, artifactID string, versio
 		for _, attribute := range block.Attributes {
 			attributes[attribute.Name] = attribute.Value
 		}
-		document.Blocks = append(document.Blocks, DocumentBlock{ID: block.ID, Type: block.Type, Attributes: attributes, Text: rest[:closing]})
+		body := rest[:closing]
+		document.Blocks = append(document.Blocks, DocumentBlock{ID: block.ID, Type: block.Type, Attributes: attributes,
+			Text: body, Math: dispatchblocks.GrammarOf(body, response.RendererVersion)})
 	}
 	// The artifact read is decoded for its issue key alone, so no shape of its approval fails a
 	// plan read: the plan reads no approval.

@@ -96,7 +96,7 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 			Subjects: []dispatch.PassStandsSubject{{Basis: dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest, Commit: head}, Answer: dispatch.PassStandsNo,
 				Reason: dispatch.PassStandsReasonNoResult}}}}
 	}
-	check := []dispatch.DocumentBlock{{ID: "k1", Type: "check", Attributes: map[string]string{"when": "before_merge"}, Text: "The change answers."}}
+	check := []dispatch.DocumentBlock{{ID: "k1", Type: "check", Attributes: map[string]string{"when": "before_merge"}, Text: "The change answers $x$.", Math: true}}
 	board := &closeReadBoard{
 		outboxDispatch: &outboxDispatch{
 			issue:    dispatch.Issue{Key: "LEGION-208", Status: "testing"},
@@ -126,7 +126,7 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 	}
 	want := intake.CloseChecksRead{Issue: "LEGION-208", Generation: 3, ReadAt: readAt, Answer: &record.CheckReadAnswer{
 		Results: board.results, AtMergeHead: &board.atHead, Children: board.children,
-		Approval: &record.CheckApproval{Version: 2, Approved: check, Current: check}}}
+		Approval: &record.CheckApproval{Version: 2, Approved: check, Current: check, GrammarRead: true}}}
 	if facts := handler.facts(); len(facts) != 1 || !reflect.DeepEqual(facts[0], want) {
 		t.Fatalf("the read carried %#v, want one fact %#v", facts, want)
 	}

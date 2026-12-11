@@ -92,6 +92,9 @@ func TestPhasesOfAndPlansOfAnswerEachIssueAsItsOwnReadInOneStatement(t *testing.
 			t.Fatalf("PlansOf and PhasesOf answer %s %+v and %+v, want its two tasks and its three rows: the case's premise", issues[0].Key,
 				plans[issues[0].Key], phases[issues[0].Key])
 		}
+		if task := plans[issues[0].Key].Tasks[0]; task.Math == nil || !*task.Math {
+			t.Fatalf("PlansOf lost a's true grammar: %+v", task)
+		}
 		if emptied, listed := plans[issues[3].Key]; !listed || emptied == nil || len(emptied.Tasks) != 0 {
 			t.Fatalf("PlansOf answers %s %+v (listed %t), want its plan of no task: the case's premise", issues[3].Key, emptied, listed)
 		}

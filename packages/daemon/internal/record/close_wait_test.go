@@ -138,7 +138,7 @@ func cwBlock(id string, marks map[string]string) dispatch.DocumentBlock {
 // cwApproval is the Verification document approved at version 3 holding approved, whose latest
 // version holds current.
 func cwApproval(approved, current []dispatch.DocumentBlock) *CheckApproval {
-	return &CheckApproval{Version: 3, Approved: approved, Current: current}
+	return &CheckApproval{Version: 3, Approved: approved, Current: current, GrammarRead: true}
 }
 
 // TestCloseWaitOfEachCase holds the one predicate of an issue's close to each case the plan
@@ -568,6 +568,11 @@ func TestUnapprovedChecksNamesEachRemovedOrRewordedCheck(t *testing.T) {
 	reworded := cwBlock("c-reworded", nil)
 	reworded.Text = "The widget closes when its checks pass and its post is up.\n"
 	marked := map[string]string{"subject": dispatch.CheckSubjectProduction, "program": "dispatch"}
+	dollars := func(math bool, marks map[string]string) dispatch.DocumentBlock {
+		block := cwBlock("c-dollars", marks)
+		block.Text, block.Math = "$x$", math
+		return block
+	}
 	for _, tc := range []struct {
 		name     string
 		approval *CheckApproval
@@ -593,10 +598,70 @@ func TestUnapprovedChecksNamesEachRemovedOrRewordedCheck(t *testing.T) {
 		{name: "no approved version",
 			approval: &CheckApproval{Current: []dispatch.DocumentBlock{reworded}}},
 		{name: "no Verification document"},
+		{name: "equal dollar bytes changed from text to math",
+			approval: cwApproval([]dispatch.DocumentBlock{dollars(false, nil)}, []dispatch.DocumentBlock{dollars(true, nil)}),
+			want:     []string{"c-dollars"}},
+		{name: "equal dollar bytes changed from math to text",
+			approval: cwApproval([]dispatch.DocumentBlock{dollars(true, nil)}, []dispatch.DocumentBlock{dollars(false, nil)}),
+			want:     []string{"c-dollars"}},
+		{name: "a grammar change still needs approval when subject and program were added",
+			approval: cwApproval([]dispatch.DocumentBlock{dollars(false, nil)}, []dispatch.DocumentBlock{dollars(true, marked)}),
+			want:     []string{"c-dollars"}},
+		{name: "same effective math grammar",
+			approval: cwApproval([]dispatch.DocumentBlock{dollars(true, nil)}, []dispatch.DocumentBlock{dollars(true, nil)})},
+		{name: "legacy dollar text without provenance awaits a refreshed read, not approval",
+			approval: &CheckApproval{Version: 3, Approved: []dispatch.DocumentBlock{dollars(false, nil)}, Current: []dispatch.DocumentBlock{dollars(true, nil)}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := UnapprovedChecks(tc.approval); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("UnapprovedChecks = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A close-read answer keeps block grammar through JSON. Missing provenance in old JSON does not
+// turn dollar text into base text or label it changed: the close waits for a refreshed read.
+func TestApprovalGrammarSurvivesJSONAndLegacyDollarSnapshotsAreRefreshed(t *testing.T) {
+	block := cwBlock("c-dollar", nil)
+	block.Text, block.Math = "$x$", true
+	for _, row := range []struct {
+		name     string
+		json     string
+		approval *CheckApproval
+		unread   bool
+	}{
+		{"new snapshot", "", cwApproval([]dispatch.DocumentBlock{block}, []dispatch.DocumentBlock{block}), false},
+		{"legacy dollar text", `{"version":3,"approved":[{"ID":"c-dollar","Type":"check","Text":"$x$"}],"current":[{"ID":"c-dollar","Type":"check","Text":"$x$"}]}`, nil, true},
+		{"legacy dollar-free text", `{"version":3,"approved":[{"ID":"c","Type":"check","Text":"Build it."}],"current":[{"ID":"c","Type":"check","Text":"Build it."}]}`, nil, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			approval := row.approval
+			if row.json != "" {
+				approval = new(CheckApproval)
+				if err := json.Unmarshal([]byte(row.json), approval); err != nil {
+					t.Fatal(err)
+				}
+			}
+			answer := CheckReadAnswer{Results: cwResults(cwAfterMerge("c-dollar", cwPass)), Approval: approval}
+			encoded, err := json.Marshal(answer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var decoded CheckReadAnswer
+			if err := json.Unmarshal(encoded, &decoded); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(decoded.Approval, approval) {
+				t.Fatalf("approval after JSON = %+v, want %+v", decoded.Approval, approval)
+			}
+			if row.approval != nil && (!decoded.Approval.Current[0].Math || !decoded.Approval.GrammarRead) {
+				t.Fatalf("JSON erased the math reading: %s", encoded)
+			}
+			wait := CloseWaitOf(CloseFacts{Repo: cwRepo, Merge: cwMerge(), Entered: cwEntered,
+				Read: &CheckRead{ReadAt: cwEntered.Add(time.Minute), Answer: encoded}})
+			if wait.Unread != row.unread || wait.Unapproved {
+				t.Fatalf("close wait = %+v, want unread=%t and no automatic changed-check label", wait, row.unread)
 			}
 		})
 	}

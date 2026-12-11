@@ -190,7 +190,7 @@ func TestAPlanGivenIsStoredWhereItsTaskHasNotStarted(t *testing.T) {
 		if got.GivenAt = want.GivenAt; !reflect.DeepEqual(got, want) {
 			t.Fatalf("the version in force = %+v, want %+v", got, want)
 		}
-		task := record.PlanTask{Issue: root.Key, Generation: root.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}
+		task := record.PlanTask{Issue: root.Key, Generation: root.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", Math: new(false), State: record.TaskWaiting}
 		if len(after.plan.Tasks) != 1 || !reflect.DeepEqual(after.plan.Tasks[0], task) {
 			t.Fatalf("the tasks = %+v, want the one %+v, waiting at no act", after.plan.Tasks, task)
 		}
@@ -240,7 +240,7 @@ func TestAPlanGivenIsStoredWhereItsTaskHasNotStarted(t *testing.T) {
 		if !reflect.DeepEqual(second.versions, []string{"1 owner", "2 owner"}) || second.plan == nil || second.plan.Version.Version != 2 {
 			t.Fatalf("the versions of %s = %v, want 1 and 2, 2 in force", child, second.versions)
 		}
-		want := record.PlanTask{Issue: child, Task: "a", PlanVersion: 2, BlockText: "Build and test the widget.", State: record.TaskWaiting}
+		want := record.PlanTask{Issue: child, Task: "a", PlanVersion: 2, BlockText: "Build and test the widget.", Math: new(false), State: record.TaskWaiting}
 		if len(second.plan.Tasks) != 1 || !reflect.DeepEqual(second.plan.Tasks[0], want) {
 			t.Fatalf("the tasks after version 2 = %+v, want the one %+v", second.plan.Tasks, want)
 		}
@@ -852,5 +852,77 @@ func TestALaterVersionChangesTheTextOfARunningTaskThatSaysMoreThanItsSteps(t *te
 	if kept := planStandingOf(t, pool, engine, key, gen).task(t); kept.State != record.TaskRunning || kept.BlockText != "Build the widget, and its manual." ||
 		!kept.Merges || kept.ParentRef != "dispatch://LEGION-208/spec#b-r1" || kept.OwnerRole != "architect" {
 		t.Fatalf("task a after version 2 = %+v, want it running with version 2's text, its merges, its parent and its owner", kept)
+	}
+}
+
+// The held row's reading survives a restart. A grammar-only change is a running task's text
+// change, while the same effective grammar is not. Unknown old rows use the acquired snapshot,
+// bound to both their exact old text and their version, never an assumed base grammar.
+func TestAHeldTasksGrammarSurvivesBootAndLegacyComparisonUsesItsBoundSnapshot(t *testing.T) {
+	t.Parallel()
+	legacy := &record.StoredPlan{Version: record.PlanVersion{ArtifactID: planArtifact, Version: 1},
+		Tasks: []record.PlanTask{{Task: "a", PlanVersion: 1, BlockText: "Build the widget."}}}
+	held, err := heldPlan(legacy, nil)
+	if err != nil || len(plan.ChangedTasks(held, plan.Plan{Tasks: []plan.Task{{ID: "a", Text: "Build the widget."}}})) != 0 || legacy.Tasks[0].Math != nil {
+		t.Fatalf("legacy dollar-free comparison = %+v, %v, metadata %v; want unchanged without guessing or persisting a grammar", held, err, legacy.Tasks[0].Math)
+	}
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	task := givenTask(t, "$x$", "implementer", "reviewer")
+	task.Math = true
+	mustTake(t, "version 1", applyFacts(t, pool, engine)(planID(root.Key, root.Generation, 1),
+		ownersPlan(t, root.Key, root.Generation, 1, task)))
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	engine, logged := loggedEngine()
+	apply := applyFacts(t, pool, engine)
+	mustTake(t, "same math reading after boot", apply(planID(root.Key, root.Generation, 2),
+		ownersPlan(t, root.Key, root.Generation, 2, task)))
+	if line := loggedLine(logged.String(), "workflow: an owner's plan is taken", "version=2"); !strings.Contains(line, "changed=[] text_only=[]") {
+		t.Fatalf("same reading after boot logged %q, want no change", line)
+	}
+	task.Math = false
+	mustTake(t, "grammar-only change", apply(planID(root.Key, root.Generation, 3),
+		ownersPlan(t, root.Key, root.Generation, 3, task)))
+	if line := loggedLine(logged.String(), "workflow: an owner's plan is taken", "version=3"); !strings.Contains(line, "changed=[] text_only=[a]") {
+		t.Fatalf("grammar-only change logged %q, want a running text-only change", line)
+	}
+	if _, err := pool.Exec(t.Context(), "update plan_tasks set block_math_text = null where issue = $1", root.Key); err != nil {
+		t.Fatal(err)
+	}
+	// The reconstructed snapshot can have a different spelling: Text and Math come from one
+	// rendering; StoredText binds it to the old row and is not assigned that rendering's grammar.
+	fact := ownersPlan(t, root.Key, root.Generation, 4, task)
+	fact.HeldTexts = []intake.HeldTaskText{{Task: "a", Version: 3, StoredText: "$x$", Text: "$x$", Math: true}}
+	mustTake(t, "a reconstructed legacy reading", apply(planID(root.Key, root.Generation, 4), fact))
+	if line := loggedLine(logged.String(), "workflow: an owner's plan is taken", "version=4"); !strings.Contains(line, "changed=[] text_only=[a]") {
+		t.Fatalf("legacy comparison logged %q, want the acquired math-to-base change", line)
+	}
+	if row := planStandingOf(t, pool, engine, root.Key, root.Generation).task(t); row.Math == nil || *row.Math {
+		t.Fatalf("new base reading = %+v, want known false", row)
+	}
+	if _, err := pool.Exec(t.Context(), "update plan_tasks set block_math_text = null where issue = $1", root.Key); err != nil {
+		t.Fatal(err)
+	}
+	id := planID(root.Key, root.Generation, 5)
+	for _, acquired := range []intake.HeldTaskText{
+		fact.HeldTexts[0], // version 3 cannot describe the row now at version 4.
+		{Task: "a", Version: 4, StoredText: "$different$", Text: "$x$", Math: true},
+	} {
+		stale := ownersPlan(t, root.Key, root.Generation, 5, task)
+		stale.HeldTexts = []intake.HeldTaskText{acquired}
+		_, err := intake.ApplyFact(t.Context(), pool, "api", id, stale, engine, admissionStub{})
+		if err == nil || !strings.Contains(err.Error(), "was not read for its stored text") || processed(t, pool, id) {
+			t.Fatalf("stale acquisition %+v = %v, processed=%t; want no comparison fact accepted", acquired, err, processed(t, pool, id))
+		}
+	}
+	// A renderer can spell the old base text differently. Compare the reconstruction's exact
+	// bytes with the next rendering, not the old row's spelling assigned a newly read grammar.
+	task.Text = `\$x\$`
+	retry := ownersPlan(t, root.Key, root.Generation, 5, task)
+	retry.HeldTexts = []intake.HeldTaskText{{Task: "a", Version: 4, StoredText: "$x$", Text: `\$x\$`, Math: false}}
+	mustTake(t, "reconstructed base text with unchanged meaning", apply(id, retry))
+	if line := loggedLine(logged.String(), "workflow: an owner's plan is taken", "version=5"); !strings.Contains(line, "changed=[] text_only=[]") {
+		t.Fatalf("same reconstructed base reading logged %q, want no change", line)
 	}
 }

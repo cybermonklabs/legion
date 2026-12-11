@@ -143,3 +143,25 @@ func TestRequirementIDsReadAVersionInTheGrammarOfItsStamp(t *testing.T) {
 		}
 	}
 }
+
+// A stamp names a rendering grammar, not a text's meaning on its own. Only dollar-bearing bodies
+// distinguish the grammars, and every renderer in the same grammar answers the same key.
+func TestGrammarOfKeepsOnlyEffectiveRenderingGrammar(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		stamp *int
+		math  bool
+	}{
+		{"unstamped", nil, false},
+		{"base", new(MathRendererVersion - 1), false},
+		{"math boundary", new(MathRendererVersion), true},
+		{"later math renderer", new(MathRendererVersion + 1), true},
+	} {
+		if got := GrammarOf("$x$", row.stamp); got != row.math {
+			t.Errorf("%s: dollar text grammar = %t, want %t", row.name, got, row.math)
+		}
+		if GrammarOf("Build the widget.", row.stamp) {
+			t.Errorf("%s: dollar-free body acquired a math grammar", row.name)
+		}
+	}
+}

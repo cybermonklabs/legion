@@ -291,7 +291,10 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	if refusal := laterVersionRefusal(fact.Issue, given.stored.Version, fact.Plan); refusal != nil {
 		return refusal, nil
 	}
-	held := heldPlan(given.stored)
+	held, err := heldPlan(given.stored, fact.HeldTexts)
+	if err != nil {
+		return nil, err
+	}
 	var running []plan.Refusal
 	for _, id := range plan.ChangedTasks(held, fact.Plan) {
 		task, ok := given.stored.TaskOf(id)
@@ -645,22 +648,31 @@ func laterVersionRefusal(issue string, held record.PlanVersion, next plan.Plan) 
 	return nil
 }
 
-// heldPlan is the plan in force of stored as its owner's blocks gave it, which a later version is
-// compared with (plan.ChangedTasks): each task's block, with the parent it names
-// (record.PlanTask.ParentRef) and the steps it names. Those are its stored steps, but for a block
-// that named none (record.PlanTask.StepsByDefault), whose stored steps are the default steps it
-// runs, which a block naming them would differ from.
-func heldPlan(stored *record.StoredPlan) plan.Plan {
+// heldPlan is the plan in force as its owner's blocks gave it, for plan.ChangedTasks. Every text
+// is paired with its known grammar: persisted provenance, a grammar-independent body, or the
+// exact-version reconstruction the route acquired before recording the fact. A reconstruction
+// applies only to the old row's exact text and version. Named steps come from stored steps, but
+// a block that named none keeps none rather than the default steps the task runs.
+func heldPlan(stored *record.StoredPlan, reconstructed []intake.HeldTaskText) (plan.Plan, error) {
 	held := plan.Plan{ArtifactID: stored.Version.ArtifactID, Version: stored.Version.Version}
 	for i := range stored.Tasks {
 		task := &stored.Tasks[i]
 		block := task.Block()
+		if !task.MathKnown() {
+			at := slices.IndexFunc(reconstructed, func(read intake.HeldTaskText) bool {
+				return read.Task == task.Task && read.Version == task.PlanVersion && read.StoredText == task.BlockText
+			})
+			if at < 0 {
+				return plan.Plan{}, fmt.Errorf("the grammar of task %s at plan version %d was not read for its stored text; retry register_plan", task.Task, task.PlanVersion)
+			}
+			block.Text, block.Math = reconstructed[at].Text, reconstructed[at].Math
+		}
 		if !task.StepsByDefault {
 			block.Steps = record.NamedSteps(stored.Steps[task.Task])
 		}
 		held.Tasks = append(held.Tasks, block)
 	}
-	return held
+	return held, nil
 }
 
 // givenRows is the rows of fact's version, given at now, as versionRefusal read it (given): stored
@@ -678,7 +690,7 @@ func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, 
 	var steps []record.PlanStep
 	for _, task := range fact.Plan.Tasks {
 		tasks = append(tasks, record.PlanTask{Issue: fact.Issue, Generation: fact.Generation, Task: task.ID, PlanVersion: fact.Plan.Version,
-			BlockText: task.Text, Needs: task.Needs, PartOf: task.PartOf, ParentRef: task.ParentRef, OwnerRole: task.Owner, Merges: task.Merges,
+			BlockText: task.Text, Math: new(task.Math), Needs: task.Needs, PartOf: task.PartOf, ParentRef: task.ParentRef, OwnerRole: task.Owner, Merges: task.Merges,
 			StepsByDefault: !task.NamesSteps() && task.Owner == "", State: record.TaskWaiting})
 		if !given.writesAnew(task.ID) {
 			steps = append(steps, given.stored.Steps[task.ID]...)

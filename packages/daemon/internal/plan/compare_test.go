@@ -55,6 +55,25 @@ func TestChangedTasksReadsStepsTextAndAttributes(t *testing.T) {
 	if got, want := ChangedTasks(heldDefault, next), []string{"a", "default"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("ChangedTasks(default, {a}) = %#v, want %#v (one new, one gone)", got, want)
 	}
+	for _, row := range []struct {
+		name     string
+		from, to bool
+		want     []string
+	}{
+		{"base to math", false, true, []string{"a"}},
+		{"math to base", true, false, []string{"a"}},
+		{"same effective math grammar", true, true, []string{}},
+		{"same effective base grammar", false, false, []string{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			before := task(nil, "$x$")
+			after := before
+			before.Math, after.Math = row.from, row.to
+			if got := ChangedTasks(planOf(t, 1, before), planOf(t, 2, after)); !reflect.DeepEqual(got, row.want) {
+				t.Fatalf("ChangedTasks with equal dollar bytes, math %t to %t = %v, want %v", row.from, row.to, got, row.want)
+			}
+		})
+	}
 }
 
 // A running task takes a later version that changes its text alone, `serves`, which says what the
@@ -88,6 +107,9 @@ func TestARunningTaskTakesAChangeOfItsTextAlone(t *testing.T) {
 		refused bool
 	}{
 		{name: "the text alone", next: planOf(t, 2, task(attributes(), "Text two."))},
+		{name: "the grammar alone",
+			held: planOf(t, 1, task(attributes(), "$x$")),
+			next: planOf(t, 2, Block{ID: "a", Type: TaskBlockType, Attributes: attributes(), Text: "$x$", Math: true})},
 		{name: "serves alone", next: planOf(t, 2, task(attributes("serves", "dispatch://ACME-1/spec#b-r2"), "Text one."))},
 		{name: "size alone", next: planOf(t, 2, task(attributes("size", "2h"), "Text one."))},
 		{name: "the steps", next: planOf(t, 2, task(attributes("steps", "implementer tester reviewer"), "Text one.")), refused: true},
