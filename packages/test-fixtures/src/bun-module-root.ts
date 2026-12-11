@@ -21,12 +21,11 @@ const REPOSITORY_ROOT = join(import.meta.dir, "../../..");
  * Bun resolves a module's imports from it. A base other than `tmpdir()` is made when it is missing,
  * only once the bases before it were refused. With none, it throws naming what each base answered.
  *
- * It keeps nothing under the root: pass the root to `temporaryDirectory`, `temporaryDirectories`
- * or `mkdtemp` with the caller's existing cleanup.
+ * It keeps nothing under the root: pass the root to `temporaryDirectory` or `temporaryDirectories`.
  *
- * `outsideRepository` also refuses a base whose real path is inside this repository, where a
- * standalone bundle could resolve dependencies from its node_modules and the plugin build refuses
- * to write its output.
+ * `outsideRepository` omits the package's `.cache/test-tmp` fallback even when `from` is given,
+ * and refuses a base whose real path is inside this repository, where a standalone bundle could
+ * resolve dependencies from its node_modules and the plugin build refuses to write its output.
  */
 export function bunModuleRoot(
   options: { readonly outsideRepository?: boolean; readonly from?: string } = {}
