@@ -55,7 +55,7 @@ func OpenReplay(recordPath, bodiesDir string) (*Replayer, error) {
 	for _, response := range record.Responses {
 		body := replay.bodies[response.SHA256]
 		if body == nil {
-			body, err = verifyBody(root, response.SHA256)
+			body, err = verifyBody(root, response.SHA256, response.SHA256)
 			if err != nil {
 				_ = replay.Close()
 				return nil, fmt.Errorf("path %q: %w", response.Path, err)
@@ -71,8 +71,8 @@ func OpenReplay(recordPath, bodiesDir string) (*Replayer, error) {
 	return replay, nil
 }
 
-func verifyBody(root *os.Root, digest string) (*verifiedBody, error) {
-	file, err := root.Open(digest)
+func verifyBody(root *os.Root, path, digest string) (*verifiedBody, error) {
+	file, err := root.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("body %s: %w", digest, err)
 	}

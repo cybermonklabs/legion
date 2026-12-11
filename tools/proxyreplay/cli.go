@@ -6,12 +6,14 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strings"
 )
 
 const recordUsage = "usage: proxy-record --upstream <https URL> --env <NAME> --out <directory> [--env-prefix <text>] [--env-suffix <text>] -- <command> [args...]"
 const replayUsage = "usage: proxy-replay --record <record.json> --bodies <directory> --env <NAME> [--env-prefix <text>] [--env-suffix <text>] -- <command> [args...]"
+const verifyUsage = "usage: proxy-verify --record <file> --root <directory> --suffix <text>"
 
 type options struct {
 	upstream, out, record, bodies string
@@ -123,4 +125,56 @@ func ExecuteReplay(ctx context.Context, args []string, stdin io.Reader, stdout, 
 		fmt.Fprintf(stderr, "proxy-replay: command: %v\n", commandErr)
 	}
 	return commandStatus(commandErr)
+}
+
+// ExecuteVerify exits 0 for a matching tree, 1 for mismatches or read failures,
+// and 2 for invalid arguments. Each problem gets its own prefixed stderr line.
+func ExecuteVerify(args []string, stdout, stderr io.Writer) int {
+	var recordPath, rootDir, suffix string
+	flags := flag.NewFlagSet("proxy-verify", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	flags.StringVar(&recordPath, "record", "", "response record JSON file")
+	flags.StringVar(&rootDir, "root", "", "root directory of the recorded files")
+	flags.StringVar(&suffix, "suffix", "", "suffix of files that must all be recorded")
+	printUsage := func(output io.Writer) {
+		fmt.Fprintln(output, verifyUsage)
+		flags.SetOutput(output)
+		flags.PrintDefaults()
+	}
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			printUsage(stdout)
+			return 0
+		}
+		fmt.Fprintf(stderr, "proxy-verify: %v\n", err)
+		printUsage(stderr)
+		return 2
+	}
+	if flags.NArg() != 0 || recordPath == "" || rootDir == "" || suffix == "" {
+		printUsage(stderr)
+		return 2
+	}
+	fail := func(err error) int {
+		problems := []error{err}
+		if joined, ok := err.(interface{ Unwrap() []error }); ok {
+			problems = joined.Unwrap()
+		}
+		for _, problem := range problems {
+			fmt.Fprintf(stderr, "proxy-verify: %v\n", problem)
+		}
+		return 1
+	}
+	file, err := os.Open(recordPath)
+	if err != nil {
+		return fail(fmt.Errorf("record %s: %w", recordPath, err))
+	}
+	record, readErr := ReadRecord(file)
+	closeErr := file.Close()
+	if err := errors.Join(readErr, closeErr); err != nil {
+		return fail(fmt.Errorf("record %s: %w", recordPath, err))
+	}
+	if err := VerifyTree(record, rootDir, suffix); err != nil {
+		return fail(err)
+	}
+	return 0
 }
