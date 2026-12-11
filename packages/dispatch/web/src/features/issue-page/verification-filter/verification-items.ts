@@ -121,6 +121,21 @@ function passStanding(node: OutlineNode): CheckBlock["pass_stands"] | undefined 
   return value as CheckBlock["pass_stands"];
 }
 
+/** What a check runs when, as its node's attributes say it, and before the merge where they say
+ * nothing: the server declares `when` for every check, and `checkStanding` reads it with
+ * `subject` to tell a check of the live deploy from a check of the code. */
+function checkWhen(node: OutlineNode): string {
+  const when = node.attributes.when;
+  return typeof when === "string" ? when : "before_merge";
+}
+
+function checkSubject(node: OutlineNode): CheckBlock["subject"] {
+  const subject = node.attributes.subject;
+  return subject === "code" || subject === "production" || subject === "graph"
+    ? subject
+    : undefined;
+}
+
 /** Verification's statements, checks and immutable results over the canonical source. The
  * source already owns serves placement and deduplication. A child check is admitted only under
  * this issue's served statements, never under its returned child-issue parent. No Spec shaping
@@ -172,6 +187,8 @@ export function projectVerificationItems(source: OutlineSource): VerificationIte
             result.record === undefined ? [] : [result.record]
           ),
           pass_stands: passStanding(node),
+          subject: checkSubject(node),
+          when: checkWhen(node),
         },
       ])
   );

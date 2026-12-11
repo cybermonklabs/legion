@@ -616,7 +616,7 @@ export function DecisionsFilterBody({
                 onShow={() => {
                   const next = entries[page.shown];
                   setShown((held) => ({ ...held, [part]: page.shown + DECISIONS_PAGE_SIZE }));
-                  if (next !== undefined) setWanted(next.node.id);
+                  if (next !== undefined) setWanted({ id: next.node.id });
                 }}
               />
             </div>
