@@ -137,7 +137,6 @@ The existing `applied_deliveries`, `github_repository_generations`, `github_conn
 No new table or migration is required.
 The `dispatch_github_authority` Postgres channel tells each process to compare durable generations and evict affected hot entries.
 The browser event is `github_repository.invalidated`.
-See `cmd/dispatch/README.md`, “GitHub authority events”, for application and reconnect rules.
 
 
 ## Development

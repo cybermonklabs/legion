@@ -100,7 +100,6 @@ A failed durable write is retried.
 Neither a publicized event nor a delayed event grants source access.
 The `dispatch_github_authority` notification prompts hot-cache eviction, with durable generation checks after a reconnect.
 The browser stream carries the ownerless `github_repository.invalidated` event.
-`packages/envoy/cmd/dispatch/README.md` describes its tables and application rules.
 
 A dot in an owner, repository, or ref name is written `_` in the subject, so `acme/site.io` is
 `notifications.github.acme.site_io`. A redelivered webhook is recognised and stored once: an event
