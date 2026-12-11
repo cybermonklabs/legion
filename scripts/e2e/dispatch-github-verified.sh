@@ -248,6 +248,10 @@ wait_group() {
 # for a start in flight, its supervisor's KILL 10 s after its TERM and pg_ctl's stop bound. What
 # still runs then gets a KILL, which leaves a browser harness's stacks running. A step that had
 # expired (step_expired) has had timeout's TERM already, so stop_step sends none and only waits.
+# stop_step runs in the driver's own shell (teardown), where a second Ctrl-C, TERM or HUP runs
+# cleanup's ignored: it ends stop_step's wait for timeout at once, or at most one of wait_group's
+# sleeps, which then reads the group a second early. Neither ends the stop, since wait_group still
+# finds the group while any process of it runs.
 stop_step() {
   if [ -z "$step_expired" ]; then
     kill -TERM "$step_pid" 2>/dev/null
@@ -262,19 +266,22 @@ stop_step() {
 # directory, and only then prunes the worktrees' entries from this repository, so a worktree whose
 # remove failed loses its entry once its directory is gone; it says on the error output when the
 # work directory is still there. stop_step runs in the driver's own shell, since it waits for the
-# step; a second Ctrl-C there ends at most one of wait_group's sleeps, which then reads the group a
-# second early. The rest runs in a subshell that ignores INT, TERM and HUP, which every command it
-# starts inherits. A Ctrl-C at the run's terminal reaches the driver's whole process group, and
-# bash runs each command it starts, and each command substitution, with the default action for a
-# signal it traps (cleanup's ignored), while an ignored signal stays ignored: a second Ctrl-C
+# step. The rest runs in a subshell that ignores INT, TERM and HUP, which every command it starts
+# inherits. A Ctrl-C at the run's terminal reaches the driver's whole process group, and bash runs
+# each command it starts, each command substitution and each subshell with the default action for
+# a signal it traps (cleanup's ignored), while an ignored signal stays ignored: a second Ctrl-C
 # would otherwise end the rm -rf and leave the work directory, or the read of weed.pid and leave
-# the file store on its ports. The driver runs that subshell in the background and waits for it,
-# as step does for a step, so that its trap prints at once, and waits again until it has ended.
+# the file store on its ports. So the driver ignores the three signals itself while it forks the
+# subshell, which then starts with them ignored, and a signal in that moment gets no line: a TERM
+# or HUP to the group before a trap '' of the subshell's own ran, such as the two a closing
+# terminal sends, would end the subshell before its first command. The driver then sets the
+# ignored traps again, runs that subshell in the background and waits for it, as step does for a
+# step, so that its trap prints at once, and waits again until it has ended.
 teardown() {
-  local pid tree commands
+  local commands
   [ -z "$step_pid" ] || stop_step
+  trap '' INT TERM HUP
   (
-    trap '' INT TERM HUP
     if [ -s "$dgv_work/weed.pid" ]; then
       pid=$(cat "$dgv_work/weed.pid")
       kill "$pid" 2>/dev/null
@@ -294,6 +301,9 @@ teardown() {
     repo_git worktree prune >/dev/null 2>&1
   ) &
   commands=$!
+  trap 'ignored INT' INT
+  trap 'ignored TERM' TERM
+  trap 'ignored HUP' HUP
   while kill -0 "$commands" 2>/dev/null; do wait "$commands"; done
   [ ! -e "$dgv_work" ] || echo "teardown: the work directory $dgv_work is still there: remove it by hand" >&2
 }
@@ -303,7 +313,7 @@ teardown() {
 # teardown can take: stop_step's stop_seconds and 5 s after its KILL, the file store's 10 s and
 # pg_ctl's 60 s, then the work directory's removal.
 ignored() {
-  echo "teardown: $1 ignored, since the teardown is running: it takes up to $((stop_seconds + 75))s to stop the step, then stops the file store and the Go tests' PostgreSQL and removes the work directory with commands that ignore INT, TERM and HUP too; a KILL ends the driver at once and can leave them running" >&2
+  echo "teardown: $1 ignored, since the teardown is running, and the commands it runs after the step's stop ignore it too: it takes up to $((stop_seconds + 75))s to stop the step, the file store and the Go tests' PostgreSQL, then removes the work directory; a KILL ends the driver at once and can leave them running" >&2
 }
 
 # cleanup is the trap of EXIT, INT, TERM and HUP: the teardown, then the run's last line through
