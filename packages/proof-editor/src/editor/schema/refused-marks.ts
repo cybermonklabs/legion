@@ -27,12 +27,8 @@
  * the same reason: `Node.fromJSON` and `doc.check()` validate attributes that ordinary documents
  * hold outside their declared types.
  */
-import {
-  Fragment,
-  type Mark,
-  type NodeType,
-  type Node as ProseMirrorNode,
-} from "@milkdown/kit/prose/model";
+import type { Mark, NodeType, Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import { withChildren } from "./leaf-marks";
 
 /**
  * How many arrays and objects one attribute value of a mark may nest inside one another: pmdoc's
@@ -73,29 +69,19 @@ function admitted(parent: NodeType, marks: readonly Mark[]): readonly Mark[] {
   return allowed.some(nestsTooDeep) ? allowed.filter((mark) => !nestsTooDeep(mark)) : allowed;
 }
 
+/** `child`, a child of a `parent` node, without the marks Go's reader refuses there, and its own
+ *  children likewise: the same node when it carries none. */
+function withoutRefusedChildMarks(child: ProseMirrorNode, parent: NodeType): ProseMirrorNode {
+  const inner = withoutRefusedMarks(child);
+  const marks = admitted(parent, child.marks);
+  return marks === child.marks ? inner : inner.mark(marks);
+}
+
 /**
  * `doc` with every mark removed that Go's reader refuses, its text kept; the input is returned
  * unchanged - the same node, allocating nothing - when it carries none, which is every document
- * but a crafted one.
+ * but a crafted one. The copy joins text nodes a dropped mark had kept apart (`withChildren`).
  */
 export function withoutRefusedMarks(doc: ProseMirrorNode): ProseMirrorNode {
-  // Children are copied only once a child below has changed, as in `withoutLeafMarks`; the copy
-  // joins text nodes a dropped mark had kept apart (`Fragment.fromArray`).
-  let children: ProseMirrorNode[] | null = null;
-  for (let index = 0; index < doc.childCount; index += 1) {
-    const child = doc.child(index);
-    const inner = withoutRefusedMarks(child);
-    const marks = admitted(doc.type, child.marks);
-    const next = marks === child.marks ? inner : inner.mark(marks);
-    if (next === child) {
-      children?.push(child);
-      continue;
-    }
-    if (children === null) {
-      children = [];
-      for (let earlier = 0; earlier < index; earlier += 1) children.push(doc.child(earlier));
-    }
-    children.push(next);
-  }
-  return children === null ? doc : doc.copy(Fragment.fromArray(children));
+  return withChildren(doc, withoutRefusedChildMarks);
 }
