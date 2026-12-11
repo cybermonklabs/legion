@@ -290,6 +290,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `spanMarkPeek` answers a span's first character, `<`, so the writer does not write a nested span again to peek at it.
     `proofMarkHandler` writes an ask inside a Proof mark as the ask's words alone, without its span, as the fork's inline renderer writes it.
 
+81. `src/lib.ts` installs `wholeTextInputPlugin` from `./whole-text-input`.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.
