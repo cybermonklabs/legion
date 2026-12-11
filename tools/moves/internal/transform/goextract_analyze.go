@@ -106,7 +106,7 @@ func (e *extraction) analyze(ctx context.Context) error {
 	e.checkExternalTestUses(external, externalUses)
 	e.checkDestinationPackage(ctx)
 	if len(e.findings) > 0 {
-		return e.x.refuse(e.findings)
+		return e.x.refuse(ctx, e.findings)
 	}
 	return nil
 }

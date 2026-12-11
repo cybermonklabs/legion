@@ -237,13 +237,13 @@ func TestARunIsAnInteractionNodeWrittenBeforeItsRowInOneTransaction(t *testing.T
 
 	// The node is the run as its row holds it: its made_by the row's author, its words, its
 	// ends_at and its project, reserved for its author and live.
-	node, held, err := graphstore.ReadNode(ctx, rig.database.Pool, graphstore.KindInteraction, run.ID)
+	node, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, rig.database.Pool, graphstore.KindInteraction, run.ID)
 	if err != nil || !held {
 		t.Fatalf("read the run's interaction node: held %t, %v", held, err)
 	}
 	if !node.MadeBy.SameCredential(run.Author) || node.Project != "TEST" || node.Visibility != graphstore.VisibilityAuthor ||
-		node.State != graphstore.StateLive || node.Attributes[graphstore.AttributeWords] != run.Words ||
-		node.Attributes[graphstore.AttributeEndsAt] != run.EndsAt.UTC().Format(time.RFC3339Nano) {
+		node.State != graphstore.StateLive || node.Attributes.(graphstore.InteractionAttributes).Words != run.Words ||
+		node.Attributes.(graphstore.InteractionAttributes).EndsAt != run.EndsAt.UTC().Format(time.RFC3339Nano) {
 		t.Fatalf("the run's node is %+v, want the run %+v reserved for its author", node, run)
 	}
 }
@@ -364,7 +364,7 @@ func TestARunIsReadByTheWholeCredentialThatAskedIt(t *testing.T) {
 	if len(authors) != 0 {
 		t.Fatalf("the run nobody asked states authored_by %+v, want none", authors)
 	}
-	if _, held, err := graphstore.ReadNode(ctx, pool, graphstore.KindInteraction, nobodys.ID); err != nil || !held {
+	if _, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, pool, graphstore.KindInteraction, nobodys.ID); err != nil || !held {
 		t.Fatalf("the run nobody asked holds its node %t (%v), want it written like any run", held, err)
 	}
 }
@@ -393,7 +393,7 @@ func TestAFrameOfARunWithNoNodeWritesTheNodeFirst(t *testing.T) {
 	`, id); err != nil {
 		t.Fatalf("store the older pod's frame: %v", err)
 	}
-	if _, held, err := graphstore.ReadNode(ctx, pool, graphstore.KindInteraction, id); err != nil || held {
+	if _, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, pool, graphstore.KindInteraction, id); err != nil || held {
 		t.Fatalf("the older pod's run holds a node %t (%v) before this build writes a frame of it", held, err)
 	}
 
@@ -404,12 +404,12 @@ func TestAFrameOfARunWithNoNodeWritesTheNodeFirst(t *testing.T) {
 	if sequence != 2 {
 		t.Fatalf("this build's frame took sequence %d, want 2, after the older pod's", sequence)
 	}
-	node, held, err := graphstore.ReadNode(ctx, pool, graphstore.KindInteraction, id)
+	node, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, pool, graphstore.KindInteraction, id)
 	if err != nil || !held {
 		t.Fatalf("the run's node once this build wrote a frame of it: held %t, %v", held, err)
 	}
 	if node.MadeBy.Kind != "user" || node.MadeBy.ID != "older-pod-asker@example.com" || node.Project != "TEST" ||
-		node.Visibility != graphstore.VisibilityAuthor || node.Attributes[graphstore.AttributeWords] != "what did the older pod record?" {
+		node.Visibility != graphstore.VisibilityAuthor || node.Attributes.(graphstore.InteractionAttributes).Words != "what did the older pod record?" {
 		t.Fatalf("the run's node is %+v, want the run its row holds", node)
 	}
 	authors, err := graphstore.CurrentOut(ctx, pool, graphstore.KindInteraction, id, []string{graphstore.TupleAuthoredBy})
@@ -419,7 +419,7 @@ func TestAFrameOfARunWithNoNodeWritesTheNodeFirst(t *testing.T) {
 	if len(authors) != 1 || authors[0].ToKind != graphstore.KindPerson || authors[0].ToID != "older-pod-asker@example.com" {
 		t.Fatalf("the run states authored_by %+v, want one to its asker's person node", authors)
 	}
-	if _, held, err := graphstore.ReadNode(ctx, pool, graphstore.KindPerson, "older-pod-asker@example.com"); err != nil || !held {
+	if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, pool, graphstore.KindPerson, "older-pod-asker@example.com"); err != nil || !held {
 		t.Fatalf("the asker's person node: held %t, %v", held, err)
 	}
 	requireFramesHeldAsValues(t, rig.database, id, 2)

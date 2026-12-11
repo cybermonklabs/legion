@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -147,6 +148,9 @@ type outboxDispatch struct {
 	gatedStepsErr error
 	// recordErr is what a step record's write and a plan's write answer.
 	recordErr error
+	// t is the test IssueEvent and ProjectEvent fail, since the fake serves no stored Dispatch event
+	// (dispatchtest.NoStoredEvents); a rig that hands the fake to a consumer sets it.
+	t testing.TB
 	// acceptanceWrites is every keyed acceptance write sent (SetAcceptanceStatus), and events the
 	// issue's event log after any sequence (EventsAfter).
 	acceptanceWrites []dispatch.AcceptanceWrite
@@ -289,6 +293,12 @@ func (d *outboxDispatch) EventsAfter(_ context.Context, _ string, after int64) (
 	}
 	return events, nil
 }
+func (d *outboxDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "outboxDispatch", key, id)
+}
+func (d *outboxDispatch) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "outboxDispatch", project, id)
+}
 func (d *outboxDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return d.approval, d.approvalErr
 }
@@ -299,8 +309,8 @@ func (d *outboxDispatch) WebhookAppInstalled(context.Context, string) (bool, err
 func (d *outboxDispatch) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
 	return dispatch.ArtifactChanges{}, nil
 }
-func (d *outboxDispatch) ApprovedVersionBefore(context.Context, string, int) (int, error) {
-	return 0, nil
+func (d *outboxDispatch) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
+	return 0, nil, nil
 }
 func (d *outboxDispatch) PutGatedSteps(_ context.Context, project string, steps []string) error {
 	d.gatedStepsOf = append(d.gatedStepsOf, project)
@@ -330,11 +340,12 @@ func (d *outboxDispatch) PutDesignGates(context.Context, string, []dispatch.Desi
 // close-wait.md its slug, a read of a plan document at a version finds none, since no executor of
 // the outbox reads one, and a read of an ask by its id Dispatch's 404, since it keeps no ask
 // either. The results read answers an issue with no Verification document, so no check, and the
-// read of an issue's children no child. It also takes every role-holder publication and keeps
-// none, and lists no parked labelled issue, so a person's approval prepared over it queues
-// nothing. Every fake of the client that no test drives through a message's document,
-// close-wait.md, the results read, the children's read, an ask's read, a role-holder publication
-// or a person's handover by approval embeds it.
+// read of an issue's children no child. It also takes every role-holder publication and every
+// write of a step record's commits and keeps none, and lists no parked labelled issue, so a
+// person's approval prepared over it queues nothing. Every fake of the client that no test drives
+// through a message's document, close-wait.md, the results read, the children's read, an ask's
+// read, a role-holder publication, a person's handover by approval or a record's commits embeds
+// it.
 type noArtifacts struct{}
 
 func (noArtifacts) DeliveryRank(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
@@ -380,6 +391,9 @@ func (noArtifacts) Ask(context.Context, string) (dispatch.Ask, error) {
 func (noArtifacts) PutRoleHolders(context.Context, string, []dispatch.RoleHolder) error { return nil }
 func (noArtifacts) ParkedLabelled(context.Context, string) ([]dispatch.IssueSummary, error) {
 	return nil, nil
+}
+func (noArtifacts) PutStepCommits(context.Context, string, string, dispatch.StepWrite, dispatch.StepCommits) error {
+	return nil
 }
 
 func TestOutboxStatusWriteCallsDispatchOnlyForItsObservedStatus(t *testing.T) {
@@ -1600,7 +1614,8 @@ func TestTheGateSeedResetsAGateAboveTheVersionDispatchHolds(t *testing.T) {
 		open     bool
 		told     int
 	}{
-		{name: "approved at Dispatch's version", approval: dispatch.Approval{State: "approved", LatestVersion: 4, Version: new(4), Seq: 9}, open: true},
+		{name: "approved at Dispatch's version", approval: dispatch.Approval{State: "approved", LatestVersion: 4, Version: new(4), Seq: 9,
+			By: dispatch.Actor{Kind: "user", ID: "alice"}}, open: true},
 		{name: "changes requested at Dispatch's version", approval: dispatch.Approval{State: "changes_requested", LatestVersion: 4, Version: new(4), Reason: &reason, Seq: 9}, told: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

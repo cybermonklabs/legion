@@ -25,5 +25,5 @@ body: |-
   repairs nothing again.
 
   An earlier release cannot read the two new outbox kinds, `merge_queue_read` and
-  `merge_queue_removal`. Before you roll back to one, stop the daemon and delete those rows
-  (`docs/kubernetes.md`).
+  `merge_queue_removal`. Before you roll back to one, stop the daemon and run the way back of
+  `20261114031356_merge_queue_removal`, the last paragraph of its header, which deletes those rows.
