@@ -28,7 +28,7 @@ def _host_runtime(rctx, machine):
         for line in result.stdout.splitlines():
             if "=> not found" in line:
                 fail("deb_package: %s: %s" % (program, line.strip()))
-            fields = line.split()
+            fields = [f for f in line.strip().replace("\t", " ").split(" ") if f]
             if "=>" in fields:
                 library = fields[fields.index("=>") + 1]
             elif fields and fields[0].startswith("/"):
