@@ -11,32 +11,50 @@ The branch's own edits, new files under a moved directory and new callers of a m
 A branch edit that overlaps a hunk of a map's patch stays a conflict for you to resolve ("Patches after a kind transform", below).
 
 This build handles `file_rename`, `file_split`, `go_decl_extract` and `module_merge`.
-A build older than a kind's transform refuses that kind's maps as an `unsupported-kind` ("Build `legion-carry`", below).
+A build that parses a kind but has no transform for it refuses that kind's maps as `unsupported-kind`.
+A build older than a map's kind or one of its fields refuses that map as `bad-move-map`, with a reason that says the kind is none of the kinds the build knows, or that the map is not the manifest schema because of an unknown field ("Build `legion-carry`", below).
 A map of any supported kind may also apply full-index diffs with `patches` and `patches_base`.
 A map may also set `bazel_format: true` to run native Gazelle after its kind and patches, with buildozer and buildifier ("Bazel files after a move", below).
 
 ## Build `legion-carry`
 
-Workers use the `legion-carry` on `PATH` from their pinned image when that image includes the required operation.
-Use the image's buildozer, buildifier and native Bazel launcher with it.
-For a developer checkout or an older image that lacks an operation, build from the fetched target that supplies it, not from the branch being carried:
+The worker image holds `legion-carry` at `/opt/legion/bin/legion-carry`, on `PATH`, built from the `tools/` module at the commit of its build.
+Workers use it from their pinned image when that image includes the required operation.
+A map with `bazel_format: true` also needs matching buildozer and buildifier, and a native Bazel launcher on `PATH`.
+Build the tools yourself only when the pod has no `legion-carry`, when that binary refuses a map as `unsupported-kind`, or when it refuses a map that `main` holds as `bad-move-map`, with a reason that says the map's kind is none of the kinds it knows, or that the map is not the manifest schema because of an unknown field.
+
+For a developer checkout or an older image, build from cybermonklabs/legion's fetched `main`, not from the branch being carried, which may predate the tool or the required transform.
+When you carry a branch of cybermonklabs/legion, build in a worktree of the fetched `origin/main`:
 
 ```bash
 git fetch origin
 src=$(mktemp -d) && git worktree add --detach "$src" origin/main
-GOTOOLCHAIN=local go -C "$src/tools" mod download
+GOWORK=off GOTOOLCHAIN=local go -C "$src/tools" mod download
 bin="$HOME/.local/bin/legion-carry"
-GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go -C "$src/tools" build -o "$(dirname "$bin")/" ./moves/cmd/legion-carry tool
+GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go -C "$src/tools" build -o "$(dirname "$bin")/" ./moves/cmd/legion-carry tool
 git worktree remove "$src"
 ```
 
+When you carry a branch of another repository, that repository holds only its move maps under `tools/moves`.
+Build in a clone of cybermonklabs/legion of its own, outside the carried checkout, then run that binary in the carried checkout:
+
+```bash
+src=$(mktemp -d) && git clone --quiet --depth 1 --filter=blob:none --sparse https://github.com/cybermonklabs/legion.git "$src"
+git -C "$src" sparse-checkout set tools
+GOWORK=off GOTOOLCHAIN=local go -C "$src/tools" mod download
+bin="$HOME/.local/bin/legion-carry"
+GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go -C "$src/tools" build -o "$bin" ./moves/cmd/legion-carry
+rm -rf -- "$src"
+```
+
+`GOWORK=off` builds the tools module alone: under the root `go.work`, `go mod download` would fetch the modules of every module the workspace uses.
 `go mod download` fetches the modules `tools/go.sum` pins, checked against it; the `GOPROXY=off` build then reads the module cache alone, so a dependency update never changes a reviewed move.
 The build writes `legion-carry`, `buildozer` and `buildifier` into the directory that holds `$bin`; `tools/go.mod` pins the two buildtools commands with `tool` directives.
 The Go build makes no Gazelle binary.
 `bazel_format` uses the transformed checkout's own native Gazelle target and configuration.
 
-In jj, set `src` to a temporary directory outside the workspace so jj does not snapshot build files into `@`.
-After `jj git fetch`, extract the fetched target's `tools/` into `src` with `git --git-dir="$(jj git root)" archive "origin/$ref" tools | tar -x -C "$src"`, with `ref` set to the fetched branch name.
+In a jj workspace of cybermonklabs/legion, set `src` to a temporary directory outside the workspace so jj does not snapshot build files into `@`.
+After `jj git fetch --remote origin --branch main`, extract `main`'s `tools/` into `src` with `git --git-dir="$(jj git root)" archive origin/main tools | tar -x -C "$src"`.
 Set `bin="$src/legion-carry"` and run the two Go commands above on that copy, without resetting `bin`.
 Call the built binary by its path, `"$bin"`.
 Remove the temporary directory when the merge attempt finishes or you stop.
@@ -644,7 +662,16 @@ Use the Git store from `jj git root` to find the merge base of the issue bookmar
 From that commit to each tip, list added `tools/moves/registry/*/manifest.json` paths with `git diff --no-renames --name-only --diff-filter=A`.
 For the jj commands below, set `target=$(jq -n --arg ref "$ref" '$ref')@origin` so a branch name with revset punctuation stays quoted.
 
-When a case below needs the tool, [build it from the fetched target](#build-legion-carry) and use that binary as `"$bin"`.
+When a case below needs the tool, select the binary on `PATH`:
+
+```bash
+bin=$(command -v legion-carry) || bin=
+```
+
+If `bin` is empty, [build it from cybermonklabs/legion's `main`](#build-legion-carry) before you run the command.
+If the selected binary refuses a map as `unsupported-kind`, or refuses a map that `main` holds as `bad-move-map` with a reason that says the map's kind is none of the kinds it knows or that the map is not the manifest schema because of an unknown field, build it the same way and run the same command again with the new `"$bin"`.
+Build at most once for one carry.
+For any other refusal, failure or conflict, follow the handling below, and do not build.
 
 - If neither tip adds a map, use the [plain merge](../../skills/legion-worker/references/conflicts-and-rewrites-steps.md#the-forward-merge).
 
@@ -659,9 +686,9 @@ When a case below needs the tool, [build it from the fetched target](#build-legi
   In a Legion merge-forward in jj, run `"$bin" --no-commit "$target"` so the shared procedure can describe and finish the merge at `@`.
 
 ```bash
-legion-carry                  # target: origin/main under git, main@origin under jj
-legion-carry <parent head>    # a stacked branch: onto its parent's carried head
-legion-carry --base <sha>     # a stacked branch whose parent squash-merged: <sha> is the parent's last head this branch holds
+"$bin"                       # target: origin/main under git, main@origin under jj
+"$bin" <parent head>         # a stacked branch: onto its parent's carried head
+"$bin" --base <sha>          # a stacked branch whose parent squash-merged: <sha> is the parent's last head this branch holds
 ```
 
 `-C <dir>` runs it in another checkout.

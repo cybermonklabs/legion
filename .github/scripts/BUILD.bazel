@@ -36,15 +36,17 @@ _WORKFLOW_CHECK_MODULES = [
 
 # Job test: the wait for a spent API budget and the retry ladder (a stand-in GitHub). It judges
 # real-clock waits against 5 to 10 s windows, which a busy machine breaks: exclusive, so Bazel runs
-# it alone. Its case that reads the real Runner.Worker passes over under Bazel; the test job runs
-# the complete native harness on the step's shell, including that case by default
+# it alone. Its real Runner.Worker case passes over under Bazel; the test job runs the complete
+# harness directly on the step's own shell before its pool, including that case
 # (.github/workflows/ci-job-test.yaml).
 harness_test(
     name = "gh_read_test",
     src = "gh-read.test.sh",
-    data = [
-        "gh-read.sh",
+    data = glob(["testdata/gh-read/**"]) + [
+        "gh-read-pages-stand-in.py",
+        "gh-read-response-cases.sh",
         "gh-read-stand-in.py",
+        "gh-read.sh",
         "test-lib.sh",
     ],
     tags = [
@@ -64,6 +66,8 @@ harness_test(
         "dispatch-browser-run-reads.sh",
         "gh-read.sh",
         "test-lib.sh",
+        "testdata/gh-read/api-404.stderr",
+        "testdata/gh-read/pages-json-404-slurp.stderr",
     ],
     tags = [
         "exclusive",
@@ -630,6 +634,9 @@ harness_test(
         "post-check-run.sh",
         "runner-shutdown.sh",
         "test-lib.sh",
+        "testdata/gh-read/api-403.stderr",
+        "testdata/gh-read/api-404.stderr",
+        "testdata/gh-read/check-run-post.stderr",
         "//:.github/workflows/ci.yaml",
     ],
 )
@@ -642,6 +649,7 @@ harness_test(
         "ci-ok-reconcile.sh",
         "gh-read.sh",
         "test-lib.sh",
+        "testdata/gh-read/check-run-patch.stderr",
     ],
 )
 
@@ -653,6 +661,9 @@ harness_test(
         "gh-read.sh",
         "large-pr-lanes.sh",
         "test-lib.sh",
+        "testdata/gh-read/api-404.stderr",
+        "testdata/gh-read/label-post.stderr",
+        "testdata/gh-read/label-delete.stderr",
         "//:.github/workflows/large-pr-label.yaml",
         "//:.github/workflows/large-pr-lanes.yaml",
     ],
@@ -687,6 +698,7 @@ harness_test(
         "merge-group-entries.sh",
         "priority-conflicts.sh",
         "test-lib.sh",
+        "testdata/gh-read/graphql-not-found-remaining-zero.stderr",
     ],
 )
 
@@ -713,6 +725,10 @@ harness_test(
         "gh-read.sh",
         "merge-group-cancels.sh",
         "test-lib.sh",
+        "testdata/gh-read/run-list-runs-403.stderr",
+        "testdata/gh-read/run-list-runs-404.stderr",
+        "testdata/gh-read/run-list-lookup-404.stderr",
+        "testdata/gh-read/logs-empty302-404.stderr",
         "//:.github/merge-group-cancels.cases.json",
         "//:.github/workflows/ci.yaml",
         "//:.github/workflows/merge-group-removed.yaml",
@@ -747,6 +763,17 @@ harness_test(
     data = [
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: the migration lint's file selection and transaction mode (fixture git repositories;
+# a stand-in Squawk).
+harness_test(
+    name = "squawk_migrations_test",
+    src = "squawk-migrations.test.sh",
+    data = [
+        "squawk-migrations.sh",
         "test-lib.sh",
     ],
 )
@@ -895,6 +922,11 @@ harness_test(
         "dispatch-worker-image.sh",
         "gh-read.sh",
         "test-lib.sh",
+        "testdata/gh-read/api-401.stderr",
+        "testdata/gh-read/api-403.stderr",
+        "testdata/gh-read/api-404.stderr",
+        "testdata/gh-read/api-410.stderr",
+        "testdata/gh-read/api-502.stderr",
     ],
 )
 
@@ -1043,6 +1075,7 @@ harness_test(
         "ci-ok-classes.sh",
         "ci_ok_classes.py",
         "ci_router_outputs.py",
+        "ci_router_outputs_test_lib.py",
         "gh-read.sh",
         "lane-verdicts.py",
         "runner-shutdown.sh",
@@ -1050,20 +1083,6 @@ harness_test(
         "//.github/actions/bazel-test:all_files",
         "//:github_workflows",
         "//bazel:bazel-select.sh",
-    ],
-)
-
-# Job lint: "Test the citation check". Its last case scans this repository's own .github, whose
-# tokens cite files anywhere in the tree, with the go run and bun run of the scanners beside it, so
-# it runs in the checkout and reads the whole tree, on every change, as lint runs it.
-harness_test(
-    name = "ci_citations_test",
-    src = "ci-citations.test.sh",
-    checkout = True,
-    data = ["//:tree"],
-    tags = [
-        "no-sandbox",
-        "requires-network",
     ],
 )
 
@@ -1220,6 +1239,7 @@ exports_files(
 # The scripts a job's steps run and the files they read, which the step targets of
 # //.github/ci/jobs name (each in the data of a job's _steps target), the suites and the scripts
 # the browser legs of //packages/dispatch and the docs site's build (//docs/site:build) run,
+# ci_unit_results.py, which the native stable-proof jobs of envoy-go-build and envoy-infra-build run,
 # go_build_tags.py, which the darwin vets of the Go modules run (their go_vet_darwin targets), and
 # ci_ok_classes.py with its jq program, which bazel/coverage-list.py reads ci-ok's classes with.
 exports_files(
@@ -1245,6 +1265,7 @@ exports_files(
         "ci_images.py",
         "ci_ok_classes.py",
         "ci_router_outputs.py",
+        "ci_unit_results.py",
         "disk_watch.py",
         "dispatch-browser-alone-record.sh",
         "dispatch-browser-alone-suite.sh",

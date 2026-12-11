@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -41,8 +42,10 @@ import (
 // never stored (resultRoleOf); the response reports when it differs from the held role.
 var checkResultRole = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 
+const resultCommitHexLength = 40
+
 // resultCommitSHA is the commit a result ran at, as the column's own check spells it.
-var resultCommitSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
+var resultCommitSHA = regexp.MustCompile(fmt.Sprintf(`^[0-9a-f]{%d}$`, resultCommitHexLength))
 
 // The two values of a check's `when`, beside before_merge (docs.CheckWhenBeforeMerge), that the
 // closed enum pmdoc/schema/blocks.json declares under `choices`.
@@ -118,10 +121,10 @@ type checkResultInput struct {
 // and why a session's result was stored with no role; RoleNotTaken is the named role where it is
 // not the role stored (answerRole).
 type checkResultRecorded struct {
-	Line         string            `json:"line"`
-	Result       model.CheckResult `json:"result"`
-	RoleNotice   string            `json:"role_notice,omitempty"`
-	RoleNotTaken string            `json:"role_not_taken,omitempty"`
+	Line         string                   `json:"line"`
+	Result       displaymodel.CheckResult `json:"result"`
+	RoleNotice   string                   `json:"role_notice,omitempty"`
+	RoleNotTaken string                   `json:"role_not_taken,omitempty"`
 }
 
 // checkResultDryRun is the body a result's dry run answers, POST
@@ -346,7 +349,7 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, checkResultDryRun{Line: checkResultLine(request.check, model.CheckResult{
+	WriteJSON(w, http.StatusOK, checkResultDryRun{Line: checkResultLine(request.check, displaymodel.CheckResult{
 		Role: role.role, Observed: request.input.Observed, CommitSHA: request.input.Commit, Verdict: request.input.Verdict,
 	}, request.words)})
 }
@@ -519,7 +522,7 @@ const checkContendedRetryAfter = 1
 // row with the reason it took none. That check is not the one the route resolved when a redo
 // made the resolution again, so the pull-request body line is written from this one.
 type recordedCheckResult struct {
-	result model.CheckResult
+	result displaymodel.CheckResult
 	event  model.Event
 	check  resolvedCheck
 	role   resultRole
@@ -665,7 +668,7 @@ func (s *server) recordResultUnderOwnerLocks(
 	if err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
 	}
-	result := model.CheckResult{
+	result := displaymodel.CheckResult{
 		ID: uuid.NewString(), IssueKey: issueKey, CheckIssueKey: check.IssueKey,
 		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID,
 		CheckVersion: resolved.Version, CheckSHA256: resolved.SHA256,
@@ -703,9 +706,9 @@ func (s *server) recordResultUnderOwnerLocks(
 // issueCheckResults is the body GET /api/v1/issues/{key}/results answers, and the read GET
 // /api/v2/issues/{key}/checks copies into its page (readIssueChecks, listIssueChecksV2).
 type issueCheckResults struct {
-	Checks                 []model.CheckBlock `json:"checks"`
-	Issue                  string             `json:"issue"`
-	VerificationArtifactID string             `json:"verification_artifact_id"`
+	Checks                 []displaymodel.CheckBlock `json:"checks"`
+	Issue                  string                    `json:"issue"`
+	VerificationArtifactID string                    `json:"verification_artifact_id"`
 }
 
 // GET /api/v1/issues/{key}/results  (any authenticated caller)
@@ -792,12 +795,12 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 	if err != nil {
 		return issueCheckResults{}, nil, err
 	}
-	body := issueCheckResults{Checks: []model.CheckBlock{}, Issue: issueKey, VerificationArtifactID: artifact.ID}
+	body := issueCheckResults{Checks: []displaymodel.CheckBlock{}, Issue: issueKey, VerificationArtifactID: artifact.ID}
 	if !held {
 		return body, nil, nil
 	}
 	_, atCut := asof.CutFrom(ctx)
-	var checks []model.CheckBlock
+	var checks []displaymodel.CheckBlock
 	if atCut {
 		checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
 	} else {
@@ -817,7 +820,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 	for index := range checks {
 		results := recorded[checks[index].BlockID]
 		if results == nil {
-			results = []model.CheckResult{}
+			results = []displaymodel.CheckResult{}
 		}
 		for result := range results {
 			if retraction, held := retracted[results[result].ID]; held {
@@ -1031,7 +1034,7 @@ func (s *server) checkBlockAttributes(ctx context.Context, artifactID, blockID s
 // docs.CICheckRule and that no result is recorded against it, which holdsRecordedResult answers
 // from the rows the read loaded. Only such a check is CI's to the results routes; any other is
 // an ordinary check, whatever its ci_check says.
-func validCICheck(check model.CheckBlock, holdsRecordedResult bool) bool {
+func validCICheck(check displaymodel.CheckBlock, holdsRecordedResult bool) bool {
 	attributes := docs.CheckAttributesOfBlock(check)
 	return docs.CarriesCICheck(attributes) && docs.CICheckRule(attributes) == "" && !holdsRecordedResult
 }
@@ -1061,7 +1064,7 @@ func refuseCheckProvedByCI(ctx context.Context, q queryer, check resolvedCheck) 
 // (registerBlockTree, the rule GET /api/v1/reference-targets and GET /api/v2/reference-targets
 // read the same block by), once the slice has stopped growing, since what is registered is a
 // pointer into the row.
-func (s *server) checkBlocksIn(ctx context.Context, artifactID string, trees *displayTreeReader) ([]model.CheckBlock, error) {
+func (s *server) checkBlocksIn(ctx context.Context, artifactID string, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
 	markdown, texts, err := s.typedBlockMarkdown(ctx, artifactID, "check", trees != nil)
 	if err != nil {
 		return nil, err
@@ -1071,7 +1074,7 @@ func (s *server) checkBlocksIn(ctx context.Context, artifactID string, trees *di
 
 // addressChecks fills in each of checks, the check blocks of artifact, its issue and its
 // reference.
-func addressChecks(checks []model.CheckBlock, artifact model.Artifact) {
+func addressChecks(checks []displaymodel.CheckBlock, artifact model.Artifact) {
 	issueKey := ""
 	if artifact.IssueKey != nil {
 		issueKey = *artifact.IssueKey
@@ -1151,8 +1154,9 @@ func holdsLink(word string) bool {
 // carries (ciVerdictLine). The line is written into a pull request unchanged, and a pull request
 // can be public, so it keeps only a plain word (plainWord), and drops every word that holds `://`
 // (holdsLink), a private host (privateHost, tailnetHost), a host of this Dispatch's own, or an
-// issue key of a project this Dispatch holds. No line is stored: each is written when the record,
-// its dry run or the results read answers it, by the projects Dispatch holds then.
+// issue key of a project this Dispatch holds. Each run of consecutive dropped words leaves one
+// `…` in its place. No line is stored: each is written when the record, its dry run or the results
+// read answers it, by the projects Dispatch holds then.
 type lineWords struct {
 	// issueKey matches a word holding an issue key of a project this Dispatch holds; nil when it
 	// holds no project (lineWordsFor).
@@ -1286,25 +1290,36 @@ func (w lineWords) holdsHost(word string) bool {
 	return slices.ContainsFunc(w.hosts, func(host string) bool { return host != "" && strings.Contains(lower, host) })
 }
 
-// keep is text's words joined by single blanks, less every word the line drops.
+// lineMark marks a cut and a dropped run alike, so tests of a bare or trailing mark cover both.
+const lineMark = "…"
+
+// keep is text's words joined by single blanks, with each run of consecutive dropped words
+// replaced by one `…`. Re-keeping Dispatch's own mark words preserves them and collapses adjacent
+// marks, without treating `…` as a plain word.
 func (w lineWords) keep(text string) string {
 	return w.keepThrough(text, math.MaxInt)
 }
 
-// keepThrough is keep stopped once what it has kept is longer than budget runes. cut reads no more
-// of a text than that (text.HeadWords reads its first budget runes and whether there are more), so
-// a word past that point can change no line, and judging it would cost work that grows with the
-// text and changes nothing.
+// keepThrough is keep stopped once what it has kept is longer than budget runes. Each run of
+// consecutive dropped words leaves one `…`. cut reads no more of a text than that (text.HeadWords
+// reads its first budget runes and whether there are more), so a word past that point can change
+// no line, and judging it would cost work that grows with the text and changes nothing.
 func (w lineWords) keepThrough(text string, budget int) string {
 	var kept strings.Builder
 	runes := 0
+	lastDropped := false
 	for word := range strings.FieldsSeq(text) {
 		if runes > budget {
 			break
 		}
-		if w.drops(word) {
-			continue
+		dropped := w.drops(word)
+		if dropped {
+			if lastDropped {
+				continue
+			}
+			word = lineMark
 		}
+		lastDropped = dropped
 		if kept.Len() > 0 {
 			kept.WriteByte(' ')
 			runes++
@@ -1332,7 +1347,7 @@ func blockContent(node *pmdoc.Node) string {
 	}
 	markdown, err := pmdoc.Render(&pmdoc.Node{Type: "doc", Children: node.Children})
 	if err != nil {
-		slog.Warn("dispatch: render a typed block's content for its tree", "type", node.Type, "block", node.ID(), "error", err)
+		slog.Warn("dispatch: render a typed block's content for its tree", "type", node.Type, "block", node.ID(), "error", docs.LoggedError(err))
 		return ""
 	}
 	return markdown
@@ -1341,25 +1356,26 @@ func blockContent(node *pmdoc.Node) string {
 // checkResultLine is the pull-request body line one recorded result implies. Dispatch writes it
 // rather than each caller, so every writer writes one grammar. Its reading carries no word
 // holding `://` (holdsLink), no private or Dispatch host, no word that is not plain but for the
-// ellipsis that marks a cut, and no word holding an issue key of a project Dispatch holds as
-// lineWordsFor reads one (lineWords). A public host written as `www.` and a domain, which GitHub
-// renders as a link, is kept, and the check's block id and the role are printed as written.
+// `…` that marks each run of consecutive dropped words or a cut, and no word holding an issue
+// key of a project Dispatch holds as lineWordsFor reads one (lineWords). A public host written as
+// `www.` and a domain, which GitHub renders as a link, is kept, and the check's block id and the
+// role are printed as written.
 //
 // The tail is the reading the role recorded (Observed) and not the check's own words, which
 // every reader of the pull request can read on the issue and which a pass and a fail would
 // carry alike: the line's whole purpose is to say what was seen. What words keeps of a reading
-// is cut, when it is longer than the budget, and marked with an ellipsis, so a reader can tell a
-// cut line from a short one; the cut falls at a word boundary where the budget's first runes hold
-// one (cut). A result with no reading says so, since a line that simply stopped after the role
-// would read as a reading nobody recorded, and a reading of which nothing is left after the cut
-// says that, whether words kept nothing of it or the cut's second judging dropped what it kept.
+// is cut when it is longer than the budget, with `…` at the cut unless a dropped run already left
+// one there. The cut falls at a word boundary where the budget's first runes hold one (cut).
+// A result with no reading says so, since a line that simply stopped after the role would read
+// as a reading nobody recorded. A reading of which only marks or nothing remain after the cut
+// says that, whether the first judging or the cut's second judging dropped its words.
 //
 // A result stored with no role (Role "") reads "recorded with no role of the issue" in place of
 // "recorded by <role>", which is true for a session that holds no role, for a session whose
 // credential does not prove it on a proven-sessions project, and for a person. The line names
 // neither the session nor the issue: the issue's key is a word the reading leaves out, for the
 // reason the reading does.
-func checkResultLine(check resolvedCheck, result model.CheckResult, words lineWords) string {
+func checkResultLine(check resolvedCheck, result displaymodel.CheckResult, words lineWords) string {
 	recorder := "by " + result.Role
 	if result.Role == "" {
 		recorder = "with no role of the issue"
@@ -1376,22 +1392,33 @@ func checkResultLine(check resolvedCheck, result model.CheckResult, words lineWo
 	return line + " " + tail
 }
 
-// cut is kept, the words w kept of a text, cut at a word boundary to checkResultReadingRunes with
-// an ellipsis where it was cut, so a reader can tell a cut line from a short one
-// (text.HeadWords). HeadWords cuts inside a word when the budget's first runes hold no blank, and
-// what it keeps of that word can hold a key the whole word did not (`ACME-12xyz` cut to
-// `ACME-12`), so a cut text is kept by w once more. cut is empty when nothing is left: when kept
-// is, or when w keeps nothing of the cut text, so a caller decides that nothing is left from what
-// cut answers and never prints a bare ellipsis.
+// cut is kept, the words w kept of a text with one `…` per run of consecutive dropped words, cut
+// at a word boundary to checkResultReadingRunes (text.HeadWords). A cut adds `…` unless the head
+// already ends in a mark. Where the only blank in the budget's first runes follows a leading mark,
+// the word boundary would lose the word after that mark, which w keeps, so the cut falls at the
+// limit itself (text.HeadRunes). A cut at the limit falls inside a word, there or where the
+// budget's first runes hold no blank, and what it keeps of that word can hold a key the whole word
+// did not (`ACME-12xyz` cut to `ACME-12`), so a cut text is kept by w once more. cut is empty when
+// only marks or nothing remain, so a caller never prints a bare ellipsis.
 func (w lineWords) cut(kept string) string {
 	head, cut := text.HeadWords(kept, checkResultReadingRunes)
 	if !cut {
+		if head == "" || head == lineMark {
+			return ""
+		}
 		return head
 	}
-	if head = w.keep(head); head == "" {
+	if head == lineMark {
+		head = text.HeadRunes(kept, checkResultReadingRunes)
+	}
+	head = w.keep(head)
+	if head == "" || head == lineMark {
 		return ""
 	}
-	return head + "…"
+	if !strings.HasSuffix(head, lineMark) {
+		return head + lineMark
+	}
+	return head
 }
 
 // sessionOf is the session a result was recorded by, empty for a person's.
