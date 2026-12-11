@@ -671,10 +671,7 @@ type Client struct {
 	// (WithReconnectWaitTick, export_test.go) to know a publish is inside that wait, or to act at
 	// the moment the wait ends.
 	reconnectWaitTick func()
-	// beforeStoredSend runs after sendStored reads its first JetStream context (resend false),
-	// and before its closed-connection retry waits for a connection (resend true).
-	// Nothing outside a test sets it.
-	beforeStoredSend func(resend bool)
+	beforeStoredSend  func(resend bool)
 	// afterInstall, when not nil, runs once an install has set the connected flag and let go of
 	// mu (afterInstallForTest). It is nil outside tests: a test sets it to deliver a connection
 	// event in that moment.

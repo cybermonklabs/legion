@@ -856,16 +856,12 @@ func keptLaneRefusal(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 // JetStream publish no stream takes, whose request drew the no-responders status): the deployed
 // stream does not capture the role's kept lane, no read of its subjects made for the keep
 // confirmed that (keptLaneRefusal), and the listener held its NATS connection, or got it back,
-// within the keep's window (roleKeepPublishWindow), so the publish went through JetStream. Each
-// send of the keep's publish (bus.Client.PublishStoredAckKeptFor) is one request, which nats.go
-// does not send again, and on that answer the bus reads the stream: a stream whose subjects do
-// not capture the lane cannot take the keep, so it is sent once and fails with that answer. Only
-// a read that does not say so, one the server leaves unanswered among them, has it sent again
-// within the publish's bound, after which it fails with the same answer. No send
-// of it went out unanswered (mayHaveStored) and no earlier publish under its message id was in
-// process (earlierAttemptInProcess), so the lane holds nothing of it. A keep with no connection
-// for the whole of that window fails with its wait for a reconnect instead, which this does not
-// report. The two give-up paths that answer a sender, the publish route's (roleSend.noHolder) and
+// within the keep's window (roleKeepPublishWindow), so the publish went through JetStream
+// (bus.Client.PublishStoredAckKeptFor). No send went out unanswered (mayHaveStored) and no earlier
+// publish under its message id was in process (earlierAttemptInProcess), so the lane holds nothing
+// of it. A keep with no connection for the whole window fails while waiting for a reconnect,
+// which this does not report. The two give-up paths that answer a sender, the publish route's
+// (roleSend.noHolder) and
 // a role-marked send's (keepRoleSend), answer it with the bus-unavailable 503 with Retry-After: 1
 // (requestRecord.refuseBusUnavailable) and forgive the wake reported before it
 // (senderCharge.keepFailed), which leaves standing the mark of an earlier forward of the same

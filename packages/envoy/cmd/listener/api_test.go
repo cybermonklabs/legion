@@ -5116,11 +5116,6 @@ func TestSendsToAnUnresponsiveRecipientAreCountedOnlyWhenStored(t *testing.T) {
 	}
 }
 
-// noInterestRecordFixture is packages/contracts/fixtures/envoy-session-no-interests.json: the row
-// a live session with no interest record, no role claim and no capability has in GET /v1/sessions,
-// after the change that made that row's topics the empty list (after_this_change), kept as raw
-// JSON, key by key, because the spec's comparison rule reads the JSON itself: the same keys, no key
-// more and no key less, and the same JSON type for each key, so a null and an empty list differ.
 type noInterestRecordFixture struct {
 	AfterThisChange map[string]json.RawMessage `json:"after_this_change"`
 }

@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// withBeforeStoredSend has the client run before in sendStored (beforeStoredSend): between its
-// read of the client's JetStream context and its first send on it, with resend false, and in its
-// branch for a closed connection, before the wait for the connection the second send goes out on,
-// with resend true.
 func withBeforeStoredSend(before func(resend bool)) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.beforeStoredSend = before })
 }
