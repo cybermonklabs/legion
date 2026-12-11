@@ -3240,6 +3240,20 @@ const cases: {
     file: "features/consumer/Consumer.tsx",
     source: `import {MultiSelect} from "../../components/MultiSelect"; import {statusText} from "../project/board-model"; const noun = "status"; export function Pick() { return <MultiSelect label={\`\${noun} \${noun}\`} optionLabel={statusText} />; }`,
   },
+  {
+    name: "status words an exported const holds fail",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export const todoWord = statusLabel("todo");',
+    hits: ["outside-the-set status"],
+  },
+  {
+    name: "a status words function an exported const holds fails",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export const wordsOf = statusLabel;',
+    hits: ["outside-the-set status"],
+  },
 ];
 for (const row of cases)
   test(
