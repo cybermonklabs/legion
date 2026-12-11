@@ -32,3 +32,48 @@ func TestTheReplayResendsAMovedDueDate(t *testing.T) {
 		t.Fatalf("replayed PATCH body = %s, want it to contain \"due_date\":\"2026-12-03\"", string(bodyJSON))
 	}
 }
+
+func TestTheReplayResendsNeedsFromNewAndHistoricalEvents(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		fields map[string]any
+		want   string
+	}{
+		{"historical", map[string]any{"blocked_by": []string{"ACME-2"}}, "ACME-2"},
+		{"current", map[string]any{"needs": []string{"ACME-3"}}, "ACME-3"},
+		{"both", map[string]any{"needs": []string{"ACME-3"}, "blocked_by": []string{"ACME-2"}}, "ACME-3"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			body := map[string]any{
+				"key": "ACME-1", "title": "A waiting issue", "status": "open",
+				"parent": nil, "priority": nil, "labels": []string{}, "route": nil,
+			}
+			for field, value := range row.fields {
+				body[field] = value
+			}
+			plan := rpPlan(t, rpOptions(), []string{
+				rpEvent(1, "issue.updated", "ACME-1", rpSession, time.Second, body),
+			}, nil)
+			if len(plan.Actions) != 1 {
+				t.Fatalf("planned %d actions, want one issue update", len(plan.Actions))
+			}
+			encoded, err := json.Marshal(lastBody(plan.Actions[0]))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(encoded, &fields); err != nil {
+				t.Fatal(err)
+			}
+			var needs []string
+			if err := json.Unmarshal(fields["needs"], &needs); err != nil || len(needs) != 1 || needs[0] != row.want {
+				t.Fatalf("replayed needs = %s, want [%s], err %v", fields["needs"], row.want, err)
+			}
+			var blockedBy []string
+			if err := json.Unmarshal(fields["blocked_by"], &blockedBy); err != nil || len(blockedBy) != 1 || blockedBy[0] != row.want {
+				t.Fatalf("replayed blocked_by = %s, want [%s], err %v", fields["blocked_by"], row.want, err)
+			}
+		})
+	}
+}

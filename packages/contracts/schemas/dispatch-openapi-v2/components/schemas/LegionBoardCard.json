@@ -16,6 +16,15 @@
     "key": {
       "type": "string"
     },
+    "needs": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
     "phase": {
       "type": "string"
     },
@@ -110,6 +119,7 @@
     "waiting_place",
     "roles",
     "blocked_by",
+    "needs",
     "waiting_on",
     "slot_use",
     "waiting",

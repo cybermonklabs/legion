@@ -752,6 +752,7 @@ test.each([
     project: "ACME",
     labels: [],
     blocked_by: [],
+    needs: [],
     external_links: [],
     claim: null,
     components: {

@@ -628,6 +628,7 @@ function todo(key: string, title: string): IssueSummary {
     advances_revision: 0,
     assignee: null,
     blocked_by: [],
+    needs: [],
     claim: null,
     closed_at: null,
     components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },

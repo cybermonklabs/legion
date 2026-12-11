@@ -99,6 +99,15 @@
     "legion_managed_status": {
       "type": "boolean"
     },
+    "needs": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
     "number": {
       "type": "integer"
     },
@@ -183,6 +192,7 @@
     "labels",
     "parent",
     "blocked_by",
+    "needs",
     "advances",
     "advances_revision",
     "assignee",

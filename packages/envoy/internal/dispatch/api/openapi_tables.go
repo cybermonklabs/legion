@@ -243,6 +243,12 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	// "YYYY-MM-DD" from 0001-01-01 to 9999-12-31.
 	{reflect.TypeOf(createIssueInput{}), "due_date"}: rawField{Fragment: openAPIDay, Nullable: true},
 	{reflect.TypeOf(updateIssueInput{}), "due_date"}: rawField{Fragment: openAPIDay, Nullable: true},
+	// Both names retain blocked_by's exact nullable string-array schema shape (array/null on
+	// create, null/array on update); the write enforces the cap.
+	{reflect.TypeOf(createIssueInput{}), "blocked_by"}: rawField{Fragment: openAPICreateIssueDependencies},
+	{reflect.TypeOf(updateIssueInput{}), "blocked_by"}: rawField{Fragment: openAPIUpdateIssueDependencies},
+	{reflect.TypeOf(createIssueInput{}), "needs"}:      rawField{Fragment: openAPICreateIssueDependencies},
+	{reflect.TypeOf(updateIssueInput{}), "needs"}:      rawField{Fragment: openAPIUpdateIssueDependencies},
 	// putProjectController (project_controller.go): a null session clears the binding.
 	// A valid session string from the project's proven daemon publishes it.
 	// The handler parses revision only for that daemon. An authorized manual clear by
@@ -307,6 +313,12 @@ var (
 	openAPIIssueKey = map[string]any{
 		"type":        "string",
 		"description": "an issue key, such as CORE-123",
+	}
+	openAPICreateIssueDependencies = map[string]any{
+		"type": []any{"array", "null"}, "items": map[string]any{"type": "string"},
+	}
+	openAPIUpdateIssueDependencies = map[string]any{
+		"type": []any{"null", "array"}, "items": map[string]any{"type": "string"},
 	}
 	openAPIIssuePriority = map[string]any{
 		"type": "integer", "minimum": 0, "maximum": 3,

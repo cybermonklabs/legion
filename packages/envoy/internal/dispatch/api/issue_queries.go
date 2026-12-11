@@ -1546,6 +1546,7 @@ func (r *issueSummaryRow) targets(leading ...any) []any {
 // parent chain the repository walk could not finish (repoScan.resolve).
 func (r *issueSummaryRow) resolve() (model.IssueSummary, error) {
 	issue := r.issue
+	issue.Needs = issue.BlockedBy
 	var err error
 	if issue.Repo, issue.ResolvedRepo, err = r.repo.resolve(issue.Key); err != nil {
 		return model.IssueSummary{}, err
@@ -2238,6 +2239,7 @@ func scanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, 
 		return model.Issue{}, model.IssueProgress{}, err
 	}
 	issue.Repo, issue.ResolvedRepo = own, resolvedRepo
+	issue.Needs = issue.BlockedBy
 	issue.Advances = advances.resolve()
 	issue.AdvancesRevision = advances.revision
 	issue.Components = components.resolve(issue.Key)

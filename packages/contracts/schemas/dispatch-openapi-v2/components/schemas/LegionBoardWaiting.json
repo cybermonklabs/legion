@@ -10,6 +10,15 @@
         "null"
       ]
     },
+    "needs": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
     "reason": {
       "type": "string"
     },
@@ -24,7 +33,8 @@
   "required": [
     "reason",
     "since",
-    "blocked_by"
+    "blocked_by",
+    "needs"
   ],
   "type": "object"
 }

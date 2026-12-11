@@ -2537,6 +2537,11 @@ func readJSONBody(r *http.Request, value any, limit int64, tooLarge *apiError) (
 	if refusal := unstorableJSON("", body); refusal != nil {
 		return nil, refusal
 	}
+	if checked, ok := value.(interface{ validateJSONBody() error }); ok {
+		if err := checked.validateJSONBody(); err != nil {
+			return nil, err
+		}
+	}
 	return body, nil
 }
 

@@ -164,14 +164,14 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
   const repo = optionalString(args, "repo");
   const dueDate = optionalNullableString(args, "due_date");
   const labels = args.labels;
-  const blockedBy = args.blocked_by;
+  const blockedBy = optionalStringArray(args, "blocked_by");
   const advances = optionalStringArray(args, "advances");
   try {
     const created = await client.issue({
       project,
       title,
       ...(parent === undefined ? {} : { parent }),
-      ...(Array.isArray(blockedBy) ? { blocked_by: blockedBy as string[] } : {}),
+      ...(blockedBy === undefined ? {} : { needs: blockedBy, blocked_by: blockedBy }),
       ...(advances === undefined ? {} : { advances }),
       ...(external === undefined ? {} : { external }),
       ...(force === undefined ? {} : { force }),
@@ -273,7 +273,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   const assignee = optionalNullableString(args, "assignee");
   const labels = Array.isArray(args.labels) ? (args.labels as string[]) : undefined;
   const labelsAdd = optionalStringArray(args, "labels_add");
-  const blockedBy = Array.isArray(args.blocked_by) ? (args.blocked_by as string[]) : undefined;
+  const blockedBy = optionalStringArray(args, "blocked_by");
   const advances = optionalStringArray(args, "advances");
   const advancesRevision = optionalNumber(args, "advances_revision");
   // The sequence is the caller's own read of the issue, never this command's: the read below comes
@@ -383,7 +383,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       // refuses a blank one (400 PARENT_INPUT), so an empty value goes out as null. The tool's
       // description names only null, since the going catalogue sends `""` as given.
       ...(parent === undefined ? {} : { parent: parent === "" ? null : parent }),
-      ...(blockedBy === undefined ? {} : { blocked_by: blockedBy }),
+      ...(blockedBy === undefined ? {} : { needs: blockedBy, blocked_by: blockedBy }),
       ...advancesWrite,
       ...(components === undefined ? {} : { components }),
       ...(repo === undefined ? {} : { repo: repo === "" ? null : repo }),

@@ -8008,6 +8008,7 @@ test("a resolved-priority issue event moves an Inbox ask to its new priority ban
         number: 2,
         labels: [],
         blocked_by: [],
+        needs: [],
         external_links: [],
         claim: null,
         components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },

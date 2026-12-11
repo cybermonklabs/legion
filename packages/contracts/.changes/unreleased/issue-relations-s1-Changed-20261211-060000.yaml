@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    Carry needs beside blocked_by in issue answers while continuing to read earlier servers and keeping the blocked_by dependency argument spelling.
+time: 2026-12-11T06:00:00Z
+custom:
+    Issue: INFRA-1098

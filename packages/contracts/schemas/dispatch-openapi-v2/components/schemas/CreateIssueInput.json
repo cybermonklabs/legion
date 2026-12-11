@@ -78,6 +78,15 @@
         "null"
       ]
     },
+    "needs": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
     "parent": {
       "type": [
         "null",

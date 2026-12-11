@@ -410,7 +410,9 @@ func TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey(t *testing.T) {
 			return validateIssueParent(ctx, tx, own, caller, key)
 		}},
 		{"writeBlockedBy", "BLOCKED_BY_INPUT", func(tx pgx.Tx, caller, key string) error {
-			return writeBlockedBy(ctx, tx, own, brokerTestProject, caller, []string{key})
+			return writeBlockedBy(ctx, tx, own, brokerTestProject, caller, issueWaitsInput{
+				targets: []string{key}, provided: true, field: "blocked_by", code: apicode.BlockedByInput,
+			})
 		}},
 	} {
 		t.Run(site.name, func(t *testing.T) {

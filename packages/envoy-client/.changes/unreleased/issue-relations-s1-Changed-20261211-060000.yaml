@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    Send equal needs and blocked_by lists for issue writes while keeping the blocked-by flags and reading blocked_by from earlier servers.
+time: 2026-12-11T06:00:00Z
+custom:
+    Issue: INFRA-1098

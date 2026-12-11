@@ -32,6 +32,7 @@ const READ_AT = "2026-11-20T20:22:00Z";
 
 const IMPLEMENTING: LegionIssueState = {
   blocked_by: [],
+  needs: [],
   phase: "implementing",
   phase_since: PHASE_SINCE,
   phase_start_seen: true,
@@ -56,7 +57,14 @@ function answerOf(
     project: "ACME",
     read: { at: READ_AT, error: null, ok: true },
     runs_revision: 3,
-    state: state === null ? null : { ...IMPLEMENTING, ...state },
+    state:
+      state === null
+        ? null
+        : {
+            ...IMPLEMENTING,
+            ...state,
+            needs: state.needs ?? state.blocked_by ?? IMPLEMENTING.needs,
+          },
     ...over,
   };
 }
