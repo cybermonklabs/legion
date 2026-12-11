@@ -34,8 +34,8 @@ import (
 // transaction of its own, and the test requires the checks to fail it. Production code carries no
 // seam for a control, so each control replaces a function or a trigger in SQL, rewrites one clause
 // of a migration's text (store.MigrationText) or of the fill's statements as the fill sent them,
-// or runs those statements itself (controlFill). The last test of the file checks the plan mode of
-// the table's two reads (ca-custom-only).
+// or runs those statements itself (controlFill). TestTheTwoIssueSessionsReadsRunOnlyCustomPlans
+// checks the plan mode of the table's two reads (ca-custom-only).
 
 // issueSessionsTriggersMigration is the version of 20261204124951_events_issue_sessions.up.sql,
 // the migration that creates the triggers: a database migrated through it has the table and its
@@ -1971,11 +1971,9 @@ func TestTheTwoIssueSessionsReadsRunOnlyCustomPlans(t *testing.T) {
 	// sentSince is each statement naming issue_sessions that tracer recorded from its statement
 	// from on, by its text, with the times it was sent, and the statements themselves.
 	sentSince := func(from int) (map[string]int, []tracedStatement) {
-		tracer.mu.Lock()
-		defer tracer.mu.Unlock()
 		sent := map[string]int{}
 		var statements []tracedStatement
-		for _, statement := range tracer.statements[from:] {
+		for _, statement := range tracer.since(from) {
 			if !readsIssueSessionsTable.MatchString(statement.sql) {
 				continue
 			}
@@ -1985,11 +1983,6 @@ func TestTheTwoIssueSessionsReadsRunOnlyCustomPlans(t *testing.T) {
 			sent[statement.sql]++
 		}
 		return sent, statements
-	}
-	recorded := func() int {
-		tracer.mu.Lock()
-		defer tracer.mu.Unlock()
-		return len(tracer.statements)
 	}
 
 	const runs = 7
@@ -2012,7 +2005,7 @@ func TestTheTwoIssueSessionsReadsRunOnlyCustomPlans(t *testing.T) {
 			return err
 		}},
 	} {
-		before, from := preparedPlans(t, ctx, single), recorded()
+		before, from := preparedPlans(t, ctx, single), tracer.len()
 		for run := range runs {
 			if err := caller.run(); err != nil {
 				t.Fatalf("%s, run %d: %v", caller.name, run+1, err)

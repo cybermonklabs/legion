@@ -119,6 +119,21 @@ func (r *metricsStatementTracer) find(t *testing.T, caller, wantNormalized strin
 	return tracedStatement{}
 }
 
+// len is how many statements r has recorded.
+func (r *metricsStatementTracer) len() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.statements)
+}
+
+// since is a clone of the statements r recorded from its statement from on, in the order it
+// recorded them.
+func (r *metricsStatementTracer) since(from int) []tracedStatement {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.statements[from:])
+}
+
 // versionBeforeIssueSessions is the version of the migration that sorts immediately before
 // firstIssueSessionsMigration.
 func versionBeforeIssueSessions(t *testing.T) int {
@@ -393,12 +408,7 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read daemon-reported issues: %v", err)
 	}
-	var unobserved []string
-	for _, key := range fixture.Keys {
-		if _, reported := current.Reported[key]; !reported {
-			unobserved = append(unobserved, key)
-		}
-	}
+	unobserved := unreportedKeys(current, fixture.Keys)
 	if len(unobserved) < 4 {
 		t.Fatalf("expected at least 4 unobserved issues in SeedOneTree, got %d (%v)", len(unobserved), unobserved)
 	}

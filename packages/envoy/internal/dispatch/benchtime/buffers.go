@@ -99,10 +99,10 @@ func (r *Runner) topBuffers(t *testing.T, name string, statement Statement) Buff
 }
 
 // ReadBuffers is topBuffers for a caller outside the package, which logs nothing: it answers the
-// top-node shared buffers, rows and execution time of statement under the plan made for its
-// values and under the generic plan, so a caller prints its own line for each plan beside what
-// else it records (the commit, the place, the other side's reading). name says which statement it
-// is, in a failure.
+// top-node shared buffers, rows and planning and execution times of statement under the plan made
+// for its values and under the generic plan, so a caller prints its own line for each plan beside
+// what else it records (the commit, the place, the other side's reading). name says which
+// statement it is, in a failure.
 func (r *Runner) ReadBuffers(t *testing.T, name string, statement Statement) Buffers {
 	t.Helper()
 	return r.topBuffers(t, name, statement)
@@ -263,16 +263,19 @@ func (r *Runner) explainBuffers(t *testing.T, name, mode, prepared string, state
 // as mode: the shared buffers and the rows of its top node and the planning and execution times it
 // reports. A plan that carries no execution time is what EXPLAIN without ANALYZE answers, one that
 // carries no planning time is what EXPLAIN with SUMMARY off answers, and a missing time read as
-// zero would pass for the fastest run there is, so either fails t (planningTime, executionTime).
+// zero would pass for the fastest run there is, so either fails t (explainTimes, explainTime).
 func planBuffersOf(t testing.TB, name, mode string, raw []byte) PlanBuffers {
 	t.Helper()
 	plan := explaintest.OnePlan(t, raw)
 	top := explaintest.Nodes(t, plan)[0]
-	planning, err := planningTime(raw)
-	if err != nil {
-		t.Fatalf("%s: %s: %v:\n%s", name, mode, err, raw)
+	planningMilliseconds, executionMilliseconds, err := explainTimes(raw)
+	var planning, execution time.Duration
+	if err == nil {
+		planning, err = explainTime(planningMilliseconds, "Planning Time")
 	}
-	execution, err := executionTime(raw)
+	if err == nil {
+		execution, err = explainTime(executionMilliseconds, "Execution Time")
+	}
 	if err != nil {
 		t.Fatalf("%s: %s: %v:\n%s", name, mode, err, raw)
 	}
@@ -284,29 +287,47 @@ func planBuffersOf(t testing.TB, name, mode string, raw []byte) PlanBuffers {
 }
 
 // planningTime is the "Planning Time" of raw, an `EXPLAIN (ANALYZE, FORMAT JSON)` answer
-// (explainTime).
-func planningTime(raw []byte) (time.Duration, error) { return explainTime(raw, "Planning Time") }
+// (explainTimes, explainTime).
+func planningTime(raw []byte) (time.Duration, error) {
+	planning, _, err := explainTimes(raw)
+	if err != nil {
+		return 0, err
+	}
+	return explainTime(planning, "Planning Time")
+}
 
 // executionTime is the "Execution Time" of raw, an `EXPLAIN (ANALYZE, FORMAT JSON)` answer
-// (explainTime).
-func executionTime(raw []byte) (time.Duration, error) { return explainTime(raw, "Execution Time") }
+// (explainTimes, explainTime).
+func executionTime(raw []byte) (time.Duration, error) {
+	_, execution, err := explainTimes(raw)
+	if err != nil {
+		return 0, err
+	}
+	return explainTime(execution, "Execution Time")
+}
 
-// explainTime is the time field of raw, an `EXPLAIN (ANALYZE, FORMAT JSON)` answer, which EXPLAIN
-// writes in milliseconds beside the plan, to three decimals. It is rounded to the nanosecond, since
-// a decimal fraction of a millisecond times a million can land a hair below the whole microsecond
-// it stands for. An answer without the field is an error rather than a zero.
-func explainTime(raw []byte, field string) (time.Duration, error) {
-	var plans []map[string]json.RawMessage
+// explainTimes decodes the "Planning Time" and the "Execution Time" of raw, an `EXPLAIN (ANALYZE,
+// FORMAT JSON)` answer, at once: the milliseconds EXPLAIN writes beside the plan, to three
+// decimals, each nil where the answer holds no one plan, no such field or a null.
+func explainTimes(raw []byte) (planning, execution *float64, err error) {
+	var plans []struct {
+		Planning  *float64 `json:"Planning Time"`
+		Execution *float64 `json:"Execution Time"`
+	}
 	if err := json.Unmarshal(raw, &plans); err != nil {
-		return 0, fmt.Errorf("decode the explain answer: %w", err)
+		return nil, nil, fmt.Errorf("decode the explain answer: %w", err)
 	}
-	if len(plans) != 1 || plans[0][field] == nil {
-		return 0, fmt.Errorf("the explain answer carries no %s", field)
+	if len(plans) != 1 {
+		return nil, nil, nil
 	}
-	var milliseconds *float64
-	if err := json.Unmarshal(plans[0][field], &milliseconds); err != nil {
-		return 0, fmt.Errorf("read the explain answer's %s %s: %w", field, plans[0][field], err)
-	}
+	return plans[0].Planning, plans[0].Execution, nil
+}
+
+// explainTime is milliseconds, the time field of an explain answer (explainTimes), as a duration.
+// It is rounded to the nanosecond, since a decimal fraction of a millisecond times a million can
+// land a hair below the whole microsecond it stands for. An answer without the field is an error
+// rather than a zero.
+func explainTime(milliseconds *float64, field string) (time.Duration, error) {
 	if milliseconds == nil {
 		return 0, fmt.Errorf("the explain answer carries no %s", field)
 	}

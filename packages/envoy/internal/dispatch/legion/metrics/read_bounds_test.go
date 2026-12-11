@@ -407,12 +407,12 @@ func TestEachFactsReadReadsItsTablesThroughAnIndex(t *testing.T) {
 	}
 }
 
-// The statements of the two reads of issue_sessions before they gave the planner a lower bound of
-// their keys and before their batch queued the custom-plan setting: generation 1's, the control of
-// the widest scope.
+// The keys-only statements of the two reads of issue_sessions, the text the pull request's base
+// sends: each reads the pairs of its keys with no lower bound of them and is sent with no
+// custom-plan setting before it. They are the control of the widest scope.
 const (
-	generationOneReadSessionIssuesSQL = `select issue_key, session_id from issue_sessions where issue_key = any($1::text[])`
-	generationOneReadRoleEventsSQL    = `select issue_key, session_id, first_at from issue_sessions where issue_key = any($1::text[])`
+	keysOnlyReadSessionIssuesSQL = `select issue_key, session_id from issue_sessions where issue_key = any($1::text[])`
+	keysOnlyReadRoleEventsSQL    = `select issue_key, session_id, first_at from issue_sessions where issue_key = any($1::text[])`
 )
 
 // headCustomPlanSetting is the setting the batch of each of the two reads of issue_sessions queues
@@ -427,7 +427,7 @@ const headCustomPlanSetting = `set local plan_cache_mode = force_custom_plan`
 // the first of each five; and its last issue stands alone in its tree (widestAlone).
 //
 // The size is the one the plans need with a margin. At every key of widestProject, under the
-// planner's default settings after ANALYZE on PostgreSQL 18.7, generation 1's statements plan a
+// planner's default settings after ANALYZE on PostgreSQL 18.7, the keys-only statements plan a
 // Seq Scan of issue_sessions at every size, and the head's a Bitmap Heap Scan from 1,512 pairs on;
 // below that its plan is a Seq Scan at most sizes (1,010, 1,330 and 1,435 pairs; 1,232 not). The
 // planner's estimate of the head's best plan without an index is over its bitmap scan's by 2.6% at
@@ -563,14 +563,21 @@ func boardKeys(t *testing.T, ctx context.Context, pool *store.Pool, keys []strin
 	if err != nil {
 		t.Fatalf("read what the daemon reports of %s: %v", widestProject, err)
 	}
+	unreported := unreportedKeys(current, keys)
+	if len(unreported) == 0 {
+		t.Fatalf("the daemon reports every issue of %v, so the board asks PhaseWorkOf about none", keys)
+	}
+	return unreported
+}
+
+// unreportedKeys is the keys of keys that current, what the daemon reports of a project, reports
+// nothing of, in their order.
+func unreportedKeys(current legion.Current, keys []string) []string {
 	var unreported []string
 	for _, key := range keys {
 		if _, reported := current.Reported[key]; !reported {
 			unreported = append(unreported, key)
 		}
-	}
-	if len(unreported) == 0 {
-		t.Fatalf("the daemon reports every issue of %v, so the board asks PhaseWorkOf about none", keys)
 	}
 	return unreported
 }
@@ -591,7 +598,7 @@ func boardKeys(t *testing.T, ctx context.Context, pool *store.Pool, keys []strin
 // phase work over the whole log (legion.PhaseWorkKeys). Each caller and scope is a subtest of its
 // own, and all of them read one clone of the template, which TestMain made.
 //
-// Control: generation 1's two statements at every key of the project, under the plan for their
+// Control: the two keys-only statements at every key of the project, under the plan for their
 // values, plan a Seq Scan of issue_sessions and fail the same check.
 func TestTheTwoIssueSessionsReadsReadThroughTheIndexAtTheWidestScope(t *testing.T) {
 	ctx := t.Context()
@@ -606,20 +613,20 @@ func TestTheTwoIssueSessionsReadsReadThroughTheIndexAtTheWidestScope(t *testing.
 		{"one issue alone in its tree", []string{widestAlone}, []string{widestAlone}},
 	}
 
-	t.Run("generation 1 at every key of "+widestProject, func(t *testing.T) {
+	t.Run("the keys-only reads at every key of "+widestProject, func(t *testing.T) {
 		for _, read := range []struct{ name, sql string }{
-			{"readSessionIssues", generationOneReadSessionIssuesSQL},
-			{"readRoleEvents", generationOneReadRoleEventsSQL},
+			{"readSessionIssues", keysOnlyReadSessionIssuesSQL},
+			{"readRoleEvents", keysOnlyReadRoleEventsSQL},
 		} {
 			plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, read.sql, nil, scope.keys)
-			explaintest.LogPlan(t, "generation 1's "+read.name+" at every key of "+widestProject, plan)
+			explaintest.LogPlan(t, "the keys-only "+read.name+" at every key of "+widestProject, plan)
 			if !explaintest.SeqScansRelation(t, plan, "issue_sessions") {
-				t.Errorf("generation 1's %s plans no Seq Scan of issue_sessions at every key of %s, so the fixture does not hold the widest scope's fault:\n%s",
+				t.Errorf("the keys-only %s plans no Seq Scan of issue_sessions at every key of %s, so the fixture does not hold the widest scope's fault:\n%s",
 					read.name, widestProject, explaintest.Outline(t, plan))
 			}
-			explaintest.RequireControlFails(t, "generation 1's "+read.name+" at every key of "+widestProject, "the control",
-				"a read through the index from generation 1's sequential scan of the whole table", plan,
-				func(tb testing.TB) { checkBoundedRead(tb, "generation 1's "+read.name, "custom", plan, true) })
+			explaintest.RequireControlFails(t, "the keys-only "+read.name+" at every key of "+widestProject, "the control",
+				"a read through the index from the keys-only sequential scan of the whole table", plan,
+				func(tb testing.TB) { checkBoundedRead(tb, "the keys-only "+read.name, "custom", plan, true) })
 		}
 	})
 
@@ -631,16 +638,9 @@ func TestTheTwoIssueSessionsReadsReadThroughTheIndexAtTheWidestScope(t *testing.
 		if !slices.Equal(traced.settings, []string{headCustomPlanSetting}) {
 			t.Errorf("%s sent %s after the settings %q, want %q alone", caller, read, traced.settings, headCustomPlanSetting)
 		}
-		if len(traced.args) != 1 {
-			t.Fatalf("%s sent %s with %d arguments, want 1", caller, read, len(traced.args))
-		}
-		keys, ok := traced.args[0].([]string)
-		if !ok {
-			t.Fatalf("%s sent %s with $1 of type %T, want []string", caller, read, traced.args[0])
-		}
-		if !slices.Equal(slices.Sorted(slices.Values(keys)), slices.Sorted(slices.Values(want))) {
-			t.Fatalf("%s sent %s with %d keys, want the scope's %d", caller, read, len(keys), len(want))
-		}
+		sentBy := caller + " sent " + read + " with"
+		keys := keysArgument(t, sentBy, traced)
+		requireSameKeys(t, sentBy, keys, want, fmt.Sprintf("want the scope's %d", len(want)))
 		conn, err := database.Pool.Acquire(ctx)
 		if err != nil {
 			t.Fatalf("acquire a connection for the generic plan: %v", err)

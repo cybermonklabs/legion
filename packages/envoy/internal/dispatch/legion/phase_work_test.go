@@ -8,7 +8,6 @@ import (
 	"go/parser"
 	"go/token"
 	"maps"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -344,8 +343,9 @@ func importName(file *ast.File, path, fallback string) string {
 	return fallback
 }
 
-// parseInventorySource parses source, one file's text, as the inventory reads a file.
-func parseInventorySource(t *testing.T, fset *token.FileSet, name, source string) *ast.File {
+// parseInventorySource parses one file as the inventory reads a file: source, the file's text, or,
+// where source is nil, the file at name (parser.ParseFile).
+func parseInventorySource(t *testing.T, fset *token.FileSet, name string, source any) *ast.File {
 	t.Helper()
 	file, err := parser.ParseFile(fset, name, source, parser.SkipObjectResolution)
 	if err != nil {
@@ -395,11 +395,7 @@ func TestEveryReadOfIssueSessionsPlansForItsValues(t *testing.T) {
 	fset := token.NewFileSet()
 	var files []*ast.File
 	for _, name := range listed.GoFiles {
-		file, err := parser.ParseFile(fset, filepath.Join(".", name), nil, parser.SkipObjectResolution)
-		if err != nil {
-			t.Fatalf("parse %s: %v", name, err)
-		}
-		files = append(files, file)
+		files = append(files, parseInventorySource(t, fset, name, nil))
 	}
 	if len(files) == 0 {
 		t.Fatal("go/build listed no Go file of package legion")

@@ -5,11 +5,11 @@ package legionfacts
 // legiontest.WriteOneTreeCases' cases: every issue_facts and issue_filings row after its whole read
 // and after its narrow pass (TestAPassWritesMainsFactsAndFilings), and the statements of its narrow
 // pass but its four reads that this change rewrites (TestAPassKeepsMainsOtherStatements). It was
-// recorded in a copy of that commit, not in a workspace, into which only this file,
+// recorded in a copy of 6fe28d84, not in a workspace, into which only this file,
 // legion/legiontest/legiontest.go and the four statements of
 // ../legion/metrics/testdata/main-6fe28d84/ (main's own text) were copied, so no production file of
-// 6fe28d84 changed. A recording now also copies store/storetest/batch_statements.go, the recorder
-// of the statements a batch sends (BatchStatementRecorder), which 6fe28d84 does not hold:
+// 6fe28d84 changed. The recipe below also copies store/storetest/batch_statements.go, since this
+// file's recorder, BatchStatementRecorder, lives there and 6fe28d84 does not hold it:
 //
 //	d=$(mktemp -d "$TMPDIR/main-6fe28d84.XXXXXX") && git archive 6fe28d84 | tar -x -C "$d"
 //	cp packages/envoy/internal/dispatch/legion/legiontest/legiontest.go "$d/packages/envoy/internal/dispatch/legion/legiontest/"
