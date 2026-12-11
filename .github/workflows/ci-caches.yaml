@@ -3,11 +3,10 @@ name: CI caches
 # why: .github/ci-notes/ci-caches.md#why-a-workflow-of-its-own-fills-the-caches-on-a-push-to-main
 # why: .github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners
 
-# A push to main writes the default branch's cache scope; a dispatch fills by hand, or, with
-# `only: dispatch-builds`, the Dispatch builds alone after a release, or, with `only: bazel`, the
-# Bazel caches alone. No `paths:`. A push counts as `all`: the Bazel jobs run on any choice but
-# dispatch-builds, the Dispatch build jobs on main on any choice but bazel, and every other job on
-# `all` alone.
+# Pushes to main fill scope `all`, without paths filters. A dispatch can select only
+# Dispatch builds after a release (`dispatch-builds`), or only Bazel (`bazel`).
+# Bazel jobs skip dispatch-builds; Dispatch builds run only on main and skip bazel.
+# Every other job requires all.
 # why: .github/ci-notes/ci-caches.md#when-the-workflow-runs-and-why-it-has-no-paths
 on:
   push:
@@ -96,15 +95,12 @@ jobs:
         run: go vet -tags e2e ./...
         working-directory: packages/daemon
 
-      # The x86_64 leg alone; the test binaries are compiled, never run. The race build's one
-      # host-go reader is daemon-go's forced-order targets: the host `go test -tags odatrace -race
-      # ./internal/testnats/` that forced-order.sh runs takes from it the race standard library,
-      # the packages it shares with these five and their vet facts, and compiles the rest
-      # (nats-server, from a hooked copy in a directory of its own, and what imports it) itself. A
-      # fill of only what that `go test` shares leaves no vet facts (the reader then vetted 258
-      # packages, 9.1 s of CPU, in the pod), and the download it saves is not measured, so the
-      # fill stays the five packages' race build. The race units themselves are Bazel runs
-      # (--config=race), whose objects Bazel's caches hold.
+      # Compile x86_64 tests only. Host-go's race reader is daemon-go's forced-order targets:
+      # forced-order.sh runs `go test -tags odatrace -race ./internal/testnats/`, reusing the
+      # standard library, shared packages and vet facts from these five packages. It builds
+      # nats-server's hooked copy and its importers itself. A shared-only fill lost vet facts
+      # (258 packages vetted, 9.1 CPU s in the pod), with unmeasured download savings, so retain
+      # all five. Bazel caches the race units' objects (--config=race).
       - name: Build what daemon-go builds of the daemon module
         if: runner.arch == 'X64'
         run: |
