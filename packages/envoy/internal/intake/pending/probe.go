@@ -164,6 +164,9 @@ func (l *Lane) take(ctx context.Context, msg *nats.Msg, ackWait time.Duration) e
 				l.gap(d, ProjectionRefused, err, slog.LevelError)
 				return l.acknowledge(ctx, msg, d, body)
 			}
+			// The projected envelope carries everything publish needs; drop the raw body before
+			// waiting on probe intervals or retries so an object-backed payload is not pinned.
+			d.Body = nil
 			read = true
 		}
 		if err := l.awaitProbe(ctx); err != nil {

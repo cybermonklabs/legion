@@ -1,13 +1,36 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "cilane",
-    srcs = ["cilane.go"],
+    srcs = [
+        "cilane.go",
+        "decode.go",
+        "project.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/intake/cilane",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/id",
+    ],
+)
+
+go_test(
+    name = "cilane_test",
+    srcs = [
+        "memory_test.go",
+        "project_test.go",
+        "retained_reference_test.go",
+    ],
+    data = [
+        "//packages/envoy/internal/intake/processor:files_testdata_ci_lane",  # keep
+        "//packages/envoy/scripts:files_fixtures_github_any",  # keep
+        "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
+    ],
+    embed = [":cilane"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/testcheckout",
     ],
 )
