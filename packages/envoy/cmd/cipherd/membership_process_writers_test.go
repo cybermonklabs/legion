@@ -62,6 +62,14 @@ func membershipSigned(t testing.TB, base string, pod podclient.Pod, method, path
 	}
 	return response.StatusCode, answer
 }
+func membershipRenewEnrollment(t testing.TB, e *membershipEvidence, base string, pods podclient.Pods, pod podclient.Pod) {
+	t.Helper()
+	status, _ := membershipSigned(t, base, pod, http.MethodPost, "/v1/enrollments/"+pod.EnrollmentID+"/renew", map[string]any{"pod_token": pods.Token(approvalPodAccount, pod.RuntimeID)})
+	e.write(t, map[string]any{"kind": "supported-body-enrollment-renewal", "status": status, "renewed": status == http.StatusOK})
+	if status != http.StatusOK {
+		t.Fatalf("supported-body enrollment renewal failed: status=%d, want 200", status)
+	}
+}
 func membershipBodyPopulation(t testing.TB, e *membershipEvidence, f approvalFixture, base string, pods podclient.Pods, pod podclient.Pod) {
 	t.Helper()
 	status, _ := membershipSigned(t, base, pod, http.MethodGet, "/v1/enrollments/self", nil)
