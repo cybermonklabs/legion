@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // references is the 10,943 distinct bare references (#10 to #10952) a 64 KiB pull request body of
@@ -61,8 +63,8 @@ const stepsAValue = 4
 const childMargin = 30 * time.Second
 
 // TestAddingCostsAConstantNumberOfStepsAValue counts the work of adding values rather than timing
-// it. It runs TestAddingEachValueThreeTimesKeepsItOnce alone in a child `go test` built with
-// coverage of this package and of slices (-coverpkg, -covermode=atomic), and reads the child's
+// it. It runs TestAddingEachValueThreeTimesKeepsItOnce alone in a child `go test` in the checkout,
+// built with coverage of this package and of slices (-coverpkg, -covermode=atomic), and reads the child's
 // profile: each statement block of every file of this package and of slices/*.go, with how many
 // times it ran. Adding 32,829 values may run at most stepsAValue blocks for each. A scan of the
 // list for each value, in any file of this package or through slices, runs a block of its loop once
@@ -84,6 +86,7 @@ func TestAddingCostsAConstantNumberOfStepsAValue(t *testing.T) {
 	}
 	child := exec.CommandContext(ctx, "go", "test", "-count=1", "-timeout="+timeout, "-run", "^TestAddingEachValueThreeTimesKeepsItOnce$",
 		"-coverpkg=slices,"+self, "-covermode=atomic", "-coverprofile="+profile, ".")
+	child.Dir = testcheckout.Dir(t)
 	out, err := child.CombinedOutput()
 	if ctx.Err() != nil {
 		t.Fatalf("UNKNOWN: the counting child go test did not end %s before the test binary's deadline, so nothing was counted: %v\n%s", childMargin, ctx.Err(), out)
