@@ -17,6 +17,10 @@
 -- by record.Store.DrawMemory alone. It is in issueColumns, scanIssue, PutIssue and record.Issue
 -- nowhere: the two statements name it themselves, and no reader of an issue has anything to do
 -- with it.
+--
+-- It carries no way back: there is no SQL to run and no column to drop, since the earlier release
+-- names every column it reads and writes on issues, so it boots with the column in place, reads
+-- none of it and writes none of it.
 alter table issues add column memory_carried boolean not null default false;
 
 -- The backfill settles the hand-overs the release before this one recorded. handed_over_from has
