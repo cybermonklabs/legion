@@ -297,6 +297,12 @@ func TestALeaveClearsTheMergeForwardOfEachTasksPullRequest(t *testing.T) {
 	if at := issuePhase(t, pool); at != phase.Testing {
 		t.Fatalf("the issue before its leave stands in %s, want testing", at)
 	}
+	for _, task := range []string{"a", "b"} {
+		pr := ownTaskPullRequest(t, pool, task)
+		pr.ForwardRead = &record.ForwardRead{ForwardMergeRead: record.ForwardMergeRead{ID: "obs-" + task, Generation: 1, Task: task,
+			Repo: pr.Repo, Number: pr.Number, BaseBranch: pr.Base, Head: pr.HeadSHA}}
+		seedPR(t, pool, pr)
+	}
 
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := engine.store.Issue(ctx, tx, "LEGION-208")
@@ -307,8 +313,9 @@ func TestALeaveClearsTheMergeForwardOfEachTasksPullRequest(t *testing.T) {
 	})
 
 	for _, task := range []string{"a", "b"} {
-		if mf := ownTaskPullRequest(t, pool, task).MergeForward; mf != nil {
-			t.Errorf("task %s's pull request after the leave holds the ask %+v, want none", task, mf)
+		pr := ownTaskPullRequest(t, pool, task)
+		if pr.MergeForward != nil || pr.ForwardRead != nil {
+			t.Errorf("task %s's pull request after the leave holds ask %+v and read %+v, want neither", task, pr.MergeForward, pr.ForwardRead)
 		}
 	}
 }
