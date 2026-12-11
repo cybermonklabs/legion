@@ -14,7 +14,15 @@ func Sibling(name string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("find %s beside this executable: %w", name, err)
 	}
-	path := filepath.Join(filepath.Dir(self), name)
+	return siblingOf(self, name)
+}
+
+func siblingOf(self, name string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(self)
+	if err != nil {
+		return "", fmt.Errorf("resolve this executable for %s: %w", name, err)
+	}
+	path := filepath.Join(filepath.Dir(resolved), name)
 	info, err := os.Stat(path)
 	if err != nil {
 		return "", fmt.Errorf("find %s at %s: %w", name, path, err)

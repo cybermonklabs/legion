@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -11,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 )
@@ -43,6 +46,7 @@ func TestEachForwardedCommandExecsLegiondWithItsOwnArguments(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"start", "--config", "/a path/legion.yaml"},
+		{"start", "--", "--check-config"},
 		{"config", "check", "--config", "/another path/legion.yaml"},
 	} {
 		cmd := exec.Command(binary, args...)
@@ -57,6 +61,21 @@ func TestEachForwardedCommandExecsLegiondWithItsOwnArguments(t *testing.T) {
 		got := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 		if !slices.Equal(got, args) {
 			t.Fatalf("legiond argv = %q, want %q", got, args)
+		}
+	}
+	if err := os.Remove(argsFile); err != nil {
+		t.Fatal(err)
+	}
+	for _, arg := range []string{"--check-config", "-check-config=true"} {
+		cmd := exec.Command(binary, "start", arg)
+		cmd.Env = append(os.Environ(), "FORWARD_ARGS="+argsFile)
+		out, err := cmd.CombinedOutput()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(string(out), `--check-config is now "legion config check"`) {
+			t.Fatalf("legion start %s: %v, %q", arg, err, out)
+		}
+		if _, err := os.Stat(argsFile); !os.IsNotExist(err) {
+			t.Fatalf("legion start %s executed legiond: %v", arg, err)
 		}
 	}
 }
@@ -146,6 +165,89 @@ func TestCancelledForwardDoesNotExecLegiond(t *testing.T) {
 		}
 		if _, err := os.Stat(marker); !os.IsNotExist(err) {
 			t.Fatalf("%s forward executed legiond: %v", kind, err)
+		}
+	}
+}
+
+// A stop sent while the CLI is handing off must kill either the CLI or its daemon.
+func TestForwardDoesNotLoseSIGTERMBeforeExec(t *testing.T) {
+	t.Parallel()
+	binary := legionForForwardTest(t)
+	daemon := filepath.Join(filepath.Dir(binary), "legiond")
+	script := "#!/bin/sh\ntrap 'exit 143' TERM\necho daemon-started\nwhile :; do :; done\n"
+	if err := execfile.Write(daemon, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"start"}, {"config", "check"}} {
+		// Cover the startup window of this machine, rather than assuming the Go binary starts
+		// equally quickly on a workstation and in the build pool.
+		calCtx, calCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		cal := exec.CommandContext(calCtx, binary, args...)
+		stdout, err := cal.StdoutPipe()
+		if err != nil {
+			calCancel()
+			t.Fatal(err)
+		}
+		cal.Stderr = io.Discard
+		began := time.Now()
+		if err := cal.Start(); err != nil {
+			calCancel()
+			t.Fatal(err)
+		}
+		line, err := bufio.NewReader(stdout).ReadString('\n')
+		if err != nil || line != "daemon-started\n" {
+			_ = cal.Process.Kill()
+			_ = cal.Wait()
+			calCancel()
+			t.Fatalf("%v: cannot calibrate signal probe: %q, %v", args, line, err)
+		}
+		window := max(90*time.Millisecond, 2*time.Since(began))
+		_ = cal.Process.Signal(syscall.SIGTERM)
+		_ = cal.Wait()
+		calCancel()
+		if window > time.Second {
+			t.Fatalf("%v: signal probe cannot cover a %s startup window", args, window)
+		}
+		started, before := 0, 0
+		for i := range 466 {
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			cmd := exec.CommandContext(ctx, binary, args...)
+			var out bytes.Buffer
+			cmd.Stdout = &out
+			cmd.Stderr = io.Discard
+			if err := cmd.Start(); err != nil {
+				cancel()
+				t.Fatal(err)
+			}
+			delay := time.Duration(i%91) * window / 90
+			time.Sleep(delay)
+			if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+				_ = cmd.Wait()
+				cancel()
+				t.Fatalf("%v trial %d: signal: %v", args, i, err)
+			}
+			err := cmd.Wait()
+			timedOut := ctx.Err() != nil
+			cancel()
+			if timedOut {
+				t.Fatalf("%v trial %d at %s: SIGTERM was lost; output %q", args, i, delay, out.String())
+			}
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) {
+				t.Fatalf("%v trial %d at %s: exit = %v; output %q", args, i, delay, err, out.String())
+			}
+			status, ok := exit.Sys().(syscall.WaitStatus)
+			if !ok || !(exit.ExitCode() == 143 || status.Signaled() && status.Signal() == syscall.SIGTERM) {
+				t.Fatalf("%v trial %d at %s: unexpected status %v", args, i, delay, err)
+			}
+			if bytes.Contains(out.Bytes(), []byte("daemon-started\n")) {
+				started++
+			} else {
+				before++
+			}
+		}
+		if started == 0 || before == 0 {
+			t.Fatalf("%v: signal probe did not see both sides of exec (daemon started %d, not started %d)", args, started, before)
 		}
 	}
 }

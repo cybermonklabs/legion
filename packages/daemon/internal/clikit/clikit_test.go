@@ -56,6 +56,26 @@ func TestSiblingRefusesAnExecutableOnlyOnPath(t *testing.T) {
 	}
 }
 
+func TestSiblingFollowsTheExecutableSymlink(t *testing.T) {
+	t.Parallel()
+	realDir := t.TempDir()
+	self := filepath.Join(realDir, "legion")
+	sibling := filepath.Join(realDir, "legiond")
+	for _, path := range []string{self, sibling} {
+		if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(t.TempDir(), "legion")
+	if err := os.Symlink(self, link); err != nil {
+		t.Fatal(err)
+	}
+	got, err := siblingOf(link, "legiond")
+	if err != nil || got != sibling {
+		t.Fatalf("sibling of symlink = %q, %v; want %q", got, err, sibling)
+	}
+}
+
 func TestExecSiblingPreservesArgumentsEnvironmentAndStreams(t *testing.T) {
 	t.Parallel()
 	self, err := os.Executable()

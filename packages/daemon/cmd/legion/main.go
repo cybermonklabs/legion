@@ -101,7 +101,7 @@ func helpRequested(arg string) bool {
 
 // newVersionCommand is `legion version`: the version and the commit the binary was built from,
 // and the linked plugin pair where both are linked. With --contracts it prints the daemon API
-// contract of this build instead (printContracts).
+// contract of this build instead (versioninfo.Contracts).
 func newVersionCommand(stdout io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "version",
@@ -1553,6 +1553,11 @@ func environmentOf(environ []string) map[string]string {
 }
 
 func main() {
+	if route := forwardAtStartup(os.Args[1:]); route != "" {
+		err := clikit.ExecSibling("legiond", os.Args[1:]...)
+		fmt.Fprintf(redact.Writer(os.Stderr), "legion %s: %v\n", route, err)
+		os.Exit(1)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	os.Exit(run(ctx, os.Args, os.Stdout, os.Stderr))

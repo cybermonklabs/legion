@@ -12,6 +12,24 @@ import (
 
 var forwarded = []string{"start", "config check"}
 
+// forwardAtStartup names the daemon commands that can exec before installing signal handlers.
+func forwardAtStartup(args []string) string {
+	if len(args) == 0 {
+		return ""
+	}
+	switch args[0] {
+	case "start":
+		if _, moved := movedForm(args); !moved {
+			return "start"
+		}
+	case "config":
+		if len(args) > 1 && args[1] == "check" {
+			return "config check"
+		}
+	}
+	return ""
+}
+
 func addDaemonForwards(root *cobra.Command) {
 	for _, route := range forwarded {
 		words := strings.Fields(route)
