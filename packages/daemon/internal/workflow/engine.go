@@ -4183,7 +4183,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// with no commit and no pull request yet (api/handoff.go asks a commit of the implementer and
 	// the merger alone), so it records no head; an implementer before it, as in `implementer tester
 	// implementer`, records none here either, and the commit it reported stays on its own row, where
-	// a step between it and the last reads it (record.StoredPlan.EarlierHead). Only a step's pass
+	// a step between it and the last reads it (record.EarlierHead). Only a step's pass
 	// records one: a merge or a close into done, whose place is no step, rewrites neither head.
 	if w.TaskAttestations && w.Place.Kind == record.PlaceStep && w.Wait != record.StepWaitAttestation && !returnsWork(trigger) && trigger != TriggerBackward {
 		last, implements := record.StepOfPlace(w.Steps, record.TaskPlace{Kind: record.PlaceRetro})

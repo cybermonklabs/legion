@@ -176,13 +176,18 @@ func attesterCovered(stored *record.StoredPlan, task string, evidence []record.A
 	return true
 }
 
-// readsEarlierHead includes an own attester before the last implementation step:
-// it reads either the prepared branch head before any implementation, or the head
-// of the implementation step before it. A later implementation commit makes that
-// pass stale. Its rerun after the task's last step passed reads PassedHead.
+// readsEarlierHead says whether a pass that the step at position of task gave input in its place
+// may name a head of input other than its PassedHead: input is task's own work, and
+// record.StoredPlan.OwnReadOf, asked with rerun false, selects the prepared head or the head of the
+// implementation step before it. It asks of what a run in the step's place read, whatever the
+// task's mark of a run again says now: a pass that a run again gave names PassedHead, which the
+// caller's own clause takes. A later implementation commit makes such a pass stale (passStale).
 func readsEarlierHead(stored *record.StoredPlan, task, input string, position int) bool {
-	_, earlier := stored.EarlierImplementation(task, position)
-	return input == task && (earlier || stored.BeforeImplementation(task, position))
+	if input != task {
+		return false
+	}
+	read, _ := stored.OwnReadOf(task, position, false)
+	return read != record.OwnReadPassed
 }
 
 // passStale says whether a, the pass a step of attester gave input, went stale (R24): attester's
@@ -406,26 +411,24 @@ func (e *Engine) approveAttestation(ctx context.Context, tx pgx.Tx, s TaskScope,
 	return true, nil
 }
 
-// sourceHead is the head of input's implementation that the step task stands at reads, as the
-// completion of that step reads it (record.StoredPlan.CompletionInputs): where the step stands
-// between two implementation steps of task and input is task's own work (readsEarlierHead), the
-// head the implementation step before it passed at, as that step's row keeps it
-// (record.StoredPlan.EarlierHead), the one case that reads the issue's phases rows; input's
-// PassedHead otherwise, and for a run again for a stale pass. A review's approval names that head,
-// as the step's completion does.
+// sourceHead is the head of input's implementation that the step task stands at reads, as its
+// completion reads it (record.StoredPlan.CompletionInputs), and that its approval names: for task's
+// own work where record.StoredPlan.OwnReadOf selects record.OwnReadEarlier, the commit of the
+// implementation step before it (record.EarlierHead), the one case that reads the issue's phases
+// rows; input's PassedHead otherwise. No approval reaches record.OwnReadPrepared: settleReview
+// approves only a round reviewRound approves in phase.Reviewing, which plan.RunsAs gives the
+// built-in reviewer alone, and plan's stepReasons refuses that reviewer before its task's
+// implementer (readsBeforeImplementer).
 func (e *Engine) sourceHead(ctx context.Context, tx pgx.Tx, s TaskScope, task, input record.PlanTask) (string, error) {
-	if s.plan.BeforeImplementation(task.Task, task.Place.Position) && !task.RerunsStale {
-		return task.JoinedHead, nil
-	}
-	if task.RerunsStale || !readsEarlierHead(s.plan, task.Task, input.Task, task.Place.Position) {
+	if input.Task != task.Task {
 		return input.PassedHead, nil
 	}
-	rows, err := e.store.Phases(ctx, tx, s.issue.Key)
-	if err != nil {
-		return "", err
-	}
-	if head, earlier := s.plan.EarlierHead(task.Task, task.Place.Position, rows); earlier {
-		return head, nil
+	if read, earlier := s.plan.OwnReadOf(task.Task, task.Place.Position, task.RerunsStale); read == record.OwnReadEarlier {
+		rows, err := e.store.Phases(ctx, tx, s.issue.Key)
+		if err != nil {
+			return "", err
+		}
+		return record.EarlierHead(rows, task.Task, earlier), nil
 	}
 	return input.PassedHead, nil
 }

@@ -365,9 +365,10 @@ func TestAnAttestationOnlyTaskAttestsWhatItsAttestsSelectsAndJoinsEveryNeed(t *t
 // PassedHead at h0; its run again for a stale pass reads PassedHead; the reviewer after a's last
 // implementation step reads PassedHead, as every such step did; and where step 1's row holds no
 // commit, or a holds no row of step 1, the read is not ready. EarlierImplementation names step 1 for
-// step 2 alone. The control is CompletionInputs without its EarlierHead branch: step 2 then reads
-// PassedHead, and the first case fails with "the tester in its place before a's last implementation
-// step passed: a's completion at step 2 reads map[], false; want map[a:h1]".
+// step 2 alone. The control is OwnReadOf without its `if earlier, ok :=
+// p.EarlierImplementation(task, position); ok {` block: step 2 then reads PassedHead, and the first
+// case fails with "the tester in its place before a's last implementation step passed: a's
+// completion at step 2 reads map[], false; want map[a:h1]".
 func TestAStepBetweenTwoImplementationStepsReadsTheHeadOfTheOneBeforeIt(t *testing.T) {
 	t.Parallel()
 	steps := []PlanStep{{Task: "a", Position: 1, Role: "implementer", Type: "implementation"}, {Task: "a", Position: 2, Role: "tester", Type: "testing"},
@@ -471,7 +472,9 @@ func TestATasksAttestsPersistThroughEachReadAndBothCarries(t *testing.T) {
 
 // Before implementation, an own attester reads the head the branch preparation
 // recorded. A missing head is not supplied by its report. A rerun reads PassedHead.
-// Control: remove CompletionInputs' BeforeImplementation branch; the first row fails.
+// Control: CompletionInputs without its `case OwnReadPrepared:` arm: steps 1 and 2 then read
+// PassedHead, and the first row fails with "the initial read: step 1 reads map[], false; want
+// authoritative head "prepared"".
 func TestAnOwnAttesterBeforeImplementationReadsThePreparedBranchHead(t *testing.T) {
 	t.Parallel()
 	steps := []PlanStep{{Task: "a", Position: 1, Role: "critic", Type: "review"},

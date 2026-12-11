@@ -123,12 +123,13 @@ func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 }
 
 // CompletionInputs keeps an implementing task's own work independent of later upstream
-// repairs. Its active steps read the input snapshot that started that work. A step of it that
-// stands between two of its implementation steps and runs in its place reads the head of the
-// implementation step before it (EarlierHead, over rows, the issue's phases rows as the caller read
-// them), and its report names that head (R24). Before any implementation step, an own
-// attester reads the head branch preparation recorded (JoinedHead). Every other own
-// read, including a rerun after the task's last step passed, reads PassedHead.
+// repairs. Its active steps read the input snapshot that started that work. Its own step reads
+// that work at the head OwnReadOf selects, and its report names that head (R24): before any
+// implementation step, the head branch preparation recorded (JoinedHead); between two of its
+// implementation steps, in the step's place, the head of the implementation step before it
+// (EarlierHead, over rows, the issue's phases rows as the caller read them); and PassedHead
+// otherwise, a run again for a stale pass after the task's last step passed among them. The read
+// of an empty selected head is not ready, and no other head stands in for it.
 // A task that only attests reads its inputs at the heads its last join read (JoinedInputs), as its
 // report is of the head it read (R24): a report of an input that another report returned since, or
 // that passed again at a new head, is taken at that read, where a pass covers that read alone
@@ -171,23 +172,23 @@ func (p *StoredPlan) CompletionInputs(task string, position int, rows []PhaseRow
 			continue
 		}
 		if id == task {
-			if p.BeforeImplementation(task, position) && !row.RerunsStale {
-				if row.JoinedHead == "" {
-					return nil, false
-				}
-				inputs[id] = row.JoinedHead
-				continue
+			var head string
+			switch read, earlier := p.OwnReadOf(task, position, row.RerunsStale); read {
+			case OwnReadPrepared:
+				head = row.JoinedHead
+			case OwnReadEarlier:
+				head = EarlierHead(rows, task, earlier)
+			default:
+				head = row.PassedHead
 			}
-			if head, earlier := p.EarlierHead(task, position, rows); earlier {
-				if head == "" {
-					return nil, false
-				}
-				inputs[id] = head
-				continue
+			if head == "" {
+				return nil, false
 			}
+			inputs[id] = head
+			continue
 		}
 		input, _ := p.TaskOf(id)
-		if input.PassedHead == "" || id != task && !p.PassedOwnSteps(input) {
+		if input.PassedHead == "" || !p.PassedOwnSteps(input) {
 			return nil, false
 		}
 		inputs[id] = input.PassedHead
@@ -195,9 +196,43 @@ func (p *StoredPlan) CompletionInputs(task string, position int, rows []PhaseRow
 	return inputs, true
 }
 
+// OwnRead is a head selector: the head at which a step that attests its own task reads that
+// task's work (OwnReadOf).
+type OwnRead int
+
+const (
+	// OwnReadPassed selects the task's PassedHead.
+	OwnReadPassed OwnRead = iota
+	// OwnReadPrepared selects the task's JoinedHead as branch preparation recorded it.
+	OwnReadPrepared
+	// OwnReadEarlier selects the commit of the implementation step before the step (EarlierHead).
+	OwnReadEarlier
+)
+
+// OwnReadOf is the one order in which the step at position of task selects the head of task's own
+// work it reads (R24): a run again for a stale pass (rerun, PlanTask.RerunsStale) reads PassedHead;
+// in its place, a step before any implementation step (BeforeImplementation) reads the prepared
+// head, a step between two (EarlierImplementation) the head of the implementation step before it,
+// which it returns for EarlierHead, and any other step PassedHead. CompletionInputs and workflow's
+// sourceHead pass the task's mark; workflow's readsEarlierHead passes false, as a pass that a run in
+// the step's place gave may name an earlier head whatever the mark says now.
+func (p *StoredPlan) OwnReadOf(task string, position int, rerun bool) (OwnRead, PlanStep) {
+	if rerun {
+		return OwnReadPassed, PlanStep{}
+	}
+	if p.BeforeImplementation(task, position) {
+		return OwnReadPrepared, PlanStep{}
+	}
+	if earlier, ok := p.EarlierImplementation(task, position); ok {
+		return OwnReadEarlier, earlier
+	}
+	return OwnReadPassed, PlanStep{}
+}
+
 // BeforeImplementation says that this attesting step reads its own task before any
-// implementation step of that task. Its initial head comes from branch preparation,
-// not from the report; once implementation passed, a rerun reads PassedHead.
+// implementation step of that task. Its read in its place is the head branch preparation
+// recorded, not the report's; a run again, once implementation passed, reads PassedHead
+// (OwnReadOf).
 func (p *StoredPlan) BeforeImplementation(task string, position int) bool {
 	if p == nil {
 		return false
@@ -239,29 +274,18 @@ func (p *StoredPlan) EarlierImplementation(task string, position int) (PlanStep,
 	return PlanStep{}, false
 }
 
-// EarlierHead is the head of the task's own work that the step at position of task reads, and true,
-// where that step stands between two of the task's implementation steps (EarlierImplementation) and
-// runs in its place: the commit the implementation step before it reported at its pass, which that
-// step's own row keeps (PhaseRow.HandoffCommit of StepRowOf over rows, the issue's phases rows) until
-// that step runs again and its entry clears it; "" where that row holds none, as for a step of the
-// type implementation that passes with no commit. The task's next implementation commit makes a pass
-// of that head stale (R24). It is false where the step reads the task's PassedHead, the head its last
-// implementation step passed at: a step after that last step, a step with no implementation step
-// before it, and a run again for a stale pass (PlanTask.RerunsStale), which starts only once the
-// task's last step passed.
-func (p *StoredPlan) EarlierHead(task string, position int, rows []PhaseRow) (string, bool) {
-	earlier, ok := p.EarlierImplementation(task, position)
-	if !ok {
-		return "", false
-	}
-	if row, _ := p.TaskOf(task); row.RerunsStale {
-		return "", false
-	}
+// EarlierHead is the commit that earlier, the implementation step of task that OwnReadOf selected
+// for a step between two of task's implementation steps, reported at its pass: its own row among
+// rows, the issue's phases rows, keeps it (PhaseRow.HandoffCommit of StepRowOf) until that step runs
+// again and its entry clears it. It is "" where that row holds none, as for a step of the type
+// implementation that passes with no commit, and where rows hold no row of that step. The task's
+// next implementation commit makes a pass of that head stale (R24).
+func EarlierHead(rows []PhaseRow, task string, earlier PlanStep) string {
 	reported, found := StepRowOf(rows, PlaceRole(PlaceStep, earlier), task, earlier.Position)
 	if found != RowOfTheStep {
-		return "", true
+		return ""
 	}
-	return reported.HandoffCommit, true
+	return reported.HandoffCommit
 }
 
 // Attestation is the independent evidence of one step about one implementation input. "read"

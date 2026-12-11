@@ -841,9 +841,9 @@ func attestsAt(f *attestationFixture, role claim.Role, agent claim.Agent, verdic
 //     `(a.SourceHead == input.PassedHead || readsEarlierHead(stored, task.Task, id, step.Position))`
 //     reading `a.SourceHead == input.PassedHead`): "once a's second implementer passed at h2-a, a
 //     stands ...: want it running at its tester's step 2 again ...";
-//   - its run again reading the earlier head (record's EarlierHead without its
-//     `if row, _ := p.TaskOf(task); row.RerunsStale {` block): "a's tester passing a again at h2-a,
-//     the head a's last step passed at = ... ATTESTATION_STALE_READ ..., want it taken".
+//   - its run again reading the earlier head (record's OwnReadOf without its `if rerun {` block):
+//     "a's tester passing a again at h2-a, the head a's last step passed at = ...
+//     ATTESTATION_STALE_READ ..., want it taken".
 func TestATesterBetweenTwoImplementationStepsReadsTheEarlierHeadAndRunsAgainAtThePassedHead(t *testing.T) {
 	t.Parallel()
 	f := betweenImplementations(t, "tester")
@@ -999,10 +999,10 @@ func TestAPassBetweenTwoImplementationStepsStandsWhereTheLaterStepPushedNothing(
 // and a moves to its second implementer's step.
 //
 // The fault it catches, with its one-site control and the line the test fails at: an approval read
-// against the task's PassedHead alone (sourceHead's `if !readsEarlierHead(s.plan, task.Task,
-// input.Task, task.Place.Position) {` reading `if true {`), under which the approval of a task with
-// no implementation pass recorded is never taken: "task a's reviewer's approval of h1-a moved
-// nothing, want it to pass the review step".
+// against the task's PassedHead alone (sourceHead without its `if read, earlier :=
+// s.plan.OwnReadOf(task.Task, task.Place.Position, task.RerunsStale); read == record.OwnReadEarlier {`
+// block), under which the approval of a task with no implementation pass recorded is never taken:
+// "task a's reviewer's approval of h1-a moved nothing, want it to pass the review step".
 func TestAReviewBetweenTwoImplementationStepsApprovesTheEarlierHead(t *testing.T) {
 	t.Parallel()
 	f := betweenImplementations(t, "reviewer")
