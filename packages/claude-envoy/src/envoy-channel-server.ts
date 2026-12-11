@@ -1161,6 +1161,15 @@ export function createChannelDelivery(input: {
     )
   }
 
+  /** How a Stop whose answer names the message takes its candidate attempt `key`: `held`, an
+   *  attempt the Stop withdraws, or left unknown, because a Stop left it so (`stop`,
+   *  `UserTurnState.leftUnknownByStop`) or because the bridge's evidence of it is tied to its
+   *  message alone or held its line back (`tag`, `UserTurnState.writeUnknown`). */
+  const answeredAs = (state: UserTurnState, key: string): "held" | "stop" | "tag" => {
+    if (!state.writeUnknown(key)) return "held"
+    return state.leftUnknownByStop(key) ? "stop" : "tag"
+  }
+
   /** Records in the session's own record that a Stop withdrew the attempt `key` of message `id`
    *  names (`UserTurnState.withdraw`), and resolves whether that record is on disk. It never
    *  rejects: a record that could not be written is a stderr line. A replayed withdrawal keeps
@@ -1187,33 +1196,26 @@ export function createChannelDelivery(input: {
   /** Settles a withdrawal of attempt `attempt` of message `id` whose row the host withdrew itself
    *  (the mod's note), which `state` records (`StopRecord.settle`). The note told the session not
    *  to act on the row, so one the answer leaves out is owed the Stop's error reply. Where its
-   *  record is on disk and the Send is still reserved, the recovery pass the Stop starts posts it
-   *  (`UserTurnState.stopAnswerDue`). No pass owes it otherwise: a withdrawal whose record could
-   *  not be written is none the state reads, and a Send whose write is recorded or confirmed is
-   *  owed nothing by its recovery. So it is posted here, as `recipient`, as one action on the
+   *  record is on disk, it settles as a bridge withdrawal does (`settleStopWithdrawal`): the
+   *  record owes that reply at once, also where Dispatch already confirmed the row's write
+   *  (`UserTurnState.stopAnswerDue`), and the recovery pass the Stop starts posts it, as each
+   *  later pass does until Dispatch holds it. A withdrawal whose record could not be written is
+   *  none the state reads, so its reply is posted here, as `recipient`, as one action on the
    *  attempt's owner, as the captured-frame settle posts it (`finish`); a reply that cannot be
    *  posted is a stderr line. */
   const settleHostWithdrawal =
     (state: UserTurnState, id: string, attempt: number, recipient: string): StopRecord["settle"] =>
     (onDisk, isNamed) => {
       const key = handledAttemptKey(id, attempt)
-      if (isNamed) {
-        if (onDisk) namedByStops.set(key, state)
-        return false
-      }
-      if (onDisk) {
-        state.withdrawalUnnamed(key)
-        if (!state.nativeWritten(key) && !state.receiptConfirmed(key)) return true
-      }
-      void actOnAttempt(key, async () => {
-        await refuse(
+      if (onDisk || isNamed) return settleStopWithdrawal(state, key)(onDisk, isNamed)
+      void actOnAttempt(key, () =>
+        refuse(
           messageReplyTarget({ id, attempt }),
           recipient,
           "Stop's withdrawal",
           STOP_WITHDREW_SEND,
-        )
-        if (onDisk && !state.receiptConfirmed(key)) await state.confirmReceipt(key)
-      }).catch((error: unknown) => {
+        ),
+      ).catch((error: unknown) => {
         input.stderr(`envoy-channel: ${messageFor(error)}\n`)
       })
       return false
@@ -1814,9 +1816,8 @@ export function createChannelDelivery(input: {
               // withdraws it nor names it, with its attempt or with none: a withdrawal would show
               // a Send that ran as not run, and Dispatch would then store nothing of its real
               // reply. Recovery answers it instead. The stderr line below says which of the two
-              // left it unknown.
-              let unknownByTag = false
-              let unknownByStop = false
+              // left it unknown (`answeredAs`).
+              const unknownBy = new Set<"stop" | "tag">()
               /** Every attempt of the message this Stop may take, held or ambiguous. */
               const candidates = new Set<string>()
               for (const entry of reservations) {
@@ -1830,9 +1831,9 @@ export function createChannelDelivery(input: {
                   mayTake(entry.key)
                 ) {
                   candidates.add(entry.key)
-                  if (!entry.state.writeUnknown(entry.key)) held.set(entry.key, entry)
-                  else if (entry.state.leftUnknownByStop(entry.key)) unknownByStop = true
-                  else unknownByTag = true
+                  const taken = answeredAs(entry.state, entry.key)
+                  if (taken === "held") held.set(entry.key, entry)
+                  else unknownBy.add(taken)
                 }
               }
               // A socket can close after the snapshot excluded a live bridge hold. Its frame
@@ -1862,9 +1863,9 @@ export function createChannelDelivery(input: {
                   }
                   if (frameOwnsHandoff(key) && !reservedAtSnapshot.has(key)) continue
                   candidates.add(key)
-                  if (state.writeUnknown(key)) {
-                    if (state.leftUnknownByStop(key)) unknownByStop = true
-                    else unknownByTag = true
+                  const taken = answeredAs(state, key)
+                  if (taken !== "held") {
+                    unknownBy.add(taken)
                     continue
                   }
                   held.set(key, {
@@ -1900,19 +1901,19 @@ export function createChannelDelivery(input: {
                       )
                     }),
                   )
-                  unknownByStop = true
+                  unknownBy.add("stop")
                 }
               }
               if (held.size === 0) {
                 if (covered.has(id)) continue
-                if (unknownByTag || unknownByStop) {
+                if (unknownBy.size > 0) {
                   const reasons: string[] = []
-                  if (unknownByTag) {
+                  if (unknownBy.has("tag")) {
                     reasons.push(
                       "the bridge's evidence cannot tie it to a write: a row or line under the message's id alone may be it",
                     )
                   }
-                  if (unknownByStop) {
+                  if (unknownBy.has("stop")) {
                     reasons.push(
                       "a Stop left it unknown: its transcript read failed beside another candidate attempt of the message, whose line this may be",
                     )

@@ -40,6 +40,38 @@ export const openDelivery = {
   replyOnClose: () => undefined,
 } satisfies Parameters<ChannelDelivery["enqueue"]>[1]
 
+type DeliveryLifetime = Parameters<ChannelDelivery["enqueue"]>[1]
+
+/** A relay a direct queue test closes: open until `close()`. */
+export interface ClosableDelivery {
+  readonly lifetime: DeliveryLifetime
+  /** Closes the relay, so `lifetime.isOpen()` answers false from then on. */
+  close(): void
+  /** The reply a frame on this relay registered to settle when it closes (`replyOnClose`),
+   *  undefined until one did. */
+  readonly closeReply: Parameters<DeliveryLifetime["replyOnClose"]>[0] | undefined
+}
+
+export function closableDelivery(): ClosableDelivery {
+  let open = true
+  let closeReply: ClosableDelivery["closeReply"]
+  return {
+    lifetime: {
+      isOpen: () => open,
+      started: () => undefined,
+      replyOnClose: (reply) => {
+        closeReply = reply
+      },
+    },
+    close: () => {
+      open = false
+    },
+    get closeReply() {
+      return closeReply
+    },
+  }
+}
+
 interface Queue {
   readonly subject: string
   readonly messages: ChannelBrokerMessage[]

@@ -46,12 +46,17 @@
 //     answer, timed from when it was recorded, also across a restart (`stopAnswerDue`). A file an
 //     earlier release wrote holds no times: the restore that reads it gives each of its
 //     withdrawals the restore's time and saves it before any answer of them is owed
-//     (`saveRestoredTimes`), so the next restart keeps that time.
+//     (`saveRestoredTimes`), so the next restart keeps that time. A withdrawal of an attempt
+//     whose native write is recorded, before the withdrawal or after it, a terminal row the mod's
+//     note withdrew among them, owes its answer apart from that receipt
+//     (`withdrawn_after_write`), until Dispatch is seen holding the withdrawal or a reply, or this
+//     session posts the Stop's error reply (`confirmRefusal`).
 //
 // Settled records are bounded (`rememberBounded` and `rememberBoundedEntry` in `./bounded-set`).
 // An unresolved reservation stays until positive evidence settles it, even after later Sends:
 // dropping it would prevent recovery when its session resumes. A withdrawal stays while its
-// attempt's reservation is held, for the same reason: a frame of that attempt can still come back.
+// attempt's reservation is held, or while its answer is owed apart from that receipt, for the
+// same reason: a frame of that attempt can still come back, or its answer is still owed.
 import { join } from "node:path"
 import { writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
 import type { StopAnswerDue } from "@legion/pi-shared/accept-user-turn"
@@ -82,13 +87,17 @@ type ReceiptLifecycle = z.infer<typeof ReceiptLifecycleSchema>
 /** A Stop's withdrawal of an attempt: the reason it gave (`UserTurnState.withdrawal`), when it was
  *  first recorded, on the state's clock, by this process or one before it, or when the restore that
  *  read it from a file an earlier release wrote did, whether no answer of the Stop names it
- *  (`withdrawalUnnamed`), and whether the restore read it back from the file
- *  (`withdrawalRestored`). One no answer of its Stop names is read back with no time. */
+ *  (`withdrawalUnnamed`), whether the restore read it back from the file
+ *  (`withdrawalRestored`), and whether the attempt's native write is recorded, before the
+ *  withdrawal or after it, which owes its Stop's answer apart from that receipt until Dispatch is
+ *  seen holding the answer (`afterWrite`, `confirmRefusal`). One no answer of its Stop names is
+ *  read back with no time. */
 interface Withdrawal {
   readonly reason: string
   readonly recordedAt?: number
   readonly unnamed?: true
   readonly restored?: true
+  readonly afterWrite?: true
 }
 
 /**
@@ -98,7 +107,9 @@ interface Withdrawal {
  * names it, beside that list rather than in its pairs, which a reader of an earlier release
  * parses as two strings each. This release writes it wherever it writes `withdrawn`, empty or
  * not: a withdrawal it gives no time is one no answer of its Stop names, and a file with
- * `withdrawn` and no `withdrawn_recorded_at` is an earlier release's.
+ * `withdrawn` and no `withdrawn_recorded_at` is an earlier release's. `withdrawn_after_write` names
+ * the withdrawals whose Stop answer is owed apart from the attempt's receipt; a reader of an
+ * earlier release ignores it, and owes such a withdrawal nothing once its receipt is confirmed.
  */
 export const UserTurnStateSchema = z.object({
   handled: z.array(z.string()).default([]),
@@ -111,6 +122,9 @@ export const UserTurnStateSchema = z.object({
   withdrawn_recorded_at: z.array(z.tuple([z.string(), z.number()])).optional(),
   /** Reserved attempts a Stop left unknown, saved so a restart keeps them unknown. */
   unknown_writes: z.array(z.string()).optional(),
+  /** Withdrawals of an attempt whose native write is recorded, before the withdrawal or after it,
+   *  whose Stop's answer is still owed apart from that receipt (`Withdrawal.afterWrite`). */
+  withdrawn_after_write: z.array(z.string()).optional(),
 })
 
 export type UserTurnStateFile = z.infer<typeof UserTurnStateSchema>
@@ -178,10 +192,14 @@ export interface UserTurnState {
    *  it: the bound on this file's other lists never drops one. */
   receiptAttempts(): readonly string[]
   /** Records that Dispatch holds the outcome of the reservation `key` names, which leaves nothing
-   *  to recover. An attempt that holds no reservation is left as it is. */
+   *  to recover. An attempt that holds no reservation is left as it is. A withdrawal that owes its
+   *  Stop's answer apart from the receipt still owes it (`stopAnswerDue`). */
   confirmReceipt(key: string): Promise<void>
   /** Records that Dispatch holds the reply refusing the attempt `key` names, which this session
-   *  refused before any accept and holds no reservation of: no frame of it acts on it again. */
+   *  refused before any accept and holds no reservation of, or holds the answer of a Stop that
+   *  withdrew it after its write (`stopAnswerDue`): no frame of it acts on it again, and no
+   *  answer of its withdrawal is owed once the file holds that. Its native-write receipt stays
+   *  as it is; a write that fails rejects and leaves the answer owed. */
   confirmRefusal(key: string): Promise<void>
   /** Whether Dispatch holds the outcome of the attempt `key` names (`confirmReceipt`,
    *  `confirmRefusal`). */
@@ -269,12 +287,16 @@ export interface UserTurnState {
   readNativeWrites(): Promise<void> | undefined
   /** Records positive native evidence of the attempt `key` names at once, in memory and then on
    *  disk, without posting its receipt. An attempt that holds no reservation, or whose outcome
-   *  Dispatch holds, is left as it is. A write that fails leaves the evidence in memory, and
-   *  `settleNativeWrite` writes it again before it posts the receipt. */
+   *  Dispatch holds, is left as it is. A Stop's withdrawal of the attempt recorded before the
+   *  write then owes its answer apart from the receipt, as one recorded after it does
+   *  (`stopAnswerDue`), and is saved so with the evidence. A write that fails rejects and leaves
+   *  both in memory, and the next write saves them: `settleNativeWrite` writes again before it
+   *  posts the receipt. */
   recordNativeWrite(key: string): Promise<void>
-  /** Persists a native write before confirming it, sharing an in-flight or successful receipt.
-   *  An observer that already started `recordNativeWrite` supplies that same promise as
-   *  `recorded`, so confirmation waits for the record without writing the evidence twice. */
+  /** Persists a native write before confirming it, sharing an in-flight or successful receipt,
+   *  and marks a withdrawal of the attempt as `recordNativeWrite` does. An observer that already
+   *  started `recordNativeWrite` supplies that same promise as `recorded`, so confirmation waits
+   *  for the record without writing the evidence twice. */
   settleNativeWrite(
     key: string,
     receipt: () => Promise<void>,
@@ -305,24 +327,29 @@ export interface UserTurnState {
    *  (`UserTurnWithdrawals.stopAnswerDue`, `@legion/pi-shared/accept-user-turn`), while its
    *  reservation is held and not confirmed, or while the session has not handled the attempt at
    *  all: a Stop withdrew its frame before the frame's prepare, so no reservation of it exists
-   *  yet and Dispatch holds no answer of it either. One no answer of its Stop names
-   *  (`withdrawalUnnamed`), which the file holds with no time, is owed at once; any other is
-   *  timed from when it was recorded, on `now`'s clock, by this process or by one before a
-   *  restart, so a restart inside the window of a Stop's answer still waits it out. One read from
-   *  a file an earlier release wrote is timed from the restore that read it, and is owed nothing
-   *  until that time is saved (`saveRestoredTimes`). A bridge withdrawal named by this server's
-   *  Stop follows the same answer window. */
+   *  yet and Dispatch holds no answer of it either. A withdrawal of an attempt whose native write
+   *  is recorded, before the withdrawal or after it (`recordNativeWrite`), owes its answer apart
+   *  from that receipt, until Dispatch is seen holding the answer (`confirmRefusal`): a confirmed
+   *  write receipt shows the Send delivered, and says nothing of the Stop. One no answer of its
+   *  Stop names (`withdrawalUnnamed`), which the file holds with no time, is owed at once; any
+   *  other is timed from when it was recorded, on `now`'s clock, by this process or by one
+   *  before a restart, so a restart inside the window of a Stop's answer still waits it out. One
+   *  read from a file an earlier release wrote is timed from the restore that read it, and is
+   *  owed nothing until that time is saved (`saveRestoredTimes`). A bridge withdrawal named by
+   *  this server's Stop follows the same answer window. */
   stopAnswerDue(key: string): StopAnswerDue | undefined
   /** The clock this state times its withdrawals by, in milliseconds. */
   now(): number
   /** Records that a Stop withdrew the write of the attempt `key` names, for `withdrawal`, and
    *  resolves once the file holding it is in place. The withdrawals made before that write starts
    *  share it. A write that fails rejects each of them and takes each back, so `withdrawal` no
-   *  longer reads it: the Send goes on as if no Stop had withdrawn it. A withdrawal made again,
-   *  also one the restore read back, keeps its Stop's word that no answer names it
-   *  (`withdrawalUnnamed`) and the time it was first given, or none where it had none, so
-   *  re-recording it cannot extend the window of its Stop's answer (`stopAnswerDue`). Only a new
-   *  withdrawal is timed from now. */
+   *  longer reads it: the Send goes on as if no Stop had withdrawn it. A new withdrawal of an
+   *  attempt whose receipt is written or confirmed owes its answer apart from that receipt
+   *  (`stopAnswerDue`). A withdrawal made again, also one the restore read back, keeps its Stop's
+   *  word that no answer names it (`withdrawalUnnamed`), whether it owes its answer apart from
+   *  the receipt, and the time it was first given, or none where it had none, so re-recording it
+   *  cannot extend the window of its Stop's answer (`stopAnswerDue`). Only a new withdrawal is
+   *  timed from now. */
   withdraw(key: string, reason: string): Promise<void>
   /** Records that no answer of the Stop that withdrew the attempt `key` names it, so Dispatch
    *  never records that answer for it: the withdrawal's answer is owed at once
@@ -464,23 +491,26 @@ export function userTurnState(
    *  names. A file with no `withdrawn_recorded_at` at all is an earlier release's, which saved no
    *  time: each of its withdrawals is given the time of this restore, held owed nothing until
    *  that time is saved (`unsavedTimes`, `saveRestoredTimes`), so a later restart keeps it rather
-   *  than starting a new window. Each is one the restore read (`withdrawalRestored`). */
+   *  than starting a new window. Each is one the restore read (`withdrawalRestored`), and one
+   *  `withdrawn_after_write` names still owes its answer apart from its receipt. */
   const restoredAt = now()
   const earlierRelease = restored.withdrawn_recorded_at === undefined
   const recordedTimes = new Map(restored.withdrawn_recorded_at ?? [])
+  const owedApart = new Set(restored.withdrawn_after_write ?? [])
   const unsavedTimes = new Set<string>()
   const withdrawals = new Map<string, Withdrawal>(
-    (restored.withdrawn ?? []).map(([key, reason]) => {
+    (restored.withdrawn ?? []).map(([key, reason]): [string, Withdrawal] => {
+      const afterWrite = owedApart.has(key) ? { afterWrite: true as const } : {}
       if (earlierRelease) {
         unsavedTimes.add(key)
-        return [key, { reason, recordedAt: restoredAt, restored: true }]
+        return [key, { reason, recordedAt: restoredAt, restored: true, ...afterWrite }]
       }
       const recordedAt = recordedTimes.get(key)
       return [
         key,
         recordedAt === undefined
-          ? { reason, restored: true }
-          : { reason, recordedAt, restored: true },
+          ? { reason, restored: true, ...afterWrite }
+          : { reason, recordedAt, restored: true, ...afterWrite },
       ]
     }),
   )
@@ -511,10 +541,12 @@ export function userTurnState(
     pruneSettled(commands, "answered")
   }
   /** The oldest withdrawals past the bound go, each only once its attempt holds no reservation
-   *  a restart still has to settle: a frame of a reserved attempt can still come back. */
+   *  a restart still has to settle, and its answer is not owed apart from its receipt: a frame of
+   *  a reserved attempt can still come back, and a Stop's answer still owed must be posted. */
   const pruneWithdrawals = (): void => {
-    for (const key of withdrawals.keys()) {
+    for (const [key, withdrawal] of withdrawals) {
       if (withdrawals.size <= HANDLED_ATTEMPTS_MAX) break
+      if (withdrawal.afterWrite === true) continue
       const reservation = receipts.get(key)
       if (reservation === undefined || reservation === "confirmed") withdrawals.delete(key)
     }
@@ -530,6 +562,9 @@ export function userTurnState(
         : [[key, withdrawal.recordedAt]],
     )
     const unknownWrites = [...stopUnknown].filter((key) => receipts.get(key) === "reserved")
+    const afterWrite = [...withdrawals]
+      .filter(([, withdrawal]) => withdrawal.afterWrite === true)
+      .map(([key]) => key)
     const state: UserTurnStateFile = {
       handled: [...handled].slice(-HANDLED_ATTEMPTS_MAX),
       ...(receipts.size === 0 ? {} : { receipt_states: [...receipts] }),
@@ -541,6 +576,7 @@ export function userTurnState(
             withdrawn: [...withdrawals].map(([key, { reason }]): [string, string] => [key, reason]),
             withdrawn_recorded_at: recordedAt,
           }),
+      ...(afterWrite.length === 0 ? {} : { withdrawn_after_write: afterWrite }),
       // Deployed plugins parse only queued|started|answered. Preserve their enum; the optional
       // interrupted list distinguishes an unknown result without making the whole file unreadable.
       commands: [...commands].map(([key, receipt]) => [
@@ -586,6 +622,34 @@ export function userTurnState(
   // native write was being posted, stays as it is.
   const confirmReceipt = (key: string): Promise<void> =>
     receipts.has(key) ? confirm(key) : settled
+  // Confirms the refusal of `key`, which also answers a withdrawal that owed its Stop's answer
+  // apart from the receipt (`afterWrite`): taken away in memory, and put back if the write fails.
+  const confirmRefusal = async (key: string): Promise<void> => {
+    const withdrawal = withdrawals.get(key)
+    if (withdrawal?.afterWrite !== true) return confirm(key)
+    const { afterWrite: _, ...answered } = withdrawal
+    withdrawals.set(key, answered)
+    try {
+      await write()
+    } catch (error) {
+      const current = withdrawals.get(key)
+      if (current !== undefined) withdrawals.set(key, { ...current, afterWrite: true })
+      throw error
+    }
+  }
+  // Records the native write of `key` in memory. A withdrawal recorded while the Send was still
+  // unwritten owes its Stop's answer apart from the receipt from then on (`afterWrite`), keeping
+  // its time and unnamed mark, and the next write saves both: whichever came first, a written row
+  // the Stop withdrew owes it. Only the step from reserved marks it, so a write recorded again
+  // after `confirmRefusal` answered the withdrawal owes nothing more.
+  const recordWritten = (key: string): void => {
+    const unwritten = receipts.get(key) === "reserved"
+    receipts.set(key, "written")
+    const withdrawal = withdrawals.get(key)
+    if (unwritten && withdrawal !== undefined && withdrawal.afterWrite !== true) {
+      withdrawals.set(key, { ...withdrawal, afterWrite: true })
+    }
+  }
 
   const confirmCommand = async (key: string): Promise<void> => {
     const status = commands.get(key)
@@ -644,8 +708,10 @@ export function userTurnState(
     stopAnswerDue(key) {
       const withdrawal = withdrawals.get(key)
       if (withdrawal === undefined || unsavedTimes.has(key)) return undefined
-      const receipt = receipts.get(key)
-      if (receipt === undefined ? handled.has(key) : receipt !== "reserved") return undefined
+      if (withdrawal.afterWrite !== true) {
+        const receipt = receipts.get(key)
+        if (receipt === undefined ? handled.has(key) : receipt !== "reserved") return undefined
+      }
       return withdrawal.recordedAt === undefined || withdrawal.unnamed === true
         ? { owed: "at-once" }
         : { owed: "after-window", recordedAt: withdrawal.recordedAt }
@@ -671,11 +737,19 @@ export function userTurnState(
       // A withdrawal made again keeps the time it was first given, or none, so re-recording it
       // never extends the window of the Stop answer that may name it.
       const recordedAt = previous === undefined ? now() : previous.recordedAt
+      // A new withdrawal of an attempt whose receipt no longer says the Send is unwritten owes the
+      // Stop's answer apart from that receipt; one made again keeps what the first said.
+      const receipt = receipts.get(key)
+      const afterWrite =
+        previous === undefined
+          ? receipt === "written" || receipt === "confirmed"
+          : previous.afterWrite === true
       withdrawals.set(key, {
         reason,
         ...(recordedAt === undefined ? {} : { recordedAt }),
         ...(previous?.unnamed === true ? { unnamed: true as const } : {}),
         ...(previous?.restored === true ? { restored: true as const } : {}),
+        ...(afterWrite ? { afterWrite: true as const } : {}),
       })
       pruneWithdrawals()
       withdrawalWrite ??= afterWrites(async () => {
@@ -714,7 +788,7 @@ export function userTurnState(
     receiptAttempts: () =>
       [...receipts].filter(([, status]) => status !== "confirmed").map(([key]) => key),
     confirmReceipt,
-    confirmRefusal: confirm,
+    confirmRefusal,
     receiptConfirmed: (key) => receipts.get(key) === "confirmed",
     nativeWritten: (key) =>
       receipts.get(key) === "written" ||
@@ -789,7 +863,7 @@ export function userTurnState(
     },
     recordNativeWrite(key) {
       if (!receipts.has(key) || receipts.get(key) === "confirmed") return settled
-      receipts.set(key, "written")
+      recordWritten(key)
       return write()
     },
     settleNativeWrite(key, receipt, recorded) {
@@ -797,7 +871,7 @@ export function userTurnState(
       if (pending !== undefined) return pending
       if (!receipts.has(key) || receipts.get(key) === "confirmed") return settled
       const confirmation = (async () => {
-        receipts.set(key, "written")
+        recordWritten(key)
         // Write again after a failed persistence attempt, even when the evidence is in memory.
         await (recorded ?? write())
         await receipt()

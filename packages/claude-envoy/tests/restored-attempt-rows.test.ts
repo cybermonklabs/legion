@@ -1114,10 +1114,16 @@ test("a superseded answer to a Send's line holds the Send unknown on a bridge wi
 })
 
 // A bridge answers `transcript_unread` for a Send it wrote whose step ended without the Send's
-// echo, where every read of Claude Code's transcript failed for 30 s: Claude Code may or may not
-// hold the Send. The server takes it as it takes a guarded bridge's hold: the write rejects with
-// `InboxLegacyConflictError`, the Send is unknown, its next frame hands nothing over, no Stop
-// withdraws it, and recovery answers it with an error and confirms no write.
+// echo once no read of Claude Code's transcript has decided it within 30 s of that step's end,
+// whether the reads failed or one never ended. Each later Send of that row id is refused unwritten
+// with that answer until a read that started after the step's end succeeds; a card of that row id
+// gets a plain refusal until then and is not written. A line naming no Dispatch message, such as
+// an agent's message or a card, gets a plain refusal at that bound instead. The bridge keeps it,
+// writing it once where the first read that started after its step's end and succeeds finds no row.
+// Claude Code may or may not hold the Send. The server takes `transcript_unread` as it takes a
+// guarded bridge's hold: the write rejects with `InboxLegacyConflictError`, the Send is unknown,
+// its next frame hands nothing over, no Stop withdraws it, and recovery answers it with an error
+// and confirms no write.
 test("a transcript_unread answer to a Send's line holds the Send unknown: no second handoff, no Stop entry, and recovery's error reply", async () => {
   const fake = dispatchFake({ threads: [[Z, [1]]] })
   const pane = await restoredPane({

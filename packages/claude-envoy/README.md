@@ -1018,7 +1018,8 @@ Where the bridge's answer, or the terminal's mod's, names the message, an attemp
 An attempt first reserved after the snapshot whose frame still owns its handoff is not such a candidate: its fresh Send had no line at the bridge before the press, so it goes on after the Stop.
 Where Dispatch answered a Send's accept without a write receipt, a closed relay reads the attempt's withdrawal under its owner before posting the moved Send's reply, and marks the attempt before the post begins.
 The mark stays for as long as the handled-attempt history, and a Stop never withdraws a marked attempt whose frame has not yet handed its line to the bridge, even while the reply is being posted, even where the bridge names the message, and whatever frames of other attempts come: the reply promises the Send can still arrive, and a saved withdrawal would prevent it.
-The mark counts the message covered, so that the bridge's withdrawal of the attempt's earlier line does not refuse the Stop, only while every frame this process took of the message named the marked attempt.
+The mark counts the message covered, so that the bridge's withdrawal of the attempt's earlier line does not refuse the Stop, only while every frame of the message that this process's bounded frame history holds named the marked attempt.
+That history keeps the entries of the newest 1,000 messages (`HANDLED_ATTEMPTS_MAX`): once a message's entry is evicted, a later frame of the marked attempt makes the mark cover the message again, even while another attempt's line still waits at the bridge.
 Once a frame of another attempt has come, before the reply or after it, the line the bridge withdrew may be that attempt's, and where no attempt here accounts for it the Stop is refused with `cannot_stop`.
 Such an accept retires the reservation, so a later frame of the marked attempt can still reach the bridge as a card carrying the Send's words.
 A recovery pass's step that holds the attempt does not keep the Stop away: the record only adds the withdrawal, which the step reads.
@@ -1034,10 +1035,10 @@ A retry that became a card contributes no person-message handoff: the mod's note
 When no attempt or more than one can account for a row, the server logs the message id and sends `null` for that entry in `withdrawn_attempts`.
 Dispatch applies its newest-at-the-press rule only to that entry; every known entry keeps its attempt.
 A bridge ID that matches no unsettled attempt does not disappear from a successful answer: the server returns `cannot_stop` with the unidentified IDs and settles its known withdrawals through the unnamed error path.
-An unread row the terminal's mod withdrew that such an answer leaves out gets the Stop's error reply at once, also where its write is recorded or confirmed, since no recovery pass owes an answer to a Send it counts written.
+An unread row the terminal's mod withdrew that such an answer leaves out is owed the Stop's error reply at once, also where its write is recorded or confirmed: the recovery pass the Stop starts posts it, and each later pass does until Dispatch holds it (below).
 A Send whose record could not be written is left out of the Stop's answer, on the bridge path and on the tmux path, but for an unread row whose write is recorded or confirmed (above), so Dispatch does not mark it Not run, and is answered with an error reply saying a Stop withdrew it; where that reply cannot be posted either, a Send with a frame returns the frame to the listener, and its next copy goes on as if the Stop came after it, while an unread row the mod withdrew, which has no frame, is logged.
 No recovery pass hands it to Claude Code.
-The record holds across a restart, and stays while the attempt's reservation is held.
+The record holds across a restart, and stays while the attempt's reservation is held or while its answer is owed apart from the write receipt (below).
 A redelivered frame of its attempt answers the withdrawal again until Dispatch holds it, and is not written.
 A frame of an attempt the Stop withdrew before its accept started makes no accept, and no frame of a withdrawn attempt becomes a card, also where Dispatch refuses its recovery for good.
 A relay that closes while a frame of a withdrawn attempt waits posts no reply on it, also where a Dispatch without write receipts answered its accept: a moved Send's reply says the Send can reach the agent if the session resumes, and a withdrawn Send never runs.
@@ -1046,7 +1047,7 @@ A server cannot know whether a stopped answer of the process before its restart 
 Once that answer is owed (below), the frame's accept or the recovery pass posts the Stop's error reply, only where Dispatch holds the attempt accepted and unsettled; a frame whose accept asked before the answer was owed and that finds it owed afterwards starts that pass.
 One Stop's answer names at most 100 entries (`AGENT_STREAM_LIMITS.withdrawnMessages`), counting attempts rather than distinct messages: first the withdrawals the bridge or the terminal's mod made, then the Sends waiting in this server's queue, then the restored reservations.
 Restored reservations count against no admission bound, so one Stop can withdraw more than that.
-Each withdrawal past the bound stays withdrawn and on disk, is left out of the answer, and is owed its answer at once rather than after the window below: a waiting Send's frame posts the error reply, a bridge withdrawal's frame posts the bridge's reason, the recovery pass the Stop starts posts the error reply for a restored reservation where Dispatch holds it accepted and unsettled, and the Stop posts it for an unread row the terminal's mod withdrew whose write is recorded or confirmed.
+Each withdrawal past the bound stays withdrawn and on disk, is left out of the answer, and is owed its answer at once rather than after the window below: a waiting Send's frame posts the error reply, a bridge withdrawal's frame posts the bridge's reason, and the recovery pass the Stop starts posts the error reply for a restored reservation where Dispatch holds it accepted and unsettled, and for an unread row the terminal's mod withdrew whose write is recorded or confirmed.
 A later Stop names none of them again.
 A Stop's own withdrawal whose answer never reached Dispatch is owed that answer once Dispatch can no longer record it: 65 seconds after the record (the live view's 5-second wait for the Stop's answer and its 60-second late window), in the process that made it and after a restart alike.
 The turn file keeps when each withdrawal was recorded in `withdrawn_recorded_at`, a list of `[attempt key, milliseconds]` beside the `withdrawn` pairs rather than a third element in them: a release before this one parses each pair as exactly two strings, and would refuse a file whose pairs held more and build no router for the session.
@@ -1064,6 +1065,10 @@ For a Send this process never handled and holds no reservation of, recovery read
 Where it shows none of these, recovery posts and confirms the refusal, without accepting it or creating a reservation.
 A read that fails proves neither, posts nothing and leaves the withdrawal for the next pass.
 A refusal whose post or confirmation save fails remains recoverable on the next pass.
+An unread row the terminal's mod withdrew whose write is recorded, before the withdrawal or after it (the mod's answer to the write can come after the Stop's commit), takes the same read and post: a confirmed write receipt shows the Send delivered and says nothing of the Stop.
+Its withdrawal owes the Stop's answer apart from that receipt, by the same window above, or at once where unnamed.
+The turn file names such a withdrawal in `withdrawn_after_write`, which an earlier release ignores, and keeps it past the withdrawal bound until the refusal is confirmed.
+The native-write evidence stays as it is.
 A request that started before the answer was owed posts nothing.
 Overlapping Claude Code recovery calls share one pass unless a withdrawal becomes owed during it.
 The pass records which attempts were owed at its start and reruns for a newly owed answer, including a withdrawal a Stop leaves unnamed.

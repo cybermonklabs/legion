@@ -29,14 +29,19 @@ export const INBOX_ATTEMPT_ROWS_VARIABLE = "LEGION_CLAUDE_INBOX_ATTEMPT_ROWS"
  */
 export type InboxRows = "attempt" | "message"
 
-/** The bridge held the line back and wrote nothing: an earlier release's row or line of its
- *  message, written or still waiting, may be the same Send. A guarded bridge answers so with
- *  `legacy_unknown` for a line of an attempt's own id, and with `superseded` for a line under the
- *  message's tag that came after one of an attempt's own id. A bridge also answers a Send it wrote
- *  with `transcript_unread` where its step ended without the Send's echo and every read of Claude
- *  Code's transcript failed for 30 s, and so answers each later line of that row id until a read
- *  succeeds. Each proves no write, and whether Claude Code has the Send cannot be told
- *  (`UserTurnState.legacyConflict`). */
+/** The bridge's answer that whether Claude Code has the Send cannot be told, and that the answer
+ *  proves no write (`UserTurnState.legacyConflict`). A guarded bridge answers `legacy_unknown` for
+ *  a line of an attempt's own id, and `superseded` for a line under the message's tag that came
+ *  after one of an attempt's own id: it held the line back and wrote nothing, since an earlier
+ *  release's row or line of its message, written or still waiting, may be the same Send. A bridge
+ *  answers `transcript_unread` for a Send it wrote whose step ended without the Send's echo once
+ *  no read of Claude Code's transcript has decided the Send within 30 s of that step's end,
+ *  whether the reads failed or one never ended. It gives each later Send of that row id the same
+ *  answer, and refuses a card of that row id plainly, without writing either, until a read that
+ *  started after that step's end succeeds: it wrote the original line, and no such read confirmed
+ *  it. A line naming no Dispatch message, such as an agent's message or a card, gets a plain
+ *  refusal at that bound instead. The bridge keeps it, writing it once where the first read that
+ *  started after its step's end and succeeds finds no row of it. */
 export class InboxLegacyConflictError extends Error {
   override readonly name = "InboxLegacyConflictError"
 

@@ -839,11 +839,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         try {
           outcome = await started.writing
         } catch (error) {
-          // A guarded bridge held the Send back for an earlier release's row or line of its
-          // message, which may be the same Send: nothing was written, and whether Claude Code has
-          // it cannot be told, so no frame of the attempt hands it over again and recovery
-          // answers it (`UserTurnState.legacyConflict`). Otherwise the inbox did not take the
-          // Send, so no row of it is held: a frame of the attempt sent again hands it over again.
+          // The bridge answered that whether Claude Code has the Send cannot be told: a guarded
+          // bridge held it back unwritten for an earlier release's row or line of its message,
+          // which may be the same Send, or the bridge wrote it and no read of the transcript has
+          // confirmed it. Either way the answer proves no write, so no frame of the attempt hands
+          // it over again and recovery answers it (`UserTurnState.legacyConflict`). Otherwise the
+          // inbox did not take the Send, so no row of it is held: a frame of the attempt sent
+          // again hands it over again.
           if (error instanceof InboxLegacyConflictError) state.legacyConflict(key)
           forgetRow(started.expected)
           throw error
@@ -999,7 +1001,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   const withdrawals: UserTurnWithdrawals = {
     withdrawn: (key) => state.withdrawal(key) !== undefined,
     now: state.now,
-    stopAnswerDue: state.stopAnswerDue,
+    // A written row owes its Stop outcome apart from the write receipt. The owned thread check
+    // below settles it (`refuseWithdrawal`); a native-write recovery answer alone cannot.
+    stopAnswerDue: (key) => (state.nativeWritten(key) ? undefined : state.stopAnswerDue(key)),
     answer: (target) => errorReplyRecorded(target, STOP_WITHDREW_SEND),
     async answered(key) {
       await state.confirmReceipt(key)
@@ -1009,15 +1013,17 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
 
   /**
    * Refuses the Send of the attempt `key` names, `attempt` of `messageId`, which a Stop withdrew
-   * and this session holds no reservation of, as a recovery pass's action on the attempt's owner
-   * (`recover`). A Stop can withdraw a Send before prepare, leaving no reservation or accept to
-   * recover: it is refused once its answer is owed, and never given a reservation or an accept.
+   * before prepare or after its native write, as a recovery pass's action on the attempt's owner
+   * (`recover`). Before prepare, it holds no reservation or accept to recover: it is refused once
+   * its answer is owed, and never given a reservation or an accept. A terminal row whose write
+   * is recorded or confirmed owes its answer apart from that receipt
+   * (`UserTurnState.stopAnswerDue`).
    * Until the refusal is confirmed, the saved withdrawal keeps both frames and later passes from
    * handing the Send over. The answer is owed once Dispatch can no longer record the Stop's answer
    * (`stopAnswerDue`), and the error reply posts only where Dispatch holds no outcome of the
    * attempt: a read of the message, inside the step, that shows it withdrawn or settled settles
    * the refusal with no post, and a read that fails leaves the withdrawal for a later pass
-   * (`attemptSettledAtDispatch`). A failure is a warning.
+   * (`attemptSettledAtDispatch`). A failure is a warning, and the next pass tries again.
    */
   const refuseWithdrawal = async (
     key: string,
@@ -1027,8 +1033,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     if (
       options.sessionId() !== actorId ||
       state.withdrawal(key) === undefined ||
-      state.handled(key) ||
-      state.canRecover(key) ||
+      (state.canRecover(key) && !state.nativeWritten(key)) ||
       !stopAnswerOwed(state.stopAnswerDue(key), state.now())
     )
       return
@@ -1470,13 +1475,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
               .withdrawnAttempts()
               .filter((key) => stopAnswerOwed(state.stopAnswerDue(key), began)),
           )
-          // A Stop can withdraw a Send before prepare, leaving no reservation or accept to
-          // recover: each such Send whose answer is owed is refused under its owner
-          // (`refuseWithdrawal`).
+          // Withdrawals before prepare and after a native write owe their Stop outcome apart from
+          // acceptance recovery: the owned thread check refuses them (`refuseWithdrawal`).
           for (const key of state.withdrawnAttempts()) {
             if (
-              state.handled(key) ||
-              state.canRecover(key) ||
+              (state.canRecover(key) && !state.nativeWritten(key)) ||
               !stopAnswerOwed(state.stopAnswerDue(key), began)
             )
               continue

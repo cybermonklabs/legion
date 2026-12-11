@@ -1026,6 +1026,78 @@ test("a withdrawal's time outlives a restart beside its pair, so a restarted ses
   expect(earlier.stopAnswerDue(key)).toEqual({ owed: "after-window", recordedAt: clock })
 })
 
+for (const receipt of ["written", "confirmed"] as const) {
+  test(`a ${receipt} row's withdrawal owes its Stop answer apart from its native write across a restart and a failed confirmation`, async () => {
+    const key = "withdrawn-row#1"
+    const file = userTurnStateFile(commandState(), `withdrawn-after-${receipt}`)
+    const backup = `${file}.saved`
+    const recordedAt = 1_000_000
+    let now = recordedAt
+    const state = userTurnState(
+      file,
+      { handled: [key], commands: [], rows: [], receipt_states: [[key, receipt]] },
+      () => now,
+    )
+    await state.withdraw(key, "")
+    now += 1_000
+    const resumed = userTurnState(file, await readUserTurnState(file), () => now)
+    expect(resumed.stopAnswerDue(key)).toEqual({ owed: "after-window", recordedAt })
+    expect(stopAnswerOwed(resumed.stopAnswerDue(key), now)).toBe(false)
+    now = recordedAt + STOP_ANSWER_WINDOW_MS
+    expect(stopAnswerOwed(resumed.stopAnswerDue(key), now)).toBe(true)
+    resumed.withdrawalUnnamed(key)
+    await resumed.idle()
+    expect(resumed.stopAnswerDue(key)).toEqual({ owed: "at-once" })
+    await rename(file, backup)
+    await mkdir(file)
+    try {
+      await expect(resumed.confirmRefusal(key)).rejects.toThrow()
+      expect(resumed.stopAnswerDue(key)).toEqual({ owed: "at-once" })
+      expect(resumed.nativeWritten(key)).toBe(receipt === "written")
+      expect(resumed.receiptConfirmed(key)).toBe(receipt === "confirmed")
+    } finally {
+      await rm(file, { recursive: true })
+      await rename(backup, file)
+    }
+    const retry = userTurnState(file, await readUserTurnState(file), () => now)
+    expect(retry.stopAnswerDue(key)).toEqual({ owed: "at-once" })
+    await retry.confirmRefusal(key)
+    const saved = await readUserTurnState(file)
+    expect(saved.receipt_states).toEqual([[key, receipt]])
+    expect(saved.withdrawn_after_write).toBeUndefined()
+    const answered = userTurnState(file, saved, () => now)
+    expect(answered.stopAnswerDue(key)).toBeUndefined()
+    expect(answered.nativeWritten(key)).toBe(receipt === "written")
+    expect(answered.receiptConfirmed(key)).toBe(receipt === "confirmed")
+  })
+}
+
+test("a confirmed row's unanswered withdrawal outlives the withdrawal bound until its Stop answer is saved", async () => {
+  const key = "withdrawn-row#1"
+  const file = userTurnStateFile(commandState(), "withdrawn-after-write-bound")
+  const later = Array.from({ length: HANDLED_ATTEMPTS_MAX - 1 }, (_, index): [string, string] => [
+    `later-${index}#1`,
+    "",
+  ])
+  const state = userTurnState(file, {
+    handled: [key],
+    commands: [],
+    rows: [],
+    receipt_states: [[key, "confirmed"]],
+    withdrawn: [[key, ""], ...later],
+    withdrawn_recorded_at: [],
+    withdrawn_after_write: [key],
+  })
+  await state.withdraw("newest#1", "")
+  const resumed = userTurnState(file, await readUserTurnState(file))
+  expect(resumed.withdrawal(key)).toBe("")
+  expect(resumed.stopAnswerDue(key)).toEqual({ owed: "at-once" })
+  expect(resumed.withdrawal("later-0#1")).toBeUndefined()
+  await resumed.confirmRefusal(key)
+  await resumed.withdraw("after-answer#1", "")
+  expect(userTurnState(file, await readUserTurnState(file)).withdrawal(key)).toBeUndefined()
+})
+
 // A withdrawal made again, such as the bridge's withdrawal of an attempt a Stop already withdrew,
 // keeps the time it was first given, also after a restart read it back: re-recording the attempt
 // never extends the window of the Stop answer that may name it. One recorded before the restart
