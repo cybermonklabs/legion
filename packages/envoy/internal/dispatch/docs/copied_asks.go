@@ -3,6 +3,8 @@ package docs
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -149,6 +151,53 @@ func readCopiedAskSources(
 		}
 	}
 	return sources, nil
+}
+
+// copiedAskBlocks reports, for each ask block of nodes that no row indexes, whether it is a copy
+// of an ask on another document of its owner: the candidates are found by block id and the match
+// compares the block's wording with each candidate's and its history's, exactly as
+// readCopiedAskSources matches them. A document whose every read block has a row asks nothing.
+//
+// kept for one release: stored-ask-state
+func (s *Service) copiedAskBlocks(
+	ctx context.Context,
+	tx pgx.Tx,
+	artifactID string,
+	rows map[string]model.Ask,
+	nodes map[string]askBlockRead,
+) (map[string]bool, error) {
+	var blocks []askBlock
+	var unindexed []string
+	for id, read := range nodes {
+		if _, indexed := rows[id]; indexed {
+			continue
+		}
+		block, err := parseAskBlock(read.node)
+		if err != nil {
+			// A block settlement cannot read is no copy of anything, as readableAskBlocks leaves
+			// it out of the blocks the copies are matched over.
+			continue
+		}
+		blocks = append(blocks, block)
+		unindexed = append(unindexed, id)
+	}
+	if len(unindexed) == 0 {
+		return nil, nil
+	}
+	slices.Sort(unindexed)
+	owner, err := documentOwner(ctx, tx, artifactID)
+	if err != nil {
+		return nil, err
+	}
+	sources, err := readCopiedAskSources(ctx, tx, artifactID, owner, blocks, unindexed)
+	if err != nil {
+		return nil, err
+	}
+	copies := make(map[string]bool, len(sources))
+	for id := range sources {
+		copies[id] = true
+	}
+	return copies, nil
 }
 
 // blockAsks is the ask each ask block of a document has, as readBlockAsks reads it: rows, each ask
@@ -600,6 +649,59 @@ func likeLiteral(text string) string {
 func (block askBlock) asks(content model.AskEditPrevious) bool {
 	return block.question == content.Question && slices.Equal(block.options, content.Options) &&
 		block.multiple == content.Multiple && block.urgency == content.Urgency
+}
+
+// askWordingDigest is the digest of one ask wording: the SHA-256 of a length-prefixed encoding of
+// the four fields a copy's match compares (askBlock.asks) - the question, the options in order,
+// each its label and then its description, whether several may be chosen, and the urgency. Every
+// field and every boundary between them is written, so two wordings the exact comparison calls
+// equal carry one digest and two it tells apart carry two: an option split in two that joins to
+// the same text encodes its own lengths and so digests differently.
+//
+// It is the comparison the strip's copy match is to run on once the layout keeps a digest for
+// each ask block it writes: until then,
+// the match reads the blocks it has no row for and compares their wordings field by field
+// (copiedAskBlocks, readCopiedAskSources), and this is reached through AskWordingDigestForTest,
+// which holds the two against each other.
+func askWordingDigest(wording model.AskEditPrevious) [sha256.Size]byte {
+	hash := sha256.New()
+	var header [9]byte
+	write := func(tag byte, value string) {
+		header[0] = tag
+		binary.BigEndian.PutUint64(header[1:], uint64(len(value)))
+		hash.Write(header[:])
+		hash.Write([]byte(value))
+	}
+	write('q', wording.Question)
+	binary.BigEndian.PutUint64(header[1:], uint64(len(wording.Options)))
+	header[0] = 'n'
+	hash.Write(header[:])
+	for _, option := range wording.Options {
+		write('l', option.Label)
+		write('d', option.Description)
+	}
+	multiple := "0"
+	if wording.Multiple {
+		multiple = "1"
+	}
+	write('m', multiple)
+	write('u', wording.Urgency)
+	var digest [sha256.Size]byte
+	hash.Sum(digest[:0])
+	return digest
+}
+
+// AskWordingDigestForTest is the digest of the ask wording wording, the JSON of a
+// model.AskEditPrevious, as askWordingDigest takes it: two wordings the exact comparison calls
+// equal answer one digest. The edit-cost tests reach it by reflection, so no test file of this
+// package names a symbol only this tree has.
+func (s *Service) AskWordingDigestForTest(wording []byte) []byte {
+	var decoded model.AskEditPrevious
+	if err := json.Unmarshal(wording, &decoded); err != nil {
+		return nil
+	}
+	digest := askWordingDigest(decoded)
+	return digest[:]
 }
 
 // copiedAskHistoryTypes are the events copiedAskHistoryQuery reads of each ask, as a SQL list: an

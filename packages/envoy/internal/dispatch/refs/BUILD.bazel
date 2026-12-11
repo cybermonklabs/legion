@@ -7,7 +7,6 @@ go_library(
         "ask_blocks.go",
         "backlink_counts.go",
         "block_containers.go",
-        "block_derive.go",
         "block_nodes.go",
         "block_stand.go",
         "block_texts.go",

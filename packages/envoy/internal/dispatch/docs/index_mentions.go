@@ -3,7 +3,6 @@ package docs
 import (
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -29,34 +28,6 @@ import (
 // offset (text.CodeAtOffsets), which walks the document's lines and allocates one answer per
 // block it was asked about.
 
-// versionMentions is the mentions of markdown the index of one version resolves, in document
-// order, through r, the Reader of that version's writer: the Mentions of the whole text where
-// index derived nothing (a whole read, a version holding a block that is no node of the index,
-// or a document citing a target no block of it links to), and the mentions the blocks index
-// names hold otherwise. held is the document's own edges (refs.HeldTargets), which the index is
-// held to accounting for.
-//
-// layout is the layout of the render markdown came from, where the pass holds one
-// (versionLayout), and nil otherwise. Where it is not the layout of this markdown - the blocks it
-// records do not stand where the version's blocks stand - the scan reads each block's code
-// context from the markdown itself.
-func (s *Service) versionMentions(r *refs.Reader, markdown string, blocks []model.ArtifactBlock, index refs.BlockIndex, held []refs.Target, layout *pmdoc.Layout) []text.Located {
-	scan, derived := index.ScannedBlocks(blocks, held)
-	if !derived {
-		return r.Mentions(markdown)
-	}
-	read := scannedBlocks(markdown, blocks, scan)
-	if layout != nil && read.tiles {
-		if located, ok := layoutMentions(r, layout, markdown, s.origins, read.blocks); ok {
-			return located
-		}
-	}
-	if located, ok := markdownMentions(r, markdown, read.blocks); ok {
-		return located
-	}
-	return r.Mentions(markdown)
-}
-
 // scannedBlock is one top-level block a version's index reads: its id, its place among the
 // document's top-level blocks, which is the block the layout recorded under that index, and its
 // own bytes' range in the markdown.
@@ -76,37 +47,6 @@ type scannedBlock struct {
 type scannedRead struct {
 	blocks []scannedBlock
 	tiles  bool
-}
-
-// scannedBlocks is the top-level blocks at the positions scan names (refs.BlockIndex.ScannedBlocks),
-// with their ordinals among the document's top-level blocks and their ranges, and whether those
-// blocks tile the markdown. blocks are the version's rendered blocks in document order, each
-// parent before its children, and a block encloses the blocks that start after it and at or
-// before its end (refs' aloneCandidates: an empty block at the end of its container starts
-// where the container ends), so a block starting past the last top-level block's end starts a
-// top-level block of its own.
-func scannedBlocks(markdown string, blocks []model.ArtifactBlock, scan []int) scannedRead {
-	read := scannedRead{blocks: make([]scannedBlock, 0, len(scan)), tiles: true}
-	next, ordinal, end := 0, -1, 0
-	top := -1
-	for position, block := range blocks {
-		if top >= 0 && block.From <= blocks[top].To {
-			continue
-		}
-		if top, ordinal = position, ordinal+1; block.From != end {
-			read.tiles = false
-		}
-		end = block.To + len("\n\n")
-		if next >= len(scan) || scan[next] != position {
-			continue
-		}
-		next++
-		read.blocks = append(read.blocks, scannedBlock{id: block.ID, ordinal: ordinal, from: block.From, to: block.To})
-	}
-	if top >= 0 && blocks[top].To+len("\n") != len(markdown) {
-		read.tiles = false
-	}
-	return read
 }
 
 // layoutMentions is the mentions of the blocks read hold, resolved through r, each located by the

@@ -1054,6 +1054,52 @@ func checkEditPrecondition(tree *pmdoc.Node, precondition model.EditPrecondition
 	return "", &ErrPreconditionFailed{CurrentDocument: currentDocument, Mismatches: mismatches}
 }
 
+// checkPrecondition is checkEditPrecondition over a live document the edit has not read: the
+// document's own token is the one the batch already streamed, and each block token a blocks
+// precondition names is the span of that block alone (pmdoc.StreamBlockToken), so a precondition
+// reads the blocks it names and no other. The refusals are checkEditPrecondition's own.
+func (b *sparseBatch) checkPrecondition(document string, precondition model.EditPrecondition) (string, error) {
+	if err := validateEditPrecondition(precondition); err != nil {
+		return "", err
+	}
+	if precondition.Document != "" {
+		if precondition.Document == document {
+			return document, nil
+		}
+		current := document
+		return "", &ErrPreconditionFailed{
+			CurrentDocument: document,
+			Mismatches: []model.EditPreconditionMismatch{{
+				Scope: "document", Expected: precondition.Document, Current: &current,
+			}},
+		}
+	}
+	mismatches := make([]model.EditPreconditionMismatch, 0)
+	for _, expected := range precondition.Blocks {
+		token, found, err := pmdoc.StreamBlockToken(b.txn, b.fragment, expected.ID)
+		if err != nil {
+			return "", documentSchemaError(err)
+		}
+		currentBlockWork().streamedPass("block token")
+		if !found {
+			mismatches = append(mismatches, model.EditPreconditionMismatch{
+				Scope: "block", BlockID: expected.ID, Expected: expected.Token,
+			})
+			continue
+		}
+		if expected.Token != token {
+			current := token
+			mismatches = append(mismatches, model.EditPreconditionMismatch{
+				Scope: "block", BlockID: expected.ID, Expected: expected.Token, Current: &current,
+			})
+		}
+	}
+	if len(mismatches) == 0 {
+		return document, nil
+	}
+	return "", &ErrPreconditionFailed{CurrentDocument: document, Mismatches: mismatches}
+}
+
 // requirePreconditionCoverage refuses a block guard that leaves out a block the batch requires
 // (operationPreconditionBlocks): the block an operation names or whose text it matched, and a
 // move's block and its anchor's - what a block guard has always required. A guarded removal is

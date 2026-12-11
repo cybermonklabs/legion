@@ -2,17 +2,12 @@ package docs
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/binary"
-	"encoding/json"
 	"fmt"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -73,7 +68,7 @@ func renderedAskBlocks(offsets []pmdoc.BlockOffset) []renderedAskBlock {
 			switch {
 			case attribute.Name == "answer" || attribute.Name == "selected":
 				block.unkept = true
-			case attribute.Name == "state" && attribute.Value == asks.StateOpen:
+			case attribute.Name == "state" && attribute.Value == string(pmdoc.AskStateOpen):
 				block.unkept = true
 			default:
 				block.kept = true
@@ -114,102 +109,6 @@ func (s *Service) storableVersionRendering(ctx context.Context, tx pgx.Tx, artif
 		return rendered, err
 	}
 	return spliceStrippedBlocks(rendered, stripped)
-}
-
-// strippedAskBlocks is, for each top-level block of rendered whose ask blocks the strip changes,
-// that block with the change made, under its index among the document's top-level blocks. It is
-// empty where the strip changes nothing.
-//
-// Which blocks those are is read from the rendering alone wherever the rendering can say it: an
-// ask block that has an ask keeps everything but the answer's words and an open state
-// (withoutUnkeptAskAttributes), so an indexed, answered ask holding only its state and answerer
-// is neither read nor rendered, as the base strips nothing there and reuses the rendering. An
-// ask block no row indexes may still be a copy of another document's ask, which the rows cannot
-// say: its block is read and its wording matched against the candidates, as
-// readCopiedAskSources matches them, and the strip its match chooses applied.
-//
-// kept for one release: stored-ask-state
-func (s *Service) strippedAskBlocks(
-	ctx context.Context,
-	tx pgx.Tx,
-	artifactID string,
-	write *liveWrite,
-	rendered renderedTree,
-	blocks []renderedAskBlock,
-) (map[int]*pmdoc.Node, error) {
-	// kept for one release: stored-ask-state
-	keeping := slices.ContainsFunc(blocks, func(block renderedAskBlock) bool { return block.kept })
-	var rows map[string]model.Ask
-	if keeping {
-		var err error
-		if rows, err = loadAskBlocks(ctx, tx, artifactID); err != nil {
-			return nil, err
-		}
-	}
-	var wanted []renderedAskBlock
-	for _, block := range blocks {
-		if !block.stored {
-			continue
-		}
-		if _, indexed := rows[block.id]; indexed && !block.unkept {
-			// The lighter strip takes off what this block does not hold, so it changes nothing
-			// and the block is neither read nor rendered.
-			continue
-		}
-		wanted = append(wanted, block)
-	}
-	if len(wanted) == 0 {
-		return nil, nil
-	}
-	nodes, err := s.askBlockNodes(ctx, rendered, write, wanted)
-	if err != nil {
-		return nil, err
-	}
-	// kept for one release: stored-ask-state
-	// The copies are read only where an ask block holds an attribute a version keeps: with none,
-	// every block holds only what both strips take off, so the match cannot change what any of
-	// them leaves, and the base reads neither the rows nor the copies there either
-	// (keptAskBlocks).
-	var copies map[string]bool
-	if keeping {
-		if copies, err = s.copiedAskBlocks(ctx, tx, artifactID, rows, nodes); err != nil {
-			return nil, err
-		}
-	}
-	changed := map[int]*pmdoc.Node{}
-	for _, block := range wanted {
-		held, read := nodes[block.id]
-		if !read {
-			continue
-		}
-		strip := withoutStoredAskAttributes
-		// kept for one release: stored-ask-state
-		if _, indexed := rows[block.id]; indexed || copies[block.id] {
-			strip = withoutUnkeptAskAttributes
-		}
-		top := held.top
-		source := changed[top]
-		if source == nil {
-			source = held.holder
-		}
-		next, took := withBlocksOfTypeChanged(source, pmdoc.TypeWaitsOnPerson, func(node *pmdoc.Node) (*pmdoc.Node, bool) {
-			if id := node.ID(); id != block.id {
-				return node, false
-			}
-			taken := attributesOf(node)
-			if !strip(taken) {
-				return node, false
-			}
-			copied := *node
-			copied.Attrs = taken.Attrs
-			return &copied, true
-		})
-		if !took {
-			continue
-		}
-		changed[top] = next
-	}
-	return changed, nil
 }
 
 // askBlockRead is one ask block the strip may change: the top-level block holding it, as the
@@ -446,103 +345,3 @@ func renderWholeStrippedTree(tree *pmdoc.Node) (renderedTree, error) {
 // blocks was declined: the layout cannot continue that render, so the stripped document is
 // rendered whole, as the base renders every stripped document.
 const wholeCauseAskStrip = "ask strip"
-
-// copiedAskBlocks reports, for each ask block of nodes that no row indexes, whether it is a copy
-// of an ask on another document of its owner: the candidates are found by block id and the match
-// compares the block's wording with each candidate's and its history's, exactly as
-// readCopiedAskSources matches them. A document whose every read block has a row asks nothing.
-//
-// kept for one release: stored-ask-state
-func (s *Service) copiedAskBlocks(
-	ctx context.Context,
-	tx pgx.Tx,
-	artifactID string,
-	rows map[string]model.Ask,
-	nodes map[string]askBlockRead,
-) (map[string]bool, error) {
-	var blocks []askBlock
-	var unindexed []string
-	for id, read := range nodes {
-		if _, indexed := rows[id]; indexed {
-			continue
-		}
-		block, err := parseAskBlock(read.node)
-		if err != nil {
-			// A block settlement cannot read is no copy of anything, as readableAskBlocks leaves
-			// it out of the blocks the copies are matched over.
-			continue
-		}
-		blocks = append(blocks, block)
-		unindexed = append(unindexed, id)
-	}
-	if len(unindexed) == 0 {
-		return nil, nil
-	}
-	slices.Sort(unindexed)
-	owner, err := documentOwner(ctx, tx, artifactID)
-	if err != nil {
-		return nil, err
-	}
-	sources, err := readCopiedAskSources(ctx, tx, artifactID, owner, blocks, unindexed)
-	if err != nil {
-		return nil, err
-	}
-	copies := make(map[string]bool, len(sources))
-	for id := range sources {
-		copies[id] = true
-	}
-	return copies, nil
-}
-
-// askWordingDigest is the digest of one ask wording: the SHA-256 of a length-prefixed encoding of
-// the four fields a copy's match compares (askBlock.asks) - the question, the options in order,
-// each its label and then its description, whether several may be chosen, and the urgency. Every
-// field and every boundary between them is written, so two wordings the exact comparison calls
-// equal carry one digest and two it tells apart carry two: an option split in two that joins to
-// the same text encodes its own lengths and so digests differently.
-//
-// It is the comparison the strip's copy match is to run on once the layout keeps a digest for
-// each ask block it writes: until then,
-// the match reads the blocks it has no row for and compares their wordings field by field
-// (copiedAskBlocks, readCopiedAskSources), and this is reached through AskWordingDigestForTest,
-// which holds the two against each other.
-func askWordingDigest(wording model.AskEditPrevious) [sha256.Size]byte {
-	hash := sha256.New()
-	var header [9]byte
-	write := func(tag byte, value string) {
-		header[0] = tag
-		binary.BigEndian.PutUint64(header[1:], uint64(len(value)))
-		hash.Write(header[:])
-		hash.Write([]byte(value))
-	}
-	write('q', wording.Question)
-	binary.BigEndian.PutUint64(header[1:], uint64(len(wording.Options)))
-	header[0] = 'n'
-	hash.Write(header[:])
-	for _, option := range wording.Options {
-		write('l', option.Label)
-		write('d', option.Description)
-	}
-	multiple := "0"
-	if wording.Multiple {
-		multiple = "1"
-	}
-	write('m', multiple)
-	write('u', wording.Urgency)
-	var digest [sha256.Size]byte
-	hash.Sum(digest[:0])
-	return digest
-}
-
-// AskWordingDigestForTest is the digest of the ask wording wording, the JSON of a
-// model.AskEditPrevious, as askWordingDigest takes it: two wordings the exact comparison calls
-// equal answer one digest. The edit-cost tests reach it by reflection, so no test file of this
-// package names a symbol only this tree has.
-func (s *Service) AskWordingDigestForTest(wording []byte) []byte {
-	var decoded model.AskEditPrevious
-	if err := json.Unmarshal(wording, &decoded); err != nil {
-		return nil
-	}
-	digest := askWordingDigest(decoded)
-	return digest[:]
-}
