@@ -697,10 +697,10 @@ var storeServiceDeny = []string{
 	"notifications.envoy.agentinput.cut",
 }
 
-// The auth service carries every store-service deny into its service grants. A listener also
-// denies Dispatch's and GitHub's lanes; each publisher removes only its own lane, and Dispatch
-// additionally denies the listener's resume lane. The answer's user carries PublishDeny
-// (TestADenyEntryIsEncodedAndEnforced). Edge listeners keep the listener's whole deny.
+// The auth service carries every store-service deny and the CI publish deny into its service
+// grants. A listener also denies Dispatch's and GitHub's lanes; each publisher removes only its
+// own lane, and Dispatch additionally denies the listener's resume lane. The answer's user carries
+// PublishDeny (TestADenyEntryIsEncodedAndEnforced). Edge listeners keep the listener's whole deny.
 func TestAServiceKindsGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -710,9 +710,9 @@ func TestAServiceKindsGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 		"webhook-listener-token": {account: webhookListenerAccount, issued: now, expiry: now.Add(time.Hour)},
 	})}
 	for raw, deny := range map[string][]string{
-		"listener-token":         slices.Concat([]string{"notifications.dispatch.>", "notifications.github.>"}, storeServiceDeny),
-		"webhook-listener-token": slices.Concat([]string{"notifications.dispatch.>"}, storeServiceDeny),
-		"dispatch-token":         slices.Concat([]string{"notifications.github.>"}, storeServiceDeny, []string{"notifications.envoy.resume.>"}),
+		"listener-token":         slices.Concat([]string{"notifications.dispatch.>", "notifications.github.>"}, storeServiceDeny, []string{"notifications.ci.>"}),
+		"webhook-listener-token": slices.Concat([]string{"notifications.dispatch.>"}, storeServiceDeny, []string{"notifications.ci.>"}),
+		"dispatch-token":         slices.Concat([]string{"notifications.github.>"}, storeServiceDeny, []string{"notifications.ci.>", "notifications.envoy.resume.>"}),
 	} {
 		t.Run(raw, func(t *testing.T) {
 			decision, err := Decide(t.Context(), deps, exampleServices, serviceRequest(raw))
@@ -784,7 +784,7 @@ func TestTheAuthServiceAnswersTheEdgeItsGrant(t *testing.T) {
 			}
 			require.NotContains(t, decision.Grant.Publish, "notifications.role.INFRA.>")
 			require.NotEqual(t, natsgrant.Listener("edge-a"), decision.Grant)
-			require.Equal(t, slices.Concat([]string{"notifications.dispatch.>", "notifications.github.>"}, storeServiceDeny), decision.Grant.PublishDeny)
+			require.Equal(t, slices.Concat([]string{"notifications.dispatch.>", "notifications.github.>"}, storeServiceDeny, []string{"notifications.ci.>"}), decision.Grant.PublishDeny)
 			require.Nil(t, guard(decision.Grant))
 		})
 	}
@@ -815,7 +815,7 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 	require.Equal(t, "listener-host%2Eexample%2Einternal", durable)
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+durable)
 	require.Contains(t, grant.Publish, "$JS.ACK.ENVOY_NOTIFICATIONS."+durable+".>")
-	require.Equal(t, slices.Concat([]string{"notifications.dispatch.>", "notifications.github.>"}, storeServiceDeny), grant.PublishDeny)
+	require.Equal(t, slices.Concat([]string{"notifications.dispatch.>", "notifications.github.>"}, storeServiceDeny, []string{"notifications.ci.>"}), grant.PublishDeny)
 	require.Nil(t, guard(grant))
 }
 

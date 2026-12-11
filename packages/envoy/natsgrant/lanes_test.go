@@ -22,7 +22,7 @@ var storeServiceDeny = []string{
 }
 
 // listenerDeny is the base grant's deny before a lane's publisher removes its own lane.
-var listenerDeny = slices.Concat([]string{"notifications.dispatch.>", "notifications.github.>"}, storeServiceDeny)
+var listenerDeny = slices.Concat([]string{"notifications.dispatch.>", "notifications.github.>"}, storeServiceDeny, []string{"notifications.ci.>"})
 
 // publishes reports whether a user holding grant may publish subject, as nats-server judges it: an
 // allow entry matches the subject, and no deny entry does.
@@ -57,6 +57,7 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 		kept     = "notifications.envoy.kept.role.X"
 		wake     = "notifications.legion.wake"
 		agent    = "notifications.agent.ses_X"
+		ci       = "notifications.ci.acme.widget.workflow_job"
 	)
 	edge := func(machineID string) natsgrant.Permissions {
 		grant, err := natsgrant.Edge(machineID, []string{"PRIV"})
@@ -96,6 +97,13 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 		{"Edge may not publish Dispatch's lane", edge, dispatch, false},
 		{"Edge may not publish GitHub's lane", edge, github, false},
 		{"Edge may publish the resume lane", edge, resume, true},
+		{"Listener may not publish CI events", natsgrant.Listener, ci, false},
+		{"ListenerHost may not publish CI events", natsgrant.ListenerHost, ci, false},
+		{"Host may not publish CI events", natsgrant.Host, ci, false},
+		{"WebhookListener may not publish CI events", natsgrant.WebhookListener, ci, false},
+		{"WebhookListenerHost may not publish CI events", natsgrant.WebhookListenerHost, ci, false},
+		{"Dispatch may not publish CI events", natsgrant.Dispatch, ci, false},
+		{"Edge may not publish CI events", edge, ci, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			grant := row.grant(machine)
@@ -126,9 +134,9 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 			"Listener":            {natsgrant.Listener(id), listenerDeny},
 			"ListenerHost":        {natsgrant.ListenerHost(id), listenerDeny},
 			"Host":                {natsgrant.Host(id), listenerDeny},
-			"WebhookListener":     {natsgrant.WebhookListener(id), slices.Concat([]string{"notifications.dispatch.>"}, storeServiceDeny)},
-			"WebhookListenerHost": {natsgrant.WebhookListenerHost(id), slices.Concat([]string{"notifications.dispatch.>"}, storeServiceDeny)},
-			"Dispatch":            {natsgrant.Dispatch(id), slices.Concat([]string{"notifications.github.>"}, storeServiceDeny, []string{"notifications.envoy.resume.>"})},
+			"WebhookListener":     {natsgrant.WebhookListener(id), slices.Concat([]string{"notifications.dispatch.>"}, storeServiceDeny, []string{"notifications.ci.>"})},
+			"WebhookListenerHost": {natsgrant.WebhookListenerHost(id), slices.Concat([]string{"notifications.dispatch.>"}, storeServiceDeny, []string{"notifications.ci.>"})},
+			"Dispatch":            {natsgrant.Dispatch(id), slices.Concat([]string{"notifications.github.>"}, storeServiceDeny, []string{"notifications.ci.>", "notifications.envoy.resume.>"})},
 			"Edge":                {edge, listenerDeny},
 		} {
 			require.Equal(t, row.deny, row.grant.PublishDeny, "%s(%q) publish deny", name, id)
@@ -170,10 +178,10 @@ func TestADenyIsTheCallersToChange(t *testing.T) {
 	require.Equal(t, listenerDeny, natsgrant.Host(id).PublishDeny)
 	dispatch := natsgrant.Dispatch(id)
 	dispatch.PublishDeny[0] = "edited"
-	require.Equal(t, slices.Concat([]string{"notifications.github.>"}, storeServiceDeny, []string{"notifications.envoy.resume.>"}), natsgrant.Dispatch(id).PublishDeny)
+	require.Equal(t, slices.Concat([]string{"notifications.github.>"}, storeServiceDeny, []string{"notifications.ci.>", "notifications.envoy.resume.>"}), natsgrant.Dispatch(id).PublishDeny)
 	webhook := natsgrant.WebhookListenerHost(id)
 	webhook.PublishDeny[0] = "edited"
-	require.Equal(t, slices.Concat([]string{"notifications.dispatch.>"}, storeServiceDeny), natsgrant.WebhookListenerHost(id).PublishDeny)
+	require.Equal(t, slices.Concat([]string{"notifications.dispatch.>"}, storeServiceDeny, []string{"notifications.ci.>"}), natsgrant.WebhookListenerHost(id).PublishDeny)
 	require.Equal(t, listenerDeny, natsgrant.ListenerHost(id).PublishDeny)
 	require.Equal(t, listenerDeny, natsgrant.Listener(id).PublishDeny)
 }

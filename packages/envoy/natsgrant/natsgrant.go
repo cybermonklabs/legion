@@ -61,9 +61,9 @@ const resumeLane = bus.SessionResumeSubjectPrefix + ">"
 // from Envoy's own names: Listener adds the session consumers' calls (sessionConsumerCalls) and
 // the selection bucket's calls to it, ListenerHost those and the subscribe to every notification topic,
 // Dispatch what Dispatch itself needs, and Host the session's entries. Publish, in this order:
-//   - every notification topic (bus.NotificationTopicPrefix) except the publisher lanes and
-//     store-service lanes the deny below names: the stream's subjects, the role lanes,
-//     every exception lane, the session relay subjects (bus.DeliverSubjectPrefix), and every other
+//   - every notification topic (bus.NotificationTopicPrefix) except the publisher lanes,
+//     store-service lanes and CI events subjects the deny below names: the stream's subjects,
+//     the role lanes, every exception lane, the session relay subjects (bus.DeliverSubjectPrefix), and every other
 //     notification topic the listener publishes over core NATS, a role lane's forward among them
 //     (/v1/messages/publish refuses by name a notifications. topic no stream subject captures);
 //   - the stream's info and stored-message get, its durable's (bus.ListenerDurable) info and
@@ -106,9 +106,10 @@ const resumeLane = bus.SessionResumeSubjectPrefix + ">"
 // TestAListenerUserCannotChangeABucketsConfiguration).
 //
 // The publish deny names Dispatch's lane and GitHub's lane (dispatchLane, githubLane), on which
-// one user alone publishes directly each, and all store-service lanes (bus.StoreServiceLanes),
-// which no current grant publishes directly. The comment on dispatchLane says what a deny does
-// not stop. Each call builds the deny afresh, so taking one lane off changes no other call's.
+// one user alone publishes directly each, all store-service lanes (bus.StoreServiceLanes), and
+// the CI events subjects (topology.CIEventsSubjectPrefix), which no current grant publishes
+// directly. The comment on dispatchLane says what a deny does not stop. Each call builds the deny
+// afresh, so taking one lane off changes no other call's.
 //
 // Subscribe: reply inboxes, then the role lanes in the machine's queue group (bus.ListenerQueue),
 // which a listener of an earlier release subscribes in, and in the queue group every listener
@@ -143,7 +144,7 @@ func listenerGrant(machineID string) Permissions {
 			contracts.RoleTopicPrefix + "> " + bus.ListenerQueue(machineID),
 			contracts.RoleTopicPrefix + "> " + bus.RoleLaneQueue,
 		},
-		PublishDeny: append([]string{dispatchLane, githubLane}, bus.StoreServiceLanes()...),
+		PublishDeny: slices.Concat([]string{dispatchLane, githubLane}, bus.StoreServiceLanes(), []string{topology.CIEventsSubjectPrefix + ">"}),
 	}
 }
 
@@ -207,9 +208,9 @@ func Listener(machineID string) Permissions {
 // hub's instance and reaches a clustered hub only as a live reload, which is left to later work.
 // The set holds none of the session's publish entries, so a process connecting as this user can
 // neither publish a session's agent stream frames nor subscribe to a session's control subject.
-// It keeps the listener grant's deny of Dispatch's, GitHub's and all six store-service lanes;
-// the listener that receives GitHub's webhook takes WebhookListenerHost instead. Host stays the
-// set of a user a host's sessions share.
+// It keeps the listener grant's deny of Dispatch's, GitHub's, all six store-service lanes and
+// the CI events subjects; the listener that receives GitHub's webhook takes WebhookListenerHost
+// instead. Host stays the set of a user a host's sessions share.
 func ListenerHost(machineID string) Permissions {
 	grant := Listener(machineID)
 	grant.Subscribe = append(grant.Subscribe, bus.NotificationTopicPrefix+">")
@@ -335,11 +336,12 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //
 // It holds no subject of the Legion task bucket, as Listener holds none.
 //
-// Its publish deny is Listener's: Dispatch's lane, GitHub's lane (dispatchLane, githubLane), and
-// all six store-service lanes (bus.StoreServiceLanes). An edge listener publishes none of them;
-// only Dispatch's user and the webhook listener's take their publisher lane off. Its publish
-// list names none of these lanes, so the deny refuses nothing that list admits today. It keeps
-// them refused if the list grows.
+// Its publish deny is Listener's: Dispatch's lane, GitHub's lane (dispatchLane, githubLane), all
+// six store-service lanes (bus.StoreServiceLanes), and the CI events subjects
+// (topology.CIEventsSubjectPrefix). An edge listener publishes none of them; only Dispatch's user
+// and the webhook listener's take their publisher lane off. Its publish list names none of these
+// lanes, so the deny refuses nothing that list admits today.
+// It keeps them refused if the list grows.
 //
 // Subscribe: its own machine's inbox prefix (EdgeInboxPrefix) in place of every reply inbox, so
 // the server delivers it no other client's replies; every session's relay subject

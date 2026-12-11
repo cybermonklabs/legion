@@ -80,7 +80,8 @@
       "notifications.envoy.authority.>",
       "notifications.envoy.deadletter.>",
       "notifications.envoy.writer.>",
-      "notifications.envoy.agentinput.cut"
+      "notifications.envoy.agentinput.cut",
+      "notifications.ci.>"
     ]
   },
   "subscribe": {

@@ -451,6 +451,7 @@ func TestNatsHubTakesGitHubWebhookBesideAListenerMachineIdAlone(t *testing.T) {
 			"the webhook listener's user retains every deny except GitHub's lane")
 		require.Contains(t, publish.Deny, "notifications.dispatch.>")
 		require.NotContains(t, publish.Deny, "notifications.github.>")
+		require.Contains(t, publish.Deny, "notifications.ci.>")
 		for _, lane := range storeLanes {
 			require.Contains(t, publish.Deny, lane)
 		}
@@ -462,6 +463,7 @@ func TestNatsHubTakesGitHubWebhookBesideAListenerMachineIdAlone(t *testing.T) {
 		require.Equal(t, core.ListenerHostPermissions("example-listener-a").Publish.Deny, publish.Deny)
 		require.Contains(t, publish.Deny, "notifications.dispatch.>")
 		require.Contains(t, publish.Deny, "notifications.github.>")
+		require.Contains(t, publish.Deny, "notifications.ci.>")
 		for _, lane := range storeLanes {
 			require.Contains(t, publish.Deny, lane)
 		}

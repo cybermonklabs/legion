@@ -6002,6 +6002,11 @@ No current grant publishes these protocol records directly, and these reservatio
 The listener's publish route refuses them with 400, and interest registration leaves them out.
 The deny does not close the JetStream reply-subject route described below.
 
+The base grant also denies `notifications.ci.>`, which `ENVOY_CI_EVENTS` captures.
+Every set built on the listener grant keeps this deny: Listener, ListenerHost, Host, WebhookListener, WebhookListenerHost, Dispatch and Edge, including the auth service's answers.
+No repository program publishes directly under `notifications.ci.`, so the deny removes no working path.
+It does not close the JetStream reply-subject route described below.
+
 The Legion daemon trusts an event on Dispatch's lane as Dispatch's, and it applies a merge and a
 deciding review from an event on GitHub's lane. The deny refuses a direct publish on either lane by
 a session on a host. A caller of a listener's `/v1/messages/publish` publishes with the listener's

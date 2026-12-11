@@ -142,7 +142,7 @@ var storeServiceDeny = []string{
 	"notifications.envoy.agentinput.cut",
 }
 
-var listenerDeny = slices.Concat([]string{"notifications.dispatch.>", "notifications.github.>"}, storeServiceDeny)
+var listenerDeny = slices.Concat([]string{"notifications.dispatch.>", "notifications.github.>"}, storeServiceDeny, []string{"notifications.ci.>"})
 
 func TestListenerPermissions(t *testing.T) {
 	t.Parallel()
@@ -168,7 +168,7 @@ func TestListenerHostPermissions(t *testing.T) {
 func TestWebhookListenerHostPermissions(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, core.Permissions{
-		Publish:   core.Rules{Allow: listenerPublish, Deny: slices.Concat([]string{"notifications.dispatch.>"}, storeServiceDeny)},
+		Publish:   core.Rules{Allow: listenerPublish, Deny: slices.Concat([]string{"notifications.dispatch.>"}, storeServiceDeny, []string{"notifications.ci.>"})},
 		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...), "notifications.>")},
 	}, core.WebhookListenerHostPermissions("example-host-a"))
 }
@@ -382,7 +382,7 @@ func TestDispatchPermissions(t *testing.T) {
 		"dispatch.rooms.>",
 	)
 	want := core.Permissions{
-		Publish: core.Rules{Allow: dispatchPublish, Deny: slices.Concat([]string{"notifications.github.>"}, storeServiceDeny, []string{"notifications.envoy.resume.>"})},
+		Publish: core.Rules{Allow: dispatchPublish, Deny: slices.Concat([]string{"notifications.github.>"}, storeServiceDeny, []string{"notifications.ci.>", "notifications.envoy.resume.>"})},
 		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...),
 			"agentstream.*.frames",
 			"dispatch.rooms.>",
@@ -528,7 +528,7 @@ func TestASetIsTheCallersToChange(t *testing.T) {
 	dispatch.Subscribe.Allow[0] = "edited"
 	again := core.DispatchPermissions("example-host-a")
 	require.Equal(t, "notifications.>", again.Publish.Allow[0])
-	require.Equal(t, slices.Concat([]string{"notifications.github.>"}, storeServiceDeny, []string{"notifications.envoy.resume.>"}), again.Publish.Deny)
+	require.Equal(t, slices.Concat([]string{"notifications.github.>"}, storeServiceDeny, []string{"notifications.ci.>", "notifications.envoy.resume.>"}), again.Publish.Deny)
 	require.Equal(t, "_INBOX.>", again.Subscribe.Allow[0])
 	listenerHost := core.ListenerHostPermissions("example-host-a")
 	listenerHost.Publish.Allow[0] = "edited"
@@ -542,7 +542,7 @@ func TestASetIsTheCallersToChange(t *testing.T) {
 	// either listener-host set still has its whole deny.
 	webhook := core.WebhookListenerHostPermissions("example-host-a")
 	webhook.Publish.Deny[0] = "edited"
-	require.Equal(t, slices.Concat([]string{"notifications.dispatch.>"}, storeServiceDeny), core.WebhookListenerHostPermissions("example-host-a").Publish.Deny)
+	require.Equal(t, slices.Concat([]string{"notifications.dispatch.>"}, storeServiceDeny, []string{"notifications.ci.>"}), core.WebhookListenerHostPermissions("example-host-a").Publish.Deny)
 	require.Equal(t, listenerDeny, core.ListenerHostPermissions("example-host-a").Publish.Deny)
 }
 
