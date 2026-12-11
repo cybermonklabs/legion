@@ -67,6 +67,11 @@ body: |-
   Shift+Tab in a writing box also keeps the blocks that follow a moved item in its parent item,
   such as another sublist or a paragraph, in the moved item, as a document does; where the moved
   item is empty, they start on the line under its marker, where a blank line would end it.
+  Tab that puts an item into an empty item that a blank line ends removes those blank lines, so
+  the item lands in the empty item, as a document does. Tab, Shift+Tab and the newline key keep a
+  later line that the change would take in, such as an item of the outer list written two spaces
+  in, where Markdown read it, changing only its leading spaces; where no change of leading spaces
+  keeps it, as for indented code after the list, Tab and Shift+Tab change nothing.
   Tab and Shift+Tab with the caret before a list item's words in a writing box, such as at the
   start of its line or in its marker or task box, move that item, as a document does, and leave
   the caret at the start of the item's words, past the opening delimiters of formatting they
