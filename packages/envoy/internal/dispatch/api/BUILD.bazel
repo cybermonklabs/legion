@@ -75,6 +75,7 @@ go_library(
         "delivery_session_groups.go",
         "delivery_sweep.go",
         "display_trees.go",
+        "doc.go",
         "document_as_of.go",
         "document_test_hooks.go",
         "duplicates.go",
@@ -151,6 +152,7 @@ go_library(
         "message_delivery.go",
         "message_queue_publish.go",
         "messages.go",
+        "mounted_paths.go",
         "near_copy_checks.go",
         "new_issue_settings.go",
         "node_address.go",
@@ -781,6 +783,7 @@ go_library(
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox/copyrule",
+        "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/prioritystore",
@@ -804,6 +807,7 @@ go_library(
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/routing",
+        "//packages/envoy/roleholder",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -813,6 +817,8 @@ go_library(
         "@org_golang_x_sync//errgroup",
         "@org_golang_x_sync//semaphore",
         "@org_golang_x_sync//singleflight",
+        "@org_golang_x_text//language",
+        "@org_golang_x_text//message",
         "@org_golang_x_text//unicode/norm",
     ],
 )
@@ -911,7 +917,6 @@ go_test(
         "as_of_cost_test.go",
         "as_of_documents_test.go",
         "as_of_equality_test.go",
-        "as_of_guide_test.go",
         "as_of_logs_test.go",
         "as_of_meaning_cost_test.go",
         "as_of_relations_test.go",
@@ -1782,7 +1787,6 @@ go_test(
         # and own_dismiss_test.go every non-test Go file under .. and ../../../cmd/dispatch-seed.
         # Hold the module's go_tree so none of those directories needs a hand-kept list.
         "//packages/envoy:go_tree",  # keep
-        "//packages/envoy/cmd/dispatch:README.md",  # keep
         "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",  # keep
         "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",  # keep
         "//packages/envoy/internal/dispatch/githubapp:testdata/compare-not-available.json",  # keep

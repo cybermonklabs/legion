@@ -36,6 +36,7 @@ go_library(
         "measure_rows.go",
         "merges.go",
         "model.go",
+        "operating_limits.go",
         "parent_agent.go",
         "population.go",
         "pull_request_heads.go",
@@ -79,6 +80,7 @@ go_library(
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/nettimeout",
+        "//packages/envoy/oplimit",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -116,7 +118,6 @@ go_test(
         "conclusion_readers_test.go",
         "consumer_replicas_test.go",
         "containment_test.go",
-        "counts_in_documents_test.go",
         "day_reads_test.go",
         "day_runs_bound_test.go",
         "day_runs_refused_test.go",
@@ -181,6 +182,7 @@ go_test(
         "measure_rows_test.go",
         "merges_read_only_test.go",
         "merges_test.go",
+        "operating_limits_test.go",
         "parallel_rule_test.go",
         "parent_agent_test.go",
         "population_test.go",
@@ -229,7 +231,6 @@ go_test(
         "xid_window_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        "//packages/envoy/cmd/dispatch:README.md",  # keep
         # GitHub's captured compare answers, which the deploy attribution tests serve.
         "//packages/envoy/internal/dispatch/githubapp:testdata/compare-ahead.json",  # keep
         "//packages/envoy/internal/dispatch/githubapp:testdata/compare-behind.json",  # keep
@@ -267,7 +268,6 @@ go_test(
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/docnumbers",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/goroutinetest",
@@ -278,6 +278,7 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/oplimit",
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",

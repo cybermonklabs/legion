@@ -112,18 +112,14 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test, and the dispatch-ui
-# job's step targets: the census of the Dispatch web package's guides holds this page's citations
-# of packages/dispatch/README.md (//.github/ci/jobs:dispatch-ui_steps).
+# The dispatch-ui job's step targets read this page: the census of the Dispatch web package's
+# guides holds its citations of packages/dispatch/README.md (//.github/ci/jobs:dispatch-ui_steps).
 exports_files(
     [
         "src/content/docs/dispatch/running-dispatch.md",
     ],
     visibility = [
         "//.github/ci/jobs:__pkg__",
-        "//packages/envoy/internal/dispatch/processes:__pkg__",
-        "//packages/envoy/internal/dispatch/store:__pkg__",
-        "//packages/envoy/internal/pgmigrate:__pkg__",
     ],
 )
 
