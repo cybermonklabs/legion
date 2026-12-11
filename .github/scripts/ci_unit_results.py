@@ -16,6 +16,7 @@ from pathlib import Path, PurePosixPath
 import subprocess
 import sys
 import time
+from typing import NamedTuple
 from urllib.parse import unquote, urlparse
 import xml.etree.ElementTree as ET
 
@@ -26,6 +27,22 @@ from bazel_patterns import Graph  # noqa: E402
 
 PROOFS_FILE = Path(__file__).resolve().parents[2] / ".github" / "ci" / "stable-proofs.json"
 OPENAPI_NAME = "envoy-go-build / unit envoy-go-build/openapi"
+
+
+class Proof(NamedTuple):
+    id: str
+    source: str
+    name: str
+    unit: str
+    targets: dict[str, list[str]]
+    refuse_name_filters: bool
+    refuse_test_env: list[str]
+
+
+class ExpectedProvenance(NamedTuple):
+    head: str
+    run_id: str
+    run_attempt: str
 
 
 class Refused(Exception):
@@ -69,11 +86,16 @@ def labels(values, source):
     return set(values)
 
 
+def valid_unit(unit):
+    return (isinstance(unit, str) and unit.count("/") == 1 and "[" not in unit
+            and all(unit.split("/")))
+
+
 def load_proofs(path):
-    """Read assertion-bearing tests, not a substitute selector: every required target must
-    already be in the selector's plan. Exact subtests prevent a parent-only result from standing
-    in for the two credential forms or the other-secret mounts. Each Go case is spelt as
-    rules_go's test.xml spells it, where a subtest name's spaces become underscores."""
+    """Read the declarations file, validate it and return its proofs.
+
+    Each Go case is spelt as rules_go's test.xml spells it, where a subtest name's spaces
+    become underscores."""
     def unique_object(pairs):
         value = {}
         for key, item in pairs:
@@ -109,8 +131,7 @@ def load_proofs(path):
         if not isinstance(proof["name"], str) or not proof["name"]:
             raise Refused(f"{source}: name must be a nonempty string")
         unit = proof["unit"]
-        if (not isinstance(unit, str) or unit.count("/") != 1 or "[" in unit
-                or any(not part for part in unit.split("/"))):
+        if not valid_unit(unit):
             raise Refused(f"{source}: unit must be caller/unit without [legs]")
         targets = proof["targets"]
         if not isinstance(targets, dict) or not targets:
@@ -122,12 +143,15 @@ def load_proofs(path):
                 raise Refused(f"{source}: {label}: cases must be a nonempty list of nonempty strings")
             if len(cases) != len(set(cases)):
                 raise Refused(f"{source}: {label}: cases must not repeat")
-        if not isinstance(proof.get("refuse_name_filters", False), bool):
+        name_filters = proof.get("refuse_name_filters", False)
+        if not isinstance(name_filters, bool):
             raise Refused(f"{source}: refuse_name_filters must be a boolean")
         variables = proof.get("refuse_test_env", [])
         if (not isinstance(variables, list)
                 or any(not isinstance(variable, str) or not variable for variable in variables)):
             raise Refused(f"{source}: refuse_test_env must be a list of nonempty strings")
+        proofs[proof_id] = Proof(proof_id, f"{path} proof {proof_id!r}", proof["name"], unit,
+                                 targets, name_filters, variables)
     return proofs
 
 
@@ -199,7 +223,7 @@ def sets_env(value, variable):
 
 
 def reject_proof_filter(events, proof):
-    if not proof.get("refuse_name_filters", False) and not proof.get("refuse_test_env", []):
+    if not proof.refuse_name_filters and not proof.refuse_test_env:
         return
     canonical = [e["structuredCommandLine"] for e in events
                  if e.get("structuredCommandLine", {}).get("commandLineLabel") == "canonical"]
@@ -211,54 +235,49 @@ def reject_proof_filter(events, proof):
         name, value = option.get("optionName"), option.get("optionValue", "")
         # Go's flag package reads a flag after one dash or two. rules_go's wrapper turns
         # TESTBRIDGE_TEST_ONLY into -test.run, which is how --test_filter reaches the test.
-        if proof.get("refuse_name_filters", False) and (
+        if proof.refuse_name_filters and (
                 (name == "test_filter" and value)
                 or (name == "test_arg" and value.lstrip("-").startswith(("test.run", "test.skip")))
                 or (name == "test_env" and sets_env(value, "TESTBRIDGE_TEST_ONLY"))):
             raise Refused("proof evidence uses a test-name filter instead of the complete assertions")
-        for variable in proof.get("refuse_test_env", []):
+        for variable in proof.refuse_test_env:
             if name == "test_env" and sets_env(value, variable):
                 raise Refused(f"proof evidence sets refused --test_env {variable}")
 
 
-def xml_cases(folder, result):
-    outputs = [o for o in result.get("testActionOutput", []) if o.get("name") == "test.xml"]
+def report_path(folder, result, name, kind, report):
+    outputs = [o for o in result.get("testActionOutput", []) if o.get("name") == name]
     if len(outputs) != 1:
-        raise Refused("component result has no unique test.xml output")
+        raise Refused(f"{kind} result has no unique {name} output")
     uri = urlparse(outputs[0]["uri"])
     if uri.scheme != "file" or "/testlogs/" not in uri.path:
-        raise Refused("component test.xml has no local testlogs path")
+        raise Refused(f"{kind} {report} has no local testlogs path")
     relative = PurePosixPath(unquote(uri.path.split("/testlogs/", 1)[1]))
     if relative.is_absolute() or ".." in relative.parts:
-        raise Refused("component test.xml escapes its artifact")
-    root = ET.parse(Path(folder) / "testlogs" / relative).getroot()
+        raise Refused(f"{kind} {report} escapes its artifact")
+    return Path(folder) / "testlogs" / relative
+
+
+def xml_cases(folder, result):
+    root = ET.parse(report_path(folder, result, "test.xml", "rules_go", "test.xml")).getroot()
     if root.tag != "testsuites":
-        raise Refused("component test.xml is not rules_go's testsuites report")
+        raise Refused("rules_go test.xml is not rules_go's testsuites report")
     cases = {}
     for case in root.iter("testcase"):
         name = case.get("name")
         if not name or name in cases:
-            raise Refused("component test.xml has an unnamed or repeated testcase")
+            raise Refused("rules_go test.xml has an unnamed or repeated testcase")
         cases[name] = not any(case.find(tag) is not None for tag in ("failure", "error", "skipped"))
     if not cases:
-        raise Refused("component test.xml contains no assertions")
+        raise Refused("rules_go test.xml contains no assertions")
     return cases
 
 
 def playwright_cases(folder, result):
     # The file's name and place are playwrightReport in tools/bazelci/cmd/bazel-cache/playwright.go,
     # which reads the same native report for the Bazel cache.
-    outputs = [o for o in result.get("testActionOutput", [])
-               if o.get("name") == "test.outputs/playwright-report.json"]
-    if len(outputs) != 1:
-        raise Refused("Playwright result has no unique test.outputs/playwright-report.json output")
-    uri = urlparse(outputs[0]["uri"])
-    if uri.scheme != "file" or "/testlogs/" not in uri.path:
-        raise Refused("Playwright report has no local testlogs path")
-    relative = PurePosixPath(unquote(uri.path.split("/testlogs/", 1)[1]))
-    if relative.is_absolute() or ".." in relative.parts:
-        raise Refused("Playwright report escapes its artifact")
-    report = read_json(Path(folder) / "testlogs" / relative)
+    report = read_json(report_path(folder, result, "test.outputs/playwright-report.json",
+                                  "Playwright", "report"))
     if not isinstance(report, dict) or not isinstance(report.get("suites"), list):
         raise Refused("Playwright report holds no suites")
     cases = {}
@@ -287,7 +306,14 @@ def playwright_cases(folder, result):
     return cases
 
 
-def evaluate_leg(folder, whole, planned, unit, leg, head, run_id, run_attempt):
+# Prefer Playwright's own report to the test.xml stub Bazel writes for every result.
+REPORT_READERS = {
+    "test.outputs/playwright-report.json": playwright_cases,
+    "test.xml": xml_cases,
+}
+
+
+def evaluate_leg(folder, whole, planned, unit, leg, expected):
     """Judge one planned leg's artifact against its producer identity. A non-whole leg's
     targets.txt must equal its planned labels; a whole leg's targets.txt is its targets, not
     compared with its patterns. Either way the targets must match the leg's own terminal BEP
@@ -302,10 +328,11 @@ def evaluate_leg(folder, whole, planned, unit, leg, head, run_id, run_attempt):
             or provenance["schema"] != 1 or provenance.get("kind") != "bazel-leg"):
         raise Refused(f"{source}: expected schema 1 and kind bazel-leg")
     job, name = unit.split("/", 1)
-    for field, expected in (("job", job), ("unit", name), ("leg", str(leg)),
-                            ("head", head), ("run_id", run_id), ("run_attempt", run_attempt)):
-        if provenance.get(field) != expected:
-            raise Refused(f"{source}: provenance {field} is {provenance.get(field)!r}, expected {expected!r}")
+    for field, value in (("job", job), ("unit", name), ("leg", str(leg)),
+                         ("head", expected.head), ("run_id", expected.run_id),
+                         ("run_attempt", expected.run_attempt)):
+        if provenance.get(field) != value:
+            raise Refused(f"{source}: provenance {field} is {provenance.get(field)!r}, expected {value!r}")
     targets = labels(lines(Path(folder) / "targets.txt"), f"{folder}/targets.txt")
     if not whole and targets != planned:
         raise Refused(f"{folder}: targets.txt differs from the selector's planned targets")
@@ -358,11 +385,11 @@ def required_missing(plan, required):
     return required - covered
 
 
-def proof_assertions(legs, proof_id, proof, proofs_file):
+def proof_assertions(legs, proof):
     """Judge each target's declared cases from its own native report, after each leg's
     command-line policy. Return each target's required cases only when all passed."""
-    required = proof["targets"]
-    source = f"{proofs_file} proof {proof_id!r}"
+    required = proof.targets
+    source = proof.source
     assertions = {}
     for folder, events, results in legs:
         if events:
@@ -371,13 +398,10 @@ def proof_assertions(legs, proof_id, proof, proofs_file):
             cases, passing = set(required[label]), set()
             for _, payload in results[label]:
                 outputs = {output.get("name") for output in payload.get("testActionOutput", [])}
-                xml = "test.xml" in outputs
-                playwright = "test.outputs/playwright-report.json" in outputs
-                if xml and playwright:
-                    raise Refused(f"{label}: its native report is ambiguous")
-                if not xml and not playwright:
+                reader = next((reader for name, reader in REPORT_READERS.items() if name in outputs), None)
+                if reader is None:
                     raise Refused(f"{label}: it wrote no native report the proof can read")
-                reported = xml_cases(folder, payload) if xml else playwright_cases(folder, payload)
+                reported = reader(folder, payload)
                 failed = sorted(name for name, passed in reported.items() if not passed and name in cases)
                 if failed:
                     raise Refused(f"{label}: required assertions of {source} were skipped or failed: " + ", ".join(failed))
@@ -391,8 +415,7 @@ def proof_assertions(legs, proof_id, proof, proofs_file):
     return assertions
 
 
-def verdict(name, unit, changes, reached, proof_id, proof, proofs_file, evidence, producer,
-            head, run_id, run_attempt):
+def verdict(name, unit, changes, reached, proof, evidence, producer, expected):
     """Judge one selector unit: a declared proof is absent unless its plan selects every
     required target. Given evidence, judge every planned leg's artifact and provenance, after its
     producing job's result, and then the proof's required cases. With no evidence this is plan
@@ -400,12 +423,12 @@ def verdict(name, unit, changes, reached, proof_id, proof, proofs_file, evidence
     result = new_result(name, unit)
     try:
         if evidence is not None:
-            for field, expected in (("head", head), ("run id", run_id), ("run attempt", run_attempt)):
-                if not expected:
+            for field, value in zip(("head", "run id", "run attempt"), expected):
+                if not value:
                     raise Refused(f"evaluate caller left the expected {field} empty")
         plan, state, reasons = selected_plan(unit, read_json(changes) if changes else {}, reached)
         if proof is not None and state == "planned":
-            missing = required_missing(plan, proof["targets"])
+            missing = required_missing(plan, proof.targets)
             if missing:
                 state, reasons = "absent", ["not selected for complete required-target coverage: " + ", ".join(sorted(missing))]
         result.update(planned_legs=list(plan), state=state, reasons=reasons)
@@ -418,8 +441,7 @@ def verdict(name, unit, changes, reached, proof_id, proof, proofs_file, evidence
             folder = Path(evidence) / f"{artifact_prefix(unit)}-{leg}"
             if not folder.is_dir():
                 raise Refused(f"planned leg {leg} has no {folder.name} artifact")
-            rows, events, results, provenance = evaluate_leg(folder, whole, planned, unit, leg,
-                                                            head, run_id, run_attempt)
+            rows, events, results, provenance = evaluate_leg(folder, whole, planned, unit, leg, expected)
             if seen & set(results):
                 raise Refused("selected target membership overlaps between legs")
             seen.update(results)
@@ -428,7 +450,7 @@ def verdict(name, unit, changes, reached, proof_id, proof, proofs_file, evidence
         if not seen:
             raise Refused("empty selected work cannot produce a successful proof")
         if proof is not None:
-            result["assertions"] = proof_assertions(legs, proof_id, proof, proofs_file)
+            result["assertions"] = proof_assertions(legs, proof)
         result["state"] = "proven"
     except FAULTS as error:
         refuse(result, error)
@@ -538,34 +560,34 @@ def main():
         result = openapi_verdict(args.receipts, args.run_id, args.run_attempt)
         outputs, passed = [], result["state"] == "proven"
     else:
-        unit, proof = args.unit, None
+        result = None
         if args.proof is None:
-            if unit.count("/") != 1 or "[" in unit or any(not p for p in unit.split("/")):
+            unit, proof = args.unit, None
+            if not valid_unit(unit):
                 parser.error("--unit must be caller/unit without [legs]")
             name = f"{unit.split('/', 1)[0]} / unit {unit}"
         else:
-            name = args.proof
-        try:
-            if args.proof is not None:
+            try:
                 # Only a named proof reads the declarations: a generic unit aggregate judges the
                 # selector's own plan alone, so no fault of that file decides it.
                 proofs = load_proofs(args.proofs)
                 if args.proof not in proofs:
                     raise Refused(f"{args.proofs}: unknown proof id {args.proof!r}")
                 proof = proofs[args.proof]
-                name, unit = proof["name"], proof["unit"]
-            result = verdict(name, unit, args.changes, args.reached, args.proof, proof, args.proofs,
-                             args.evidence, args.result, args.head, args.run_id, args.run_attempt)
-        except FAULTS as error:
-            result = new_result(name, unit)
-            refuse(result, error)
+            except FAULTS as error:
+                result = new_result(args.proof)
+                refuse(result, error)
+            else:
+                name, unit = proof.name, proof.unit
+        if result is None:
+            result = verdict(name, unit, args.changes, args.reached, proof, args.evidence, args.result,
+                             ExpectedProvenance(args.head, args.run_id, args.run_attempt))
         outputs = [f"state={result['state']}"]
         if args.mode == "plan":
             # The download steps of .github/actions/ci-unit-result/action.yml read these.
             legs = result["planned_legs"]
-            prefix = artifact_prefix(unit) if unit else ""
-            outputs += [f"artifact-name={prefix}-{legs[0]}" if len(legs) == 1 else "artifact-name=",
-                        f"artifact-pattern={prefix}-*" if len(legs) > 1 else "artifact-pattern="]
+            outputs += [f"artifact-name={artifact_prefix(unit)}-{legs[0]}" if len(legs) == 1 else "artifact-name=",
+                        f"artifact-pattern={artifact_prefix(unit)}-*" if len(legs) > 1 else "artifact-pattern="]
             passed = result["state"] != "refused"
         else:
             passed = result["state"] == "proven"

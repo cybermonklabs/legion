@@ -20,8 +20,9 @@ trap 'rm -rf -- "$work"' EXIT
 export PYTHONDONTWRITEBYTECODE=1
 head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
-# One rules_go target and one browser target belong to the same planned leg. The extra
-# browser row keeps a report readable when a case removes only the required row.
+# One rules_go target and one browser target belong to the same planned leg. Bazel writes a
+# test.xml stub beside the browser report; the extra row keeps a report readable when a case
+# removes only the required row.
 python3 - "$work/base" "$head" <<'PY'
 import json
 from pathlib import Path
@@ -56,11 +57,14 @@ web.mkdir(parents=True)
 (leg / "targets.txt").write_text(targets)
 write_json(leg / "provenance.json", {
     "schema": 1, "kind": "bazel-leg", "job": "demo", "unit": "demo", "leg": "1",
-    "head": sys.argv[2], "run_id": "9", "run_attempt": "2", "workflow": ".github/workflows/demo.yaml",
+    "head": sys.argv[2], "run_id": "9", "run_attempt": "2",
 })
 (go / "test.xml").write_text(
     '<testsuites><testsuite name="go"><testcase name="TestOne"/>'
     '<testcase name="TestOne/sub_case"/></testsuite></testsuites>\n'
+)
+(web.parent / "test.xml").write_text(
+    '<testsuites><testsuite name="web"><testcase name="//web:web_test"/></testsuite></testsuites>\n'
 )
 write_json(web / "playwright-report.json", {"suites": [{
     "title": "rows.e2e.ts", "suites": [{"title": "a row", "specs": [
@@ -80,12 +84,15 @@ events = [
         "commandLineLabel": "canonical", "sections": [],
     }},
 ]
-for label, name, report in (
-    ("//go:go_test", "test.xml", go / "test.xml"),
-    ("//web:web_test", "test.outputs/playwright-report.json", web / "playwright-report.json"),
+for label, reports in (
+    ("//go:go_test", {"test.xml": go / "test.xml"}),
+    ("//web:web_test", {"test.xml": web.parent / "test.xml",
+                       "test.outputs/playwright-report.json": web / "playwright-report.json"}),
 ):
     events.append({"id": {"testResult": {"label": label}}, "testResult": {
-        "status": "PASSED", "testActionOutput": [{"name": name, "uri": report.as_uri()}],
+        "status": "PASSED", "testActionOutput": [
+            {"name": name, "uri": report.as_uri()} for name, report in reports.items()
+        ],
     }})
     events.append({"id": {"testSummary": {"label": label}}, "testSummary": {
         "overallStatus": "PASSED", "totalRunCount": 1,
@@ -137,8 +144,8 @@ run_evaluate() {
 result_is() {
   local state="$1" expected_status="$2" query="$3"
   shift 3
-  if [[ "$status" == "$expected_status" ]] && jq -se --arg state "$state" --args -- \
-    "length == 1 and (.[0] | (.state == \$state) and ($query))" "$@" <<< "$out" > /dev/null; then
+  if [[ "$status" == "$expected_status" ]] && jq -se --arg state "$state" \
+    "length == 1 and (.[0] | (.state == \$state) and ($query))" --args -- "$@" <<< "$out" > /dev/null; then
     echo true
   else
     printf '    expected %s, exit %s; got exit %s: %s\n' "$state" "$expected_status" "$status" "$out" >&2
@@ -224,13 +231,14 @@ change_json "$leg/bep.json" '
 run_evaluate --proof demo
 check "a target with neither native report is refused" "$(refuses '//go:go_test' 'no native report')"
 
-new_fixture both-native-reports
-change_json "$leg/bep.json" '
-  if .id.testResult.label == "//go:go_test" then
-    .testResult.testActionOutput += [{name: "test.outputs/playwright-report.json", uri: $uri}]
-  else . end' --arg uri "file://$playwright"
+new_fixture playwright-over-bazel-xml
 run_evaluate --proof demo
-check "a target with both native reports is refused" "$(refuses '//go:go_test' 'native report is ambiguous')"
+check "the Playwright report is proven beside Bazel's stub test.xml" \
+  "$(result_is proven 0 '.assertions["//web:web_test"] == ["rows.e2e.ts > a row > works"]')"
+change_json "$fixture/proofs.json" '.proofs.demo.targets["//web:web_test"] += ["//web:web_test"]'
+run_evaluate --proof demo
+check "Bazel's stub testcase cannot satisfy a Playwright proof" \
+  "$(refuses "missing passing assertions of $fixture/proofs.json proof 'demo': //web:web_test")"
 
 new_fixture omitted-target
 # A whole leg selects both required targets by pattern but executes only the Go target.

@@ -20,15 +20,15 @@ description: >-
   handed a `changes` that succeeded, whose download of bazel-reached failed, fails instead: the
   other legs run their files, and its share of the unit whole could leave out a target its own
   file named. Then,
-  pass or fail, it uploads `bazel-bep-<job>-<unit>-<leg>`: the BEP file and each target's
-  testlogs directory, test.xml, test.log and the test's own outputs, unzipped
+  pass or fail, it uploads `bazel-bep-<job>-<unit>-<leg>`: the BEP file, the leg's target lists,
+  provenance.json identifying the leg's head, run and attempt, and each target's testlogs
+  directory, test.xml, test.log and the test's own outputs, unzipped
   (--nozip_undeclared_test_outputs). test-results.jsonl records each BEP test result as executed,
   local reuse or remote reuse. Only executed Go results are converted with `go tool test2json`
   into `*.jsonl` files under `$RUNNER_TEMP/go-test-events/`, whether or not CPU sampling is enabled,
   and the leg's `go-test-events/bazel/<job>-<unit>-<leg>/executed.jsonl` names each one's file by
   its BEP result id. Replayed test logs remain in the BEP artifact, not in the current run's events
   or CPU evidence. .github/actions/go-test-events-upload uploads the execution events.
-  It writes provenance.json beside the evidence to identify the leg's head, run and attempt.
 
   With `list-only`, the action reads the leg's targets as above, writes them to the output
   `labels` and keeps them in the leg's directory, and stops: it runs and uploads nothing, so a
@@ -244,15 +244,14 @@ runs:
         JOB: ${{ inputs.job }}
         UNIT: ${{ inputs.unit }}
         LEG: ${{ inputs.leg }}
-        WORKFLOW: ${{ inputs.workflow }}
         HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
       run: |
         set -euo pipefail
         mkdir -p "$OUT"
         jq -nc --arg job "$JOB" --arg unit "$UNIT" --arg leg "$LEG" --arg head "$HEAD" \
-          --arg run_id "$GITHUB_RUN_ID" --arg run_attempt "$GITHUB_RUN_ATTEMPT" --arg workflow "$WORKFLOW" \
+          --arg run_id "$GITHUB_RUN_ID" --arg run_attempt "$GITHUB_RUN_ATTEMPT" \
           '{schema: 1, kind: "bazel-leg", job: $job, unit: $unit, leg: $leg, head: $head,
-            run_id: $run_id, run_attempt: $run_attempt, workflow: $workflow}' > "$OUT/provenance.json"
+            run_id: $run_id, run_attempt: $run_attempt}' > "$OUT/provenance.json"
 
     # Each target's testlogs directory, found by the test.log the BEP file names for it, so the
     # path holds whatever configuration the unit's flags chose.
@@ -360,8 +359,8 @@ runs:
 
     # include-hidden-files: a target of a package under .github keeps its test.log under
     # testlogs/.github/, which upload-artifact leaves out by default. The directory holds only the
-    # BEP file, the leg's lists of targets and the testlogs directories the step "Keep each
-    # target's test.xml, test.log and outputs beside the BEP file" copied there.
+    # BEP file, provenance.json, the leg's lists of targets and the testlogs directories the step
+    # "Keep each target's test.xml, test.log and outputs beside the BEP file" copied there.
     - if: always() && inputs.list-only != 'true'
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:

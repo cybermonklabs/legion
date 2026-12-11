@@ -408,6 +408,7 @@ exports_files(
     [
         ".github/changelog-packages",
         ".github/ci-images.yaml",
+        ".github/ci/stable-proofs.json",
         ".github/docker/browser.Dockerfile",
         ".github/e2e-scripts.json",
         ".github/private-names.toml",
@@ -1267,10 +1268,7 @@ exports_files(
 # actions read it, and fixturegit's pin of jj, which every test that runs the pinned jj reads.
 # keep
 exports_files(
-    [
-        ".github/ci-tools.yaml",
-        ".github/ci/stable-proofs.json",
-    ],
+    [".github/ci-tools.yaml"],
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
