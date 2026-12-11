@@ -4520,7 +4520,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 		}
 		if payload.FirstMessageStart() && !machine.Claim().LastTurnStart.After(row.CreatedAt) {
-			return routineWaiting{err: fmt.Errorf("first message for %s has not started a turn", token)}
+			return routineWaiting{err: wait.Errorf("first message for %s has not started a turn", token)}
 		}
 		return nil
 	case "suspend", "step_stop":
