@@ -90,6 +90,7 @@
     "@assistant-ui/react@0.15.22": "patches/@assistant-ui%2Freact@0.15.22.patch",
     "prosemirror-view@1.42.3": "patches/prosemirror-view@1.42.3.patch",
     "y-prosemirror@1.3.7": "patches/y-prosemirror@1.3.7.patch",
-    "@biomejs/biome@2.5.15": "patches/@biomejs%2Fbiome@2.5.15.patch"
+    "@biomejs/biome@2.5.15": "patches/@biomejs%2Fbiome@2.5.15.patch",
+    "@milkdown/prose@7.22.1": "patches/@milkdown%2Fprose@7.22.1.patch"
   }
 }
