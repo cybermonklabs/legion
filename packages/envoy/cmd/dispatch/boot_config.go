@@ -99,6 +99,9 @@ type bootConfig struct {
 	NATSReplicas     int
 	StreamMaxBytes   int64
 	TestHooksEnabled bool
+	// TestSignInDomainIssuer lets a test issuer stand in for Google under a domain; only
+	// DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER=1 with the test hooks enabled sets it.
+	TestSignInDomainIssuer bool
 	// SettleDelay is how long a document waits after a live change before it settles, zero for the
 	// document service's own default; only DISPATCH_TEST_SETTLE_DELAY, under the test hooks, sets it.
 	SettleDelay time.Duration

@@ -74,7 +74,8 @@ func signInSettingNames() string {
 // of these refuses: a group and a domain both set; the Workspace's other domains
 // (DISPATCH_SIGNIN_WORKSPACE_DOMAINS) with no domain, since only Google sign-in under a domain
 // reads them; some of the settings but not the issuer, client ID, client secret and one of the
-// group or domain; a domain under an issuer other than Google's, whose tokens carry no `hd`; a
+// group or domain; a domain under an issuer other than Google's, whose tokens carry no `hd`,
+// unless DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER puts a test issuer in Google's place; a
 // domain that is not a lowercase DNS name; a group under Google's issuer, whose tokens carry no
 // `cognito:groups`. A deployment with the issuer, client ID, client secret and group of a Cognito
 // pool reaches none of them.
@@ -118,7 +119,7 @@ func checkSignInSettings(boot bootConfig, identityMode string) error {
 		}
 	}
 	if boot.SignInDomain != "" {
-		if boot.SignInIssuer != googleIssuer {
+		if boot.SignInIssuer != googleIssuer && !boot.TestSignInDomainIssuer {
 			return fmt.Errorf("DISPATCH_SIGNIN_DOMAIN needs DISPATCH_SIGNIN_ISSUER %s, since only Google's tokens carry hd; DISPATCH_SIGNIN_ISSUER is %s", googleIssuer, redact.URL(boot.SignInIssuer))
 		}
 		if err := checkDomainShape(boot.SignInDomain); err != nil {

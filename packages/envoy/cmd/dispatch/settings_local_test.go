@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,6 +21,31 @@ import (
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
+	"DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER": func(t *testing.T) {
+		values := googleSignInEnvironment(map[string]string{
+			"DISPATCH_SIGNIN_ISSUER":             "https://issuer.example/pool",
+			"DISPATCH_TEST_HOOKS":                "1",
+			"DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER": "1",
+		})
+		boot, err := resolveBootConfig(envGetter(values))
+		if err != nil || !boot.TestSignInDomainIssuer {
+			t.Fatalf("a test issuer under a domain: hook = %t, err = %v", boot.TestSignInDomainIssuer, err)
+		}
+		if signInFlow(boot) == nil {
+			t.Fatal("the test issuer built no domain code flow")
+		}
+		delete(values, "DISPATCH_TEST_HOOKS")
+		if _, err := resolveBootConfig(envGetter(values)); err == nil || !strings.Contains(err.Error(), "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER") {
+			t.Fatalf("the issuer hook without test hooks: %v", err)
+		}
+		values["DISPATCH_TEST_HOOKS"] = "1"
+		for _, off := range []string{"", "true", "0"} {
+			values["DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER"] = off
+			if _, err := resolveBootConfig(envGetter(values)); err == nil || !strings.Contains(err.Error(), "DISPATCH_SIGNIN_DOMAIN needs DISPATCH_SIGNIN_ISSUER") {
+				t.Errorf("issuer hook = %q: %v, want the domain issuer refusal", off, err)
+			}
+		}
+	},
 	"DISPATCH_WEB_DIST": func(t *testing.T) {
 		if dir, err := defaultWebDistDir(resolveWith(t, map[string]string{"DISPATCH_WEB_DIST": "/srv/dispatch/dist"}).WebDist); err != nil || dir != "/srv/dispatch/dist" {
 			t.Errorf("web dist = %q, %v", dir, err)

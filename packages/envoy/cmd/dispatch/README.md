@@ -103,6 +103,12 @@ Each item below names a variable, then its purpose.
   A hook answers at its `/api/v1` path and at `/api/v2/_test/` followed by that path without `/api/v1` and without its `/_test` segment (`POST /api/v2/_test/live/disconnect`, `POST /api/v2/_test/artifacts/{id}/outside-schema`), mounted only with this flag, and the `/api/v1` path ends with `/api/v1` (`DISPATCH_API_V1_END`, above).
   Leave unset in every real deployment.
 
+- `DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER`
+
+  Set to `1`, only with `DISPATCH_TEST_HOOKS=1`, to let a local test issuer stand in for Google under `DISPATCH_SIGNIN_DOMAIN`.
+  Without the test hooks the setting refuses startup.
+  Leave unset in every real deployment.
+
 - `DISPATCH_DEV_SIGNIN`
 
   Set to `1` to mount `GET /auth/_dev/signin?login=<email>&next=<path>`, which signs any person in by the email it names, with no sign-in pool, so a browser or test harness can be signed in to a local instance.
@@ -1815,7 +1821,7 @@ The Go tests start one (`internal/tests3`, SeaweedFS in a container, since MinIO
 
 - `cookie` (the default) accepts signed `dsession` cookies, which a sign-in issues (OpenID Connect authorization code), through one of two issuers.
   Beside `DISPATCH_SIGNIN_ISSUER`, `DISPATCH_SIGNIN_CLIENT_ID` and `DISPATCH_SIGNIN_CLIENT_SECRET`, exactly one of `DISPATCH_SIGNIN_GROUP` and `DISPATCH_SIGNIN_DOMAIN` is set, and `DISPATCH_SIGNIN_WORKSPACE_DOMAINS` only beside the domain;
-  both, `DISPATCH_SIGNIN_WORKSPACE_DOMAINS` with no domain, some without the others, a domain under any issuer but `https://accounts.google.com`, a group under that one, or a domain that is not a lowercase DNS name refuse the boot, each naming what is wrong (`checkSignInSettings`).
+  both, `DISPATCH_SIGNIN_WORKSPACE_DOMAINS` with no domain, some without the others, a domain under any issuer but `https://accounts.google.com` (unless `DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER=1` with the test hooks enabled), a group under that one, or a domain that is not a lowercase DNS name refuse the boot, each naming what is wrong (`checkSignInSettings`).
 
   With no `DISPATCH_SIGNIN_*` setting at all the server boots and runs no browser sign-in:
   it issues no `dsession` cookie, and it refuses every one it has issued, answering each request that needs a person `401 NO_IDENTITY` (`requestIdentityFor`).
