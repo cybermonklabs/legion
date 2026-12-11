@@ -19,29 +19,30 @@ import (
 )
 
 type invocation struct {
-	Schema           int                 `json:"schema"`
-	Mode             string              `json:"mode"`
-	State            string              `json:"state"`
-	Incomplete       bool                `json:"incomplete"`
-	StartedAt        string              `json:"started_at"`
-	FinishedAt       string              `json:"finished_at,omitempty"`
-	Profile          string              `json:"profile,omitempty"`
-	ManifestSHA256   string              `json:"manifest_sha256,omitempty"`
-	ProviderSHA      string              `json:"provider_sha,omitempty"`
-	SourceCommit     string              `json:"source_commit,omitempty"`
-	SourcePath       string              `json:"source_path,omitempty"`
-	RunID            string              `json:"run_id,omitempty"`
-	Attempt          string              `json:"attempt,omitempty"`
-	WorkflowRef      string              `json:"workflow_ref,omitempty"`
-	IndependentOfRun string              `json:"independent_of_run,omitempty"`
-	Readers          []readerPin         `json:"readers,omitempty"`
-	Arguments        []string            `json:"arguments,omitempty"`
-	Sources          []sourceObservation `json:"sources,omitempty"`
-	Files            []fileIdentity      `json:"files,omitempty"`
-	Reports          []reportObservation `json:"reports,omitempty"`
-	ExitCode         *int                `json:"reader_exit_code,omitempty"`
-	Error            string              `json:"error,omitempty"`
-	output           string
+	Schema                 int                 `json:"schema"`
+	Mode                   string              `json:"mode"`
+	State                  string              `json:"state"`
+	Incomplete             bool                `json:"incomplete"`
+	StartedAt              string              `json:"started_at"`
+	FinishedAt             string              `json:"finished_at,omitempty"`
+	Profile                string              `json:"profile,omitempty"`
+	ExpectedManifestSHA256 string              `json:"expected_manifest_sha256,omitempty"`
+	ManifestSHA256         string              `json:"manifest_sha256,omitempty"`
+	ProviderSHA            string              `json:"provider_sha,omitempty"`
+	SourceCommit           string              `json:"source_commit,omitempty"`
+	SourcePath             string              `json:"source_path,omitempty"`
+	RunID                  string              `json:"run_id,omitempty"`
+	Attempt                string              `json:"attempt,omitempty"`
+	WorkflowRef            string              `json:"workflow_ref,omitempty"`
+	IndependentOfRun       string              `json:"independent_of_run,omitempty"`
+	Readers                []readerPin         `json:"readers,omitempty"`
+	Arguments              []string            `json:"arguments,omitempty"`
+	Sources                []sourceObservation `json:"sources,omitempty"`
+	Files                  []fileIdentity      `json:"files,omitempty"`
+	Reports                []reportObservation `json:"reports,omitempty"`
+	ExitCode               *int                `json:"reader_exit_code,omitempty"`
+	Error                  string              `json:"error,omitempty"`
+	output                 string
 }
 
 func (r *invocation) save() error {
@@ -120,7 +121,7 @@ func command(ctx context.Context, args []string) (int, error) {
 		r.Mode, r.ProviderSHA = "actions-own-token", os.Getenv("GITHUB_SHA")
 		r.RunID, r.Attempt, r.WorkflowRef = os.Getenv("GITHUB_RUN_ID"), os.Getenv("GITHUB_RUN_ATTEMPT"), os.Getenv("GITHUB_WORKFLOW_REF")
 	}
-	r.SourceCommit, r.SourcePath, r.IndependentOfRun = *commit, *path, *independent
+	r.SourceCommit, r.SourcePath, r.ExpectedManifestSHA256, r.IndependentOfRun = *commit, *path, *digest, *independent
 	if err := r.save(); err != nil {
 		return 1, err
 	}
@@ -140,7 +141,7 @@ func execute(ctx context.Context, mode, manifestPath, capturesPath, expectedDige
 			err = errors.Join(err, os.RemoveAll(scratch))
 		}
 		if err != nil {
-			r.Incomplete, r.Error = true, err.Error()
+			r.State, r.Incomplete, r.Error = "incomplete", true, err.Error()
 			err = errors.Join(err, writePrivate(filepath.Join(r.output, "diagnostic.log"), []byte(r.Mode+": "+err.Error()+"\n")))
 		}
 		r.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
@@ -302,12 +303,14 @@ func manifestBlob(ctx context.Context, scratch, commit, path string) ([]byte, er
 	dir := filepath.Join(scratch, "manifest.git")
 	for _, args := range [][]string{{"init", "--bare", "--quiet", dir}, {"--git-dir=" + dir, "fetch", "--quiet", "--depth=1", "--no-tags", "https://github.com/" + proofRepository + ".git", commit}} {
 		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd.Env = childEnv()
 		cmd.Stderr = os.Stderr
 		if err := cmd.Run(); err != nil {
 			return nil, fmt.Errorf("fetch manifest commit: %w", err)
 		}
 	}
 	cmd := exec.CommandContext(ctx, "git", "--git-dir="+dir, "cat-file", "blob", commit+":"+path)
+	cmd.Env = childEnv()
 	cmd.Stderr = os.Stderr
 	return cmd.Output()
 }

@@ -23,14 +23,20 @@ if missing or not any(s.get(n, 0) > 0 for n in names) or any(not math.isfinite(s
 test = sys.argv[2]
 if test not in names or test not in p:
     raise SystemExit("parity witness is not a listed parallel test")
+parent_passed = False
 passed = []
 # test2json framing: -test.v=test2json prefixes each verbose line with \x16, which the log keeps.
 for line in pathlib.Path(sys.argv[3]).read_text().splitlines():
     line = line.lstrip("\x16")
     match = g.RESULT_LINE.match(line)
-    if match and match.group(1) == test and line.lstrip().startswith("--- PASS:"):
-        passed.append(float(match.group(2)))
-if not passed or s[test] not in passed:
+    if match and line.lstrip().startswith("--- PASS:"):
+        name = match.group(1)
+        if name == test:
+            parent_passed = True
+            passed.append(float(match.group(2)))
+        elif name.startswith(test + "/"):
+            passed.append(float(match.group(2)))
+if not parent_passed or not passed or s[test] != max(passed):
     raise SystemExit("timings seconds do not equal the named parallel test's raw PASS line")
 d, load = g.deal(names, s, p, 3, 8)
 model = sum(load.values())
@@ -104,7 +110,7 @@ func runRaceReader(ctx context.Context, m *proofManifest, files *sourceFiles, re
 	}
 	cmd := exec.CommandContext(ctx, "python3", args...)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = work, out, stderr
-	cmd.Env = append(os.Environ(), "PYTHONPATH="+dir, "PYTHONDONTWRITEBYTECODE=1", "PYTHONNOUSERSITE=1")
+	cmd.Env = childEnv("PYTHONPATH="+dir, "PYTHONDONTWRITEBYTECODE=1", "PYTHONNOUSERSITE=1")
 	err = cmd.Run()
 	status := -1
 	var exit *exec.ExitError

@@ -20,14 +20,15 @@ import (
 )
 
 type reportObservation struct {
-	Name       string        `json:"name"`
-	Side       string        `json:"side"`
-	Package    string        `json:"package"`
-	BEP        *bep.ResultID `json:"bep_result,omitempty"`
-	Conversion []string      `json:"conversion,omitempty"`
-	Events     int           `json:"events"`
-	Terminal   string        `json:"terminal"`
-	SHA256     string        `json:"sha256"`
+	Name        string        `json:"name"`
+	Side        string        `json:"side"`
+	Package     string        `json:"package"`
+	BEP         *bep.ResultID `json:"bep_result,omitempty"`
+	Conversion  []string      `json:"conversion,omitempty"`
+	Events      int           `json:"events"`
+	Terminal    string        `json:"terminal"`
+	FailedTests int           `json:"failed_tests,omitempty"`
+	SHA256      string        `json:"sha256"`
 }
 
 func sameProducer(files *sourceFiles, a, b inputRef) bool {
@@ -53,8 +54,11 @@ func findResult(stream *bep.Stream, id bep.ResultID) (*bep.TestResult, error) {
 		}
 	}
 	r := results[id]
-	if r == nil || !r.HasPayload || r.Aborted != nil || r.Status == "NO_STATUS" || r.CachedLocally || r.ExecutionInfo.CachedRemotely {
+	if r == nil || !r.HasPayload || r.Aborted != nil || r.CachedLocally || r.ExecutionInfo.CachedRemotely {
 		return nil, fmt.Errorf("BEP result %+v is missing, aborted or reused", id)
+	}
+	if r.Status != "PASSED" && r.Status != "FLAKY" && r.Status != "FAILED" {
+		return nil, fmt.Errorf("BEP result %+v has unsupported status %q", id, r.Status)
 	}
 	configured, completed := false, false
 	for _, c := range stream.Configured {
@@ -106,8 +110,11 @@ func verifyLogBinding(files *sourceFiles, binding *bepBinding, result *bep.TestR
 	if err != nil {
 		return err
 	}
-	if selected.Digest != "" && (selected.Digest != digest || selected.Length != size) {
-		return fmt.Errorf("test.log differs from BEP output digest/length")
+	if selected.Digest != "" && selected.Digest != digest {
+		return fmt.Errorf("test.log differs from BEP output digest")
+	}
+	if selected.Length < 0 || ((selected.Length > 0 || selected.Digest != "") && selected.Length != size) {
+		return fmt.Errorf("test.log differs from BEP output length")
 	}
 	return nil
 }
@@ -179,7 +186,7 @@ func convertLog(ctx context.Context, log, dst, pkg string, duration time.Duratio
 		return errors.Join(err, in.Close())
 	}
 	cmd := exec.CommandContext(ctx, "go", "tool", "test2json", "-t", "-p", pkg)
-	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off")
+	cmd.Env = childEnv("GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = in, out, os.Stderr
 	err = cmd.Run()
 	if err := errors.Join(err, in.Close(), out.Close()); err != nil {
@@ -223,10 +230,10 @@ func convertLog(ctx context.Context, log, dst, pkg string, duration time.Duratio
 	return os.Rename(normalized, dst)
 }
 
-func inspectEvents(name, pkg string, timed bool) (events int, terminal string, err error) {
+func inspectEvents(name, pkg string, timed bool) (events int, terminal string, failedTests int, err error) {
 	f, err := os.Open(name)
 	if err != nil {
-		return 0, "", err
+		return 0, "", 0, err
 	}
 	defer func() { err = errors.Join(err, f.Close()) }()
 	d := json.NewDecoder(bufio.NewReader(f))
@@ -258,9 +265,14 @@ func inspectEvents(name, pkg string, timed bool) (events int, terminal string, e
 					return
 				}
 				terminal = e.Action
-			} else if timed && (e.Elapsed == nil || *e.Elapsed < 0) {
-				err = fmt.Errorf("test result lacks its own nonnegative Elapsed; -t is required")
-				return
+			} else {
+				if e.Action == "fail" {
+					failedTests++
+				}
+				if timed && (e.Elapsed == nil || *e.Elapsed < 0) {
+					err = fmt.Errorf("test result lacks its own nonnegative Elapsed; -t is required")
+					return
+				}
 			}
 		}
 	}
@@ -319,10 +331,15 @@ func raceAPIJob(name string) bool {
 	return false
 }
 
+type reportDataKey struct {
+	source sourcePhysicalID
+	member string
+}
+
 func prepareReports(ctx context.Context, m *proofManifest, files *sourceFiles, scratch string, record *invocation) (base, head []string, err error) {
 	populations := map[string]map[string]bool{"base": {}, "head": {}}
 	seen := make(map[string]bool)
-	data := make(map[inputRef]string)
+	data := make(map[reportDataKey]string)
 	streams := make(map[inputRef]*bep.Stream)
 	for i, r := range m.Reports {
 		s := files.specs[r.Data.Source]
@@ -336,15 +353,17 @@ func prepareReports(ctx context.Context, m *proofManifest, files *sourceFiles, s
 		if m.Profile == "race-api-976" && (r.Side != "head" || r.BEP == nil || r.Package != "github.com/sjawhar/envoy/internal/dispatch/api" || !raceAPIJob(s.JobName) || !strings.HasPrefix(r.BEP.Result.Label, "//packages/envoy/internal/dispatch/api:")) {
 			return nil, nil, fmt.Errorf("race report %s needs exact-head executed API results from envoy-go-race-api", r.Name)
 		}
-		if first, ok := data[r.Data]; ok {
+		dk := reportDataKey{source: physicalSourceID(s), member: r.Data.Member}
+		if first, ok := data[dk]; ok {
 			return nil, nil, fmt.Errorf("report %s repeats report %s's bound input: each report needs its own individual run or result", r.Name, first)
 		}
-		data[r.Data] = r.Name
+		data[dk] = r.Name
 		name, err := files.get(r.Data)
 		if err != nil {
 			return nil, nil, err
 		}
 		obs := reportObservation{Name: r.Name, Side: r.Side, Package: r.Package}
+		var result *bep.TestResult
 		if b := r.BEP; b != nil {
 			expectedPackage, err := packageForLabel(b.Result.Label)
 			if err != nil {
@@ -365,7 +384,7 @@ func prepareReports(ctx context.Context, m *proofManifest, files *sourceFiles, s
 				}
 				streams[b.Stream] = stream
 			}
-			result, err := findResult(stream, b.Result)
+			result, err = findResult(stream, b.Result)
 			if err != nil {
 				return nil, nil, fmt.Errorf("report %s: %w", r.Name, err)
 			}
@@ -414,9 +433,21 @@ func prepareReports(ctx context.Context, m *proofManifest, files *sourceFiles, s
 				return nil, nil, fmt.Errorf("native producer must pass -count=1")
 			}
 		}
-		obs.Events, obs.Terminal, err = inspectEvents(name, r.Package, m.Profile == "race-api-976")
+		obs.Events, obs.Terminal, obs.FailedTests, err = inspectEvents(name, r.Package, m.Profile == "race-api-976")
 		if err != nil {
 			return nil, nil, fmt.Errorf("report %s: %w", r.Name, err)
+		}
+		if obs.Terminal == "fail" && obs.FailedTests == 0 {
+			return nil, nil, fmt.Errorf("report %s: package failed without test-level fail events", r.Name)
+		}
+		if result != nil {
+			eventsFailed := obs.Terminal == "fail" || obs.FailedTests > 0
+			if (result.Status == "FAILED") != eventsFailed {
+				return nil, nil, fmt.Errorf("report %s: BEP status %s disagrees with report events (terminal %s, %d failed tests)", r.Name, result.Status, obs.Terminal, obs.FailedTests)
+			}
+		}
+		if m.Profile == "race-api-976" && (obs.Terminal != "pass" || obs.FailedTests != 0 || result.Status == "FAILED") {
+			return nil, nil, fmt.Errorf("report %s: race model requires passing BEP and event results (status %s, terminal %s, %d failed tests)", r.Name, result.Status, obs.Terminal, obs.FailedTests)
 		}
 		obs.SHA256, _, err = hashFile(name)
 		if err != nil {

@@ -36,10 +36,37 @@ jobs:
         shell: bash
         env:
           REPORT_DIR: ${{ runner.temp }}/ci-proof-reader-report
+          MANIFEST_COMMIT: ${{ inputs.source-commit }}
+          MANIFEST_PATH: ${{ inputs.source-path }}
+          MANIFEST_SHA256: ${{ inputs.manifest-sha256 }}
+          INDEPENDENT_OF_RUN: ${{ inputs.independent-of-run }}
         run: |
           umask 077
           mkdir -p "$REPORT_DIR"
-          printf '{"schema":1,"mode":"actions-own-token","state":"incomplete","incomplete":true,"provider_sha":"%s","error":"provider has not completed"}\n' "$GITHUB_SHA" > "$REPORT_DIR/invocation.json"
+          jq -n \
+            --arg provider_sha "${GITHUB_SHA:-}" \
+            --arg run_id "${GITHUB_RUN_ID:-}" \
+            --arg attempt "${GITHUB_RUN_ATTEMPT:-}" \
+            --arg workflow_ref "${GITHUB_WORKFLOW_REF:-}" \
+            --arg source_commit "${MANIFEST_COMMIT:-}" \
+            --arg source_path "${MANIFEST_PATH:-}" \
+            --arg expected_manifest_sha256 "${MANIFEST_SHA256:-}" \
+            --arg independent_of_run "${INDEPENDENT_OF_RUN:-}" \
+            '{
+              schema: 1,
+              mode: "actions-own-token",
+              state: "incomplete",
+              incomplete: true,
+              provider_sha: $provider_sha,
+              run_id: $run_id,
+              attempt: $attempt,
+              workflow_ref: $workflow_ref,
+              source_commit: $source_commit,
+              source_path: $source_path,
+              expected_manifest_sha256: $expected_manifest_sha256,
+              error: "provider has not completed"
+            } + (if $independent_of_run != "" then {independent_of_run: $independent_of_run} else {} end)' \
+            > "$REPORT_DIR/invocation.json"
           printf '%s\n' 'Setup, manifest acquisition or reader execution has not completed.' > "$REPORT_DIR/diagnostic.log"
 
       - name: Require the provider workflow on main
@@ -68,10 +95,12 @@ jobs:
 
       - name: Build the native reader once
         id: build
+        timeout-minutes: 4
         run: GOWORK=off go -C tools build -o "$RUNNER_TEMP/ci-test-results" ./bazelci/cmd/ci-test-results
 
       - name: Read the bound proof inputs with this job's token
         id: reader
+        timeout-minutes: 5
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

@@ -24,7 +24,8 @@ The executable embeds only the unchanged public kept and race sources, not a sec
 
 This workflow reads only public GitHub inputs of this repository with its own job token, `actions: read` and `contents: read`.
 It reaches no Dispatch, broker or private network, and its permissions carry no `id-token`.
-Its report and retained inputs contain no Dispatch key or link, because a public run's artifacts are readable by anyone who can read the repository.
+A public run's artifacts are readable by anyone who can read the repository.
+The manifest author must keep Dispatch keys and links out of submitted manifests and inputs, because this tool does not scan input text for them.
 
 The merge-queue window readings (`ci-reading.py` versions 18, 23 and 25) print private Dispatch links; versions 23 and 25 also read merge-train comments from Dispatch.
 They are not run, embedded or published here, and no other reader or captured count substitutes for them.
@@ -110,7 +111,8 @@ A source has `key`, `run_id`, `attempt`, `head_sha`, `job_id`, `job_name`, and e
 - `log`: `sha256` and positive `bytes`; no `path`.
   The live reader downloads the exact job's uncompressed log.
 
-A live source verifies the completed same-repository run and its named attempt, actual head, membership of the exact job in that attempt, job name and completion, and artifact id/name/run/length/expiry.
+Artifact ids must be distinct across `sources`, and `(run_id, attempt, job_id)` log sources must be distinct across `sources`.
+A live source verifies the completed same-repository run and its named attempt, actual head, membership of the exact job in that attempt, job name and completion, and artifact id/name/run/head/length/expiry.
 Artifact creation must fall within that job's execution interval.
 GitHub's artifact listing does not supply a producing job id: the manifest declares that association, and the provider checks membership and time, rather than claiming a stronger API assertion.
 Retained run metadata omits branch names and display titles, and retained job metadata omits runner labels; those fields can contain private identifiers and are not the execution identities this report binds.
@@ -134,11 +136,11 @@ A report has:
 
 - Exactly one of `bep` or `native_command`.
 
-Each report binds its own distinct `data` reference; a repeated input is refused, so one captured run or result cannot stand in for several reports.
+Each report binds its own distinct physical source and member path; a repeated input is refused even under a second source key, so one captured run or result cannot stand in for several reports.
 
 `native_command` records the actual producer's argument array, beginning `go`, `test`, and containing `-json` and `-count=1`.
 It is never executed by this reader.
-The provider rejects cached output, missing package terminals and mixed packages.
+The provider rejects cached output, missing package terminals, mixed packages and package-level failures that carry no test-level `fail` event.
 It preserves the source configuration and command declarations; it does not infer service settings, flags, execution closure or approval from them.
 
 `binding` requires `consumer` and `population`, a description of the complete reviewed population.
@@ -214,9 +216,9 @@ Use the actual result id and output URI; the example target is not a target sele
 The shared `bep.ReadFile` parser must find a complete invocation, configured Go test, completed target and the full result id.
 For BEP reports, the declared full import path must match the target's package in the provider's known `packages/daemon`, `packages/envoy`, `packages/envoy/infra` or `tools` module layout.
 Other historical or moved module layouts need their own explicit source binding rather than a guessed `test2json -p` value.
-Aborted, missing, locally cached and remotely cached results are refused.
+Aborted, missing, locally cached and remotely cached results are refused, as are BEP statuses other than `PASSED`, `FLAKY` and `FAILED` or BEP statuses that disagree with the report's failure events.
 The log's archive path must match the producer's `testlogs/<suffix after /testlogs/ in original URI>` layout, relative to the BEP member's directory.
-When Bazel supplies an output digest, its digest and length must also match.
+When Bazel supplies an output digest or length, each supplied value must match.
 No-digest uncached results remain supported through the explicit result/URI/member association.
 
 The standard conversion is `go tool test2json -t -p <full import path>` per result.
@@ -229,16 +231,18 @@ A repeated result cannot supply independent evidence twice.
 
 ### API race model
 
-Use `profile: "race-api-976"`, no `base_sha`, `options: {}`, and head-only individual executed API reports.
+Use `profile: "race-api-976"`, no `base_sha`, `options: {}`, and head-only individual passing executed API reports (`PASSED` or `FLAKY` BEP status, package terminal `pass` and zero failed tests).
 Each report must have its own BEP binding and an exact `envoy-go-race-api` job-family name: the standalone job or a numbered `share` or `leg`, optionally inside a called-workflow prefix.
 All API results in the supplied BEP streams need individual report bindings.
-Add this top-level object, with each referenced artifact member declared and hash-bound:
+Include this top-level `race` field in the manifest, with each referenced artifact member declared and hash-bound:
 
 ```json
 {
-  "test_list": {"source": "head-list", "member": "api-list.txt"},
-  "parallel_test": "<one actual listed parallel top-level test>",
-  "pass_log": {"source": "head-bep", "member": "<that executed result's own test.log member>"}
+  "race": {
+    "test_list": {"source": "head-list", "member": "api-list.txt"},
+    "parallel_test": "<one actual listed parallel top-level test>",
+    "pass_log": {"source": "head-bep", "member": "<that executed result's own test.log member>"}
+  }
 }
 ```
 
@@ -247,7 +251,7 @@ The pinned `go_legs.TEST_NAME` filters it.
 The model calls the pinned `go_legs_groups.timings` and `deal(names, seconds, parallel, 3, 8)` and prints `sum(load.values())`.
 Every listed test needs measured timing data: the algorithm's untimed median fallback is not accepted as proof.
 Every terminal test JSON event needs its own `Elapsed`.
-The named parallel test's actual timing must equal its raw `--- PASS` log seconds.
+The named parallel test must have a parent `--- PASS` line in `pass_log`, and its `timings` seconds must equal the maximum raw `--- PASS` duration across that test and its subtests.
 The comparison is the unrounded model at most `1265.0` seconds.
 `race.json` retains names, timings, groups, loads, parallelism and the parity witness.
 An unexecuted provider route does not establish that this bound passes on any consumer head.
@@ -257,7 +261,7 @@ An unexecuted provider route does not establish that this bound passes on any co
 The workflow always attempts to upload `proof-reader-<runID>-<attempt>` with 90-day retention, including setup or reader failure.
 The retained directory contains:
 
-- `invocation.json`: provider and manifest identities, mode, incremental actual source metadata, consumed/derived hash inventory, report associations, exact invocation, reader hashes, normal reader exit code, errors and incomplete state.
+- `invocation.json`: provider and submitted manifest identities (including `expected_manifest_sha256` before blob fetch), mode, incremental actual source metadata, consumed/derived hash inventory, report associations, exact invocation, reader hashes, normal reader exit code, errors and incomplete state.
 
 - `input.json`: the exact submitted manifest bytes once acquired, even when its digest is refused.
 

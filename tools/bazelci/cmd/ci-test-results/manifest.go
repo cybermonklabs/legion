@@ -48,6 +48,21 @@ type sourceInput struct {
 	Log      *memberInput   `json:"log,omitempty"`
 }
 
+type sourcePhysicalID struct {
+	kind       string
+	artifactID int64
+	runID      int64
+	attempt    int
+	jobID      int64
+}
+
+func physicalSourceID(s sourceInput) sourcePhysicalID {
+	if s.Artifact != nil {
+		return sourcePhysicalID{kind: "artifact", artifactID: s.Artifact.ID}
+	}
+	return sourcePhysicalID{kind: "log", runID: s.RunID, attempt: s.Attempt, jobID: s.JobID}
+}
+
 type bepBinding struct {
 	Stream   inputRef     `json:"stream"`
 	Result   bep.ResultID `json:"result"`
@@ -160,6 +175,7 @@ func (m *proofManifest) validate() error {
 	}
 	refs := make(map[inputRef]bool)
 	keys := make(map[string]bool)
+	physical := make(map[sourcePhysicalID]string)
 	for _, s := range m.Sources {
 		if s.Key == "" || keys[s.Key] || s.RunID < 1 || s.Attempt < 1 || s.JobID < 1 || s.JobName == "" || !commitPattern.MatchString(s.HeadSHA) {
 			return fmt.Errorf("source %q needs unique key, run, attempt, exact head and job id/name", s.Key)
@@ -172,6 +188,11 @@ func (m *proofManifest) validate() error {
 			if a.ID < 1 || a.Name == "" || a.Bytes < 1 || !digestPattern.MatchString(a.SHA256) || len(a.Members) == 0 {
 				return fmt.Errorf("source %s needs artifact id/name, positive archive length, digest and members", s.Key)
 			}
+			pid := physicalSourceID(s)
+			if first, ok := physical[pid]; ok {
+				return fmt.Errorf("source %s repeats artifact id %d already declared by source %s", s.Key, a.ID, first)
+			}
+			physical[pid] = s.Key
 			for _, f := range a.Members {
 				r := inputRef{s.Key, f.Path}
 				if !validMember(f.Path) || f.Bytes < 0 || !digestPattern.MatchString(f.SHA256) || refs[r] {
@@ -183,6 +204,11 @@ func (m *proofManifest) validate() error {
 			if s.Log.Path != "" || s.Log.Bytes < 1 || !digestPattern.MatchString(s.Log.SHA256) {
 				return fmt.Errorf("source %s log needs positive length and digest, with no member path", s.Key)
 			}
+			pid := physicalSourceID(s)
+			if first, ok := physical[pid]; ok {
+				return fmt.Errorf("source %s repeats job log (%d/%d/%d) already declared by source %s", s.Key, s.RunID, s.Attempt, s.JobID, first)
+			}
+			physical[pid] = s.Key
 			refs[inputRef{Source: s.Key}] = true
 		}
 	}

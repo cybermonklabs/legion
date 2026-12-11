@@ -45,7 +45,8 @@ func (c *Client) DownloadJobLog(ctx context.Context, job int64, dst string, size
 	if size < 1 {
 		return fmt.Errorf("job %d: expected log length must be positive", job)
 	}
-	resp, err := c.get(ctx, fmt.Sprintf("/actions/jobs/%d/logs", job))
+	path := fmt.Sprintf("/actions/jobs/%d/logs", job)
+	resp, err := c.get(ctx, path)
 	if err != nil {
 		return err
 	}
@@ -54,8 +55,10 @@ func (c *Client) DownloadJobLog(ctx context.Context, job int64, dst string, size
 		return errors.Join(err, resp.Body.Close())
 	}
 	n, copyErr := io.Copy(f, io.LimitReader(resp.Body, size+1))
-	if n != size {
-		copyErr = errors.Join(copyErr, fmt.Errorf("job %d: expected %d log bytes, read %d", job, size, n))
+	if copyErr != nil {
+		copyErr = fmt.Errorf("GET /repos/%s%s: %w", c.repo, path, unwrapURL(copyErr))
+	} else if n != size {
+		copyErr = fmt.Errorf("job %d: expected %d log bytes, read %d", job, size, n)
 	}
 	return errors.Join(copyErr, f.Close(), resp.Body.Close())
 }

@@ -120,6 +120,18 @@ func writePrivate(name string, content []byte) error {
 	return errors.Join(err, f.Close())
 }
 
+func childEnv(extra ...string) []string {
+	base := os.Environ()
+	env := make([]string, 0, len(base)+len(extra))
+	for _, kv := range base {
+		if strings.HasPrefix(kv, "GITHUB_TOKEN=") || strings.HasPrefix(kv, "GH_TOKEN=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	return append(env, extra...)
+}
+
 // A normal reader exit is data, not a launch error: the comparator's exit 1 stays intact.
 func runPinnedReader(ctx context.Context, profile string, o readerOptions, scriptPath, outputDir string) (int, error) {
 	pin, ok := readerPins[profile]
@@ -160,6 +172,7 @@ func runPinnedReader(ctx context.Context, profile string, o readerOptions, scrip
 	if err == nil {
 		cmd := exec.CommandContext(ctx, "python3", append([]string{"-I", scriptPath}, args...)...)
 		cmd.Dir, cmd.Stdout, cmd.Stderr = outputDir, out, stderr
+		cmd.Env = childEnv()
 		err = cmd.Run()
 		var exit *exec.ExitError
 		if err == nil {

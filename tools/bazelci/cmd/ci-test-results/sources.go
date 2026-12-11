@@ -192,7 +192,7 @@ func acquireSource(ctx context.Context, client *gh.Client, s sourceInput, index 
 				}
 			}
 			actual := observed.Artifact
-			if actual == nil || actual.Name != a.Name || actual.WorkflowRun.ID != s.RunID || actual.SizeInBytes != a.Bytes || actual.Expired || (actual.WorkflowRun.HeadSHA != "" && actual.WorkflowRun.HeadSHA != s.HeadSHA) || actual.CreatedAt.Before(j.StartedAt) || actual.CreatedAt.After(j.CompletedAt) {
+			if actual == nil || actual.Name != a.Name || actual.WorkflowRun.ID != s.RunID || actual.SizeInBytes != a.Bytes || actual.Expired || actual.WorkflowRun.HeadSHA != s.HeadSHA || actual.CreatedAt.Before(j.StartedAt) || actual.CreatedAt.After(j.CompletedAt) {
 				return fmt.Errorf("artifact id/name/run/size/time does not match the producing job's attempt")
 			}
 			if err := record.save(); err != nil {
