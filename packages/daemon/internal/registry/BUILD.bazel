@@ -24,6 +24,7 @@ go_library(
 go_test(
     name = "registry_test",
     srcs = [
+        "identity_failure_test.go",
         "procstart_darwin_test.go",
         "procstart_linux_test.go",
         "procstart_test.go",

@@ -112,15 +112,17 @@ func TestAnEntryOfThePreviousReleaseIsReportedAndNeverSignalled(t *testing.T) {
 	// Not parallel: the registry home is process-wide.
 	path := legionState(t)
 	pid := runningLegion(t)
+	start, err := registry.ProcessStart(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
 	claim(t, path, registry.Entry{Team: "LEGION", PID: pid})
 	var out, stderr bytes.Buffer
 	code := stopLegion(legionConfig(t, "LEGION", 13370), &out, &stderr)
 	if code != 1 || !strings.Contains(stderr.String(), "previous release") || !strings.Contains(stderr.String(), "supervisor") || !strings.Contains(stderr.String(), "signals no process") {
 		t.Fatalf("stop = %d, %q, %q", code, out.String(), stderr.String())
 	}
-	if err := syscall.Kill(pid, 0); err != nil {
-		t.Fatalf("legacy daemon was signalled: %v", err)
-	}
+	assertProcessStaysAlive(t, pid, start)
 	started := observeRestartStart(t)
 	stderr.Reset()
 	if code := runRestart(context.Background(), "LEGION", &stderr); code != 1 || !strings.Contains(stderr.String(), "previous release") {
@@ -129,6 +131,7 @@ func TestAnEntryOfThePreviousReleaseIsReportedAndNeverSignalled(t *testing.T) {
 	if *started {
 		t.Fatal("legacy restart started a replacement")
 	}
+	assertProcessStaysAlive(t, pid, start)
 	if _, found, err := registry.Find(path, "LEGION"); err != nil || !found {
 		t.Fatalf("legacy entry found=%v err=%v", found, err)
 	}
@@ -149,13 +152,40 @@ func TestAnUnreachableCurrentControlEndpointDoesNotSignal(t *testing.T) {
 	if code != 1 || !strings.Contains(stderr.String(), socket) || !strings.Contains(stderr.String(), "connect:") || !strings.Contains(stderr.String(), "signals no process") {
 		t.Fatalf("stop = %d, %q", code, stderr.String())
 	}
-	if err := syscall.Kill(pid, 0); err != nil {
-		t.Fatalf("process was signalled: %v", err)
-	}
+	assertProcessStaysAlive(t, pid, start)
 	started := observeRestartStart(t)
 	stderr.Reset()
 	if code := runRestart(context.Background(), "LEGION", &stderr); code != 1 || !strings.Contains(stderr.String(), socket) || *started {
 		t.Fatalf("unreachable restart = %d, started=%v, %q", code, *started, stderr.String())
+	}
+	assertProcessStaysAlive(t, pid, start)
+}
+
+func assertProcessStaysAlive(t *testing.T, pid int, start string) {
+	t.Helper()
+	if testwait.Holds(testwait.Bounded(t, 200*time.Millisecond, 30*time.Second), testwait.Poll, func() bool {
+		return !registry.Alive(registry.Entry{PID: pid, ProcessStart: start})
+	}) {
+		t.Fatal("process exited")
+	}
+}
+
+func TestStopRegisteredRemovesTheEntryWhenTheProcessIsGone(t *testing.T) {
+	// Not parallel: the registry home is process-wide.
+	path := legionState(t)
+	process := exec.Command("/bin/true")
+	if err := process.Run(); err != nil {
+		t.Fatal(err)
+	}
+	dir := testtmp.Dir(t, control.SocketName)
+	entry := registry.Entry{Team: "LEGION", PID: process.Process.Pid, StateDir: dir,
+		ProcessStart: "old-start", Control: filepath.Join(dir, control.SocketName)}
+	claim(t, path, entry)
+	if gone, err := stopRegistered(context.Background(), entry); err != nil || !gone {
+		t.Fatalf("stopRegistered gone=%v: %v", gone, err)
+	}
+	if _, found, err := registry.Find(path, entry.Team); err != nil || found {
+		t.Fatalf("gone entry still present=%v: %v", found, err)
 	}
 }
 
@@ -438,7 +468,8 @@ func TestAStaleSocketOfACrashedDaemonIsReplacedOnlyUnderTheLock(t *testing.T) {
 
 func TestASecondDaemonOnOneStateDirectoryIsRefused(t *testing.T) {
 	// Not parallel: the registry home is process-wide.
-	legionState(t)
+	legions := legionState(t)
+	plantBrokenSidecars(t, legions)
 	dsn := testpg.Clone(t, "state_lock")
 	_, natsURL := testnats.StartInProcess(t)
 	dir := testtmp.Dir(t, control.SocketName)
@@ -506,12 +537,13 @@ func TestASecondDaemonOnOneStateDirectoryIsRefused(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	health := fmt.Sprintf("http://127.0.0.1:%d/healthz", port)
+	probe := &http.Client{Timeout: time.Second}
 	for {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, health, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := probe.Do(req)
 		if err == nil {
 			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
@@ -526,6 +558,14 @@ func TestASecondDaemonOnOneStateDirectoryIsRefused(t *testing.T) {
 			data, _ := os.ReadFile(log.Name())
 			t.Fatalf("first daemon did not become healthy: %v\n%s", ctx.Err(), data)
 		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	for _, args := range [][]string{{"status", "FIRST"}, {"legions", "--json"}} {
+		read := exec.CommandContext(ctx, binary, args...)
+		read.Env = append(os.Environ(), "HOME="+home)
+		output, err := read.CombinedOutput()
+		if err != nil || !strings.Contains(string(output), "FIRST") {
+			t.Fatalf("legion %v = %v, %s", args, err, output)
 		}
 	}
 	second := filepath.Join(home, "second.yaml")
@@ -552,7 +592,7 @@ func TestASecondDaemonOnOneStateDirectoryIsRefused(t *testing.T) {
 		}
 	}
 	replacement := exec.Command(binary, "start", "--config", second)
-	replacement.Env = append(os.Environ(), "HOME="+home, "LEGION_OMP_PATH="+omp, "XDG_STATE_HOME="+otherState, "LEGION_LISTEN_FD=3")
+	replacement.Env = append(os.Environ(), "HOME="+home, "LEGION_OMP_PATH="+omp, "LEGION_LISTEN_FD=3")
 	replacement.ExtraFiles = []*os.File{fd}
 	replacement.Stderr = log
 	if err := replacement.Start(); err != nil {
@@ -568,7 +608,7 @@ func TestASecondDaemonOnOneStateDirectoryIsRefused(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			resp, err := http.DefaultClient.Do(req)
+			resp, err := probe.Do(req)
 			if err == nil {
 				_ = resp.Body.Close()
 				if resp.StatusCode == http.StatusOK {
@@ -587,12 +627,47 @@ func TestASecondDaemonOnOneStateDirectoryIsRefused(t *testing.T) {
 		}
 	}
 	stop := exec.CommandContext(ctx, binary, "stop", "--config", second)
-	stop.Env = append(os.Environ(), "HOME="+home, "XDG_STATE_HOME="+otherState)
+	stop.Env = append(os.Environ(), "HOME="+home)
 	if output, err := stop.CombinedOutput(); err != nil || !strings.Contains(string(output), "stopped") {
 		t.Fatalf("legion stop = %v, %s", err, output)
 	}
 	if err := <-replacementDone; err != nil {
 		data, _ := os.ReadFile(log.Name())
 		t.Fatalf("replacement stopped: %v\n%s", err, data)
+	}
+}
+
+func plantBrokenSidecars(t *testing.T, registryPath string) {
+	t.Helper()
+	dirs := []string{t.TempDir(), t.TempDir(), t.TempDir()}
+	for i, dir := range dirs {
+		e := registry.Entry{Team: fmt.Sprintf("BROKEN%d", i), PID: -10 - i, StateDir: dir,
+			StartedAt: time.Now().UTC(), ProcessStart: "unrelated", Control: filepath.Join(dir, "legiond.sock")}
+		claim(t, registryPath, e)
+	}
+	paths := make([]string, len(dirs))
+	for i, dir := range dirs {
+		matches, err := filepath.Glob(filepath.Join(dir, ".legion-identity-*.json"))
+		if err != nil || len(matches) != 1 {
+			t.Fatalf("sidecars in %s = %v, %v", dir, matches, err)
+		}
+		paths[i] = matches[0]
+	}
+	if err := os.WriteFile(paths[0], nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(dirs[1], dirs[1]+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dirs[1] + "-old") })
+	if err := os.WriteFile(dirs[1], []byte("file"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dirs[2], 0000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dirs[2], 0700) })
+	if _, err := os.ReadFile(paths[2]); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("unreadable sidecar control: %v", err)
 	}
 }

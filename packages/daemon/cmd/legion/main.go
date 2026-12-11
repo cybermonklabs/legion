@@ -719,9 +719,14 @@ func stopLegion(configPath string, stdout, stderr io.Writer) int {
 			cfg.Project, entry.PID)
 		return 0
 	}
-	if err := stopRegistered(context.Background(), entry); err != nil {
+	gone, err := stopRegistered(context.Background(), entry)
+	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "legion stop: %s: %v\n", cfg.Project, err)
 		return 1
+	}
+	if gone {
+		fmt.Fprintf(stdout, "legion %s: not running (removed the entry of pid %d, which is gone)\n", cfg.Project, entry.PID)
+		return 0
 	}
 	fmt.Fprintf(stdout, "legion %s: stopped (pid %d)\n", cfg.Project, entry.PID)
 	return 0
@@ -1966,7 +1971,7 @@ func runRestart(ctx context.Context, team string, stderr io.Writer) int {
 		return 1
 	}
 	if registry.Alive(entry) {
-		if err := stopRegistered(ctx, entry); err != nil {
+		if _, err := stopRegistered(ctx, entry); err != nil {
 			fmt.Fprintf(stderr, "legion restart: %v\n", err)
 			return 1
 		}
@@ -1976,33 +1981,40 @@ func runRestart(ctx context.Context, team string, stderr io.Writer) int {
 	return startRestartedDaemon(ctx, entry.ConfigPath, stderr)
 }
 
-func stopRegistered(ctx context.Context, entry registry.Entry) error {
+func stopRegistered(ctx context.Context, entry registry.Entry) (bool, error) {
 	// kept for one release: registry-legacy-process-identity
 	if entry.ProcessStart == "" {
-		return fmt.Errorf("pid %d belongs to a daemon of the previous release; stop it through its supervisor; legion stop signals no process", entry.PID)
+		return false, fmt.Errorf("pid %d belongs to a daemon of the previous release; stop it through its supervisor; legion stop signals no process", entry.PID)
 	}
 	want := control.Identity{Project: entry.Team, PID: entry.PID, ProcessStart: entry.ProcessStart, StateDir: entry.StateDir, Revision: entry.Revision}
 	if err := control.Stop(ctx, entry.Control, want); err != nil {
 		if errors.Is(err, control.ErrNotAnswering) {
 			if !registry.Alive(entry) {
-				return nil
+				path, err := registryPath()
+				if err != nil {
+					return false, err
+				}
+				if err := registry.RemoveIf(path, entry); err != nil {
+					return false, err
+				}
+				return true, nil
 			}
-			return fmt.Errorf("pid %d is running and its control endpoint %s does not answer (%v); legion stop signals no process", entry.PID, entry.Control, err)
+			return false, fmt.Errorf("pid %d is running and its control endpoint %s does not answer (%v); legion stop signals no process", entry.PID, entry.Control, err)
 		}
-		return err
+		return false, err
 	}
 	deadline := time.Now().Add(stopTimeout)
 	for registry.Alive(entry) {
 		if time.Now().After(deadline) {
-			return fmt.Errorf("pid %d is still running %s after control stop", entry.PID, stopTimeout)
+			return false, fmt.Errorf("pid %d is still running %s after control stop", entry.PID, stopTimeout)
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return false, ctx.Err()
 		case <-time.After(aliveInterval):
 		}
 	}
-	return nil
+	return false, nil
 }
 
 func registryPath() (string, error) {

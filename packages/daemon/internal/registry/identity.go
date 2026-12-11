@@ -3,9 +3,7 @@ package registry
 import (
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
@@ -31,18 +29,22 @@ func readIdentity(entry *Entry) error {
 	}
 	path := identityPath(*entry)
 	data, err := os.ReadFile(path)
-	// kept for one release: registry-legacy-process-identity
-	if errors.Is(err, fs.ErrNotExist) {
+	if err != nil {
 		return nil
 	}
-	if err != nil {
-		return fmt.Errorf("read daemon identity at %s: %w", path, err)
+	var saved struct {
+		Team         *string    `json:"team"`
+		PID          *int       `json:"pid"`
+		StartedAt    *time.Time `json:"startedAt"`
+		ProcessStart string     `json:"processStart"`
+		Control      string     `json:"control"`
+		Revision     string     `json:"revision"`
 	}
-	var saved identityRecord
 	if err := json.Unmarshal(data, &saved); err != nil {
-		return fmt.Errorf("read daemon identity at %s: %w", path, err)
+		return nil
 	}
-	if saved.Team != entry.Team || saved.PID != entry.PID || !saved.StartedAt.Equal(entry.StartedAt) {
+	if saved.Team == nil || saved.PID == nil || saved.StartedAt == nil ||
+		*saved.Team != entry.Team || *saved.PID != entry.PID || !saved.StartedAt.Equal(entry.StartedAt) {
 		return nil
 	}
 	if saved.ProcessStart == "" || saved.Control == "" {
@@ -53,6 +55,10 @@ func readIdentity(entry *Entry) error {
 }
 
 func writeIdentity(entry Entry) error {
+	return writeIdentityWithSync(entry, (*os.File).Sync)
+}
+
+func writeIdentityWithSync(entry Entry, syncFile func(*os.File) error) error {
 	if !filepath.IsAbs(entry.StateDir) || entry.ProcessStart == "" || entry.Control == "" {
 		return fmt.Errorf("daemon identity requires an absolute state directory, process start and control socket")
 	}
@@ -70,6 +76,10 @@ func writeIdentity(entry Entry) error {
 	if _, err := temp.Write(data); err != nil {
 		_ = temp.Close()
 		return fmt.Errorf("write daemon identity at %s: %w", path, err)
+	}
+	if err := syncFile(temp); err != nil {
+		_ = temp.Close()
+		return fmt.Errorf("sync daemon identity at %s: %w", path, err)
 	}
 	if err := temp.Close(); err != nil {
 		return fmt.Errorf("write daemon identity at %s: %w", path, err)
