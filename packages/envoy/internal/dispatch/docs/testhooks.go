@@ -432,7 +432,7 @@ func AppendNestedLinkForTest(ctx context.Context, database *store.Store, artifac
 }
 
 // DocumentReadWeightForTest is the cache weight of markdown parsed as a document read. The
-// memory-process test uses it to choose enough distinct documents to cross documentReadBudget
+// memory-process test uses it to choose enough distinct documents to cross ColdReadBudgetDefault
 // without duplicating the cache's accounting.
 func DocumentReadWeightForTest(markdown string) (int64, error) {
 	tree, err := pmdoc.Parse(markdown)
