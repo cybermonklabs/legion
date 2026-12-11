@@ -608,3 +608,75 @@ func TestMergeBotGroupCheckNewestApplicablePrefixSurvivesUnrelatedNewerGroups(t 
 		})
 	}
 }
+
+type missingIntentReads struct {
+	mergebot.TreeCheckReads
+	started, release chan struct{}
+	first            bool
+}
+
+func (g *missingIntentReads) IntentRuns(ctx context.Context, repo, sha, intent string) ([]mergebot.StagingRun, error) {
+	if !g.first {
+		g.first = true
+		close(g.started)
+		<-g.release
+		return nil, nil
+	}
+	return g.TreeCheckReads.IntentRuns(ctx, repo, sha, intent)
+}
+
+type pausedCISendClaim struct {
+	mergebot.TreeCheckStore
+	claimed, release chan struct{}
+	once             sync.Once
+}
+
+func (s *pausedCISendClaim) AdvanceTreeCheck(ctx context.Context, repo string, id uuid.UUID, from mergebot.TreeCheckState, to mergebot.TreeCheck) (bool, error) {
+	changed, err := s.TreeCheckStore.AdvanceTreeCheck(ctx, repo, id, from, to)
+	if err == nil && changed && from == mergebot.TreeCIIntended && to.State == mergebot.TreeCISending {
+		s.once.Do(func() { close(s.claimed); <-s.release })
+	}
+	return changed, err
+}
+
+func TestMergeBotGroupCheckOverlappingPassesResendOnlyOnce(t *testing.T) {
+	t.Run("control_sequential_resends_are_bounded", TestMergeBotGroupCheckSendsAgainOnlyAfterTheGraceAndAtMostThrice)
+	for _, state := range []mergebot.TreeCheckState{mergebot.TreeCISending, mergebot.TreeCIDispatched} {
+		t.Run(string(state), func(t *testing.T) {
+			h := newTreeHarness(t)
+			h.w.visible = false
+			h.group(treeQueue())
+			h.step()
+			h.exec(`update merge_bot_tree_checks set state=$1,sending_at=clock_timestamp()-interval '6 minutes' where kind='merge_group'`, state)
+			barrier := &missingIntentReads{TreeCheckReads: h.gh, started: make(chan struct{}), release: make(chan struct{})}
+			stale := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: barrier, Writes: h.w}
+			staleDone := make(chan struct{})
+			go func() { defer close(staleDone); stale.TreeStepForTest(t.Context(), treeRepo) }()
+			<-barrier.started
+			var freshDone chan struct{}
+			var claim *pausedCISendClaim
+			if state == mergebot.TreeCISending {
+				claim = &pausedCISendClaim{TreeCheckStore: h.st, claimed: make(chan struct{}), release: make(chan struct{})}
+				h.bot.TreeChecks = claim
+				freshDone = make(chan struct{})
+				go func() { defer close(freshDone); h.step() }()
+				<-claim.claimed
+			} else {
+				h.step()
+			}
+			before := h.row()
+			close(barrier.release)
+			<-staleDone
+			if claim != nil {
+				close(claim.release)
+				<-freshDone
+			}
+			if before.CISends != 2 {
+				t.Fatalf("control did not claim generation 2: %+v", before)
+			}
+			if after := h.row(); after.CISends != 2 || len(h.w.dispatches) != 2 {
+				t.Fatalf("overlapping resend advanced one observed generation twice: sends=%d dispatches=%d row=%+v", after.CISends, len(h.w.dispatches), after)
+			}
+		})
+	}
+}
