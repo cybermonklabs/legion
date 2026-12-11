@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -46,9 +45,8 @@ func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, fo
 	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
-	sessionID := strings.TrimSpace(r.PathValue("session_id"))
-	if sessionID == "" {
-		writeError(w, r, apicode.FollowerInput, "follower session id is required")
+	sessionID, ok := followerPathSession(w, r)
+	if !ok {
 		return
 	}
 	actor, ok := s.followerActor(w, r, sessionID)
