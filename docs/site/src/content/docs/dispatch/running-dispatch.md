@@ -925,6 +925,68 @@ not as each one starts: a rollout announces once its last old server has stopped
 servers on the version already announced announces nothing, and rolling back announces the
 earlier version again.
 
+## Accepted Sends that no session confirms
+
+A session that accepts a person's Send or Aside reserves it as that session's user turn, but the acceptance does not prove that the host wrote the message to its transcript.
+A plugin that accepts with `?write_receipt=required` leaves the attempt `write_receipt=pending`, with a deadline stored on the attempt's row, and later confirms the write through the `written` route.
+An acceptance without it, as an older plugin makes, records no receipt and no deadline, and Dispatch never expires it.
+The [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) describes the three routes, `POST /api/v1/messages/{id}/deliveries/{attempt}/accept`, `…/recover` and `…/written`, and each refusal they answer.
+
+### When Dispatch checks
+
+The first check of an accepted Send is due [`ENVOY_SESSION_GONE_HORIZON`](/legion/dispatch/reference/configuration/#envoy_session_gone_horizon) after its acceptance, one hour by default.
+At each check, Dispatch asks the Envoy listener at `ENVOY_URL` for the session's record, and waits at most 10 seconds for the answer.
+It expires the Send only when the listener answers that the session is gone, or that it holds no record of the session.
+A live or unresponsive session keeps its Send pending however long its model step runs.
+A lookup that fails or times out is no answer, never a gone session.
+After any answer but gone, the next check is due `max(100ms, min(1m, ENVOY_SESSION_GONE_HORIZON / 10))` later, which is one minute at the default horizon; a pass that fails is tried again after the same wait.
+Two passes start at least 100 milliseconds apart.
+The listener reads a session gone one `ENVOY_SESSION_GONE_HORIZON` after its last registration, and Dispatch expires the Send at its first check after that.
+These are the times the checks are due, not a bound on when Dispatch expires a Send: while the listener or the database does not answer, the Send stays pending.
+
+### What the person sees
+
+When the session is gone, Dispatch marks the attempt `failed`, with `write_receipt=unconfirmed` and `write_receipt_expired_at`, the time Dispatch recorded the expiry.
+This is Dispatch's own outcome, not a refusal by the session.
+The person reads that the message was not delivered and may still arrive if the session resumes.
+They can send it again, and a resumed session can still take the original.
+Later evidence from the session replaces the expiry:
+
+- A written receipt moves the attempt to `sent` and clears `write_receipt_expired_at`.
+
+- A failure the host reports replaces the expiry with that failure, and a reply the session stores marks the attempt `sent`; each clears `write_receipt_expired_at`.
+
+- A stored reply always wins: Dispatch never expires an attempt that holds one, and a receipt only records the write beside it.
+
+- A Stop that withdraws the Send ends its deadline.
+  A receipt that comes after the Stop records the write and leaves the withdrawal, the attempt's state and `write_receipt_expired_at` as they are.
+
+Read an expiry from `write_receipt_expired_at`, never from the attempt's error text, which is only what the person reads.
+
+### With more than one server
+
+- The deadline is stored on the attempt's row, so it outlives the server that set it.
+  Each server runs a pass as it starts, which takes up the deadlines of a server that stopped or died.
+
+- After that pass, each server's worker waits for the earliest stored deadline, or for the Postgres notification of an event that any server commits, such as a new acceptance, whichever comes first.
+
+- Every server runs the worker, and none takes a lease for it: the attempt's row lock decides which server expires a Send, and only one does.
+
+- The worker runs apart from delivery maintenance and the sends that maintenance makes to the listener, so a slow maintenance pass does not delay a check.
+
+- A pass takes at most 100 due Sends, earliest deadline first.
+  A Send that already has a reply, a host failure, a Stop or a written receipt causes no lookup and takes none of those places, even when an older server stored that outcome and left the deadline behind.
+
+### Trying it on a test stack
+
+For an isolated probe, give Dispatch and every Envoy listener of the probe the same `ENVOY_SESSION_LIVE_WINDOW` and `ENVOY_SESSION_GONE_HORIZON`, such as `10s` and `30s`, and give each listener `ENVOY_SESSION_REAP_INTERVAL=1s`.
+The first check is then due 30 seconds after acceptance, and each later check 3 seconds after the one before.
+These values are for a probe and change no default, which stays five minutes, one hour and one minute.
+
+The end-to-end proof [`scripts/e2e/docs/envoy-session-recovery.md`](https://github.com/cybermonklabs/legion/blob/main/scripts/e2e/docs/envoy-session-recovery.md) runs with these values against a served stack and real Claude Code, Oh My Pi and Codex processes.
+Its `accept-never`, `before-bound` and `after-bound` cases end a host while its accept of a Send is held, let Dispatch commit the accept, and then require, in turn, the expiry when the host never resumes, delivery with no expiry when it resumes before the deadline, and a written receipt that replaces the expiry when it resumes after it.
+Its `codex-recovery` selection kills a Codex session process that holds an accepted Send, and requires Dispatch to store the resumed process's refusal once: of a slash command after Dispatch expired the Send, and of a plain Send whose admission hook the resumed process does not trust.
+
 ## Migrations
 
 Dispatch applies its database migrations every time it starts, before it serves anything.
