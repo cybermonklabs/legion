@@ -196,3 +196,58 @@ func TestExecutedEnvelopeKeepsPreparedArgumentsAndToast(t *testing.T) {
 		t.Fatal("an invalid pgtype.Text was not encoded as SQL NULL")
 	}
 }
+
+func TestPreparedEnvelopeWarmupsRestoreWritesAndAllowReadOnlySnapshots(t *testing.T) {
+	dsn := os.Getenv("BROKER_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("BROKER_TEST_DATABASE_URL must name a PostgreSQL 18 server")
+	}
+	ctx := t.Context()
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.WithoutCancel(ctx))
+	var version int
+	if err := conn.QueryRow(ctx, `select current_setting('server_version_num')::int`).Scan(&version); err != nil || version/10000 != 18 {
+		t.Fatalf("PostgreSQL 18 required: version=%d err=%v", version, err)
+	}
+	t.Run("conditional_update_sixth_execution", func(t *testing.T) {
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(context.WithoutCancel(ctx))
+		schema := pgx.Identifier{fmt.Sprintf("envelope_%d", preparedPlans.Add(1))}.Sanitize()
+		if _, err := tx.Exec(ctx, `create schema `+schema+`; set local search_path=`+schema+`; create table live_grant(id int primary key, revoked bool not null); insert into live_grant values(1,false)`); err != nil {
+			t.Fatal(err)
+		}
+		e := ExplainEnvelopeIn(t, ctx, tx, Statement{
+			SQL:  `update live_grant set revoked=true where id=$1 and not revoked returning id`,
+			Args: []any{1},
+		}, "auto", "text", 5)
+		if rows := Nodes(t, e.Plan)[0].Rows; rows != 1 {
+			t.Fatalf("sixth prepared execution returned %.0f rows, want the original live row; envelope=%s", rows, e.Raw)
+		}
+		var revoked bool
+		if err := tx.QueryRow(ctx, `select revoked from live_grant where id=1`).Scan(&revoked); err != nil || !revoked {
+			t.Fatalf("measured UPDATE did not execute: revoked=%v err=%v", revoked, err)
+		}
+		t.Logf("sixth prepared UPDATE matched one row: envelope=%s", e.Raw)
+	})
+	t.Run("read_only_repeatable_read", func(t *testing.T) {
+		tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(context.WithoutCancel(ctx))
+		e := ExplainEnvelopeIn(t, ctx, tx, Statement{SQL: `select $1::text`, Args: []any{"snapshot"}}, "auto", "text", 5)
+		if rows := Nodes(t, e.Plan)[0].Rows; rows != 1 {
+			t.Fatalf("read-only sixth execution returned %.0f rows, want one; envelope=%s", rows, e.Raw)
+		}
+		var isolation, access string
+		if err := tx.QueryRow(ctx, `select current_setting('transaction_isolation'),current_setting('transaction_read_only')`).Scan(&isolation, &access); err != nil || isolation != "repeatable read" || access != "on" {
+			t.Fatalf("snapshot changed: isolation=%q read_only=%q err=%v", isolation, access, err)
+		}
+	})
+}

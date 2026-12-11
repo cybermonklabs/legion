@@ -803,6 +803,38 @@ func membershipRecordInsert(t *testing.T, r *membershipRig) {
 	if !slices.Equal(columns, want) {
 		t.Fatalf("membership anchor columns=%v; want payload-free identity, intervals and maintenance metadata %v", columns, want)
 	}
+	// pg_trigger.tgtype bits: ROW=1, BEFORE=2, INSERT=4, DELETE=8, UPDATE=16.
+	// Records are immutable: their maintenance trigger has no UPDATE event,
+	// and the existing BEFORE ROW guard must still refuse UPDATE and DELETE.
+	const (
+		afterRowInsertDelete       = 1 | 4 | 8
+		afterRowInsertUpdateDelete = afterRowInsertDelete | 16
+		beforeRowUpdateDelete      = 1 | 2 | 8 | 16
+	)
+	for _, trigger := range []struct {
+		table, name, function string
+		kind                  int16
+	}{
+		{"credential_requests", "pending_membership_record", "pending_membership_track_record()", afterRowInsertDelete},
+		{"requests", "pending_membership_request", "pending_membership_track_reference()", afterRowInsertUpdateDelete},
+		{"credential_request_events", "pending_membership_event", "pending_membership_track_reference()", afterRowInsertUpdateDelete},
+		{"credential_request_dismissals", "pending_membership_dismissal", "pending_membership_track_reference()", afterRowInsertUpdateDelete},
+		{"credential_requests", "credential_requests_no_update", "credential_requests_refuse_update()", beforeRowUpdateDelete},
+	} {
+		var enabled string
+		var kind int16
+		var function bool
+		if err := r.st.Pool.QueryRow(t.Context(), `select t.tgenabled::text, t.tgtype, t.tgfoid=$3::regprocedure
+			from pg_trigger t where t.tgrelid=$1::regclass and t.tgname=$2 and not t.tgisinternal`,
+			trigger.table, trigger.name, trigger.function).Scan(&enabled, &kind, &function); err != nil {
+			t.Fatalf("read trigger %s on %s: %v", trigger.name, trigger.table, err)
+		}
+		if (enabled != "O" && enabled != "A") || kind != trigger.kind || !function {
+			t.Fatalf("trigger %s on %s: enabled=%q tgtype=%d expected function=%t; want enabled, tgtype=%d and %s",
+				trigger.name, trigger.table, enabled, kind, function, trigger.kind, trigger.function)
+		}
+		t.Logf("catalog trigger %s on %s: enabled=%s tgtype=%d function=%s", trigger.name, trigger.table, enabled, kind, trigger.function)
+	}
 }
 
 func membershipRequestInsertStateDeadlineHold(t *testing.T, r *membershipRig) {

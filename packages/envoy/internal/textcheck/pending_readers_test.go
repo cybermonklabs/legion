@@ -1,9 +1,9 @@
 package textcheck
 
-//ci:reads **/*.go !**/node_modules/** !**/vendor/** !**/dist/** scanPendingSources reads Go references and parses request writers, including tests and support (TestEveryPendingReaderHasItsTraversalOrCompleteContractTest, TestEveryRequestStateWriterHasItsHeldReadWakeBehavior)
+//ci:reads **/*.go !**/node_modules/** !**/vendor/** !**/dist/** scanPendingSources reads Go references and parses request writers, including tests and support (TestEveryPendingReaderHasItsTraversalOrCompleteContractTest, TestEveryRequestStateWriterHasItsHeldReadWakeBehavior, TestEveryMembershipSourceWriterHasItsDerivationRow)
 //ci:reads **/*.ts !**/node_modules/** !**/vendor/** !**/dist/** scanPendingSources reads direct and indirect complete-list consumers, test fixtures included (TestEveryPendingReaderHasItsTraversalOrCompleteContractTest)
 //ci:reads **/*.tsx !**/node_modules/** !**/vendor/** !**/dist/** scanPendingSources reads JSX consumers and pendingBehaviorExists reads named JSX tests (TestEveryPendingReaderHasItsTraversalOrCompleteContractTest)
-//ci:reads **/*.sh !**/node_modules/** !**/vendor/** !**/dist/** scanPendingSources reads shell callers and pendingBehaviorExists reads named shell cases (TestEveryPendingReaderHasItsTraversalOrCompleteContractTest)
+//ci:reads **/*.sh !**/node_modules/** !**/vendor/** !**/dist/** scanPendingSources reads shell callers and maintenance SQL; pendingBehaviorExists reads named shell cases (TestEveryPendingReaderHasItsTraversalOrCompleteContractTest, TestEveryMembershipSourceWriterHasItsDerivationRow)
 //ci:reads **/*.md !**/node_modules/** !**/vendor/** !**/dist/** scanPendingSources reads documented callers, including historical documents (TestEveryPendingReaderHasItsTraversalOrCompleteContractTest)
 //ci:reads **/*.json !**/node_modules/** !**/vendor/** !**/dist/** scanPendingSources reads contract schemas and fixtures (TestEveryPendingReaderHasItsTraversalOrCompleteContractTest)
 //ci:reads **/*.jsonl !**/node_modules/** !**/vendor/** !**/dist/** scanPendingSources reads recorded text answers (TestEveryPendingReaderHasItsTraversalOrCompleteContractTest)
@@ -11,7 +11,7 @@ package textcheck
 //ci:reads **/*.yml !**/node_modules/** !**/vendor/** !**/dist/** scanPendingSources reads configuration (TestEveryPendingReaderHasItsTraversalOrCompleteContractTest)
 //ci:reads **/*.txt !**/node_modules/** !**/vendor/** !**/dist/** scanPendingSources reads adoption and route fixtures (TestEveryPendingReaderHasItsTraversalOrCompleteContractTest)
 //ci:reads **/*.har !**/node_modules/** !**/vendor/** !**/dist/** scanPendingSources reads every recorded browser answer (TestEveryPendingReaderHasItsTraversalOrCompleteContractTest)
-//ci:reads **/*.sql !**/node_modules/** !**/vendor/** !**/dist/** scanPendingSources reads migration references and request writes (TestEveryPendingReaderHasItsTraversalOrCompleteContractTest, TestEveryRequestStateWriterHasItsHeldReadWakeBehavior)
+//ci:reads **/*.sql !**/node_modules/** !**/vendor/** !**/dist/** scanPendingSources reads migration references and request writes (TestEveryPendingReaderHasItsTraversalOrCompleteContractTest, TestEveryRequestStateWriterHasItsHeldReadWakeBehavior, TestEveryMembershipSourceWriterHasItsDerivationRow)
 
 import (
 	"fmt"
@@ -366,9 +366,132 @@ func pendingWriterTests(cases ...string) []namedTest {
 	return append(tests, goTest("packages/envoy/cmd/cipherd", "TestCipherdHeldReadProcess"))
 }
 
+// Membership entries count individual statements within each declaration, so a
+// second write of the same kind cannot hide behind an already classified site.
+var pendingMembershipWriterContracts = []callerRow{
+	{
+		files: []string{"packages/envoy/internal/cipher/requests/machine_state.go::(*Machine).createPending::insert credential_requests #1"},
+		tests: pendingMembershipWriterTests("record_insert", "old_writer", "rollback", "secret_record_without_request"),
+		why:   "source writer: Create inserts the immutable signed secret record before its request in the same transaction; an older writer's record alone has no request-derived membership",
+	},
+	{
+		files: []string{"packages/envoy/internal/cipher/requests/machine_state.go::(*Machine).insertRequest::insert requests #1"},
+		tests: pendingMembershipWriterTests("request_insert_state_deadline_hold", "exact_judge_boundary", "exact_deadline_boundary", "immediately_decided_no_record", "old_writer", "rollback"),
+		why:   "source writer: inserts initial state, deadline, judge hold and optional record link; requests decided immediately have no record or membership anchor",
+	},
+	{
+		files: []string{
+			"packages/envoy/internal/cipher/requests/machine_state.go::(*Machine).applyDecisionAttempt::update requests #1",
+			"packages/envoy/internal/cipher/requests/machine_state.go::(*Machine).applyDecisionAttempt::insert credential_request_events #1",
+		},
+		tests: pendingMembershipWriterTests("apply_decision_grant", "apply_decision_deny", "requests_then_terminal_event_same_record", "rollback"),
+		why:   "source writers: person/judge decisions change the request and append its terminal event together; secret membership follows the request, not that event",
+	},
+	{
+		files: []string{"packages/envoy/internal/cipher/requests/machine_state.go::(*Machine).Dismiss::insert credential_request_dismissals #1"},
+		tests: pendingMembershipWriterTests("dismissal", "dismiss_keeps_stored_pending", "rollback"),
+		why:   "source writer: first dismissal removes expired membership for all approvers without ending an unswept stored-pending request or login; repeated dismissals write nothing",
+	},
+	{
+		files: []string{"packages/envoy/internal/cipher/requests/machine_state.go::(*Machine).LogJudged::update requests #1"},
+		tests: pendingMembershipWriterTests("log_judged_handover", "exact_judge_boundary"),
+		why:   "source writer: clears judge_until on hand-over; membership becomes visible at that write or at the exact half-open clock boundary",
+	},
+	{
+		files: []string{"packages/envoy/internal/cipher/machine/machine.go::(*Service).LoginDevice::insert credential_requests #1"},
+		tests: pendingMembershipWriterTests("record_insert", "login_device_no_requests_row", "old_writer", "rollback"),
+		why:   "source writer: machine login inserts an immutable launcher record and no requests row; its membership follows its deadline and terminal events",
+	},
+	{
+		files: []string{"packages/envoy/internal/cipher/machine/machine.go::(*Service).ApplyDecision::insert credential_request_events #1"},
+		tests: pendingMembershipWriterTests("machine_terminal_event", "rollback"),
+		why:   "source writer: a machine-login approval or denial appends the terminal event in the decision transaction",
+	},
+	{
+		files: []string{"packages/envoy/internal/cipher/machine/machine.go::(*Service).ExpirePending::insert credential_request_events #1"},
+		tests: pendingMembershipWriterTests("expire_pending", "end_pending_requests_idempotent_event", "exact_deadline_boundary"),
+		why:   "source writer: set-oriented machine-login expiry appends terminal events; repeated ON CONFLICT DO NOTHING inserts must not maintain an anchor again",
+	},
+	{
+		files: []string{
+			"packages/envoy/internal/cipher/store/pending_requests.go::const endPendingRequests::update requests #1",
+			"packages/envoy/internal/cipher/store/pending_requests.go::const endPendingRequests::insert credential_request_events #1",
+		},
+		tests: pendingMembershipWriterTests("end_pending_requests_idempotent_event", "cancel_before_deadline", "cancel_at_or_after_deadline", "cancel_null_deadline", "deny_undecidable", "broker_moved_end", "enrollment_end", "expire_pending", "rollback"),
+		why:   "source writers: shared cancellation, expiry, sign-in-off, broker-moved and enrollment-end statement changes pending requests and appends their events atomically; deadline and null-deadline rules and zero-row idempotence remain",
+	},
+	{
+		files: []string{"packages/envoy/internal/cipher/enroll/enroll.go::moveHeld::update requests #1"},
+		tests: pendingMembershipWriterTests("adopt_move_held_keys_unchanged", "backfill_dismiss_expire_adopt"),
+		why:   "source writer: adoption moves enrollment/session ownership while preserving the record id, approver and creation key and all membership families",
+	},
+	{
+		files: []string{
+			"packages/envoy/internal/cipher/store/migrations/0026_drop_vm_enrollment_kind.up.sql::SQL::update requests #1",
+			"packages/envoy/internal/cipher/store/migrations/0026_drop_vm_enrollment_kind.up.sql::SQL::insert credential_request_events #1",
+		},
+		tests: pendingMembershipWriterTests("migration_0026_0033_and_maintenance_sql"),
+		why:   "historical migration writers: retire vm enrollments by cancelling their pending requests and recording their terminal events in the migrating login's transaction",
+	},
+	{
+		files: []string{
+			"packages/envoy/internal/cipher/store/migrations/0033_credential_request_dismissals.up.sql::SQL::insert credential_request_dismissals #1",
+			"packages/envoy/internal/cipher/store/migrations/0033_credential_request_dismissals.up.sql::SQL::insert credential_request_dismissals #2",
+		},
+		tests: pendingMembershipWriterTests("migration_0026_0033_and_maintenance_sql"),
+		why:   "historical migration writers: first backfill dismisses expired/late-cancelled secret requests; second dismisses expired machine-login events; both leave unswept pending rows listed",
+	},
+	{
+		files: []string{
+			"packages/envoy/scripts/judge-check.sh::SQL::insert credential_request_events #1",
+			"packages/envoy/scripts/judge-check.sh::SQL::update requests #1",
+			"packages/envoy/scripts/judge-check.sh::SQL::update requests #2",
+		},
+		tests: pendingMembershipWriterTests("migration_0026_0033_and_maintenance_sql"),
+		why:   "maintenance/test SQL: forge_judged_approval inserts an approved event and grants its request in one disposable-stack transaction; the later control rewrites decided_by without changing membership",
+	},
+	{
+		files: []string{
+			"packages/envoy/internal/cipher/store/storetest/pending.go::ClonePendingRecords::insert credential_requests #1",
+			"packages/envoy/internal/cipher/store/storetest/pending.go::ClonePendingRecords::insert requests #1",
+			"packages/envoy/internal/cipher/store/storetest/storetest.go::insertApprovedCopy::insert credential_requests #1",
+			"packages/envoy/internal/cipher/store/storetest/storetest.go::insertApprovedCopy::insert credential_request_events #1",
+		},
+		tests: pendingMembershipWriterTests("direct_fixture_write"),
+		why:   "test-support writers in non-test Go: ClonePendingRecords inserts signed-corpus records and linked requests; insertApprovedCopy inserts chain-tamper copies and approved events, all through the installed maintenance triggers",
+	},
+	{
+		files: []string{
+			"packages/envoy/internal/cipher/store/storetest/bulk_history.sql::SQL::insert credential_requests #1",
+			"packages/envoy/internal/cipher/store/storetest/bulk_history.sql::SQL::insert requests #1",
+		},
+		why: "test-only bulk-history fixture: inserts one million expired historical credential records and fresh already-granted linked requests for the shared query-plan/process corpus; does not transition an existing request",
+	},
+	{
+		files: []string{
+			"packages/envoy/scripts/pending-cap-check.sh::SQL::update credential_requests #1",
+			"packages/envoy/scripts/pending-cap-check.sh::SQL::update credential_requests #2",
+			"packages/envoy/scripts/pending-cap-check.sh::SQL::update requests #1",
+		},
+		why: "test-only cap-driver fixture SQL: the first credential update ties created_at and the second moves seed records to another approver, both with triggers bypassed in local transactions; the request update only advances fixture deadlines so the real sweeper performs expiry",
+	},
+	{
+		files: []string{"packages/envoy/internal/cipher/enroll/enrolltest/enrolltest.go::InsertLiveGrant::insert requests #1"},
+		why:   "test-only non-membership fixture: inserts an already-granted request with no record_id to seed a live grant for identity replay; no credential record or membership anchor can be derived",
+	},
+}
+
+func pendingMembershipWriterTests(cases ...string) []namedTest {
+	tests := make([]namedTest, 0, len(cases))
+	for _, name := range cases {
+		tests = append(tests, goTest("packages/envoy/internal/cipher/requests", "TestPendingMembershipMatchesAuthoritativeListsAcrossWritersAndClockBoundaries/"+name))
+	}
+	return tests
+}
+
 type pendingSourceScan struct {
-	readers, writers map[string][]int
-	files            int
+	readers, writers, membershipWriters map[string][]int
+	files                               int
 }
 
 var repositoryPendingSources = sync.OnceValues(func() (pendingSourceScan, error) { return scanPendingSources(repository) })
@@ -402,6 +525,22 @@ func TestEveryRequestStateWriterHasItsHeldReadWakeBehavior(t *testing.T) {
 	t.Logf("scanned %d source/doc/fixture/recording files; discovered %d request state/hold/ownership writer sites", scan.files, len(scan.writers))
 	index := newTestIndex(t)
 	for _, problem := range pendingInventoryProblems("request writer", scan.writers, pendingWriterContracts, func(test namedTest) bool { return pendingBehaviorExists(index, test) }) {
+		t.Error(problem)
+	}
+}
+
+func TestEveryMembershipSourceWriterHasItsDerivationRow(t *testing.T) {
+	t.Parallel()
+	if t.Run("inventory_controls", testPendingMembershipWriterInventoryControls) {
+		t.Log("inventory controls passed: unlisted INSERT/UPDATE/DELETE on each membership source, schema-qualified Go/SQL writes and repeated sites rejected; deleted named M1 subcase rejected")
+	}
+	scan, err := repositoryPendingSources()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("scanned %d source/doc/fixture/recording files; discovered %d membership source writer sites", scan.files, len(scan.membershipWriters))
+	index := newTestIndex(t)
+	for _, problem := range pendingInventoryProblems("membership source writer", scan.membershipWriters, pendingMembershipWriterContracts, func(test namedTest) bool { return pendingBehaviorExists(index, test) }) {
 		t.Error(problem)
 	}
 }
@@ -470,7 +609,7 @@ func pendingBehaviorExists(index *testIndex, test namedTest) bool {
 }
 
 var pendingReference = regexp.MustCompile("Pending(?:Page|Probe)?ForApprover|PendingResponse|Client\\.Pending\\b|credentialPending|getCredentialPending|useCredentialRequests|setPendingCredentialRequests|FakePendingRequest|/v1/pending\\b|/credential-requests(?:[^A-Za-z0-9_/-]|$)|[\"'`]credential-requests[\"'`]\\s*\\]")
-var pendingSQLWrite = regexp.MustCompile(`(?i)\b(update\s+requests\b|insert\s+into\s+requests\b|delete\s+from\s+requests\b)`)
+var pendingSQLWrite = regexp.MustCompile(`(?i)\b(update\s+|insert\s+into\s+|delete\s+from\s+)(?:only\s+)?(?:(?:"[^"]+"|[a-z_][a-z0-9_$]*)\s*\.\s*)?"?(credential_requests|requests|credential_request_events|credential_request_dismissals)\b"?`)
 var pendingEnrollmentWrite = regexp.MustCompile(`(?is)\bupdate\s+enrollments\s+set\s+([^;]*?)(?:\bwhere\b|\breturning\b|$)`)
 var pendingOwnerAssignment = regexp.MustCompile(`(?i)\b(owner|operator|subject|kind)\s*=`)
 
@@ -480,7 +619,7 @@ var pendingOwnerAssignment = regexp.MustCompile(`(?i)\b(owner|operator|subject|k
 // pages are regenerated from the inventoried schemas and broker sources; their
 // presence on one developer's machine must not change repository membership.
 func scanPendingSources(root string) (pendingSourceScan, error) {
-	scan := pendingSourceScan{readers: map[string][]int{}, writers: map[string][]int{}}
+	scan := pendingSourceScan{readers: map[string][]int{}, writers: map[string][]int{}, membershipWriters: map[string][]int{}}
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -515,7 +654,7 @@ func scanPendingSources(root string) (pendingSourceScan, error) {
 			scan.readers[rel] = append(scan.readers[rel], line)
 			previous = match[0]
 		}
-		if ext == ".sql" {
+		if ext == ".sql" || ext == ".sh" {
 			scan.pendingSQL(rel, "SQL", text, 1)
 		}
 		if ext != ".go" {
@@ -523,7 +662,7 @@ func scanPendingSources(root string) (pendingSourceScan, error) {
 		}
 		// Go AST catches two-argument Client.Pending calls even when the file
 		// writes no route/type name (and takes an arbitrary receiver/import name).
-		if !strings.Contains(text, "Pending") && !strings.Contains(text, "requests") && !strings.Contains(text, "enrollments") && !strings.Contains(text, "moveHeld") && !strings.Contains(text, "endEnrollment") && !strings.Contains(text, "endLapsed") && !strings.Contains(text, "endSignedForAnotherBroker") {
+		if !strings.Contains(text, "Pending") && !strings.Contains(text, "requests") && !strings.Contains(text, "enrollments") && !strings.Contains(text, "moveHeld") && !strings.Contains(text, "endEnrollment") && !strings.Contains(text, "endLapsed") && !strings.Contains(text, "endSignedForAnotherBroker") && !pendingSQLWrite.MatchString(text) {
 			return nil
 		}
 		set := token.NewFileSet()
@@ -577,14 +716,30 @@ func scanPendingSources(root string) (pendingSourceScan, error) {
 			matches[key] = slices.Compact(lines)
 		}
 	}
+	// Unlike the held-wake inventory, membership accounts for every statement,
+	// including repeated writes in one declaration or maintenance SQL file.
+	sites := scan.membershipWriters
+	scan.membershipWriters = map[string][]int{}
+	for key, lines := range sites {
+		for i, line := range lines {
+			scan.membershipWriters[fmt.Sprintf("%s #%d", key, i+1)] = []int{line}
+		}
+	}
 	return scan, err
 }
 
 func (scan *pendingSourceScan) pendingSQL(file, decl, sql string, line int) {
-	for _, match := range pendingSQLWrite.FindAllString(sql, -1) {
-		kind := strings.ToLower(strings.Fields(match)[0]) + " requests"
-		key := file + "::" + decl + "::" + kind
-		scan.writers[key] = append(scan.writers[key], line)
+	for _, match := range pendingSQLWrite.FindAllStringSubmatchIndex(sql, -1) {
+		verb := strings.ToLower(strings.Fields(sql[match[2]:match[3]])[0])
+		table := strings.ToLower(sql[match[4]:match[5]])
+		key := file + "::" + decl + "::" + verb + " " + table
+		at := line + strings.Count(sql[:match[0]], "\n")
+		scan.membershipWriters[key] = append(scan.membershipWriters[key], at)
+		// The held-wake inventory covers Go and SQL files; shell SQL is
+		// additionally inventoried here for membership maintenance coverage.
+		if table == "requests" && !strings.HasSuffix(file, ".sh") {
+			scan.writers[key] = append(scan.writers[key], line)
+		}
 	}
 	for _, match := range pendingEnrollmentWrite.FindAllStringSubmatch(sql, -1) {
 		if pendingOwnerAssignment.MatchString(match[1]) {
@@ -716,6 +871,95 @@ func testPendingWriterInventoryControls(t *testing.T) {
 			t.Fatal("deleted writer subcase still satisfied the inventory")
 		}
 		t.Log("missing named behavior test TestWakes/cancel rejected after deleting its literal case")
+	})
+}
+
+func testPendingMembershipWriterInventoryControls(t *testing.T) {
+	t.Helper()
+	for _, table := range []string{"credential_requests", "requests", "credential_request_events", "credential_request_dismissals"} {
+		for _, write := range []struct{ verb, prefix, suffix string }{
+			{"insert", "INSERT INTO ", " DEFAULT VALUES"},
+			{"update", "UPDATE ONLY ", " SET id=id"},
+			{"delete", "DELETE FROM ", " WHERE false"},
+		} {
+			for _, ext := range []string{".go", ".sql", ".sh"} {
+				t.Run("added_unlisted_"+table+"_"+write.verb+ext, func(t *testing.T) {
+					root := t.TempDir()
+					file, decl := "maintenance"+ext, "SQL"
+					sql := write.prefix + `"broker"."` + table + `"` + write.suffix
+					source := sql
+					if ext == ".go" {
+						decl = "change"
+						source = "package probe\nfunc change() { use(`" + sql + "`) }\n"
+					}
+					pendingFixture(t, root, file, source)
+					scan, err := scanPendingSources(root)
+					if err != nil {
+						t.Fatal(err)
+					}
+					problems := pendingInventoryProblems("membership source writer", scan.membershipWriters, nil, func(namedTest) bool { return true })
+					site := file + "::" + decl + "::" + write.verb + " " + table + " #1"
+					if len(problems) != 1 || !strings.Contains(problems[0], "unclassified membership source writer: "+site) {
+						t.Fatalf("added membership writer control: %v; want the unclassified statement %s", problems, site)
+					}
+					t.Log(problems[0])
+				})
+			}
+		}
+	}
+	t.Run("repeated_sites_and_test_exclusion", func(t *testing.T) {
+		root := t.TempDir()
+		pendingFixture(t, root, "writer.go", "package probe\nfunc change() { use(`insert into requests default values; insert into requests default values`) }\n")
+		pendingFixture(t, root, "writer_test.go", "package probe\nvar fixture = `insert into requests default values`\n")
+		pendingFixture(t, root, "migrations/change.sql", "delete from broker.credential_request_events where false;\ndelete from broker.credential_request_events where false;\n")
+		scan, err := scanPendingSources(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := []callerRow{
+			{files: []string{"writer.go::change::insert requests #1"}, why: "first disposable statement"},
+			{files: []string{"migrations/change.sql::SQL::delete credential_request_events #1"}, why: "first disposable migration statement"},
+		}
+		problems := pendingInventoryProblems("membership source writer", scan.membershipWriters, rows, func(namedTest) bool { return true })
+		if len(scan.membershipWriters) != 4 || len(problems) != 2 ||
+			!slices.ContainsFunc(problems, func(problem string) bool { return strings.Contains(problem, "writer.go::change::insert requests #2") }) ||
+			!slices.ContainsFunc(problems, func(problem string) bool {
+				return strings.Contains(problem, "migrations/change.sql::SQL::delete credential_request_events #2")
+			}) {
+			t.Fatalf("repeated statement/test exclusion control: sites=%v problems=%v", scan.membershipWriters, problems)
+		}
+		for _, problem := range problems {
+			t.Log(problem)
+		}
+	})
+	t.Run("deleted_named_M1_subcase", func(t *testing.T) {
+		root := t.TempDir()
+		pendingFixture(t, root, "writer.go", "package probe\nfunc change() { use(`insert into credential_requests default values`) }\n")
+		name := "TestPendingMembershipMatchesAuthoritativeListsAcrossWritersAndClockBoundaries"
+		pendingFixture(t, root, "behavior_test.go", "package probe\nimport \"testing\"\nfunc "+name+"(t *testing.T) { t.Run(\"record_insert\", func(t *testing.T) {}) }\n")
+		dir := pendingFixtureRelative(t, root)
+		scan, err := scanPendingSources(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := []callerRow{{
+			files: []string{"writer.go::change::insert credential_requests #1"},
+			tests: []namedTest{goTest(dir, name+"/record_insert")},
+			why:   "disposable M1 subcase lookup, not product behavior",
+		}}
+		check := func() []string {
+			index := newTestIndex(t)
+			return pendingInventoryProblems("membership source writer", scan.membershipWriters, rows, func(test namedTest) bool { return pendingBehaviorExists(index, test) })
+		}
+		if problems := check(); len(problems) != 0 {
+			t.Fatalf("positive M1 subcase control: %v", problems)
+		}
+		pendingFixture(t, root, "behavior_test.go", "package probe\nimport \"testing\"\nfunc "+name+"(t *testing.T) { t.Run(\"other\", func(t *testing.T) {}) }\nfunc TestUnrelated(t *testing.T) { t.Run(\"record_insert\", func(t *testing.T) {}) }\n")
+		if problems := check(); len(problems) != 1 || !strings.Contains(problems[0], "missing named behavior test \""+name+"/record_insert\"") {
+			t.Fatalf("deleted M1 subcase control: %v", problems)
+		} else {
+			t.Log(problems[0])
+		}
 	})
 }
 
