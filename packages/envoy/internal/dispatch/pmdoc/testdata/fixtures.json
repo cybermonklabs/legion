@@ -93728,6 +93728,74 @@
     }
   },
   {
+    "name": "task-words-then-a-code-block",
+    "markdown": "- [ ] foo\n  ```\n  c\n  ```\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": false,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "foo"
+                    }
+                  ]
+                },
+                {
+                  "type": "code_block",
+                  "attrs": {
+                    "language": null,
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "c"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AREBAAcBC3Byb3NlbWlycm9yAwtidWxsZXRfbGlzdAcAAQADCWxpc3RfaXRlbQcAAQEDCXBhcmFncmFwaAcAAQIGBAABAwNmb28oAAECB2Jsb2NrSWQBdwhiLTAwMDAwM4cBAgMKY29kZV9ibG9jawcAAQgGBAABCQFjKAABCAdibG9ja0lkAXcIYi0wMDAwMDQoAAEBBWxhYmVsAXcD4oCiKAABAQhsaXN0VHlwZQF3BmJ1bGxldCgAAQEGc3ByZWFkAXkoAAEBB2NoZWNrZWQBeSgAAQEHYmxvY2tJZAF3CGItMDAwMDAyKAABAAZzcHJlYWQBeSgAAQAHYmxvY2tJZAF3CGItMDAwMDAxAA==",
+    "rendered_by_milkdown": "* [ ] foo\n  ```\n  c\n  ```\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "foo"
+        }
+      ]
+    }
+  },
+  {
     "name": "tasks",
     "markdown": "- [ ] unchecked\n- [x] checked\n",
     "pm_json": {

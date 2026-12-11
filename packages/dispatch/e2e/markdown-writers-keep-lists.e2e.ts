@@ -1,28 +1,42 @@
-/** A list, a quote or a paragraph edited in the Proof editor keeps its shape through a save and a
- *  reload, in the Markdown each writer stores: Go's renderer for an issue's spec, and the editor's
- *  own `getMarkdown` for a priority's description. That Markdown holds no thematic break, no code
- *  block and no backslash that ends a paragraph, it keeps a hard break that only a space follows
- *  and that space, and the headless engine and Go each read it back as the tree the editor
- *  showed.
+/** A list, a quote, a paragraph or a task edited in the Proof editor keeps its shape through a
+ *  save and a reload, in the Markdown each writer stores: Go's renderer for an issue's spec, and
+ *  the editor's own `getMarkdown` for a priority's description. That Markdown holds no thematic
+ *  break, no code block the editor's tree does not hold and no backslash that ends a paragraph, it
+ *  keeps a hard break that only a space follows, that space and a bold mark on it, and a task whose
+ *  words are a space alone, with its box and the code block under it, and the headless engine and
+ *  Go each read it back as the tree the editor showed, each list item at its depth. Where the edit
+ *  leaves a text of spaces alone, `getMarkdown` writes what the headless engine writes of the
+ *  editor's tree.
  *  @stack real an issue's live spec, which Go's renderer stores, and a priority's description,
  *  which stores what the editor writes, against a local Dispatch and PostgreSQL */
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
+import type { DocumentJSON } from "@legion/proof-editor/document-json";
+
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { createIssue, createPriority, createProject, getArtifactText, listPriorities } from "./api";
-import { connectedDot, documentEditor, documentTexts, openSpec, placeCaretIn } from "./editor";
-import type { EngineTree } from "./engine-tree";
-import { type Item, listItems, selectionInEditor } from "./list-items";
+import {
+  connectedDot,
+  documentEditor,
+  documentTexts,
+  openSpec,
+  placeCaretIn,
+  selectIn,
+} from "./editor";
+import type { EngineTree, ItemAtDepth, TaskBox } from "./engine-tree";
+import { selectionInEditor } from "./list-items";
 import { expect, type Locator, type Page, test } from "./test";
 
 /** What a reader sees of a document in the Proof editor, in the terms `EngineTree` reads stored
- *  Markdown in: its list items as `listItems` reads them, each paragraph's words, the lines of
- *  each paragraph whose words go on past a hard break, how many list items stand in a quote, and
- *  how many rules and code blocks it draws. No word ends in whitespace: Markdown takes it off a
- *  paragraph's end, so a line feed typed at the end of a text is no part of what a reload shows.
- *  A paragraph's lines keep theirs: a space after a hard break is part of what a reload shows
- *  where its writer writes it as a character reference. */
+ *  Markdown in: its list items, each at its depth, each paragraph's words, the lines of each
+ *  paragraph whose words go on past a hard break, the text of each bold, italic and strikethrough
+ *  element in a paragraph, each task's words and box, how many list items stand in a quote, how
+ *  many rules and code blocks it draws, and how many of those code blocks stand in a list item.
+ *  No word of an item or a paragraph ends in whitespace: Markdown takes it off a paragraph's end,
+ *  so a line feed typed at the end of a text is no part of what a reload shows. A paragraph's
+ *  lines, a mark's text and a task's words keep theirs: a space there is part of what a reload
+ *  shows where its writer writes it as a character reference. */
 type Shown = Omit<EngineTree, "blocks">;
 
 /** One step of an edit, made with the keyboard, and what the issue's stored spec holds once the
@@ -44,13 +58,16 @@ interface Run {
   readonly anchor: string;
   /** What the editor shows of the seed. */
   readonly seeded: Shown;
-  /** Where the caret goes: beside `quote`, then moved by the key `move`, where there is one. `at`
-   *  is where the selection then stands, as `selectionInEditor` reads it. */
+  /** Where the caret goes: beside `quote`, or over it as a selection of it, then moved by the key
+   *  `move`, where there is one. `at` is where the selection then stands, as `selectionInEditor`
+   *  reads it, and `focus` where its focus stands where that is not at `at`: the end of a
+   *  selected `quote`. */
   readonly caret: {
-    readonly edge: "before" | "after";
+    readonly edge: "before" | "after" | "over";
     readonly quote: string;
     readonly move?: string;
     readonly at: readonly [paragraph: string, offset: number];
+    readonly focus?: readonly [paragraph: string, offset: number];
   };
   /** The edit, in the steps the issue's spec stores one at a time. */
   readonly steps: readonly Step[];
@@ -58,6 +75,10 @@ interface Run {
    *  editor writes on blur only a text that differs from the one it took in, so an edit that
    *  changes nothing Markdown has a form for leaves it nothing to write. */
   readonly rewrites: boolean;
+  /** Set where the edit leaves a text that holds only spaces, which the live editor's
+   *  `getMarkdown` writes as the headless engine writes it: the description's write is then the
+   *  engine's writing of the tree the editor held as it wrote. */
+  readonly spacesAlone?: true;
   /** A selector for what the edit draws that no reading of Markdown holds, where there is such a
    *  thing: one element in the editor matches it once the edit is made, and none before. */
   readonly editDraws?: string;
@@ -68,14 +89,31 @@ interface Run {
   readonly blocks: readonly string[];
 }
 
-const NO_BLOCK = { code: 0, quoted: 0, rules: 0 } as const;
+/** What a document shows beside its list items and its words where it holds no line a hard break
+ *  parts, no mark, no task, no quote, no rule and no code block. */
+const PLAIN = {
+  code: 0,
+  codeInItems: 0,
+  emphasized: [],
+  lines: [],
+  quoted: 0,
+  rules: 0,
+  strong: [],
+  struck: [],
+  tasks: [],
+} as const;
 
-// One run for each list, quote or paragraph shape whose stored Markdown can read back as another
-// document: list markers alone on a line, which can read as a rule; words and a hard break typed
-// into an empty outer item in a quote; an empty sub-item under the item Enter splits off; a hard
-// break at the end of a quote's paragraph, which a backslash would turn into text; and a hard break
-// that only a space follows at the end of a paragraph, whose space alone on its line would end the
-// paragraph and turn the break's backslash into text.
+// One run for each list, quote, paragraph or task shape whose stored Markdown can read back as
+// another document: list markers alone on a line, which can read as a rule; words and a hard break
+// typed into an empty outer item in a quote; an empty sub-item under the item Enter splits off; a
+// hard break at the end of a quote's paragraph, which a backslash would turn into text; a hard
+// break that only a space follows at the end of a paragraph, whose space alone on its line would
+// end the paragraph and turn the break's backslash into text; that space in bold, whose
+// delimiters around a space written as it is would read as a rule; and a task whose words are a
+// space alone, which, written as it is, would read back with no box and with the code block under
+// it out of the item. Each item is held at its depth, so an empty item that moves a level up or
+// down under an empty parent fails the row. The three runs of a space (`spacesAlone`) also hold
+// getMarkdown's writing to the headless engine's writing of the same tree.
 const RUNS: readonly Run[] = [
   {
     property:
@@ -83,12 +121,12 @@ const RUNS: readonly Run[] = [
     seed: "three-list-markers-on-one-line-after-an-item",
     anchor: "Bravo",
     seeded: {
-      ...NO_BLOCK,
+      ...PLAIN,
       items: [
-        ["Alpha", null],
-        ["", null],
-        ["", ""],
-        ["Bravo", ""],
+        ["Alpha", null, 1],
+        ["", null, 1],
+        ["", "", 2],
+        ["Bravo", "", 3],
       ],
       paragraphs: ["Alpha", "", "", "Bravo"],
     },
@@ -96,13 +134,13 @@ const RUNS: readonly Run[] = [
     steps: [{ keys: (page) => page.keyboard.press("Enter"), lands: null }],
     rewrites: true,
     edited: {
-      ...NO_BLOCK,
+      ...PLAIN,
       items: [
-        ["Alpha", null],
-        ["", null],
-        ["", ""],
-        ["", ""],
-        ["Bravo", ""],
+        ["Alpha", null, 1],
+        ["", null, 1],
+        ["", "", 2],
+        ["", "", 3],
+        ["Bravo", "", 3],
       ],
       paragraphs: ["Alpha", "", "", "", "Bravo"],
     },
@@ -114,11 +152,11 @@ const RUNS: readonly Run[] = [
     seed: "two-list-markers-on-one-line-after-an-item-in-a-quote",
     anchor: "Bravo",
     seeded: {
-      ...NO_BLOCK,
+      ...PLAIN,
       items: [
-        ["Alpha", null],
-        ["", null],
-        ["Bravo", ""],
+        ["Alpha", null, 1],
+        ["", null, 1],
+        ["Bravo", "", 2],
       ],
       paragraphs: ["Alpha", "", "Bravo"],
       quoted: 3,
@@ -133,11 +171,11 @@ const RUNS: readonly Run[] = [
     ],
     rewrites: true,
     edited: {
-      ...NO_BLOCK,
+      ...PLAIN,
       items: [
-        ["Alpha", null],
-        ["Zed", null],
-        ["Bravo", "Zed"],
+        ["Alpha", null, 1],
+        ["Zed", null, 1],
+        ["Bravo", "Zed", 2],
       ],
       paragraphs: ["Alpha", "Zed", "Bravo"],
       quoted: 3,
@@ -150,10 +188,10 @@ const RUNS: readonly Run[] = [
     seed: "item-words-then-a-blank-line-and-an-empty-sub-item",
     anchor: "Zed",
     seeded: {
-      ...NO_BLOCK,
+      ...PLAIN,
       items: [
-        ["Zed", null],
-        ["", "Zed"],
+        ["Zed", null, 1],
+        ["", "Zed", 2],
       ],
       paragraphs: ["Zed", ""],
     },
@@ -161,11 +199,11 @@ const RUNS: readonly Run[] = [
     steps: [{ keys: (page) => page.keyboard.press("Enter"), lands: null }],
     rewrites: true,
     edited: {
-      ...NO_BLOCK,
+      ...PLAIN,
       items: [
-        ["Zed", null],
-        ["", null],
-        ["", ""],
+        ["Zed", null, 1],
+        ["", null, 1],
+        ["", "", 2],
       ],
       paragraphs: ["Zed", "", ""],
     },
@@ -176,7 +214,7 @@ const RUNS: readonly Run[] = [
       "Shift+Enter at the end of a quote's paragraph stores no backslash after its words, and the reload shows the paragraph in the quote",
     seed: "quote-holding-one-paragraph",
     anchor: "Zed",
-    seeded: { ...NO_BLOCK, items: [], paragraphs: ["Zed"] },
+    seeded: { ...PLAIN, items: [], paragraphs: ["Zed"] },
     caret: { edge: "after", quote: "Zed", at: ["Zed", 3] },
     steps: [{ keys: (page) => page.keyboard.press("Shift+Enter"), lands: null }],
     // Markdown has no form for a hard break at the end of a paragraph, so the edit changes no
@@ -185,7 +223,7 @@ const RUNS: readonly Run[] = [
     // `<br>` it adds after one that ends its textblock carries this class.
     rewrites: false,
     editDraws: "blockquote br:not(.ProseMirror-trailingBreak)",
-    edited: { ...NO_BLOCK, items: [], paragraphs: ["Zed"] },
+    edited: { ...PLAIN, items: [], paragraphs: ["Zed"] },
     blocks: ["blockquote"],
   },
   {
@@ -193,7 +231,7 @@ const RUNS: readonly Run[] = [
       "Shift+Enter and a space after a paragraph's words keep the break and the space in the stored Markdown, and the reload shows both",
     seed: "one-paragraph",
     anchor: "Zed",
-    seeded: { ...NO_BLOCK, items: [], paragraphs: ["Zed"] },
+    seeded: { ...PLAIN, items: [], paragraphs: ["Zed"] },
     caret: { edge: "after", quote: "Zed", at: ["Zed", 3] },
     // The space stands alone on the line the break opens, which would be blank were the space
     // written as it is, so each writer writes it as a character reference. Go writes the break
@@ -204,8 +242,64 @@ const RUNS: readonly Run[] = [
       { keys: (page) => page.keyboard.type(" "), lands: null },
     ],
     rewrites: true,
-    edited: { ...NO_BLOCK, items: [], lines: [["Zed", " "]], paragraphs: ["Zed"] },
+    spacesAlone: true,
+    edited: { ...PLAIN, items: [], lines: [["Zed", " "]], paragraphs: ["Zed"] },
     blocks: ["paragraph"],
+  },
+  {
+    property:
+      "Shift+Enter, bold and a space after a paragraph's words keep the break and the bold space in the stored Markdown, and the reload shows both",
+    seed: "one-paragraph",
+    anchor: "Zed",
+    seeded: { ...PLAIN, items: [], paragraphs: ["Zed"] },
+    caret: { edge: "after", quote: "Zed", at: ["Zed", 3] },
+    // Bold is the editor's own Mod-b, which changes no document until the space it marks is
+    // typed, so the two are one step. Each writer keeps the space inside the mark as a character
+    // reference, and the step waits on the token, as the space of the run above does.
+    steps: [
+      { keys: (page) => page.keyboard.press("Shift+Enter"), lands: null },
+      {
+        keys: async (page) => {
+          await page.keyboard.press("ControlOrMeta+b");
+          await page.keyboard.type(" ");
+        },
+        lands: null,
+      },
+    ],
+    rewrites: true,
+    spacesAlone: true,
+    edited: { ...PLAIN, items: [], lines: [["Zed", " "]], paragraphs: ["Zed"], strong: [" "] },
+    blocks: ["paragraph"],
+  },
+  {
+    property:
+      "A space typed over a task's words keeps its box and the code block under them inside the item, in the stored Markdown and in getMarkdown's, and the reload shows both",
+    seed: "task-words-then-a-code-block",
+    // The only word the edit leaves: the code block's.
+    anchor: "c",
+    seeded: {
+      ...PLAIN,
+      code: 1,
+      codeInItems: 1,
+      items: [["foo", null, 1]],
+      paragraphs: ["foo"],
+      tasks: [["foo", false]],
+    },
+    caret: { edge: "over", quote: "foo", at: ["foo", 0], focus: ["foo", 3] },
+    // The space replaces the task's words, so it is the whole text of the task's paragraph, which
+    // each writer writes as a character reference after the box.
+    steps: [{ keys: (page) => page.keyboard.type(" "), lands: null }],
+    rewrites: true,
+    spacesAlone: true,
+    edited: {
+      ...PLAIN,
+      code: 1,
+      codeInItems: 1,
+      items: [["", null, 1]],
+      paragraphs: [""],
+      tasks: [[" ", false]],
+    },
+    blocks: ["bullet_list"],
   },
 ];
 
@@ -237,22 +331,61 @@ function paragraphLines(paragraphs: Locator): Promise<string[][]> {
   );
 }
 
+/** Every list item `editor` draws, in document order, as `ItemAtDepth` reads an `<li>`: its
+ *  words and its parent's as `listItems` (list-items.ts) reads them, with no whitespace at their
+ *  end, and its depth, one more than the `<li>` elements of the editor it stands in. */
+function itemsAtDepth(editor: Locator): Promise<ItemAtDepth[]> {
+  return editor.evaluate((root) => {
+    const words = (item: Element) =>
+      (item.querySelector(":scope > p")?.textContent ?? "").trimEnd();
+    /** The `<li>` of the editor that `element` stands in, or null. */
+    const itemAround = (element: Element | null | undefined): Element | null => {
+      const item = element?.closest("li");
+      return item && root.contains(item) ? item : null;
+    };
+    return Array.from(root.querySelectorAll("li"), (item): ItemAtDepth => {
+      const list = item.parentElement;
+      const parent = itemAround(list);
+      let depth = 1;
+      for (let above = parent; above !== null; above = itemAround(above.parentElement)) depth++;
+      const row: ItemAtDepth = [words(item), parent === null ? null : words(parent), depth];
+      if (list instanceof HTMLOListElement) {
+        row.push(list.start + Array.from(list.children).indexOf(item));
+      }
+      return row;
+    });
+  });
+}
+
+/** Every task item `editor` draws, in document order, as a `TaskBox`: the schema draws a task's
+ *  `<li>` with `data-item-type="task"`, and whether its box is checked in `data-checked`. */
+function taskBoxes(editor: Locator): Promise<TaskBox[]> {
+  return editor
+    .locator('li[data-item-type="task"]')
+    .evaluateAll((items) =>
+      items.map(
+        (item): TaskBox => [
+          item.querySelector(":scope > p")?.textContent ?? "",
+          item.getAttribute("data-checked") === "true",
+        ]
+      )
+    );
+}
+
+/** What `editor` shows, in the terms `Shown` names. */
 async function shown(editor: Locator): Promise<Shown> {
-  const items = (await listItems(editor)).map(
-    ([text, parent, ...number]): Item => [
-      text.trimEnd(),
-      parent === null ? null : parent.trimEnd(),
-      ...number,
-    ]
-  );
-  const lines = await paragraphLines(editor.locator("p"));
   return {
     code: await editor.locator("pre").count(),
-    items,
-    ...(lines.length > 0 ? { lines } : {}),
+    codeInItems: await editor.locator("li pre").count(),
+    emphasized: await editor.locator("p em").allTextContents(),
+    items: await itemsAtDepth(editor),
+    lines: await paragraphLines(editor.locator("p")),
     paragraphs: (await documentTexts(editor.locator("p"))).map((text) => text.trimEnd()),
     quoted: await editor.locator("blockquote li").count(),
     rules: await editor.locator("hr").count(),
+    strong: await editor.locator("p strong").allTextContents(),
+    struck: await editor.locator("p del").allTextContents(),
+    tasks: await taskBoxes(editor),
   };
 }
 
@@ -260,11 +393,34 @@ function expectShown(editor: Locator, want: Shown, what: string): Promise<void> 
   return expect.poll(() => shown(editor), what).toEqual(want);
 }
 
-/** The headless engine's tree of stored Markdown, from engine-tree.ts, which runs under bun as
- *  read-back.ts runs engine-reading.ts. */
+/** The document `editor` holds, as `ProseMirrorNode.toJSON()` writes it. ProseMirror keeps on the
+ *  root element it draws into (`pmViewDesc`) its description of the document it draws, whose node
+ *  is the editor's document once the editor has drawn it. */
+function editorDocument(editor: Locator): Promise<DocumentJSON> {
+  return editor.evaluate((root) => {
+    const drawn = (root as Element & { pmViewDesc?: { node?: { toJSON(): DocumentJSON } } })
+      .pmViewDesc?.node;
+    if (drawn === undefined) throw new Error("the editor's root draws no ProseMirror document");
+    return drawn.toJSON();
+  });
+}
+
+/** engine-tree.ts, which runs the headless engine under bun as read-back.ts runs
+ *  engine-reading.ts. */
+const ENGINE_TREE = fileURLToPath(new URL("./engine-tree.ts", import.meta.url));
+
+/** The headless engine's tree of stored Markdown, from engine-tree.ts. */
 function engineTree(markdown: string): EngineTree {
-  const script = fileURLToPath(new URL("./engine-tree.ts", import.meta.url));
-  return JSON.parse(execFileSync("bun", [script], { encoding: "utf8", input: markdown }));
+  return JSON.parse(execFileSync("bun", [ENGINE_TREE], { encoding: "utf8", input: markdown }));
+}
+
+/** The Markdown the headless engine writes of `doc`, a document's JSON, from engine-tree.ts run
+ *  with the argument `write`. */
+function engineWriting(doc: DocumentJSON): string {
+  return execFileSync("bun", [ENGINE_TREE, "write"], {
+    encoding: "utf8",
+    input: JSON.stringify(doc),
+  });
 }
 
 /** Go's reading of stored Markdown, taken as `goReadBack` (read-back.ts) takes it - written as a
@@ -291,18 +447,19 @@ function thematicBreaks(markdown: string): string[] {
     .filter((line) => /^[-*_ \t>]*$/.test(line) && /([-*_])(?:.*\1){2}/.test(line));
 }
 
-/** Asserts `editor` shows `run`'s seed, then puts the caret where `run` says and asserts it
- *  stands there. */
+/** Asserts `editor` shows `run`'s seed, then puts the caret where `run` says, or selects what it
+ *  says, and asserts the selection stands there. */
 async function placeTheCaret(page: Page, editor: Locator, run: Run): Promise<void> {
   await expectShown(editor, run.seeded, "the editor draws the seed otherwise");
   if (run.editDraws !== undefined) {
     await expect(editor.locator(run.editDraws), "the seed draws the edit's mark").toHaveCount(0);
   }
-  await placeCaretIn(editor, run.caret.edge, run.caret.quote);
+  if (run.caret.edge === "over") await selectIn(editor, run.caret.quote);
+  else await placeCaretIn(editor, run.caret.edge, run.caret.quote);
   if (run.caret.move !== undefined) await page.keyboard.press(run.caret.move);
   await expect
-    .poll(() => selectionInEditor(editor), "the caret stands elsewhere")
-    .toEqual({ anchor: run.caret.at, focus: run.caret.at });
+    .poll(() => selectionInEditor(editor), "the selection stands elsewhere")
+    .toEqual({ anchor: run.caret.at, focus: run.caret.focus ?? run.caret.at });
 }
 
 /** Asserts `editor` shows what `run`'s edit makes, and draws what the edit draws that no Markdown
@@ -353,7 +510,8 @@ async function editTheSpec(page: Page, run: Run): Promise<string> {
  *  Markdown its `getMarkdown` gives where the edit changed it, reloads the page, and answers that
  *  Markdown, the write's own body, once the reload shows what the editor showed before the write
  *  and the server holds it. An edit that changes no Markdown leaves the editor nothing to write,
- *  and it answers the description the server holds. */
+ *  and it answers the description the server holds. For a run of spaces alone (`spacesAlone`),
+ *  it also asserts that the write is what the headless engine writes of the editor's tree. */
 async function editTheDescription(page: Page, run: Run): Promise<string> {
   const priority = await createPriority({
     description: fixture(run.seed).markdown,
@@ -373,6 +531,9 @@ async function editTheDescription(page: Page, run: Run): Promise<string> {
     : undefined;
   for (const step of run.steps) await step.keys(page);
   await expectTheEdit(editor, run, "the description");
+  // The tree `getMarkdown` writes, whether the typing at rest or the blur below starts the write:
+  // the editor holds it from the edit on, since the answer to its own write draws nothing over it.
+  const tree = await editorDocument(editor);
   await editor.blur();
   let written: string | undefined;
   if (saved !== undefined) {
@@ -381,6 +542,11 @@ async function editTheDescription(page: Page, run: Run): Promise<string> {
     const body: unknown = response.request().postDataJSON()?.description;
     if (typeof body !== "string") throw new Error("the description's write carried no text");
     written = body;
+  }
+  if (run.spacesAlone === true) {
+    expect
+      .soft(written, "getMarkdown wrote other Markdown than the headless engine writes of its tree")
+      .toBe(engineWriting(tree));
   }
   await page.reload();
   await expect(editor).toContainText(run.anchor);
@@ -403,7 +569,8 @@ const BACKSLASH_ENDING_A_PARAGRAPH =
 
 /** Asserts a stored Markdown, `what`, is free of the three flaws: a thematic break, and a
  *  backslash after `Zed` that ends its paragraph (`BACKSLASH_ENDING_A_PARAGRAPH`), which reads
- *  back as text. A code block holding a marker line shows in each reading's tree. */
+ *  back as text. A code block the editor's tree does not hold, such as one holding a marker line
+ *  or one moved out of its item, shows in each reading's tree. */
 function expectNoFlaw(markdown: string, what: string): void {
   expect.soft(thematicBreaks(markdown), `${what} holds a thematic break:\n${markdown}`).toEqual([]);
   expect

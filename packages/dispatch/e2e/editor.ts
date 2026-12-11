@@ -212,6 +212,12 @@ export function placeCaretIn(
   return setEditorRange(editor, { extent: edge, quote });
 }
 
+/** Selects a quote in any Proof textbox, including a priority description, as a drag over it
+ *  does. */
+export function selectIn(editor: Locator, quote: string): Promise<void> {
+  return setEditorRange(editor, { extent: "whole", quote });
+}
+
 /** Over, before or after the first occurrence of `quote`, or the end of the last text a caret can
  * enter: a collaborator's cursor label and an atom's text sit in `contenteditable="false"`. */
 type EditorRange =

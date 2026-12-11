@@ -186,7 +186,7 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 		"tab-indented-list-markers", "table-cell-pipes", "table-header-only",
 		"table-header-rows-of-other-cell-counts", "table-padded-row-then-full-table",
 		"table-then-setext-underline", "table", "tables-then-empty-items",
-		"task-markers", "tasks", "three-list-markers-on-one-line-after-an-item",
+		"task-markers", "task-words-then-a-code-block", "tasks", "three-list-markers-on-one-line-after-an-item",
 		"tight-quote-markers-with-a-tab-at-the-item-content", "twice-quoted-item-callout-fence-ending-in-a-blank-line",
 		"two-list-markers-on-one-line-after-an-item-in-a-quote", "typed-block-definitions-before-a-lone-tag-line",
 		"typed-block-in-a-quote-ending-in-blank-lines", "typed-block-items-before-a-container",
