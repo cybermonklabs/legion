@@ -5,8 +5,8 @@
 // any module: a conversion runs it against the build before the conversion, where it must fail,
 // and against its own, where it must pass.
 //
-// It imports the standard library and two packages of this module, internal/clock and
-// internal/testwait, which import the standard library alone, so a module that imports it gains
+// It imports the standard library and internal/clock, internal/testport and internal/testwait
+// of this module, which import the standard library alone, so a module that imports it gains
 // no module through it.
 // It is public, rather than under internal/, so another module of this repository (the daemon's,
 // through its replace of this one) can import it.
@@ -154,6 +154,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -770,11 +771,17 @@ type Recorder struct {
 	waiting func()
 }
 
-// NewRecorder starts a Recorder on a loopback port, closed when the test ends.
+// NewRecorder starts a Recorder on a port the kernel chooses, at the loopback address testport.ListenLoopback picks (one of 127.0.0.0/8 other than 127.0.0.1 on Linux, 127.0.0.1 elsewhere), closed when the test ends.
 func NewRecorder(t testing.TB) *Recorder {
 	t.Helper()
+	listener, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatalf("clitest: listen for the recorder: %v", err)
+	}
 	r := &Recorder{taken: make(chan struct{})}
 	r.server = httptest.NewUnstartedServer(http.HandlerFunc(r.record))
+	_ = r.server.Listener.Close()
+	r.server.Listener = listener
 	r.server.Config.ConnState = r.connState
 	r.server.Start()
 	t.Cleanup(r.server.Close)
@@ -860,10 +867,10 @@ func (r *Recorder) contactsSince(ctx context.Context, requests, connections int)
 	}
 }
 
-// address is the recorder's host and port, 127.0.0.1:<port>.
+// address is the recorder's loopback host and port.
 func (r *Recorder) address() string { return r.server.Listener.Addr().String() }
 
-// URL is the recorder's base URL, http://127.0.0.1:<port>.
+// URL is the recorder's base URL, http://<its loopback address>:<port>.
 func (r *Recorder) URL() string { return r.server.URL }
 
 // Requests is each request the recorder has answered, in the order they came, as their method and

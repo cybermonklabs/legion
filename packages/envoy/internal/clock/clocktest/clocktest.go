@@ -63,11 +63,13 @@
 // never chose. Code that reads ctx.Deadline() for its own logic takes the deadline from its clock
 // instead.
 //
-// # Another source's moments
+// # Adapting a clock
 //
 // WithNow is a clock whose waits run on one clock and whose Now reads another source, for code
 // whose stamps must stand on the moments a test sets while its own pauses run on a clock the test
-// does not move.
+// does not move. TimeoutsAtGiveUp keeps a clock's timestamps, timers, sleeps and backoffs while
+// arming its WithTimeout contexts at the test's absolute wall-clock give-up (testwait.BoundArm),
+// so a product's own IO timeout does not end a wait on a test's slow local peer.
 package clocktest
 
 import (

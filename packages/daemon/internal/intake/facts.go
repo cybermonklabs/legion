@@ -4,7 +4,9 @@ package intake
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"strconv"
 	"strings"
@@ -171,6 +173,17 @@ type DispatchIssue struct {
 	// at the observation's Seq, behind the claim's own fence (record.PutDispatchClaim).
 	ClaimedBy  string
 	ClaimKnown bool
+	// Links is each pull request the observation shows the issue linking by its URL (Dispatch's
+	// external_links), in Dispatch's order, each once, and nil for none: each link whose URL is
+	// https://github.com/<owner>/<name>/pull/<number>, by the rule of Dispatch's
+	// linkedPullRequestTerms, a link into the issue's own repository among them; any other link
+	// names no pull request and is left out (pullRequestLink). LinksKnown says the observation named
+	// the links at all: an event that carries no external_links (a Dispatch release before it sent
+	// them), one whose links Dispatch did not read (a null), one whose links could not be read, and
+	// the listing's fact (ListedIssue), say nothing of them. That is never no links, so the issue's
+	// links are replaced from an observation that named them alone.
+	Links      []PullRequestLink
+	LinksKnown bool
 	// Observed is a fact made from Dispatch's view of an issue the workflow did not record when the
 	// fact was prepared (ObservedIssue), not from one event, so no actor is known to have written
 	// its state. It reaches only an issue still unrecorded when it applies, and only while no later
@@ -193,6 +206,16 @@ type DispatchIssue struct {
 	// edit test (a status equal to the one Dispatch showed before) does not hold for it. Never set by
 	// a decoded event.
 	StatusMove bool
+	// StatusChanged says the event changed the issue's status, by the rule StatusChangeOf reads the
+	// same event by (statusChanged): an issue.closed, or an issue.updated whose changed list holds
+	// status. Only the decoder sets it. A listing or a detail read (ObservedIssue) and a route's own
+	// write (OwnStatusWrite) leave it false, and so does an issue.updated of an older Dispatch that
+	// sent no changed list, so false on an update says only that no changed list showed a move; an
+	// issue.closed is true whatever its payload carries. The workflow reads it to retire the
+	// set-backs a later status change supersedes, before that event's cue (workflow's
+	// retireSupersededSetBacks), and to end a step's wait at a person's fresh retro (workflow's
+	// endPendingOnLeave). It is no field of any stored payload.
+	StatusChanged bool
 	// LabelSetter is the kind of the Dispatch actor (`user`, `session` or `system`) that added
 	// dispatch.LegionLabel to the issue, by the rule the function LabelSetter states: the actor of
 	// the newest issue.created or issue.updated event in the issue's Dispatch event log whose
@@ -204,6 +227,15 @@ type DispatchIssue struct {
 	// Only "user" has admission queue a person's handover (a todo through the outbox); every other
 	// value, "" included, keeps today's `triage` wake of the controller.
 	LabelSetter string
+}
+
+// PullRequestLink is one pull request an issue links in Dispatch by its URL: its repository, as
+// the URL names it, lowercased, owner/name, and its number. Dispatch writes a link under the name
+// its own renames give the repository now (refs.Renames.CanonicalURL); the decoder's index of the
+// links reads one under either name of a rename the daemon is configured with (linkIndex).
+type PullRequestLink struct {
+	Repo   string
+	Number int
 }
 
 // RepositoryRefusalKind is what refused a repository (DispatchIssue.RepositoryRefusal), which is
@@ -279,18 +311,35 @@ func (i DispatchIssue) LabelSetByPerson() bool {
 
 // ObservedIssue is issue as Dispatch's row of it shows it now (dispatch.Client.IssueRow), as an
 // Observed fact at the sequence Dispatch has run to: its status, title, parent, rank, priority,
-// labels, hand-over, blockers and repository, with no event's type or actor, since no one event
-// wrote that state. release_children's todo child and an unrecorded issue's admission event are
-// applied from it.
+// labels, hand-over, blockers, repository and links to pull requests (DetailLinks), with no
+// event's type or actor, since no one event wrote that state. release_children's todo child and
+// an unrecorded issue's admission event are applied from it.
 func ObservedIssue(issue dispatch.Issue) DispatchIssue {
 	parent := ""
 	if issue.Parent != nil {
 		parent = *issue.Parent
 	}
+	links, linksKnown := DetailLinks(issue)
 	return DispatchIssue{Key: issue.Key, Seq: issue.LastSeq, Status: issue.Status, Title: issue.Title, Parent: parent,
 		Rank: issue.Rank, Priority: dispatchPriority(issue.Priority), Resolved: dispatchResolved(issue.Resolved), HandedOver: issue.HandedOver,
-		Labels: issue.Labels, ResolvedRepo: issue.ResolvedRepo,
-		Blockers: issue.BlockedBy, ClaimedBy: issue.Claim.Holder(), ClaimKnown: !issue.ClaimUnread, Observed: true}
+		Labels: issue.Labels, ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.Claim.Holder(),
+		ClaimKnown: !issue.ClaimUnread, Links: links, LinksKnown: linksKnown, Observed: true}
+}
+
+// DetailLinks is each pull request the external links of issue, Dispatch's row of it
+// (dispatch.Client.IssueRow), name (pullRequestLink), each once, in Dispatch's order, nil for
+// none, and whether the row named its links at all (dispatch.Issue.LinksKnown): the links an
+// event's decode reads from its external_links (issueEventLinks), read from the row. The boot
+// reads each running issue's links from it.
+func DetailLinks(issue dispatch.Issue) ([]PullRequestLink, bool) {
+	if !issue.LinksKnown {
+		return nil, false
+	}
+	var links []PullRequestLink
+	for _, link := range issue.Links {
+		links = appendPullRequestLink(links, link.URL)
+	}
+	return links, true
 }
 
 // OwnStatusWrite is the event the daemon's own status write makes, as the Dispatch consumer
@@ -313,7 +362,8 @@ func OwnStatusWrite(written dispatch.Issue, requester claim.Role, personActor st
 }
 
 // ListedIssue is issue as Dispatch's issue listing shows it, as a fact at the issue's sequence, with
-// no event's type or actor: what a boot's reconcile records or prepares from.
+// no event's type or actor: what a boot's reconcile records or prepares from. The listing serves no
+// links, so it says nothing of them (DispatchIssue.LinksKnown).
 func ListedIssue(issue dispatch.IssueSummary) DispatchIssue {
 	parent := ""
 	if issue.Parent != nil {
@@ -450,14 +500,27 @@ type DispatchArtifact struct {
 	RequestWaitsOnAgent bool
 	// Actor is who Dispatch names as having made the review: the event's own actor, decoded from an
 	// artifact.approved or artifact.changes_requested event wherever one is decoded (the live
-	// consumer, the boot catch-up's DecodeDispatchEvent). It is zero for a version event and for a
-	// fact the gate seed builds from its read of Dispatch's approval, which names nobody. A
-	// person's (Actor.Person()) approval of a parked labelled root's primary document is what has
-	// the workflow queue that root; a review a session or Dispatch itself wrote queues nothing.
+	// consumer, the boot catch-up's DecodeDispatchEvent). It is zero for a version event; a fact the
+	// gate seed builds from its read of Dispatch's approval names the reviewer that read showed
+	// (ReadApproval). An approval opens a gate only where Dispatch records it as a person's
+	// (OpensGate: dispatch.ByPerson of Actor and ReviewKind), and a person's own approval of a
+	// parked labelled root's primary document (PersonApproval) is what has the workflow queue that
+	// root; a review a session, an App or Dispatch itself wrote, and a plan review, open and queue
+	// nothing.
 	Actor dispatch.Actor
+	// ReviewKind, CarriesVersion and CarryKnown are Dispatch's record of the review, decoded from
+	// the payload of artifact.approved and artifact.changes_requested as dispatch.Review holds its
+	// Kind, CarriesVersion and CarryKnown: the review's kind (nil only where the payload holds no
+	// `kind` key), the version of the person's approval the review is Dispatch's carry of (nil for
+	// a review that is no carry, Carry), and whether the payload holds the `carries_version` key at
+	// all. A carry is told by CarriesVersion alone, never by the words of its reason. Kind above
+	// keeps its meaning: an approval, a changes request, a version or a digest.
+	ReviewKind     *string
+	CarriesVersion *int
+	CarryKnown     bool
 	// Issue is Dispatch's view of the issue the review is on, read when the fact is prepared by
-	// the daemon's workflowRuntime.prepareArtifact, for a person's approval that is not a carried
-	// one (CarriedApproval), outside the fact lock: the issue's row in the listing of its project's
+	// the daemon's workflowRuntime.prepareArtifact, for a person's own approval that is no carry
+	// (PersonApproval), outside the fact lock: the issue's row in the listing of its project's
 	// parked labelled issues (dispatch.Client.ParkedLabelled). It is nil for an issue that listing
 	// holds no row of, which is not parked or carries no label, and for every other fact, a seed's
 	// or the boot catch-up's among them. MayQueueHandover reads its parent, label, status and
@@ -517,6 +580,14 @@ type ApprovalRead struct {
 	CurrentSHA256 string
 	Verdict       *bool
 	VerdictMark   record.EventMark
+	// ReviewKind, CarriesVersion and CarryKnown are Dispatch's record of the latest review the read
+	// found, as dispatch.Approval holds its Kind, CarriesVersion and CarryKnown. Refused says the
+	// read showed an approval that Dispatch does not record as a person's (RefusedApproval), which
+	// it reads as no approval; the reader that made the read logs it (NotAPersonsApprovalLine).
+	ReviewKind     *string
+	CarriesVersion *int
+	CarryKnown     bool
+	Refused        bool
 }
 
 // ReadApproval is what a read of approval records, the one rule of both readers of a gated
@@ -525,30 +596,34 @@ type ApprovalRead struct {
 // the reader read before the approval, readAt the read's own time, and carried says the read is of
 // a carried copy's document, an old root's.
 //
-// The review is approval.version where Dispatch shows an approval: in hash mode (Dispatch sends
-// digest_owed) wherever state is approved, of whatever version, with its reviewer (approval.By),
-// since a read records approval.version as the approved version and never records the latest
-// version as approved (R3 of dispatch://INFRA-6065, "A read"), also while a digest is owed; in
-// version mode only an approval of the latest version (dispatch.Approval.Stands), as before.
-// Otherwise it is a changes request of the latest version, with its reason, else none, at the
-// latest version. The review is marked where Dispatch recorded it (approval.Seq, approval.At).
+// The review is approval.version where Dispatch shows a person's approval (the one rule of who
+// approved, dispatch.Approval.ByPerson): in hash mode (Dispatch sends digest_owed) wherever state
+// is approved, of whatever version, with its reviewer (approval.By), since a read records
+// approval.version as the approved version and never records the latest version as approved, also
+// while a digest is owed; in version mode only an approval of the latest version
+// (dispatch.Approval.Stands), as before. Otherwise it is a changes request of the latest version,
+// with its reason, else none, at the latest version. The review is marked where Dispatch recorded
+// it (approval.Seq, approval.At). An approval that is no person's (by a session, an App, Dispatch
+// itself, nobody, or a plan review) reads as none, and the read says it refused it (Refused).
 //
 // Where Dispatch sends digest_owed false, the read gives its verdict at its latest version: whether
-// the approval stands (dispatch.Approval.Stands), marked at a sequence floor and the read's own
-// time, each raised to the review's where Dispatch's runs ahead, so no review the read shows is
-// marked after the verdict, and every event the read does not show, a review whose transaction
-// began before the read and committed after it among them, has a later sequence and is ordered
-// after the verdict. The floor is since, or the review's sequence where it is higher; a carried
-// copy's read takes the review's sequence alone, a place in the old root's event log, since its
-// since is the copy's and no place in that log. A read that owes the digest, and one of a Dispatch
-// that sends no digest_owed, give no verdict: nil and the zero mark.
+// a person's approval stands (dispatch.Approval.Stands and ByPerson), marked at a sequence floor
+// and the read's own time, each raised to the review's where Dispatch's runs ahead, so no review
+// the read shows is marked after the verdict, and every event the read does not show, a review
+// whose transaction began before the read and committed after it among them, has a later sequence
+// and is ordered after the verdict. The floor is since, or the review's sequence where it is
+// higher; a carried copy's read takes the review's sequence alone, a place in the old root's event
+// log, since its since is the copy's and no place in that log. A read that owes the digest, and
+// one of a Dispatch that sends no digest_owed, give no verdict: nil and the zero mark.
 func ReadApproval(approval dispatch.Approval, since int64, readAt time.Time, carried bool) ApprovalRead {
-	read := ApprovalRead{Kind: DispatchArtifactVersion, Version: approval.LatestVersion}
+	read := ApprovalRead{Kind: DispatchArtifactVersion, Version: approval.LatestVersion, ReviewKind: approval.Kind,
+		CarriesVersion: approval.CarriesVersion, CarryKnown: approval.CarryKnown, Refused: RefusedApproval(approval)}
 	review := record.EventMark{Seq: approval.Seq, At: approval.At}
 	changes, reason := approval.ChangesRequestedLatest()
 	hash := approval.DigestOwed != nil
+	person := approval.ByPerson()
 	switch {
-	case approval.State == "approved" && approval.Version != nil && (hash || approval.Stands()):
+	case person && approval.State == "approved" && approval.Version != nil && (hash || approval.Stands()):
 		read.Kind, read.Version, read.Mark, read.Actor = DispatchArtifactApproved, *approval.Version, review, approval.By
 	case changes != 0:
 		read.Kind, read.Version, read.Mark, read.Actor, read.Reason = DispatchArtifactChangesRequested, changes, review, approval.By, reason
@@ -567,7 +642,7 @@ func ReadApproval(approval dispatch.Approval, since int64, readAt time.Time, car
 	if carried {
 		floor = approval.Seq
 	}
-	stands := approval.Stands()
+	stands := person && approval.Stands()
 	read.Verdict, read.VerdictMark = &stands, record.EventMark{Seq: floor, At: readAt}
 	if approval.At.After(readAt) {
 		read.VerdictMark.At = approval.At
@@ -575,36 +650,115 @@ func ReadApproval(approval dispatch.Approval, since int64, readAt time.Time, car
 	return read
 }
 
-// CarriedApprovalReasonPrefix opens the reason of a carried approval: the review Dispatch writes
-// in a person's name at a later version that holds nothing they have not agreed to - one whose
-// text is the text of the version they approved, or one whose only change is readings, the
-// answered ask blocks the restore writes back, the decisions the conversion writes, or the ask
-// attributes the server drops (packages/envoy/internal/dispatch/docs/approval_carry.go,
-// restoreReason, restoreCarriedReason and carriedReasonPrefix, whose format is "Carried forward
-// from the approval of version %d: ..."). A person's answer, resolve or decline of an ask writes
-// one version. When the answer, resolve or decline is that version's whole change (that package's
-// changesAskAttributesAlone: text a person was editing in the browser can settle into the same
-// version), the version changes only the server-owned attributes of the ask's block (`state`, and
-// `answered_by` and `answered_at` where it is answered), so its carry is the last of these, a
-// carried approval like any other. The daemon cannot import that package, so it holds the prefix
-// before the version number as a literal of its own.
-const CarriedApprovalReasonPrefix = "Carried forward from the approval of version"
+// NotAPersonsApprovalLine is the line that names an approval Dispatch does not record as a
+// person's (dispatch.ByPerson): it opens no gate, ends no wait and queues no root. One cause has
+// one message text, whichever reader passes over such an approval, so the constant lives here,
+// beside ReadApproval: the workflow, the outbox and api all write it, and api does not import
+// the workflow. Each reader that decides on who approved writes it once for each such approval a
+// read of its own showed, right after that read, with the review's fields (ReviewAttrs):
+// LogRefusedApproval for a read of a document's approval, LogRefusedReview for a review of the
+// document's list.
+const NotAPersonsApprovalLine = "intake: an approval Dispatch does not record as a person's opens nothing"
 
-// CarriedApproval says whether the review is a carried approval, by its reason's prefix
-// (CarriedApprovalReasonPrefix). A carry is Dispatch's bookkeeping of an earlier approval, not a
-// person's new act, so it queues no parked root. An empty reason (a null `reason` on the event, as
-// an approval given with none carries) is not a carry.
-func (a DispatchArtifact) CarriedApproval() bool {
-	return strings.HasPrefix(a.Reason, CarriedApprovalReasonPrefix)
+// RefusedApproval says whether approval, a read of a document's approval, shows an approval that
+// Dispatch does not record as a person's (dispatch.Approval.ByPerson): its state is approved or
+// stale, the two in which Dispatch names an approval as the document's latest review, and its
+// review is by anyone but a person (a session, an App, Dispatch itself, nobody, a `user` with no
+// id) or of any kind but `person` (a plan review), a carry of such a review among them. In
+// awaiting Dispatch keeps the latest review's reviewer but not its state, so such a read shows no
+// approval, and neither does one in changes_requested or draft.
+func RefusedApproval(approval dispatch.Approval) bool {
+	return (approval.State == "approved" || approval.State == "stale") && !approval.ByPerson()
 }
 
-// PersonApproval says whether the review is an approval a person made themselves: an approval,
-// not a changes request or a version, by an actor Dispatch names a person, and not a carried one
-// (CarriedApproval). It is the one review the daemon reads the issue for when it prepares the
-// fact, and the one that can queue a parked labelled root as the person's handover, so the read
-// side and the deciding side test one predicate.
+// LogRefusedApproval logs with log the review that approval, a read of artifact's approval,
+// shows, where it is an approval Dispatch does not record as a person's (RefusedApproval): the
+// info line NotAPersonsApprovalLine with the review's fields (ApprovalAttrs) and then attributes,
+// the caller's own. It says whether it logged.
+func LogRefusedApproval(log *slog.Logger, artifact string, approval dispatch.Approval, attributes ...any) bool {
+	if !RefusedApproval(approval) {
+		return false
+	}
+	log.Info(NotAPersonsApprovalLine, append(ApprovalAttrs(artifact, approval), attributes...)...)
+	return true
+}
+
+// LogRefusedReview logs with log review, one of Dispatch's list of the reviews of artifact on
+// issue, where it is an approval Dispatch does not record as a person's: its state is approved
+// and it is no person's (dispatch.Review.ByPerson). The line is NotAPersonsApprovalLine with the
+// issue, the document, the review's fields (ReviewAttrs) and then attributes, the caller's own; a
+// review of the list carries no sequence, so it has no `seq`.
+func LogRefusedReview(log *slog.Logger, issue, artifact string, review dispatch.Review, attributes ...any) {
+	if review.State == "approved" && !review.ByPerson() {
+		log.Info(NotAPersonsApprovalLine, append(reviewOnAttrs(issue, artifact, review), attributes...)...)
+	}
+}
+
+// ReviewAttrs is the fields by which NotAPersonsApprovalLine names review, beside the issue and the
+// document its caller names: its version, its actor as `<kind>:<id>` ("" for nobody), its kind and
+// the version it carries as Dispatch records them (`review_kind` and `carries_version` null where
+// the record holds no kind and no carry), and whether Dispatch sent the `carries_version` key.
+func ReviewAttrs(review dispatch.Review) []any {
+	return []any{"version", review.Version, "actor", review.Actor.Name(), "review_kind", pointedValue(review.Kind),
+		"carries_version", pointedValue(review.CarriesVersion), "carry_known", review.CarryKnown}
+}
+
+// reviewOnAttrs is the fields by which NotAPersonsApprovalLine names review of artifact on issue:
+// the issue, the document and the review's fields (ReviewAttrs), in that order.
+func reviewOnAttrs(issue, artifact string, review dispatch.Review) []any {
+	return append([]any{"issue", issue, "artifact", artifact}, ReviewAttrs(review)...)
+}
+
+// ApprovalAttrs is the fields by which NotAPersonsApprovalLine names the review a read of artifact's
+// approval showed: the issue Dispatch names the document on, the document, the review's fields
+// (ReviewAttrs) and the sequence of its event (`seq`).
+func ApprovalAttrs(artifact string, approval dispatch.Approval) []any {
+	version := 0
+	if approval.Version != nil {
+		version = *approval.Version
+	}
+	shown := dispatch.Review{Version: version, Actor: approval.By, Kind: approval.Kind, CarriesVersion: approval.CarriesVersion, CarryKnown: approval.CarryKnown}
+	return append(reviewOnAttrs(approval.IssueKey, artifact, shown), "seq", approval.Seq)
+}
+
+// NotAPersonsAttrs is the fields by which NotAPersonsApprovalLine names the review the fact is:
+// its issue, its document, its fields (ReviewAttrs) and the sequence of its event (`seq`).
+func (a DispatchArtifact) NotAPersonsAttrs() []any {
+	shown := dispatch.Review{Version: a.Version, Actor: a.Actor, Kind: a.ReviewKind, CarriesVersion: a.CarriesVersion, CarryKnown: a.CarryKnown}
+	return append(reviewOnAttrs(a.Key, a.ArtifactID, shown), "seq", a.Mark.Seq)
+}
+
+// pointedValue is the value p points to, nil for a nil p, so a log line names an absent value as
+// null.
+func pointedValue[T any](p *T) any {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
+// PersonApproval says whether the review is an approval a person made themselves: an approval that
+// opens a gate (OpensGate) and is no carry (Carry). It is the one review the daemon reads the
+// issue for when it prepares the fact, and the one that can queue a parked labelled root as the
+// person's handover, so the read side and the deciding side test one predicate. A carry is
+// Dispatch's bookkeeping of an earlier approval, not a person's new act, so it queues no parked
+// root.
 func (a DispatchArtifact) PersonApproval() bool {
-	return a.Kind == DispatchArtifactApproved && a.Actor.Person() && !a.CarriedApproval()
+	return a.OpensGate() && !a.Carry()
+}
+
+// OpensGate says whether the review is an approval that opens a gate: an approval that Dispatch
+// records as a person's (dispatch.ByPerson of Actor and ReviewKind), the person's own or
+// Dispatch's carry of it, since a carry keeps the actor and the kind of the approval it carries.
+// An approval that is no person's opens nothing (NotAPersonsApprovalLine).
+func (a DispatchArtifact) OpensGate() bool {
+	return a.Kind == DispatchArtifactApproved && dispatch.ByPerson(a.Actor, a.ReviewKind)
+}
+
+// Carry says whether the review is Dispatch's carry of an earlier approval: CarriesVersion is set.
+// It reads no words of the review's reason.
+func (a DispatchArtifact) Carry() bool {
+	return a.CarriesVersion != nil
 }
 
 // MayQueueHandover says whether the review is a person's approval (PersonApproval) of the primary
@@ -674,6 +828,11 @@ type BasisRead struct {
 	Approval dispatch.Approval
 	Ancestor AncestorRead
 	Closed   *BasisClose
+	// Reviews is every review of the document, newest first (dispatch.Client.Reviews), read where
+	// Approval is a person's carry that stands at a version above the basis version and carries a
+	// version below it, for dispatch.CarryOpens to find whether Dispatch carried the same approval
+	// onto the basis version; nil for every other read.
+	Reviews []dispatch.Review
 }
 
 // BasisClose is the close of the approval request a step waits on, read from Dispatch by the ask's
@@ -1032,7 +1191,8 @@ type P0BoundChanged struct {
 
 func (P0BoundChanged) namedIssue() (string, bool) { return "", false }
 
-// PullRequestOpened registers a pull request whose branch or body identifies a Dispatch issue.
+// PullRequestOpened registers a pull request on an issue's branch, or one an issue links
+// (decodePullRequest).
 type PullRequestOpened struct {
 	Repo    string
 	Number  int
@@ -1060,14 +1220,23 @@ type PullRequestOpened struct {
 
 func (PullRequestOpened) namedIssue() (string, bool) { return "", false }
 
+// OpenedOn is the PullRequestOpened a read of GitHub that found pull open on branch of repo stands
+// for, as its webhook would have carried it, with its base, which the reads of the merge state
+// follow on before any of them has answered: the one literal of each read that applies an opened
+// (OpenedRead, and the daemon's per-issue read, issuePullRequest). Whether it is a reopen is each
+// reader's to say (Reopened).
+func OpenedOn(repo, branch string, pull githubrest.PullRequest) PullRequestOpened {
+	return PullRequestOpened{Repo: repo, Number: pull.Number, Branch: branch, Base: pull.Base.Ref, HeadSHA: pull.Head.SHA, Body: pull.Body,
+		URL: pull.HTMLURL, UpdatedAt: pull.UpdatedAt}
+}
+
 // OpenedRead is the PullRequestOpened the implementer's completion's read of GitHub that found
 // pull open on branch of repo stands for (api's implementationPullRequest, its one caller), as its
-// webhook would have carried it - its base, which the reads of the merge state follow on before
-// any of them has answered, and a reopen when recorded is the same pull request - and the event
-// id, under source "github", it is applied under: the project, the repository and number, what the
-// read observed, the head and GitHub's updated_at, and what the workflow decides an opened by
-// beside it, the issue's generation and its pull request record as the read found it (nil for
-// none: its number, state and clock). It marks the opened for the completion
+// webhook would have carried it (OpenedOn) - a reopen when recorded is the same pull request - and
+// the event id, under source "github", it is applied under: the project, the repository and
+// number, what the read observed, the head and GitHub's updated_at, and what the workflow decides
+// an opened by beside it, the issue's generation and its pull request record as the read found it
+// (nil for none: its number, state and clock). It marks the opened for the completion
 // (PullRequestOpened.ForCompletion), which follows the read in the same request and decides the
 // issue. The id holds no read time and no boot, so the same observation applied twice against
 // the same record is one fact (ApplyFact answers the second Duplicate, and Applied finds it
@@ -1076,8 +1245,8 @@ func (PullRequestOpened) namedIssue() (string, bool) { return "", false }
 // against), makes a new one. The daemon's per-issue read builds its own opened, under an id of
 // each read's own (daemon's issuePullRequest).
 func OpenedRead(project, repo, branch string, pull githubrest.PullRequest, generation uint64, recorded *record.PullRequest) (PullRequestOpened, string) {
-	fact := PullRequestOpened{Repo: repo, Number: pull.Number, Branch: branch, Base: pull.Base.Ref, HeadSHA: pull.Head.SHA, Body: pull.Body,
-		URL: pull.HTMLURL, UpdatedAt: pull.UpdatedAt, Reopened: recorded != nil && recorded.Number == pull.Number, ForCompletion: true}
+	fact := OpenedOn(repo, branch, pull)
+	fact.Reopened, fact.ForCompletion = recorded != nil && recorded.Number == pull.Number, true
 	against := "none"
 	if recorded != nil {
 		against = fmt.Sprintf("%d/%s/%s", recorded.Number, recorded.State, recorded.HeadUpdatedAt.UTC().Format(time.RFC3339Nano))
@@ -1435,14 +1604,16 @@ type PullRequestDequeued struct {
 func (PullRequestDequeued) namedIssue() (string, bool) { return "", false }
 
 // MergeQueueReadDone is the outbox's merge-queue read (record.MergeQueueRead) finishing with no
-// merge: never decoded from an event. GitHub answered that pull request Number of Issue is open,
-// or closed unmerged, or, with Unread, no read of it succeeded, so the daemon does not know
-// whether GitHub merged it. Head is the head that left the merge queue (PullRequestDequeued). The
-// workflow writes the message that tells the issue's merger, while the issue still stands in
-// merging at Head (workflow's mergeQueueReadDone). A merged answer applies PullRequestMerged
-// instead, as the webhook's merge would.
+// merge: never decoded from an event. GitHub answered that pull request Number of Repo, a pull
+// request of Issue, is open, or closed unmerged, or, with Unread, no read of it succeeded, so the
+// daemon does not know whether GitHub merged it. Repo is the repository the read's row names
+// (record.MergeQueueRead.RepoOf), which need not be the issue's. Head is the head that left the
+// merge queue (PullRequestDequeued). The workflow writes the message that tells the issue's
+// merger, while the issue still stands in merging at Head (workflow's mergeQueueReadDone). A
+// merged answer applies PullRequestMerged instead, as the webhook's merge would.
 type MergeQueueReadDone struct {
 	Issue  string
+	Repo   string
 	Number int
 	Head   string
 	Unread bool
@@ -1478,8 +1649,8 @@ func (f CloseChecksRead) namedIssue() (string, bool) { return f.Issue, true }
 // (merge_commit_sha), Base the base branch, Repo the repository the read was made of and MergedAt
 // GitHub's merged_at, a field GitHub did not answer left zero. The workflow fills only the fields
 // the snapshot lacks with it (workflow's mergeSnapshotRead), and only where the snapshot still
-// names that pull request and GitHub answers it merged, from a branch of the issue, into no other
-// issue's branch.
+// names that pull request, by its repository and number, and GitHub answers it merged, from a
+// branch of the issue or as a pull request the issue links, into no other issue's branch.
 type MergeSnapshotRead struct {
 	Issue      string
 	Generation uint64
@@ -1507,16 +1678,18 @@ func (f MergeRead) namedIssue() (string, bool) { return f.Issue, true }
 
 // ConflictConfirmDone is the outbox's second read of a conflicting head (record.ConflictConfirm)
 // finishing with no answer that decides: never decoded from an event. GitHub answered UNKNOWN for
-// pull request Number of Issue at the row's last attempt, or, with Unread, no read of it
-// succeeded, so no second read confirmed the first read's conflict at Head, made at FirstReadAt
-// (record.ConflictConfirm.FirstReadAt), and none released it. The workflow then clears the first
-// read while the record still holds that one, of Head and made at FirstReadAt (workflow's
-// conflictConfirmDone), so the next read that finds the head conflicting is a first read again. A
-// first read of Head made at another time is one a later read made after this row's was released,
-// with a row of its own, and it is left standing. A CONFLICTING or MERGEABLE answer applies
-// PullRequestMergeability instead, as every read of the pull request does.
+// pull request Number of Repo, a pull request of Issue, at the row's last attempt, or, with Unread,
+// no read of it succeeded, so no second read confirmed the first read's conflict at Head, made at
+// FirstReadAt (record.ConflictConfirm.FirstReadAt), and none released it. Repo is the repository
+// the row names (record.ConflictConfirm.RepoOf), which need not be the issue's. The workflow then
+// clears the first read while the record still holds that one, of Head and made at FirstReadAt
+// (workflow's conflictConfirmDone), so the next read that finds the head conflicting is a first
+// read again. A first read of Head made at another time is one a later read made after this row's
+// was released, with a row of its own, and it is left standing. A CONFLICTING or MERGEABLE answer
+// applies PullRequestMergeability instead, as every read of the pull request does.
 type ConflictConfirmDone struct {
 	Issue       string
+	Repo        string
 	Number      int
 	Head        string
 	FirstReadAt time.Time
@@ -1524,6 +1697,132 @@ type ConflictConfirmDone struct {
 }
 
 func (f ConflictConfirmDone) namedIssue() (string, bool) { return f.Issue, true }
+
+// PullRequestLinkReadDone is the daemon's read of a pull request that Issue links in Dispatch
+// (record.PullRequestLinkRead) ending: never decoded from an event. Repo and Number are the link,
+// the repository as the link names it (PullRequestLink), which need not be the issue's. A read
+// GitHub answered gives the pull request as GitHub shows it (LinkRead): State, open, merged or
+// closed unmerged; its head commit (HeadSHA); the repository its head lives in (HeadRepo, GitHub's
+// head.repo.full_name, "" once GitHub no longer has a fork); the repository it merges into
+// (BaseRepo, GitHub's base.repo.full_name), the pull request's own repository under the name GitHub
+// holds it under now, which a link that names a repository by a name GitHub renamed spells
+// otherwise, and which the decoder's index of the links takes as a name of the pull request's
+// events as soon as the read has it, before the fact applies (Consumers.SetLinkRepository); a
+// HeadRepo another than BaseRepo is a fork's head (record.LinkRefusedFork); its head
+// branch (Branch), which the decoder's index of the links takes at the read's commit
+// (Consumers.SetLinkHead); its base; its merge commit (MergeSHA) and GitHub's merge time
+// (MergedAt, its merged_at), only where it merged; GitHub's close time (ClosedAt, its closed_at),
+// only where it closed unmerged; its page (URL); and GitHub's updated_at.
+// NotFound is a read GitHub answered 404 (record.LinkRefusedUnreadable). Unserved is why the
+// daemon read nothing: Repo fails the checks the daemon makes of a recorded repository
+// (record.LinkRefusedUnserved), and it names the App that is not installed on it, as the
+// architect is told. Each of the two leaves GitHub's fields empty. Cleared marks the read a clear
+// of the issue's generation queued (record.PullRequestLinkRead.Cleared), which records the pull
+// request only where GitHub shows it open: a merge or a close the clear deleted belongs to the
+// earlier run (dispatch://INFRA-5910 D3). The outbox's executor sets it from its row, and every
+// other read leaves it false and records what GitHub shows, save two. A read of a link marked
+// read with nothing recorded (record.PullRequestLink.ClearedRead) records the pull request only
+// where GitHub shows it open too. A read of a pull request that GitHub merged or closed before the
+// issue's run began records nothing of it (D6): MergedAt or ClosedAt says when, and where the fact
+// carries neither, UpdatedAt, which no merge or close is later than, says it only where it is
+// before the run began. The workflow's handler applies it (workflow's pullRequestLinkRead): it
+// records the linked pull request, or holds the link refused, and moves no phase of its own. The
+// outbox's executor of record.PullRequestLinkRead applies it for a link read after the link came,
+// and the boot's fact carries the reads the boot made (DaemonBooted.Links). Like every fact, it
+// applies under the one fact lock (ApplyFact, SerializeFacts).
+type PullRequestLinkReadDone struct {
+	Issue     string
+	Repo      string
+	Number    int
+	State     record.PullRequestState
+	HeadSHA   string
+	HeadRepo  string
+	BaseRepo  string
+	Branch    string
+	Base      string
+	MergeSHA  string
+	MergedAt  time.Time
+	ClosedAt  time.Time
+	URL       string
+	UpdatedAt time.Time
+	NotFound  bool
+	Unserved  string
+	Cleared   bool
+}
+
+func (f PullRequestLinkReadDone) namedIssue() (string, bool) { return f.Issue, true }
+
+// LinkRead is the PullRequestLinkReadDone a read of GitHub that found pull, the pull request
+// issue links in repo, stands for, and the event id it is applied under: the project, the issue,
+// the repository and number, and what the read observed, the state, the head and GitHub's
+// updated_at. The id holds no read time and no boot, so the same answer read twice is one fact
+// (ApplyFact answers the second Duplicate), whichever reader applies it, while a pull request that
+// changed since makes a new one. GitHub's state is closed for a merged pull request, so the merge
+// decides first (githubrest.PullRequest.IsMerged). The merge commit and the merge time are kept
+// only for a merge: GitHub's merge_commit_sha of an open pull request names its test merge, which
+// is no merge. The merge time is GitHub's merged_at, which a merge event carries too
+// (PullRequestMerged.MergedAt), so the read records it as the merge's event would. The close time,
+// GitHub's closed_at, is kept only for a pull request closed unmerged, the one change whose time
+// it is: a merge's is its merged_at.
+func LinkRead(project, issue, repo string, pull githubrest.PullRequest) (PullRequestLinkReadDone, string) {
+	state := record.PullRequestClosed
+	switch {
+	case pull.IsMerged():
+		state = record.PullRequestMerged
+	case pull.State == "open":
+		state = record.PullRequestOpen
+	}
+	fact := PullRequestLinkReadDone{Issue: issue, Repo: repo, Number: pull.Number, State: state, HeadSHA: pull.Head.SHA, HeadRepo: pull.HeadRepository(),
+		BaseRepo: pull.BaseRepository(), Branch: pull.Head.Ref, Base: pull.Base.Ref, URL: pull.HTMLURL, UpdatedAt: pull.UpdatedAt}
+	switch {
+	case state == record.PullRequestMerged:
+		fact.MergeSHA = pull.MergeCommitSHA
+		if pull.MergedAt != nil {
+			fact.MergedAt = pull.MergedAt.UTC()
+		}
+	case state == record.PullRequestClosed && pull.ClosedAt != nil:
+		fact.ClosedAt = pull.ClosedAt.UTC()
+	}
+	return fact, fmt.Sprintf("link-read:%s:%s:%s#%d:%s:%s:%s", project, issue, repo, pull.Number, state, pull.Head.SHA, pull.UpdatedAt.UTC().Format(time.RFC3339Nano))
+}
+
+// LinkUnserved is the PullRequestLinkReadDone of the link of issue to pull request number of repo,
+// a repository the daemon does not serve (detail says why, in the notice's clause), and its event
+// id; LinkNotFound is the one of a link GitHub answered 404 for. Like LinkRead's, neither id holds
+// a read time or a boot, so the same answer read twice is one fact.
+func LinkUnserved(project, issue, repo string, number int, detail string) (PullRequestLinkReadDone, string) {
+	return PullRequestLinkReadDone{Issue: issue, Repo: repo, Number: number, Unserved: detail},
+		fmt.Sprintf("link-read:%s:%s:%s#%d:unserved", project, issue, repo, number)
+}
+
+func LinkNotFound(project, issue, repo string, number int) (PullRequestLinkReadDone, string) {
+	return PullRequestLinkReadDone{Issue: issue, Repo: repo, Number: number, NotFound: true},
+		fmt.Sprintf("link-read:%s:%s:%s#%d:not-found", project, issue, repo, number)
+}
+
+// PullRequestBranchReadDone is the daemon's read of the branches of Issue's tasks
+// (record.PullRequestBranchRead) ending: never decoded from an event. The read was queued where
+// pull request Number of Repo, the last open one of Issue's set that held its close, closed without
+// a merge at the issue's generation Generation (dispatch://INFRA-5910 D5), and it read from GitHub,
+// in the issue's repository, the open pull requests on each branch a task of the issue holds there,
+// as the per-issue read lists a task's branch. Open is each pull request it found, in number
+// order, as the opened its webhook would have carried (OpenedOn): its repository, number, branch,
+// base, head, body, page and GitHub's updated_at; whether it is a reopen is the record's to say,
+// which the workflow reads. Unread is why the read of a branch failed at its last attempt, ""
+// where each branch was read; the pull requests the other branches showed open are in Open all
+// the same. The workflow's handler records each of Open as its opened would record it and then
+// decides the close (workflow's pullRequestBranchRead). Like every fact, it applies under the one
+// fact lock (ApplyFact, SerializeFacts).
+type PullRequestBranchReadDone struct {
+	Issue      string
+	Generation uint64
+	Repo       string
+	Number     int
+	Open       []PullRequestOpened
+	Unread     string
+}
+
+func (f PullRequestBranchReadDone) namedIssue() (string, bool) { return f.Issue, true }
 
 // PullRequestMissing is the daemon's per-issue read of GitHub finding no open pull request on
 // Branch, the branch of Issue, whose implementer recorded its handoff at HandoffCommit while Issue
@@ -1544,6 +1843,13 @@ func (f PullRequestMissing) namedIssue() (string, bool) { return f.Issue, true }
 type Push struct {
 	Repo   string
 	Branch string
+	// BaseRepo is the repository GitHub sent the push in, where Repo names the linked pull request
+	// whose head branch it pushed by another name: the name its link carries, for a repository
+	// GitHub renamed with no configured rename (decodePush, and the daemon's read that rebuilds a
+	// lost push, which takes it from the repository GitHub answered the pull request in). The other
+	// pull requests on that branch are recorded under the name GitHub sends, so the push's base push
+	// runs under it (workflow's push). Empty where it is Repo.
+	BaseRepo string
 	// Before is the head the push replaced, After the head it left. A push that deleted the branch
 	// leaves no head: its After is record.NoCommit, which decodePush makes no fact.
 	Before string
@@ -1557,9 +1863,19 @@ type Push struct {
 
 func (Push) namedIssue() (string, bool) { return "", false }
 
-// BasePush is a push to a branch that is no issue's (decodePush), which is the shape of a branch
-// pull requests sit on: a base. GitHub recomputes whether each head on that base still merges into
-// it and sends no event for the pull request when it does, so a head the record holds as clean can
+// BaseRepository is the repository GitHub sent the push in: BaseRepo where the fact carries one,
+// and Repo otherwise.
+func (f Push) BaseRepository() string {
+	if f.BaseRepo != "" {
+		return f.BaseRepo
+	}
+	return f.Repo
+}
+
+// BasePush is a push to a branch that is no issue's and no linked pull request's head, or the
+// deletion of a linked pull request's head (decodePush), which is the shape of a branch pull
+// requests sit on: a base. GitHub recomputes whether each head on that base still merges into it
+// and sends no event for the pull request when it does, so a head the record holds as clean can
 // already be behind or dirty; this fact is the only notice the daemon gets. The workflow finds the
 // open pull requests recorded on Branch and records that their base moved to After (workflow's
 // basePush), so the next read of each is known to be needed. Nothing in it is a decision: a push
@@ -2333,9 +2649,31 @@ func (f LingerExpired) namedIssue() (string, bool) { return f.Issue, true }
 
 // DaemonBooted records a boot of the daemon: every stored claim has its machine again, and the
 // boot replayed what its claims' terminal states owe the workflow. Boot is the boot's record id
-// (daemon_boot), which makes each boot's fact its own.
+// (daemon_boot), which makes each boot's fact its own. Links is what the boot read of the pull
+// requests the running issues link (BootLinks), nil where it read none: the workflow applies it
+// first, before its sweep judges any close. It is a pointer so that the fact stays comparable.
 type DaemonBooted struct {
-	Boot int64
+	Boot  int64
+	Links *BootLinks
+}
+
+// BootLinks is what the boot read of the pull requests the running issues link, before its sweep:
+// Issues is each running issue's links as Dispatch's row of it showed them (IssueLinks), so a link
+// added or removed while the daemon was down is taken before the sweep judges any close; and Reads
+// is the boot's GitHub read of each linked pull request in its own repository
+// (PullRequestLinkReadDone), applied right after, so a linked pull request that merged, closed or
+// opened while the daemon was down stands recorded before the sweep judges any close.
+type BootLinks struct {
+	Issues map[string]IssueLinks
+	Reads  []PullRequestLinkReadDone
+}
+
+// IssueLinks is one running issue's links to pull requests as the boot read them from Dispatch's
+// row of the issue (DetailLinks), at Seq, that row's last_seq: an event the record applied since,
+// at a higher sequence, keeps its own links.
+type IssueLinks struct {
+	Seq   int64
+	Links []PullRequestLink
 }
 
 func (DaemonBooted) namedIssue() (string, bool) { return "", false }
@@ -3247,8 +3585,10 @@ func LookIDLine(id string) string {
 // in the same transaction (recordStreamPosition), so a consumer found missing is created at the
 // last message it applied (openConsumer). A fact a replay applies (withReplayClose) closes the
 // give-up it was stored in, in the same transaction too, as applied or, for a duplicate, as
-// already applied (closeReplayed). The fact commits through store.Transact, so a fact whose
-// commit's reply is lost is reported by what the store says of it.
+// already applied (closeReplayed). A fact the boot's catch-up applies with a Dispatch mark
+// (WithDispatchMark) marks that event's Dispatch id in the same transaction, after its own. The
+// fact commits through store.Transact, so a fact whose commit's reply is lost is reported by what
+// the store says of it.
 //
 // Facts apply one at a time. Handlers read and rewrite whole records, and admission's slots span
 // every tree, so two facts in flight together would each act on what the other is about to change;
@@ -3318,6 +3658,15 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		firstSeen, err := record.NewStore().MarkProcessed(ctx, tx, source, eventID)
 		if err != nil {
 			return err
+		}
+		// The boot's catch-up marks the event's Dispatch id beside its own (WithDispatchMark), so
+		// a later live delivery of the event is a duplicate. The id is marked already where the
+		// live delivery came first or an earlier generation's catch-up marked it, which is no
+		// error, and the answer is not read.
+		if mark, ok := ctx.Value(dispatchMarkKey{}).(string); ok {
+			if _, err := record.NewStore().MarkProcessed(ctx, tx, "dispatch", storetext.Text(mark)); err != nil {
+				return err
+			}
 		}
 		// A duplicate records its position too: it is acknowledged as applied, so its consumer is
 		// past it either way.
@@ -3451,6 +3800,54 @@ func Applied(ctx context.Context, pool store.TxPool, source string, eventIDs []s
 		}
 	}
 	return applied, nil
+}
+
+// errFoundUnmarked rolls back the transaction of recordDuplicate for an id it finds unmarked.
+var errFoundUnmarked = errors.New("the fact's id was found unmarked")
+
+// recordDuplicate does for a fact of source's eventID that Applied read as applied what ApplyFact
+// does for a duplicate, and runs no handler: no Reader reads the fact and no Apply applies it, so
+// a delivered Dispatch fact already recorded is not read back (readDispatchFact). It takes the
+// pool's turn as ApplyFact does and, in one transaction under
+// the fact lock (SerializeFacts), finds the id marked (MarkProcessed answers it not first seen),
+// records the stream position ctx carries (recordStreamPosition) and closes the replay ctx carries
+// as already applied (closeReplayed). It answers whether it found the id marked. A committed
+// processed_events row goes away only inside the transaction of the fact that marked it
+// (ApplyFact, ForgetProcessed), so an id Applied read is still marked here; one found unmarked all
+// the same rolls the transaction back, its mark with it, and answers false, for the caller to
+// handle the fact as one not applied.
+func recordDuplicate(ctx context.Context, pool store.TxPool, source, eventID string) (bool, error) {
+	source, eventID = storetext.Text(source), storetext.Text(eventID)
+	turn := func() {}
+	if turns, ok := pool.(factTurns); ok {
+		release, err := turns.FactTurn(ctx)
+		if err != nil {
+			return false, fmt.Errorf("wait for the pool's turn to record fact %s/%s as applied already: %w", source, eventID, err)
+		}
+		turn = release
+	}
+	defer turn()
+	err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		store.OnCommit(ctx, turn)
+		if err := SerializeFacts(ctx, tx); err != nil {
+			return fmt.Errorf("serialize fact %s/%s: %w", source, eventID, err)
+		}
+		firstSeen, err := record.NewStore().MarkProcessed(ctx, tx, source, eventID)
+		if err != nil {
+			return err
+		}
+		if firstSeen {
+			return errFoundUnmarked
+		}
+		if err := recordStreamPosition(ctx, tx); err != nil {
+			return err
+		}
+		return closeReplayed(ctx, tx, record.IntakeAlreadyApplied)
+	})
+	if errors.Is(err, errFoundUnmarked) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // settleObserved is the fact ApplyFact applies in fact's place, under the fact lock, and whether it

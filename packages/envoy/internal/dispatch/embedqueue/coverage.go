@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -92,6 +93,9 @@ var issueItems = issueRows + " where not " + nothingToEmbed("s.text")
 // settling and the identity steps alone (coverPass), and it is counted in the report from its
 // own rows (windowEmbedded, windowUnembedded).
 var windowCoverageKinds = []string{"document_block", "comment_block", "message_block", "ask_part"}
+
+// WindowCoverageKinds is the set of window kinds the coverage pass counts separately.
+func WindowCoverageKinds() []string { return slices.Clone(windowCoverageKinds) }
 
 // windowItems is the test a row of embeddings meets to be an item of a window kind the report
 // counts: a row of a window kind (windowCoverageKinds), since a window exists only while the
@@ -803,6 +807,9 @@ var notIndexedPositions = func() map[string]int {
 // production's counted tables changed in any span of one recount bound and one fold period, read
 // from pg_stat_user_tables over a weekday hour of the agents' peak load.
 const coverageDeltaBound = 100000
+
+// CoverageDeltaBound returns the most unfolded delta rows the search coverage report reads.
+func CoverageDeltaBound() int { return coverageDeltaBound }
 
 // ErrCoverageNotFilled is what Coverage answers while no fill of the coverage counts has ended
 // since the migration that made them (search_coverage_filled holds no row): the counts loop fills

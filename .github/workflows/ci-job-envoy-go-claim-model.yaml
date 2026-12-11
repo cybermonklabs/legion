@@ -98,6 +98,7 @@ jobs:
       - name: Search every order of the mention sender's claims
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-go-claim-model
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-go-claim-model

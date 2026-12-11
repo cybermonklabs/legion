@@ -190,7 +190,7 @@ jobs:
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
       - uses: ./.github/actions/setup-bun
       # The current build's CLI runs from the tree (`bun packages/envoy-client/bin/dispatch.ts`).
-      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --ignore-scripts
       # A named commit is held to the script's refusals as a release is: in the history of HEAD,
       # and no older than its floor release. The line after it names the release tags that commit
       # carries, for the reader of this log.
@@ -259,6 +259,7 @@ jobs:
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: dispatch-two-builds
           changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-two-builds
@@ -298,6 +299,7 @@ jobs:
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: dispatch-two-builds
           changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-two-builds-go
@@ -339,9 +341,8 @@ jobs:
         working-directory: packages/envoy
       # The Chromium the install step above put under the runner's HOME, which the test reads with
       # --test_env=HOME, as dispatch-browser.yaml's multiprocess and embedder steps do.
-      # --local_test_jobs=1 runs the two browser targets one after the other: one target's
-      # Postgres container teardown changes the runner's network while the other's Chromium loads
-      # its chunks, and the page then reloads a second time on its own.
+      # --local_test_jobs=1 runs the two browser targets sequentially,
+      # avoiding the overlap observed with Chromium's ERR_NETWORK_CHANGED.
       - name: Browser-test each build's page against the other and first-rollout builds' servers
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['browser'] != null
         env:
@@ -351,6 +352,7 @@ jobs:
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: dispatch-two-builds
           changes: ${{ inputs.ci-ok-changes }}
           unit: browser
@@ -476,7 +478,7 @@ jobs:
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
       - uses: ./.github/actions/setup-bun
       # The current build's CLI runs from the tree (`bun packages/envoy-client/bin/dispatch.ts`).
-      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --ignore-scripts
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
@@ -511,6 +513,7 @@ jobs:
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-same
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: dispatch-two-builds
           changes: ${{ inputs.ci-ok-changes }}
           unit: same
