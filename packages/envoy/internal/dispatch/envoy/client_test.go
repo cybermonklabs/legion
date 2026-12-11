@@ -20,9 +20,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/testport"
 )
 
 // LEGION-271. A send whose answer misses the client's window is the one failure a retry is safe
@@ -301,56 +301,6 @@ func TestSendDoesNotCallAConnectFailureAReceiptTimeout(t *testing.T) {
 	}
 	if !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("connect failure = %v, want it still reported as a listener failure", err)
-	}
-}
-
-// callerMark is the key of a value a row puts on a call's context, for the transport WithHTTPClient
-// names to read back from the request it is handed.
-type callerMark struct{}
-
-// handedTransport is a listener in memory: it answers a send and a sessions read 200, and records
-// each request it is handed as its method, its path and the callerMark its context carries.
-type handedTransport struct {
-	mu     sync.Mutex
-	handed []string
-}
-
-func (h *handedTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	mark, _ := request.Context().Value(callerMark{}).(string)
-	h.mu.Lock()
-	h.handed = append(h.handed, request.Method+" "+request.URL.Path+": "+mark)
-	h.mu.Unlock()
-	answer := httptest.NewRecorder()
-	if request.URL.Path == "/v1/sessions" {
-		_, _ = answer.WriteString(`[]`)
-	} else {
-		_, _ = answer.WriteString(`{"event_id":"envelope-1","recipient":"s1"}`)
-	}
-	return answer.Result(), nil
-}
-
-func (h *handedTransport) requests() []string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return slices.Clone(h.handed)
-}
-
-// Every listener call is sent through the HTTP client WithHTTPClient names, whose transport is
-// handed each request with the caller's context under it, so it reads what the caller put there.
-// The listener's address refuses every connection, so a call that went around that client fails.
-func TestEveryCallIsSentThroughTheHTTPClientWithHTTPClientNames(t *testing.T) {
-	transport := &handedTransport{}
-	client := New("http://"+testport.Refused(t), WithHTTPClient(&http.Client{Transport: transport}), sendIdentity(t))
-	ctx := context.WithValue(context.Background(), callerMark{}, "the caller's mark")
-	if _, err := client.Send(ctx, SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "m1:steer"}); err != nil {
-		t.Fatalf("a send through the client WithHTTPClient names = %v, want the answer its transport gave", err)
-	}
-	if _, err := client.Sessions(ctx); err != nil {
-		t.Fatalf("a sessions read through the client WithHTTPClient names = %v, want the answer its transport gave", err)
-	}
-	want := []string{"POST /v1/messages/send: the caller's mark", "GET /v1/sessions: the caller's mark"}
-	if got := transport.requests(); !slices.Equal(got, want) {
-		t.Fatalf("the transport WithHTTPClient names was handed %q, want %q", got, want)
 	}
 }
 

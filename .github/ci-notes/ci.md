@@ -1159,31 +1159,22 @@ suite.
 
 ## Why the step-models chain is a job of its own
 
-The chain drives both real harnesses behind the real shim and the real daemon, in a job of its
-own. The same job runs the late-completion proof on real Claude Code panes
-(TestLateCompletionsThroughTheRealClaudeLegionToolLive). It is the one job of ci.yaml that runs
-the daemon's `e2e` build tag. Its tests need Oh My Pi, Claude Code, a Postgres service and a NATS
-image, which no other daemon lane needs together.
-It is a slow suite (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request): the
-merge queue runs it on the tree the change lands as. Its steps are in
-.github/workflows/ci-job-plugin-pack.yaml, which it shares with plugin-pack. ci.yaml may call no
-more reusable workflows, and that file is the nearest one. Both jobs run named tests of
-internal/daemon on the real Oh My Pi, off the go-daemon cache family
-(.github/ci-notes/ci.md#two-jobs-that-call-one-file).
+The chain drives both real harnesses behind the real shim and the real daemon, in a job of its own (TestStepModelsLive).
+The same job runs the late-completion proof on real Claude Code panes (TestLateCompletionsThroughTheRealClaudeLegionToolLive).
+It is the one job of ci.yaml that runs the daemon's `e2e` build tag.
+Its tests need Oh My Pi, Claude Code, a Postgres service and a NATS image, which no other daemon lane needs together.
+It is a slow suite (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request): the merge queue runs it on the tree the change lands as.
+Its steps are in .github/workflows/ci-job-plugin-pack.yaml, which it shares with plugin-pack.
+ci.yaml may call no more reusable workflows, and that file is the nearest one.
+Both jobs run named tests of internal/daemon on the real Oh My Pi, off the go-daemon cache family (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 
-Its step joins `-tags e2e` with `-run`, so it runs the tests that
-packages/daemon/internal/daemon/test_groups.bzl's STEP_MODELS_CHAIN names and none of
-internal/daemon's untagged tests. Its untagged companion is `daemon-go-race-legs`. The one run of
-the package untagged is that matrix's step "Test internal/daemon under the race detector", whose
-legs ci-ok reads through ci.yaml's daemon-go
-([below](#a-job-split-into-legs-is-judged-through-its-caller)).
-Both `step-models-chain` and `daemon-go` run Bazel targets on `//packages/daemon/internal/daemon`,
-so Bazel selects each when its inputs change; `ci.yaml`'s own label terms turn each output on. So a
-pull
-request that needs this job's result at its head carries `lane:step_models_chain` and
-`lane:daemon_go_tests` together. `lane:step_models_chain` alone runs the tagged
-job while its companion stays off. Such a run is not the paired result
-(.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+Its step joins `-tags e2e` with `-run`, so it runs the tests that packages/daemon/internal/daemon/test_groups.bzl's STEP_MODELS_CHAIN names and none of internal/daemon's untagged tests.
+Its untagged companion is `daemon-go-race-legs`.
+The one run of the package untagged is that matrix's step "Test internal/daemon under the race detector", whose legs ci-ok reads through ci.yaml's daemon-go ([below](#a-job-split-into-legs-is-judged-through-its-caller)).
+Both `step-models-chain` and `daemon-go` run Bazel targets on `//packages/daemon/internal/daemon`, so Bazel selects each when its inputs change; `ci.yaml`'s own label terms turn each output on.
+So a pull request that needs this job's result at its head carries `lane:step_models_chain` and `lane:daemon_go_tests` together.
+`lane:step_models_chain` alone runs the tagged job while its companion stays off.
+Such a run is not the paired result (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 
 ## Why the private-name port harness has an output of its own
 

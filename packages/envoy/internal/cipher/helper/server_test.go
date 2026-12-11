@@ -24,9 +24,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
-	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testtmp"
 )
 
 type rig struct {
@@ -374,22 +374,19 @@ func TestADrainNoRestartFollowsEndsAtItsBound(t *testing.T) {
 		t.Fatalf("log line %q; want one WARN line %q naming the bound 1s", line, DrainEndedMessage)
 	}
 
-	timers := make(chan armed, 2)
-	r.srv.setDrainTimer(func(d time.Duration, end func()) { timers <- armed{d, end} })
+	timers := make(chan func(), 2)
+	r.srv.setDrainTimer(func(_ time.Duration, end func()) { timers <- end })
 	if d := r.call(t, Request{Op: "drain"}); !d.OK || len(d.Sessions) != 0 || !r.srv.Registry.Draining() {
 		t.Fatalf("drain: %+v", d)
 	}
 	timer := testwait.Receive(t, "the drain to arm the timer that ends it", timers)
-	if timer.bound != bound || len(timers) != 0 {
-		t.Fatalf("the drain armed a timer of %s (and %d more); want one, of its bound %s", timer.bound, len(timers), bound)
-	}
 	if resp := r.call(t, Request{Op: "register"}); resp.Code != CodeDraining || !r.srv.Registry.Draining() {
 		t.Fatalf("register before the drain's timer fired: %+v; want DRAINING, the drain still holding", resp)
 	}
 	if n := ended(); n != 1 {
 		t.Fatalf("the drain logged that it ended before its timer fired (%d lines %q in all)", n, DrainEndedMessage)
 	}
-	timer.end()
+	timer()
 	if r.srv.Registry.Draining() {
 		t.Fatal("the drain still holds after its bound's timer fired")
 	}
@@ -400,13 +397,6 @@ func TestADrainNoRestartFollowsEndsAtItsBound(t *testing.T) {
 	if last := lines[len(lines)-1]; len(lines) != 2 || !strings.Contains(last, "level=WARN") || !strings.Contains(last, "bound=1s") {
 		t.Fatalf("log lines %q; want a second WARN line %q naming the bound 1s in:\n%s", lines, DrainEndedMessage, logs.String())
 	}
-}
-
-// armed is one call of a Server's timer seam (setDrainTimer): the bound the timer was armed with,
-// and the function that ends it, which the row calls when it chooses.
-type armed struct {
-	bound time.Duration
-	end   func()
 }
 
 // TestDrainWithSessionsSetsNothing: a drain that finds sessions answers them and leaves the

@@ -29,13 +29,13 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testport"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -138,7 +138,7 @@ func ghRelayUpstream(t *testing.T, handler http.HandlerFunc) (*httptest.Server, 
 func ghRelayStartTLS(t *testing.T, server *httptest.Server) string {
 	t.Helper()
 	_ = server.Listener.Close()
-	listener, err := testnats.ListenLoopback()
+	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -895,7 +895,7 @@ func ghRelayCheckNoTrailerLine(t *testing.T, relays *ghRelays) {
 		t.Errorf("the relay recorded %q, which quotes the trailer line gh sent (%q)", failures, ghroutetest.Canary)
 	}
 	relays.reportFailures()
-	if stderr := relays.stderr.(*testlog.Buffer).String(); strings.Contains(stderr, ghroutetest.Canary) {
+	if stderr := relays.stderr.(*logtest.Buffer).String(); strings.Contains(stderr, ghroutetest.Canary) {
 		t.Errorf("the relay wrote %q on stderr, which quotes the trailer line gh sent (%q)", stderr, ghroutetest.Canary)
 	}
 	if line := fmt.Sprint(ghReportLine(t, relays.call, true)); strings.Contains(line, ghroutetest.Canary) {

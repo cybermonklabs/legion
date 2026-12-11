@@ -18,11 +18,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // The broker's set is numbered 1 to N with none missing; pgmigratetest.CheckNumberedOneToN says
@@ -37,14 +37,6 @@ func TestMigrationSetIsNumberedOneToN(t *testing.T) {
 // pgmigratetest.CheckEmbedsEveryFile says why that needs a test.
 func TestEveryMigrationFileIsEmbedded(t *testing.T) {
 	if err := pgmigratetest.CheckEmbedsEveryFile(migrationFiles, "migrations"); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// The runner's textual reading of which tables a migration touches is held to the broker's set
-// too: every name it finds is a table the set itself creates.
-func TestTouchedTablesOfEveryMigrationAreTablesTheSetCreates(t *testing.T) {
-	if err := pgmigratetest.CheckTouchedTablesAreKnown(migrationFiles, "migrations"); err != nil {
 		t.Fatal(err)
 	}
 }

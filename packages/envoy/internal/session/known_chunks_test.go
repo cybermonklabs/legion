@@ -18,9 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // chunkSubjects is how many subjects under the chunk keys the known-session bucket's stream holds a
@@ -165,7 +166,7 @@ type markerRig struct {
 
 func newMarkerRig(t *testing.T, deny ...string) markerRig {
 	t.Helper()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	quoted := make([]string, len(deny))
 	for i, subject := range deny {
 		quoted[i] = fmt.Sprintf("%q", subject)

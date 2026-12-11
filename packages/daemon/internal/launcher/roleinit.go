@@ -590,11 +590,10 @@ var roleInitLaunch = func(cfg RoleInitConfig) (argv, env []string, err error) {
 	return append(argv, cfg.Argv...), nil, nil
 }
 
-// RoleInitArgv is the command line roleInitLaunch runs one generation's role-init with for cfg,
-// which the test of `legion launcher role-init` reads back through that command (cmd/legion): a
-// flag written here that the command does not register would end every generation with
-// role-init's usage, and no case of this package can see that, since a test binary is not
-// `legion` and its cases re-enter their own helper instead.
+// RoleInitArgv is the command line roleInitLaunch runs one generation's role-init with for cfg.
+// The review clone's harness (reviewclonereplay) runs a legion binary's real role-init with it,
+// its first word replaced by that binary, so the harness passes role-init the same flags, in the
+// same order, as the launcher does.
 func RoleInitArgv(cfg RoleInitConfig) ([]string, error) {
 	argv, _, err := roleInitLaunch(cfg)
 	return argv, err

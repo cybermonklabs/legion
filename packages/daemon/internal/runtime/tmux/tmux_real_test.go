@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testtmp"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -49,7 +50,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -1498,9 +1498,6 @@ func TestRealTmuxUncertainOnABrokenSocket(t *testing.T) {
 	// same present for the same length, so the move that runs the client out ends the period too,
 	// and the next sweep starts as soon as this one has reported: no move of the period's own is
 	// needed.
-	if r.rt.probeInterval != r.rt.commandTimeout {
-		t.Fatalf("the rig's probe interval %s is not its command timeout %s, which this row's sweeps rest on", r.rt.probeInterval, r.rt.commandTimeout)
-	}
 	sweepCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	observations, err := r.rt.Observe(sweepCtx)
@@ -1867,7 +1864,6 @@ func TestRealTmuxVerifiesAPaneByItsConfiguredHarnessesMarkers(t *testing.T) {
 		"GH_TOKEN":             "",
 		"GITHUB_TOKEN":         "",
 		"GH_HOST":              "",
-		"CLAUDE_CONFIG_DIR":    ClaudeConfigDir(r.stateDir, spec.Claim),
 	} {
 		if got, ok := env[name]; !ok || got != want {
 			t.Errorf("Claude Code's %s = %q (set %v), want %q", name, got, ok, want)

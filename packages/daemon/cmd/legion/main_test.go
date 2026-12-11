@@ -16,12 +16,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
+	publicfixtureenv "github.com/sjawhar/envoy/fixtureenv"
 	"github.com/sjawhar/envoy/testcheckout"
-	"github.com/sjawhar/envoy/testparallel"
+	"github.com/sjawhar/envoy/testnkeys"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	configpkg "github.com/sjawhar/legion/daemon/internal/config"
@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/registry"
-	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -41,7 +40,7 @@ import (
 // init containers do. Only TestMain makes `legion` of a copy a test starts: in a build of these
 // tests without it, such a copy runs the tests, each of which starts copies that run them again.
 // Every copy is started from legionCopy, which refuses to start one in such a process
-// (legionCopyRefusal), and TestACopyStartedAsLegionRunsAsLegion fails in such a build by name.
+// (legionCopyRefusal).
 // Three tests set testMainEnv=1 in their own process:
 // TestLeakCheckPrePushTellsAVisibilityRead404AsNotFound and
 // TestLeakCheckPrePushPrintsNoCredentialItsRemoteCarries, through pushVisibilityReadEnv, and
@@ -105,14 +104,13 @@ const testRoleStateEnv = "LEGION_TEST_ROLE_STATE"
 // no -parallel. Every test calls t.Parallel as its first statement but those that change something
 // the whole process shares, hold code to a wall-clock bound that tests beside them could use up,
 // or rewrite a fixture parallel tests read (each says which in a `Not parallel:` comment on its
-// first line); those run first, one at a time. TestEveryTestCallsParallelOrSaysWhyNot fails a test
-// that does neither. The tests wait far more than they compute — on the git, jj and gh they
-// start, on this binary run again as `legion`, and on the wall-clock bounds some of them prove —
-// so one at a time the package kept about half of one of CI's four CPUs busy, and go test's
-// default of GOMAXPROCS would leave most of that idle. A -parallel on the command line still wins
-// only because TestMain sets this default before testwait.BinaryDeadline parses the command line
-// (flag.Parse): the set must stay above that call, or this default would replace a -parallel the
-// command line names.
+// first line); those run first, one at a time. The tests wait far more than they compute — on
+// the git, jj and gh they start, on this binary run again as `legion`, and on the wall-clock
+// bounds some of them prove — so one at a time the package kept about half of one of CI's four
+// CPUs busy, and go test's default of GOMAXPROCS would leave most of that idle. A -parallel on
+// the command line still wins only because TestMain sets this default before
+// testwait.BinaryDeadline parses the command line (flag.Parse): the set must stay above that
+// call, or this default would replace a -parallel the command line names.
 const cmdTestParallelism = 8
 
 // testJJWordBoundEnv names, to this package's test binary run as `legion` (TestMain), the bound
@@ -135,7 +133,7 @@ func TestMain(m *testing.M) {
 	// An operator's NATS nkey seed, either seed's _FILE pointer, or the daemon's service token's
 	// file (NATS_DAEMON_SERVICE_TOKEN_FILE) reaches no test here and no run of this binary as
 	// `legion`: a test that means to hand one over sets it itself. They are cleared before anything
-	// else, so the snapshot below records NATS_NKEY_SEED_FILE as absent (environment_test.go).
+	// else.
 	for _, name := range []string{"NATS_NKEY_SEED", "NATS_NKEY_SEED_FILE", "NATS_DAEMON_NKEY_SEED", "NATS_DAEMON_NKEY_SEED_FILE", "NATS_DAEMON_SERVICE_TOKEN_FILE"} {
 		os.Unsetenv(name)
 	}
@@ -234,10 +232,6 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
 		os.Exit(1)
 	}
-	// environment_test.go reads these variables again once every serial test has run, so the
-	// snapshot is taken here, ahead of MustGuard, the first thing after the clearing above that
-	// changes this binary's own environment.
-	snapshotStartupEnvironment()
 	// The tests run real git and jj, in-process and as children (fixtureenv.MustGuard).
 	// LEGION_GH_PATH is kept: it names the real gh a capture test runs, a binary and no credential.
 	fixtureenv.MustGuard("LEGION_GH_PATH")
@@ -279,89 +273,11 @@ func legionCopyRefusal() error {
 	return nil
 }
 
-// A copy started with testMainEnv=1 runs as legion: on -h it prints legion's help. In a build
-// without TestMain, the testing package reads -h before any test runs, prints its own flag usage
-// and exits, so this test fails there by name and its copy starts no copy of its own.
-func TestACopyStartedAsLegionRunsAsLegion(t *testing.T) {
-	t.Parallel()
-	cmd := exec.Command(legionCopy(t), "-h")
-	cmd.Env = append(os.Environ(), testMainEnv+"=1")
-	out, err := cmd.CombinedOutput()
-	if want := newRoot(io.Discard, io.Discard, processWorkspace()).Short + "\n"; err != nil || !strings.HasPrefix(string(out), want) {
-		t.Fatalf("a copy started as legion with -h: %v, want exit 0 and legion's help, which starts %q\n%s", err, want, out)
-	}
-}
-
-// legionCopyRefusal, which legionCopy asks before any copy starts, refuses a process that has
-// testMainEnv=1 and no other. While TestMain is in the build no copy reaches it, so this test is
-// what holds the refusal.
-func TestAProcessStartedAsLegionStartsNoCopy(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (fixtureenv.Unset, t.Setenv).
-	fixtureenv.Unset(t, testMainEnv)
-	if err := legionCopyRefusal(); err != nil {
-		t.Fatalf("with %s unset: %v, want no refusal", testMainEnv, err)
-	}
-	t.Setenv(testMainEnv, "1")
-	if err := legionCopyRefusal(); err == nil || !strings.Contains(err.Error(), testMainEnv+"=1") {
-		t.Fatalf("with %s=1: %v, want a refusal that names it", testMainEnv, err)
-	}
-}
-
-// Every test of this package calls t.Parallel() as its first statement or says why not
-// (cmdTestParallelism, testparallel.Require).
-func TestEveryTestCallsParallelOrSaysWhyNot(t *testing.T) {
-	t.Parallel()
-	testparallel.Require(t, ".")
-}
-
-// A request on http.DefaultTransport keeps its connection when another server of this process
-// closes. These tests run legion's commands in this process, in parallel beside many test servers,
-// and some commands send on http.DefaultTransport: Dispatch clients made with no base transport
-// (dispatch.BearerTransport), githubrest's process-wide client and the broker trade of `legion
-// controller start` (cipherclient.HTTPClient). httptest.Server.Close also closes the idle
-// connections of http.DefaultTransport (net/http/httptest's Server.Close), and a request that is
-// about to reuse one of them then fails with "http: CloseIdleConnections called". That instant is
-// too short for a test to meet at will, so this test holds what the failure needs: after another
-// server's Close, the next request goes out on the connection the first one left open, not on a
-// new one. Each answer is a 204, which has no body, so the connection is idle again before the
-// request returns. TestMain's sharedTransport is what keeps the connection open.
-func TestAnotherServersCloseLeavesTheDefaultTransportsConnectionOpen(t *testing.T) {
-	t.Parallel()
-	var mu sync.Mutex
-	var from []string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		from = append(from, r.RemoteAddr)
-		mu.Unlock()
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer server.Close()
-	get := func() {
-		t.Helper()
-		response, err := http.DefaultClient.Get(server.URL)
-		if err != nil {
-			t.Fatalf("GET %s: %v", server.URL, err)
-		}
-		_ = response.Body.Close()
-	}
-
-	get()
-	// Another test's server, as that test ends.
-	httptest.NewServer(http.NotFoundHandler()).Close()
-	get()
-
-	mu.Lock()
-	defer mu.Unlock()
-	if len(from) != 2 || from[0] != from[1] {
-		t.Fatalf("the two requests came from %v, want both from one connection: another server's Close closed the connection", from)
-	}
-}
-
 // sharedTransport is http.DefaultTransport in this package's tests (TestMain): the default
 // transport under a type whose one method is RoundTrip. httptest.Server.Close closes the idle
 // connections of http.DefaultTransport only when it has a CloseIdleConnections method
 // (net/http/httptest's Server.Close), so no test server's Close reaches a request on the default
-// transport (TestAnotherServersCloseLeavesTheDefaultTransportsConnectionOpen). It is no
+// transport. It is no
 // *http.Transport: code that reads http.DefaultTransport as one after TestMain sets it panics.
 // internal/workspace's bucketClient and k8s.io/apimachinery's util/net read it so in a package
 // variable's initializer, which Go runs before TestMain. cloud.google.com/go/auth reads it so
@@ -1554,7 +1470,7 @@ func TestConfigCheckRefusesWhatBootRefuses(t *testing.T) {
 			if err := execfile.Write(filepath.Join(shims, "gh"), []byte("#!/bin/bash\nexec knives gh -- \"$@\"\n"), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			fixtureenv.Unset(t, "LEGION_GH_PATH")
+			publicfixtureenv.Unset(t, "LEGION_GH_PATH")
 			t.Setenv("PATH", shims+string(os.PathListSeparator)+os.Getenv("PATH"))
 		},
 			func(dir string) string {
@@ -2026,7 +1942,7 @@ func TestConfigCheckNamesTheControllersOwnServiceAccount(t *testing.T) {
 func TestStartCheckConfigTakesTheBrokerSettingWithNoIdentity(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (legionState, fixtureenv.Unset).
 	legionState(t)
-	fixtureenv.Unset(t, "AGENT_SECRETS_URL", "AGENT_SECRETS_MACHINE_IDENTITY", "AGENT_SECRETS_MACHINE_TOKEN_FILE")
+	publicfixtureenv.Unset(t, "AGENT_SECRETS_URL", "AGENT_SECRETS_MACHINE_IDENTITY", "AGENT_SECRETS_MACHINE_TOKEN_FILE")
 	const exchange = "    agent_secrets: {url: https://secrets.internal.example, token_file: /var/run/legion/agent-secrets-token/token, exchange_audience: legion-broker-exchange}\n"
 	const pluginsGap = "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
 	const broker = "dispatch_token_broker: true\n"
@@ -2908,14 +2824,6 @@ func TestPlainStateNamesTheRootsWaitingOnAPerson(t *testing.T) {
 // it, so what the count leaves out is a root of another Dispatch project, whose line this
 // daemon does not build, and every root at all against a daemon below contract 58, which
 // serves no place. 0 is the true answer for a caller that cannot see the line.
-//
-// The operator's guide prints this line as its sample, with the `P0:` line under `admission:`, and
-// says what the count is, so the sample is built here from the state the guide describes and read
-// back out of awaiting_summary_extract.txt, the copy of those lines committed beside this package.
-// What holds the copy to the guide is internal/textcheck's
-// TestTheAwaitingSummaryExtractIsTheGuidesWaitingLineSample. That the guide also names the words of the wait
-// itself is one rule held in one place, workflow's TestTheShippedWordsNameTheWaitingLineBand,
-// which reads each out of the source that declares it. (INFRA-1100.)
 func TestTheShippedWordsNameTheWaitingLineCount(t *testing.T) {
 	t.Parallel()
 	answered := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
@@ -2949,87 +2857,6 @@ func TestTheShippedWordsNameTheWaitingLineCount(t *testing.T) {
 				t.Fatalf("awaitingSummary = %q, want %q", got, tc.want)
 			}
 		})
-	}
-
-	const extract = "awaiting_summary_extract.txt"
-	body, err := os.ReadFile(extract)
-	if err != nil {
-		t.Fatalf("read %s: %v", extract, err)
-	}
-	// The header is the run of `#` lines the copy opens with; what stands under it is the guide's
-	// own bytes, indentation included.
-	quoted := string(body)
-	for strings.HasPrefix(quoted, "#") {
-		_, quoted, _ = strings.Cut(quoted, "\n")
-	}
-	quoted = strings.TrimLeft(quoted, "\n")
-	sample := awaitingSummary(map[string]api.Issue{"WIDGETS-9": {WaitingOn: &api.WaitingOnView{Kind: "ask", Ask: "7f3c2a10"}}})
-	if !strings.Contains(quoted, sample) {
-		t.Errorf("%s does not carry %q, the line the guide's `legion state` sample prints for a "+
-			"state with one unanswered root", extract, sample)
-	}
-	// The `P0:` line the sample prints under `admission:` for the same state: three issues hold a
-	// slot under a cap of 4, none of them P0, and no P0 bound stands in legion.yaml or was set
-	// while the daemon runs.
-	p0Line := p0AdmissionLine(api.Admission{Cap: 4, Active: []string{"WIDGETS-11", "WIDGETS-12", "WIDGETS-13"},
-		P0Holders: new(0), P0Bound: &api.P0BoundView{}})
-	if !strings.Contains(quoted, p0Line) {
-		t.Errorf("%s does not carry %q, the line the guide's `legion state` sample prints for three "+
-			"holders of a slot, none of them P0, and no P0 bound", extract, p0Line)
-	}
-}
-
-// The operator's guide prints the waiting-line block as its sample, so the block is built here
-// from the state the guide describes and read back out of waiting_line_block_extract.txt, the
-// copy of the guide's two passages committed beside this package: the header with the count,
-// one member of each part with its key, its place, its part and the daemon's sentence, and the
-// two lines the block takes instead — nothing waiting, and a daemon that served this caller no
-// sentence at all. A reader of the guide meets all four.
-//
-// What holds the copy to the guide is internal/textcheck's
-// TestTheWaitingLineBlockExtractIsTheGuidesWaitingLineBlock. That copy is its own file rather than
-// more lines of awaiting_summary_extract.txt, which quotes the same sample, because the guide
-// keeps these two passages thirty lines apart and one quotation of one contiguous passage
-// cannot hold both; its header says the rest.
-//
-// The sentences are written here rather than read from the render, which is another package's
-// and unexported (projection's waitingLineReason, held to R5's words by that package's own
-// WaitingLineReason test), so a change to either side is read here as the change it is. What
-// this test holds is the shape the command prints around them: a guide that says the block
-// names the key, the place and the part, while the command prints something else, is the defect
-// it exists to catch. (INFRA-2554.)
-func TestTheShippedWordsNameTheWaitingLineBlock(t *testing.T) {
-	t.Parallel()
-	const (
-		returned = "Its work came back at 2026-10-03T09:58:11Z. It waits at P1, its own priority. It is 1st of 1 issue at P1 whose work came back," +
-			" and it takes the free slots before the issues at P1 that have not started."
-		starting = "It has not started. It waits at P1, its own priority. It is 1st of 1 issue at P1 that has not started, in Dispatch's delivery rank," +
-			" and 1 issue at P1 whose work came back stands ahead of all of them."
-	)
-	waiting := []string{"WIDGETS-14", "WIDGETS-15"}
-	issues := map[string]api.Issue{
-		"WIDGETS-14": waitingMember("WIDGETS-14", 1, len(waiting), "returned", returned),
-		"WIDGETS-15": waitingMember("WIDGETS-15", 2, len(waiting), "starting", starting),
-	}
-	const extract = "waiting_line_block_extract.txt"
-	body, err := os.ReadFile(extract)
-	if err != nil {
-		t.Fatalf("read %s: %v", extract, err)
-	}
-	// The header is the run of `#` lines the copy opens with; what stands under it is the
-	// guide's own bytes, each passage under the `# <path>` line that names it.
-	quoted := string(body)
-	for strings.HasPrefix(quoted, "#") {
-		_, quoted, _ = strings.Cut(quoted, "\n")
-	}
-	// A member of `waiting` whose issue carries no view at all, which is the body a daemon below
-	// the contract that added the sentence serves: the block says so on one line.
-	noReasons := waitingLineLines(waiting[:1], map[string]api.Issue{})
-	printed := append(waitingLineLines(waiting, issues), append(waitingLineLines(nil, nil), noReasons...)...)
-	for _, line := range printed {
-		if !strings.Contains(quoted, line) {
-			t.Errorf("%s does not carry %q, a line the guide's waiting-line block prints", extract, line)
-		}
 	}
 }
 

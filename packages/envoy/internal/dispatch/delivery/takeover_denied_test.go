@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // deniedIntakeServer is a server whose intake user may publish anything but deny
@@ -17,7 +18,7 @@ import (
 // testnats.SeedOnly) rather than the process's environment, so the row runs beside the others.
 func deniedIntakeServer(t *testing.T, deny ...string) (uri string, owner *bus.Client, seed string) {
 	t.Helper()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	uri = testnats.StartNkeyDenied(t, public, deny...)
 	owner, err := bus.ConnectOwningStream([]string{uri})
 	if err != nil {

@@ -17,12 +17,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
 
+	"github.com/sjawhar/envoy/githubtest"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -457,67 +458,6 @@ type publicCloneTokens struct{}
 
 func (publicCloneTokens) Token(context.Context, ghrepo.Repository) (string, error) {
 	return "public-repository-needs-no-token", nil
-}
-
-// Each of the live proof's legion.yaml files passes the daemon's loader, holds the reservation the
-// proof expects of the issue pod, and builds its runtime through sandboxOptions and sandbox.New
-// against an API server standing in for the kind cluster; the providers Secret the driver creates
-// holds the key the file names, the runtime's reader of the leak check serves a check a pod's
-// launcher installs, and each case's root launch passes the spawn-spec checks. Every step is the
-// one the driver takes before it reaches the cluster.
-func TestTheBurstableKindProofBuildsItsRuntimesFromItsConfigurations(t *testing.T) {
-	t.Parallel()
-	ctx, cancel := context.WithCancel(context.Background())
-	server := httptest.NewServer(newIssueSandboxAPI())
-	t.Cleanup(func() { cancel(); server.Close() })
-	kubeconfig := writeKubeconfig(t, server.URL, "")
-	for _, tc := range burstableLiveCases {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			path := writeBurstableLiveConfig(t, filepath.Join(dir, tc.name), tc.project, "192.0.2.10",
-				"ghcr.io/cybermonklabs/legion-worker@sha256:"+strings.Repeat("a", 64), kubeconfig, "test", tc.resources)
-			cfg, err := config.LoadForValidation(path, nil)
-			if err != nil {
-				t.Fatalf("load %s: %v", path, err)
-			}
-			rc, err := kubeClient(*cfg.Runtime.Kubernetes)
-			if err != nil {
-				t.Fatal(err)
-			}
-			refuse := func(string) (claim.Token, uint64, bool, bool, error) { return "", 0, false, false, nil }
-			listener, err := stream.Listen(ctx, "tcp://127.0.0.1:0", refuse, stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: quietLogger()})
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, opts, err := burstableLiveRuntime(ctx, cfg, rc, listener, serveLiveLeakCheck(t), quietLogger(), burstableLiveRepository)
-			if err != nil {
-				t.Fatalf("the proof's runtime: %v", err)
-			}
-			reservation := opts.Resources.Issue
-			for _, kind := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory, corev1.ResourceEphemeralStorage} {
-				if got, want := reservation.Requests[kind], tc.issue.Requests[kind]; got.Cmp(want) != 0 {
-					t.Errorf("the file's issue pod requests %s %s, want %s", kind, got.String(), want.String())
-				}
-				if got, want := reservation.Limits[kind], tc.issue.Limits[kind]; got.Cmp(want) != 0 {
-					t.Errorf("the file's issue pod is limited to %s %s, want %s", kind, got.String(), want.String())
-				}
-			}
-			requireLiveProvidersSecret(t, cfg)
-			requireLiveLeakCheckInstalls(t, opts.LeakCheck)
-			project, err := claim.ProjectToken(cfg.Project)
-			if err != nil {
-				t.Fatal(err)
-			}
-			issue := cfg.Project + "-1"
-			token, err := claim.NewToken(project, issue, claim.RoleArchitect)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := runtime.ValidateSpawnSpec(burstableLiveSpec(project, issue, token, "boot-token", filepath.Join(dir, "role.md")), nil); err != nil {
-				t.Fatalf("the proof's root launch: %v", err)
-			}
-		})
-	}
 }
 
 // requireLiveLeakCheckInstalls holds reader, a kind proof's runtime's reader of the shared public

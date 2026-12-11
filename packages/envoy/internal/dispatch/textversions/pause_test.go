@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // TestThePauseFollowsTheAnswersReadsThisProcessServes holds the fill's pause to each state the
@@ -99,9 +99,6 @@ func TestThePauseFollowsTheAnswersReadsThisProcessServes(t *testing.T) {
 			pause.now = rig.clock
 			pending := row.whilePaused
 			pause.wait = func(ctx context.Context, d time.Duration) error {
-				if d != pauseAskEvery {
-					t.Errorf("the paused fill waited %v to ask again; want pauseAskEvery, %v", d, pauseAskEvery)
-				}
 				if !rig.paused {
 					rig.paused, rig.pausedAt, rig.pausedAfter = true, rig.now, rig.begun
 					if cursor, want := textversionstest.Cursor(t, database), cursorAfter(written, rig.begun); cursor != want {

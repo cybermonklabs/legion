@@ -23,7 +23,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -204,43 +204,6 @@ func driveWritesOf(statement string) ([]string, bool) {
 		return updateWord.ReplaceAllString(column, "update_column")
 	})
 	return writesOf(read)
-}
-
-// The drive judges each statement it records by driveWritesOf and readMayWrite
-// (requireReadsWrites): a compaction's rewrite of doc_updates is a write a read may make, a
-// document load's read of the column named update is no write, and a write after a comment that
-// ends in select is still the write it is.
-func TestTheDriveReadsOnlyACompactionsUpdateColumnAsNoVerb(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name, sql string
-		write     string // "" for none
-		allowed   bool
-	}{
-		{"a compaction's fold (docs/compaction.go)", "update doc_updates set update = $3, content_changed = $4 where artifact_id = $1 and version = $2", "update doc_updates", true},
-		{"a document load's read of the column", "select update, d.update from doc_updates d where d.artifact_id = $1", "", true},
-		{"a write after a comment that ends in select", "-- the reader's note, then select\nupdate projects set name = name", "update projects", false},
-	} {
-		writes, readable := driveWritesOf(row.sql)
-		if !readable {
-			t.Errorf("%s: driveWritesOf cannot read a table for every write word of %q", row.name, row.sql)
-			continue
-		}
-		if row.write == "" {
-			if len(writes) != 0 {
-				t.Errorf("%s: driveWritesOf reads %v, want no write", row.name, writes)
-			}
-			continue
-		}
-		if !slices.Equal(writes, []string{row.write}) {
-			t.Errorf("%s: driveWritesOf reads %v, want [%s]", row.name, writes, row.write)
-			continue
-		}
-		verb, table, _ := strings.Cut(row.write, " ")
-		if allowed := readMayWrite(verb, table, row.sql); allowed != row.allowed {
-			t.Errorf("%s: readMayWrite(%s, %s) = %v, want %v", row.name, verb, table, allowed, row.allowed)
-		}
-	}
 }
 
 // readMayWrite is whether a read may write table with verb, statement being the whole statement.

@@ -17,7 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // The read of one issue's Legion state, GET /api/v1/issues/{key}/legion (dispatch://INFRA-4869):
@@ -651,11 +651,6 @@ func TestAnIssuesLegionRead(t *testing.T) {
 		requireLegionState(t, "FULL-27", legionIssueOf(t, handler, "FULL-27"), legionIssueWant{
 			phase: "implementing", since: hour(2), seen: true, roles: []wireLegionRole{}, blockedBy: []string{},
 		})
-		requireLegionState(t, "FULL-7", legionIssueOf(t, handler, "FULL-7"), legionIssueWant{
-			phase: "accepting", since: hour(1), roles: []wireLegionRole{}, blockedBy: []string{},
-		})
-	})
-	t.Run("R-7 an issue in accepting", func(t *testing.T) {
 		requireLegionState(t, "FULL-7", legionIssueOf(t, handler, "FULL-7"), legionIssueWant{
 			phase: "accepting", since: hour(1), roles: []wireLegionRole{}, blockedBy: []string{},
 		})

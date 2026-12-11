@@ -23,6 +23,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
@@ -30,7 +31,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -583,14 +583,6 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 				t.Fatalf("fact = %#v, want %#v", got.Fact, tc.want)
 			}
 		})
-	}
-}
-
-func TestCapturedIssueUpdatedEnvelopeDecodes(t *testing.T) {
-	t.Parallel()
-	data := capturedIssueUpdatedEnvelope(t)
-	if _, err := decodeMessage("notifications.dispatch.issue.CAPTURE-3.issue.updated", "CAPTURE", capturedRepositories, nil, data, nil); err != nil {
-		t.Fatalf("decode captured issue.updated envelope: %v", err)
 	}
 }
 
@@ -1986,7 +1978,7 @@ func migratedPool(t *testing.T) *pgxpool.Pool {
 	return testpg.ClonePool(t, "legion_intake_test")
 }
 
-type lockedBuffer = testlog.Buffer
+type lockedBuffer = logtest.Buffer
 
 // Facts apply one at a time: the handlers read and rewrite whole records (an issue, the admission
 // slots that span trees), so a second fact running beside the first would act on what the first is

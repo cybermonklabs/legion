@@ -21,6 +21,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/roleholder"
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
@@ -28,7 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/controller"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 // listenerRequest is one request as credentialListener received it.
@@ -172,7 +172,7 @@ func TestPublishPresentsTheDaemonsBrokerToken(t *testing.T) {
 		broker := newCredentialBroker(t, mintsTheDaemonsToken)
 		listener := newCredentialListener(t)
 		cfg := listenerBrokerConfig(listener.URL)
-		var logged testlog.Buffer
+		var logged logtest.Buffer
 		credentials, err := settleCredentials(t.Context(), cfg, "", "", "", getenvOf(podIdentity(t, broker.url)), slog.New(slog.NewTextHandler(&logged, nil)))
 		if err != nil {
 			t.Fatalf("settleCredentials: %v", err)
@@ -200,7 +200,7 @@ func TestPublishPresentsTheDaemonsBrokerToken(t *testing.T) {
 		listener := newCredentialListener(t)
 		cfg := listenerBrokerConfig(listener.URL)
 		cfg.EnvoyTokenFile = "/var/run/legion/ENVOY_TOKEN"
-		var logged testlog.Buffer
+		var logged logtest.Buffer
 		credentials, err := settleCredentials(t.Context(), cfg, "", "envoy-bearer", "", getenvOf(podIdentity(t, broker.url)), slog.New(slog.NewTextHandler(&logged, nil)))
 		if err != nil {
 			t.Fatalf("settleCredentials: %v", err)

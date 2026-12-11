@@ -11,12 +11,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -170,7 +171,7 @@ func TestControllerTickReadsChildrenOfAnotherProject(t *testing.T) {
 
 	t.Run("a failed list of the children", func(t *testing.T) {
 		pool, client, w := opened(t)
-		var logs testlog.Buffer
+		var logs logtest.Buffer
 		w.log = slog.New(slog.NewTextHandler(&logs, nil))
 		client.failLists()
 

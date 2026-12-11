@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -258,8 +259,8 @@ func TestTheMeasurementGrantReadsASessionsRecordAndNothingElseOfTheBucket(t *tes
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			seed, public := testnats.User(t)
-			_, admin := testnats.User(t)
+			seed, public := testnkeys.User(t)
+			_, admin := testnkeys.User(t)
 			quote := func(subjects []string) string {
 				out := make([]string, len(subjects))
 				for i, subject := range subjects {

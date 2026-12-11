@@ -1,3 +1,4 @@
+// Package githubtest supplies GitRepo, a fake GitHub repository created by GitRepository.
 package githubtest
 
 import (
@@ -464,7 +465,7 @@ func (g *GitRepo) gitWith(env []string, stdin string, args ...string) (string, e
 	return strings.TrimSpace(string(out)), nil
 }
 
-// answer writes status and body, as JSON, under the JSON content type Server sets.
+// answer writes status and body, as JSON, under the JSON content type githubtest.Server sets.
 func (g *GitRepo) answer(w http.ResponseWriter, status int, body any) {
 	encoded, err := json.Marshal(body)
 	if err != nil {

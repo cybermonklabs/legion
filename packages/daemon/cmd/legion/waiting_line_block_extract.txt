@@ -1,26 +1,15 @@
 # The two passages of docs/site/src/content/docs/legion/running-legion.md that say what the
 # waiting-line block of `legion state` prints, copied here verbatim: the block of the guide's own
 # sample, and the sentence naming the two lines that block takes instead - the one it prints while
-# nothing waits, and the one for a daemon that served this caller no sentence at all. cmd/legion's
-# TestTheShippedWordsNameTheWaitingLineBlock renders all four lines and finds them here. The
-# header carries none of the four itself, on purpose, so that no line can be found in the words
-# about the copy rather than in the guide's own.
+# nothing waits, and the one for a daemon that served this caller no sentence at all.
 #
-# The check is in two halves, because a test that reads the guide needs the guide in its Bazel
-# target's data, and a documentation edit would then rerun every test of that target. The
-# product half is that test, which builds each line from the state the guide describes;
 # packages/daemon/internal/textcheck's TestTheWaitingLineBlockExtractIsTheGuidesWaitingLineBlock
 # holds each passage below to the guide itself, in textcheck_test, whose data holds this copy
-# and the guide. Neither half alone is the
-# guarantee: a sample corrected in the guide alone fails the text-check half, and a renderer that
-# stopped printing one of the four lines fails the product half.
+# and the guide.
 #
-# This is a copy of its own rather than more lines of awaiting_summary_extract.txt, which quotes
-# the same sample, because the guide keeps these two passages thirty lines apart: one copy of one
-# contiguous passage cannot hold both, and a quotation spanning them would hold two paragraphs
-# neither test says anything about byte for byte, failing on every reword of them. So the sample's
-# three lines are quoted in two copies of one guide, and the text-check half holds both to it: an
-# edit of the sample fails both, and both are repasted in the commit that makes it.
+# This is a copy of its own rather than more lines of awaiting_summary_extract.txt because the
+# guide keeps these two passages thirty lines apart. The sample's three lines are quoted in
+# both copies, and the text-check test holds both to the guide.
 #
 # The format: a line `# <path>` opens one passage of that file, and every line under it, to the
 # next such line, is that passage's own bytes, indentation included.

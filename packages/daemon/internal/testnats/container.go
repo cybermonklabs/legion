@@ -9,8 +9,8 @@
 // internal/daemon's test binary, measured with GODEBUG=inittrace=1 on a machine that ran 13,000 to
 // 20,000 processes. A test binary pays the init at each start, and
 // internal/daemon's test binary starts itself again for each role process of its idle rig
-// (TestIdleRigRoleProcess). TestThisTestBinaryLinksNoTestcontainers in cmd/legion and internal/daemon
-// fails when the library is linked again.
+// (TestIdleRigRoleProcess). TestThisTestBinaryLinksNoTestcontainers in internal/daemon fails when
+// the library is linked again.
 //
 // The reaper below removes the containers of a test binary that ends before it removes them
 // (a -timeout panic, a kill), with no image of its own.
@@ -35,12 +35,14 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/sjawhar/envoy/testport"
 )
 
 const (
 	// clientPort and monitorPort are the server's client port and its monitoring port in the
 	// container. On a daemon of this machine each is published on a loopback address of the
-	// container's own and a port the kernel picked there (loopbackPorts, start); on a daemon of
+	// container's own and a port the kernel picked there (testport.LoopbackPorts, start); on a daemon of
 	// another machine, on a port Docker picks on that machine (daemonHost).
 	clientPort  = "4222/tcp"
 	monitorPort = "8222/tcp"
@@ -100,7 +102,7 @@ type startOptions struct {
 //
 // On a Docker daemon of this machine (dockerDaemon.local) the two ports are published on a
 // loopback address of the container's own and ports the kernel chose there
-// (loopbackPorts, loopback.go), so a client another test left dialing an earlier container's port
+// (testport.LoopbackPorts), so a client another test left dialing an earlier container's port
 // cannot reach this one; a publish Docker refuses because a probed port was taken in between is
 // tried again on a fresh address and ports, up to startTries starts, and the error then names
 // every refusal. On another machine's daemon Docker picks the published ports.
@@ -118,7 +120,7 @@ func start(image string, o startOptions) (*Container, error) {
 	}
 	var refused []error
 	for range startTries {
-		host, ports, err := loopbackPorts(2)
+		host, ports, err := testport.LoopbackPorts(2)
 		if err != nil {
 			return nil, errors.Join(append(refused, fmt.Errorf("choose loopback ports to publish NATS on: %w", err))...)
 		}
@@ -126,7 +128,7 @@ func start(image string, o startOptions) (*Container, error) {
 		if err == nil {
 			return c, nil
 		}
-		if !addressInUse(err) {
+		if !testport.AddressInUse(err) {
 			return c, errors.Join(append(refused, err)...)
 		}
 		refused = append(refused, err)

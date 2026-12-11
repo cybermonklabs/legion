@@ -16,8 +16,9 @@ var updateGrantFixtures = flag.Bool("update", false, "rewrite the grant fixtures
 
 var grantFixtureDir = filepath.Join("..", "..", "internal", "testnats", "testdata")
 
-// Envoy's tests can run a process under the grants this module renders by reading them from
-// fixtures (testnats.ListenerGrant, testnats.HostGrant). The grants come from fixtures because the
+// testnats holds the grants this module renders as fixtures (testnats.ListenerGrantFixture,
+// testnats.HostGrantFixture), and Envoy's tests can run a process under the listener's grant by
+// reading its fixture (testnats.ListenerGrant). The grants come from fixtures because the
 // envoy module cannot import this one, and testnats cannot import natsgrant, which builds them:
 // natsgrant imports internal/bus, whose own in-package tests import testnats. Each fixture must
 // hold its grant rendered for testnats.MachinePlaceholder, byte for byte, so a grant change that

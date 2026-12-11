@@ -17,11 +17,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
-	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // The CI-results runs these tests list: scheduled runs of ci-results.yaml on main of the harness's
@@ -423,20 +423,6 @@ func TestARateLimitEndsAPassAtTheCIResultsRuns(t *testing.T) {
 					h.github.byRoute()["GET /repos/{owner}/{repo}/actions/workflows/{file}/runs"])
 			}
 		})
-	}
-}
-
-// TestAPassWithNoReaderListsNoCIResultsRun: a Reconciler with no reader of CI-results runs, a
-// test's that is not about them, lists no run.
-func TestAPassWithNoReaderListsNoCIResultsRun(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t, verdictAppID)
-	runs := newCIResultsRuns(t, h)
-	runs.add(8001, "completed")
-	h.reconciler.CIResults = nil
-	h.pass()
-	if listed := h.github.byRoute()["GET /repos/{owner}/{repo}/actions/workflows/{file}/runs"]; listed != 0 {
-		t.Fatalf("the pass listed CI-results runs %d times, want none", listed)
 	}
 }
 

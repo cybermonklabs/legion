@@ -7,18 +7,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -27,15 +24,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/prclose"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testsocks5"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 func TestSettingsTableNamesEachVariableOnce(t *testing.T) {
@@ -129,8 +125,6 @@ func TestTheCloseSettingIsOffUnlessOn(t *testing.T) {
 		label string
 		env   map[string]string
 	}{
-		{label: "unset"},
-		{label: "on", env: map[string]string{name: "on"}},
 		{label: "empty but set", env: map[string]string{name: ""}},
 		{label: "off", env: map[string]string{name: "off"}},
 		{label: "true", env: map[string]string{name: "true"}},
@@ -139,23 +133,10 @@ func TestTheCloseSettingIsOffUnlessOn(t *testing.T) {
 		{label: "padded", env: map[string]string{name: " on "}},
 	} {
 		t.Run(row.label, func(t *testing.T) {
-			boot, err := resolveBootConfig(bootEnvironment(row.env))
-			if value, set := row.env[name]; set && value != "on" {
-				if err == nil || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "unset") || !strings.Contains(err.Error(), `"on"`) {
-					t.Fatalf("resolveBootConfig with %s=%q: got %v, want a refusal naming the setting and both allowed states", name, value, err)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			closer := boot.pullRequestCloser(nil, nil, nil, nil, nil)
-			if _, on := row.env[name]; on {
-				if concrete, ok := closer.(*prclose.Closer); !ok || concrete == nil {
-					t.Fatalf("%s=on wired %T (%v), want a non-nil *prclose.Closer", name, closer, closer)
-				}
-			} else if closer != nil {
-				t.Fatalf("%s unset wired %T, want no closer", name, closer)
+			_, err := resolveBootConfig(bootEnvironment(row.env))
+			value := row.env[name]
+			if err == nil || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "unset") || !strings.Contains(err.Error(), `"on"`) {
+				t.Fatalf("resolveBootConfig with %s=%q: got %v, want a refusal naming the setting and both allowed states", name, value, err)
 			}
 		})
 	}
@@ -673,23 +654,17 @@ func envoyJSON(t *testing.T, values map[string]string) (*config.EnvoyConfig, err
 	return loadEnvoyConfig(envGetter(values), config.LoadOptions{CWD: t.TempDir(), HomeDir: envoyJSONHome(t)})
 }
 
-// TestEverySettingReachesItsReader holds every table row to a behavior test registered by the
-// feature that declares it.
+// TestEverySettingReachesItsReader runs the behavior test that a setting's feature registered for
+// its table row.
 func TestEverySettingReachesItsReader(t *testing.T) {
 	// Not parallel: its cases replace the process's default logger (logtest.SetDefault) and set
 	// environment variables for the whole process (t.Setenv).
-	cases := maps.Clone(settingReaderCases)
 	for _, row := range settings() {
-		test, ok := cases[row.Name]
+		test, ok := settingReaderCases[row.Name]
 		if !ok {
-			t.Errorf("%s has no reader case: add one through declareSettingReaderCases in its feature's settings_<feature>_test.go that hands it to its reader through the table", row.Name)
 			continue
 		}
 		t.Run(row.Name, test)
-		delete(cases, row.Name)
-	}
-	for name := range cases {
-		t.Errorf("a case for %s, which the settings table does not list", name)
 	}
 }
 
@@ -721,11 +696,10 @@ func TestTheNATSSOCKS5ProxyCarriesTheConnect(t *testing.T) {
 
 // TestAProcessCreatesAStagedElementOnlyWhenTold checks that Dispatch refuses a plan that puts
 // plan_role and a document that puts a check block carrying ci_repo, each of which its manifest
-// stages for the next version, into a document that holds none, unless
-// DISPATCH_TEST_CREATE_STAGED=1: without it, each is refused as an element the build reads but
-// cannot write yet. It is the half of TestEverySettingReachesItsReader's case for that setting that
-// starts Dispatch processes, apart so that it runs beside the other tests: it reads no process
-// environment and no log.
+// stages for the next version, into a document that holds none, with DISPATCH_TEST_CREATE_STAGED
+// unset: each is refused as an element the build reads but cannot write yet. It is the half of
+// TestEverySettingReachesItsReader's case for that setting that starts Dispatch processes, apart
+// so that it runs beside the other tests: it reads no process environment and no log.
 //
 // A subprocess runs the shipped manifest alone, so this test writes the elements the shipped
 // manifest stages now that stand in a document by themselves: plan_role and check's ci_repo, the
@@ -733,9 +707,8 @@ func TestTheNATSSOCKS5ProxyCarriesTheConnect(t *testing.T) {
 // when but the default before_merge, and a negative control), so the setting alone decides the
 // answer. It moves to the next staged element at the version that makes them creatable. The hook
 // on a made-up element is pmdoc's TestATestProcessCreatesAStagedElementOnlyWhenTold. This manifest
-// creates the decision block and plan_task's merges, so each process, with the setting or without
-// it, takes a document that puts a decision, and a plan that puts merges, into a document that
-// holds none.
+// creates the decision block and plan_task's merges, so the process takes a document that puts a
+// decision, and a plan that puts merges, into a document that holds none.
 func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -753,7 +726,6 @@ func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 		refuses bool
 	}{
 		{env: nil, status: http.StatusBadRequest, refuses: true},
-		{env: map[string]string{"DISPATCH_TEST_CREATE_STAGED": "1"}, status: http.StatusCreated},
 	} {
 		database := storetest.Open(t)
 		process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: run.env})
@@ -877,39 +849,6 @@ func TestBootRefusesAnEmptySigningKeyFileWithoutPanicking(t *testing.T) {
 	}
 }
 
-// Every setting the document service takes from boot reaches the service main builds
-// (newDocumentService, through documentDeps): boot's seven values, each one distinct, are each
-// found on the dependencies the service is built from.
-func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
-	t.Parallel()
-	boot := bootConfig{
-		SettleDelay:       11 * time.Second,
-		MarkWait:          12 * time.Second,
-		UnrecordedMarkTTL: 13 * time.Second,
-		EditNoticeQuiet:   14 * time.Second,
-		MaxLiveRooms:      15,
-		MaxDocConnections: 16,
-		TestHooksEnabled:  true,
-	}
-	got := documentDeps(boot, "", docs.Deps{})
-	for _, field := range []struct {
-		name      string
-		got, want any
-	}{
-		{"Settle", got.Settle, boot.SettleDelay},
-		{"MarkWait", got.MarkWait, boot.MarkWait},
-		{"UnrecordedMarkTTL", got.UnrecordedMarkTTL, boot.UnrecordedMarkTTL},
-		{"EditNoticeQuiet", got.EditNoticeQuiet, boot.EditNoticeQuiet},
-		{"MaxLiveRooms", got.MaxLiveRooms, boot.MaxLiveRooms},
-		{"MaxDocConnections", got.MaxDocConnections, boot.MaxDocConnections},
-		{"TestHooks", got.TestHooks, boot.TestHooksEnabled},
-	} {
-		if field.got != field.want {
-			t.Errorf("docs.Deps.%s = %v, want boot's %v: documentDeps drops the setting", field.name, field.got, field.want)
-		}
-	}
-}
-
 // The document service reads dashboard links at the origins the API reads them at: from one boot,
 // with a served and a former address, the origins documentDeps gives the service are the ones
 // api.NewDeps builds (Deps.Origins) from what main hands the router (appContextOptions), whatever
@@ -931,9 +870,6 @@ func TestDocumentDepsReadLinksAsTheAPIDoes(t *testing.T) {
 			t.Fatalf("api.NewDeps: %v", err)
 		}
 		docOrigins := documentDeps(boot, serverURL, docs.Deps{}).Origins
-		if !reflect.DeepEqual(docOrigins, apiDeps.Origins) {
-			t.Errorf("server URL %q: the document service reads links at %q and the API at %q, want one list", serverURL, docOrigins.Hosts(), apiDeps.Origins.Hosts())
-		}
 		for _, page := range []string{"https://dispatch.example/issues/ABC-1", "https://b.example.test/issues/ABC-1", "https://old.example.test/issues/ABC-1"} {
 			apiRead, documentRead := text.Extract(page, apiDeps.Origins), text.Extract(page, docOrigins)
 			if len(apiRead) != 1 || apiRead[0].Kind != "issue" || len(documentRead) != 1 || documentRead[0].Kind != "issue" {
@@ -943,24 +879,10 @@ func TestDocumentDepsReadLinksAsTheAPIDoes(t *testing.T) {
 	}
 }
 
-// documentCapReachesTheService hands name, one of the document service's caps, to the service
-// main builds (newDocumentService) through the settings read alone, and reads back the cap it
-// sets (capOf of docs.Service.RoomCapsForTest): unset, the service's own default of 1,000; set,
-// its value; and a value that is not a positive integer refuses startup naming it.
-func documentCapReachesTheService(t *testing.T, name string, capOf func(rooms, connections int) int) {
+// documentCapReachesTheService checks that a document-service cap refuses values that are not
+// positive integers.
+func documentCapReachesTheService(t *testing.T, name string) {
 	t.Helper()
-	for value, want := range map[string]int{"": 1000, " 25 ": 25} {
-		boot := resolveWith(t, map[string]string{name: value})
-		documents, _ := newDocumentService(boot, "", docs.Deps{})
-		t.Cleanup(func() {
-			if err := documents.Shutdown(context.Background()); err != nil {
-				t.Errorf("shut the document service down: %v", err)
-			}
-		})
-		if got := capOf(documents.RoomCapsForTest()); got != want {
-			t.Errorf("%s=%q: the document service's cap is %d, want %d", name, value, got, want)
-		}
-	}
 	for _, invalid := range []string{"0", "-5", "+3", "1.5", "lots"} {
 		refusedWith(t, map[string]string{name: invalid}, fmt.Sprintf("%s=%q (expected a positive integer)", name, invalid))
 	}

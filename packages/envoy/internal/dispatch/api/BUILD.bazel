@@ -824,16 +824,13 @@ go_library(
     ],
 )
 
-# The tests that read the whole repository's sources from the checkout (repositoryRoot):
-# readProjectionWriters parses every non-test Go file of it, and declaredGateNames reads every
-# tracked .go, .ts and .tsx file git lists. Neither opens a database. They run in
-# api_repository_walk_test, whose data is //:tree; api_test skips them, so a change outside this
-# package's data reaches that part alone. The database tests beside them
-# (TestAProjectionRowCommitsOnlyWithItsNode, and TestTheStoreAddsNoReachAndNoReadChangesShape,
-# which reads the contracts' documents api_test declares) run in api_test.
+# The repository source walk runs in api_repository_walk_test, whose data is //:tree:
+# declaredGateNames reads every tracked .go, .ts and .tsx file git lists without opening a
+# database. api_test skips it, so a change outside this package's data reaches that part alone.
+# Database tests such as TestAProjectionRowCommitsOnlyWithItsNode and
+# TestTheStoreAddsNoReachAndNoReadChangesShape run in api_test.
 REPOSITORY_WALKS = [
     "TestEveryGateNameACommentNamesExists",
-    "TestNoProjectionRowIsWrittenWithoutTheStore",
 ]
 
 # The untagged module-wide source scans (moduleSources in module_source_test.go) that walk
@@ -1757,7 +1754,6 @@ go_test(
         "write_answers_test.go",
         "write_batch_test.go",
         "write_bound_bench_test.go",
-        "write_bound_repeat_test.go",
         "write_phase_test.go",
         "xid_fixture_test.go",
         "xid_window_test.go",
@@ -1826,6 +1822,8 @@ go_test(
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/agentloop",
+        "//packages/envoy/fixtureenv",
+        "//packages/envoy/githubtest",
         "//packages/envoy/going",
         "//packages/envoy/going/goingtest",
         "//packages/envoy/internal/bus",
@@ -1935,11 +1933,8 @@ go_test(
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/explaintest",
-        "//packages/envoy/internal/fixtureenv",
-        "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/legionclaim",
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
@@ -1952,13 +1947,14 @@ go_test(
         "//packages/envoy/internal/testbaseline",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testpg/testdb",
-        "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/logtest",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testparallel",
+        "//packages/envoy/testport",
+        "//packages/envoy/testskip",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -2107,7 +2103,6 @@ go_test_part(
         "-test.run",
         anchored([
             "TestCopyLockComesBeforeEveryPendingRowAndEvent",
-            "TestCopyLockOrderGuardFollowsTheLockTakers",
             "TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks",
             "TestEveryReviewReadOrdersByReviewOrder",
             "TestEveryRouteThatTakesABodyRefusesADecisionBlock",

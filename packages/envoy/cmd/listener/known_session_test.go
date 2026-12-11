@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // knownRig is a listener's routes over one NATS server with the known-session store on a clock the
@@ -343,7 +344,7 @@ const deniedBucketOpenWait = 50 * time.Millisecond
 // given (deniedBucketOpenWait).
 func TestAListenerWhoseKnownSessionBucketIsNotOpenCarriesNeitherCount(t *testing.T) {
 	t.Parallel()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	grant := testnats.StartNkeyGranted(t, public, listenerGrantBeforeSessionConsumers()...)
 	connectionLog := &cmdtest.LockedBuffer{}
 	// The client's own timers are held to the give-up (bus.WithClock(heldToTheGiveUp(t))), so the

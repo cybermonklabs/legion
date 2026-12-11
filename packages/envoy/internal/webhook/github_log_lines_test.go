@@ -17,9 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // publishedLine is the github published line of a push of sharedDelivery on topic, from the App
@@ -150,29 +150,11 @@ func TestAGitHubDeliveryWithNoHookTargetIsPublishedWithAnEmptyTarget(t *testing.
 	}
 }
 
-// capturedLog reads the lines written to the standard logger since the buffer was created or last
-// reset. Concurrent writes from other goroutines (such as NATS reconnect callbacks) share the
-// embedded logtest.Buffer's mutex; Reset and String are called on the test goroutine alone.
-type capturedLog struct {
-	logtest.Buffer
-	from int
-}
-
-// Reset marks the current end of the buffer so String returns only bytes logged after this call.
-func (l *capturedLog) Reset() {
-	l.from = l.Len()
-}
-
-// String returns everything logged since the buffer was created or last Reset.
-func (l *capturedLog) String() string {
-	return l.Buffer.String()[l.from:]
-}
-
 // captureLog sends the standard logger to a synchronized buffer with no date or time until the test
 // ends, and answers the buffer.
-func captureLog(t *testing.T) *capturedLog {
+func captureLog(t *testing.T) *logtest.Buffer {
 	t.Helper()
-	var logged capturedLog
+	var logged logtest.Buffer
 	previous, flags := log.Writer(), log.Flags()
 	log.SetOutput(&logged)
 	log.SetFlags(0)

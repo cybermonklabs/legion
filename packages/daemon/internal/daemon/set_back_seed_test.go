@@ -15,12 +15,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -138,7 +139,7 @@ type setBackWorld struct {
 	rig   *basisSeedRig
 	walk  statusWalk
 	moves walkMoves
-	logs  *testlog.Buffer
+	logs  *logtest.Buffer
 }
 
 func newSetBackWorld(t *testing.T) *setBackWorld {
@@ -147,7 +148,7 @@ func newSetBackWorld(t *testing.T) *setBackWorld {
 	rig.pendingOnBasis(basisSeedRoot, basisSeedRootDoc)
 	rig.client.approvals[basisSeedDoc] = dispatch.Approval{IssueKey: basisSeedAncestor, State: "awaiting", LatestVersion: 4, AskID: "ask-100", WaitingOn: "human"}
 	walk := readStatusWalk(t)
-	w := &setBackWorld{t: t, rig: rig, walk: walk, moves: walk.moves(t), logs: &testlog.Buffer{}}
+	w := &setBackWorld{t: t, rig: rig, walk: walk, moves: walk.moves(t), logs: &logtest.Buffer{}}
 	rig.runner.log = slog.New(slog.NewJSONHandler(w.logs, nil))
 	ancestor := *readIssue(t, rig.pool, basisSeedAncestor)
 	ancestor.DispatchStatus, ancestor.LastDispatchSeq = "retro", w.moves.sessionRetro.seq

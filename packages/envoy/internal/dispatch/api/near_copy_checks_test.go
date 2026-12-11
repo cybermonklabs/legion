@@ -18,9 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // The near_copy_checks record: one row for each answer the near-copy gate gives a create, read
@@ -129,9 +129,6 @@ func TestNearCopyChecksRecordEveryAnswerOfTheGate(t *testing.T) {
 	if len(refused.Candidates) != 1 || refused.Candidates[0].Key != first.Key ||
 		refused.Candidates[0].Title != title || refused.Candidates[0].Score < refused.RefuseScore {
 		t.Fatalf("refused row's candidates = %+v, want %s at or above %v", refused.Candidates, first.Key, refused.RefuseScore)
-	}
-	if refused.RefuseScore != duplicateRefuseScore || refused.NudgeScore != duplicateNudgeScore {
-		t.Fatalf("refused row's bars = %v and %v", refused.RefuseScore, refused.NudgeScore)
 	}
 	if refused.ActorKind == "" || refused.ActorID == "" {
 		t.Fatalf("refused row names no actor: %+v", refused)

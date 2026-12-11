@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testskip"
+
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"golang.org/x/sys/unix"
 )
@@ -352,7 +354,7 @@ func TestAMicroVMRoleInitRunByHandStartsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	if launcherUIDMap(string(own)) {
-		skipOutsideCI(t, "this test process's user namespace maps one uid, %q, as the launcher's clone does, so a role-init run here would not refuse", own)
+		testskip.SkipOutsideCI(t, "this test process's user namespace maps one uid, %q, as the launcher's clone does, so a role-init run here would not refuse", own)
 	}
 	t.Run("in this test's own user namespace", func(t *testing.T) {
 		if err := helperCopyRefusal(); err != nil {

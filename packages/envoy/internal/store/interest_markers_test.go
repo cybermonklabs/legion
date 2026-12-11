@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // ownJSONLogs is a logger of the test's own that writes JSON records at DEBUG and up, and a
@@ -1035,7 +1036,7 @@ type grantedServer struct {
 // registry's bucket calls run on that client's clock, held to the test's give-up.
 func startGrantedServer(t *testing.T, deny []string, options ...OpenOption) grantedServer {
 	t.Helper()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	quoted := make([]string, len(deny))
 	for i, subject := range deny {
 		quoted[i] = fmt.Sprintf("%q", subject)

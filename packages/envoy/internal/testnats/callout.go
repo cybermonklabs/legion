@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/nats-io/nkeys"
+
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // CalloutAuthTimeout is how long a server CalloutConfig describes waits for the auth service's
@@ -295,7 +297,7 @@ func (l FileStoreLimit) StartClusterWithCallout(t testing.TB, n int, keys Callou
 // l as its file store limit, or none for noFileStoreLimit.
 func (l FileStoreLimit) startClusterWithCallout(t testing.TB, n int, keys CalloutKeys, static ...StaticUser) *Cluster {
 	t.Helper()
-	readySeed, readyKey := User(t)
+	readySeed, readyKey := testnkeys.User(t)
 	ready := StaticUser{NKey: readyKey, Publish: []string{"$JS.API.INFO"}, Subscribe: []string{"_INBOX.>"}}
 	cluster := l.startCluster(t, n, CalloutAuthorization(keys, append(slices.Clone(static), ready)...))
 	cluster.readySeed = readySeed

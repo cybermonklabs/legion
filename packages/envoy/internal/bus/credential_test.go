@@ -10,11 +10,12 @@ import (
 	"time"
 
 	"github.com/nats-io/nkeys"
+	"github.com/sjawhar/envoy/fixtureenv"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // seedFile writes contents to a 0600 file and returns its path.
@@ -72,7 +73,7 @@ func TestAClientWithNoSeedConnectsToAServerWithoutAuthorization(t *testing.T) {
 // first's client ensured.
 func TestAClientWithItsSeedConnectsToAServerThatRequiresIt(t *testing.T) {
 	t.Parallel()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	uri := testnats.StartNkeyAuthorized(t, public)
 
 	t.Run("NATS_NKEY_SEED_FILE, which wins over NATS_NKEY_SEED", func(t *testing.T) {
@@ -109,7 +110,7 @@ func TestAClientWithItsSeedConnectsToAServerThatRequiresIt(t *testing.T) {
 // (connectOnClock).
 func TestAClientWithNoSeedIsRefusedByAServerThatRequiresOne(t *testing.T) {
 	t.Parallel()
-	_, public := testnats.User(t)
+	_, public := testnkeys.User(t)
 	uri := testnats.StartNkeyAuthorized(t, public)
 	clock := clocktest.New(time.Now())
 	err := connectOnClock(t, clock, "the connect with no seed", func() error {
@@ -148,7 +149,7 @@ func TestAnUnusableSeedIsAnErrorNamingItsVariable(t *testing.T) {
 		}
 		return seedFile(t, string(raw))
 	}()
-	userSeed, _ := testnats.User(t)
+	userSeed, _ := testnkeys.User(t)
 	for _, tc := range []struct {
 		name string
 		env  map[string]string
@@ -193,7 +194,7 @@ func TestAnUnusableSeedIsAnErrorNamingItsVariable(t *testing.T) {
 func TestASeedAgainstAServerWithoutUsersIsRefused(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	clock := clocktest.New(time.Now())
 	err := connectOnClock(t, clock, "the connect with a seed", func() error {
 		client, err := bus.Connect([]string{uri}, bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithDialClock(clock))

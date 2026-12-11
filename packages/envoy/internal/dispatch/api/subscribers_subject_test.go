@@ -8,8 +8,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/testport"
 )
 
 // Dispatch asks the listener for matching rows but still filters the answer itself. The stopped

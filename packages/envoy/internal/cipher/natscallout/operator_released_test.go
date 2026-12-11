@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // The operator's grant outside a hold names no subject that writes. It reads every info the hold's
@@ -146,8 +147,8 @@ func TestTheReleasedOperatorReadsAndBacksUp(t *testing.T) {
 // read right after it can miss the message.
 func TestTheMeasureUserMakesNoStream(t *testing.T) {
 	t.Parallel()
-	adminSeed, adminKey := testnats.User(t)
-	measureSeed, measureKey := testnats.User(t)
+	adminSeed, adminKey := testnkeys.User(t)
+	measureSeed, measureKey := testnkeys.User(t)
 	config := "jetstream {}\nauthorization {\n  users = [\n    " +
 		staticUserEntry(adminKey, natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{">"}}) + "\n    " +
 		staticUserEntry(measureKey, natsgrant.Measure()) + "\n  ]\n}\n"

@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // endedContext is a context that has already ended, as the shutdown's is when its HTTP window was

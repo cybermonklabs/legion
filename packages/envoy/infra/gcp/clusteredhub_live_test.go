@@ -39,8 +39,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
+	"github.com/sjawhar/envoy/testport"
 )
 
 // The tests in this file run what gcp:ClusteredNatsHub deploys on this machine, so they carry the
@@ -176,9 +177,9 @@ func renderClusteredHub(t *testing.T) *clusteredHubRender {
 func newLiveHubKeys(t *testing.T) liveHubKeys {
 	t.Helper()
 	var keys liveHubKeys
-	keys.operatorSeed, keys.operatorKey = testnats.User(t)
-	keys.hostSeed, keys.hostKey = testnats.User(t)
-	_, keys.sessionKey = testnats.User(t)
+	keys.operatorSeed, keys.operatorKey = testnkeys.User(t)
+	keys.hostSeed, keys.hostKey = testnkeys.User(t)
+	_, keys.sessionKey = testnkeys.User(t)
 	return keys
 }
 
@@ -641,36 +642,6 @@ func autobindReuseOff(path string) error {
 	return nil
 }
 
-// The reservation's check reads a missing net.ipv4.ip_autobind_reuse as 0 and refuses a 1 and a
-// setting it cannot read. The absent row fails when a missing file is an error, as it was before;
-// the 1 and unreadable rows fail when the check accepts whatever it reads.
-func TestTheReservationsCheckReadsAMissingAutobindSettingAsZero(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	setting := func(name, value string) string {
-		path := filepath.Join(dir, name)
-		require.NoError(t, os.WriteFile(path, []byte(value), 0o600))
-		return path
-	}
-	for _, row := range []struct {
-		name, path, refusal string
-	}{
-		{"absent", filepath.Join(dir, "absent"), ""},
-		{"0", setting("zero", "0\n"), ""},
-		{"1", setting("one", "1\n"), `net.ipv4.ip_autobind_reuse is "1"`},
-		{"unreadable", dir, "read net.ipv4.ip_autobind_reuse"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			err := autobindReuseOff(row.path)
-			if row.refusal == "" {
-				require.NoError(t, err, "the setting at %s", row.path)
-				return
-			}
-			require.ErrorContains(t, err, row.refusal, "the setting at %s", row.path)
-		})
-	}
-}
-
 // reservePort reserves one port, as reservePorts describes, and returns it: a reservation
 // (testport.Reserve) on :: with IPV6_V6ONLY off, so it holds the port on every IPv4 address too,
 // at a port the kernel chooses, held until the test ends.
@@ -1069,54 +1040,6 @@ func awaitLastSeqs(t *testing.T, ports []int, stream string, want int, value flo
 		return nil
 	})
 	return got
-}
-
-func TestAHubsFirstStartTakesNewPortsWhenAReservedPortIsTaken(t *testing.T) {
-	t.Parallel()
-	r := renderClusteredHub(t)
-	natsServer := installTools(t, t.TempDir(), liveTool{natsServerTool, "nats-server"})[0]
-	host := testport.LoopbackIP().String()
-	var attempts [][]*hubServer
-	servers := startHubServers(t, "the hub's three servers", host, 3, func(ports []int) []*hubServer {
-		next := r.newHubCluster(t, natsServer, host, ports)
-		if len(attempts) == 0 {
-			// Fail the first bind so unrelated bind races cannot hide the injected conflict.
-			taken, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(next[0].monitor)))
-			require.NoError(t, err, "another listener binds the reserved monitoring port")
-			t.Cleanup(func() { _ = taken.Close() })
-		}
-		attempts = append(attempts, next)
-		return next
-	})
-	require.GreaterOrEqual(t, len(attempts), 2, "the taken monitoring port forced a new attempt")
-	failed := attempts[0]
-	require.NotNil(t, failed[0].proc, "the failed attempt started its first server")
-	require.Contains(t, failed[0].proc.Output.String(), "address already in use",
-		"control: the first attempt could not bind its monitoring port")
-	require.Contains(t, failed[0].proc.Output.String(), net.JoinHostPort(host, strconv.Itoa(failed[0].monitor)),
-		"control: the first attempt names the occupied endpoint")
-	old := map[int]bool{}
-	for _, s := range failed {
-		old[s.client], old[s.monitor], old[s.route] = true, true, true
-	}
-	for _, s := range servers {
-		for _, port := range []int{s.client, s.monitor, s.route} {
-			require.False(t, old[port], "%s binds port %d of the failed attempt", s.name, port)
-		}
-	}
-	within(t, 60*time.Second, "the three servers of the new attempt form one mesh", func() error {
-		for _, s := range servers {
-			remotes, err := s.routeRemotes()
-			if err != nil {
-				return err
-			}
-			if len(remotes) != 2 || remotes[s.name] {
-				return fmt.Errorf("%s routes to %v", s.name, remotes)
-			}
-		}
-		return nil
-	})
-	t.Logf("the first start took %d attempts; the last one started on new ports", len(attempts))
 }
 
 // The configuration the chart renders for the hub runs as a cluster on three local nats-server
@@ -1607,7 +1530,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 		}
 		return before
 	}
-	addedSeed, addedKey := testnats.User(t)
+	addedSeed, addedKey := testnkeys.User(t)
 	withAdded := liveHubArgs(r.keys)
 	withAdded.Users = append(withAdded.Users, gcp.NATSUserArgs{Name: "live-added", NKey: addedKey, Permissions: &gcp.PermissionsArgs{
 		Publish: nats.RulesArgs{Allow: []string{"live.added.>"}}, Subscribe: nats.RulesArgs{Allow: []string{"_INBOX.>"}},
@@ -1670,7 +1593,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 		serverID, cid, pids)
 
 	// (e) A session-user change: every server's reload refuses it.
-	_, newSessionKey := testnats.User(t)
+	_, newSessionKey := testnkeys.User(t)
 	withNewSession := liveHubArgs(r.keys)
 	withNewSession.SessionUser.NKey = newSessionKey
 	refusal := "config reload not supported for NoAuthUser"

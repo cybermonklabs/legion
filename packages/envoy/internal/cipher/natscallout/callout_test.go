@@ -19,10 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // startService runs the auth service against the server at url with keys' seeds, deps and decide,
@@ -145,7 +146,7 @@ func connectSession(t *testing.T, url string, s *session, errs chan<- error) (*n
 // publisher is a static user that may publish every notification topic, as a listener does.
 func publisher(t *testing.T) (testnats.StaticUser, string) {
 	t.Helper()
-	seed, key := testnats.User(t)
+	seed, key := testnkeys.User(t)
 	return testnats.StaticUser{NKey: key, Publish: []string{"notifications.>"}, Subscribe: []string{"_INBOX.>"}}, seed
 }
 

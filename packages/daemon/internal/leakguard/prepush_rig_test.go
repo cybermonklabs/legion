@@ -19,12 +19,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 // prepushRig is one case's destinations and the runner of its setup: its own git daemon, Q (a bare
@@ -305,7 +306,7 @@ type prepushResult struct {
 // buffer holds its own lock: merged is what a case reads while the push runs, and stdout is read
 // once the push has ended.
 type prepushOutput struct {
-	stdout, merged testlog.Buffer
+	stdout, merged logtest.Buffer
 }
 
 // streams are the writers of a command's standard output, which goes to both buffers, and of its

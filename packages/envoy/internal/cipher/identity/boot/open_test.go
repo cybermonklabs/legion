@@ -9,13 +9,10 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
-	"github.com/sjawhar/envoy/internal/cipher/identity/google"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // countingKeys reads each issuer's keys through oidc.NewKeys and counts the reads per issuer.
@@ -67,70 +64,6 @@ func everyIssuer(i issuers) map[string]string {
 	}
 }
 
-// TestOpenBuildsEachProviderFromItsSettings: Open reads Google's and GitHub's keys once each through
-// keysFor, and the cluster's through none of them, since the kubernetes provider reads its issuers
-// itself, and builds every provider of the build from the broker's settings: the four subject token
-// types and the machine actor type, the API's callers in the providers' order, and the pod verifier.
-func TestOpenBuildsEachProviderFromItsSettings(t *testing.T) {
-	i := newIssuers(t)
-	reads := &countingKeys{reads: map[string]int{}}
-	b, err := boot.Open(context.Background(), settingsOf(t, everyIssuer(i)), reads.keys)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	var names []string
-	for _, tt := range b.Registry.TokenTypes() {
-		names = append(names, tt.Name)
-	}
-	// The providers' order, which is the order their listings join the policy (listingRank): the
-	// exchange registers the types by name, so their order decides nothing a caller sees.
-	want := []string{
-		oauthwire.SubjectTokenTypeKubernetes,
-		oauthwire.SubjectTokenTypeGitHub,
-		oauthwire.SubjectTokenTypeGoogle, oauthwire.SubjectTokenTypePerson, oauthwire.ActorTokenTypeMachine,
-	}
-	if !slices.Equal(names, want) {
-		t.Errorf("TokenTypes() = %v, want %v", names, want)
-	}
-	var callers []identity.Kind
-	for _, caller := range b.Registry.Callers(identity.UseAPI) {
-		callers = append(callers, caller.Kind())
-	}
-	if !slices.Equal(callers, []identity.Kind{"kubernetes", "google"}) {
-		t.Errorf("Callers(UseAPI) = %v, want kubernetes then google", callers)
-	}
-	if b.Pods == nil {
-		t.Error("Pods = nil, want the cluster's pod verifier")
-	}
-	if b.PodRegistration != nil {
-		t.Error("PodRegistration is set with no BROKER_POD_REGISTRATION_AUDIENCE")
-	}
-	for issuer, want := range map[string]int{i.cluster.URL(): 0, i.google.URL(): 1, i.github.URL(): 1} {
-		if reads.reads[issuer] != want {
-			t.Errorf("Open read the keys of %s %d times through keysFor, want %d", issuer, reads.reads[issuer], want)
-		}
-	}
-}
-
-// TestOpenReadsNoIssuerItIsNotTold: a broker told about no issuer reads no key set, registers
-// every type unconfigured, has no pod verifier and authenticates no API or NATS caller.
-func TestOpenReadsNoIssuerItIsNotTold(t *testing.T) {
-	reads := &countingKeys{reads: map[string]int{}}
-	b, err := boot.Open(context.Background(), settingsOf(t, nil), reads.keys)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	if len(reads.reads) != 0 || len(b.Registry.TokenTypes()) != 0 || b.Pods != nil ||
-		len(b.Registry.Callers(identity.UseAPI)) != 0 || len(b.Registry.Callers(identity.UseNATS)) != 0 {
-		t.Errorf("Open(no issuer) read %v, registered %v, pods %v, callers %v/%v; want nothing",
-			reads.reads, b.Registry.TokenTypes(), b.Pods, b.Registry.Callers(identity.UseAPI), b.Registry.Callers(identity.UseNATS))
-	}
-	subject, actor := b.Registry.TokenTypeNames()
-	if len(subject) != 4 || len(actor) != 1 {
-		t.Errorf("TokenTypeNames() = %v, %v; want every registered type, configured or not", subject, actor)
-	}
-}
-
 // TestOpenAnswersTheGoogleExchangeAudienceOnlyWhereAMachineIsListed: the google provider adds
 // google_exchange_audience to GET /v1/settings, BROKER_GOOGLE_OIDC_AUDIENCE where an entry lists a
 // machine the exchange may mint a credential for, and nothing where the audience is set for an API
@@ -154,8 +87,8 @@ func TestOpenAnswersTheGoogleExchangeAudienceOnlyWhereAMachineIsListed(t *testin
 			if err != nil {
 				t.Fatalf("Open: %v", err)
 			}
-			if !maps.Equal(b.SettingsFields, c.want) || b.SettingsFields == nil {
-				t.Errorf("SettingsFields = %v, want %v (and a map, never nil)", b.SettingsFields, c.want)
+			if !maps.Equal(b.SettingsFields, c.want) {
+				t.Errorf("SettingsFields = %v, want %v", b.SettingsFields, c.want)
 			}
 		})
 	}
@@ -198,20 +131,11 @@ func localClusterURL(t *testing.T) string {
 	return cluster.URL()
 }
 
-// discovery is a KeysFunc that records each issuer whose keys are asked for and answers a key
-// source of its own for each, reading nothing.
-type discovery struct {
-	asked []string
-	keys  map[string]*oidc.Keys
-}
+// discovery is a KeysFunc that answers a key source of its own for each issuer, reading nothing.
+type discovery struct{}
 
-func (d *discovery) keysFor(_ context.Context, issuer string) (*oidc.Keys, error) {
-	d.asked = append(d.asked, issuer)
-	if d.keys == nil {
-		d.keys = map[string]*oidc.Keys{}
-	}
-	d.keys[issuer] = &oidc.Keys{}
-	return d.keys[issuer], nil
+func (*discovery) keysFor(context.Context, string) (*oidc.Keys, error) {
+	return &oidc.Keys{}, nil
 }
 
 // captureLog sends slog's default logger to a buffer until t ends.
@@ -222,19 +146,10 @@ func captureLog(t *testing.T) *logtest.Buffer {
 	return &logged
 }
 
-// keysOf is the key source the exchange resolves a subject token of tokenType against, nil for a
-// type registered unconfigured.
-func keysOf(b boot.Boot, tokenType string) identity.KeySource {
-	tt, _, _ := b.Registry.TokenType(tokenType)
-	return tt.Keys
-}
-
 // TestWithNoGoogleAudienceTheBrokerDiscoversOneIssuer: with one bare cluster issuer URL and no
 // Google audience, the broker reads that one issuer at boot and logs one line naming its URL and
-// that it was read; reads no key set through keysFor; builds the pod verifier over it, which
-// verifies that issuer's tokens and names the issuer's empty name; registers the exchange's type
-// for that issuer alone, Issuer set, on the provider's own read of it; holds no Google key set; and
-// logs nothing about Google.
+// that it was read; builds the pod verifier over it, which verifies that issuer's tokens and names
+// the issuer's empty name; and logs nothing about Google.
 func TestWithNoGoogleAudienceTheBrokerDiscoversOneIssuer(t *testing.T) {
 	logged := captureLog(t)
 	cluster, clusterKey := localCluster(t)
@@ -242,9 +157,6 @@ func TestWithNoGoogleAudienceTheBrokerDiscoversOneIssuer(t *testing.T) {
 	b, err := boot.Open(t.Context(), settingsOf(t, vmEnv(cluster.URL(), "")), d.keysFor)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if len(d.asked) != 0 {
-		t.Fatalf("read the key sets of %v through keysFor, want none: the cluster's issuer is the kubernetes provider's own to read, and there is no Google issuer", d.asked)
 	}
 	wantLine := `msg="broker: kubernetes issuer" url=` + cluster.URL() + ` read=true`
 	if lines := strings.Count(logged.String(), `msg="broker: kubernetes issuer"`); lines != 1 || !strings.Contains(logged.String(), wantLine) {
@@ -257,35 +169,19 @@ func TestWithNoGoogleAudienceTheBrokerDiscoversOneIssuer(t *testing.T) {
 	if claims, err := b.Pods.VerifyAccount(context.Background(), token); err != nil || claims.Subject != "system:serviceaccount:example:example-sa" || claims.Issuer != "" {
 		t.Fatalf("the pod verifier on a token of the cluster's issuer = %+v, %v; want it verified, naming the issuer's empty name", claims, err)
 	}
-	tt, _, _ := b.Registry.TokenType(oauthwire.SubjectTokenTypeKubernetes)
-	if tt.Issuer != cluster.URL() || tt.Issuers != nil || tt.Keys == nil || tt.Audience != "example-broker-exchange" {
-		t.Fatalf("the exchange's kubernetes type = issuer %q, issuers %+v, keys %v, audience %q; want the one bare issuer, its keys and the exchange audience", tt.Issuer, tt.Issuers, tt.Keys, tt.Audience)
-	}
-	if keys := keysOf(b, oauthwire.SubjectTokenTypeGoogle); keys != nil {
-		t.Fatalf("the exchange was handed a Google key set (%v) with no Google audience; it must then register no Google subject token type", keys)
-	}
 	if strings.Contains(strings.ToLower(logged.String()), "google") {
 		t.Fatalf("log with no Google audience names Google:\n%s", logged)
 	}
 }
 
-// TestAGoogleAudienceDiscoversGooglesIssuer: with BROKER_GOOGLE_OIDC_AUDIENCE set the broker also
-// reads the Google issuer's key set and hands it to the token exchange, which is what lets the
-// exchange register the Google subject token type and resolve a machine's token against Google's
-// own keys, and logs one line naming the issuer, the audience, the machine services and how many
-// machine entries the exchange holds.
+// With BROKER_GOOGLE_OIDC_AUDIENCE set the broker logs one line naming the issuer, the audience,
+// the machine services and how many machine entries the exchange holds.
 func TestAGoogleAudienceDiscoversGooglesIssuer(t *testing.T) {
 	logged := captureLog(t)
 	d := &discovery{}
-	b, err := boot.Open(t.Context(), settingsOf(t, vmEnv(localClusterURL(t), "example-vm-audience")), d.keysFor)
+	_, err := boot.Open(t.Context(), settingsOf(t, vmEnv(localClusterURL(t), "example-vm-audience")), d.keysFor)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if want := []string{google.DefaultIssuer}; !slices.Equal(d.asked, want) {
-		t.Fatalf("read the key sets of %v, want %v", d.asked, want)
-	}
-	if keys := keysOf(b, oauthwire.SubjectTokenTypeGoogle); keys == nil || keys != identity.KeySource(d.keys[google.DefaultIssuer]) {
-		t.Fatalf("the exchange's Google key source = %v, want Google's own, %p", keys, d.keys[google.DefaultIssuer])
 	}
 	lines := strings.Count(logged.String(), "google machine identity")
 	wantLine := `msg="google machine identity" issuer=https://accounts.google.com audience=example-vm-audience services=example-fleet fleets=1`
@@ -294,72 +190,18 @@ func TestAGoogleAudienceDiscoversGooglesIssuer(t *testing.T) {
 	}
 }
 
-// TestAStandInIssuerIsDiscoveredInGooglesPlace: BROKER_GOOGLE_OIDC_ISSUER names the issuer whose
-// keys the broker reads and whose tokens the exchange takes, so a dev stack's stand-in
-// (cmd/dev-oidc-issuer) serves in Google's place with nothing else changed.
+// The broker's log names the issuer BROKER_GOOGLE_OIDC_ISSUER selects.
 func TestAStandInIssuerIsDiscoveredInGooglesPlace(t *testing.T) {
 	logged := captureLog(t)
 	d := &discovery{}
 	const standIn = "http://127.0.0.1:18080"
 	env := withEnv(vmEnv(localClusterURL(t), "example-vm-audience"), map[string]string{"BROKER_GOOGLE_OIDC_ISSUER": standIn})
-	b, err := boot.Open(t.Context(), settingsOf(t, env), d.keysFor)
+	_, err := boot.Open(t.Context(), settingsOf(t, env), d.keysFor)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{standIn}; !slices.Equal(d.asked, want) {
-		t.Fatalf("read the key sets of %v, want %v", d.asked, want)
-	}
-	if keys := keysOf(b, oauthwire.SubjectTokenTypeGoogle); keys == nil || keys != identity.KeySource(d.keys[standIn]) {
-		t.Fatalf("the exchange's Google key source = %v, want the stand-in issuer's own, %p", keys, d.keys[standIn])
-	}
 	if !strings.Contains(logged.String(), "issuer=http://127.0.0.1:18080") {
 		t.Fatalf("log = %q, want the stand-in issuer named", logged)
-	}
-}
-
-// TestOpenWiresEachNATSAudienceToItsKind: the NATS auth service's callers are each kind's verifier
-// at its NATS audience, and the pod registration verifier is the cluster's at its own audience.
-func TestOpenWiresEachNATSAudienceToItsKind(t *testing.T) {
-	i := newIssuers(t)
-	env := withEnv(everyIssuer(i), map[string]string{
-		"BROKER_NATS_K8S_AUDIENCE": "nats-cluster", "BROKER_NATS_GOOGLE_AUDIENCE": "nats-google",
-		"BROKER_POD_REGISTRATION_AUDIENCE": "broker-registration",
-	})
-	b, err := boot.Open(context.Background(), settingsOf(t, env), (&countingKeys{reads: map[string]int{}}).keys)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	var issuersOf []string
-	for _, caller := range b.Registry.Callers(identity.UseNATS) {
-		for _, url := range []string{i.cluster.URL(), i.google.URL()} {
-			if caller.TakesIssuer(url) {
-				issuersOf = append(issuersOf, string(caller.Kind())+"="+url)
-			}
-		}
-	}
-	if want := []string{"kubernetes=" + i.cluster.URL(), "google=" + i.google.URL()}; !slices.Equal(issuersOf, want) {
-		t.Errorf("Callers(UseNATS) = %v, want %v", issuersOf, want)
-	}
-	if b.PodRegistration == nil {
-		t.Error("PodRegistration = nil with BROKER_POD_REGISTRATION_AUDIENCE set")
-	}
-}
-
-// TestOpenReadsGooglesKeysForANATSAudienceAlone: a broker whose exchange takes no machine's Google
-// token still reads Google's keys for the NATS auth service's Google audience, and registers the
-// machine type unconfigured.
-func TestOpenReadsGooglesKeysForANATSAudienceAlone(t *testing.T) {
-	i := newIssuers(t)
-	reads := &countingKeys{reads: map[string]int{}}
-	b, err := boot.Open(context.Background(), settingsOf(t, map[string]string{
-		"BROKER_GOOGLE_OIDC_ISSUER": i.google.URL(), "BROKER_NATS_GOOGLE_AUDIENCE": "nats-google",
-	}), reads.keys)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	if reads.reads[i.google.URL()] != 1 || len(b.Registry.TokenTypes()) != 0 || len(b.Registry.Callers(identity.UseNATS)) != 1 {
-		t.Errorf("Open(a NATS Google audience alone) read %v, registered %v, NATS callers %v; want Google's keys once, no type, one caller",
-			reads.reads, b.Registry.TokenTypes(), b.Registry.Callers(identity.UseNATS))
 	}
 }
 

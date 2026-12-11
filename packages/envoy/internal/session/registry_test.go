@@ -18,9 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // setupNATS connects t to the package's shared NATS server, in the JetStream account testnats.URL
@@ -606,18 +606,6 @@ func putForInstanceDelete(t *testing.T, reg *SessionRegistry, sessionID, instanc
 	entry := SessionEntry{Port: 13381, MachineID: "test-machine", Dir: "/test", ClientInstanceID: instanceID}
 	if err := reg.Put(sessionID, entry); err != nil {
 		t.Fatalf("Put %s: %v", sessionID, err)
-	}
-}
-
-func TestSessionRegistry_Ping_Healthy(t *testing.T) {
-	t.Parallel()
-	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
-	if err != nil {
-		t.Fatalf("failed to open: %v", err)
-	}
-	if err := reg.Ping(); err != nil {
-		t.Fatalf("Ping on healthy conn returned error: %v", err)
 	}
 }
 

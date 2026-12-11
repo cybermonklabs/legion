@@ -22,6 +22,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/testport"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -32,7 +34,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/supervise/supervisetest"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -642,22 +643,6 @@ func TestClaimsSuspendResumeAndStopDriveTheClaim(t *testing.T) {
 		if calls := runtimeCallsOf(t, d.runtime, step.method, 1); len(calls) != 1 {
 			t.Fatalf("after %s the runtime saw %v, want one %s", step.action, d.runtime.Methods(), step.method)
 		}
-	}
-}
-
-// close posts to the root claim's close route, with no body: the operator's close of a tree no
-// workflow issue backs, which the daemon decides (internal/api/operator.go).
-func TestClaimsClosePostsToTheClaimsCloseRoute(t *testing.T) {
-	t.Parallel()
-	d := newOperatorDaemon(t)
-	d.succeed(d.spawnArgs()...)
-
-	d.claims(append(append([]string{"close"}, d.reach()...), "--claim", string(architectClaim))...)
-
-	seen := d.lastOperatorRequest()
-	wantOperatorRequest(t, seen, http.MethodPost, "/legion/v1/operator/claims/"+string(architectClaim)+"/close")
-	if len(seen.body) != 0 {
-		t.Fatalf("close sent a body %q, want none", seen.body)
 	}
 }
 

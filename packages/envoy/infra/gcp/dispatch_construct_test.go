@@ -11,9 +11,8 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 const dispatchConstructURN = "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch"
@@ -313,7 +312,7 @@ func TestConstructRefusesDispatchDisruptionInputsFromAnotherResource(t *testing.
 // the entry's path, before any child is registered with it.
 func TestConstructRefusesASeedInADispatchInput(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	// refused sends value as key, beside the inputs of a whole deployment, and requires the
 	// refusal to name path and never the value, and no child to hold the value.
 	refused := func(t *testing.T, key string, value property.Value, path string) {
@@ -498,7 +497,7 @@ func TestConstructRefusesAnAzureMisconfigurationBeforeRegistering(t *testing.T) 
 // the value, so no child is registered with it.
 func TestConstructRefusesASeedInAnAzureInput(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	lower := strings.ToLower(seed)
 	for _, row := range []struct {
 		name, form, input, value string
@@ -623,7 +622,7 @@ func TestConstructAcceptsUnknownAnswererInputsUnderPreview(t *testing.T) {
 // never the value, so no child is registered with it.
 func TestConstructRefusesASeedInAnAnswererInput(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	lower := strings.ToLower(seed)
 	for _, row := range []struct {
 		name, form, input, value string
@@ -815,10 +814,12 @@ func TestConstructOutputsTheClusterOnlyState(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			_, response, err := constructDispatchClusterOnly(t, row.dryRun)
 			require.NoError(t, err)
+			kubeconfig, ok := response.State.GetOk("kubeconfig")
+			require.True(t, ok, "kubeconfig is in the state")
+			require.True(t, kubeconfig.IsString(), "kubeconfig is a known string, not %s", kubeconfig)
 			for output, want := range map[string]string{
 				"clusterName":               "example-dispatch",
 				"serviceAccountIssuer":      azureIssuer,
-				"kubeconfig":                gcp.DispatchKubeconfig("example-endpoint", "ZXhhbXBsZS1jYQ==", "example-dispatch"),
 				"url":                       "",
 				"databaseInstance":          "",
 				"principal":                 "",

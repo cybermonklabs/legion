@@ -251,7 +251,7 @@ packages/envoy:
       - internal/oidc/oidctest
       - internal/contracts
       - internal/dispatch/openapifiles
-      - internal/testtmp
+      - testtmp
       - going
       - internal/cmdtest
       - internal/testpg/testdb
@@ -288,7 +288,7 @@ packages/envoy:
       - internal/verify
       - roleholder
       - internal/metrics
-      - internal/testport
+      - testport
       - natsversion/cmd/natsfloor
       - steprecord
       - internal/ctxlock
@@ -306,12 +306,14 @@ packages/envoy:
       - internal/docnumbers
       - oplimit
       - internal/dpopproof
-      - internal/fixtureenv
+      - fixtureenv
       - internal/githubappjwt
-      - internal/githubtest
+      - githubtest
       - internal/id
       - internal/kvchunk/kvchunktest
-      - internal/logtest
+      - logtest
+      - testnkeys
+      - testskip
       - internal/ordertest
       - internal/pgmigrate/cmd/edited-migrations
       - internal/redirects

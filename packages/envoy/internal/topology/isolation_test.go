@@ -35,6 +35,7 @@ import (
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testnkeys"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -63,7 +64,7 @@ type isolationStatic struct {
 // staticIdentity makes an nkey user beside the callout with grant's allow lists.
 func staticIdentity(t *testing.T, name, inbox string, grant natsgrant.Permissions) isolationStatic {
 	t.Helper()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	reply := ""
 	if !slices.Contains(grant.Subscribe, inbox+".>") && !slices.Contains(grant.Subscribe, ">") {
 		reply = grant.Subscribe[0]

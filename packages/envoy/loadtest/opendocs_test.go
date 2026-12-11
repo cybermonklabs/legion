@@ -27,7 +27,7 @@ import (
 	ygows "github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // openDocsTestServer is a Dispatch as the drive meets it: the issue create and the artifact read

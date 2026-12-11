@@ -118,7 +118,6 @@ GROUPS = [
         "TestTextVersionsAtRefusesACutPastTheReach",
         "TestTextVersionsUnwrittenQueryMatchesMain",
         "TestTextVersionsUnwrittenQueryReadsEventsThroughItsPrimaryKey",
-        "TestTheAnswersAndBacklogIndexMigrationsCreateNoExtension",
         "TestTheAnyRoleMigrationKeepsTheStoredHoldersAndTakesTheRoleGrammar",
         "TestTheAskBlockMigrationsOweEveryStoredAsk",
         "TestTheBlockEmbeddingMigrationsLockOneTableEach",

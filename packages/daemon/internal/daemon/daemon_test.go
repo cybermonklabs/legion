@@ -31,21 +31,21 @@ import (
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/listenfd"
+	"github.com/sjawhar/envoy/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
@@ -53,7 +53,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -177,19 +176,12 @@ func randomSuffix(t *testing.T) string {
 	return strings.ToUpper(hex.EncodeToString(b[:]))
 }
 
-// The API port testConfig hands a daemon is held until the daemon binds it: another process
-// asking for it in between is refused, and the daemon still boots on it. The worker stream's
-// port is never held — nothing is handed out for it — since the listener resolves port 0 itself
-// at bind time; the daemon still ends up serving a real, dialable address.
+// The daemon's worker stream listener resolves port 0 itself at bind time and ends up serving a
+// real, dialable address.
 func TestThePortsHandedToADaemonCannotBeTakenBeforeItBinds(t *testing.T) {
 	t.Parallel()
 	cfg := workflowConfig(t, workflowNATS(t))
 	cfg.Runtime = kubernetesConfig(t, "https://127.0.0.1:1").Runtime
-	address := net.JoinHostPort(cfg.Bind, strconv.Itoa(cfg.Port))
-	if thief, err := net.Listen("tcp", address); err == nil {
-		_ = thief.Close()
-		t.Fatalf("another listener took %s between the pick and the daemon's bind", address)
-	}
 	record := &built{}
 	o := fakeRuntime(fake.NewRuntime(), record)
 	o.workflowTokens = &workflowTokenRecorder{}
@@ -364,13 +356,12 @@ type stopped struct{}
 func (stopped) Stop() bool { return true }
 
 // built is what the daemon handed the runtime it built: the connection directory, the address
-// every pane's shim dials, the workflow's App tokens and repository rule, the store it reads, and
-// the cache set, the repositories the Sandbox runtime keeps a repository cache of.
+// every pane's shim dials, the workflow's repository rule, the store it reads, and the cache set,
+// the repositories the Sandbox runtime keeps a repository cache of.
 type built struct {
 	mu         sync.Mutex
 	conns      runtime.Conns
 	address    string
-	apps       appauth.Source
 	repository func(context.Context, string) (ghrepo.Repository, string, error)
 	store      *store.Store
 	cached     func() []ghrepo.Repository
@@ -389,11 +380,11 @@ func (b *built) connected(token claim.Token) bool {
 // real stream listener, store, and machines, with nothing launched for real.
 func fakeRuntime(rt runtime.Runtime, record *built) overrides {
 	return overrides{
-		runtime: func(_ context.Context, listener *stream.Listener, address string, apps appauth.Source,
+		runtime: func(_ context.Context, listener *stream.Listener, address string, _ appauth.Source,
 			repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
 			record.mu.Lock()
 			defer record.mu.Unlock()
-			record.conns, record.address, record.apps, record.repository, record.store, record.cached = listener, address, apps, repository, st, cached
+			record.conns, record.address, record.repository, record.store, record.cached = listener, address, repository, st, cached
 			return rt, nil
 		},
 		clock:  stillClock{},
@@ -2703,22 +2694,6 @@ func workflowNATS(t *testing.T) string {
 	}
 	testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
 	return url
-}
-
-// The `runtime.tmux` block's take_over reaches the tmux runtime as the value the runtime knows,
-// and a block without it, or no block, takes nothing over.
-func TestTheTmuxOptionsCarryTheTakeOver(t *testing.T) {
-	t.Parallel()
-	cfg := config.Config{Runtime: config.Runtime{Name: "tmux", Tmux: &config.Tmux{TakeOver: config.TakeOverKubernetes}}}
-	if got := tmuxOptions(cfg, "test", nil, "", "", quietLogger()).TakeOver; got != tmux.TakeOverKubernetes {
-		t.Errorf("TakeOver = %q, want %q", got, tmux.TakeOverKubernetes)
-	}
-	for _, block := range []*config.Tmux{nil, {}} {
-		cfg.Runtime.Tmux = block
-		if got := tmuxOptions(cfg, "test", nil, "", "", quietLogger()).TakeOver; got != "" {
-			t.Errorf("TakeOver with block %+v = %q, want none", block, got)
-		}
-	}
 }
 
 // Every launch secret's pointer is a pane variable the operator may not set

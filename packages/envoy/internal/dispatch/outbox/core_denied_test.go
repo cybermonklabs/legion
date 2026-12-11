@@ -23,10 +23,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 const roleTopic = "notifications.role.reviewer"
@@ -38,7 +39,7 @@ const roleTopic = "notifications.role.reviewer"
 // environment, so a test that calls this runs beside tests that connect as other users.
 func grantedNATS(t *testing.T, allow ...string) (*bus.Client, *natsgo.Conn, *testnats.NkeyGrant) {
 	t.Helper()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	grant := testnats.StartNkeyGranted(t, public, allow...)
 	client, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithEnvironment(testnats.SeedOnly(seed)))
 	if err != nil {

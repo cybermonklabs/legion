@@ -17,8 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/webhook"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // The whole path: GitHub delivers to the listener's GitHub webhook, the delivery fails, the sweep

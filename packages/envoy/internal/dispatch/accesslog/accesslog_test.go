@@ -19,7 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // lockedBuffer is a log sink a handler's goroutines may write while the test reads it.
@@ -41,14 +41,6 @@ func line(t *testing.T, logged *lockedBuffer) string {
 		t.Fatalf("want one access-log line, got %d:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
 	return lines[0]
-}
-
-// accesslogtest, which these tests read the line through, holds its own copy of Message, since
-// it cannot import this package: the two are one text.
-func TestTheLinesReaderMatchesTheLinesMessage(t *testing.T) {
-	if accesslogtest.Message != Message {
-		t.Fatalf("accesslogtest.Message = %q, want accesslog.Message %q", accesslogtest.Message, Message)
-	}
 }
 
 func carries(t *testing.T, got string, want ...string) {

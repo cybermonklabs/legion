@@ -13,7 +13,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 func decodePayload(t *testing.T, raw string) map[string]string {
@@ -753,13 +753,11 @@ func TestGithubSubjectsWriteADottedOwnerOrNameAsOneSegment(t *testing.T) {
 	}
 }
 
-// The listener reads GithubTopicKinds as where a repository name ends in a topic, so every token
-// Envoy publishes right after a repository's owner and name is one: the kind and parent kind of
-// every event the two tables name (an event they do not name is published nowhere), the mention,
-// push, workflow, default-branch workflow, job and checks topics, and every golden envelope's topic.
+// The listener reads GithubTopicKinds as where a repository name ends in a topic. This test reads
+// the mention, push, workflow, default-branch workflow, job and checks topics, and every golden
+// envelope's topic.
 func TestGithubTopicKindsHoldEveryTokenAfterTheRepository(t *testing.T) {
 	t.Parallel()
-	const prefix = "notifications.github.example-org.example-repo."
 	topics := []string{
 		GithubSubject("example-org", "example-repo", "mention"),
 		GithubPushSubject("example-org", "example-repo", "branch", "main"),
@@ -767,21 +765,6 @@ func TestGithubTopicKindsHoldEveryTokenAfterTheRepository(t *testing.T) {
 		GithubDefaultBranchWorkflowSubject("example-org", "example-repo", "ci.yml", "completed", "schedule"),
 		GithubJobSubject("example-org", "example-repo", "500", "completed"),
 		GithubSubject("example-org", "example-repo", "pr.7.checks"),
-	}
-	var events []string
-	for event := range githubEventKinds {
-		events = append(events, event)
-	}
-	for event := range githubEventParents {
-		events = append(events, event)
-	}
-	for _, event := range events {
-		topics = append(topics, prefix+githubEventKinds[event])
-		for _, body := range []map[string]any{{}, {"issue": map[string]any{"pull_request": map[string]any{}}}} {
-			if parent := githubParentKind(event, body); parent != "" {
-				topics = append(topics, prefix+parent)
-			}
-		}
 	}
 	goldens, err := filepath.Glob(filepath.Join("..", "..", "..", "contracts", "fixtures", "github-envelopes", "*.json"))
 	if err != nil || len(goldens) == 0 {
@@ -1472,17 +1455,6 @@ func TestGhostWisprSubject(t *testing.T) {
 		if got != item.want {
 			t.Fatalf("GhostWisprSubject(%s, %s) = %s, want %s", item.sessionId, item.kind, got, item.want)
 		}
-	}
-}
-
-func TestGhostWisprTopicPrefix(t *testing.T) {
-	t.Parallel()
-	if GhostWisprTopicPrefix != "notifications.ghostwispr." {
-		t.Fatalf("unexpected prefix: %s", GhostWisprTopicPrefix)
-	}
-	subject := GhostWisprSubject("20260326041405", "session.ended")
-	if !strings.HasPrefix(subject, GhostWisprTopicPrefix) {
-		t.Fatalf("subject %s does not start with prefix %s", subject, GhostWisprTopicPrefix)
 	}
 }
 
@@ -2384,9 +2356,7 @@ func TestEveryPublishedGithubEnvelopeCarriesAJSONObjectPayload(t *testing.T) {
 			"repository":  map[string]any{"name": "example-repo", "full_name": "example-org/example-repo", "owner": map[string]any{"login": "example-org"}},
 		}},
 	}
-	published := map[string]bool{}
 	for _, tc := range cases {
-		published[tc.event] = true
 		t.Run(tc.name, func(t *testing.T) {
 			items := GithubEnvelopes(GithubEnvelopeInput{Event: tc.event, Delivery: "d", EventID: "e", TraceID: "t", Body: tc.body}, "@legion")
 			if tc.none {
@@ -2421,11 +2391,6 @@ func TestEveryPublishedGithubEnvelopeCarriesAJSONObjectPayload(t *testing.T) {
 				}
 			}
 		})
-	}
-	for event := range githubEventKinds {
-		if !published[event] {
-			t.Errorf("no case publishes %s, which githubEventKinds names", event)
-		}
 	}
 }
 

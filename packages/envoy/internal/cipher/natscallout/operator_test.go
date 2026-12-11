@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // startReplica runs one auth service replica against cluster's members with keys' seeds, admitting
@@ -791,7 +792,7 @@ func startCalloutCluster(t *testing.T, keys testnats.CalloutKeys, adminKey strin
 func newOperatorRigSigned(t *testing.T, read func(context.Context) (natshold.Reading, bool, error), signer holdSigner, sessions ...*session) *operatorRig {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
-	adminSeed, adminKey := testnats.User(t)
+	adminSeed, adminKey := testnkeys.User(t)
 	r := &operatorRig{keys: keys, adminSeed: adminSeed, signer: signer, hold: &holdStub{}, decisions: newDecisionLog(), registry: metrics.New()}
 	r.cluster = startCalloutCluster(t, keys, adminKey)
 	if read == nil {

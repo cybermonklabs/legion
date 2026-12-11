@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/gcp"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 const (
@@ -276,7 +276,7 @@ func TestDispatchRefusesWhatTheIAPDoorCannotServe(t *testing.T) {
 // passes (TestDispatchRendersTheIAPDoor).
 func TestDispatchRefusesAnIAPAudienceOfAnotherFormOnceItResolves(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	for _, row := range []struct{ name, audience, want string }{
 		{"empty", "", `iapAudience "" must be the audience IAP signs for a load balancer's backend service`},
 		{"an App Engine application's", "/projects/123456789012/apps/example-project", `iapAudience "/projects/123456789012/apps/example-project" must be`},

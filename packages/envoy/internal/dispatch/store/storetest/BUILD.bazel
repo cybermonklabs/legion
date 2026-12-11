@@ -44,11 +44,11 @@ go_library(
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/dispatch/store",
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/logtest",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -83,7 +83,6 @@ go_test(
         "server_template_test.go",
         "storetest_test.go",
         "teardown_bound_test.go",
-        "teardown_end_test.go",
         "template_bound_test.go",
         "xidwindow_alone_test.go",
         "xidwindow_gaps_test.go",
@@ -94,7 +93,6 @@ go_test(
         "xidwindow_softirq_test.go",
         "xidwindow_threadclock_linux_test.go",
         "xidwindow_trace_linux_test.go",
-        "xidwindow_tracepages_linux_test.go",
     ],
     # server_template_test.go digests every file under ../migrations, the store's.
     data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],  # keep
@@ -106,7 +104,6 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
-        "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",

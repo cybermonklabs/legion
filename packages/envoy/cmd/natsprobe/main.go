@@ -56,15 +56,12 @@ const (
 const connectTimeout = 20 * time.Second
 
 func main() {
-	os.Exit(run(clock.Real(), nil, os.Args[1:], os.Getenv, os.Stdout, os.Stderr))
+	os.Exit(run(clock.Real(), os.Args[1:], os.Getenv, os.Stdout, os.Stderr))
 }
 
 // run probes the hub as args ask, on c: the clock --wait runs on, and the one a session's
-// credential signs its connection's proof at (cipherclient.Config.Now). flushed, when it is not
-// nil, is called once the subscribe or publish has been flushed, with the error the connection
-// had recorded by then (nats.Conn.LastError), before --wait starts: a test's reading of what the
-// hub had answered when the wait began. It decides nothing; main passes nil.
-func run(c clock.Clock, flushed func(error), args []string, getenv func(string) string, stdout, stderr io.Writer) int {
+// credential signs its connection's proof at (cipherclient.Config.Now).
+func run(c clock.Clock, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("natsprobe", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	servers := flags.String("servers", "", "the hub's NATS URLs, comma separated")
@@ -156,9 +153,6 @@ func run(c clock.Clock, flushed func(error), args []string, getenv func(string) 
 	if err != nil {
 		fmt.Fprintf(stderr, "natsprobe: %s\n", natsconn.ConnectionClass(err))
 		return exitFailed
-	}
-	if flushed != nil {
-		flushed(nc.LastError())
 	}
 	select {
 	case refused := <-refusals:

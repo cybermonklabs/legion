@@ -53,7 +53,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/logtest",
     ],
 )

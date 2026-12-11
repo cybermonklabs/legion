@@ -22,11 +22,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testport"
+
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
 // gitFailure is a failed transfer from GitHub as git reports it, with how transferWithRetries reads

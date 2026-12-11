@@ -10,10 +10,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/logtest"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -35,7 +35,7 @@ func TestNativeReceiptDaemonLifecycle(t *testing.T) {
 	}
 	read("pass.json", &manifest)
 	read("membership.json", &membership)
-	var logs testlog.Buffer
+	var logs logtest.Buffer
 	t.Run("boot_and_stop", func(t *testing.T) {
 		github := rateStandInFor(t, map[string][]rateInstallation{
 			"1": {{id: "77", owner: "acme", repository: "acme/widgets", coreAhead: time.Hour}},

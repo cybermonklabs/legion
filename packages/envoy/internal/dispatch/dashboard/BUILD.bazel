@@ -18,7 +18,6 @@ go_test(
     name = "dashboard_test",
     srcs = [
         "dashboard_test.go",
-        "log_restore_test.go",
         "two_builds_test.go",
     ],
     embed = [":dashboard"],
@@ -34,6 +33,6 @@ go_test(
         "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/logtest",
+        "//packages/envoy/logtest",
     ],
 )

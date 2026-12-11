@@ -287,13 +287,11 @@ const cursorFillException = "none, and none to take: its table is a boot fill's 
 // cursorFillTables are the progress tables of the boot fills this release declares on store's
 // CursorFill: priority_members_fill (store.PriorityMembersFill), priority_members_fields_fill
 // (store.PriorityMembersFieldsFill), priority_members_order_fill (store.PriorityMembersOrderFill)
-// and issue_resolved_fill (store.IssueResolvedFill). The guards that admit CursorFill.batch's update
-// of a progress row whose table it names at run time admit it
-// for these fills alone: this census (cursorFillException) and
-// TestNoProjectionRowIsWrittenWithoutTheStore (runtimeTableSites) each call
-// requireEveryCursorFillDeclared, which fails a CursorFill on any other table until that table is
-// named here, with its progress row and the tables its recompute and last statements write shown
-// to be no item row and no projected table in the two guards' words.
+// and issue_resolved_fill (store.IssueResolvedFill). This census
+// admits CursorFill.batch's update of a progress row whose table it names at run time for these
+// fills alone (cursorFillException). requireEveryCursorFillDeclared fails a CursorFill on any
+// other table until its progress row and the tables its recompute and last statements write are
+// listed here and shown to be no item row.
 var cursorFillTables = []string{"priority_members_fill", "priority_members_fields_fill", "priority_members_order_fill", "issue_resolved_fill"}
 
 // requireEveryCursorFillDeclared holds every CursorFill the store package's non-test sources
@@ -347,7 +345,7 @@ func requireEveryCursorFillDeclared(t *testing.T) {
 			"CursorFill.batch updates its fill's progress row by a table it names at run time, which no scan "+
 			"reads, so the guards admit it for the fills cursorFillTables declares alone. Name the table "+
 			"there once its progress row and the tables its recompute and last statements write are shown "+
-			"to be no item row (cursorFillException) and no projected table (runtimeTableSites).", strings.Join(undeclared, "\n\t"))
+			"to be no item row (cursorFillException) and no projected table.", strings.Join(undeclared, "\n\t"))
 	}
 	for _, table := range cursorFillTables {
 		if !declared[table] {

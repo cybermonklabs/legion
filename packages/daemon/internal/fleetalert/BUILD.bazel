@@ -14,8 +14,8 @@ go_test(
     embed = [":fleetalert"],
     deps = [
         "//packages/daemon/internal/redact",
-        "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/timewords",
+        "//packages/envoy/logtest",
     ],
 )

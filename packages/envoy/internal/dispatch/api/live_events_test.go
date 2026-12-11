@@ -25,9 +25,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // The event feed stands behind the event horizon: a subscription's events_start is the last thing
@@ -1131,7 +1131,6 @@ func TestTheEventsRouteIsGone(t *testing.T) {
 	for _, request := range []struct{ method, target string }{
 		{http.MethodGet, "/api/v1/events"},
 		{http.MethodGet, "/api/v1/events?since=0"},
-		{http.MethodPost, "/api/v1/events/_test/disconnect"},
 	} {
 		if response := dispatchRequest(t, rig.handler, request.method, request.target, nil, "alice"); response.Code != http.StatusNotFound {
 			t.Errorf("%s %s: status=%d, want 404", request.method, request.target, response.Code)

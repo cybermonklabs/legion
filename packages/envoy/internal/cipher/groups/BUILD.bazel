@@ -25,8 +25,8 @@ go_test(
     ],
     embed = [":groups"],
     deps = [
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/logtest",
         "@org_golang_x_oauth2//:oauth2",
     ],
 )

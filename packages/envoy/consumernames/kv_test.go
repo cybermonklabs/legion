@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
@@ -432,7 +433,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 // falls back to a read of that marker (kv.go's Create) by direct get, which the grant refuses, so it
 // fails where the same call on a full grant recreates the key.
 func TestTheKVStoreRacesOnAGrantWithNoDirectGet(t *testing.T) {
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	stream := "KV_" + SessionBucket
 	uri := testnats.StartNkeyDenied(t, public, "$JS.API.DIRECT.GET."+stream, "$JS.API.DIRECT.GET."+stream+".>")
 	admin := testnats.Connect(t, uri)

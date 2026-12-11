@@ -62,20 +62,17 @@ func guarded(key string) bool {
 	return reaches(key) || placesSession(key)
 }
 
-// imageGit is the image's git wrapper (workerbin.ImageGit), or the stand-in a test points it at.
-var imageGit = workerbin.ImageGit
-
 // withoutImageWrappers is path without each entry whose git is the image's git wrapper
-// (imageGit), by the rule workerbin reads that wrapper by: the same file (os.SameFile), so an entry
-// holding a link to it goes too. A pod's PATH leads with one such entry, /opt/legion/bin. Its
-// git's pre-push hook clears with no check a push that can only write to a path on this machine
-// and runs Legion's leak guard over every other push, its jj refuses a push whose git is any
-// other, and its gh runs `legion gh`, so a test in a pod would meet that jj and that gh, and a
-// test on CI, whose PATH holds no such entry, would meet neither. Every other entry stays, as
-// written and in order, a test's own copy of a wrapper included, since a copy is not the same
-// file.
+// (workerbin.ImageGit), by the rule workerbin reads that wrapper by: the same file (os.SameFile),
+// so an entry holding a link to it goes too. A pod's PATH leads with one such entry,
+// /opt/legion/bin. Its git's pre-push hook clears with no check a push that can only write to a
+// path on this machine and runs Legion's leak guard over every other push, its jj refuses a push
+// whose git is any other, and its gh runs `legion gh`, so a test in a pod would meet that jj and
+// that gh, and a test on CI, whose PATH holds no such entry, would meet neither. Every other entry
+// stays, as written and in order, a test's own copy of a wrapper included, since a copy is not the
+// same file.
 func withoutImageWrappers(path string) string {
-	image, err := os.Stat(imageGit)
+	image, err := os.Stat(workerbin.ImageGit)
 	if err != nil {
 		return path
 	}
@@ -174,8 +171,7 @@ func MustGuard(keep ...string) {
 }
 
 // guardFailed ends the test process MustGuard could not guard. Guard can fail while changing its
-// environment or while realTools cannot identify a git or jj from the PATH it was given; that
-// second failure is observable outside this process (TestGuardNamesAToolItCannotRead). This
+// environment or while realTools cannot identify a git or jj from the PATH it was given. This
 // function is separate because it is the half of MustGuard a test can run.
 func guardFailed(err error) {
 	fmt.Fprintln(os.Stderr, "TestMain:", err)
@@ -255,12 +251,6 @@ const runningBinaryTimeout = 30 * time.Second
 func runningBinary(dir, path, onPath string, args, env []string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), runningBinaryTimeout)
 	defer cancel()
-	return runningBinaryContext(ctx, dir, path, onPath, args, env)
-}
-
-// runningBinaryContext is runningBinary under ctx, so the test of a blocking wrapper can give it a
-// short deadline without changing Guard's production bound.
-func runningBinaryContext(ctx context.Context, dir, path, onPath string, args, env []string) (string, error) {
 	cmd := exec.CommandContext(ctx, onPath, args...)
 	cmd.Dir = dir
 	cmd.Env = append(append(os.Environ(), "PATH="+path), env...)
@@ -440,22 +430,5 @@ func Home(home string) []string {
 		"HOME=" + home, "XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
 		"XDG_STATE_HOME=" + filepath.Join(home, ".local", "state"),
 		"JJ_CONFIG=" + filepath.Join(home, "no-jj-config.toml"),
-	}
-}
-
-// Unset takes every variable in names out of the test process's own environment: t.Setenv of an
-// empty value, so Go puts back whatever the process held when the test ends, and then
-// os.Unsetenv, so code that tells an empty value from an absent one (os.LookupEnv) finds none.
-// It is variadic because a test that clears one of these usually clears a set of them together.
-// Like t.Setenv, which it uses, it cannot be used in a parallel test. It is for a test and takes
-// the test for that reason: a TestMain has no *testing.T, so nothing there would put the
-// process's own values back, and a TestMain that wants a variable gone calls os.Unsetenv itself.
-func Unset(t testing.TB, names ...string) {
-	t.Helper()
-	for _, name := range names {
-		t.Setenv(name, "")
-		if err := os.Unsetenv(name); err != nil {
-			t.Fatalf("unset %s: %v", name, err)
-		}
 	}
 }

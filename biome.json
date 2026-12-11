@@ -71,7 +71,6 @@
       "!packages/contracts/schemas/dispatch-openapi-v2/**",
       "!packages/contracts/fixtures/session-grant.json",
       "!packages/contracts/fixtures/github-envelopes/**",
-      "!packages/daemon/internal/githubtest/testdata/captured/**",
       "!scripts/e2e/testdata/github-compare/**",
       "!packages/envoy-client/test/kind-at-cut/captured/**",
       "!.github/scripts/testdata/dispatch-worker-image/**",

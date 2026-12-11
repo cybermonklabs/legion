@@ -28,6 +28,6 @@ go_test(
     embed = [":controller"],
     deps = [
         "//packages/daemon/internal/redact",
-        "//packages/daemon/internal/testport",
+        "//packages/envoy/testport",
     ],
 )

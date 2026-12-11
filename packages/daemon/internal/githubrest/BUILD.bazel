@@ -29,8 +29,8 @@ go_test(
     embed = [":githubrest"],
     deps = [
         "//packages/daemon/internal/ghrepo",
-        "//packages/daemon/internal/githubtest",
-        "//packages/daemon/internal/testlog",
         "//packages/envoy/githubrate",
+        "//packages/envoy/githubtest",
+        "//packages/envoy/logtest",
     ],
 )

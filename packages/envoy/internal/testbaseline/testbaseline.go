@@ -12,7 +12,7 @@
 // serves them (cmd/dispatch's TestALensIsStaleOnceAnotherRowStandsAtItsDocumentsAddress).
 //
 // It is an ordinary package rather than a _test.go file because cmd/dispatch is package main and
-// can import no other package's test helpers, the reason packages/envoy/internal/testtmp gives
+// can import no other package's test helpers, the reason packages/envoy/testtmp gives
 // for itself.
 package testbaseline
 

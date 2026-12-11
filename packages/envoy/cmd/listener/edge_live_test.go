@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 const (
@@ -83,7 +84,7 @@ func startEdgeLiveHub(t *testing.T, grants map[string]natsgrant.Permissions, dis
 	hub := edgeLiveHub{seeds: map[string]string{}}
 	var static []testnats.StaticUser
 	for _, name := range slices.Sorted(maps.Keys(grants)) {
-		seed, public := testnats.User(t)
+		seed, public := testnkeys.User(t)
 		hub.seeds[name] = seed
 		grant := grants[name]
 		static = append(static, testnats.StaticUser{NKey: public, Publish: grant.Publish, Subscribe: grant.Subscribe})

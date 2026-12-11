@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // A deny list narrows a direction and never opens one: a grant whose publish allow list is empty
@@ -52,7 +53,7 @@ func TestADenyEntryIsEncodedAndEnforced(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			keys := testnats.NewCalloutKeys(t)
-			readerSeed, readerKey := testnats.User(t)
+			readerSeed, readerKey := testnkeys.User(t)
 			url := testnats.StartWithCallout(t, keys, testnats.StaticUser{NKey: readerKey, Publish: []string{"_INBOX.>"}, Subscribe: []string{"notifications.>"}})
 			reader, err := testnats.ConnectSeed(t, url, readerSeed)
 			require.NoError(t, err)

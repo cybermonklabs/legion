@@ -10,9 +10,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
-	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // artifactPath is the download ArtifactZip asks GitHub for, of artifact 7 of acme/web.

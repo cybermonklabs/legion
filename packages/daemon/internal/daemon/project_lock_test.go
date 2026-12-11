@@ -24,13 +24,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/logtest"
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -380,7 +380,7 @@ func TestABootWaitsForTheDaemonBeforeItToLetGo(t *testing.T) {
 				t.Fatalf("the live daemon of %s recorded boots %v, want one", cfg.Project, boots)
 			}
 
-			logs := &testlog.Buffer{}
+			logs := &logtest.Buffer{}
 			o := fakeRuntime(fake.NewRuntime(), &built{})
 			// Tries 100 ms apart for 30 s.
 			o.projectLockWait = &bootprobe.Retry{Initial: 100 * time.Millisecond, Max: 100 * time.Millisecond, Attempts: 301}
@@ -465,7 +465,7 @@ func TestEveryReturnOfABootLetsItsProjectGo(t *testing.T) {
 			t.Parallel()
 			cfg := testConfig(t)
 			next := databaseSession(t, cfg.PostgresDSN, foreignHolder)
-			logs := &testlog.Buffer{}
+			logs := &logtest.Buffer{}
 
 			row.boot(t, cfg, slog.New(slog.NewJSONHandler(logs, nil)))
 
@@ -501,7 +501,7 @@ type exitCall struct {
 func TestADaemonThatLosesItsProjectToAnotherExitsAtOnce(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
-	logs := &testlog.Buffer{}
+	logs := &logtest.Buffer{}
 	exits := make(chan exitCall, 1)
 	recorder := databaseSession(t, cfg.PostgresDSN, "legion daemon test exit recorder")
 	o := fakeRuntime(fake.NewRuntime(), &built{})
@@ -551,7 +551,7 @@ func TestADaemonThatLosesItsProjectToAnotherExitsAtOnce(t *testing.T) {
 func TestADaemonWhoseLockSessionEndsTakesItAgainAndServes(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
-	logs := &testlog.Buffer{}
+	logs := &logtest.Buffer{}
 	var exited atomic.Bool
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.projectLockCheck = 100 * time.Millisecond
@@ -776,7 +776,7 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 func TestABootLogsItsHoldBeforeItMigrates(t *testing.T) {
 	t.Parallel()
 	cfg := workflowConfigOn(t, workflowNATS(t), workflowDispatch)
-	logs := &testlog.Buffer{}
+	logs := &logtest.Buffer{}
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
 	startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))

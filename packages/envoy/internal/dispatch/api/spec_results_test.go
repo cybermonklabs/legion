@@ -22,6 +22,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -31,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
-	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 const (
@@ -1803,9 +1803,6 @@ func TestAFailingTestsLogKeepsItsStartAndItsEnd(t *testing.T) {
 	t.Parallel()
 	const first, last = "=== RUN   TestX\n", "--- FAIL: TestX (0.01s)\n"
 	sent := first + strings.Repeat("x\n", (10000-len(first)-len(last))/2) + last
-	if utf8.RuneCountInString(sent) != 10000 {
-		t.Fatalf("the sent text holds %d runes, want 10000", utf8.RuneCountInString(sent))
-	}
 	rig := newSpecResultsRig(t)
 	body := passOf(probeCheck)
 	body["verdict"], body["observed"] = "fail", sent

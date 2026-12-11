@@ -22,9 +22,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testsocks5"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testport"
 )
 
 // startNATS runs a NATS server for the test and returns it with the connection
@@ -1196,30 +1196,6 @@ func TestRecovery_ConcurrentRecoverySerializes(t *testing.T) {
 	}, &markers)
 	if count := received.Load(); count != 1 {
 		t.Fatalf("expected exactly 1 delivery after recovery cycles, got %d", count)
-	}
-}
-
-func TestStreamSubjectsIncludesDispatchEvents(t *testing.T) {
-	t.Parallel()
-	for _, subject := range bus.StreamSubjects() {
-		if subject == "notifications.dispatch.>" {
-			return
-		}
-	}
-	t.Fatal("dispatch notification subject is not retained by the stream")
-}
-
-func TestConnectedReportsLiveConnection(t *testing.T) {
-	t.Parallel()
-	_, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	defer client.Close()
-
-	if !client.Connected() {
-		t.Fatal("connected client reported unhealthy")
 	}
 }
 

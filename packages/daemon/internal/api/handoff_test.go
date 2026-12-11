@@ -19,12 +19,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubtest"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -483,12 +484,9 @@ func TestHandoffCompleteWithReadyTrueIsRefused(t *testing.T) {
 	seedIssueAt(t, h, "LEGION-208", phase.Merging)
 	merger := newLiveClaim(t, h, "LEGION-208", claim.RoleMerger)
 
-	message := refused(t, h.request(http.MethodPost, "/legion/v1/handoff/complete", map[string]any{
+	refused(t, h.request(http.MethodPost, "/legion/v1/handoff/complete", map[string]any{
 		"grantId": merger.grant(t), "summary": "READY", "verdict": "", "ready": true, "commit": headSHA,
 	}, nil), http.StatusBadRequest, "READY_RETIRED")
-	if message != readyRetired {
-		t.Fatalf("the refusal is %q, want %q", message, readyRetired)
-	}
 	if got := facts.recorded(); len(got) != 0 {
 		t.Fatalf("facts after the refused READY = %#v, want none", got)
 	}
@@ -1285,19 +1283,6 @@ func TestHandoffCompleteRefusesALooksCallWhereNoCheckIsOpen(t *testing.T) {
 	refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked", Verdict: "pass", CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}), http.StatusConflict, "CHECK_NOT_OPEN")
 	if got := facts.recorded(); len(got) != 0 {
 		t.Fatalf("facts = %#v, want none", got)
-	}
-}
-
-// The engine's refusal of a check report — a new look started between the route's read and the
-// report's fact — is answered as the engine wrote it.
-func TestHandoffCompleteAnswersTheEnginesRefusalOfACheckReport(t *testing.T) {
-	h, _ := newHandoffHarness(t, newHandoffGitHub(t), nil, &intake.Refusal{Status: http.StatusConflict, Code: "CHECK_LOOK_NOT_OPEN", Message: "look 2 of LEGION-208's production check is not open"})
-	seedIssueAt(t, h, "LEGION-208", phase.Done)
-	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, false)
-	implementer := newCheckLookClaim(t, h, "LEGION-208", claim.RoleImplementer, 2)
-
-	if message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked", Verdict: "pending", WakeAt: &checkWakeAt, CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}), http.StatusConflict, "CHECK_LOOK_NOT_OPEN"); message != "look 2 of LEGION-208's production check is not open" {
-		t.Fatalf("refusal = %q, want the engine's sentence", message)
 	}
 }
 

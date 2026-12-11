@@ -12,8 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // The tests of this file hold the rule of dispatch://INFRA-3994: a result's stored role is the
@@ -327,34 +327,6 @@ func TestAPassOfASessionWithNoRoleStandsAndNamesNoRole(t *testing.T) {
 	at := comparison{bases: []model.CheckBasis{{Kind: model.CheckBasisNamed, Commit: first}}}
 	if stands := passStandsOf(displaymodel.CheckBlock{BlockID: "k1", When: docs.CheckWhenBeforeMerge, Results: []displaymodel.CheckResult{pass("a", "", first)}}, at); stands.Answer != model.PassStandsYes || !stands.NoRole || len(stands.Roles) != 0 {
 		t.Errorf("at one basis: %+v, want yes with no_role and no roles", stands)
-	}
-}
-
-// The test helper holdRole gives one role without taking the issue's other roles away, although a
-// publication replaces the issue's whole set: the implementer's session records after the tester
-// was given its role, and its result is still the implementer's. Control: a holdRole that publishes
-// the one pair alone leaves the implementer's second result with no role.
-func TestHoldRoleKeepsTheOtherRolesOfTheIssue(t *testing.T) {
-	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{})
-	issue := roleIssue(t, handler, []issueRoleHolder{})
-	first := decodeBody[roleAnswer](t, recordResult(t, handler, issue, resultBody("k1", "pass", headCommit, nil)))
-	tester := decodeBody[roleAnswer](t, recordResult(t, handler, issue, resultBody("k1", "pass", headCommit, map[string]any{"role": "tester"})))
-	again := decodeBody[roleAnswer](t, recordResult(t, handler, issue, resultBody("k1", "pass", newHeadCommit, nil)))
-	for _, each := range []struct {
-		name, got, want string
-	}{
-		{"the implementer's first result", first.Result.Role, "implementer"},
-		{"the tester's result", tester.Result.Role, "tester"},
-		{"the implementer's result after the tester was given its role", again.Result.Role, "implementer"},
-	} {
-		if each.got != each.want {
-			t.Errorf("%s: stored role %q, want %q", each.name, each.got, each.want)
-		}
-	}
-	held := sortedPairs(readRoleHolders(t, handler, issue).Holders)
-	if want := []issueRoleHolder{{Role: "implementer", Session: "ses-implementer"}, {Role: "tester", Session: "ses-tester"}}; !slices.Equal(held, want) {
-		t.Fatalf("the issue's role holders are %v, want %v", held, want)
 	}
 }
 

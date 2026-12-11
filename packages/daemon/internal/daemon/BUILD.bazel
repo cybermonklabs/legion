@@ -204,7 +204,6 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
     "//packages/daemon/internal/intake:testdata/github/pr-opened.json",  # keep
     "//packages/daemon/internal/runtime/sandbox:all_files",  # keep
-    "//packages/daemon/internal/stream:files_any_go_but_all_any_test_go",  # keep
     "//packages/daemon/internal/supervise:all_files",  # keep
     "//packages/daemon/internal/workflow:all_files",  # keep
     "//packages/envoy:envoy_stack_go_srcs",  # keep
@@ -984,16 +983,12 @@ go_test(
         "//packages/daemon/internal/testenvoy",
         "//packages/daemon/internal/testgolden",
         "//packages/daemon/internal/testkernel",
-        "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testnats",
-        "//packages/daemon/internal/testnkeys",
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/pgplan",
         "//packages/daemon/internal/testpg/testdb",
-        "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testrank",
         "//packages/daemon/internal/testrollback",
-        "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testtypes",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/textcheck/claimwalk",
@@ -1005,10 +1000,13 @@ go_test(
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/ciphertest",
+        "//packages/envoy/fixtureenv",
         "//packages/envoy/githubrate",
+        "//packages/envoy/githubtest",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenfd",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/logtest",
         "//packages/envoy/natsgrant",
         "//packages/envoy/roleholder",
         "//packages/envoy/sessiontiming",
@@ -1017,8 +1015,11 @@ go_test(
         "//packages/envoy/testexec",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsimages",
+        "//packages/envoy/testnkeys",
         "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
+        "//packages/envoy/testport",
+        "//packages/envoy/testtmp",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
         "@com_github_go_jose_go_jose_v4//:go-jose",
@@ -1126,10 +1127,7 @@ go_test_part(
         ":commands_go_srcs",
         "//:.bun-version",
         "//packages/claude-envoy:tree",
-        "//scripts:e2e/step-models-check.sh",
-        "//scripts/e2e/lib:dispatch-read.sh",
         "//scripts/e2e/lib:pack-plugin.sh",
-        "//scripts/e2e/lib:step-models-check.ts",
     ],
 )
 

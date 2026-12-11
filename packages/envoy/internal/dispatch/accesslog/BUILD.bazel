@@ -20,7 +20,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
-        "//packages/envoy/internal/logtest",
+        "//packages/envoy/logtest",
         "@com_github_google_uuid//:uuid",
     ],
 )

@@ -20,7 +20,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -146,9 +147,9 @@ func returned(t *testing.T, done <-chan transacted) transacted {
 // running beside this one writes none of its lines here, and a test the binary runs again (-count)
 // opens a pool of its own and logs its own stacks again. A test that fails prints what the buffer
 // holds.
-func captureLog(t *testing.T, pool *Pool) *testlog.Buffer {
+func captureLog(t *testing.T, pool *Pool) *logtest.Buffer {
 	t.Helper()
-	var log testlog.Buffer
+	var log logtest.Buffer
 	pool.log = slog.New(slog.NewTextHandler(&log, nil))
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -159,7 +160,7 @@ func captureLog(t *testing.T, pool *Pool) *testlog.Buffer {
 }
 
 // logged is how many lines of log carry message and every one of fields.
-func logged(log *testlog.Buffer, message string, fields ...string) int {
+func logged(log *logtest.Buffer, message string, fields ...string) int {
 	n := 0
 	for line := range strings.SplitSeq(log.String(), "\n") {
 		if !strings.Contains(line, message) {
@@ -177,7 +178,7 @@ func logged(log *testlog.Buffer, message string, fields ...string) int {
 }
 
 // noCommitLine fails the test for any line of Transact's or its watcher's in log.
-func noCommitLine(t *testing.T, log *testlog.Buffer) {
+func noCommitLine(t *testing.T, log *logtest.Buffer) {
 	t.Helper()
 	for _, message := range []string{lostReplyCommitted, lostReplyUnknown, unknownCommitted, unknownAborted, unknownPoolClosed} {
 		if n := logged(log, message); n != 0 {

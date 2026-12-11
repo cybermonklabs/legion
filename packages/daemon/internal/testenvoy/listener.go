@@ -29,8 +29,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/envoy/testport"
+
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -67,9 +67,12 @@ type Options struct {
 // Stop or at the test's end.
 type Listener struct {
 	baseURL string
-	output  *testlog.Buffer
-	cmd     *exec.Cmd
-	// exited is closed once the process has exited and its output is read to the end.
+	// outputPath is the file, under the test's temporary directory, that the process's stdout and
+	// stderr both write to and Output reads.
+	outputPath string
+	cmd        *exec.Cmd
+	// exited is closed once the process has exited. The process writes its output file itself, so
+	// by then everything it wrote is in that file.
 	exited chan struct{}
 
 	// tokenFile is written on the first TokenFile call and named again after it.
@@ -105,20 +108,28 @@ func (l *Listener) TokenFile(t testing.TB) string {
 
 // Output is everything the listener has written to its stdout and stderr so far, for a check that
 // reads its own lines — a registration it accepted, a role it refused — and for the failure
-// message of one that does not get what it waited for.
-func (l *Listener) Output() string { return l.output.String() }
+// message of one that does not get what it waited for. It reads the file the process writes to,
+// which it may do while the process runs. A read that fails returns a line naming the failure in
+// the output's place, so a failure message built on it says why it shows no output.
+func (l *Listener) Output() string {
+	output, err := os.ReadFile(l.outputPath)
+	if err != nil {
+		return fmt.Sprintf("(the listener's output could not be read: %v)", err)
+	}
+	return string(output)
+}
 
 // Start runs the listener binary against the NATS at natsURL and returns once it reports healthy.
 // It is stopped when t ends.
 //
-// The port is held open here, on an address of its own (testnats.ListenLoopback), and handed to
+// The port is held open here, on an address of its own (testport.ListenLoopback), and handed to
 // the listener as a descriptor (ENVOY_LISTEN_FD), as internal/intake's proof does, so no other
 // process of a loaded host takes the port between the kernel choosing it and the listener binding
 // it.
 func Start(t testing.TB, binary, natsURL string, options Options) *Listener {
 	t.Helper()
 
-	held, err := testnats.ListenLoopback()
+	held, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("hold a loopback port for the listener: %v", err)
 	}
@@ -147,35 +158,48 @@ func Start(t testing.TB, binary, natsURL string, options Options) *Listener {
 		environment = append(environment, runMarkEnv+"="+run)
 	}
 
+	// t.TempDir registers the removal of its directory when it is called, before Start registers
+	// Stop below. Cleanups run last-registered-first, so Stop, whose failure message reads the
+	// output file, ends the listener before the file is removed.
 	listener := &Listener{
-		baseURL: "http://" + net.JoinHostPort(host, port),
-		output:  &testlog.Buffer{},
+		baseURL:    "http://" + net.JoinHostPort(host, port),
+		outputPath: filepath.Join(t.TempDir(), "listener.log"),
 	}
-	if err := listener.spawn(binary, environment, held.(*net.TCPListener)); err != nil {
+	output, err := os.Create(listener.outputPath)
+	if err != nil {
+		_ = held.Close()
+		t.Fatalf("create the listener's output file: %v", err)
+	}
+	if err := listener.spawn(binary, environment, held.(*net.TCPListener), output); err != nil {
 		t.Fatalf("start the listener: %v", err)
 	}
 	t.Cleanup(func() { listener.Stop(t) })
 
 	if err := listener.waitHealthy(); err != nil {
-		t.Fatalf("%v\nlistener output:\n%s", err, listener.output.String())
+		t.Fatalf("%v\nlistener output:\n%s", err, listener.Output())
 	}
 	return listener
 }
 
 // spawn starts the listener's process on held, the port's socket, which it hands the process as
-// its descriptor and closes here.
-func (l *Listener) spawn(binary string, environment []string, held *net.TCPListener) error {
+// its descriptor, with output, the file its stdout and stderr both write to. Given an *os.File,
+// exec hands the process that descriptor and copies nothing itself, so what the process writes is
+// in the file as soon as it writes it. spawn closes both here: a started process holds its own
+// descriptors of them.
+func (l *Listener) spawn(binary string, environment []string, held *net.TCPListener, output *os.File) error {
 	socket, err := held.File()
 	_ = held.Close()
 	if err != nil {
+		_ = output.Close()
 		return fmt.Errorf("take the held socket's descriptor: %w", err)
 	}
 	cmd := exec.Command(binary)
 	cmd.Env = environment
 	cmd.ExtraFiles = []*os.File{socket}
-	cmd.Stdout, cmd.Stderr = l.output, l.output
+	cmd.Stdout, cmd.Stderr = output, output
 	err = cmd.Start()
 	_ = socket.Close()
+	_ = output.Close()
 	if err != nil {
 		return err
 	}
@@ -202,7 +226,7 @@ func (l *Listener) Stop(t testing.TB) {
 	case <-time.After(stopTimeout):
 		_ = l.cmd.Process.Kill()
 		<-l.exited
-		t.Errorf("the listener did not stop within %s of SIGINT:\n%s", stopTimeout, l.output.String())
+		t.Errorf("the listener did not stop within %s of SIGINT:\n%s", stopTimeout, l.Output())
 	}
 }
 

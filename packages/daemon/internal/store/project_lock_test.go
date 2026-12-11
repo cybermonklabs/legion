@@ -16,8 +16,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/logtest"
 
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -397,7 +397,7 @@ func TestTheIdleBoundIsAskedOnlyOfAServerThatHasIt(t *testing.T) {
 func TestAnOlderServerGivesTheHoldNoIdleBoundAndAWarning(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
-	var log testlog.Buffer
+	var log logtest.Buffer
 	options := holderOptions()
 	options.Log = slog.New(slog.NewTextHandler(&log, nil))
 	options.serverVersion = func(*pgx.Conn) string { return "13.16" }

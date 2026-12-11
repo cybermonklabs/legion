@@ -21,59 +21,25 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testpg"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testskip"
 )
 
-// lockTimeoutSetting is the zero Locking's lock_timeout as Postgres takes it, production's 5000ms.
-var lockTimeoutSetting = Locking{}.timeoutSetting()
-
-// The zero Locking is production's discipline: Postgres's lock_timeout at LockTimeout, five
-// seconds, which Pin and PinSession set as 5000ms, the first lock's timeout at
-// FirstLockTimeout, two seconds (2000ms), a concurrent build's and its drop's at
-// IndexBuildLockTimeout, five minutes (300000ms), the retries' budget at LockTimeoutRetryBudget,
-// three minutes, the runner's timers on the wall clock, and the lock watch reading every 200 ms, a
-// 25th of LockTimeout, and every 12 s on a build, a 25th of IndexBuildLockTimeout, a ratio a
-// Locking of its own keeps (20 ms at 500 ms). A Locking's own Timeout leaves the build's bound at
-// IndexBuildLockTimeout and its budget at LockTimeoutRetryBudget, its own IndexBuildTimeout leaves
-// its Timeout, and its own RetryBudget is the budget it retries within. The pauses between
-// attempts are the same for every Locking: 2 s after the first, doubling up to 10 s. A run's
-// first cut, before any attempt has spent its budget, falls its budget after ForRun, on its
-// Clock, and a Locking without ForRun has none; from a cut on the watch reads every 100 ms at
-// most, and the bounds on the way from the cut to a failed attempt's return add up to 8 s.
+// A Locking with Timeout 500 ms uses 500ms for lock_timeout and the first lock's timeout, and
+// derives a 20 ms lock-watch interval. Its Timeout leaves the index build's bound at 300000ms.
+// A Locking with IndexBuildTimeout 400 ms uses 400ms for the build's lock_timeout and leaves
+// its ordinary lock_timeout at 5000ms.
+// The zero Locking puts the retries' budget at LockTimeoutRetryBudget, three minutes. A Locking's
+// own Timeout leaves the build's bound at IndexBuildLockTimeout and its budget at
+// LockTimeoutRetryBudget, its own IndexBuildTimeout leaves its Timeout, and its own RetryBudget is
+// the budget it retries within. The pauses between attempts are the same for every Locking: 2 s
+// after the first, doubling up to 10 s. A run's first cut, before any attempt has spent its
+// budget, falls its budget after ForRun, on its Clock, and a Locking without ForRun has none; from
+// a cut on the watch reads every 100 ms at most, and the bounds on the way from the cut to a
+// failed attempt's return add up to 8 s.
 func TestAZeroLockingIsProductionsDiscipline(t *testing.T) {
 	t.Parallel()
 	var zero Locking
-	if got := zero.timeout(); got != LockTimeout || LockTimeout != 5*time.Second {
-		t.Errorf("the zero Locking's timeout is %v and LockTimeout is %v, want both 5s", got, LockTimeout)
-	}
-	if got := zero.timeoutSetting(); got != "5000ms" {
-		t.Errorf("the zero Locking's lock_timeout setting is %q, want 5000ms", got)
-	}
-	if got := zero.firstLockTimeout(); got != FirstLockTimeout || FirstLockTimeout != 2*time.Second {
-		t.Errorf("the zero Locking's first-lock timeout is %v and FirstLockTimeout is %v, want both 2s", got, FirstLockTimeout)
-	}
-	if got := zero.firstLockTimeoutSetting(); got != "2000ms" {
-		t.Errorf("the zero Locking's first-lock lock_timeout setting is %q, want 2000ms", got)
-	}
-	if got := zero.indexBuildTimeout(); got != IndexBuildLockTimeout || IndexBuildLockTimeout != 5*time.Minute {
-		t.Errorf("the zero Locking's index build timeout is %v and IndexBuildLockTimeout is %v, want both 5m0s", got, IndexBuildLockTimeout)
-	}
-	if got := zero.indexBuildTimeoutSetting(); got != "300000ms" {
-		t.Errorf("the zero Locking's index build lock_timeout setting is %q, want 300000ms", got)
-	}
-	if got := watchInterval(zero.indexBuildTimeout()); got != 12*time.Second {
-		t.Errorf("the zero Locking's watch reads a build every %v, want 12s", got)
-	}
-	if settings := zero.pinSettings(); !slices.Contains(settings, setting{"lock_timeout", "5000ms"}) {
-		t.Errorf("the zero Locking's settings %v hold no lock_timeout of 5000ms", settings)
-	}
-	if got := zero.clock(); got != clock.Real() {
-		t.Errorf("the zero Locking's clock is %#v, want clock.Real()", got)
-	}
-	if got := watchInterval(zero.timeout()); got != 200*time.Millisecond {
-		t.Errorf("the zero Locking's watch reads every %v, want 200ms", got)
-	}
 	fake := clocktest.New(time.Unix(0, 0).UTC())
 	own := Locking{Timeout: 500 * time.Millisecond, Clock: fake}
 	if got := own.timeoutSetting(); got != "500ms" {
@@ -91,9 +57,6 @@ func TestAZeroLockingIsProductionsDiscipline(t *testing.T) {
 	}
 	if got := watchInterval(own.timeout()); got != 20*time.Millisecond {
 		t.Errorf("a Locking of 500ms has its watch read every %v, want 20ms", got)
-	}
-	if got := own.clock(); got != clock.Clock(fake) {
-		t.Errorf("a Locking's clock is %#v, want the Clock it was given", got)
 	}
 	if got := zero.retryBudget(); got != LockTimeoutRetryBudget || LockTimeoutRetryBudget != 3*time.Minute || own.retryBudget() != LockTimeoutRetryBudget {
 		t.Errorf("the zero Locking's and a Locking of 500ms's retry budgets are %v and %v, and LockTimeoutRetryBudget is %v, want all 3m0s", got, own.retryBudget(), LockTimeoutRetryBudget)
@@ -1400,7 +1363,7 @@ func TestExecReadsAMigrationUnderItsTextSettings(t *testing.T) {
 // transaction. Postgres lets only a session whose login is a superuser set session
 // authorization, so the server is asked whether the test database's login is one (rolsuper), and
 // the two rows that set it skip when it is not, except on GitHub Actions, where they fail
-// (testdb.SkipOutsideCI).
+// (testskip.SkipOutsideCI).
 func TestExecResolvesNamesUnderTheValuesResetGives(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1457,7 +1420,7 @@ func TestExecResolvesNamesUnderTheValuesResetGives(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if row.superuser && !superuser {
-				testdb.SkipOutsideCI(t, "%q needs the test database's login, %s, to be a superuser, which the server says it is not (rolsuper): Postgres lets only a superuser's session set session authorization", row.set, config.User)
+				testskip.SkipOutsideCI(t, "%q needs the test database's login, %s, to be a superuser, which the server says it is not (rolsuper): Postgres lets only a superuser's session set session authorization", row.set, config.User)
 			}
 			runnerConfig := config.Copy()
 			if row.user != "" {

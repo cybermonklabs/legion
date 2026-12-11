@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // An update of a consumer the stream does not hold is the server's refusal, and creates nothing:
@@ -53,7 +54,7 @@ func TestAnUpdateOfAConsumerTheStreamDoesNotHoldIsRefusedAndCreatesNothing(t *te
 func TestAnUpdateTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	const stream, durable, filter = "ENVOY_DENIED_UPDATES", "denied", "denied.updates.>"
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	grant := testnats.StartNkeyGranted(t, public, "_INBOX.>")
 	t.Setenv("NATS_NKEY_SEED", seed)
 	client, err := Connect([]string{grant.URL})

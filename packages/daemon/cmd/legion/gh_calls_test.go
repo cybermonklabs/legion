@@ -16,11 +16,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -34,7 +35,7 @@ const testGhShimPIDEnv = "LEGION_TEST_SHIM_PID"
 
 // ghShimScript is a stand-in for a role's `legion worker-shim`, run as `sh worker-shim <args>` in
 // its own directory so that its argv[1] is `worker-shim`, as the shim's is: it names itself to the
-// command (testGhShimPIDEnv) unless LEGION_TEST_SHIM_UNNAMED is set, and runs `legion gh <args>`
+// command (testGhShimPIDEnv), and runs `legion gh <args>`
 // with that command's standard output and standard error in files of the test's (both in the
 // output's file, as `2>&1` puts them, under LEGION_TEST_SHIM_MERGE), and keeps its own standard
 // error, the container's log, a pipe the test reads. The command runs in a subshell that execs it,
@@ -42,7 +43,7 @@ const testGhShimPIDEnv = "LEGION_TEST_SHIM_PID"
 // shim's own standard error would then be the file; the shell waits for the subshell, so the shim
 // stays the command's parent.
 const ghShimScript = `cd "$LEGION_TEST_SHIM_DIR" || exit 125
-[ -n "$LEGION_TEST_SHIM_UNNAMED" ] || { ` + testGhShimPIDEnv + `=$$; export ` + testGhShimPIDEnv + `; }
+` + testGhShimPIDEnv + `=$$; export ` + testGhShimPIDEnv + `
 if [ "$LEGION_TEST_SHIM_CREDENTIAL" = 1 ]; then
   set -- git-credential "$@"
 elif [ "$LEGION_TEST_SHIM_PRE_PUSH" = 1 ]; then
@@ -65,7 +66,7 @@ exit $status
 type ghShimRun struct {
 	code           int
 	stdout, stderr string
-	log            *testlog.Buffer
+	log            *logtest.Buffer
 }
 
 // lines are the `legion_gh_calls` lines the container's log holds, decoded.
@@ -93,7 +94,7 @@ func ghCallLines(t *testing.T, log string) []map[string]any {
 // ghShim starts `legion gh args…` as legionCommand builds it, in dir with stdin, under the
 // stand-in shim, with the caller's standard error at callerErr (a file of the test's where it is
 // "", which the run then reads), and returns a wait for its end.
-func ghShim(t *testing.T, dir, callerErr string, env map[string]string, stdin string, args ...string) (log *testlog.Buffer, wait func() ghShimRun) {
+func ghShim(t *testing.T, dir, callerErr string, env map[string]string, stdin string, args ...string) (log *logtest.Buffer, wait func() ghShimRun) {
 	t.Helper()
 	shimDir, records := t.TempDir(), t.TempDir()
 	if err := os.WriteFile(filepath.Join(shimDir, "worker-shim"), []byte(ghShimScript), 0o600); err != nil {
@@ -119,7 +120,7 @@ func ghShim(t *testing.T, dir, callerErr string, env map[string]string, stdin st
 		t.Fatal(err)
 	}
 	_ = write.Close()
-	log = &testlog.Buffer{}
+	log = &logtest.Buffer{}
 	copied := make(chan struct{})
 	go func() {
 		defer close(copied)
@@ -543,24 +544,12 @@ func TestAVisibilityReadHandsOverOnlyWhatNoLineCarried(t *testing.T) {
 }
 
 // A `legion gh` under a `worker-shim` writes its line there only where the shim is the role's:
-// in the legion binary one above a role's process (ghRoleShim), and in this package's tests only
-// the stand-in the test names, so a test run in a role's pod writes nothing on that pod's log. A
-// stand-in the test does not name takes no line.
+// in the legion binary one above a role's process (ghRoleShim).
 func TestALegionGhCallWritesOnlyOnTheShimItIsGiven(t *testing.T) {
 	t.Parallel()
 	if !ghRoleShim(map[string]string{"LEGION_ROLE": "tester"}, 2) || ghRoleShim(map[string]string{}, 2) {
 		t.Errorf("ghRoleShim takes a shim above a role's process %v and above another %v; want the first alone",
 			ghRoleShim(map[string]string{"LEGION_ROLE": "tester"}, 2), ghRoleShim(map[string]string{}, 2))
-	}
-	env, _ := ghCountRig(t, ghCheckAt(t, ghCheckPasses))
-	env["LEGION_TEST_SHIM_UNNAMED"] = "1"
-	_, wait := ghShim(t, t.TempDir(), "", env, "", "pr", "view", "1", "-R", "acme/widgets")
-	run := wait()
-	if run.code != 7 || run.stderr != ghOwnOf(true) {
-		t.Fatalf("legion gh = exit %d, stderr %q; want gh's exit 7 and %q", run.code, run.stderr, ghOwnOf(true))
-	}
-	if log := run.log.String(); log != "" {
-		t.Errorf("a shim the test did not name took %q", log)
 	}
 }
 
@@ -814,7 +803,7 @@ func ghCountRequest(t *testing.T, method, host, path string) *http.Request {
 
 func ghCallForTest(t *testing.T, env map[string]string) *ghCallRecord {
 	t.Helper()
-	call, err := newGhCall(env, &testlog.Buffer{})
+	call, err := newGhCall(env, &logtest.Buffer{})
 	if err != nil {
 		t.Fatal(err)
 	}

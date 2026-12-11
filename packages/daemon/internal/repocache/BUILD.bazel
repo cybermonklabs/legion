@@ -51,9 +51,9 @@ go_test(
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/repocache/fakegcs",
-        "//packages/daemon/internal/testnats",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/volumestat",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/testport",
     ],
 )

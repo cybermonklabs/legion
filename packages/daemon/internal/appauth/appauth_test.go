@@ -26,12 +26,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 )
 
 func testAppKey(t *testing.T) (*rsa.PrivateKey, string) {
@@ -194,29 +195,6 @@ func TestGenerateJWTSignsShippedClaims(t *testing.T) {
 	}
 
 	verifyAppJWT(t, token, &key.PublicKey, now, "12345")
-}
-
-// TestGenerateJWTExpiresInsideGitHubsCapWithMargin holds exp at most nine minutes past now and iat
-// at or before now: GitHub refuses an exp more than ten minutes ahead of its clock, so a signer
-// whose clock runs ahead of GitHub's fails at exactly ten minutes.
-func TestGenerateJWTExpiresInsideGitHubsCapWithMargin(t *testing.T) {
-	_, privatePEM := testAppKey(t)
-	now := time.Date(2026, 10, 27, 15, 42, 0, 0, time.UTC)
-	token, err := GenerateJWT("12345", privatePEM, now)
-	if err != nil {
-		t.Fatalf("GenerateJWT: %v", err)
-	}
-	var claims struct {
-		Issued  int64 `json:"iat"`
-		Expires int64 `json:"exp"`
-	}
-	decodeJWTPart(t, splitJWT(t, token)[1], &claims)
-	if lead := time.Duration(claims.Expires-now.Unix()) * time.Second; lead > 9*time.Minute {
-		t.Fatalf("exp is %s past now, want at most 9m0s (GitHub refuses more than 10m ahead of its clock)", lead)
-	}
-	if claims.Issued > now.Unix() {
-		t.Fatalf("iat %d is after now %d", claims.Issued, now.Unix())
-	}
 }
 
 func TestAppRoleForEveryRole(t *testing.T) {

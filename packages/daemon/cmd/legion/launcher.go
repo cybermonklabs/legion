@@ -103,12 +103,6 @@ const roleInitUsage = "usage: legion launcher role-init --roles-dir <dir> --role
 // launcher reports as a setup failure. Role-init's own lines pass the URL rule; stderr itself goes
 // to the role's shim as that child's own stream.
 func newRoleInitCommand(stdout, stderr io.Writer) *cobra.Command {
-	return newRoleInitCommandRunning(stdout, stderr, launcher.RoleInit)
-}
-
-// roleInit is launcher.RoleInit, but in the test that reads the configuration back from the
-// launcher's own command line, where nothing may set a role's namespaces up.
-func newRoleInitCommandRunning(stdout, stderr io.Writer, roleInit func(context.Context, launcher.RoleInitConfig) error) *cobra.Command {
 	own := redact.Writer(stderr)
 	cmd := &cobra.Command{
 		Use:    strings.TrimPrefix(roleInitUsage, "usage: legion launcher "),
@@ -138,7 +132,7 @@ func newRoleInitCommandRunning(stdout, stderr io.Writer, roleInit func(context.C
 			fmt.Fprintln(own, roleInitUsage)
 			return launcher.RoleInitSetupFailedExit
 		}
-		if err := roleInit(ctx, launcher.RoleInitConfig{
+		if err := launcher.RoleInit(ctx, launcher.RoleInitConfig{
 			RoleCover: cover(), Role: *role, Generation: *generation, StatusFD: *statusFD,
 			Argv: argv, MicroVM: *microVM, Stdout: stdout, Stderr: stderr,
 		}); err != nil {

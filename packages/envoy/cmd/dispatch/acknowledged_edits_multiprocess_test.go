@@ -1370,9 +1370,8 @@ func awaitNoSettlementOwed(t *testing.T, pair *dispatchPair, artifactID string) 
 
 // roomAppendsWaitingOnTheLock waits until a backend of this test's database that the room-appends
 // pool opened waits on a lock with its insert into doc_updates, and returns the pid of each that
-// does. The pool's connections name themselves dispatch-room-appends in pg_stat_activity, as
-// TestSyncedEditorWaitsForItsOwnAppend reads them, and every other insert into doc_updates runs on
-// another pool.
+// does. The pool's connections name themselves dispatch-room-appends in pg_stat_activity, and
+// every other insert into doc_updates runs on another pool.
 func roomAppendsWaitingOnTheLock(t *testing.T, pair *dispatchPair) []int32 {
 	t.Helper()
 	return testwait.Until(t, "a room append to wait on doc_updates' lock", func() ([]int32, bool) {

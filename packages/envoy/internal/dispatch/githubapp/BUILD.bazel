@@ -76,6 +76,7 @@ go_test(
     tags = ["external"],  # keep
     deps = [
         "//packages/envoy/githubrate",
+        "//packages/envoy/githubtest",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/architecture/notes",
@@ -85,10 +86,9 @@ go_test(
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/githubtest",
-        "//packages/envoy/internal/logtest",
-        "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/logtest",
+        "//packages/envoy/testport",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )

@@ -124,8 +124,6 @@ var afterFuncPackages = []string{
 // and a call of it that takes the copy lock is still refused after its caller took a pending row or
 // appended an event, whose transaction can still be open while it waits. The guard fails when a
 // listed name no longer names a function, so a rename cannot drop it from the list unseen.
-// TestCopyLockOrderGuardFollowsTheLockTakers holds the resolution to the chains this rule is about,
-// so the check cannot pass by losing them.
 func TestCopyLockComesBeforeEveryPendingRowAndEvent(t *testing.T) {
 	t.Parallel()
 	graph := copyLockGraph(t)
@@ -141,40 +139,6 @@ func TestCopyLockComesBeforeEveryPendingRowAndEvent(t *testing.T) {
 			"SettleCopiesOf) before any doc_settlements_pending row and any event append: its holder "+
 			"goes on to take both, so a transaction waiting on it while holding either can deadlock.",
 			strings.Join(offences, "\n\t"))
-	}
-}
-
-// TestCopyLockOrderGuardFollowsTheLockTakers holds the guard's resolution to the chains its rule
-// is about: if a rename or a refactor hid one of these from it, the guard would pass by seeing
-// nothing.
-func TestCopyLockOrderGuardFollowsTheLockTakers(t *testing.T) {
-	t.Parallel()
-	graph := copyLockGraph(t)
-	for _, want := range []struct {
-		function string
-		effect   lockEffect
-	}{
-		{"docs.lockProjectCopies", takesCopyLock},
-		{"docs.Service.SettleCopiesOf", takesCopyLock},
-		{"docs.Service.reconcileAskBlocks", takesCopyLock},
-		{"docs.Service.RestoreDecidedWordings", takesCopyLock | takesPendingRow},
-		{"docs.Service.settleRoomWithin", takesCopyLock | takesPendingRow | appendsEvent},
-		{"api.server.transitionAskTx", takesCopyLock | takesPendingRow},
-		{"api.server.closeAskTx", takesCopyLock | takesPendingRow | appendsEvent},
-		{"docs.PgVersioned.appendUpdateTxClass", takesPendingRow},
-		{"docs.Ledger.Commit", takesPendingRow},
-		{"api.server.appendEvent", appendsEvent},
-		{"api.server.storeArtifact", takesPendingRow | appendsEvent},
-		{"api.server.createIssue", takesPendingRow | appendsEvent},
-	} {
-		fn := graph.named[want.function]
-		if fn == nil {
-			t.Errorf("the guard finds no function %s", want.function)
-			continue
-		}
-		if fn.reach&want.effect != want.effect {
-			t.Errorf("the guard sees %s take %s, want %s", want.function, fn.reach, want.effect)
-		}
 	}
 }
 

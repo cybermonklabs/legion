@@ -19,7 +19,7 @@ go_test(
     ],
     embed = [":cipheraddr"],
     deps = [
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/logtest",
     ],
 )

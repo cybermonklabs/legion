@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // The role lane's forwarder publishes each holder's forwards in the order the handler handed them
@@ -585,7 +586,7 @@ func TestRoleLaneRefusedSharedQueueFallsBackToMachineGroupsAndStoresOneCopy(t *t
 	t.Parallel()
 	const messages = 20
 	machines := []string{"role-lane-grant-a", "role-lane-grant-b"}
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	allow := []string{"_INBOX.>", contracts.AgentTopicPrefix + ">"}
 	for _, machine := range machines {
 		allow = append(allow, contracts.RoleTopicPrefix+"> "+bus.ListenerQueue(machine))

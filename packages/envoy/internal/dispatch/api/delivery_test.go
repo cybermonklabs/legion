@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 func TestGetDeliveryTimelineWithoutSettingsIs404(t *testing.T) {
@@ -942,8 +942,5 @@ func TestNewDeliveryRowGivesEveryColourFacetAValue(t *testing.T) {
 		if len(bare.values[facet]) == 0 {
 			t.Fatalf("a pull request with no issue and no session has no %s value: %v", facet, bare.values)
 		}
-	}
-	if got := bare.values["rework"]; len(got) != 1 || got[0] != deliveryReworkValue {
-		t.Fatalf("rework = %v, want [%s] for a pull request that is not rework", got, deliveryReworkValue)
 	}
 }

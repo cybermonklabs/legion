@@ -35,6 +35,6 @@ go_test(
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
         "//packages/envoy/internal/logging",
-        "//packages/envoy/internal/logtest",
+        "//packages/envoy/logtest",
     ],
 )

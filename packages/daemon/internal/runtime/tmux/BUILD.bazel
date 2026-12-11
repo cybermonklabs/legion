@@ -104,9 +104,9 @@ go_test(
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/testbin",
         "//packages/daemon/internal/testfifo",
-        "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testtmp",
     ],
 )

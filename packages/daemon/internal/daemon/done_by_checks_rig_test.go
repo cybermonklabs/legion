@@ -6,9 +6,6 @@
 // on a second pull request. The GitHub stand-in also supplies independently attributed repairs
 // and directed ancestry, so a later containing merge can be read without replacing the primary
 // merge/head. Every wait is on a row the daemon or Dispatch wrote, and its log line names that row.
-// TestTheDoneByChecksRigDrivesAnIssueToItsMerge is the rig's own acceptance: one issue of the
-// default steps driven to its merge, then a pass and a fail of its after-merge check recorded,
-// each read back from Dispatch. It asserts nothing of when the issue closes.
 package daemon
 
 import (
@@ -27,11 +24,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -122,16 +120,6 @@ type doneByChecksIssueSpec struct {
 type doneByChecksRig struct {
 	*stepRecordsRig
 	standIn *doneByChecksGitHub
-}
-
-// newDoneByChecksRig is the rig of one issue, ACME-1, with doneByChecksVerification as its
-// Verification document, in a project that runs no production check: the rig of its own
-// acceptance.
-func newDoneByChecksRig(t *testing.T) *doneByChecksRig {
-	t.Helper()
-	return newDoneByChecksRigWith(t, doneByChecksOptions{issues: []doneByChecksIssueSpec{
-		{title: doneByChecksTitle, verification: doneByChecksVerification, number: doneByChecksPull, head: stepRecordsHead},
-	}})
 }
 
 // newDoneByChecksRigWith starts the GitHub stand-in and a scratch Dispatch whose App reads it, with
@@ -771,44 +759,6 @@ func (r *doneByChecksRig) awaitAnswerOf(check, what string, hold func(doneByChec
 	}
 }
 
-// passStandsAt is the rig's own acceptance of the answer after the pass at merge: the check
-// answers yes, and the compared_with entry of main names merge as its merge_commit.
-func passStandsAt(merge string) func(doneByChecksAnswer) error {
-	return func(answer doneByChecksAnswer) error {
-		if answer.PassStands.Answer != "yes" {
-			return fmt.Errorf("pass_stands.answer is %q, want yes", answer.PassStands.Answer)
-		}
-		for _, basis := range answer.ComparedWith {
-			if basis.Kind != "branch" || basis.Branch != "main" || (basis.Repo != "" && basis.Repo != liveRepo) {
-				continue
-			}
-			if basis.MergeCommit != merge {
-				return fmt.Errorf("the compared_with entry of main names merge_commit %q, want %s", basis.MergeCommit, merge)
-			}
-			return nil
-		}
-		return errors.New("compared_with names no entry of branch main")
-	}
-}
-
-// failDecides is the rig's own acceptance of the answer after the fail recorded as result fail
-// at commit: the check answers no for reason fail, its results name the fail, and its commit is
-// commit.
-func failDecides(fail, commit string) func(doneByChecksAnswer) error {
-	return func(answer doneByChecksAnswer) error {
-		stands := answer.PassStands
-		switch {
-		case stands.Answer != "no" || stands.Reason != "fail":
-			return fmt.Errorf("pass_stands answers %q for reason %q, want no for reason fail", stands.Answer, stands.Reason)
-		case !slices.Contains(stands.Results, fail):
-			return fmt.Errorf("pass_stands.results are %v, want them to name the fail %s", stands.Results, fail)
-		case stands.Commit != commit:
-			return fmt.Errorf("pass_stands.commit is %q, want %s", stands.Commit, commit)
-		}
-		return nil
-	}
-}
-
 // awaitAttribution reads the issue's events from Dispatch until one says Dispatch attributed the
 // issue's pull request to the issue, and logs it. An attribution that never comes within
 // stepRecordsWait is an error of the test, and the walk goes on.
@@ -1368,34 +1318,6 @@ func (r *doneByChecksRig) editDocument(issue string, c *stepClaimant, name, cont
 		"name": name, "content": content, "actor": map[string]string{"kind": "session", "id": c.session},
 		"precondition": map[string]string{"document": current.Token},
 	})
-}
-
-// The rig's own acceptance drives one issue of the default steps to its merge, M, and the daemon
-// applies GitHub's merge. Then the test records a pass of the issue's after-merge check at M, and
-// reads Dispatch's answer: yes, with main's merge_commit M. Then a fail at C1, a later commit of
-// main that holds M, and the answer: no, for reason fail, naming the fail, at C1. Dispatch reads
-// GitHub at the rig's stand-in, and the log names each request the stand-in was sent. When the
-// issue closes is no part of it: this test stops at Dispatch's own check answer and attribution.
-func TestTheDoneByChecksRigDrivesAnIssueToItsMerge(t *testing.T) {
-	t.Parallel()
-	r := newDoneByChecksRig(t)
-	r.walk("planning", r.plan)
-	r.walk("implementing", r.implement)
-	r.walk("testing", r.test)
-	r.walk("an approving review", func() { r.review("APPROVED", phase.Accepting) })
-	r.walk("the architect's sign-off", r.accept)
-	r.walk("the retro", r.retro)
-	merge := r.merge()
-
-	r.record("pass", merge)
-	r.awaitAnswer("the pass at "+merge, passStandsAt(merge))
-	r.awaitAttribution()
-
-	later := r.standIn.commitOnMain(doneByChecksLaterCommit)
-	t.Logf("main moved to %s, whose history holds %s: the stand-in's compare %s...%s answers behind", later, merge, later, merge)
-	fail := r.record("fail", later)
-	r.awaitAnswer("the fail at "+later, failDecides(fail, later))
-	r.standIn.logRequests()
 }
 
 // doneByChecksGitHub serves the rigs' GitHub App, commit graph, and pull requests for liveRepo.

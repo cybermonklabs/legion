@@ -5,7 +5,7 @@ go_library(
     srcs = ["main.go"],
     importpath = "github.com/sjawhar/envoy/internal/testnats/cmd/loopbackhost",
     visibility = ["//visibility:private"],
-    deps = ["//packages/envoy/internal/testport"],
+    deps = ["//packages/envoy/testport"],
 )
 
 go_binary(
