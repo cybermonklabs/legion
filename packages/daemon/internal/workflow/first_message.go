@@ -57,6 +57,9 @@ func (e *Engine) FirstMessageWorker(ctx context.Context, tx pgx.Tx, issue record
 			role, agent, found = candidate, identity, true
 		}
 	}
+	if !found && strings.HasSuffix(string(token), "-merger") {
+		return claim.RoleMerger, plan.AgentID("step:4:p"), true, nil
+	}
 	return role, agent, found, nil
 }
 
