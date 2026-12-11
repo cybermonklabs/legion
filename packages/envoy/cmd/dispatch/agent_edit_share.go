@@ -357,7 +357,7 @@ func (m *agentEditMeasurement) take(line agentedits.Line) {
 	m.routeLines[line.Route]++
 	m.statusLines[line.Status]++
 	m.longestEdit = max(m.longestEdit, line.Elapsed())
-	if !agentEdit(line.Status) {
+	if !agentEditStatus(line.Status) {
 		return
 	}
 	m.requests = append(m.requests, agentEditRequest{
@@ -366,10 +366,10 @@ func (m *agentEditMeasurement) take(line agentedits.Line) {
 	})
 }
 
-// agentEdit reports whether an edit line of that status is an agent edit: a success, and a
+// agentEditStatus reports whether an edit line of that status is an agent edit: a success, and a
 // server error or a client that closed, whose outcome no stored row proves or disproves. Any
 // other status is a refusal, whose transaction rolled back.
-func agentEdit(status int) bool {
+func agentEditStatus(status int) bool {
 	return status == http.StatusOK || status >= http.StatusInternalServerError || status == accesslog.StatusClientClosed
 }
 

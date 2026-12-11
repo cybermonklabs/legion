@@ -720,6 +720,7 @@ exports_files(
         "database-skips.sh",
         "dev-postgres.sh",
         "e2e-local.sh",
+        "edit-cost-job/job.tmpl.yaml",
         "legacy-subjects-gate.sh",
         "legacy-subjects-purge.sh",
         "lib/pg-url.sh",

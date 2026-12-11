@@ -314,6 +314,7 @@ filegroup(
         "//packages/envoy/loadtest:vm/deployment.example.json",
         "//packages/envoy/scripts:corpus-copy.sh",
         "//packages/envoy/scripts:dev-postgres.sh",
+        "//packages/envoy/scripts:edit-cost-job/job.tmpl.yaml",
         "//packages/envoy/scripts:legacy-subjects-gate.sh",
         "//packages/envoy/scripts:legacy-subjects-purge.sh",
         "//packages/pi-legion:scripts/skill-scenarios/rig.sh",
