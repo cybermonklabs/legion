@@ -751,10 +751,8 @@ jobs:
   envoy-go-race-docs:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.envoy_go_race_docs == 'true') }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-cache
+    secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-envoy-go-race-docs.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
