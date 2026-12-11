@@ -110,12 +110,38 @@ func testCIParityHealthyLateDrain(t *testing.T) {
 		return readWith("not asked yet", process.Output), false
 	})
 
+	// shutdown calls waitIntakes only once waitBackground has returned, and waitIntakes ends by
+	// closing the CI revisions reader's own NATS connection (startup_delivery.go, stopRevisions),
+	// whose close internal/bus logs at INFO with the connection's name. So a close line past the
+	// ones written before the signal shows that the background wait is over while GitHub's
+	// stand-in still holds the late read: an hour line that wait logged is in the output by then.
+	// The name can carry the binary's build after it, which slog then quotes, so the line is
+	// matched by the name, not by a whole name= field.
+	revisionsClosed := []string{`msg="envoy nats connection closed"`, "dispatch-ci-revisions"}
+	closedBefore := len(process.logLines(revisionsClosed...))
 	process.Terminate(t)
 	process.WaitForOutput(t, `msg="`+httpDrainEndedMessage+`"`)
+	testwait.Until(t, "the CI revisions reader's NATS connection to close after the background wait, with the late read's ask still held", func() (withOutput[[]string], bool) {
+		closes := process.logLines(revisionsClosed...)
+		if len(closes) > closedBefore {
+			return readWith(closes, process.Output), true
+		}
+		select {
+		case <-process.Exited:
+			// Exited closes only once the output is whole, so this read is final.
+			if closes = process.logLines(revisionsClosed...); len(closes) > closedBefore {
+				return readWith(closes, process.Output), true
+			}
+			t.Fatalf("Dispatch exited (%s) before closing the CI revisions reader's NATS connection after the background wait:\n%s",
+				process.Cmd.ProcessState, process.Output.String())
+		default:
+		}
+		return readWith(closes, process.Output), false
+	})
 	select {
 	case <-hold.abandoned:
-		t.Fatal("Dispatch gave up on the late read's held ask of GitHub's stand-in before its HTTP drain's wait ended: " +
-			"the steps from the ask to that end outlasted the read's own bound on its reads of GitHub (ciReadDeadline)")
+		t.Fatal("Dispatch gave up on the late read's held ask of GitHub's stand-in before the CI revisions reader's connection closed after the background wait: " +
+			"the steps from the ask to that close outlasted the read's own bound on its reads of GitHub (ciReadDeadline)")
 	default:
 	}
 	select {
@@ -124,7 +150,7 @@ func testCIParityHealthyLateDrain(t *testing.T) {
 	default:
 	}
 	if stop := readLateDrainLog(t, process.Output.String(), results); len(stop.hours) != 0 {
-		t.Fatalf("the held HTTP producer did not prevent an early %s line: %+v", ciParityHourMessage, stop.hours)
+		t.Errorf("the held HTTP producer did not prevent an early %s line: %+v", ciParityHourMessage, stop.hours)
 	}
 	hold.release()
 	read := testwait.Receive(t, "the late read's answer once its ask of GitHub's stand-in was let go", late)
