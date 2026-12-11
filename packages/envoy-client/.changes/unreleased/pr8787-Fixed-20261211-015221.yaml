@@ -6,3 +6,5 @@ body: |-
   gated before a request or credential trade. The request uses the normal authenticated
   client, with no redirect followed or idempotency key added.
 time: 2026-12-11T01:52:21Z
+custom:
+  Issue: pr8787

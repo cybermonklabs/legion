@@ -6,3 +6,5 @@ body: |-
   gated before any request or credential trade. The normalization request uses the normal
   authenticated client.
 time: 2026-12-11T03:01:01Z
+custom:
+  Issue: pr8787

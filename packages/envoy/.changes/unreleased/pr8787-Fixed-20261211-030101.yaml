@@ -4,3 +4,5 @@ body: |-
   AskGate refusal in the generated tool description. That POST writes nothing and reads no row.
   Only that exact POST with no query is exempt. Every other request with `method` stays gated.
 time: 2026-12-11T03:01:01Z
+custom:
+  Issue: pr8787

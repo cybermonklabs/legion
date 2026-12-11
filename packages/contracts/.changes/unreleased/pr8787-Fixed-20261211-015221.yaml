@@ -4,3 +4,5 @@ body: |-
   AskGate refusal. The endpoint writes nothing and reads no row. Only that POST with no
   query is exempt. Every other request with `method` stays gated.
 time: 2026-12-11T01:52:21Z
+custom:
+  Issue: pr8787
