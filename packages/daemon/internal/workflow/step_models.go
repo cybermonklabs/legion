@@ -21,11 +21,11 @@ import (
 
 // A step record names the model its agent's launches were set to. It also names each model that
 // answered the agent's own calls during the step, with its count. The agent's shim counts the
-// calls of its launch, and the daemon reads those totals before each fact (Config.ReadTotals). A
-// step's calls are what the shim counted between the read its start used and the read its end
-// used. A launch that started during the step counts from zero. The final totals of a launch that
-// ended during the step stand in for the read at its end. Where any of these is missing, the
-// record says that it does not know its counts.
+// calls of its launch, and the daemon reads those totals before each fact that can start or end a
+// step (Config.ReadTotals, Engine.ReadFact). A step's calls are what the shim counted between the
+// read its start used and the read its end used. A launch that started during the step counts from
+// zero. The final totals of a launch that ended during the step stand in for the read at its end.
+// Where any of these is missing, the record says that it does not know its counts.
 
 // FactReads is each read of a launch's totals that a fact made before its transaction and that
 // gave totals, by launch (Config.ReadTotals).

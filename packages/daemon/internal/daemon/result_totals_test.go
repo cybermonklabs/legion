@@ -1,8 +1,9 @@
 // A Dispatch result notification (intake.DispatchResultChanged) reads no totals of its issue's
 // agents before it applies. Its handler starts and ends no step, so no read of it is used
 // (workflow.Engine.ReadFact). The read of the checks it asks for applies as a fact of its own
-// (intake.CloseChecksRead), and that fact still reads them. So a shim that answers no read holds
-// neither the notification nor the Dispatch consumer behind it for the read's bound.
+// (intake.CloseChecksRead), and that fact still reads the totals of the issue's agents. So a shim
+// that answers no read holds neither the notification nor the Dispatch consumer behind it for the
+// read's bound.
 //
 // Each walk boots the whole daemon over the real Dispatch (doneByChecksRig), on an issue whose
 // project's production check is the tester's, and records a result through Dispatch's own route.
@@ -18,7 +19,6 @@
 package daemon
 
 import (
-	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -28,9 +28,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -40,9 +43,10 @@ import (
 // issue's merge: the commit of the fail the walk on a next change records.
 const resultTotalsFailCommit = "c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5"
 
-// resultTotalsFactEvents is each type of an issue's Dispatch event that the daemon applies as a
-// fact of the issue (intake's decodeDispatchEvent): the issue's own events, a version of one of
-// its documents, its results, and a pull request's move to or from it.
+// resultTotalsFactEvents is each type of event these walks put in their issue's Dispatch log that
+// the daemon applies as a fact of the issue: the issue's own events, a version of one of its
+// documents, its results, and a pull request's move to or from it. The daemon applies more types
+// (intake's decodeDispatchEvent), which these walks do not make.
 var resultTotalsFactEvents = []string{"issue.created", "issue.updated", "issue.closed", "artifact.version",
 	"result.recorded", "result.retracted", "issue.pull_request_attribution_changed"}
 
@@ -237,28 +241,23 @@ func (r *doneByChecksRig) atRest(since int64) {
 }
 
 // restless says why the walk's issue is not at rest, nil where it is. At rest, the issue's outbox
-// holds no row due by now, and the daemon has applied every event of the issue's Dispatch log after
-// sequence since that it applies as a fact (resultTotalsFactEvents). The echo of each write the
-// daemon made to the issue is among those events. The outbox is read first, so each Dispatch write
-// of a row that has run stands in the log read after it.
+// holds no row due by now, and the daemon has applied every event of a type resultTotalsFactEvents
+// names in the issue's Dispatch log after sequence since. The echo of each write the daemon made to
+// the issue is among those events. The outbox is read first, so each Dispatch write of a row that
+// has run stands in the log read after it.
 func (r *doneByChecksRig) restless(since int64) error {
 	ctx := r.t.Context()
 	rows, err := r.st.Pool().Query(ctx, "select kind, attempts, last_error from outbox where issue = $1 and next_at <= now() order by id", r.key)
 	if err != nil {
 		return fmt.Errorf("read the outbox of %s: %w", r.key, err)
 	}
-	var due []string
-	for rows.Next() {
+	due, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
 		var kind, lastError string
 		var attempts int
-		if err := rows.Scan(&kind, &attempts, &lastError); err != nil {
-			rows.Close()
-			return fmt.Errorf("read a row of the outbox of %s: %w", r.key, err)
-		}
-		due = append(due, fmt.Sprintf("%s (attempts %d, last error %q)", kind, attempts, lastError))
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+		err := row.Scan(&kind, &attempts, &lastError)
+		return fmt.Sprintf("%s (attempts %d, last error %q)", kind, attempts, lastError), err
+	})
+	if err != nil {
 		return fmt.Errorf("read the outbox of %s: %w", r.key, err)
 	}
 	if len(due) > 0 {
@@ -267,28 +266,18 @@ func (r *doneByChecksRig) restless(since int64) error {
 	unapplied := map[string]doneByChecksEvent{}
 	if _, _, err := r.eventOf(r.key, func(event doneByChecksEvent) bool {
 		if event.Seq > since && slices.Contains(resultTotalsFactEvents, event.Type) {
-			unapplied[fmt.Sprintf("dispatch-%d", event.ID)] = event
+			unapplied[event.factID()] = event
 		}
 		return false
 	}); err != nil {
 		return fmt.Errorf("read the events of %s: %w", r.key, err)
 	}
-	applied, err := r.st.Pool().Query(ctx, "select event_id from processed_events where source = 'dispatch' and event_id = any($1)",
-		slices.Collect(maps.Keys(unapplied)))
+	applied, err := intake.Applied(ctx, r.st.Pool(), "dispatch", slices.Collect(maps.Keys(unapplied)))
 	if err != nil {
 		return fmt.Errorf("read the processed events of %s: %w", r.key, err)
 	}
-	for applied.Next() {
-		var id string
-		if err := applied.Scan(&id); err != nil {
-			applied.Close()
-			return fmt.Errorf("read a processed event of %s: %w", r.key, err)
-		}
+	for id := range applied {
 		delete(unapplied, id)
-	}
-	applied.Close()
-	if err := applied.Err(); err != nil {
-		return fmt.Errorf("read the processed events of %s: %w", r.key, err)
 	}
 	if len(unapplied) > 0 {
 		var named []string
@@ -303,54 +292,46 @@ func (r *doneByChecksRig) restless(since int64) error {
 
 // resultWithoutARead waits for the daemon to apply the DispatchResultChanged fact of result while
 // every agent of the walk answers no read of its calls (holdTheIssue), and answers the time of the
-// fact's processed_events row (awaitResultFact). The walk holds every other outbox row of the
-// issue, so a bound armed on clock before the fact applied is the fact's own read: it fails at
-// once, naming the bound. Once the fact has applied, no bound may have been armed on clock since
-// the hold, whether armed still or not, and none has fired, since only the walk fires one.
+// fact's processed_events row. The walk holds every other outbox row of the issue, so a bound armed
+// on clock before the fact applied is the fact's own read: it fails at once, naming the bound. Once
+// the fact has applied, no bound may have been armed on clock since the hold, whether armed still
+// or not, and none has fired, since only the walk fires one.
 func (r *doneByChecksRig) resultWithoutARead(clock *heldClock, result string) time.Time {
 	t := r.t
 	t.Helper()
-	var applied bool
+	var event doneByChecksEvent
+	var at time.Time
+	var why error
 	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool {
-		applied = r.resultApplied(result)
-		return applied || readBoundsArmed(clock) > 0
+		if event.ID == 0 {
+			found, held, err := r.eventOf(r.key, resultRecorded(result))
+			if err != nil || !held {
+				why = fmt.Errorf("Dispatch's log of %s holds no result.recorded of %s yet: %v", r.key, result, err)
+				return readBoundsArmed(clock) > 0
+			}
+			event = found
+		}
+		if err := r.st.Pool().QueryRow(t.Context(), "select processed_at from processed_events where source = 'dispatch' and event_id = $1",
+			event.factID()).Scan(&at); err != nil {
+			why = fmt.Errorf("no processed_events row of %s (seq %d): %v", event.factID(), event.Seq, err)
+			return readBoundsArmed(clock) > 0
+		}
+		return true
 	}) {
-		t.Fatalf("the DispatchResultChanged fact of result %s did not apply within %s, and no bound of a read of %s's agents' calls was armed on the held clock",
-			result, stepRecordsWait, r.key)
+		t.Fatalf("the DispatchResultChanged fact of result %s did not apply within %s, and no bound of a read of %s's agents' calls was armed on the held clock: %v",
+			result, stepRecordsWait, r.key, why)
 	}
-	if !applied {
-		t.Fatalf("%d bounds of a read of the agents' calls stand armed on the held clock, none fired, and the DispatchResultChanged fact of result %s has not applied: the fact reads the calls of %s's agents, which answer no read, and waits for that bound",
-			readBoundsArmed(clock), result, r.key)
+	if at.IsZero() {
+		t.Fatalf("%d bounds of a read of the agents' calls stand armed on the held clock, none fired, and the DispatchResultChanged fact of result %s has not applied (%v): the fact reads the calls of %s's agents, which answer no read, and waits for that bound",
+			readBoundsArmed(clock), result, why, r.key)
 	}
-	at := r.awaitResultFact(result)
 	if live, total := clock.armed(streamDrainBound); total != 0 {
 		t.Fatalf("%d bounds of a read of the agents' calls were armed on the held clock by the time the DispatchResultChanged fact of result %s applied, %d of them armed still; want none: the fact read the calls of %s's agents",
 			total, result, live, r.key)
 	}
-	t.Logf("the DispatchResultChanged fact of result %s applied with no bound of a read of the agents' calls armed on the held clock", result)
+	t.Logf("the DispatchResultChanged fact of result %s applied (processed_events row %s, processed_at %s) with no bound of a read of the agents' calls armed on the held clock",
+		result, event.factID(), at.UTC().Format(time.RFC3339Nano))
 	return at
-}
-
-// resultApplied says whether the daemon has applied Dispatch's result.recorded of result on the
-// walk's issue: whether its processed_events row stands (awaitResultFact).
-func (r *doneByChecksRig) resultApplied(result string) bool {
-	t := r.t
-	t.Helper()
-	event, held, err := r.eventOf(r.key, func(event doneByChecksEvent) bool {
-		var payload struct {
-			ResultID string `json:"result_id"`
-		}
-		return event.Type == "result.recorded" && json.Unmarshal(event.Payload, &payload) == nil && payload.ResultID == result
-	})
-	if err != nil || !held {
-		return false
-	}
-	var rows int
-	if err := r.st.Pool().QueryRow(t.Context(), "select count(*) from processed_events where source = 'dispatch' and event_id = $1",
-		fmt.Sprintf("dispatch-%d", event.ID)).Scan(&rows); err != nil {
-		t.Fatalf("read the processed event dispatch-%d of %s: %v", event.ID, r.key, err)
-	}
-	return rows > 0
 }
 
 // checksReadAtTheBound lets the read of the walk's issue's checks run that the DispatchResultChanged
