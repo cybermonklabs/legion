@@ -1231,6 +1231,7 @@ go_test(
         "issue_pull_request_test.go",
         "issue_read_batch_test.go",
         "issue_read_count_form_test.go",
+        "issue_read_count_plan_test.go",
         "issue_read_count_statement_test.go",
         "issue_references_link_kinds_test.go",
         "issue_refs_test.go",

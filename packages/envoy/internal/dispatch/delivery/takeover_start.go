@@ -33,7 +33,7 @@ type streamEnds struct {
 // where the session consumers read the stream a second time when a start lies past the end of a
 // read they joined before the consumer's (bus.SessionConsumers' pastStreamEnd).
 func (d *heldDurable) readStreamEnds(ctx context.Context) (streamEnds, bool) {
-	stream, err := readHeld(ctx, d, "NATS stream read", func(call context.Context) (*natsgo.StreamInfo, error) {
+	stream, err := readHeld(ctx, d, func(call context.Context) (*natsgo.StreamInfo, error) {
 		return d.nats.JS().StreamInfo(bus.Stream, natsgo.Context(call))
 	})
 	if err != nil {

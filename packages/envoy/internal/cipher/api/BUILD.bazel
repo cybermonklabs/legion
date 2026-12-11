@@ -175,6 +175,10 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]),
     embed = [":api"],
+    # Its tests use the Postgres server BROKER_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
+    # api_backend_count_test takes these tags.
+    tags = ["external"],  # keep
     # The database skip counter's harness compiles this package's tests (go_srcs of
     # //packages/envoy/scripts:database_skips_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
