@@ -141,7 +141,7 @@ func (c *Client) measured(item contracts.Envelope) (size, maxPayload int64, ok b
 }
 
 // ownTopicTooLarge is the rule a publish of an envelope of size bytes on topic, a topic the stream
-// stores, under header, its Nats-Msg-Id or none (StoredMsgID), is held to: the stream's bound first,
+// stores, under header, is held to: the stream's bound first,
 // the envelope and header within maxPayload, which is checkSend's rule, so a message past the max
 // payload by itself is named as such; then the relay frame's, the envelope and the relay's headers
 // within it too (relayFrameTooLarge), since the relay hands a session the stored envelope under
