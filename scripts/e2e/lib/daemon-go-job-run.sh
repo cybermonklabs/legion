@@ -2,20 +2,33 @@
 # Run the requested steps inside the build Job. verdict.tsv is uploaded last.
 set -euo pipefail
 
-# A top-level result only; an indented subtest cannot satisfy its parent.
-daemon_go_result() {
-  local log=$1 name=$2
-  if grep -Fq -- "--- FAIL: $name (" < <(grep '^--- FAIL: ' "$log"); then printf 'FAIL'; return; fi
-  if grep -Fq -- "--- SKIP: $name (" < <(grep '^--- SKIP: ' "$log"); then printf 'SKIP'; return; fi
-  if go_tests_passed "$log" "$name" >/dev/null; then printf 'PASS'; return; fi
-  printf 'MISSING'
+
+daemon_go_results() {
+  local log=$1 names=$2 module=$3
+  jq -nr --argjson names "$names" --arg module "$module" '
+    def package_name:
+      if . == $module then "."
+      elif startswith($module + "/") then "./" + .[(($module | length) + 1):]
+      else . end;
+    (reduce inputs as $event ({};
+      if ($event | type) == "object" and
+         ($event.Test | type) == "string" and ($event.Package | type) == "string" and
+         (["pass", "skip", "fail"] | index($event.Action)) != null and
+         ($names | index($event.Test)) != null
+      then
+        (if $event.Action == "fail" then 3 elif $event.Action == "skip" then 2 else 1 end) as $rank |
+        .[$event.Test][$event.Package] = ([.[$event.Test][$event.Package] // 0, $rank] | max)
+      else . end)) as $results |
+    $names[] as $name |
+    ($results[$name] // {}) as $packages |
+    ([$packages[]] | max // 0) as $rank |
+    ($packages | keys | map(package_name) | sort | if length == 0 then "none" else join(",") end) as $where |
+    [$name, (["MISSING", "PASS", "SKIP", "FAIL"][$rank]), $where] | @tsv
+  ' "$log"
 }
 
 daemon_go_main() {
-  local config=$1 out=$2 destination=$3 scratch=${4:-/scratch} n=0 step dir packages tests status name result port nats_pid=''
-  # The Job uploads the helper beside this script.
-  # shellcheck disable=SC1091
-  source "$(dirname "$0")/go-tests-passed.sh"
+  local config=$1 out=$2 destination=$3 scratch=${4:-/scratch} n=0 step dir packages tests status name result where port nats_pid=''
   # shellcheck disable=SC1091
   source "$(dirname "$0")/report-port.sh"
   eval "$(jq -r '.env | to_entries[] | "export " + .key + "=" + (.value | @sh)' "$config")"
@@ -65,31 +78,37 @@ daemon_go_main() {
     export LEGION_TEST_NATS_MONITOR_URL="http://127.0.0.1:$port"
   fi
   : > "$out/verdict.pending"
+  : > "$out/step-statuses.jsonl"
   while IFS= read -r step; do
     n=$((n + 1))
     dir=$(jq -r '.dir' <<<"$step")
     mapfile -t packages < <(jq -r '.packages[]' <<<"$step")
     mapfile -t tests < <(jq -r '.tests[]' <<<"$step")
+    local module names
+    module=$(go -C "$dir" mod edit -json | jq -er '.Module.Path')
+    names=$(jq -c '.tests' <<<"$step")
     local pattern
     local -a race=()
     pattern=$(IFS='|'; echo "${tests[*]}")
     [ "$(jq -r '.race' "$config")" != true ] || race=(-race)
+    # -json enables test2json framing; an explicit -v lets printed PASS lines forge events.
     set +e
-    go -C "$dir" test -v -count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}" -run "^($pattern)\$" "${packages[@]}" 2>&1 | tee "$out/step-$n.log"
+    env -u OUTPUT -u INPUT -u CONFIG go -C "$dir" test -json -count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}" -run "^($pattern)\$" "${packages[@]}" 2>"$out/step-$n.stderr.log" | tee "$out/step-$n.log"
     local -a statuses=("${PIPESTATUS[@]}")
     set -e
     [ "${statuses[1]}" -eq 0 ] || { echo "step $n: could not write its log" >&2; return 3; }
     status=${statuses[0]}
+    printf '%s\n' "$status" >> "$out/step-statuses.jsonl"
     gcloud storage cp "$out/step-$n.log" "$destination/step-$n.log"
-    for name in "${tests[@]}"; do
-      result=$(daemon_go_result "$out/step-$n.log" "$name")
-      if [ "$status" -ne 0 ] && [ "$result" = PASS ]; then result=FAIL; fi
-      printf '%s\t%s\t%s\n' "$n" "$name" "$result" >> "$out/verdict.pending"
-    done
+    gcloud storage cp "$out/step-$n.stderr.log" "$destination/step-$n.stderr.log"
+    daemon_go_results "$out/step-$n.log" "$names" "$module" > "$out/step-$n.verdict" || return 3
+    while IFS=$'\t' read -r name result where; do
+      printf '%s\t%s\t%s\t%s\n' "$n" "$name" "$result" "$where" >> "$out/verdict.pending"
+    done < "$out/step-$n.verdict"
   done < <(jq -c '.steps[]' "$config")
   [ -z "$nats_pid" ] || kill "$nats_pid" 2>/dev/null || true
-  jq --arg job "${JOB_NAME:-}" --argjson connections "$max_connections" --argjson prepared "$max_prepared_transactions" \
-    '.job = $job | .postgresql = {rolsuper: true, max_connections: $connections, max_prepared_transactions: $prepared}' "$config" > "$out/run.json"
+  jq --arg job "${JOB_NAME:-}" --argjson connections "$max_connections" --argjson prepared "$max_prepared_transactions" --slurpfile statuses "$out/step-statuses.jsonl" \
+    '.job = $job | .step_exit_codes = $statuses | .postgresql = {rolsuper: true, max_connections: $connections, max_prepared_transactions: $prepared}' "$config" > "$out/run.json"
   gcloud storage cp "$out/run.json" "$destination/run.json"
   if [ -n "$(find "$out/artifacts" -type f -print -quit)" ]; then
     gcloud storage cp --recursive "$out/artifacts" "$destination/"

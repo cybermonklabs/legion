@@ -69,12 +69,23 @@ title=${title:-Daemon Go test Job}
 trap 'echo "daemon-go-job: could not obtain a verdict" >&2; exit 3' ERR
 mkdir -p "${TMPDIR:-$HOME/.cache}" "$out"
 work=$(mktemp -d "${TMPDIR:-$HOME/.cache}/daemon-go-job.XXXXXXXX")
-job='' downloaded=false
+job='' downloaded=false finished=false create_pid=''
 # shellcheck disable=SC2329 # invoked by the EXIT trap
 cleanup() {
   local status=$?
   trap - EXIT
-  if [ -n "$job" ] && [ "$downloaded" != true ]; then
+  trap '' INT TERM HUP
+  if [ -n "$create_pid" ]; then
+    wait "$create_pid" 2>/dev/null || true
+    if [ -s "$work/job-name" ]; then
+      job=$(cat "$work/job-name")
+    else
+      candidates=$(kubectl --kubeconfig "$kube" -n "$namespace" get jobs -l "$label_domain/run=$run" -o json 2>/dev/null |
+        jq -r --arg run "$run" --arg domain "$label_domain" '[.items[] | select(.metadata.labels[$domain + "/run"] == $run) | .metadata.name] | if length == 1 then .[0] else empty end') || true
+      job=${candidates:-}
+    fi
+  fi
+  if [ -n "$job" ] && [ "$finished" != true ]; then
     for ((n=1; n<=${#steps[@]}; n++)); do
       gcloud storage cp "$output/step-$n.log" "$out/step-$n.log" 2>/dev/null || true
     done
@@ -100,7 +111,7 @@ owner=$(jq -r .owner "$settings")
 namespace=$(jq -r '.namespace // "builds"' "$settings")
 kube=$(jq -r .managerKubeconfig "$settings")
 node_selector=$(jq -c .nodeSelector "$settings")
-suffix=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
+suffix=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
 run="daemon-go-$(date -u +%Y%m%dT%H%M%SZ)-${ref:0:12}-$suffix"
 input="gs://$bucket/in/builds/$project/$run"
 output="gs://$bucket/out/builds/$project/$run"
@@ -133,20 +144,24 @@ if [ "$dry" = false ]; then
     gcloud storage cp --if-generation-match=0 "$patch" "$input/change.patch"
     patch_gen=$(gcloud storage objects describe "$input/change.patch" --format='value(generation)')
   fi
-  tar -C "$here/lib" -cf "$work/tools.tar" daemon-go-job-run.sh go-tests-passed.sh report-port.sh
+  tar -C "$here/lib" -cf "$work/tools.tar" daemon-go-job-run.sh report-port.sh
   tools_sha=$(sha256sum "$work/tools.tar" | cut -d ' ' -f1)
   gcloud storage cp --if-generation-match=0 "$work/tools.tar" "$input/tools.tar"
   tools_gen=$(gcloud storage objects describe "$input/tools.tar" --format='value(generation)')
 fi
 config=$(jq -cn --arg run "$run" --arg job '' --arg ref "$ref" --arg patch_sha256 "$patch_sha" --arg image "$image" --arg timeout "$timeout" --argjson env "$env_json" --argjson steps "$step_json" --argjson race "$race" --argjson nats "$nats" '{run:$run,job:$job,ref:$ref,patch_sha256:$patch_sha256,image:$image,env:$env,steps:$steps,timeout:$timeout,race:$race,nats:$nats}' | base64 -w0)
 # JSON strings are valid YAML scalars and keep input values out of the pod's shell program.
-export NAMESPACE="$namespace" OWNER="$owner" PROJECT="$project" LABEL_DOMAIN="$label_domain" SESSION="$session" SESSION_TITLE="$title" DEADLINE="$deadline" NODE_SELECTOR="$node_selector" IMAGE="$image" INPUT="$input" OUTPUT="$output" REF="$ref" BUNDLE_GENERATION="$bundle_gen" BUNDLE_SHA256="$bundle_sha" PATCH_GENERATION="$patch_gen" PATCH_SHA256="$patch_sha" TOOLS_GENERATION="$tools_gen" TOOLS_SHA256="$tools_sha" CONFIG="$config" CPU="$cpu" MEMORY="$memory"
+export NAMESPACE="$namespace" OWNER="$owner" PROJECT="$project" LABEL_DOMAIN="$label_domain" RUN_LABEL="$run" SESSION="$session" SESSION_TITLE="$title" DEADLINE="$deadline" NODE_SELECTOR="$node_selector" IMAGE="$image" INPUT="$input" OUTPUT="$output" REF="$ref" BUNDLE_GENERATION="$bundle_gen" BUNDLE_SHA256="$bundle_sha" PATCH_GENERATION="$patch_gen" PATCH_SHA256="$patch_sha" TOOLS_GENERATION="$tools_gen" TOOLS_SHA256="$tools_sha" CONFIG="$config" CPU="$cpu" MEMORY="$memory"
 python3 -c 'import json,os,re,sys; s=open(sys.argv[1]).read(); raw={"LABEL_DOMAIN","DEADLINE","NODE_SELECTOR"}; print(re.sub(r"\$\{([A-Z0-9_]+)\}", lambda m: os.environ[m[1]] if m[1] in raw else json.dumps(os.environ[m[1]], ensure_ascii=False), s),end="")' "$here/daemon-go-job.yaml" > "$work/job.yaml"
 cp "$work/job.yaml" "$out/job.yaml"
 managed=$(kubectl --kubeconfig "$kube" -n "$namespace" create --dry-run=server -f "$work/job.yaml" -o 'jsonpath={.spec.managedBy}') || exit 3
 [ "$managed" = kueue.x-k8s.io/multikueue ] || { echo "manager did not admit MultiKueue: $managed" >&2; exit 3; }
 [ "$dry" = false ] || { echo "rendered $out/job.yaml"; exit 0; }
-job=$(kubectl --kubeconfig "$kube" -n "$namespace" create -f "$work/job.yaml" -o 'jsonpath={.metadata.name}') || exit 3
+(trap '' INT TERM HUP; kubectl --kubeconfig "$kube" -n "$namespace" --request-timeout=30s create -f "$work/job.yaml" -o 'jsonpath={.metadata.name}' > "$work/job-name") &
+create_pid=$!
+wait "$create_pid" || exit 3
+job=$(cat "$work/job-name")
+create_pid=''
 [ -n "$job" ] || exit 3
 echo "Job $job: $output"
 read_failures=0
@@ -176,21 +191,33 @@ while [ "$SECONDS" -lt "$wait_end" ]; do
 done
 [[ $downloaded = true && -s "$out/verdict.tsv" ]] || { echo 'no verdict' >&2; exit 3; }
 jq -r 'to_entries[] as $s | $s.value.tests[] | "\($s.key + 1)\t\(.)"' <<<"$step_json" > "$work/expected"
-awk -F '\t' 'NF != 3 { exit 1 }' "$out/verdict.tsv" || { echo 'malformed verdict' >&2; exit 3; }
+awk -F '\t' 'NF != 4 { exit 1 }' "$out/verdict.tsv" || { echo 'malformed verdict' >&2; exit 3; }
 cut -f 1,2 "$out/verdict.tsv" > "$work/actual"
 diff -u "$work/expected" "$work/actual" || { echo 'verdict does not match the requested tests' >&2; exit 3; }
 gcloud storage cp "$output/run.json" "$out/run.json" || exit 3
-for ((n=1; n<=${#steps[@]}; n++)); do gcloud storage cp "$output/step-$n.log" "$out/step-$n.log" || exit 3; done
+for ((n=1; n<=${#steps[@]}; n++)); do
+  gcloud storage cp "$output/step-$n.log" "$out/step-$n.log" || exit 3
+  gcloud storage cp "$output/step-$n.stderr.log" "$out/step-$n.stderr.log" || exit 3
+done
 gcloud storage cp "$output/artifacts.tar" "$work/artifacts.tar" || exit 3
+archive_size=$(stat -c %s "$work/artifacts.tar")
+[[ $archive_size =~ ^[0-9]+$ ]] && [ "$archive_size" -le 1073741824 ] || { echo 'artifact archive exceeds 1 GiB' >&2; exit 3; }
 tar -xf "$work/artifacts.tar" -C "$out" || exit 3
-jq --arg job "$job" '.job=$job' "$out/run.json" > "$work/run.json"
+state=$(kubectl --kubeconfig "$kube" -n "$namespace" get job "$job" -o json) || exit 3
+failed_pods=$(jq -er '(.status.failed // 0) | select(type == "number" and . >= 0 and floor == .)' <<<"$state") || exit 3
+echo "Job failed pods: $failed_pods"
+jq -e --argjson count "${#steps[@]}" '.step_exit_codes | type == "array" and length == $count and all(.[]; type == "number" and . >= 0 and floor == .)' "$out/run.json" >/dev/null || exit 3
+jq --arg job "$job" --argjson failed "$failed_pods" '.job=$job | .job_failed_pods=$failed' "$out/run.json" > "$work/run.json"
 mv "$work/run.json" "$out/run.json"
+gcloud storage cp "$out/run.json" "$output/run.json" || exit 3
 result=0
-while IFS=$'\t' read -r number name verdict || [ -n "$number" ]; do
-  [ -n "$number" ] && [ -n "$name" ] || exit 3
+if jq -e 'any(.step_exit_codes[]; . != 0)' "$out/run.json" >/dev/null; then result=1; fi
+while IFS=$'\t' read -r number name verdict packages || [ -n "$number" ]; do
+  [ -n "$number" ] && [ -n "$name" ] && [ -n "$packages" ] || exit 3
   case "$verdict" in PASS|FAIL|SKIP|MISSING) ;; *) exit 3 ;; esac
-  printf 'RESULT %s %s\n' "$name" "${verdict,,}"
+  printf 'RESULT %s %s packages=%s\n' "$name" "${verdict,,}" "$packages"
   [ "$verdict" = PASS ] || result=1
 done < "$out/verdict.tsv"
 if [ "$result" = 0 ]; then echo 'VERDICT pass'; else echo 'VERDICT fail'; fi
+finished=true
 exit "$result"

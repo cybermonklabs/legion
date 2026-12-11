@@ -9,6 +9,7 @@ metadata:
     owner: ${OWNER}
     project: ${PROJECT}
     ${LABEL_DOMAIN}/omp-session: ${SESSION}
+    ${LABEL_DOMAIN}/run: ${RUN_LABEL}
   annotations:
     ${LABEL_DOMAIN}/omp-session-title: ${SESSION_TITLE}
 spec:
