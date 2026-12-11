@@ -25,7 +25,6 @@
 // is asked, for a request it cannot read or no `DISPATCH_SESSION_ID`.
 
 import { resolve } from "node:path";
-import { daemonContract } from "../../packages/contracts/src/daemon-contract";
 import { DISPATCH_CLIENT_USER_AGENT } from "../../packages/envoy-client/src/dispatch-http";
 import { sessionConfigFile } from "../../packages/envoy-client/src/session-settings";
 import manifest from "../../packages/pi-legion/package.json";
@@ -81,12 +80,11 @@ if (session === undefined || session === "") {
   refuse("DISPATCH_SESSION_ID names the session this completion is made as, and it is not set");
 }
 
-// The contract this checkout's pi-legion speaks, counted from its own directory, as
-// owner-steps-client.ts counts it; its build is the one `read_build` would answer.
+// The build this checkout's pi-legion is, its contract counted from its own directory, as
+// owner-steps-client.ts counts it; it is the one `read_build` would answer.
 const piLegion = resolve(import.meta.dir, "../../packages/pi-legion");
-const daemon = createLegionDaemonClient(request.daemon, {
-  pluginContract: daemonContract(manifest, piLegion),
-});
+const build = pluginBuildOf(manifest, piLegion);
+const daemon = createLegionDaemonClient(request.daemon, { pluginContract: build.pluginContract });
 
 // What the real reporter answered, or the message it threw, kept as it passes: the phase op asks
 // it once on each attempt, and the last attempt's is the one printed.
@@ -118,7 +116,7 @@ try {
     {
       daemon,
       claim: request.claim,
-      build: pluginBuildOf(manifest, piLegion),
+      build,
       handoffReport,
       branchHead: () => findPushedBranchHead({ env: process.env }),
     },

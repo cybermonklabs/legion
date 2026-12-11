@@ -82,23 +82,12 @@ type priorMerge struct {
 
 // afterMergeOutcome is what one run of issue-branch-after-merge.ts printed: the report the real
 // reporter built, nil where it threw, with ReportError its message; and the daemon's answer, or
-// the class, status, code and message of what the client threw.
+// the class, status, code and message of what the client threw (clientOutcome, whose methods the
+// script does not print).
 type afterMergeOutcome struct {
+	clientOutcome
 	Report      *completionHeadReport `json:"report"`
 	ReportError string                `json:"reportError"`
-	OK          bool                  `json:"ok"`
-	Answer      json.RawMessage       `json:"answer"`
-	Error       string                `json:"error"`
-	Status      int                   `json:"status"`
-	Code        string                `json:"code"`
-	Message     string                `json:"message"`
-}
-
-func (o afterMergeOutcome) String() string {
-	if o.OK {
-		return "answered " + string(o.Answer)
-	}
-	return fmt.Sprintf("threw %s %d %s: %s", o.Error, o.Status, o.Code, o.Message)
 }
 
 // TestIssueBranchAfterMergeLive drives the proof's three arms against one booted daemon and one
@@ -134,9 +123,10 @@ func newIssueBranchAfterMergeLive(t *testing.T) *issueBranchAfterMergeLive {
 	return l
 }
 
-// seedHistory builds, once the fourth issue is recorded, what each arm's issue holds before the
-// daemon boots, on origin with git and in the store, and has the GitHub stand-in serve origin as
-// acme/widgets and each of the three pull requests merged at its real head and merge commit:
+// seedHistory builds, once newOwnerStepsRigSeeded has recorded the four issues, what each arm's
+// issue holds before the daemon boots, on origin with git and in the store, and has the GitHub
+// stand-in serve origin as acme/widgets and each of the three pull requests merged at its real head
+// and merge commit:
 //   - the first issue: its pull request squash-merged into main and its branch deleted
 //     (squashMerged), and the record of that pull request merged into main at its head, the issue's
 //     own merge;
@@ -150,9 +140,6 @@ func newIssueBranchAfterMergeLive(t *testing.T) *issueBranchAfterMergeLive {
 //     row, since the start's clear deletes the merged one. Its status stays the in_progress
 //     Dispatch holds for it.
 func (l *issueBranchAfterMergeLive) seedHistory(r *ownerStepsRig) {
-	if len(r.issues) < 4 {
-		return
-	}
 	t := r.t
 	t.Helper()
 	ownMerge, intoIssue, nextChange, carrier := r.issues[0], r.issues[1], r.issues[2], r.issues[3]
@@ -268,7 +255,7 @@ func (l *issueBranchAfterMergeLive) ownMerge() {
 		issue.key, issue.key, l.originBranches())
 	workspace := l.workspace(issue.key)
 	l.standOnMergedHead(workspace, issue.key, merged.head)
-	id, version := l.writeHeadHandoff(issue.key, implementer.session, merged.head)
+	id, version := l.writeHandoffBodyOf(issue.key, implementer.session, "implement", string(headBody(issue.key, "implement", merged.head)))
 	l.fixture.Run(workspace, "jj", "-R", workspace, "git", "fetch")
 	l.note("workspace %s, a colocated clone of origin, stands on @- %s after the fetch of the merged head into a tag, jj git import and jj new; the implement handoff version %d (id %s) names head %s; jj git fetch run",
 		workspace, l.standing(workspace), version, id, merged.head)
@@ -284,7 +271,7 @@ func (l *issueBranchAfterMergeLive) ownMerge() {
 	if !outcome.OK {
 		failures = append(failures, fmt.Sprintf("the client %s, want the completion taken", outcome))
 	} else {
-		stands := l.waitStands(issue.key, phase.Testing)
+		stands := l.phaseAfterWait(issue.key, phase.Testing)
 		l.note("the daemon took the completion; %s stands in %s", issue.key, stands)
 		if stands != phase.Testing {
 			failures = append(failures, fmt.Sprintf("%s stands in %s after the completion was taken, want testing", issue.key, stands))
@@ -315,7 +302,7 @@ func (l *issueBranchAfterMergeLive) mergeIntoAnotherIssue() {
 	workspace := l.workspace(issue.key)
 	l.fixture.Run(workspace, "jj", "-R", workspace, "git", "fetch")
 	l.fixture.Run(workspace, "jj", "-R", workspace, "new", branch+"@origin")
-	id, version := l.writeHeadHandoff(issue.key, implementer.session, merged.head)
+	id, version := l.writeHandoffBodyOf(issue.key, implementer.session, "implement", string(headBody(issue.key, "implement", merged.head)))
 	l.note("workspace %s, a colocated clone of origin, stands on @- %s after jj git fetch and jj new %s@origin; the implement handoff version %d (id %s) names head %s",
 		workspace, l.standing(workspace), branch, version, id, merged.head)
 	outcome, line := l.completeAsPlugin(implementer, workspace)
@@ -329,8 +316,8 @@ func (l *issueBranchAfterMergeLive) mergeIntoAnotherIssue() {
 	if err := reportsAt(outcome, merged.head, id, version); err != nil {
 		failures = append(failures, err.Error())
 	}
-	if outcome.OK || outcome.Error != "LegionDaemonApiError" || outcome.Status != http.StatusConflict || outcome.Code != "HANDOFF_NO_PULL_REQUEST" {
-		failures = append(failures, fmt.Sprintf("the client %s, want LegionDaemonApiError 409 HANDOFF_NO_PULL_REQUEST", outcome))
+	if err := refused(outcome.clientOutcome, http.StatusConflict, "HANDOFF_NO_PULL_REQUEST"); err != nil {
+		failures = append(failures, err.Error())
 	}
 	if stands != phase.Implementing {
 		failures = append(failures, fmt.Sprintf("%s moved to %s after the answer, want it to stay in implementing", issue.key, stands))
@@ -410,28 +397,6 @@ func (l *issueBranchAfterMergeLive) originBranches() string {
 	return strings.ReplaceAll(refs, "\n", ", ")
 }
 
-// writeHeadHandoff writes issue's implement handoff record under session, its body naming head
-// (headBody), as `dispatch handoff-write` posts one with the agent's bearer (writeHandoffOf), and
-// answers its id and version.
-func (l *issueBranchAfterMergeLive) writeHeadHandoff(issue, session, head string) (string, int) {
-	t := l.t
-	t.Helper()
-	status, answer := l.agent(http.MethodPost, "/api/v1/issues/"+issue+"/handoffs/implement", map[string]any{
-		"actor": map[string]string{"kind": "session", "id": session}, "body": string(headBody(issue, "implement", head)),
-	})
-	if status != http.StatusCreated {
-		t.Fatalf("write the implement handoff of %s as %s = %d %s, want 201", issue, session, status, answer)
-	}
-	var written struct {
-		ID      string `json:"id"`
-		Version int    `json:"version"`
-	}
-	if err := json.Unmarshal(answer, &written); err != nil || written.ID == "" {
-		t.Fatalf("decode the written handoff %s: %v", answer, err)
-	}
-	return written.ID, written.Version
-}
-
 // completeAsPlugin runs issue-branch-after-merge.ts under bun as c's session, in the shell an omp
 // session runs a program of its pane's in (cliShell), with the issue and the workspace a pane
 // carries (LEGION_ISSUE, LEGION_WORKSPACE): the `legion` tool's handoff_complete as the plugin
@@ -481,9 +446,9 @@ func reportsAt(outcome afterMergeOutcome, head, id string, version int) error {
 	return nil
 }
 
-// waitStands waits until key stands in want, and answers the phase it stands in at the wait's end:
-// want, or the last other phase it read.
-func (l *issueBranchAfterMergeLive) waitStands(key string, want phase.Phase) phase.Phase {
+// phaseAfterWait waits until key stands in want, and answers the phase it stands in at the wait's
+// end: want, or the last other phase it read.
+func (l *issueBranchAfterMergeLive) phaseAfterWait(key string, want phase.Phase) phase.Phase {
 	var stands phase.Phase
 	testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
 		stands = l.d.state().Issues[key].Phase

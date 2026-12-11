@@ -10,6 +10,7 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -883,12 +884,20 @@ func (r *stepRecordsRig) writeHandoff(session, word string) (string, int) {
 	return r.writeHandoffOf(r.key, session, word)
 }
 
-// writeHandoffOf writes issue's handoff record of word under session, as `dispatch handoff-write`
-// does with the agent's bearer (agent), and answers its id and version.
+// writeHandoffOf writes issue's handoff record of word under session, its body the record's
+// schema, phase, issue and a summary naming session (writeHandoffBodyOf), and answers its id and
+// version.
 func (r *stepRecordsRig) writeHandoffOf(issue, session, word string) (string, int) {
+	r.t.Helper()
+	body := fmt.Sprintf(`{"schemaVersion": 1, "phase": %q, "issue": %q, "summary": "written by %s"}`, word, issue, session)
+	return r.writeHandoffBodyOf(issue, session, word, body)
+}
+
+// writeHandoffBodyOf writes issue's handoff record of word under session with body, as
+// `dispatch handoff-write` does with the agent's bearer (agent), and answers its id and version.
+func (r *stepRecordsRig) writeHandoffBodyOf(issue, session, word, body string) (string, int) {
 	t := r.t
 	t.Helper()
-	body := fmt.Sprintf(`{"schemaVersion": 1, "phase": %q, "issue": %q, "summary": "written by %s"}`, word, issue, session)
 	status, answer := r.agent(http.MethodPost, "/api/v1/issues/"+issue+"/handoffs/"+word, map[string]any{
 		"actor": map[string]string{"kind": "session", "id": session}, "body": body,
 	})
@@ -2174,20 +2183,15 @@ func (p stepRecordsPull) answer() string {
 	case p.closed:
 		state, mergeable = "closed", "unknown"
 	}
-	repo, base, head := liveRepo, "main", stepRecordsHead
+	repo, base := liveRepo, "main"
 	if p.repo != "" {
 		repo = p.repo
 	}
 	if p.base != "" {
 		base = p.base
 	}
-	if p.head != "" {
-		head = p.head
-	}
-	mergeSHA := "merge-" + head
-	if p.mergeSHA != "" {
-		mergeSHA = p.mergeSHA
-	}
+	head := cmp.Or(p.head, stepRecordsHead)
+	mergeSHA := cmp.Or(p.mergeSHA, "merge-"+head)
 	return fmt.Sprintf(`{"number":%d,"state":%q,"merged":%t,"merge_commit_sha":%q,"mergeable":true,"mergeable_state":%q,"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":%q,"repo":{"full_name":%q}},"updated_at":%q}`,
 		p.number, state, merged, mergeSHA, mergeable, p.branch, head, repo, base, repo, p.updated.UTC().Format(time.RFC3339))
 }

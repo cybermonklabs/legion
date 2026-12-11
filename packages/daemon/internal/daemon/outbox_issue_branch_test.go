@@ -163,18 +163,18 @@ type nextBranchRig struct {
 	github *nextBranchGitHub
 }
 
-// newBranchRig is a nextBranchRig whose record holds issue and, where merge names one, the merge
-// snapshot merge (record.Issue.Merge), which PutIssue does not write.
-func newBranchRig(t *testing.T, issue record.Issue, merge record.Merge, refs, compared map[string]string) *nextBranchRig {
+// newBranchRig is a nextBranchRig whose record holds issue and, where issue.Merge names one, its
+// merge snapshot (record.Issue.Merge), which PutIssue does not write.
+func newBranchRig(t *testing.T, issue record.Issue, refs, compared map[string]string) *nextBranchRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	github := newNextBranchGitHub(t, refs, compared)
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, issue); err != nil || !merge.Merged() {
+		if err := records.PutIssue(ctx, tx, issue); err != nil || !issue.Merge.Merged() {
 			return err
 		}
-		_, err := records.PutMergeSnapshot(ctx, tx, issue.Key, merge)
+		_, err := records.PutMergeSnapshot(ctx, tx, issue.Key, issue.Merge)
 		return err
 	}); err != nil {
 		t.Fatalf("record %s: %v", issue.Key, err)
@@ -192,21 +192,22 @@ func branchRigIssue() record.Issue {
 
 // newNextBranchRig is a branch rig whose record holds LEGION-208 as the start of its next change,
 // generation 2, leaves it (workflow's StartNextChange): the merge its branch starts from
-// (record.Issue.NextChangeStart) and the merge snapshot are nextStartMerge, the change follows that
-// merge, and no pull request row stands, since the start's clear deleted the one that merged.
+// (record.Issue.NextChangeStart) and the merge snapshot (record.Issue.Merge) are nextStartMerge,
+// the change follows that merge, and no pull request row stands, since the start's clear deleted
+// the one that merged.
 func newNextBranchRig(t *testing.T, refs, compared map[string]string) *nextBranchRig {
 	t.Helper()
 	issue := branchRigIssue()
-	issue.NextChange, issue.NextChangeStart = 2, nextStartMerge
+	issue.NextChange, issue.NextChangeStart, issue.Merge = 2, nextStartMerge, nextStartMerge
 	issue.NextChangeFollows, issue.NextChangeFollowsRepo = nextStartMerge.Number, nextStartMerge.Repo
-	return newBranchRig(t, issue, nextStartMerge, refs, compared)
+	return newBranchRig(t, issue, refs, compared)
 }
 
 // newRunBranchRig is a branch rig whose record holds LEGION-208 at generation 2, a generation that
 // is no next change, with no merge and no pull request.
 func newRunBranchRig(t *testing.T, refs, compared map[string]string) *nextBranchRig {
 	t.Helper()
-	return newBranchRig(t, branchRigIssue(), record.Merge{}, refs, compared)
+	return newBranchRig(t, branchRigIssue(), refs, compared)
 }
 
 // run executes one branch row of generation 2.

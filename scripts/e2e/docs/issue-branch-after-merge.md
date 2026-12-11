@@ -56,15 +56,17 @@ Each merge, the deletion of a merged branch and the records the daemon keeps of 
 ## The negative control, run by hand
 
 Arm one's check fails where the daemon's branch row makes the branch again after the issue's own merge, as a branch row that does not read the issue's merge makes it.
-To see it, run the same script over the head with `packages/daemon/internal/daemon/outbox.go` taken from main, from a checkout whose `origin/main` is fetched:
+To see it, run the same script over the head with the fix's own change of `packages/daemon/internal/daemon/outbox.go` reverted, from a checkout whose history holds the fix.
+The fix's commit is the first commit that added `recordedOwnMerge` to that file (`git log -S`), and the scratch clone of the head takes back that commit's change of the file alone.
+So the control works the same before the fix merges into main and after it, when main's own `outbox.go` already holds the fix.
 
 ```sh
 head=$(git rev-parse HEAD)
-main=$(git merge-base HEAD origin/main)
+fix=$(git log --reverse --format=%H -S'recordedOwnMerge' -- packages/daemon/internal/daemon/outbox.go | head -n 1)
 d=$(mktemp -d "${TMPDIR:-/tmp}/issue-branch-after-merge-control.XXXXXX")
 git clone --quiet --no-checkout . "$d/legion"
 git -C "$d/legion" checkout --quiet "$head"
-git -C "$d/legion" checkout "$main" -- packages/daemon/internal/daemon/outbox.go
+git diff "$fix^" "$fix" -- packages/daemon/internal/daemon/outbox.go | git -C "$d/legion" apply -R
 (cd "$d/legion" && bun install --frozen-lockfile &&
   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
     bash scripts/e2e/issue-branch-after-merge.sh)
