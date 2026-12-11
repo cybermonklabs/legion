@@ -463,13 +463,7 @@ func (r *tasksRig) reworkAfterRerunEnded(w rerunBesideZ, tests int, told ...stri
 // of a's step 2 (workflow's endStaleRerun).
 func (r *tasksRig) rerunEndedMessages(c *stepClaimant) []listenerPublish {
 	r.t.Helper()
-	var told []listenerPublish
-	for _, message := range r.notices.acceptedOn(notify.RoleTopicPrefix + string(c.token)) {
-		if strings.Contains(message.Message, "Legion ended your run of step 2 of task a") {
-			told = append(told, message)
-		}
-	}
-	return told
+	return r.toldOn(c, "Legion ended your run of step 2 of task a")
 }
 
 // toldOn is each message on c's role topic that holds report.

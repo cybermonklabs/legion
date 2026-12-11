@@ -449,18 +449,18 @@ func failedInputs(stored *record.StoredPlan, task record.PlanTask, entry int64, 
 	return failed
 }
 
-// pendingFailure is the entry of s's step's run and the first input it failed whose report has not
-// been given (reportGivenSource), on evidence the caller read in this transaction. keep, where not
-// nil, excludes inputs before any report-given read. The callers need only one pending input, so
-// the read stops there rather than allocating or reading the rest of the pending reports.
-func (e *Engine) pendingFailure(ctx context.Context, tx pgx.Tx, s TaskScope, task record.PlanTask, evidence []record.Attestation, keep func(string) bool) (int64, string, error) {
+// pendingFailure is the entry of s's step's run and whether that run failed an input keep accepts
+// whose report has not been given (reportGivenSource), on evidence the caller read in this
+// transaction. keep is required and is applied before any report-given read. It stops at the first
+// pending failure, because each caller needs only whether one exists.
+func (e *Engine) pendingFailure(ctx context.Context, tx pgx.Tx, s TaskScope, task record.PlanTask, evidence []record.Attestation, keep func(string) bool) (int64, bool, error) {
 	run, err := e.entryRunOn(ctx, tx, s.issue, s.walk, s.walk.endingRole(s.workPhase()))
 	if err != nil {
-		return 0, "", err
+		return 0, false, err
 	}
 	entry := run.Entry.Entry
 	for _, id := range s.plan.AttestedInputs(task.Task, task.Place.Position) {
-		if keep != nil && !keep(id) {
+		if !keep(id) {
 			continue
 		}
 		if !failedInput(evidence, task, entry, id) {
@@ -468,13 +468,13 @@ func (e *Engine) pendingFailure(ctx context.Context, tx pgx.Tx, s TaskScope, tas
 		}
 		given, err := e.store.Processed(ctx, tx, reportGivenSource, reportGivenKey(s.issue, task, entry, id))
 		if err != nil {
-			return 0, "", err
+			return 0, false, err
 		}
 		if !given {
-			return entry, id, nil
+			return entry, true, nil
 		}
 	}
-	return entry, "", nil
+	return entry, false, nil
 }
 
 // returnAttested gives each input that s's task, a task that attests its inputs and implements
@@ -886,7 +886,7 @@ func (e *Engine) heldFailures(ctx context.Context, tx pgx.Tx, issue record.Issue
 		if err != nil {
 			return nil, nil, err
 		}
-		if pending == "" {
+		if !pending {
 			continue
 		}
 		row, err := e.phaseRowOn(ctx, tx, issue, as.walk, role)
@@ -1057,8 +1057,11 @@ func (e *Engine) continueUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope,
 // that does not select task attestation (heldFailures); a task a later version removes starts no
 // more, so its failures stay on record at their heads.
 func (e *Engine) heldAtStop(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string) (string, error) {
+	if stored == nil || !stored.TaskAttestations {
+		return "", nil
+	}
 	input, ok := stored.TaskOf(task)
-	if !ok || !stored.TaskAttestations {
+	if !ok {
 		return "", nil
 	}
 	held, _, err := e.heldFailures(ctx, tx, issue, stored, input)
@@ -1132,7 +1135,7 @@ func (e *Engine) returnHeld(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		if err != nil {
 			return false, err
 		}
-		if pending == "" {
+		if !pending {
 			continue
 		}
 		row, err := e.phaseRowOn(ctx, tx, issue, s.walk, role)
@@ -1560,7 +1563,7 @@ func (e *Engine) settleAttestations(ctx context.Context, tx pgx.Tx, keys []strin
 				// PassedOwnSteps permits readers beside a rerun, but an external
 				// failure it holds must stay at this gate until its return is given.
 				// Rejoining now would erase the report's entry and join attempt.
-				if pending != "" {
+				if pending {
 					continue
 				}
 			}

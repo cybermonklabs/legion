@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -336,13 +335,7 @@ func (r *tasksRig) assertDependentUnchanged(task string, c *stepClaimant, sessio
 
 func (r *tasksRig) inputHeadMessages(c *stepClaimant, verdict string) []listenerPublish {
 	r.t.Helper()
-	var messages []listenerPublish
-	for _, message := range r.notices.acceptedOn(notify.RoleTopicPrefix + string(c.token)) {
-		if strings.Contains(message.Message, "Task a of "+r.key+" "+verdict+" attestation") {
-			messages = append(messages, message)
-		}
-	}
-	return messages
+	return r.toldOn(c, "Task a of "+r.key+" "+verdict+" attestation")
 }
 
 func (r *tasksRig) awaitInputHead(c *stepClaimant, verdict, head string) {
