@@ -463,7 +463,7 @@ The compared fields are the CI answer's state, case and result id, the derived r
 A comparison that finds a difference records both values in `ci_parity_mismatches`, and a head with no copied revision is enrolled in `ci_heads`.
 Those writes run together in a detached transaction bounded at 5 seconds (`githubapp.LimitRecordTimeout`); the request does not wait for them, and a read-only credential makes the same comparison and records the same differences.
 Each new or changed difference logs an INFO line `ci_parity_mismatch` with its issue, check, repository, head, field and both values, each logged value cut to 2,000 runes.
-Each process logs the counts by outcome in `ci_parity_hour`; failure to record a comparison logs a warning without changing the served answer.
+Each process logs the counts by outcome in `ci_parity_hour` at the end of each hour, and at shutdown, once the HTTP drain has ended, the part of the hour since its last line; failure to record a comparison logs a warning without changing the served answer.
 A read at a cut derives no CI answer, makes no comparison and writes neither table here.
 
 So every read at the present time asks GitHub what a writer's read at that moment asks.
@@ -3538,7 +3538,7 @@ A revision at or below the head's stored revision writes nothing; a revision is 
 A write that waits on the database tells NATS each minute that the revision is still in hand, and a write that fails gives the revision back for a minute (`NakWithDelay`), logged with its head and age at WARN, and at ERROR once the revision is older than an hour.
 A message that is no revision is acknowledged, writes nothing, counts on `envoy_dispatch_ci_not_a_revision_total` and is logged at ERROR with its subject and stream sequence.
 Each process logs `ci_revisions_hour` at INFO at the end of each hour, with the counts of revisions applied, revisions not newer, messages that were no revision and failed writes; the first revision of a head the backfill asked intake for logs `ci_head_backfilled` with its repository, head, revision number, `complete` flag and the time since the ask.
-It stops with the intakes at the signal, and the shutdown waits for it before it closes the database pool.
+It stops with the intakes at the signal and, once the revision in hand is done with, logs the part of the hour since its last `ci_revisions_hour` line; the shutdown waits for it before it closes the database pool.
 The CI head backfill (Background loops, above) asks intake for a head through Dispatch's one sender of the read request (`delivery.CIHeadReads`, `internal/dispatch/delivery/ci_head_ask.go`), which puts the contract's read request at the head's key of `envoy_ci_state` (`cievidence.AskKey`, `kvask.Ask`) on the reader's connection, opening the bucket's handle at its first ask and never creating the bucket, and answers that a request already waiting is no failure.
 The calls it makes are `natsgrant.ReadRequestCalls`, which Dispatch's grant holds: the bucket's stream info, the put of a `ci.ask.` key, and the direct get of that key the put makes when it finds the key written, to tell a request that waits from one intake answered and deleted.
 
