@@ -118,7 +118,7 @@ func TestAClientWithNoSeedIsRefusedByAServerThatRequiresOne(t *testing.T) {
 	uri := testnats.StartNkeyAuthorized(t, public)
 	clock := clocktest.New(time.Now())
 	err := connectOnClock(t, clock, "the connect with no seed", func() error {
-		client, err := bus.Connect([]string{uri}, bus.WithEnvironment(lookupOf(nil)), bus.WithDialClock(clock))
+		client, err := bus.Connect([]string{uri}, bus.WithEnvironment(lookupOf(nil)), bus.WithDialClock(clock), bus.WithConnectTimeout(bus.UntilGiveUp(t)))
 		if err == nil {
 			client.Close()
 		}
@@ -201,7 +201,7 @@ func TestASeedAgainstAServerWithoutUsersIsRefused(t *testing.T) {
 	seed, _ := testnats.User(t)
 	clock := clocktest.New(time.Now())
 	err := connectOnClock(t, clock, "the connect with a seed", func() error {
-		client, err := bus.Connect([]string{uri}, bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithDialClock(clock))
+		client, err := bus.Connect([]string{uri}, bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithDialClock(clock), bus.WithConnectTimeout(bus.UntilGiveUp(t)))
 		if err == nil {
 			client.Close()
 		}

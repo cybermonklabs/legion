@@ -412,14 +412,14 @@ func TestAFailedConnectThroughAProxyNamesIt(t *testing.T) {
 	} {
 		for name, connect := range map[string]func(address string, clock *clocktest.Fake) error{
 			"Connect": func(address string, clock *clocktest.Fake) error {
-				client, err := bus.Connect(urls, bus.WithEnvironment(proxied(address)), bus.WithDialClock(clock))
+				client, err := bus.Connect(urls, bus.WithEnvironment(proxied(address)), bus.WithDialClock(clock), bus.WithConnectTimeout(bus.UntilGiveUp(t)))
 				if err == nil {
 					client.Close()
 				}
 				return err
 			},
 			"Dial": func(address string, clock *clocktest.Fake) error {
-				conn, err := bus.Dial("socks5-test", urls, proxied(address), bus.WithDialClock(clock))
+				conn, err := bus.Dial("socks5-test", urls, proxied(address), bus.WithDialClock(clock), bus.WithConnectTimeout(bus.UntilGiveUp(t)))
 				if err == nil {
 					conn.Close()
 				}

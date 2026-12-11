@@ -421,14 +421,14 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 		// refusal read runs on refusalClock, as does the read of the token in the URL below.
 		_, serviceURL := testnats.StartConfig(t, "authorization {\n  users = [ { user: \"service\", password: \"another-service-password\" } ]\n}\n", nil, false)
 		serviced, err := Dial("printed-token-refused", []string{serviceURL}, lookupOf(map[string]string{ServiceTokenFileEnvVar: tokenFile}),
-			WithConnectInBackground(), WithClock(refusalClock), WithLogger(logs.logger))
+			WithConnectInBackground(), WithClock(refusalClock), WithConnectTimeout(UntilGiveUp(t)), WithLogger(logs.logger))
 		require.NoError(t, err)
 		defer serviced.Close()
 
 		// The same token written as the server URL's user name, which nats.go presents as a token.
 		_, tokenServerURL := testnats.StartConfig(t, "authorization {\n  token: \"another-nats-token\"\n}\n", nil, false)
 		refusedInURL, err := Dial("printed-url-token-refused", []string{withUser(t, tokenServerURL, token)}, lookupOf(nil),
-			WithConnectInBackground(), WithClock(refusalClock), WithLogger(logs.logger))
+			WithConnectInBackground(), WithClock(refusalClock), WithConnectTimeout(UntilGiveUp(t)), WithLogger(logs.logger))
 		require.NoError(t, err)
 		defer refusedInURL.Close()
 		// nats.go clears the initial refusal when its retry loop starts. Ask it to redial now

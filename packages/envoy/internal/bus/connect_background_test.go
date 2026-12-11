@@ -427,6 +427,7 @@ func TestARefusedCredentialIsLoggedOnceAMinuteAndRetried(t *testing.T) {
 		bus.WithReconnectErrClock(throttle.Now),
 		bus.WithClock(reads),
 		bus.WithReconnectWait(bus.ShortReconnectWait),
+		bus.WithConnectTimeout(bus.UntilGiveUp(t)),
 		bus.WithConnectInBackground(),
 		bus.WithLogger(logs.logger))...)
 	if err != nil {
@@ -525,6 +526,7 @@ func TestABackgroundConnectsRefusalReadRunsOnItsClientsClock(t *testing.T) {
 				bus.WithClock(fake),
 				bus.WithReconnectErrClock(throttle.Now),
 				bus.WithReconnectWait(bus.ShortReconnectWait),
+				bus.WithConnectTimeout(bus.UntilGiveUp(t)),
 				bus.WithConnectInBackground(),
 				bus.WithLogger(logs.logger))
 			next, after := start.Add(time.Second), start.Add(2*time.Second)

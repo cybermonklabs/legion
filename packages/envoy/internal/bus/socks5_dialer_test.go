@@ -78,10 +78,12 @@ func TestAProxiedDialEndsAtTheConnectsDeadline(t *testing.T) {
 func TestConnectsSharingADialerRecordItsLastError(t *testing.T) {
 	t.Parallel()
 	refused := testport.Refused(t)
-	dialer, err := socks5Proxy(proxiedLookup(refused), connectTimeout)
+	opts := parseConnectOptions([]DialOption{WithConnectTimeout(UntilGiveUp(t))})
+	dialer, err := socks5Proxy(proxiedLookup(refused), opts.connectTimeout)
 	if err != nil {
 		t.Fatalf("read the proxy setting: %v", err)
 	}
+	settings := opts.connectionSettings(nil)
 	fake := clocktest.New(time.Unix(0, 0))
 	var wg sync.WaitGroup
 	errs := make([]error, 2)
@@ -89,7 +91,7 @@ func TestConnectsSharingADialerRecordItsLastError(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			conn, err := connectTrying(t.Context(), connectTries, connectRetryWait, fake, newCallbackLines(slog.Default(), "shared-dialer-test"), "shared-dialer-test", []string{"nats://nats.example.test:4222"}, nil, dialer, connectCallbacks{}, nil)
+			conn, err := connectTrying(t.Context(), connectTries, connectRetryWait, fake, newCallbackLines(slog.Default(), "shared-dialer-test"), "shared-dialer-test", []string{"nats://nats.example.test:4222"}, settings, dialer, connectCallbacks{}, nil)
 			if conn != nil {
 				conn.Close()
 			}
