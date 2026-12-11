@@ -1297,9 +1297,9 @@ check "exits 0" "$(is "$status" 0)"
 # Only main's fill saves the Bazel disk cache (.github/ci-notes/ci-caches.md#only-mains-fill-saves-the-bazel-caches):
 # the fixture above, whose fill saves on a push to main and whose action only restores, passes;
 # each case below breaks it one way.
-echo "case: setup-bazel saving the disk cache on a pull request from this repository, as it once did, is refused"
-# The shape setup-bazel had before: actions/cache, which restores and registers a save after the
-# job, on a same-repository pull request, beside the restore of every other run.
+echo "case: setup-bazel saving the disk cache on a pull request from this repository is refused"
+# actions/cache restores and registers a save after the job: here on a same-repository pull
+# request, beside the restore of every other run.
 root=$(fixture cache-action-pr-disk-save)
 action_cache_fixture "$root"
 cat >> "$root/.github/actions/setup-bazel/action.yml" <<'YAML'

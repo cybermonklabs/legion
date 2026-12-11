@@ -876,7 +876,7 @@ The repository cache is shared per OS and architecture, one entry per platform (
 Every job on a platform resolves its external repositories from the same `MODULE.bazel` and `MODULE.bazel.lock` (the Go SDK, Go modules, Bun binary and workspace packages, `rules_go` and `gazelle`), so one repository cache per OS and architecture serves them all: two entries (`Linux/ARM64` and `Linux/X64`, ~0.46 GB together), where one for each of the 49 jobs would repeat the same archives (~7.62 GB).
 A job whose build needs an external repository the shared entry lacks downloads it.
 
-setup-bazel restores both caches and saves neither: a pull request, a merge group, a scheduled run and a dispatched run of ci.yaml (a train's on a `force-march/*` branch among them) each restores main's newest entry and saves nothing ([Only main's fill saves the Bazel caches](#only-mains-fill-saves-the-bazel-caches)).
+setup-bazel restores both caches and saves neither: a pull request, a merge group, a scheduled run and a dispatched run of ci.yaml (a train's on a `force-march/*` branch among them) each restores the newest entry its ref may read, its own ref's before main's, and saves nothing ([Only main's fill saves the Bazel caches](#only-mains-fill-saves-the-bazel-caches)).
 An exact hit still runs every Bazel command; Bazel alone decides which actions have matching inputs.
 
 `bazel-units` runs `bazel/cache-fill.sh matrix` (the 48 `(job, runner, os, arch)` pairs that restore a disk cache; `changes` runs only queries with `restore-disk-cache: 'false'` and gets no disk leg) and `bazel/cache-fill.sh platforms` (one `(os, arch, runner)` leg per distinct OS and architecture across those jobs and `changes`).
@@ -891,14 +891,10 @@ For the shared keys (`bazel-repository-<os>-<arch>`), the trailing `-` separates
 
 A restore takes the newest entry whose key starts with its prefix, first in the run's own ref's scope and then in the default branch's, and an entry another run saved is read only where its ref's scope is one the reader may read: a pull request's entry by that pull request alone, and a merge group's or a train branch's by no later run of another ref.
 Every entry counts against the repository's cache limit all the same, and GitHub evicts the least recently used entries past it, main's among them.
-So the fill on a push to main is the one save of the Bazel caches, and every other run restores and saves nothing.
-
-Until this rule a pull request of this repository saved its own disk entry after each job, under its merge commit, and a job of ci.yaml named bazel-disk-superseded deleted its older ones.
-The legs of one job share one key, so all but the first leg's save failed with "Unable to reserve cache" after archiving about 2 GB each (21 to 23 s a `daemon-go` job), and the entries that did land filled the cache: in the 24 hours read, about 40% of `daemon-go`'s pull-request jobs found no disk entry, and main's fills were the entries those saves evicted (inferred from the entries' ages and sizes, since GitHub keeps no eviction history).
-Now each such job restores main's entry and no pull request evicts it, and the post-job save and the job that deleted its old entries are gone.
+So ci-caches.yaml's fill is the one save of the Bazel caches, on a push to main or on a dispatch on a branch (below), and every other run restores and saves nothing.
 
 Rule 14's `check_disk_cache_saves`, which `check_cache_round_trip` calls, holds the rule: outside the fill workflows it refuses a Bazel disk save that runs on any event (a pull request's, a merge group's or main's), read with the shared Actions reader, and a save whose key it cannot resolve; and in a fill workflow it refuses a Bazel disk save that does not run on a push to main, or that runs on a pull request or a merge group the workflow is triggered by.
-A dispatch of `ci-caches.yaml` on a branch (`only: bazel`, the fill before a measured run there) still saves into that branch's scope, which only that branch's runs read.
+A dispatch of `ci-caches.yaml` on a branch (`only: bazel`, the fill before a measured run there) saves into that branch's scope, which only that branch's runs read.
 
 ### Test-result inputs and execution evidence
 
