@@ -1,4 +1,4 @@
-import type { Message } from '../ledger/turns';
+import { madeChange, type Message } from '../ledger/turns';
 export interface MessageRow { session_id: string; tool_call_id: string | null; role: string; kind: string; text: string; ts: string | null }
 export interface CallRow { session_id: string; call_id: string; is_error: boolean | null; exit_code: number | null; command: string | null; tool: string | null; started_at: string | null; ended_at: string | null; duration_s: number | null }
 export type ParsedCall = CallRow & {error_sig:string | null};
@@ -21,6 +21,21 @@ export function groupTranscripts(messages:readonly MessageRow[],calls:readonly C
     result.set(id,{messages:sessionMessages,calls:callsFromRows(calls.filter(row => row.session_id === id),sessionMessages)});
   }
   return result;
+}
+
+export function pushesFromTranscripts(issue:string,calls:readonly CallRow[],messages:readonly MessageRow[]) {
+  const results=new Map(messages.filter(message => message.role === 'toolResult' && message.kind === 'tool_result').map(message => [message.tool_call_id,message.text]));
+  const pushes:{sha:string;at:string}[] = [];
+  for (const call of calls) {
+    if (!call.started_at || !call.ended_at || call.exit_code !== 0 || call.is_error || !call.command) continue;
+    const change=madeChange({session:call.session_id,started_at:call.started_at,ended_at:call.ended_at,calls:[call]},[],[]);
+    if (!change.kinds.includes('push')) continue;
+    const text=results.get(call.call_id) ?? '';
+    for (const match of text.matchAll(/^\s*bookmark:\s+(\S+)\s+\[(?:move forward from [0-9a-f]+ to |add to )([0-9a-f]{7,40})\]/gim)) {
+      if (match[1] === `legion/${issue}`) pushes.push({sha:match[2],at:call.started_at});
+    }
+  }
+  return pushes;
 }
 async function query<T>(sql: string): Promise<T[]> {
   const proc = Bun.spawn(['tq', 'sql', `${sql} FORMAT JSONEachRow`], {stdout:'pipe',stderr:'pipe'});
@@ -50,7 +65,7 @@ export async function readSessionBatch(sessions:readonly string[],since:Date) {
   const ids=sessions.map(session => `'${safeSession(session)}'`).join(',');
   const timestamp=since.toISOString();
   const [messages,calls]=await Promise.all([
-    query<MessageRow>(`SELECT session_id,ts,role,kind,tool_call_id,if(role='toolResult' AND kind='tool_result',splitByChar('\\n',text)[1],'') AS text FROM messages WHERE session_id IN (${ids}) AND kind != 'file' AND ts >= parseDateTime64BestEffort('${timestamp}') ORDER BY session_id,ts,seq`),
+    query<MessageRow>(`SELECT session_id,ts,role,kind,tool_call_id,if(role='toolResult' AND kind='tool_result',if(position(text,'Changes to push to')>0,text,splitByChar('\\n',text)[1]),'') AS text FROM messages WHERE session_id IN (${ids}) AND kind != 'file' AND ts >= parseDateTime64BestEffort('${timestamp}') ORDER BY session_id,ts,seq`),
     query<CallRow>(`SELECT * FROM calls WHERE session_id IN (${ids}) AND started_at >= parseDateTime64BestEffort('${timestamp}') ORDER BY session_id,started_at`),
   ]);
   return groupTranscripts(messages,calls);

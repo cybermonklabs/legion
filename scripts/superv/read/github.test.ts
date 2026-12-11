@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { openStore } from '../store';
-import { reserveBudget, settleBudget, headsFromResponse, matchesIssue, readPrs, readPrsBatch, readLinkedPrsBatch, readHeads, GithubBudgetError } from './github';
+import { reserveBudget, settleBudget, headsFromResponse, matchesIssue, readPrs, readPrsBatch, readLinkedPrsBatch, readHeads, GithubBudgetError, GithubReader, applyTranscriptPushes } from './github';
 
 test('refuses a reservation beyond 150 points and learns each call kind cost', () => {
   const db = openStore(':memory:');
@@ -52,7 +52,7 @@ test('matches exact issue references', () => {
 
 test('force-push event takes precedence over first check creation', () => {
   const heads = headsFromResponse({commits:[{sha:'abc',suites:[{createdAt:'2026-12-10T01:00:00Z',completedAt:'2026-12-10T01:10:00Z',conclusion:'SUCCESS'}]}],forcePushes:[{sha:'abc',createdAt:'2026-12-10T00:50:00Z'}]}, []);
-  expect(heads).toEqual([{sha:'abc',pushed_at:'2026-12-10T00:50:00Z',checks_started_at:'2026-12-10T01:00:00Z',checks_settled_at:'2026-12-10T01:10:00Z',checks_state:'complete',conclusion:'SUCCESS'}]);
+  expect(heads).toEqual([{sha:'abc',pushed_at:'2026-12-10T00:50:00Z',push_kind:'force',checks_started_at:'2026-12-10T01:00:00Z',checks_settled_at:'2026-12-10T01:10:00Z',checks_state:'complete',conclusion:'SUCCESS'}]);
 });
 
 test('records the measured point cost and remaining allowance', () => {
@@ -108,4 +108,38 @@ test('reads linked pull requests from their own repository', async () => {
   const result=await readLinkedPrsBatch(reader,'example/other',[{key:'ACME-1',number:42}]);
   expect(result.get('ACME-1')?.[0].repo).toBe('example/other');
   expect(result.get('ACME-1')?.[0].number).toBe(42);
+});
+
+test('uses an earlier matching transcript push for an ordinary head but not a force push', () => {
+  const response={commits:[
+    {sha:'abcdef1234567890',suites:[{createdAt:'2026-12-01T02:00:00Z',completedAt:'2026-12-01T03:00:00Z',conclusion:'SUCCESS'}]},
+    {sha:'fedcba6543210000',suites:[{createdAt:'2026-12-01T02:00:00Z',completedAt:'2026-12-01T03:00:00Z',conclusion:'SUCCESS'}]},
+  ],forcePushes:[{sha:'fedcba6543210000',createdAt:'2026-12-01T01:30:00Z'}]};
+  const heads=headsFromResponse(response,[{sha:'abcdef123456',at:'2026-12-01T01:00:00Z'},{sha:'fedcba654321',at:'2026-12-01T01:00:00Z'}]);
+  expect(heads[0].pushed_at).toBe('2026-12-01T01:00:00Z');
+  expect(heads[0].push_kind).toBe('ordinary');
+  expect(heads[1].pushed_at).toBe('2026-12-01T01:30:00Z');
+  expect(heads[1].push_kind).toBe('force');
+  const adjusted=applyTranscriptPushes(heads,[{sha:'abcdef123456',at:'2026-12-01T00:30:00Z'},{sha:'fedcba654321',at:'2026-12-01T00:30:00Z'}]);
+  expect(adjusted[0].pushed_at).toBe('2026-12-01T00:30:00Z');
+  expect(adjusted[1].pushed_at).toBe('2026-12-01T01:30:00Z');
+});
+
+test('node lookups run with the node repository selected for the GitHub App', async () => {
+  const db=openStore(':memory:');
+  let selected:string | undefined;
+  const reader=new GithubReader(db,async (_args,env) => {
+    selected=env.GH_REPO;
+    return JSON.stringify({data:{node:{},rateLimit:{cost:1,remaining:99,limit:100,resetAt:'2026-12-11T01:00:00Z'}}});
+  });
+  await reader.graphql('check-runs',2,'query { node(id:\"x\") { id } rateLimit { cost } }',{},'example/other');
+  expect(selected).toBe('example/other');
+  db.close();
+});
+
+test('the default GitHub executor refuses network access under the test runner', async () => {
+  const db=openStore(':memory:');
+  const reader=new GithubReader(db);
+  await expect(reader.graphql('test',1,'query { rateLimit { cost } }',{},'example/app')).rejects.toThrow('real GitHub call in a test');
+  db.close();
 });
