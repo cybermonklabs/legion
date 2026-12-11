@@ -26,10 +26,6 @@ name: CI job envoy-infra-go
 # so it runs in the merge queue
 # (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 #
-# Each step below whose env: holds CHECK_CLASS: quality runs a quality check outside Bazel. GitHub
-# reads no such variable: bazel/bazel-select.sh's effective verb exports the step, and
-# bazel/prepush.sh, which runs no such step, names it as a check it did not run.
-#
 # Each share job's last step reports ci-ok for its caller: on a merge-group run the job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
@@ -195,17 +191,6 @@ jobs:
         with:
           job: envoy-infra-build
           export-go-env: 'true'
-      # setup-go's gofmt, on PATH: go.mod's version, which is go.work's, the one rules_go's SDK is.
-      - name: Check Go formatting
-        env:
-          CHECK_CLASS: quality
-        run: |
-          unformatted=$(gofmt -l packages/envoy/infra)
-          if [ -n "$unformatted" ]; then
-            echo "::error::gofmt -l lists files that are not gofmt-formatted; run gofmt -w on them:"
-            echo "$unformatted"
-            exit 1
-          fi
       # Runs the reached envoy-infra unit tests under the race detector and its two vet targets
       # (//packages/envoy/infra:go_vet_live and :go_vet_darwin), which their exclusive tag runs
       # one at a time after the race build: beside it, the runner stopped

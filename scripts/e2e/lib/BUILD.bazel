@@ -68,6 +68,7 @@ bun_test(
     ],
     directory = "",
     script = None,
+    tags = ["quality"],
 )
 
 # Job tooling-checks (unit tooling-checks/tooling-checks): the typecheck of the e2e scripts and
