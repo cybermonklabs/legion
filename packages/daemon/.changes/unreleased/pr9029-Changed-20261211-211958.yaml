@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  Three instructions join the role prompts. The step workers and the merger
+  (`mechanics/headless.md`) and the owners (`go/architect-common.md`) are told that a wait ends
+  on the first outcome that settles it, failure included: a wait for a Kubernetes Job, a run or a
+  check waits for it to finish whichever way it ends, never for its success alone, which sits out
+  its whole timeout after a failure. Before a turn ends with a `WAITING` line that an earlier turn
+  also ended with, the agent reads again what it waits on and acts in that turn on what has
+  already arrived. The phase workers' common core (`core/common.md`) says that before a command
+  expected to run longer than half an hour, the agent makes sure the head, the base and the data
+  it reads have settled and first runs the cheapest check that could make the result useless, and
+  writes the command's whole output to a file rather than cutting it with `tail` or `head`. The
+  planner's part (`planner.md`) says that a check that needs another change to land first gets a
+  wait on that check alone, never on the whole branch: the other checks, the tests and the review
+  of the issue's own diff go ahead.
+time: 2026-12-11T21:19:58Z
+custom:
+    Issue: pr9029
