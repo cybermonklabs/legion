@@ -80,16 +80,17 @@
  *   s, and under the `short` bound rows of these runs were killed at 60 s in four whole-file runs.
  *   Three times 175.0 s, rounded up to the minute, is 540 s. A run that stops before any probe, at
  *   an input it refuses, stays under `short`.
- * - `stoppedLeg`, against 28.24 s: the slowest of 35 drivers of the stop rows of
- *   `unit-repeat.test.ts`, each a copy of the repeat tool over a package of one or two files with
- *   its Bun, the stop, the kill or the cancel the row sends, its names runs and its count of what
- *   was left: the seven rows that run such a driver, 5 runs each, on 3 CPUs (`taskset`) with 9
- *   busy loops on them, on a dev box of 288 CPUs at a 1-minute load of 1,233 to 1,466 on
- *   2026-11-21. The others took 6.15 s to 15.92 s. Three times 28.24 s, rounded up to the next
- *   half minute, is 90 s. That driver counted what was left with one `find` over every process's
- *   `/proc/<pid>/cwd`, which took 1.3 to 11.5 s alone on that box; the driver since walks its own
- *   tree instead, and its 35 runs on 8 CPUs (`taskset`, under a CPU quota of 8) with 16 busy loops
- *   on them, on that box at a load of about 400 the same day, took 0.28 s to 2.81 s.
+ * - `stoppedLeg`, against 28.24 s: the slowest of 35 drivers of the repeat tool's stop rows, each
+ *   a copy of the tool over a package of one or two files with its Bun, the stop, the kill or the
+ *   cancel its row sent, its names runs and its count of what was left: seven rows that ran such
+ *   a driver, 5 runs each, on 3 CPUs (`taskset`) with 9 busy loops on them, on a dev box of 288
+ *   CPUs at a 1-minute load of 1,233 to 1,466 on 2026-11-21. The others took 6.15 s to 15.92 s.
+ *   Three times 28.24 s, rounded up to the next half minute, is 90 s. That driver counted what was
+ *   left with one `find` over every process's `/proc/<pid>/cwd`, which took 1.3 to 11.5 s alone on
+ *   that box; the driver since walks its own tree instead, and its 35 runs on 8 CPUs (`taskset`,
+ *   under a CPU quota of 8) with 16 busy loops on them, on that box at a load of about 400 the
+ *   same day, took 0.28 s to 2.81 s. `unit-repeat-names.test.ts` runs such a driver, with a stop
+ *   (`stoppedLeg`).
  * - `stuckOnPurpose`, against 309.8 ms: the slowest of 200 shells that wrote 252 lines to stdout,
  *   one to stderr, then slept, started eight at once under six busy loops on a two-CPU pod on
  *   2026-11-24. The diagnostic control below lets its bound pass after five seconds, which is
@@ -132,8 +133,8 @@ export const bounds = Object.freeze({
   generation: 390_000,
   /** One run of `e2e/acceptance/outside-edge-refusals.sh` that probes a stand-in edge. */
   edgeRun: 540_000,
-  /** One driver of a stop row of `unit-repeat.test.ts`: a copy of the repeat tool, its Bun, the
-   *  stop or kill the row sends, and its names runs. */
+  /** One driver of the stop row of `unit-repeat-names.test.ts`: a copy of the repeat tool, its
+   *  Bun, the stop the row sends, and its names runs. */
   stoppedLeg: 90_000,
   /** The deliberate stuck child that proves a timeout reports its output and live processes. */
   stuckOnPurpose: 5_000,
@@ -1028,7 +1029,7 @@ async function drain(
  *  `delivery-live-probe.test.ts`, `harness-signin.test.ts`, `harness-stacks.test.ts`,
  *  `outside-agent-acceptance.test.ts`, `outside-edge-refusals.test.ts`
  *  (through `outside-edge-refusals-fixtures.ts`), `real-broker-selection.test.ts`,
- *  `replace-blocks-guard.test.ts`, `round-robin-proxy.test.ts`, `unit-repeat.test.ts` and
+ *  `replace-blocks-guard.test.ts`, `round-robin-proxy.test.ts`, `unit-repeat-names.test.ts` and
  *  `visual-run.test.ts` - so a helper that always threw
  *  would fail every row of theirs that reads a refusal. A caller that does refuse a non-zero exit
  *  builds its message from `named`.

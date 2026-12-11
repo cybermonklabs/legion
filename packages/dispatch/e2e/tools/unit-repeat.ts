@@ -102,11 +102,9 @@
  *  a bound's variable or `DISPATCH_UNIT_REPEAT_PROJECTION_MS` that is no whole number of
  *  milliseconds of at least 1, and so is a `--deadline` that is no whole number of seconds of
  *  at least 1, or a lane whose script gives no `bun test` command a names run can run
- *  (`testCommandOf`). e2e/__tests__/unit-repeat.test.ts runs real Bun and checks the reader and
- *  the report on the files Bun writes, a stop of a leg whose rows never end, a stop whose names
- *  run hangs in a hook, a names run that runs no preparation of its lane's script, a stop that
- *  comes while the report is written, a worker and Bun's test process killed in a row, and the
- *  workflow's step cancelled as GitHub's runner cancels it.
+ *  (`testCommandOf`). e2e/__tests__/unit-repeat-names.test.ts checks the command a names run
+ *  runs, and runs real Bun over a stopped leg whose names run runs no preparation of its lane's
+ *  script.
  */
 import {
   appendFileSync,
