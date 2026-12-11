@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -28,7 +27,7 @@ func TestDispatchLogsPgTextsearchAtBoot(t *testing.T) {
 	t.Logf("catalogs expect:%s", want)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{})
 	// The listening line marks the end of boot, so a missing extension line fails without waiting for it.
-	process.waitForLog(t, 30*time.Second, process.listeningLine())
+	process.awaitLog(t, process.listeningLine())
 	process.waitHealthy(t)
 	lines := process.logLines("pg_textsearch")
 	if len(lines) != 1 || !strings.HasSuffix(lines[0], want) {

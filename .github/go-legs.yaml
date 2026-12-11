@@ -276,6 +276,7 @@ packages/envoy:
       - internal/config
       - internal/serverwait
       - internal/testnats/cmd/natsd
+      - internal/testnats/cmd/loopbackhost
       - internal/weborigin
       - loadtest/listenerclient
       - internal/envconf
