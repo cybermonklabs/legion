@@ -240,6 +240,9 @@ func (h *mergeBotRuntime) checkStaging(s mergebot.Staging) {
 	if err := json.Unmarshal(b, &record); err != nil {
 		h.t.Fatal(err)
 	}
+	templateJobs := record["jobs"].([]any)
+	templateLogs := record["job_logs"].(map[string]any)
+	templateInvocations := record["job_invocations"].(map[string]any)
 	record["expected_sha"] = s.SHA
 	h.mu.Lock()
 	run, found := h.runs[s.Pushes[0].Run]
@@ -248,13 +251,28 @@ func (h *mergeBotRuntime) checkStaging(s mergebot.Staging) {
 	if !found {
 		h.t.Fatalf("no scripted run %d for the checker", s.Pushes[0].Run)
 	}
-	logs := map[string]string{}
-	for _, job := range record["jobs"].([]any) {
-		logs[fmt.Sprint(job.(map[string]any)["id"])] = "setup-bazel: remote cache bazel-remote"
+	logs := map[string]any{}
+	invocations := map[string]any{}
+	for _, rawJob := range record["jobs"].([]any) {
+		job := rawJob.(map[string]any)
+		id := fmt.Sprint(job["id"])
+		for _, rawTemplate := range templateJobs {
+			template := rawTemplate.(map[string]any)
+			if template["name"] != job["name"] {
+				continue
+			}
+			oldID := fmt.Sprint(template["id"])
+			if log, ok := templateLogs[oldID]; ok {
+				logs[id] = log
+			}
+			if evidence, ok := templateInvocations[oldID]; ok {
+				invocations[id] = evidence
+			}
+			break
+		}
 	}
-	record["job_logs"] = logs
+	record["job_logs"], record["job_invocations"] = logs, invocations
 	record["plan"].(map[string]any)["head"] = run.SHA
-	record["upload"].(map[string]any)["run"].(map[string]any)["display_title"] = fmt.Sprintf("cache upload of run %d attempt 1", run.ID)
 	fixture := filepath.Join(h.trace, "staging-check.json")
 	runtimeWrite(h.t, fixture, runtimeJSON(h.t, record))
 	checker := cmdtest.BuildCommand(h.t, cmdtest.Command{Name: "merge-bot-check-runtime", Dir: "../merge-bot-check"})

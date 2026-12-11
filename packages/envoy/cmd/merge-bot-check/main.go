@@ -55,7 +55,7 @@ const exitHelp = "Exit status: 0 PASS, 1 FAIL, 2 invalid arguments, 3 UNKNOWN (u
 var subcommands = []subcommand{
 	{"required-set", "Checks ruleset 12331919 for exactly pr-title, legion-verdict and merge-bot.\nEvidence: the GitHub ruleset, live or recorded JSON.",
 		func() any { return new(requiredSetRecord) }, collectRequiredSet, checkRequiredSet},
-	{"staging", "Checks a staging run's SHA, ref, required work and shared cache.\nEvidence: attempt-1 jobs, the shard plan, configurations and cache read/upload logs.",
+	{"staging", "Checks a staging run's SHA, ref, required work and shared cache.\nEvidence: attempt-1 jobs, the shard plan, configurations, job logs and canonical Bazel invocation options for native cache writes.",
 		func() any { return new(stagingRecord) }, collectStaging, checkStaging},
 	{"github-groups", "Checks that a tested group merges together after earlier groups fail.\nEvidence: scratch queue settings, merge-group trees, checks, timeline events and merge times.\nWrites to the scratch repository.",
 		func() any { return new(githubGroupsRecord) }, collectGithubGroups, checkGithubGroups},
