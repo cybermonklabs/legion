@@ -20,6 +20,7 @@ bun_script_test(
         "//packages/dispatch:e2e_files",
         "//packages/envoy-client:srcs",
     ],
+    tags = ["quality"],
 )
 
 # Job docs: the site's build and its screenshots, out of the sandbox (docs-site.yaml's job

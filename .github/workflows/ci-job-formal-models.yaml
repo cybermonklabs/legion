@@ -1,6 +1,10 @@
 name: CI job formal-models
 
 # why: .github/ci-notes/ci.md#what-formal-models-runs
+#
+# Each step below whose env: holds CHECK_CLASS: quality runs a quality check outside Bazel. GitHub
+# reads no such variable: bazel/bazel-select.sh's effective verb exports the step, and
+# bazel/prepush.sh, which runs no such step, names it as a check it did not run.
 on:
   workflow_call:
     inputs:
@@ -57,6 +61,8 @@ jobs:
       - name: Build the models command for selection
         run: go -C tools build -o "$RUNNER_TEMP/models" ./models/cmd/models
       - name: Validate the model manifest
+        env:
+          CHECK_CLASS: quality
         run: '"$RUNNER_TEMP/models" validate'
       - name: Run the fixture simulation as in a pod
         env:

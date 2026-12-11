@@ -993,6 +993,7 @@ step_test(
     directory = "packages/envoy",
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )
@@ -1014,6 +1015,7 @@ step_test(
     directory = "packages/envoy",
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )
@@ -1042,6 +1044,7 @@ step_test(
     directory = "packages/envoy",
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )
@@ -1067,6 +1070,7 @@ step_test(
     directory = "packages/envoy",
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )
@@ -1092,6 +1096,7 @@ step_test(
     directory = "packages/envoy",
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )
@@ -1100,7 +1105,10 @@ step_test(
 # (.github/workflows/ci-job-envoy-go-build.yaml), as the step runs it (bazel/go/defs.bzl,
 # go_vet_darwin). The unit passes the step's own GOCACHE (--test_env=GOCACHE).
 # keep
-go_vet_darwin(name = "go_vet_darwin")
+go_vet_darwin(
+    name = "go_vet_darwin",
+    tags = ["quality"],
+)
 
 # Job envoy-go-build: its step "Check Go formatting" (.github/workflows/ci-job-envoy-go-build.yaml),
 # which job envoy-infra-build's step of the same name repeats for packages/envoy/infra
@@ -1122,7 +1130,10 @@ step_test(
         "echo \"$$unformatted\" >&2; exit 1; fi",
     ],
     data = [":tree"],
-    tags = ["no-sandbox"],
+    tags = [
+        "no-sandbox",
+        "quality",
+    ],
 )
 
 # Job envoy-go-build: its step "Pack envoy binaries" (.github/workflows/ci-job-envoy-go-build.yaml),
@@ -1163,6 +1174,7 @@ step_test(
     directory = "packages/envoy",
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )

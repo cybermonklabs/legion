@@ -61,6 +61,7 @@ bun_script_test(
         "//packages/envoy-client:test_support",
         "//packages/test-fixtures:srcs",
     ],
+    tags = ["quality"],
 )
 
 # The sources a package that imports @legion/pi-shared reads: its modules, the manifest and

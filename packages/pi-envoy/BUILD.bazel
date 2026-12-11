@@ -59,6 +59,7 @@ bun_script_test(
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
     ],
+    tags = ["quality"],
 )
 
 # Job pi-envoy (unit pi-envoy/pi-envoy): the release's pack (scripts/pack-check.sh): the tarball
@@ -70,6 +71,7 @@ bun_script_test(
         "scripts/pack-check.sh",
     ],
     data = _PACK_DATA,
+    tags = ["quality"],
 )
 
 # The session-stall job's suites of this package: each starts the Envoy stack of

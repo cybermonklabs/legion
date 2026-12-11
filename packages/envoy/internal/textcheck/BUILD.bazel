@@ -50,6 +50,8 @@ go_test(
         "//skills:tree",  # keep
     ],
     embed = [":textcheck"],
+    # Its parts take this tag unless they give tags of their own (go_test_part).
+    tags = ["quality"],  # keep
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/testcheckout",
@@ -78,6 +80,7 @@ go_test_part(
     data = ["//:tree"],
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )

@@ -17,6 +17,7 @@ bun_test(
 bun_script_test(
     name = "typecheck",
     data = glob(["**"]),
+    tags = ["quality"],
 )
 
 # The sources a package that imports @legion/test-fixtures reads: its modules and its manifest,

@@ -19,6 +19,10 @@ name: CI job dispatch-ui
 # caller's result is the result of both.
 # why: .github/ci-notes/ci-job-dispatch-ui.md#why-the-checks-run-as-two-jobs
 #
+# Each step below whose env: holds CHECK_CLASS: quality runs a quality check outside Bazel. GitHub
+# reads no such variable: bazel/bazel-select.sh's effective verb exports the step, and
+# bazel/prepush.sh, which runs no such step, names it as a check it did not run.
+#
 # Each job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
@@ -67,6 +71,8 @@ jobs:
       # The census groups guidance and scripts (packages/dispatch/web/scripts/census/groups) read
       # files and git's output only; the header of each group file gives what it fails on.
       - name: Check the web package's guides and scripts
+        env:
+          CHECK_CLASS: quality
         run: bun run census:structure --group guidance --group scripts
         working-directory: packages/dispatch
       - name: Set up Bazel
@@ -95,6 +101,8 @@ jobs:
       - name: Check the dashboard and the proof editor for new copies of code
         if: ${{ !cancelled() }}
         timeout-minutes: 4
+        env:
+          CHECK_CLASS: quality
         run: bun run check:clones
         working-directory: packages/dispatch
       - name: Report ci-ok when this job decides a merge-group run

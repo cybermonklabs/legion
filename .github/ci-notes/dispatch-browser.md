@@ -130,8 +130,9 @@ The visual suite runs Playwright in the pinned image through the runner's Docker
 The shard job carries one unit for each job of ci.yaml that calls this file, and a second for the pull-request job's reference rows: its lane's six leg targets, all six reading the same data (`:e2e_data`), so ci.yaml's first job lists all six legs of a unit or none.
 Leg `<n>` runs `//packages/dispatch:e2e_<lane>_shard_<n>`, whose `--shard=<n>/6` splits the lane's rows.
 
-The embedder job's unit is its one target, a unit of each of the two jobs whose lanes run it, and each job's own step files (`//.github/ci/jobs:<job>_steps`, which a change to one of its actions or scripts reaches, running the job whole).
-They stand in this unit and not in the first, the shard legs: those run in the CI container, and the embedder job on the runner whose python3 the target's check (bazel/sh/job-steps.sh) runs with.
+The embedder job's unit is its one target, a unit of each of the two jobs whose lanes run it (`dispatch-browser/embedder` and `dispatch-browser-pr/embedder`).
+Each job's own step files (`//.github/ci/jobs:<job>_steps`, which a change to one of its actions or scripts reaches, running the job whole) are a unit of their own in the embedder job, `dispatch-browser/step-files` and `dispatch-browser-pr/step-files`, which a bazel-test step of their own runs: unlike the embedder's step, it reads no output of an earlier step (the connection count), so a run outside CI can run that quality check from the selection alone.
+They stand in the embedder job and not in the shard job: the shard legs run in the CI container, and the embedder job on the runner whose python3 the target's check (bazel/sh/job-steps.sh) runs with.
 
 ci.yaml's call runs the legs of its job's shard unit, and of its alone unit, where the first job listed it; a caller that passes no ci-ok-changes (the nightly) lists no unit and runs every leg.
 The alone job's unit is its four projects' targets, which hold the same data, so ci.yaml's first job lists all four legs or none; each project runs the leg its target is at in the unit's sorted labels.

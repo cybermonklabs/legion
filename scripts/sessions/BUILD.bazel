@@ -37,6 +37,7 @@ bun_script_test(
     ],
     data = glob(["**"]) + ["//:biome_config"],
     directory = "",
+    tags = ["quality"],
 )
 
 # Job tooling-checks (unit tooling-checks/tooling-checks): the session message-wait script's
@@ -53,6 +54,7 @@ bun_script_test(
     ],
     data = glob(["**"]),
     directory = "",
+    tags = ["quality"],
 )
 
 # The archive reader and the bucket stand-in imported by pi-legion's rebuild and its tests.

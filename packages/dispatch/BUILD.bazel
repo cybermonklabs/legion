@@ -165,6 +165,7 @@ bun_script_test(
         "//packages/contracts:api_documents",
         "//packages/contracts:reads_dispatch_web",
     ],
+    tags = ["quality"],
 )
 
 # Job dispatch-ui (unit dispatch-ui/dispatch-ui-harness): the census of the programs CI
@@ -182,6 +183,7 @@ bun_script_test(
     ]) + ["//packages/proof-editor:all_files"],
     git_index = True,
     script = "check:programs",
+    tags = ["quality"],
 )
 
 # What the web app's build reads: what every target reads, and every test file of web/. Tailwind
@@ -203,6 +205,7 @@ bun_script_test(
         "scripts/build-checks.sh",
     ],
     data = _BUILD_DATA,
+    tags = ["quality"],
 )
 
 # What the web app's build (:build) reads from the sources, without the Bun toolchain and the

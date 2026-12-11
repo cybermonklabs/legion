@@ -569,7 +569,9 @@ def every_job_has_a_class():
                     problems.append(f"{name}/{unit}: its pattern {pattern} fails: {error}")
                 elif not found:
                     problems.append(f"{name}/{unit}: its pattern {pattern} matches no {what}")
-    for config in sorted(configs - {"ci"} - named):
+    # ci is the action's fixed config; quality is the local pre-push consumer's tag filter,
+    # passed by bazel/prepush.sh (--quality) and never by a CI bazel-test step.
+    for config in sorted(configs - {"ci", "quality"} - named):
         problems.append(f".bazelrc: no bazel-test step of a unit names the config {config} in its flags, so no job runs the tests it builds")
 
 

@@ -98,3 +98,14 @@ build:pulumilive --@rules_go//go/config:tags=pulumilive
 build:serverchange --@rules_go//go/config:tags=serverchange
 build:smoke --@rules_go//go/config:tags=smoke
 build:twobuild --@rules_go//go/config:tags=twobuild
+
+# The quality checks of a selection: of the test targets a command names, run only those tagged
+# quality, the tag each test target carries that is a quality check (one that lints, type-checks,
+# formats, vets, builds or checks a fixed rule over the tree, and asserts no product behaviour),
+# but those also tagged requires-docker: a quality check that runs Docker as it runs
+# (//.github/scripts:actionlint, until a native target replaces it) does not run where this
+# configuration does, so the run names it as not run and is incomplete, never a FAIL for want of
+# Docker. bazel/prepush.sh, which checks a commit before a push, adds it to each test command of
+# CI's selection; CI does not use it. It filters which tests run, not what builds:
+# --build_tag_filters would filter a wildcard's expansion and not each target a command names.
+test:quality --test_tag_filters=quality,-requires-docker

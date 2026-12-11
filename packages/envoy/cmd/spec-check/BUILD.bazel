@@ -190,4 +190,5 @@ harness_test(
         "//:github_workflows",
         "//scripts:tree",
     ],
+    tags = ["quality"],
 )
