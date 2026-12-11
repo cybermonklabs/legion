@@ -943,7 +943,7 @@ func noReaderConfirm(issue, pod string) []string {
 		"`Can't`, or a request to keep the pod, is no confirmation.",
 		fmt.Sprintf("A later start or turn of a role of %s ends a confirmation.", issue),
 		"After that, confirm again only on a `Done` that covers the work written since.",
-		fmt.Sprintf("If confirm_pod_release warns that a recorded pause stop covers the pod, the confirmation is recorded or returned unchanged. The idle release, an update round and a launch cannot use it. Only the pod's close can use it once %s has left the workflow and no retro holds the pod. To preserve work, carry it out by hand as the runbook says.", issue),
+		fmt.Sprintf("If confirm_pod_release warns that a recorded pause stop covers the pod, the confirmation is recorded or returned unchanged. The idle release, an update round and a launch cannot use it. Only the pod's close can use it once %s has left the workflow and no retro holds the pod.", issue) + " " + noReaderCarryDisk,
 	}
 }
 

@@ -38,8 +38,8 @@ body: |-
     stderr, and the controller tool shows it with the result. The daemon logs the would-be
     `POD_PAUSE_STOPPED` refusal. A stop still owed by a machine does not trigger this warning;
     the acts' own fences still require a clean read of every head. A repeated valid request
-    returns the original confirmation and the applicable warning. The workspace-no-reader
-    notices ask no person while the workflow or a retro needs the pod,
+    returns the original confirmation and the applicable warning. The workspace-no-reader notices
+    of a pod a stop covers when they go out say so and ask no person while the workflow or a retro needs the pod,
     and a launch's keep over a read of every head that found no reader records the pod's no-reader
     decline, which no timer reads again. An idle release that a confirmation lets go on, over a pod
     no stop covers, records

@@ -837,7 +837,8 @@ export function createLegionDaemonClient(
     });
     const text = await response.text();
     const daemonContract = statedContract(response.headers);
-    if (response.ok) return { status: response.status, text, headers: response.headers, daemonContract };
+    if (response.ok)
+      return { status: response.status, text, headers: response.headers, daemonContract };
     const asked = retryAfterMs(response.headers);
     const refusal = parseBody(LegionErrorResponse, text);
     if ("value" in refusal) {

@@ -88,9 +88,9 @@ var noReaderStepLinks = []string{"“A pod no reader can read” in docs/kuberne
 //   - where a stop of a project's pause covers the pod, each copy says that no confirmation lets
 //     the idle release, an update round or a launch take it, names the runbook that carries the
 //     disk's work out and the pause's rules, and has no role push; the architect's copy opens no
-//     ask, and the controller's asks nobody "while <issue> is in the workflow", says that
-//     confirm_pod_release refuses the pod while the issue is in the workflow, has the step of the
-//     day's report, and opens the ask and confirms only once the issue "has left the workflow";
+//     ask, and the controller's asks nobody while the workflow or a retro needs the pod, says that
+//     confirm_pod_release records or returns the confirmation with a warning for a recorded stop,
+//     has the day's-report step, and asks about the close once neither workflow nor retro needs it;
 //   - where such a stop covers the pod and the decline keeps work, each copy says that no
 //     confirmation lets those acts take it, has a role push the work to legion/<issue>, names the
 //     runbook that carries it out and the pause's rules, and asks no person; the architect asks
@@ -701,7 +701,7 @@ func TestANoReaderHoldAndItsNoticesSayWhetherAShimRefused(t *testing.T) {
 
 // A read that found no reader of a pod a stop of a project's pause covers tells the architect and
 // the controller that no person's confirmation lets the idle release, an update round or a launch
-// take the pod (noReaderStopCovered), so nobody asks a person while the issue is in the workflow.
+// take the pod (noReaderStopCovered), so nobody asks a person while the workflow or a retro needs it.
 // The idle release of the live planner's pod finds no reader, a role's shim having refused the
 // read, with:
 //

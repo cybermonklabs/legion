@@ -756,7 +756,9 @@ test("pod release confirmations keep validated records separate from the warning
     pluginContract: CONTRACT,
     fetch: malformed.fetch,
   });
-  await expect(client.podReleaseConfirmation(input)).rejects.toBeInstanceOf(LegionDaemonContractError);
+  await expect(client.podReleaseConfirmation(input)).rejects.toBeInstanceOf(
+    LegionDaemonContractError
+  );
   expect(malformed.requests).toHaveLength(1);
 
   const refusing = daemon(() =>
@@ -1872,9 +1874,10 @@ function schemaIdentifier(node: ts.Expression | undefined): string | undefined {
 }
 
 /** What one call of one helper is: a parse site, or the sentence saying why this pass refuses to
- * read it. The arguments are the helpers' own: `read(method, path, schema, …)`,
- * `post(path, request, response, body)` — which answers a POST, since `post` hands its path to
- * `read` with `"POST"` — `acknowledge(path, body, …)` and `parseBody(schema, body)`. */
+ * read it. The arguments are the helpers' own: `read(method, path, schema, …)` and
+ * `readWithHeaders(method, path, schema, …)`, `post(path, request, response, body)` — which answers
+ * a POST, since `post` hands its path to `read` with `"POST"` — `acknowledge(path, body, …)` and
+ * `parseBody(schema, body)`. */
 function siteOfCall(
   helper: string,
   args: ts.NodeArray<ts.Expression>,

@@ -1482,7 +1482,10 @@ export function createLegionTool(deps: {
             };
             const { grantId } = await controllerGrant(active.sessionID);
             try {
-              const { records, warning } = await client.podReleaseConfirmation({ grantId, ...request });
+              const { records, warning } = await client.podReleaseConfirmation({
+                grantId,
+                ...request,
+              });
               return warning === undefined
                 ? jsonSuccess(records)
                 : toolSuccess(`Warning: ${warning}\n\n${JSON.stringify(records)}`, records);

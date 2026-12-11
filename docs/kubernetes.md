@@ -9865,11 +9865,11 @@ A 409 `POD_NOT_NO_READER` refuses these cases:
   A role must push that work, and a read must find it gone.
 
 A confirmation of a pod covered by a recorded pause stop succeeds with a warning while the workflow or a retro keeps it live.
-The existing authorization and refusal checks still apply.
+Authorization and the other refusal checks still apply.
 The response body stays unchanged, and the `Legion-Pod-Release-Warning` HTTP header carries the warning.
 The operator CLI prints it on stderr without failing the command, and the controller tool shows it with the successful result.
 The daemon logs the would-be `POD_PAUSE_STOPPED` refusal.
-This change warns first and adds no automatic later enforcement.
+A pause stop does not by itself refuse a confirmation.
 The warning says that the idle release, an update round and a launch cannot use this confirmation on the covered pod.
 Only the left-pod close can use it once the issue has left the workflow and no retro holds the pod.
 A retro can keep a closed issue's pod live, so leaving the workflow alone does not let its close use a confirmation.
@@ -9923,7 +9923,8 @@ The disk of an unused pod that a pause held keeps its all-heads read after the r
 Where that unused pod has no reader, a confirmation can authorize removal after its all-heads read.
 Where a pause stopped a role in the pod, however, a confirmation never replaces the clean read of every head that the stop requires.
 Both confirmation routes warn when a recorded pause stop covers the pod while the workflow or a retro keeps it live; they still record or return the confirmation with HTTP success.
-A stop still owed by a machine, or one recorded after the confirmation, is not read at the call.
+A stop still owed by a machine is not read by these routes.
+Each request checks recorded stops again, including stops recorded since the original confirmation.
 Each act's own fences read both recorded and owed stops again, so no idle release, update round or launch uses the confirmation in either case.
 Only the left-pod close can use it once neither the workflow nor a retro needs the pod.
 That confirmation does not end the pod's no-reader decline, so no timer reads it again.

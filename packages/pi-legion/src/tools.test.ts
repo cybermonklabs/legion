@@ -3559,7 +3559,9 @@ test("confirm pod release uses the controller identity", async () => {
   const refusing = goldenDaemon({
     [route]: {
       status: 409,
-      headers: { [LEGION_POD_RELEASE_WARNING_HEADER]: "This warning must not replace the refusal." },
+      headers: {
+        [LEGION_POD_RELEASE_WARNING_HEADER]: "This warning must not replace the refusal.",
+      },
       body: {
         code: "POD_NOT_NO_READER",
         error:

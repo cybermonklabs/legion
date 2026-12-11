@@ -347,10 +347,10 @@ func scanConfirmation(row pgx.Row) (PodReleaseConfirmation, error) {
 // sets the result's PauseStopped warning (pauseStopWarningTx), without refusing consent. Only a
 // clean read of every head lets the idle release, an update round or a launch take such a pod;
 // its later left-pod close may use the confirmation once neither the workflow nor a retro needs
-// the pod. A stop that is only owed, or that lands after the confirmation, is not read here:
-// each act's own fences read the stops again. A request while a claim of the issue that records
-// a process is in a turn is refused (ErrPodReleaseInTurn, claimInTurn), since that turn can write
-// to the disk after the person's word, so a person confirms once the pod is idle.
+// the pod. A stop still owed by a machine is not read here. Each call, repeats included, reads the
+// recorded stops again; each act's own fences also read the stops. A request while a claim of the
+// issue that records a process is in a turn is refused (ErrPodReleaseInTurn, claimInTurn), since
+// that turn can write to the disk after the person's word, so a person confirms once the pod is idle.
 //
 // The record carries the fence it is taken at: the newest start row of the issue's claims and
 // their newest turn start. The claims in a turn and the fence come from one read of the issue's

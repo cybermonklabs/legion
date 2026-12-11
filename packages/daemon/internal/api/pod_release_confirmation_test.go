@@ -87,11 +87,7 @@ func confirmed(t *testing.T, recorder *httptest.ResponseRecorder) PodReleaseReco
 		t.Fatalf("the confirmation = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}
 	var view PodReleaseRecordsView
-	decoder := json.NewDecoder(recorder.Body)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&view); err != nil {
-		t.Fatalf("decode the unchanged confirmation records body: %v", err)
-	}
+	decodeInto(t, recorder, &view)
 	return view
 }
 
@@ -474,76 +470,78 @@ func TestPodReleaseConfirmationWarnsForPauseStoppedPodsWithoutChangingTheRecord(
 // refusals, and emit neither a warning header nor a would-be refusal log for them.
 func TestPodReleasePauseStopWarningsDoNotMaskConfirmationRefusals(t *testing.T) {
 	t.Parallel()
-	for _, operator := range []bool{false, true} {
-		route := "controller"
-		if operator {
-			route = "operator"
-		}
-		for _, tc := range []struct {
-			name   string
-			status int
-			code   string
-		}{
-			{name: "missing_consent", status: http.StatusBadRequest, code: "MISSING_FIELD"},
-			{name: "wrong_pod", status: http.StatusConflict, code: podUIDMismatch},
-			{name: "no_observation", status: http.StatusConflict, code: podNotNoReader},
-			{name: "retained_work", status: http.StatusConflict, code: podNotNoReader},
-			{name: "active_turn", status: http.StatusConflict, code: podInTurn},
-		} {
-			t.Run(route+"/"+tc.name, func(t *testing.T) {
-				t.Parallel()
-				h := newPodReleaseHarness(t)
-				const issue = "LEGION-208"
-				at := time.Now().UTC().Truncate(time.Microsecond)
-				architect := treeArchitect(t, h)
-				machine, ok := h.supervisor.Machine(architect.token)
-				if !ok {
-					t.Fatalf("no machine for %s", architect.token)
+	for _, tc := range []struct {
+		name   string
+		status int
+		code   string
+	}{
+		{name: "missing_consent", status: http.StatusBadRequest, code: "MISSING_FIELD"},
+		{name: "wrong_pod", status: http.StatusConflict, code: podUIDMismatch},
+		{name: "no_observation", status: http.StatusConflict, code: podNotNoReader},
+		{name: "retained_work", status: http.StatusConflict, code: podNotNoReader},
+		{name: "active_turn", status: http.StatusConflict, code: podInTurn},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newPodReleaseHarness(t)
+			const issue = "LEGION-208"
+			at := time.Now().UTC().Truncate(time.Microsecond)
+			architect := treeArchitect(t, h)
+			machine, ok := h.supervisor.Machine(architect.token)
+			if !ok {
+				t.Fatalf("no machine for %s", architect.token)
+			}
+			if tc.name != "active_turn" {
+				if err := machine.Handle(context.Background(), supervise.StreamTurnEnd{Claim: architect.token}); err != nil {
+					t.Fatalf("end the architect's turn: %v", err)
 				}
-				if tc.name != "active_turn" {
-					if err := machine.Handle(context.Background(), supervise.StreamTurnEnd{Claim: architect.token}); err != nil {
-						t.Fatalf("end the architect's turn: %v", err)
-					}
-				}
-				h.runtime.ScriptIssuePod(issue, "pod-a")
-				if tc.name != "no_observation" {
-					declinePod(t, h, issue, "pod-a", pods.DeclineWorkspaceNoReader, at)
-				}
-				stopRoleInPod(t, h, issue, "pod-a", at.Add(time.Minute))
-				switch tc.name {
-				case "wrong_pod":
-					h.runtime.ScriptIssuePod(issue, "pod-b")
-				case "retained_work":
-					declinePod(t, h, issue, "pod-a", pods.DeclineUnpushedWork, at.Add(2*time.Minute))
-					declinePod(t, h, issue, "pod-a", pods.DeclineWorkspaceNoReader, at.Add(3*time.Minute))
-				}
-				reason := "The person lets the workspace go."
-				if tc.name == "missing_consent" {
-					reason = " "
-				}
-				var response *httptest.ResponseRecorder
+			}
+			h.runtime.ScriptIssuePod(issue, "pod-a")
+			if tc.name != "no_observation" {
+				declinePod(t, h, issue, "pod-a", pods.DeclineWorkspaceNoReader, at)
+			}
+			stopRoleInPod(t, h, issue, "pod-a", at.Add(time.Minute))
+			switch tc.name {
+			case "wrong_pod":
+				h.runtime.ScriptIssuePod(issue, "pod-b")
+			case "retained_work":
+				declinePod(t, h, issue, "pod-a", pods.DeclineUnpushedWork, at.Add(2*time.Minute))
+				declinePod(t, h, issue, "pod-a", pods.DeclineWorkspaceNoReader, at.Add(3*time.Minute))
+			}
+			reason := "The person lets the workspace go."
+			if tc.name == "missing_consent" {
+				reason = " "
+			}
+			for _, operator := range []bool{false, true} {
+				route := "controller"
 				if operator {
-					response = h.operator(http.MethodPost, operatorPodReleaseConfirmationRoute,
-						OperatorPodReleaseConfirmationRequest{Issue: issue, PodUID: "pod-a", Reason: reason})
-				} else {
-					response = h.request(http.MethodPost, podReleaseConfirmationRoute, PodReleaseConfirmationRequest{
-						GrantID: h.controllerSession(), Issue: issue, PodUID: "pod-a", Reason: reason,
-						ConfirmedBy: "a person", Source: "dispatch://ACME-1115/ask/7",
-					}, nil)
+					route = "operator"
 				}
-				refused(t, response, tc.status, tc.code)
-				if warnings := response.Header().Values(PodReleaseWarningHeader); len(warnings) != 0 {
-					t.Errorf("the refused request has warning headers %q, want none", warnings)
-				}
-				if lines := h.serverLog.lines("would refuse a confirmation", "code="+podPauseStopped); len(lines) != 0 {
-					t.Errorf("the refused request logged warning-success: %q", lines)
-				}
-				records, err := h.store.WorkspaceReleaseRecords(context.Background(), testProject, issue)
-				if err != nil || len(records.Confirmations) != 0 {
-					t.Fatalf("the records after refusal = %+v, %v; want no confirmation", records, err)
-				}
-			})
-		}
+				t.Run(route, func(t *testing.T) {
+					var response *httptest.ResponseRecorder
+					if operator {
+						response = h.operator(http.MethodPost, operatorPodReleaseConfirmationRoute,
+							OperatorPodReleaseConfirmationRequest{Issue: issue, PodUID: "pod-a", Reason: reason})
+					} else {
+						response = h.request(http.MethodPost, podReleaseConfirmationRoute, PodReleaseConfirmationRequest{
+							GrantID: h.controllerSession(), Issue: issue, PodUID: "pod-a", Reason: reason,
+							ConfirmedBy: "a person", Source: "dispatch://ACME-1115/ask/7",
+						}, nil)
+					}
+					refused(t, response, tc.status, tc.code)
+					if warnings := response.Header().Values(PodReleaseWarningHeader); len(warnings) != 0 {
+						t.Errorf("the refused request has warning headers %q, want none", warnings)
+					}
+					if lines := h.serverLog.lines("would refuse a confirmation", "code="+podPauseStopped); len(lines) != 0 {
+						t.Errorf("the refused request logged warning-success: %q", lines)
+					}
+					records, err := h.store.WorkspaceReleaseRecords(context.Background(), testProject, issue)
+					if err != nil || len(records.Confirmations) != 0 {
+						t.Fatalf("the records after refusal = %+v, %v; want no confirmation", records, err)
+					}
+				})
+			}
+		})
 	}
 }
 
