@@ -728,7 +728,11 @@ test("the command timeout stops its child and records failure", () => {
   mkdirSync(bin);
   mkdirSync(remote);
   writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  writeFileSync(join(bin, "gcloud"), '#!/bin/bash\nshift 2; cp "$1" "$2"\n', { mode: 0o755 });
+  writeFileSync(
+    join(bin, "gcloud"),
+    '#!/bin/bash\nshift 2; if [ "$1" = --recursive ]; then shift; cp -R "$1" "$2"; else cp "$1" "$2"; fi\n',
+    { mode: 0o755 }
+  );
   const config = join(dir, "run.json");
   writeFileSync(
     config,
@@ -737,7 +741,17 @@ test("the command timeout stops its child and records failure", () => {
       nats: false,
       race: false,
       timeout: "100ms",
-      steps: [{ command: "sleep 3; true" }],
+      steps: [
+        { command: "sleep 3; true" },
+        { command: "sleep 3 &" },
+        {
+          command: `bash -c 'trap "" TERM; echo $$ > "$LEGION_GO_JOB_ARTIFACTS/child.pid"; exec sleep 5' &`,
+        },
+        {
+          command:
+            'p=$(cat "$LEGION_GO_JOB_ARTIFACTS/child.pid"); if kill -0 "$p" 2>/dev/null && [ "$(cut -d " " -f 3 "/proc/$p/stat")" != Z ]; then kill -KILL "$p"; exit 1; fi',
+        },
+      ],
     })
   );
   const result = Bun.spawnSync(["bash", runner, config, out, remote, join(dir, "work")], {
@@ -748,7 +762,9 @@ test("the command timeout stops its child and records failure", () => {
     stderr: "pipe",
   });
   expect(result.exitCode).toBe(0);
-  expect(readFileSync(join(remote, "verdict.tsv"), "utf8")).toBe("1\tcommand-1\tFAIL\n");
+  expect(readFileSync(join(remote, "verdict.tsv"), "utf8")).toBe(
+    "1\tcommand-1\tFAIL\n2\tcommand-2\tFAIL\n3\tcommand-3\tFAIL\n4\tcommand-4\tPASS\n"
+  );
 });
 
 test("the race option reaches go test with cgo enabled", () => {

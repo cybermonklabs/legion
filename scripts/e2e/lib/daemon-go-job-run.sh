@@ -55,11 +55,22 @@ daemon_go_main() {
       command=$(jq -r '.command' <<<"$step")
       limit=$(python3 -c 'import re,sys; s=sys.argv[1]; units={"ns":1e-9,"us":1e-6,"µs":1e-6,"μs":1e-6,"ms":1e-3,"s":1,"m":60,"h":3600}; print(sum(float(n)*units[u] for n,u in re.findall(r"([0-9]+(?:\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h)",s)))' "$(jq -r '.timeout' "$config")")
       set +e
-      timeout --kill-after=30s "$limit" bash -c "$command" </dev/null 2>&1 | tee "$out/step-$n.log"
-      local -a statuses=("${PIPESTATUS[@]}")
+      # The inner shell expands its own positional arguments and pipeline statuses.
+      # shellcheck disable=SC2016
+      timeout --signal=KILL "$limit" bash -c '
+        bash -c "$1" </dev/null 2>&1 | tee "$2"
+        results=("${PIPESTATUS[@]}")
+        printf "%s\n" "${results[1]}" > "$3" || exit 125
+        exit "${results[0]}"
+      ' _ "$command" "$out/step-$n.log" "$out/tee-$n.status" </dev/null
+      status=$?
       set -e
-      [ "${statuses[1]}" -eq 0 ] || { echo "step $n: could not write its log" >&2; return 3; }
-      status=${statuses[0]}
+      if [ -f "$out/tee-$n.status" ]; then
+        [ "$(cat "$out/tee-$n.status")" = 0 ] || { echo "step $n: could not write its log" >&2; return 3; }
+      elif [ "$status" -ne 124 ] && [ "$status" -ne 137 ]; then
+        echo "step $n: no log writer status" >&2
+        return 3
+      fi
       gcloud storage cp "$out/step-$n.log" "$destination/step-$n.log"
       result=PASS
       [ "$status" -eq 0 ] || result=FAIL
