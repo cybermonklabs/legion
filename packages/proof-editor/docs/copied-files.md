@@ -95,7 +95,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 30. Annotations, casts and assertions that make a file type-check, each of which erases before runtime.
 
-31. `src/lib.ts` imports `linkSchema` from `@milkdown/preset-commonmark` and uses it before `commonmark`, with only `mathInputPlugin` (78) between them, and a comment saying why, and `src/lib-headless.ts` gets the same `linkSchema`-first order and `new Set(plugins)` deduplication loop through `createProofSchema` (`./proof-schema.ts`), so `link` is the schemas' first mark and a link whose words hold a mark is drawn as one anchor that holds them.
+31. `src/lib.ts` imports `linkSchema` from `@milkdown/preset-commonmark` and uses it before `commonmark`, with only `mathInputPlugin` (81) between them, and a comment saying why, and `src/lib-headless.ts` gets the same `linkSchema`-first order and `new Set(plugins)` deduplication loop through `createProofSchema` (`./proof-schema.ts`), so `link` is the schemas' first mark and a link whose words hold a mark is drawn as one anchor that holds them.
 
 32. `src/lib-headless.ts`'s markdown writer (`serializeProcessor`) installs `remarkWithoutEmptyTexts` from `./without-empty-texts` after `remarkStringify`, with a comment saying why, so the headless engine writes a link that opens a marked run back as the same words.
 
@@ -271,7 +271,26 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `src/tests/block-schema.test.ts` drives a fixture schema through parsing, editing, JSON, Yjs, Markdown and the DOM copy rules, including zero defaults and refused values.
     Its written-value corpus is `packages/contracts/fixtures/minutes-attribute-values.json`, shared with Go's behavior tests.
 
-78. Native math.
+78. `src/lib.ts` installs `cellLineWidthsPlugin` from `./cell-line-widths-plugin`, with a comment naming `./cell-line-widths.ts`: a hidden box at the end of each table cell holds the cell's one-line width for the host's table rules, written into the box's own DOM, so no transaction redraws the view.
+
+79. A table cell whose column aligns nowhere holds `"none"`.
+    `src/lib.ts` installs `liveTableCellSchemas` from `./table-cell-alignment` right after `sublistOnMarkerLineSchema`, with a comment saying why: they replace the block-id plugins' `table_cell` and `table_header` with schemas whose Markdown parser stores `"none"` for a `---` column, where the preset's stores `null`.
+    Its `setDocumentJSON` passes the document it rebuilds through that module's `withNullAlignmentsAsNone`, so a cell another reader built with a `null` alignment holds the `"none"` a Markdown load stores, and the comment beside it says so.
+    Right after `liveTableCellSchemas` it installs that module's `noneInHeaderCells`, with a comment saying why: a header cell over a body cell a change makes or replaces stores `"none"` too, so an editor of an earlier release, which reads a cell with no alignment as `"left"`, reads the column as this one does.
+
+80. Text under a mark span takes the Markdown writer's own escapes, through legion's own `./proof-mark-writer`.
+    `src/lib.ts` and `src/lib-headless.ts` import `proofMarkHandler` from `./proof-mark-writer` in place of the fork's `proof-sdk-upstream/src/formats/remark-proof-marks`, with a comment naming `./proof-mark-writer.ts` above each writer's `proofMark` and `dispatchMark` handlers.
+    `src/dispatch-marks.ts` imports `writeSpanMark` and `spanMarkPeek` from `./proof-mark-writer` and the `State` and `Info` types from `mdast-util-to-markdown`; its `dispatchMarkHandler`'s doc comment names `./proof-mark-writer` as the module of the `proofMarkHandler` registered beside it, and the handler names its `state` and `info` parameters with those types, writes an ask through `writeSpanMark` when the writer passes them, with a comment naming `./proof-mark-writer.ts`, and takes `spanMarkPeek` as its `peek`.
+    Called without the writer's state, it answers `renderDispatchMarkNode` as before, so the inline renderer's call of the fork's `proofMarkHandler`, which passes no state, still works.
+    `src/dispatch-marks.ts` drops the fork's comment above that call, the inline renderer's `proofMark` case, which said a Proof mark inside an ask is written through the fork's `proofMarkHandler`, and that an ask inside a Proof mark loses its span for want of an edit of the fork's own renderer.
+    With the writer's state, both are written through `./proof-mark-writer`, whose `proofMarkHandler` drops that span by choice (below), and the case runs only for a call without the writer's state.
+    `writeSpanMark` keeps the tags each mark's renderer writes, and writes the mark's children through the writer's own phrasing, so the content under any of Proof's five marks or an ask, its text and each link, code span, emphasis or strong in it, is written as the same content without the span's mark.
+    It escapes a trailing backslash that would consume the closing tag's `<`.
+    An inner emphasis or strong does not change the character after the span: the writer's own phrasing drops its request to encode the character after it, which follows the closing tag.
+    `spanMarkPeek` answers a span's first character, `<`, so the writer does not write a nested span again to peek at it.
+    `proofMarkHandler` writes an ask inside a Proof mark as the ask's words alone, without its span, as the fork's inline renderer writes it.
+
+81. Native math.
     `src/lib.ts` registers the math schemas from `./math` (`mathSchemas`) after the code-block schemas, and `src/lib-headless.ts` reads them through `createProofSchema` (`./proof-schema.ts`, 62), which registers them at the same place.
     The schema always reads math nodes; the parse list's math step (59), `remarkMath` from `./math`, parses new math only where the manifest allows creation: `src/lib.ts` gives `milkdownRemarkPlugins` and `setMarkdown`'s parse, and `src/lib-headless.ts` its parse and `applySerializerRemarkPlugins`, the `math` policy `mathCreatable` answers.
     The live editor installs `mathInputPlugin` before commonmark and `mathViewPlugin` from `./math-view`.
@@ -281,13 +300,6 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     The first leaves out an erased inline formula, or one whose canonical source (`canonicalInlineSource`) is empty, so that such a formula writes no text or empty mark wrapper; the second writes each soft break of a textblock holding a formula whose canonical source holds `\text{` as a space, as pmdoc's writer writes every soft break, so that the break ends no line of the boundary scan.
     The live entry point wraps `serializerCtx` after editor construction, covering clipboard copies as well as `getMarkdown`; the headless entry point wraps `serializeMarkdown`.
     The live math view removes that node when the caret leaves a source whose canonical form is empty, makes each edge of an inline formula one caret stop for the arrow keys, Backspace and Delete, and moves an end of a selection that lies in a formula's source, while the selection reaches past the formula, to one of the formula's edges.
-
-79. `src/lib.ts` installs `cellLineWidthsPlugin` from `./cell-line-widths-plugin`, with a comment naming `./cell-line-widths.ts`: a hidden box at the end of each table cell holds the cell's one-line width for the host's table rules, written into the box's own DOM, so no transaction redraws the view.
-
-80. A table cell whose column aligns nowhere holds `"none"`.
-    `src/lib.ts` installs `liveTableCellSchemas` from `./table-cell-alignment` right after `sublistOnMarkerLineSchema`, with a comment saying why: they replace the block-id plugins' `table_cell` and `table_header` with schemas whose Markdown parser stores `"none"` for a `---` column, where the preset's stores `null`.
-    Its `setDocumentJSON` passes the document it rebuilds through that module's `withNullAlignmentsAsNone`, so a cell another reader built with a `null` alignment holds the `"none"` a Markdown load stores, and the comment beside it says so.
-    Right after `liveTableCellSchemas` it installs that module's `noneInHeaderCells`, with a comment saying why: a header cell over a body cell a change makes or replaces stores `"none"` too, so an editor of an earlier release, which reads a cell with no alignment as `"left"`, reads the column as this one does.
 
 ## The two micromark copies
 

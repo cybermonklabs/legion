@@ -1,20 +1,22 @@
 package docs
 
 import (
+	"context"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// A delete op renders the document it leaves and stores that rendering with no read-back, so a
-// rendering markdown reads as fewer blocks than it was given stores a document holding less than
-// the delete left. The blocks of a typed block in a tight list item are written on consecutive
-// lines, which merges pairs: a paragraph after a quote the quote's lazy line takes, a list that
+// A delete op's stored text must read back as its tree.
+// The blocks of a typed block in a tight list item are written on consecutive
+// lines, which merges pairs:
+// a paragraph after a quote the quote's lazy line takes, a list that
 // interrupts no paragraph read as its text, an empty item's marker read as a setext underline, a
 // quote after a quote the one marker opens, and a table after a list read as the paragraph the
 // list ends in. One blank line keeps each apart (itemBlocks), and the item then reads back
-// spread. The item's own blocks are written the same way, so the last pair merges there too.
+// spread, which the edit's tree takes before the stored text is judged.
+// The item's own blocks are written the same way, so the last pair merges there too.
 //
 // Each row deletes the fenced code block between the pair and reads the version the settlement
 // stored, so what is checked is the bytes a person's next read gives back.
@@ -31,37 +33,37 @@ func TestDeletingABlockOfATypedBlockInATightItemKeepsTheBlocksApart(t *testing.T
 		{
 			name:     "a paragraph after a quote",
 			markdown: "- a\n  " + callout + "\n  > q\n  ```\n  x\n  ```\n  r\n  :::\n- b\n",
-			stored:   "- a\n  " + callout + "\n  > q\n\n  r\n  :::\n- b\n",
+			stored:   "- a\n\n  " + callout + "\n  > q\n\n  r\n  :::\n- b\n",
 			blocks:   2,
 		},
 		{
 			name:     "an ordered list that interrupts no paragraph",
 			markdown: "- a\n  " + callout + "\n  q\n  ```\n  x\n  ```\n  2. r\n  :::\n- b\n",
-			stored:   "- a\n  " + callout + "\n  q\n\n  2. r\n  :::\n- b\n",
+			stored:   "- a\n\n  " + callout + "\n  q\n\n  2. r\n  :::\n- b\n",
 			blocks:   2,
 		},
 		{
 			name:     "a list whose first item is empty",
 			markdown: "- a\n  " + callout + "\n  q\n  ```\n  x\n  ```\n  -\n  :::\n- b\n",
-			stored:   "- a\n  " + callout + "\n  q\n\n  - \n  :::\n- b\n",
+			stored:   "- a\n\n  " + callout + "\n  q\n\n  - \n  :::\n- b\n",
 			blocks:   2,
 		},
 		{
 			name:     "a quote after a quote",
 			markdown: "- a\n  " + callout + "\n  > q\n  ```\n  x\n  ```\n  > r\n  :::\n- b\n",
-			stored:   "- a\n  " + callout + "\n  > q\n\n  > r\n  :::\n- b\n",
+			stored:   "- a\n\n  " + callout + "\n  > q\n\n  > r\n  :::\n- b\n",
 			blocks:   2,
 		},
 		{
 			name:     "a table after a list",
 			markdown: "- a\n  " + callout + "\n  - q\n  ```\n  x\n  ```\n" + table + "  :::\n- b\n",
-			stored:   "- a\n  " + callout + "\n  - q\n\n" + table + "  :::\n- b\n",
+			stored:   "- a\n\n  " + callout + "\n  - q\n\n" + table + "  :::\n- b\n",
 			blocks:   2,
 		},
 		{
 			name:     "a table after a list among the item's own blocks",
 			markdown: "- a\n  - q\n  ```\n  x\n  ```\n" + table + "- b\n",
-			stored:   "- a\n  - q\n\n" + table + "- b\n",
+			stored:   "- a\n\n  - q\n\n" + table + "- b\n",
 			blocks:   3,
 			inItem:   true,
 		},
@@ -78,7 +80,14 @@ func TestDeletingABlockOfATypedBlockInATightItemKeepsTheBlocksApart(t *testing.T
 			}
 			settleCurrentGeneration(t, service, artifactID)
 
-			if markdown := latestVersionMarkdown(t, service, artifactID); markdown != test.stored {
+			var markdown string
+			var stamp *int
+			if err := service.store.Pool.QueryRow(context.Background(), `
+				select markdown, renderer_version from artifact_versions where artifact_id = $1 order by number desc limit 1
+			`, artifactID).Scan(&markdown, &stamp); err != nil {
+				t.Fatalf("read the latest version: %v", err)
+			}
+			if markdown != test.stored {
 				t.Fatalf("the stored version is %q, want %q", markdown, test.stored)
 			}
 			// The blocks the delete left are the blocks the stored version reads back as.
@@ -89,6 +98,9 @@ func TestDeletingABlockOfATypedBlockInATightItemKeepsTheBlocksApart(t *testing.T
 			}
 			if held := len(holder.Children); held != test.blocks {
 				t.Fatalf("the delete's holder reads back holding %d blocks, want %d", held, test.blocks)
+			}
+			if verdict, err := pmdoc.RefuseMisreadStored(nil, "", false, back, markdown, pmdoc.StampReadsMath(stamp)); err != nil || verdict.Refusal != nil {
+				t.Fatalf("the stored text %q reads back otherwise than the room: %v, %v", markdown, verdict.Refusal, err)
 			}
 		})
 	}

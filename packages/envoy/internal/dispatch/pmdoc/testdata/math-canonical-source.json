@@ -1516,7 +1516,7 @@
       "canonical": "\\@secondoftwo\\text{\\def\\?{$}}\\def\\a#1{\\text{#1x#1}}\\a\\?\\a\\?"
     }
   ],
-  "open_macro_arguments": [
+  "dollar_macros": [
     {
       "source": "\\def\\a#1{}\\text{\\a$\\verb|}|$x$}",
       "cell": false,

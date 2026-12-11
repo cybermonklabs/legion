@@ -246,7 +246,10 @@ test("macro and accent verb arguments agree with Go, are fixed and read back as 
       cell ? inlineContainers["table cell"] : inlineContainers["top level"]
     );
     const tree = withSource(template, "math_inline", source);
-    const read = formulaSources(engine.parseMarkdown(engine.serializeMarkdown(tree)), "math_inline");
+    const read = formulaSources(
+      engine.parseMarkdown(engine.serializeMarkdown(tree)),
+      "math_inline"
+    );
     expect([name, cell, read]).toEqual([name, cell, [canonical]]);
   }
 });
