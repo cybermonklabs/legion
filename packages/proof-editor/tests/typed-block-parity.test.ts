@@ -18,7 +18,7 @@ import { withMarksEditor } from "./marks-editor";
  * directly in the document, is refused with Go's reason. A mixed row, an R1 opening of a typed
  * block holding an R2 definition, names its control in `sameAs` too. Every R2, R3 and mixed row
  * gives in `readOnly` and `live` what the read-only engine and the live editor's `setMarkdown`
- * read at the base the table was measured at (`answerOf`), which this change leaves as it was.
+ * read at the base the table was measured at (`answerOf`).
  */
 interface Row {
   readonly case: string;

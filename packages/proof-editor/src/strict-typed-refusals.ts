@@ -28,16 +28,22 @@
  * (./directive-container.ts) before all of these, wherever that opening stands: it refuses the
  * opening while goldmark parses (`nestingGuard` and `nestingRefusal` in
  * packages/envoy/internal/dispatch/pmdoc/nesting.go), before it walks the tree for any refusal of
- * refusals.go. The strict reader finds such an opening in its paragraph-line pass, which judges
- * only what comes before an unclosed typed block or a refused definition, so where either stands
- * it first looks for one in the whole document (`typedNestingBoundRefusal`) and gives its refusal
- * before any other.
+ * refusals.go. The strict reader's paragraph-line pass judges only what comes before an unclosed
+ * typed block or a refused definition, so where either stands the strict reader first searches
+ * the whole document for a paragraph line that pass refuses for the bound
+ * (`typedNestingBoundRefusal`) and gives that refusal before any other. The search finds only a
+ * three-colon opening read as a paragraph line. An opening of four or more colons gets the pass's
+ * malformed-directive reason, so the search passes over it; an opening that micromark reads as a
+ * setext heading, with a `---` line under it, is no paragraph, so the search never reads it. With
+ * either of those openings and an unclosed typed block or a refused definition, the strict reader
+ * can give that block's or that definition's refusal where Go gives the bound's. The search leaves
+ * both cases so because the two readers read those lines differently even in a document that
+ * holds neither an unclosed typed block nor a refused definition.
  */
 
 import { unsupportedDirectiveReason } from "./block-schema.js";
 import { maxDirectiveNesting } from "./directive-container.js";
-import { lineFeedText, lineNumber } from "./line-feeds.js";
-import { paragraphLineReader, TYPED_BLOCK_OPENING } from "./paragraph-lines.js";
+import { firstRefusedParagraphLine, TYPED_BLOCK_OPENING } from "./paragraph-lines.js";
 import {
   closingFenceOf,
   type MdastNode,
@@ -164,74 +170,39 @@ export function treeBefore(tree: MdastNode, path: readonly number[]): MdastNode 
 const TYPED_NESTING_BOUND = unsupportedDirectiveReason(":::name{}", maxDirectiveNesting);
 
 /**
- * The strict reader's refusal of the first typed block's opening, in document order, that stands
- * inside `maxDirectiveNesting` typed blocks anywhere in `tree`, parsed from `file`, as the message
- * its paragraph-line pass throws for it (`line <n>: ` then the reason), or undefined where none
- * stands. Go refuses such an opening while it parses, before it walks the tree for any other
- * refusal, so the strict reader gives this refusal before the refusal of an unclosed typed block
- * or of a footnote definition, whatever stands before the opening.
+ * The strict reader's refusal of the first paragraph line of `tree`, parsed from `file`, in
+ * document order, that its paragraph-line pass refuses for the typed nesting bound
+ * (`TYPED_NESTING_BOUND`), as that pass's message (`line <n>: ` then the reason), or undefined
+ * where the pass refuses no line for the bound. Go refuses an opening past the bound while it
+ * parses, before it walks the tree for any other refusal, so the strict reader gives this refusal
+ * before the refusal of an unclosed typed block or of a footnote definition, whatever stands
+ * before the opening.
  *
- * It walks the tree as `rejectUnsupportedDirectiveSyntax` in ./block-schema.ts walks it: the
- * nodes around each paragraph, the root among them, the container directives around it, and a
- * task item's first paragraph as the one that opens with a checkbox. It judges a paragraph with
- * the same reader (`paragraphLineReader`) and the same line reason (`unsupportedDirectiveReason`),
- * and takes the bound's refusal alone (`TYPED_NESTING_BOUND`): the reader goes on past a line Go
- * refuses for another reason (a typed block's opening that continues the paragraph, a leaf or a
+ * It finds only a three-colon opening read as a paragraph line. It passes over an opening of four
+ * or more colons, which the pass refuses as a malformed directive, and never reads an opening that
+ * micromark reads as a setext heading, with a `---` line under it, which is no paragraph. Go
+ * refuses both for the bound, so in a document that also holds an unclosed typed block or a
+ * refused definition the strict reader can give that block's or that definition's refusal where Go
+ * gives the bound's; the module's doc says why both cases are left so.
+ *
+ * It reads the tree through `firstRefusedParagraphLine` of ./paragraph-lines.ts, as
+ * `rejectUnsupportedDirectiveSyntax` in ./block-schema.ts does, with the same line reason
+ * (`unsupportedDirectiveReason`), and takes the bound's refusal alone: the walk goes on past a line
+ * Go refuses for another reason (a typed block's opening that continues the paragraph, a leaf or a
  * malformed directive) to an opening past the bound on a later line of the same paragraph, since
- * Go refuses that opening while it parses, before it judges any line for another reason. That
- * reader asks the line reason at the paragraph's count of typed blocks, and at none for the
- * browser's reading, so a paragraph inside fewer typed blocks holds no such refusal and is not
- * read.
+ * Go refuses that opening while it parses, before it judges any line for another reason. The
+ * walk's reader asks the line reason at the paragraph's count of typed blocks, and at none for the
+ * browser's reading, so a paragraph inside fewer than `maxDirectiveNesting` typed blocks yields no
+ * refusal for the bound.
  */
 export function typedNestingBoundRefusal(
   tree: MdastNode,
   file: { toString(): string }
 ): string | undefined {
-  const source = lineFeedText(markdownSource(file));
-  const paragraphLineRefusal = paragraphLineReader(
-    source,
+  return firstRefusedParagraphLine(
+    tree,
+    markdownSource(file),
     unsupportedDirectiveReason,
     (reason) => reason === TYPED_NESTING_BOUND
   );
-  const ancestors: MdastNode[] = [];
-  const visit = (
-    node: MdastNode,
-    directives: number,
-    opensWithCheckbox: boolean
-  ): string | undefined => {
-    const start = node.position?.start?.offset;
-    const end = node.position?.end?.offset;
-    if (
-      node.type === "paragraph" &&
-      directives >= maxDirectiveNesting &&
-      start !== undefined &&
-      end !== undefined
-    ) {
-      const refusal = paragraphLineRefusal({
-        start,
-        end,
-        ancestors,
-        opensWithCheckbox,
-        directives,
-      });
-      if (refusal !== undefined) {
-        return `line ${lineNumber(source.text, refusal.offset)}: ${refusal.reason}`;
-      }
-    }
-    const inner = node.type === "containerDirective" ? directives + 1 : directives;
-    // A task item's first paragraph holds its checkbox (mdast-util-gfm-task-list-item).
-    const checkboxParagraph =
-      typeof node.checked === "boolean"
-        ? node.children?.find((child) => child.type === "paragraph")
-        : undefined;
-    ancestors.push(node);
-    for (const child of node.children ?? []) {
-      const refusal = visit(child, inner, child === checkboxParagraph);
-      // Once an opening is refused nothing pops `ancestors`, which nothing reads again.
-      if (refusal !== undefined) return refusal;
-    }
-    ancestors.pop();
-    return undefined;
-  };
-  return visit(tree, 0, false);
 }

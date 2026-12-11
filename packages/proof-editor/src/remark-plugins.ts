@@ -81,14 +81,7 @@ type SoftBreakPolicy = SoftBreaks | "inline";
  *   throws, as do the paragraph-line refusals and the refusals of a typed block left unclosed
  *   directly in the document and of a footnote definition inside a typed block that the document
  *   service gives (./strict-typed-refusals.ts), and a typed block whose content breaks its content
- *   rule is drawn as its literal lines. `unclosedTypedBlock` runs first, and
- *   `firstRefusedTypedDefinition` then finds the first footnote definition the service refuses
- *   among the blocks before an unclosed typed block where there is one, and in the whole tree
- *   otherwise. Where either is found, `typedNestingBoundRefusal` then refuses the first typed
- *   block's opening past the typed nesting bound anywhere in the document, before every other
- *   refusal, as the service refuses it while it parses. `remarkTypedBlocks` judges those blocks,
- *   only as far as that definition where there is one (`treeBefore`); then the definition is
- *   refused, or else the unclosed typed block, and `remarkUnfitTypedBlocks` runs last.
+ *   rule is drawn as its literal lines.
  * - `'readOnly'`, the headless engine's read-only parse: a refused directive is drawn as its
  *   lines, and a typed block kept typed loses its `server` attributes
  *   (`remarkReadOnlyDirectives`); without a `blockSchema`, every directive is drawn as its lines.
@@ -215,9 +208,11 @@ function remarkTypedBlocksPolicy(options: TypedBlocksPolicy) {
         // such definition: the typed blocks around it and the blocks before it. Then the
         // definition is refused, or else the unclosed block, whatever either holds. Before that
         // walk, while it parses, Go refuses a typed block's opening past the typed nesting bound
-        // wherever it stands, so where either cut drops part of the document, such an opening
-        // anywhere in the tree is refused first. Where neither stands, `refuse` judges the whole
-        // tree, whose paragraph-line pass refuses such an opening where it meets it.
+        // wherever it stands, so where either cut drops part of the document, the strict reader
+        // first searches the whole tree for an opening its paragraph-line pass refuses for the
+        // bound (`typedNestingBoundRefusal`, whose doc gives that search's limit) and refuses that
+        // first. Where neither stands, `refuse` judges the whole tree, whose paragraph-line pass
+        // refuses such an opening where it meets it.
         const judged =
           unclosed === undefined
             ? tree
