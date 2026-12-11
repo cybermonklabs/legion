@@ -288,10 +288,11 @@ export interface LegionDaemonClient {
    * records that the person `confirmedBy` confirmed, by the answer `source` names, that the
    * workspace of `issue`'s pod `podUid` may go, for `reason`. The daemon keeps such a pod because no
    * path can read its workspace, and refuses a pod that is not the issue's pod now, or that it does
-   * not keep for that cause. The answer is the issue's records: each observation of a pod that no
-   * path could read with its two notices, and each confirmation, the one this request recorded or
-   * the one on file for the same pod and fence among them. A daemon before the entry answers 404
-   * with no code. */
+   * not keep for that cause. A recorded pause stop refuses the request while the workflow or a
+   * retro keeps the pod live. This applies to repeated requests too. If the refusal checks still
+   * pass, the answer includes the new confirmation or the original record for the same pod and
+   * fence, plus the issue's observations and their notices. A daemon before the entry answers
+   * 404 with no code. */
   readonly podReleaseConfirmation: (
     input: z.input<typeof LegionPodReleaseConfirmationRequest>
   ) => Promise<z.output<typeof LegionPodReleaseRecordsResponse>>;

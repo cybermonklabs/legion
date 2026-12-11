@@ -227,13 +227,12 @@ var (
 	// confirmation's fence ends its authority only at a turn that starts after it
 	// (pods.ReleaseConfirmation.Holds).
 	ErrPodReleaseInTurn = errors.New("a role of the issue is in a turn")
-	// ErrPodReleasePauseStopped is a request for a pod in which a project's pause stopped a role,
-	// whose recorded stop covers it (issuePauseStopPodsTx), while its issue is still the
-	// workflow's (pods.InWorkflowNotLingering, read as a cancel reads it: resumeStanding). Only a
-	// clean read of every head of its disk lets the idle release, an update round or a launch take
-	// such a pod, so none of them uses a confirmation of it; the close of the pod once its issue has
-	// left the workflow does, and is not refused.
-	ErrPodReleasePauseStopped = errors.New("a project's pause stopped a role in the pod, and its issue is still in the workflow")
+	// ErrPodReleasePauseStopped is a request for a pod whose recorded pause stop covers it
+	// (issuePauseStopPodsTx), while the workflow or a retro keeps it live (resumeStanding).
+	// Only a clean read of every head lets the idle release, an update round or a launch take
+	// such a pod. Its left-pod close can use a confirmation once neither the workflow nor a retro
+	// needs the pod.
+	ErrPodReleasePauseStopped = errors.New("a recorded pause stop covers the pod, and the workflow or a retro keeps it live")
 )
 
 // PodReleaseRequest is a request to record that a person confirmed that the workspace of Issue's
@@ -341,8 +340,8 @@ func scanConfirmation(row pgx.Row) (PodReleaseConfirmation, error) {
 // work, or an ordinary failed read, is never overridden by a person's word: its decline refuses
 // the confirmation, and so does a decline of a pod no path can read that keeps the work an earlier
 // read of the same pod found (recordDecline, declinedWorkTx), until a later read finds that work
-// gone. It refuses a pod a recorded stop of a project's pause covers while its issue is still the
-// workflow's (ErrPodReleasePauseStopped, pauseStopRefusesTx): only a clean read of every head lets
+// gone. It refuses a pod a recorded pause stop covers while the workflow or a retro keeps the pod
+// live (ErrPodReleasePauseStopped, pauseStopRefusesTx): only a clean read of every head lets
 // the idle release, an update round or a launch take such a pod, so the refusal says so at the
 // call, where a recorded confirmation would be used by no act until the close of the pod. A stop
 // that is only owed, or that lands after the confirmation, is not read here: each act's own fences
@@ -357,10 +356,11 @@ func scanConfirmation(row pgx.Row) (PodReleaseConfirmation, error) {
 // takes the serializer, so with two reads a turn that started between them would be the fence
 // itself, and the confirmation would hold over that turn's work. A claim that starts, or starts a
 // turn, after the fence ends its authority (pods.ReleaseConfirmation.Holds) and keeps the record.
-// The same request for the same pod and fence answers the record on file, unchanged: the first
-// person, reference, reason and moment stay. recorded is whether this call wrote the record, false
-// where it answers the one on file, so the caller can tell a new confirmation from a repeat. It
-// joins the caller's transaction where one is open.
+// If the refusal checks still pass, the same request for the same pod and fence answers the record
+// on file unchanged: the first person, reference, reason and moment stay. A pause stop recorded
+// since the first request can refuse the repeat without changing that original record. recorded
+// is whether this call wrote the record, false where it answers the one on file, so the caller can
+// tell a new confirmation from a repeat. It joins the caller's transaction where one is open.
 func (s *Store) ConfirmPodRelease(ctx context.Context, project string, request PodReleaseRequest) (confirmed PodReleaseConfirmation, recorded bool, err error) {
 	if project == "" || request.Issue == "" {
 		return PodReleaseConfirmation{}, false, errors.New("the confirmation of a pod's release needs its project and its issue")

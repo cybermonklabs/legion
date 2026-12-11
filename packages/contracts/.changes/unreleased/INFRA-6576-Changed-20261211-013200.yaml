@@ -1,6 +1,7 @@
 kind: Changed
 body: |-
-  Daemon API contract entry `20261211012043` (`pause-stopped-pod-confirmation`): both routes that record a person's confirmation that the workspace of an issue pod no path can read may go refuse, with 409 `POD_PAUSE_STOPPED`, a pod in which a project's pause stopped a role while its issue is still in the workflow.
+  Daemon API contract entry `20261211012043` (`pause-stopped-pod-confirmation`): both routes that record a person's confirmation that the workspace of an issue pod no path can read may go refuse, with 409 `POD_PAUSE_STOPPED`, a pod covered by a recorded pause stop while the workflow or a retro keeps it live.
+  A newly recorded pause stop can also refuse a repeated request for the same pod and fence, without changing the original confirmation.
   Adds the entry fixture `fixtures/daemon-api/contracts/20261211012043_pause-stopped-pod-confirmation.json`. No request or answer shape changes.
 time: 2026-12-11T01:32:00Z
 custom:

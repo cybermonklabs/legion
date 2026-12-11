@@ -1,7 +1,10 @@
 kind: Changed
 body: |-
-  The description of the controller's `confirm_pod_release` says that a confirmation does not let the idle release, an update round or a launch delete the disk of a pod in which a project's pause stopped a role: only the close of that pod, once its issue has left the workflow, uses one.
-  It names the daemon's refusal of such a pod while its issue is still in the workflow, `POD_PAUSE_STOPPED` (daemon API contract entry `20261211012043`, `pause-stopped-pod-confirmation`).
+  The description of the controller's `confirm_pod_release` says that a confirmation does not let the idle release, an update round or a launch delete the disk of a pod in which a project's pause stopped a role.
+  Only its left-pod close uses one once neither the workflow nor a retro needs the pod.
+  It names the daemon's refusal of a pod covered by a recorded pause stop while the workflow or a retro keeps it live, `POD_PAUSE_STOPPED` (daemon API contract entry `20261211012043`, `pause-stopped-pod-confirmation`).
+  A stop still owed by a machine does not trigger this refusal.
+  A repeated request returns the original confirmation only if the refusal checks still pass; a newly recorded pause stop can refuse it without changing that record.
 time: 2026-12-11T00:06:58Z
 custom:
     Issue: INFRA-6576

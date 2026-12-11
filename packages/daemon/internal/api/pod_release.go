@@ -173,10 +173,10 @@ const (
 	// podInTurn is a request while a role of the issue is in a turn, whose work can write to the
 	// disk after the person's word (store.ErrPodReleaseInTurn).
 	podInTurn = "POD_IN_TURN"
-	// podPauseStopped is a pod in which a project's pause stopped a role, whose recorded stop covers
-	// it while its issue is still in the workflow (store.ErrPodReleasePauseStopped): only a clean
-	// read of every head lets the idle release, an update round or a launch take it, and only the
-	// close of the pod once its issue has left the workflow uses a confirmation of it.
+	// podPauseStopped is a pod whose recorded pause stop covers it while the workflow or a retro
+	// keeps it live (store.ErrPodReleasePauseStopped). Only a clean read of every head lets the
+	// idle release, an update round or a launch take it. Its left-pod close can use a confirmation
+	// once neither the workflow nor a retro needs the pod.
 	podPauseStopped = "POD_PAUSE_STOPPED"
 	// podUnread is a request the runtime cannot answer which pod the issue has now.
 	podUnread = "POD_UNREAD"
@@ -255,11 +255,12 @@ func (s *server) podReleaseFields(w http.ResponseWriter, r *http.Request, issue,
 // read found unreadable, one whose decline on record is a read that found work or an ordinary
 // failed read, and one whose decline keeps the work an earlier read of the same pod found (409
 // POD_NOT_NO_READER), a pod other than the one that decline names (409 POD_UID_MISMATCH), a pod a
-// recorded stop of a project's pause covers while its issue is still in the workflow (409
+// recorded stop of a project's pause covers while the workflow or a retro keeps the pod live (409
 // POD_PAUSE_STOPPED), a request while a role of the issue is in a turn (409 POD_IN_TURN), and a
-// request that lacks what consent needs (400 MISSING_FIELD). The same request for the same pod and
-// fence answers the record on file, its first person and moment kept. It stops no role and ends no
-// turn.
+// request that lacks what consent needs (400 MISSING_FIELD). If the refusal checks still pass,
+// the same request for the same pod and fence answers the record on file, its first person and
+// moment kept. A newly recorded pause stop can refuse that repeat without changing the original
+// record. The operation stops no role and ends no turn.
 func (s *server) confirmPodRelease(w http.ResponseWriter, r *http.Request, answer AnswerID, request store.PodReleaseRequest) {
 	refuse := func(status int, code, message string, args ...any) {
 		s.log.Info("api: refused a confirmation of the release of an issue pod", append([]any{"issue", request.Issue,
@@ -332,10 +333,12 @@ func (s *server) confirmPodRelease(w http.ResponseWriter, r *http.Request, answe
 			request.PodUID, request.Issue, request.Issue), "error", err)
 	case errors.Is(err, store.ErrPodReleasePauseStopped):
 		refuse(http.StatusConflict, podPauseStopped, fmt.Sprintf(
-			"A project's pause stopped a role in the pod %s of %s, and %s is still in the workflow. "+
+			"A recorded stop of a project's pause covers the pod %s of %s. "+
+				"%s is still in the workflow, or a retro keeps its closed pod live. "+
 				"Only a read of every head of its disk that finds nothing that origin lacks lets the idle release, an update round or a launch take that pod, "+
 				"so none of them uses a person's confirmation of it. "+
-				"Only the close of the pod, once %s has left the workflow, uses one: confirm then. "+
+				"Only the close of the pod, once %s has left the workflow, uses one. "+
+				"Confirm then only after no retro holds the pod. "+
 				"To keep the work on the disk, carry it out of the pod by hand.",
 			request.PodUID, request.Issue, request.Issue, request.Issue), "error", err)
 	case err != nil:

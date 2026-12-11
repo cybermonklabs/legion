@@ -723,10 +723,10 @@ const (
 	noReaderUnasked
 	// noReaderStopCovered is a read of a pod a stop of a project's pause covers, outside the close
 	// of a left pod, whose decline keeps no work: no confirmation lets the idle release, an update
-	// round or a launch take it, and the store refuses one while the issue is in the workflow
-	// (store.ErrPodReleasePauseStopped), so nobody asks a person then, and the work on the disk is
-	// carried out by hand. The close of the pod once the issue has left the workflow still takes a
-	// confirmation, which the controller asks for then.
+	// round or a launch take it. A recorded stop also refuses a confirmation while the issue or a
+	// retro keeps the pod live (store.ErrPodReleasePauseStopped); an owed stop does not. Nobody asks
+	// a person while the pod is live. Once neither the workflow nor a retro needs the pod, its close
+	// can use a confirmation, which the controller asks for then.
 	noReaderStopCovered
 	// noReaderStopCoveredWork is noReaderStopCovered of a pod whose decline keeps work that an
 	// earlier read found: the store refuses every confirmation of it while that decline keeps the
@@ -796,7 +796,7 @@ func noReaderArchitectSteps(issue, pod string, shows noReaderCase) string {
 			"A confirmation does not let the idle release, an update round or a launch take this pod.",
 			noReaderCarryDisk,
 			noReaderPauseRules,
-			fmt.Sprintf("If %s leaves the workflow and the pod stays, the project's controller asks a person about the close of the pod.", issue),
+			fmt.Sprintf("If %s leaves the workflow, no retro holds the pod and the pod stays, the project's controller asks a person about its close.", issue),
 		}
 	case noReaderStopCoveredWork:
 		steps = []string{
@@ -828,11 +828,12 @@ func noReaderArchitectSteps(issue, pod string, shows noReaderCase) string {
 // role first. The read that start causes sends no notice, so the controller reads its evidence in
 // the records, and asks the person itself where the started role's shim refused. Where a shim
 // refused, the architect asks the person, and the controller asks only where the architect's copy
-// was not delivered. Where a stop of a project's pause covers the pod, nobody asks while the issue
-// is in the workflow, since no confirmation lets the idle release, an update round or a launch
-// take the pod and the store refuses one then (store.ErrPodReleasePauseStopped); the store queues
-// the notices once for each pod, so the controller asks the person itself for the close of the pod
-// once the issue has left the workflow, unless the decline keeps work, which a role pushes first.
+// was not delivered. Where a stop of a project's pause covers the pod, no confirmation lets the
+// idle release, an update round or a launch take it. The store also refuses one for a recorded
+// stop while the issue or a retro keeps the pod live (store.ErrPodReleasePauseStopped), but not
+// for a stop still owed by a machine. The store queues the notices once for each pod, so the
+// controller asks for the close once neither the workflow nor a retro needs the pod, unless the
+// decline keeps work, which a role pushes first.
 // In the three cases that ask the controller reads the records again each day while the pod stays
 // (noReaderDaily), so a later outcome or a later read reaches it with no notice of its own. The
 // record keeps that outcome and that lastEvidence on each later day, so the step after
@@ -867,19 +868,19 @@ func noReaderControllerSteps(issue, pod string, shows noReaderCase) string {
 	case noReaderStopCovered:
 		steps = []string{
 			fmt.Sprintf("Ask nobody for a confirmation while %s is in the workflow.", issue),
-			fmt.Sprintf("The operation confirm_pod_release refuses this pod while %s is in the workflow (POD_PAUSE_STOPPED): the idle release, an update round and a launch do not use a confirmation of it.", issue),
+			fmt.Sprintf("If the stop is recorded, the operation confirm_pod_release refuses this pod while %s is in the workflow (POD_PAUSE_STOPPED). It also refuses while a retro keeps the closed issue's pod live. A stop still owed by a machine does not trigger this refusal. The idle release, an update round and a launch do not use a confirmation in either case.", issue),
 			noReaderCarryDisk,
 			noReaderPauseRules,
 		}
 		steps = append(steps, noReaderDaily(issue, pod)...)
-		steps = append(steps, fmt.Sprintf("If %s has left the workflow by then, the pod still stays and you have opened no ask about pod %s, its close waits for a person's confirmation.", issue, pod),
+		steps = append(steps, fmt.Sprintf("If %s has left the workflow by then, no retro holds the pod, the pod still stays and you have opened no ask about pod %s, its close waits for a person's confirmation.", issue, pod),
 			"Then ask the person, in one dispatch ask on the root issue of the tree.")
 		steps = append(steps, noReaderAsk(issue, pod, "the failed read from this notice")...)
 		steps = append(steps, noReaderConfirm(issue, pod)...)
 	case noReaderStopCoveredWork:
 		steps = []string{
 			"Ask nobody for a confirmation.",
-			fmt.Sprintf("The operation confirm_pod_release refuses this pod while the decline keeps that work, and while %s is in the workflow.", issue),
+			"The operation confirm_pod_release refuses this pod while the decline keeps that work.",
 			fmt.Sprintf("Tell a role of %s in this pod, other than the reviewer, to push that work to legion/%s.", issue, issue),
 			"If no such role runs, start one with resume_agent first.",
 			noReaderCarryWork,
@@ -931,9 +932,9 @@ func noReaderDaily(issue, pod string) []string {
 // noReaderConfirm is when and how the controller confirms the release of issue's pod pod on a
 // person's word (confirm_pod_release), what ends that confirmation: a later start or turn of a
 // role of the issue (pods.ReleaseConfirmation.Holds), since that work can write to the disk, and
-// what a refusal POD_PAUSE_STOPPED says: a project's pause stopped a role in the pod after these
-// notices went out once for it (store's recordNoReader), so only the close of the pod uses a
-// confirmation now (store.ErrPodReleasePauseStopped).
+// what a refusal POD_PAUSE_STOPPED says: a recorded pause stop covers the pod while the workflow
+// or a retro keeps it live. A stop still owed by a machine does not trigger that refusal, but each
+// act's own fence still prevents using its confirmation (store.ErrPodReleasePauseStopped).
 func noReaderConfirm(issue, pod string) []string {
 	return []string{
 		fmt.Sprintf("Confirm only after a person answers `Done` on an ask that names pod %s.", pod),
@@ -944,7 +945,7 @@ func noReaderConfirm(issue, pod string) []string {
 		"`Can't`, or a request to keep the pod, is no confirmation.",
 		fmt.Sprintf("A later start or turn of a role of %s ends a confirmation.", issue),
 		"After that, confirm again only on a `Done` that covers the work written since.",
-		fmt.Sprintf("If confirm_pod_release refuses the pod with POD_PAUSE_STOPPED, a project's pause stopped a role in it: confirm again only once %s has left the workflow, for the close of the pod.", issue),
+		fmt.Sprintf("If confirm_pod_release refuses the pod with POD_PAUSE_STOPPED, a recorded pause stop covers it. Confirm again only once %s has left the workflow and no retro holds the pod, for its close.", issue),
 	}
 }
 

@@ -1202,7 +1202,7 @@ export function createLegionTool(deps: {
         "confirm_pod_release (issue, pod_uid, reason, confirmed_by, source) records a person's confirmation that the " +
         "workspace of the issue's exact pod may go. That confirmation lets the daemon delete a disk that no reader could read. " +
         "It does not let the idle release, an update round or a launch delete the disk of a pod in which a project's pause " +
-        "stopped a role: only the close of that pod, once its issue has left the workflow, uses a confirmation of it. " +
+        "stopped a role. Only its left-pod close can use a confirmation once neither the workflow nor a retro needs the pod. " +
         "Run it only on a person's Done in Dispatch, on an ask that names that exact pod uid. " +
         "Give that person as confirmed_by. Give the reference to that answer as source, such as dispatch://<KEY>/ask/<id>. " +
         "All five arguments are required. The tool refuses a missing or blank argument before it asks the daemon. " +
@@ -1211,14 +1211,16 @@ export function createLegionTool(deps: {
         "It refuses a pod unless the daemon keeps that pod because no reader can read it (POD_NOT_NO_READER). " +
         "It also refuses with POD_NOT_NO_READER while the decline keeps work that an earlier read of that pod found. " +
         "A role must push that work, and a later read must find it gone. " +
-        "It refuses a pod in which a project's pause stopped a role while its issue is still in the workflow (POD_PAUSE_STOPPED). " +
-        "Confirm such a pod only once its issue has left the workflow, for its close. " +
+        "It refuses a pod covered by a recorded pause stop while the workflow or a retro keeps the pod live (POD_PAUSE_STOPPED). " +
+        "A stop still owed by a machine does not trigger that refusal, but no idle release, update round or launch uses its confirmation. " +
+        "Confirm a covered pod for its left-pod close only after it has left the workflow and no retro holds it. " +
         "It refuses a request while a role of the issue is in a turn (POD_IN_TURN). Confirm once no role of the issue is in a turn. " +
         "It refuses a request that lacks a field the record needs (MISSING_FIELD). " +
         "It refuses an issue of another project (ISSUE_OF_ANOTHER_PROJECT) and a key that is no issue key (INVALID_ISSUE). " +
         "It refuses a request while the runtime cannot say which pod the issue has now (POD_UNREAD). Ask again later. " +
         "The answer is the issue's records: each read that found no reader, with its notices, and each confirmation. " +
-        "The same request again, before a later start or turn of a role of the issue, answers the same record. " +
+        "The same request for the same pod and fence answers the same record only if the refusal checks still pass. " +
+        "A pause stop recorded since the first request can refuse a repeat with POD_PAUSE_STOPPED and leave the original record unchanged. " +
         "A later start or turn of a role of the issue ends the confirmation. " +
         "After that, confirm again only on a person's Done that covers the work written since. " +
         "The operation stops no role and ends no turn. " +

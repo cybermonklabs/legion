@@ -2781,9 +2781,11 @@ export const LegionPodUpdateResponse = z.object({
  * because no path can read it (`POD_NOT_NO_READER`): a read that found work, or an ordinary failed
  * read, keeps its pod whatever a person says, and so does work that an earlier read of the same pod
  * found, until a role pushes it; a pod in which a project's pause stopped a role, whose recorded
- * stop covers it, while its issue is still in the workflow (`POD_PAUSE_STOPPED`, the
- * pause-stopped-pod-confirmation entry): no act but the close of that pod uses a confirmation of
- * it; and a request while a role of the issue is in a turn, whose work can write to the disk
+ * stop covers it, while the workflow or a retro keeps the pod live (`POD_PAUSE_STOPPED`, the
+ * pause-stopped-pod-confirmation entry). A stop still owed by a machine does not trigger this
+ * refusal, but no idle release, update round or launch uses its confirmation. Its left-pod close
+ * can use one once neither the workflow nor a retro needs the pod. The daemon also refuses a
+ * request while a role of the issue is in a turn, whose work can write to the disk
  * (`POD_IN_TURN`). Each refusal records nothing. A daemon before the entry answers the route 404
  * `no route`. The confirmation stops no role and ends no turn. */
 export const LegionPodReleaseConfirmationRequest = z.strictObject({
@@ -2797,8 +2799,9 @@ export const LegionPodReleaseConfirmationRequest = z.strictObject({
 
 /** `api.PodReleaseRecordsView`, what the controller's confirmation answers: the issue's records of
  * its pods that no path could read, the confirmation among them (`legionPodReleaseRecords`). The
- * same request for the same pod and fence answers the record on file, its first person and moment
- * kept. The `legion` tool's confirm_pod_release hands the answer to its agent whole, which is no
+ * same request for the same pod and fence answers the record on file only if the refusal checks
+ * still pass. A newly recorded pause stop can refuse a repeat without changing the original
+ * record. The `legion` tool's confirm_pod_release hands the answer to its agent whole, which is no
  * read, so the reader takes every field as optional (`LEGION_ANSWER_READS`). */
 export const LegionPodReleaseRecordsResponse = legionPodReleaseRecords;
 

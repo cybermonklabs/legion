@@ -30,11 +30,14 @@ body: |-
     supervised claim's machine still owes it, retired claims included, holds the pod as the pause's
     hold does, so no update round reads or replaces it. The daemon logs each such stop once.
     A person's confirmation that the workspace of a pod no path can read may go does not let the
-    idle release, an update round or a launch take a pod a pause stop covers; only the close of
-    the pod, once its issue has left the workflow, uses it. Both confirmation routes refuse such a
-    pod while its issue is still in the workflow, with 409 `POD_PAUSE_STOPPED` (daemon API contract
-    entry `20261211012043`, `pause-stopped-pod-confirmation`). The workspace-no-reader notices of a
-    pod a stop covers when they go out say so and ask no person while the issue is in the workflow,
+    idle release, an update round or a launch take a pod a pause stop covers. Only its left-pod
+    close uses one once neither the workflow nor a retro needs the pod. Both confirmation routes
+    refuse a pod covered by a recorded pause stop while the workflow or a retro keeps it live,
+    with 409 `POD_PAUSE_STOPPED` (daemon API contract entry `20261211012043`,
+    `pause-stopped-pod-confirmation`). A stop still owed by a machine does not trigger that
+    refusal; the acts' own fences still require a clean read of every head. A recorded pause stop
+    can refuse a repeated request without changing its original confirmation. The workspace-no-reader
+    notices ask no person while the workflow or a retro needs the pod,
     and a launch's keep over a read of every head that found no reader records the pod's no-reader
     decline, which no timer reads again. An idle release that a confirmation lets go on, over a pod
     no stop covers, records
