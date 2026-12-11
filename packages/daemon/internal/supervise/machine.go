@@ -1953,14 +1953,15 @@ var ErrEvicted = errors.New("the retired claim machine was evicted")
 
 // Machine is one claim's decision owner.
 type Machine struct {
-	mu             sync.Mutex
-	ctx            context.Context
-	deps           Deps
-	log            *slog.Logger
-	claim          Claim
-	onDurableState func(Claim, ClaimState)
-	evicted        atomic.Bool
-	onQuiescent    func(*Machine)
+	mu              sync.Mutex
+	ctx             context.Context
+	deps            Deps
+	log             *slog.Logger
+	claim           Claim
+	onDurableState  func(Claim, ClaimState)
+	evicted         atomic.Bool
+	evictionWaiting atomic.Bool
+	onQuiescent     func(*Machine)
 
 	// keptPlace is the position a controller's or operator's suspension or stop kept for this
 	// claim's waiting launch (keepWakePlace), which its next launch takes back (placeFor). The
@@ -3949,6 +3950,9 @@ func (m *Machine) OnQuiescent(callback func(*Machine)) {
 // Evict refuses while the machine is live, deciding, or still owes a durable write.
 func (m *Machine) Evict() bool {
 	if !m.mu.TryLock() {
+		if m.Published().State == StateRetired && m.evictionWaiting.CompareAndSwap(false, true) {
+			go m.retryEvictionAfterUnlock()
+		}
 		return false
 	}
 	defer m.mu.Unlock()
@@ -3960,6 +3964,17 @@ func (m *Machine) Evict() bool {
 	}
 	m.evicted.Store(true)
 	return true
+}
+
+// A read-only lock holder does not run unlock, so retry once that holder exits.
+func (m *Machine) retryEvictionAfterUnlock() {
+	m.mu.Lock()
+	callback := m.quiescentLocked()
+	m.evictionWaiting.Store(false)
+	m.mu.Unlock()
+	if callback != nil {
+		callback(m)
+	}
 }
 
 // OnDurableState installs the daemon callback for the durable transitions it acts on: ready,

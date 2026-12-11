@@ -91,3 +91,82 @@ func TestMachineOfReturnsRetiredWithoutRememberingIt(t *testing.T) {
 		t.Errorf("missing claim: found=%t err=%v", found, err)
 	}
 }
+
+func TestConcurrentCreateAndLookupShareOnePinnedRetiredMachine(t *testing.T) {
+	db := newObservedRig(t)
+	r := newIssueRig(t)
+	r.sup.store, r.sup.deps.Store = db.claims, db.claims
+	ctx := context.Background()
+	token, err := claim.NewToken(r.project, "LEGION-883", claim.RoleTester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := supervise.Claim{Token: token, Project: r.project, Tree: "LEGION-883", Issue: "LEGION-883", Role: claim.RoleTester,
+		State: supervise.StateRetired, Session: "kept", SessionFile: "/sessions/kept.jsonl", Failure: "kept failure", FailureCause: supervise.CauseDied}
+	if err := db.claims.PutClaim(ctx, stored); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		machine *supervise.Machine
+		release func()
+		err     error
+		found   bool
+		create  bool
+	}
+	const workers = 20
+	start := make(chan struct{})
+	results := make(chan result, workers)
+	for i := range workers {
+		go func(create bool) {
+			<-start
+			if create {
+				m, release, created, err := r.sup.Create(ctx, supervise.Claim{Token: token, Project: r.project, Tree: stored.Tree,
+					Issue: stored.Issue, Role: stored.Role, State: supervise.StateQueued}, "")
+				results <- result{m, release, err, !created, true}
+				return
+			}
+			m, release, found, err := r.sup.MachineOf(ctx, token)
+			results <- result{m, release, err, found, false}
+		}(i%2 == 0)
+	}
+	close(start)
+	var machine *supervise.Machine
+	var releases []func()
+	var heldCreate func()
+	for range workers {
+		got := <-results
+		if got.release != nil {
+			if got.create && heldCreate == nil {
+				heldCreate = got.release
+			} else {
+				releases = append(releases, got.release)
+			}
+			defer got.release()
+		}
+		if got.err != nil || !got.found || got.machine == nil || got.release == nil {
+			t.Errorf("concurrent lookup returned machine=%v found=%t err=%v", got.machine, got.found, got.err)
+			continue
+		}
+		if machine == nil {
+			machine = got.machine
+		} else if machine != got.machine {
+			t.Errorf("concurrent lookups returned distinct machines: %p and %p", machine, got.machine)
+		}
+	}
+	if machine == nil || heldCreate == nil || len(releases) != workers-1 {
+		t.Fatal("not every lookup acquired a machine and a pin")
+	}
+	for _, release := range releases {
+		release()
+	}
+	if got := r.sup.count(); got != 1 {
+		t.Errorf("the last pin held %d machines, want one", got)
+	}
+	if got := machine.Claim(); got.Session != stored.Session || got.SessionFile != stored.SessionFile || got.Failure != stored.Failure {
+		t.Errorf("the stored session or failure changed: %+v", got)
+	}
+	heldCreate()
+	if got := r.sup.count(); got != 0 {
+		t.Errorf("the released retired claim retained %d machines", got)
+	}
+}

@@ -76,3 +76,27 @@ func TestAnEvictedMachineDecidesNothing(t *testing.T) {
 		}
 	})
 }
+
+func TestRetiredEvictionRetriesAfterAReadReleasesTheLock(t *testing.T) {
+	h := newHarness(t)
+	h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
+	h.m.Wait()
+	retry := make(chan struct{}, 1)
+	h.m.OnQuiescent(func(m *Machine) {
+		if m.Evict() {
+			retry <- struct{}{}
+		}
+	})
+	// Claim and other read-only operations hold this lock without calling unlock.
+	h.m.mu.Lock()
+	evicted := h.m.Evict()
+	h.m.mu.Unlock()
+	if evicted {
+		t.Fatal("eviction succeeded while a reader held the lock")
+	}
+	select {
+	case <-retry:
+	case <-time.After(time.Second):
+		t.Fatal("eviction was not retried after the reader released the lock")
+	}
+}
