@@ -32,25 +32,6 @@ func openingText(doc *crdt.Doc, prefix string) *crdt.YXmlText {
 	return nil
 }
 
-// openingTextInTransaction is openingText inside a transaction, which holds the document's
-// write lock: every read it makes takes none of its own (crdt.Transaction).
-func openingTextInTransaction(txn *crdt.Transaction, prefix string) *crdt.YXmlText {
-	for _, child := range txn.GetXmlFragment(fragmentName).Children() {
-		element, ok := child.(*crdt.YXmlElement)
-		if !ok || element.NodeName != "paragraph" {
-			continue
-		}
-		children := element.Children()
-		if len(children) == 0 {
-			continue
-		}
-		if text, ok := children[0].(*crdt.YXmlText); ok && strings.HasPrefix(pmdoc.TextInTransaction(text), prefix) {
-			return text
-		}
-	}
-	return nil
-}
-
 // A write whose change panics in ygo's phase 2 - here a text observer the test installs on the
 // fork, which panics as the transaction fires its observers, after the transaction's items are
 // integrated and before its update is handed on - leaves the fork holding a change no update

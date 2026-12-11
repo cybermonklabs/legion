@@ -468,16 +468,9 @@ func TestADecodableStatePastTheClockThresholdIsNotCopied(t *testing.T) {
 // the document's clocks advance by that much and its rendering is what it was.
 func editCostAdvanceClocks(t *testing.T, service *Service, artifactID string, length int) {
 	t.Helper()
-	if err := joinedWrite(service, func(ctx context.Context) error {
-		return service.applyLive(ctx, artifactID, editCostBrowser, func(txn *crdt.Transaction, _ pmdoc.ValidDocument) error {
-			text := openingTextInTransaction(txn, "Paragraph 0 holds")
-			if text == nil {
-				return fmt.Errorf("the document holds no first paragraph")
-			}
-			text.Insert(txn, 0, strings.Repeat("x", length), nil)
-			text.Delete(txn, 0, length)
-			return nil
-		})
+	if err := editCostBrowserWrite(service, artifactID, "Paragraph 0 holds", func(txn *crdt.Transaction, text *crdt.YXmlText) {
+		text.Insert(txn, 0, strings.Repeat("x", length), nil)
+		text.Delete(txn, 0, length)
 	}); err != nil {
 		t.Fatalf("advance the document's clocks: %v", err)
 	}
@@ -488,17 +481,10 @@ func editCostAdvanceClocks(t *testing.T, service *Service, artifactID string, le
 // document of a million items costs the memory a million items cost.
 func editCostUndecodableState(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
-	if err := joinedWrite(service, func(ctx context.Context) error {
-		return service.applyLive(ctx, artifactID, editCostBrowser, func(txn *crdt.Transaction, _ pmdoc.ValidDocument) error {
-			text := openingTextInTransaction(txn, "Alpha paragraph")
-			if text == nil {
-				return fmt.Errorf("the document holds no first paragraph")
-			}
-			for range maxUpdateItems + 16 {
-				text.Insert(txn, 0, "x", nil)
-			}
-			return nil
-		})
+	if err := editCostBrowserWrite(service, artifactID, "Alpha paragraph", func(txn *crdt.Transaction, text *crdt.YXmlText) {
+		for range maxUpdateItems + 16 {
+			text.Insert(txn, 0, "x", nil)
+		}
 	}); err != nil && !IsTooLarge(err) {
 		t.Fatalf("write a state past the cap: %v", err)
 	}
@@ -509,6 +495,60 @@ func editCostUndecodableState(t *testing.T, service *Service, artifactID string)
 	if err := crdt.ApplyUpdateV1(newDocumentCopy(), crdt.EncodeStateAsUpdateV1(live, nil), nil); err == nil {
 		t.Fatal("the document's state decodes into one update, so the row's fixture never reached the cap")
 	}
+}
+
+// editCostBrowserWrite has editCostBrowser make one live write to artifactID in its own joined
+// transaction: change is handed the text that opens the first top-level paragraph starting with
+// prefix, and the transaction to change it in. The Job copies this file onto the base tree, whose
+// applyLive hands its callback a document handle and a transact function, where this tree's hands
+// the speculation's transaction, whose document lock the speculation already holds; the write is
+// made through whichever of the two the tree's applyLive takes, so the file compiles and runs in
+// both trees.
+func editCostBrowserWrite(service *Service, artifactID, prefix string, change func(*crdt.Transaction, *crdt.YXmlText)) error {
+	write := func(txn *crdt.Transaction) error {
+		text := openingTextInTransaction(txn, prefix)
+		if text == nil {
+			return fmt.Errorf("no paragraph of the document opens with %q", prefix)
+		}
+		change(txn, text)
+		return nil
+	}
+	return joinedWrite(service, func(ctx context.Context) error {
+		switch apply := any(service.applyLive).(type) {
+		case func(context.Context, string, model.Actor, func(*crdt.Transaction, pmdoc.ValidDocument) error) error:
+			return apply(ctx, artifactID, editCostBrowser, func(txn *crdt.Transaction, _ pmdoc.ValidDocument) error {
+				return write(txn)
+			})
+		case func(context.Context, string, model.Actor, func(*crdt.Doc, pmdoc.ValidDocument, func(func(*crdt.Transaction))) error) error:
+			return apply(ctx, artifactID, editCostBrowser, func(_ *crdt.Doc, _ pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+				var err error
+				transact(func(txn *crdt.Transaction) { err = write(txn) })
+				return err
+			})
+		default:
+			return fmt.Errorf("applyLive is a %T, which editCostBrowserWrite does not know", apply)
+		}
+	})
+}
+
+// openingTextInTransaction is the Yjs text that opens the first top-level paragraph whose text
+// starts with prefix, read inside txn, which holds the document's write lock: every read it makes
+// takes none of its own (crdt.Transaction). It is nil when no paragraph opens so.
+func openingTextInTransaction(txn *crdt.Transaction, prefix string) *crdt.YXmlText {
+	for _, child := range txn.GetXmlFragment(fragmentName).Children() {
+		element, ok := child.(*crdt.YXmlElement)
+		if !ok || element.NodeName != "paragraph" {
+			continue
+		}
+		children := element.Children()
+		if len(children) == 0 {
+			continue
+		}
+		if text, ok := children[0].(*crdt.YXmlText); ok && strings.HasPrefix(pmdoc.TextInTransaction(text), prefix) {
+			return text
+		}
+	}
+	return nil
 }
 
 // What one unselected match of a repeated phrase costs an edit: the same edit beside 10
