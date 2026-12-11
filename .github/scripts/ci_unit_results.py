@@ -2,11 +2,11 @@
 """Evaluate selected CI work from the selector's plan and Bazel's own evidence.
 
 No selector, pass cache or check-run API lives here. plan and evaluate judge one selector unit's
-planned legs, and a named proof of PROOFS judges its required cases after that unit's evaluation;
-.github/actions/ci-unit-result runs both as steps of a workflow job. record-openapi runs the
-OpenAPI command and writes its receipt, and openapi judges the receipts. plan exits non-zero only
-for a refused plan, and evaluate and openapi exit 0 only for proven. For each result's meaning,
-see .github/ci-notes/ci.md, "The stable proof names and what each one covers".
+planned legs, and declared proofs judge their required cases after that unit's evaluation;
+.github/actions/ci-unit-result runs both as steps of a workflow job. record-openapi
+runs the OpenAPI command and writes its receipt, and openapi judges the receipts. plan exits
+non-zero only for a refused plan, and evaluate and openapi exit 0 only for proven. For each
+result's meaning, see .github/ci-notes/ci.md, "The stable proof names and what each one covers".
 """
 
 import argparse
@@ -16,7 +16,7 @@ from pathlib import Path, PurePosixPath
 import subprocess
 import sys
 import time
-from typing import Callable, NamedTuple
+from typing import NamedTuple
 from urllib.parse import unquote, urlparse
 import xml.etree.ElementTree as ET
 
@@ -25,112 +25,25 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bazel"))
 from bazel_patterns import Graph  # noqa: E402
 
 
-GCP = "//packages/envoy/infra/gcp:gcp_test"
-PROVIDER = "//packages/envoy/infra/provider:provider_test"
-# These are assertion-bearing tests, not a substitute selector. Both targets must
-# already be in the existing selector's plan. Exact subtests prevent a parent-only
-# result from standing in for the two credential forms or the other-secret mounts.
-# Each name is spelt as rules_go's test.xml spells it, where Go writes a subtest
-# name's spaces as underscores.
-COMPONENT_CASES = {
-    GCP: (
-        "TestConstructTakesAzureInputsFromAnotherResource",
-        "TestConstructTakesAzureInputsFromAnotherResource/key",
-        "TestConstructTakesAzureInputsFromAnotherResource/federation",
-        "TestDispatchPodWithAzureKeyMatchesGolden",
-        "TestDispatchGrantsTheAzureKeyAccessorOnlyWithTheKeyForm",
-        "TestDispatchRegistersTheAzureKeySecretProviderClassOnlyWithTheKeyForm",
-        "TestDispatchPodWithAzureFederationMatchesGolden",
-        "TestDispatchProjectsTheTokenForTheGivenAudience",
-        "TestDispatchPodMatchesGolden",
-        "TestDispatchRegistersNoAzureResourceUnset",
-        "TestDispatchPodWithAzureAnswererMatchesGolden",
-        "TestConstructTakesAnswererInputsFromAnotherResource",
-        "TestConstructTakesAnswererInputsFromAnotherResource/azure_chat",
-        "TestConstructTakesAnswererInputsFromAnotherResource/chat_endpoint",
-        "TestConstructAcceptsUnknownAzureInputsUnderPreview",
-        "TestConstructAcceptsUnknownAzureInputsUnderPreview/key",
-        "TestConstructAcceptsUnknownAzureInputsUnderPreview/federation",
-        "TestDispatchAzureLeavesTheOtherWorkloadsUnchanged",
-        "TestDispatchAzureLeavesTheOtherWorkloadsUnchanged/key",
-        "TestDispatchAzureLeavesTheOtherWorkloadsUnchanged/federation",
-        "TestDispatchResolverRefusesInvalidInputs",
-        "TestDispatchResolverRefusesInvalidInputs/an_Azure_endpoint_without_its_quota",
-        "TestDispatchResolverRefusesInvalidInputs/a_zero_Azure_quota",
-        "TestDispatchResolverRefusesInvalidInputs/a_negative_Azure_quota",
-        "TestDispatchResolverRefusesInvalidInputs/an_Azure_deployment_without_the_endpoint",
-        "TestDispatchResolverRefusesInvalidInputs/an_Azure_quota_without_the_endpoint",
-        "TestDispatchResolverRefusesInvalidInputs/an_Azure_key_without_the_endpoint",
-        "TestDispatchResolverRefusesInvalidInputs/an_Azure_tenant_without_either_endpoint",
-        "TestDispatchResolverRefusesInvalidInputs/an_Azure_client_without_either_endpoint",
-        "TestDispatchResolverRefusesInvalidInputs/an_Azure_audience_without_either_endpoint",
-        "TestDispatchResolverRefusesInvalidInputs/both_Azure_credential_forms",
-        "TestDispatchResolverRefusesInvalidInputs/an_Azure_endpoint_without_a_credential",
-        "TestDispatchResolverRefusesInvalidInputs/an_Azure_tenant_without_its_client",
-        "TestDispatchResolverRefusesInvalidInputs/an_Azure_client_without_its_tenant",
-        "TestDispatchResolverRefusesInvalidInputs/an_Azure_audience_with_the_key_form",
-        "TestDispatchResolverRefusesInvalidInputs/an_empty_Azure_audience",
-        "TestDispatchRefusesAnAzureMisconfigurationBeforeRegistering",
-        "TestConstructRefusesAnAzureMisconfigurationBeforeRegistering",
-        "TestConstructRefusesASeedInAnAzureInput",
-        "TestConstructRefusesASeedInAnAzureInput/a_seed_inside_the_Azure_endpoint",
-        "TestConstructRefusesASeedInAnAzureInput/a_seed_as_the_Azure_deployment",
-        "TestConstructRefusesASeedInAnAzureInput/a_seed_inside_the_Azure_key_secret_id",
-        "TestConstructRefusesASeedInAnAzureInput/a_seed_as_the_Azure_tenant",
-        "TestConstructRefusesASeedInAnAzureInput/a_seed_as_the_Azure_client",
-        "TestDispatchRefusesAnNKeySeedInAPlainInput",
-        "TestDispatchRefusesAnNKeySeedInAPlainInput/a_seed_in_the_Azure_federation_audience",
-        "TestConstructRefusesAFractionalDispatchInteger",
-        "TestConstructRefusesAFractionalDispatchInteger/azureEmbedTokensPerMinute_2.5_must_be_a_whole_number",
-        "TestConstructRefusesAFractionalDispatchInteger/azureEmbedTokensPerMinute_-0.5_must_be_a_whole_number",
-        "TestConstructRefusesAFractionalDispatchInteger/azureEmbedTokensPerMinute_1e+19_is_outside_the_64-bit_integer_range",
-        "TestConstructRefusesAFractionalDispatchInteger/azureEmbedTokensPerMinute_+Inf_is_outside_the_64-bit_integer_range",
-        "TestConstructRefusesAFractionalDispatchInteger/azureEmbedTokensPerMinute_must_be_a_whole_number_within_the_64-bit_integer_range_(not_echoed,_as_it_is_secret)",
-        "TestDispatchClusterOnlyRefusesEveryDispatchInput",
-        "TestDispatchClusterOnlyRefusesEveryDispatchInput/azureEmbedEndpoint",
-        "TestDispatchClusterOnlyRefusesEveryDispatchInput/azureEmbedDeployment",
-        "TestDispatchClusterOnlyRefusesEveryDispatchInput/azureEmbedTokensPerMinute",
-        "TestDispatchClusterOnlyRefusesEveryDispatchInput/azureEmbedKeySecret",
-        "TestDispatchClusterOnlyRefusesEveryDispatchInput/azureTenantId",
-        "TestDispatchClusterOnlyRefusesEveryDispatchInput/azureClientId",
-        "TestDispatchClusterOnlyRefusesEveryDispatchInput/azureFederationAudience",
-        "TestDispatchEveryInputIsLiveOrRefusedUnderClusterOnly",
-        "TestDispatchWithNatsAudienceRefusesAnExistingClusterByWhatItStillNeeds",
-        "TestDispatchWithNatsAudienceRefusesAnExistingClusterByWhatItStillNeeds/the_Secret_Manager_add-on_off_and_the_keyless_Azure_sign-in",
-        "TestDispatchWithNatsAudienceRefusesAnExistingClusterByWhatItStillNeeds/the_Secret_Manager_add-on_off_and_azureEmbedKeySecret",
-        "TestDispatchWithNatsAudienceRefusesAnExistingClusterByWhatItStillNeeds/the_Secret_Manager_add-on_off,_azureEmbedKeySecret_and_chatTokenSecret",
-        "TestSeedMountPermissions",
-        "TestSeedMountPermissions/unrelated/gcp:Dispatch's_other_secrets,_seeded",
-        "TestSeedMountPermissions/unrelated/gcp:Dispatch's_other_secrets,_token",
-        "TestProductionRender",
-        "TestProductionRenderSeesAOneInputChange",
-        "TestProductionRenderHarnessMatchesPulumitest",
-    ),
-    PROVIDER: (
-        "TestConstructRefusesAFractionInEveryIntegerInput",
-        "TestConstructRefusesAFractionInEveryIntegerInput/envoy-infra:gcp:Dispatch/azureEmbedTokensPerMinute",
-        "TestConstructRefusesAFractionInEveryIntegerInput/envoy-infra:gcp:Dispatch/azureEmbedTokensPerMinute/a_seed_as_the_name",
-        "TestSchemaServesTheDispatchComponentWithItsSecrets",
-    ),
-}
-# Where a refusal of a listed case says the list lives, so that a renamed test finds its entry.
-CASE_LIST = "COMPONENT_CASES in .github/scripts/ci_unit_results.py"
-ADMIT = "//packages/daemon/internal/admit:admit_test"
-# The fixed-trace comparison of the simulator's admission rule with the daemon's own admission
-# pass. Its daemon half runs on the test Postgres: migratedPool
-# (packages/daemon/internal/admit/helpers_test.go) fails the test where FIXED_TRACE_ENV is unset.
-FIXED_TRACE_CASES = {ADMIT: ("TestTheSimulatorStartsAndReleasesAsTheDaemonOnAFixedTrace",)}
-FIXED_TRACE_LIST = "FIXED_TRACE_CASES in .github/scripts/ci_unit_results.py"
-FIXED_TRACE_ENV = "LEGION_TEST_PG_DSN"
-# Each named proof's check name and the declared unit whose legs it judges. A generic --unit
-# caller/unit is named `<caller> / unit <caller>/<unit>`, and the OpenAPI proof has no unit.
-COMPONENT = "component-inputs"
-COMPONENT_NAME = "envoy-infra-build / unit envoy-infra-build/component-inputs"
-COMPONENT_UNIT = "envoy-infra-build/envoy-infra-build"
-FIXED_TRACE = "admit-fixed-trace"
-FIXED_TRACE_NAME = "daemon-go / unit daemon-go/admit-fixed-trace"
-FIXED_TRACE_UNIT = "daemon-go/legs"
+PROOFS_FILE = Path(__file__).resolve().parents[2] / ".github" / "ci" / "stable-proofs.json"
 OPENAPI_NAME = "envoy-go-build / unit envoy-go-build/openapi"
+
+
+class Proof(NamedTuple):
+    source: str
+    name: str
+    unit: str
+    targets: dict[str, list[str]]
+    refuse_name_filters: bool
+    refuse_test_env: list[str]
+    require_test_env: list[str]
+    refuse_reused: bool
+
+
+class ExpectedProvenance(NamedTuple):
+    head: str
+    run_id: str
+    run_attempt: str
 
 
 class Refused(Exception):
@@ -172,6 +85,86 @@ def labels(values, source):
     if len(values) != len(set(values)) or any(not v.startswith("//") or ":" not in v for v in values):
         raise Refused(f"{source}: expected unique, explicit main-repository target labels")
     return set(values)
+
+
+def valid_unit(unit):
+    return (isinstance(unit, str) and unit.count("/") == 1 and "[" not in unit
+            and all(unit.split("/")))
+
+
+def load_proofs(path):
+    """Read the declarations file, validate it and return its proofs.
+
+    Each Go case is spelt as rules_go's test.xml spells it, where a subtest name's spaces
+    become underscores."""
+    def unique_object(pairs):
+        value = {}
+        for key, item in pairs:
+            if key in value:
+                raise Refused(f"repeated key {key!r}")
+            value[key] = item
+        return value
+
+    try:
+        document = json.loads(Path(path).read_text(), object_pairs_hook=unique_object)
+    except (Refused, OSError, ValueError) as error:
+        raise Refused(f"{path}: cannot read declarations: {error}") from error
+    if not isinstance(document, dict):
+        raise Refused(f"{path}: declarations must be an object")
+    if type(document.get("schema")) is not int or document["schema"] != 1:
+        raise Refused(f"{path}: declarations schema must be 1")
+    unknown = set(document) - {"schema", "proofs"}
+    if unknown:
+        raise Refused(f"{path}: unknown top-level keys: " + ", ".join(sorted(unknown)))
+    proofs = document.get("proofs")
+    if not isinstance(proofs, dict) or not proofs:
+        raise Refused(f"{path}: proofs must be a nonempty object")
+    for proof_id, proof in proofs.items():
+        source = f"{path}: proof {proof_id!r}"
+        if not isinstance(proof, dict):
+            raise Refused(f"{source}: declaration must be an object")
+        unknown = set(proof) - {"name", "unit", "targets", "refuse_name_filters", "refuse_test_env",
+                                "require_test_env", "refuse_reused"}
+        if unknown:
+            raise Refused(f"{source}: unknown keys: " + ", ".join(sorted(unknown)))
+        missing = {"name", "unit", "targets"} - set(proof)
+        if missing:
+            raise Refused(f"{source}: missing required keys: " + ", ".join(sorted(missing)))
+        if not isinstance(proof["name"], str) or not proof["name"]:
+            raise Refused(f"{source}: name must be a nonempty string")
+        unit = proof["unit"]
+        if not valid_unit(unit):
+            raise Refused(f"{source}: unit must be caller/unit without [legs]")
+        targets = proof["targets"]
+        if not isinstance(targets, dict) or not targets:
+            raise Refused(f"{source}: targets must be a nonempty object")
+        labels(targets, f"{source}: targets")
+        for label, cases in targets.items():
+            if (not isinstance(cases, list) or not cases
+                    or any(not isinstance(case, str) or not case for case in cases)):
+                raise Refused(f"{source}: {label}: cases must be a nonempty list of nonempty strings")
+            if len(cases) != len(set(cases)):
+                raise Refused(f"{source}: {label}: cases must not repeat")
+        name_filters = proof.get("refuse_name_filters", False)
+        if not isinstance(name_filters, bool):
+            raise Refused(f"{source}: refuse_name_filters must be a boolean")
+        variables = proof.get("refuse_test_env", [])
+        if (not isinstance(variables, list)
+                or any(not isinstance(variable, str) or not variable for variable in variables)):
+            raise Refused(f"{source}: refuse_test_env must be a list of nonempty strings")
+        required = proof.get("require_test_env", [])
+        if (not isinstance(required, list)
+                or any(not isinstance(variable, str) or not variable or "=" in variable for variable in required)):
+            raise Refused(f"{source}: require_test_env must be a list of nonempty variable names")
+        if set(variables) & set(required):
+            raise Refused(f"{source}: a variable cannot be both refused and required: "
+                          + ", ".join(sorted(set(variables) & set(required))))
+        reused = proof.get("refuse_reused", False)
+        if not isinstance(reused, bool):
+            raise Refused(f"{source}: refuse_reused must be a boolean")
+        proofs[proof_id] = Proof(f"{path} proof {proof_id!r}", proof["name"], unit,
+                                 targets, name_filters, variables, required, reused)
+    return proofs
 
 
 def selected_plan(unit, changes, reached):
@@ -244,24 +237,13 @@ def sets_env(value, variable):
     return value == variable or (value.startswith(variable + "=") and value != variable + "=")
 
 
-def canonical_options(events, subject):
-    """Each option of the leg's one canonical Bazel command line, as (name, value): the command line
-    with the rc files' options and each --config expanded."""
-    canonical = [e["structuredCommandLine"] for e in events
-                 if e.get("structuredCommandLine", {}).get("commandLineLabel") == "canonical"]
-    if len(canonical) != 1:
-        raise Refused(f"{subject} evidence has no unique canonical Bazel command line")
-    return [(option.get("optionName"), option.get("optionValue", "")) for section in canonical[0].get("sections", [])
-            for option in section.get("optionList", {}).get("option", [])]
-
-
 def client_env(events):
-    """The environment the Bazel client ran in: the leg's unstructuredCommandLine event, the
+    """The environment the Bazel client ran in. The BEP's unstructuredCommandLine event, the
     command line the client handed its server, holds one --client_env=NAME=VALUE for each of its
-    variables. The structured command lines leave those out."""
+    variables; the structured command lines leave those out."""
     given = [e["unstructuredCommandLine"] for e in events if "unstructuredCommandLine" in e]
     if len(given) != 1:
-        raise Refused("fixed-trace evidence has no unique unstructured Bazel command line")
+        raise Refused("proof evidence has no unique unstructured Bazel command line")
     env = {}
     for argument in given[0].get("args", []):
         if argument.startswith("--client_env="):
@@ -270,63 +252,138 @@ def client_env(events):
     return env
 
 
-def fixed_trace_command(events, run):
-    """Judge one leg's Bazel invocation for the fixed-trace proof. It ran in this run and attempt,
-    whose ids GitHub sets in every step's environment, so a leg artifact an earlier attempt left
-    proves nothing now. Its tests got FIXED_TRACE_ENV: the last --test_env of the variable gives it
-    a value, or names it alone and the client held a nonempty value, which Bazel then passes on."""
-    env = client_env(events)
-    ran = (env.get("GITHUB_RUN_ID", ""), env.get("GITHUB_RUN_ATTEMPT", ""))
-    if not all(run) or ran != tuple(run):
-        raise Refused(f"the leg's Bazel invocation ran in run {ran[0] or 'unknown'} attempt {ran[1] or 'unknown'}, "
-                      f"not in this run {run[0] or 'unknown'} attempt {run[1] or 'unknown'}")
-    given = [value for name, value in canonical_options(events, "fixed-trace")
-             if name == "test_env" and value.partition("=")[0] == FIXED_TRACE_ENV]
-    if not given or not sets_env(given[-1], FIXED_TRACE_ENV) or (given[-1] == FIXED_TRACE_ENV and not env.get(FIXED_TRACE_ENV)):
-        raise Refused(f"the leg's Bazel invocation gave its tests no {FIXED_TRACE_ENV}, the test Postgres")
-
-
-def reject_component_filter(events):
-    for name, value in canonical_options(events, "component"):
+def check_command_line(events, proof):
+    """Judge one leg's canonical Bazel command line, the one with the rc files' options and each
+    --config expanded, against the proof's declared command-line policy."""
+    if not proof.refuse_name_filters and not proof.refuse_test_env and not proof.require_test_env:
+        return
+    canonical = [e["structuredCommandLine"] for e in events
+                 if e.get("structuredCommandLine", {}).get("commandLineLabel") == "canonical"]
+    if len(canonical) != 1:
+        raise Refused("proof evidence has no unique canonical Bazel command line")
+    options = [option for section in canonical[0].get("sections", [])
+               for option in section.get("optionList", {}).get("option", [])]
+    last = {}
+    for option in options:
+        name, value = option.get("optionName"), option.get("optionValue", "")
         # Go's flag package reads a flag after one dash or two. rules_go's wrapper turns
         # TESTBRIDGE_TEST_ONLY into -test.run, which is how --test_filter reaches the test.
-        if ((name == "test_filter" and value)
+        if proof.refuse_name_filters and (
+                (name == "test_filter" and value)
                 or (name == "test_arg" and value.lstrip("-").startswith(("test.run", "test.skip")))
                 or (name == "test_env" and sets_env(value, "TESTBRIDGE_TEST_ONLY"))):
-            raise Refused("component evidence uses a test-name filter instead of the complete assertions")
-        if name == "test_env" and sets_env(value, "PRODUCTION_RENDER_OUT"):
-            raise Refused("PRODUCTION_RENDER_OUT disables golden comparison")
+            raise Refused("proof evidence uses a test-name filter instead of the complete assertions")
+        for variable in proof.refuse_test_env:
+            if name == "test_env" and sets_env(value, variable):
+                raise Refused(f"proof evidence sets refused --test_env {variable}")
+        if name == "test_env":
+            last[value.partition("=")[0]] = value
+    # Bazel passes a test the value of the last --test_env of a variable. One that names the
+    # variable alone passes the client's own value, which an unset or empty variable leaves empty.
+    env = client_env(events) if proof.require_test_env else {}
+    for variable in proof.require_test_env:
+        value = last.get(variable)
+        if value is None:
+            raise Refused(f"proof evidence sets no required --test_env {variable}")
+        if value == variable and not env.get(variable):
+            raise Refused(f"proof evidence passes required --test_env {variable} by name, "
+                          f"and the Bazel client's environment holds no nonempty {variable}")
+        if not sets_env(value, variable):
+            raise Refused(f"proof evidence's last --test_env {variable} sets it empty")
 
 
-def xml_cases(folder, result, subject):
-    outputs = [o for o in result.get("testActionOutput", []) if o.get("name") == "test.xml"]
+def report_path(folder, result, name, kind, report):
+    outputs = [o for o in result.get("testActionOutput", []) if o.get("name") == name]
     if len(outputs) != 1:
-        raise Refused(f"{subject} result has no unique test.xml output")
+        raise Refused(f"{kind} result has no unique {name} output")
     uri = urlparse(outputs[0]["uri"])
     if uri.scheme != "file" or "/testlogs/" not in uri.path:
-        raise Refused(f"{subject} test.xml has no local testlogs path")
+        raise Refused(f"{kind} {report} has no local testlogs path")
     relative = PurePosixPath(unquote(uri.path.split("/testlogs/", 1)[1]))
     if relative.is_absolute() or ".." in relative.parts:
-        raise Refused(f"{subject} test.xml escapes its artifact")
-    root = ET.parse(Path(folder) / "testlogs" / relative).getroot()
+        raise Refused(f"{kind} {report} escapes its artifact")
+    return Path(folder) / "testlogs" / relative
+
+
+def xml_cases(folder, result):
+    root = ET.parse(report_path(folder, result, "test.xml", "rules_go", "test.xml")).getroot()
     if root.tag != "testsuites":
-        raise Refused(f"{subject} test.xml is not rules_go's testsuites report")
+        raise Refused("rules_go test.xml is not rules_go's testsuites report")
     cases = {}
     for case in root.iter("testcase"):
         name = case.get("name")
         if not name or name in cases:
-            raise Refused(f"{subject} test.xml has an unnamed or repeated testcase")
+            raise Refused("rules_go test.xml has an unnamed or repeated testcase")
         cases[name] = not any(case.find(tag) is not None for tag in ("failure", "error", "skipped"))
     if not cases:
-        raise Refused(f"{subject} test.xml contains no assertions")
+        raise Refused("rules_go test.xml contains no assertions")
     return cases
 
 
-def evaluate_leg(folder, whole, planned):
-    """Judge one planned leg's artifact. A non-whole leg's targets.txt must equal its planned
-    labels; a whole leg's targets.txt is its targets, not compared with its patterns. Either way the
-    targets must match the leg's own terminal BEP evidence. Return the leg's provenance rows, its
-    BEP events and each target's test results."""
+def playwright_cases(folder, result):
+    # The file's name and place are playwrightReport in tools/bazelci/cmd/bazel-cache/playwright.go,
+    # which reads the same native report for the Bazel cache.
+    report = read_json(report_path(folder, result, "test.outputs/playwright-report.json",
+                                  "Playwright", "report"))
+    if not isinstance(report, dict) or not isinstance(report.get("suites"), list):
+        raise Refused("Playwright report holds no suites")
+    cases = {}
+
+    def walk(path, suite):
+        path = path + [suite["title"]]
+        for spec in suite.get("specs", []):
+            name = " > ".join(path + [spec["title"]])
+            if name in cases:
+                raise Refused(f"Playwright report repeats case {name!r}")
+            tests = spec.get("tests", [])
+            passed = bool(tests)
+            for test in tests:
+                status = test.get("status")
+                if status not in ("expected", "flaky", "skipped", "unexpected"):
+                    raise Refused(f"Playwright report case {name!r} has unknown status {status!r}")
+                attempts = test.get("results")
+                passed = (passed and status in ("expected", "flaky")
+                          and test.get("expectedStatus") == "passed"
+                          and isinstance(attempts, list) and bool(attempts)
+                          and attempts[-1].get("status") == "passed")
+            cases[name] = passed
+        for child in suite.get("suites", []):
+            walk(path, child)
+
+    for suite in report["suites"]:
+        walk([], suite)
+    if not cases:
+        raise Refused("Playwright report holds no case")
+    return cases
+
+
+# Prefer Playwright's own report to the test.xml stub Bazel writes for every result.
+REPORT_READERS = {
+    "test.outputs/playwright-report.json": playwright_cases,
+    "test.xml": xml_cases,
+}
+
+
+def evaluate_leg(folder, whole, planned, unit, leg, expected):
+    """Judge one planned leg's artifact against its producer identity. A non-whole leg's
+    targets.txt must equal its planned labels; a whole leg's targets.txt is its targets, not
+    compared with its patterns. Either way the targets must match the leg's own terminal BEP
+    evidence. Return its result rows, BEP events, target results and provenance."""
+    path = Path(folder) / "provenance.json"
+    source = f"{unit} leg {leg}: {path}"
+    try:
+        provenance = read_json(path)
+    except (OSError, ValueError) as error:
+        raise Refused(f"{source}: cannot read provenance: {error}") from error
+    if (not isinstance(provenance, dict) or type(provenance.get("schema")) is not int
+            or provenance["schema"] != 1 or provenance.get("kind") != "bazel-leg"):
+        raise Refused(f"{source}: expected schema 1 and kind bazel-leg")
+    job, name = unit.split("/", 1)
+    for field, value in (("job", job), ("unit", name), ("leg", str(leg)),
+                         ("head", expected.head), ("run_id", expected.run_id),
+                         ("run_attempt", expected.run_attempt)):
+        if provenance.get(field) != value:
+            raise Refused(f"{source}: provenance {field} is {provenance.get(field)!r}, expected {value!r}")
     targets = labels(lines(Path(folder) / "targets.txt"), f"{folder}/targets.txt")
     if not whole and targets != planned:
         raise Refused(f"{folder}: targets.txt differs from the selector's planned targets")
@@ -359,36 +416,10 @@ def evaluate_leg(folder, whole, planned):
             if result.get("status") != "PASSED":
                 raise Refused(f"{label}: a test result is not PASSED")
             rows.append({"id": identity, "status": result["status"], "execution": execution(result)})
-    return rows, events, results
+    return rows, events, results, provenance
 
 
-class Proof(NamedTuple):
-    """A named proof: its check name; the declared unit whose planned legs it judges; the cases each
-    required target must report passed, and where that list lives; the word its refusals name its
-    evidence by; the reason's opening when the plan omits a required target; its check of each
-    leg's Bazel invocation, given the events and this run's (id, attempt); and whether a reused
-    result of a required target counts as its pass."""
-    name: str
-    unit: str
-    cases: dict
-    case_list: str
-    subject: str
-    omitted: str
-    invocation: Callable
-    reused: bool
-
-
-PROOFS = {
-    COMPONENT: Proof(COMPONENT_NAME, COMPONENT_UNIT, COMPONENT_CASES, CASE_LIST, "component",
-                     "not selected for complete component coverage: ",
-                     lambda events, run: reject_component_filter(events), True),
-    # A reused result of admit_test is the evidence of the invocation that ran it, not of this run.
-    FIXED_TRACE: Proof(FIXED_TRACE_NAME, FIXED_TRACE_UNIT, FIXED_TRACE_CASES, FIXED_TRACE_LIST, "fixed-trace",
-                       "not selected for the fixed-trace proof: ", fixed_trace_command, False),
-}
-
-
-def missing_targets(plan, required):
+def required_missing(plan, required):
     """The required targets that the plan does not select."""
     required = set(required)
     covered = set()
@@ -405,45 +436,58 @@ def missing_targets(plan, required):
     return required - covered
 
 
-def proof_assertions(proof, legs, run):
-    """Judge the listed cases of the judged legs, each its folder, BEP events and test results:
-    every leg's Bazel invocation passed the proof's own check, each result of a required target is
-    an execution of this invocation where the proof counts no reused one, and each required target
-    reported every listed case as passed. Return each target's listed cases."""
+def proof_assertions(legs, proof):
+    """Judge each target's declared cases from its own native report, after each leg's
+    command-line policy and, for a proof that refuses reuse, after each required result's
+    execution. Return each target's required cases only when all passed."""
+    required = proof.targets
+    source = proof.source
     assertions = {}
     for folder, events, results in legs:
         if events:
-            proof.invocation(events, run)
-        for label in sorted(set(proof.cases) & set(results)):
-            cases, passing = set(proof.cases[label]), set()
+            check_command_line(events, proof)
+        for label in sorted(set(required) & set(results)):
+            cases, passing = set(required[label]), set()
             for _, payload in results[label]:
-                if not proof.reused and execution(payload) != "executed":
-                    raise Refused(f"{label}: its result is {execution(payload)}, the evidence of another invocation, "
-                                  f"and this proof needs its execution in this run")
-                reported = xml_cases(folder, payload, proof.subject)
-                if any(not passed and name in cases for name, passed in reported.items()):
-                    raise Refused(f"{label}: a required assertion of {proof.case_list} was skipped or failed")
+                # A reused result is the evidence of the invocation that executed the test, which
+                # the leg's provenance does not name.
+                if proof.refuse_reused and execution(payload) != "executed":
+                    raise Refused(f"{label}: its result is {execution(payload)}, and {source} "
+                                  "refuses a result this invocation did not execute")
+                outputs = {output.get("name") for output in payload.get("testActionOutput", [])}
+                reader = next((reader for name, reader in REPORT_READERS.items() if name in outputs), None)
+                if reader is None:
+                    raise Refused(f"{label}: it wrote no native report the proof can read")
+                reported = reader(folder, payload)
+                failed = sorted(name for name, passed in reported.items() if not passed and name in cases)
+                if failed:
+                    raise Refused(f"{label}: required assertions of {source} were skipped or failed: " + ", ".join(failed))
                 passing.update(name for name, passed in reported.items() if passed)
             if cases - passing:
-                raise Refused(f"{label}: missing passing assertions of {proof.case_list}: " + ", ".join(sorted(cases - passing)))
+                raise Refused(f"{label}: missing passing assertions of {source}: " + ", ".join(sorted(cases - passing)))
             assertions[label] = sorted(cases)
-    if set(proof.cases) - set(assertions):
-        raise Refused(f"a required {proof.subject} target was planned but omitted from execution")
+    if set(required) - set(assertions):
+        raise Refused(f"required targets of {source} were planned but omitted from execution: "
+                      + ", ".join(sorted(set(required) - set(assertions))))
     return assertions
 
 
-def verdict(name, unit, changes, reached, proof, evidence, producer, run=("", "")):
-    """Judge one selector unit: read its plan, which for a named proof must select every required
-    target, else the result is absent. Given evidence, judge every planned leg's artifact, after its
-    producing job's result, and then the named proof's listed cases. With no evidence this is plan
+def verdict(name, unit, changes, reached, proof, evidence, producer, expected):
+    """Judge one selector unit: a declared proof is absent unless its plan selects every
+    required target. Given evidence, judge every planned leg's artifact and provenance, after its
+    producing job's result, and then the proof's required cases. With no evidence this is plan
     mode: the plan alone is read."""
     result = new_result(name, unit)
     try:
+        if evidence is not None:
+            for field, value in zip(("head", "run id", "run attempt"), expected):
+                if not value:
+                    raise Refused(f"evaluate caller left the expected {field} empty")
         plan, state, reasons = selected_plan(unit, read_json(changes) if changes else {}, reached)
-        if proof and state == "planned":
-            missing = missing_targets(plan, proof.cases)
+        if proof is not None and state == "planned":
+            missing = required_missing(plan, proof.targets)
             if missing:
-                state, reasons = "absent", [proof.omitted + ", ".join(sorted(missing))]
+                state, reasons = "absent", ["not selected for complete required-target coverage: " + ", ".join(sorted(missing))]
         result.update(planned_legs=list(plan), state=state, reasons=reasons)
         if state == "absent" or evidence is None:
             return result
@@ -454,16 +498,16 @@ def verdict(name, unit, changes, reached, proof, evidence, producer, run=("", ""
             folder = Path(evidence) / f"{artifact_prefix(unit)}-{leg}"
             if not folder.is_dir():
                 raise Refused(f"planned leg {leg} has no {folder.name} artifact")
-            rows, events, results = evaluate_leg(folder, whole, planned)
+            rows, events, results, provenance = evaluate_leg(folder, whole, planned, unit, leg, expected)
             if seen & set(results):
                 raise Refused("selected target membership overlaps between legs")
             seen.update(results)
-            result["legs"][str(leg)] = {"targets": sorted(results), "results": rows}
+            result["legs"][str(leg)] = {"targets": sorted(results), "results": rows, "provenance": provenance}
             legs.append((folder, events, results))
         if not seen:
             raise Refused("empty selected work cannot produce a successful proof")
-        if proof:
-            result["assertions"] = proof_assertions(proof, legs, run)
+        if proof is not None:
+            result["assertions"] = proof_assertions(legs, proof)
         result["state"] = "proven"
     except FAULTS as error:
         refuse(result, error)
@@ -547,17 +591,19 @@ def main():
                                   help="judge the OpenAPI command's receipts of this run and attempt")
     openapi.add_argument("--receipts", type=Path, required=True)
     openapi.set_defaults(github_output=None)
-    plan = commands.add_parser("plan", parents=[run], help="read the unit's plan: planned, absent or refused")
+    plan = commands.add_parser("plan", help="read the unit's plan: planned, absent or refused")
     evaluate = commands.add_parser("evaluate", parents=[run],
                                    help="judge every planned leg's artifact: proven, absent or refused")
     for sub in (plan, evaluate):
         identity = sub.add_mutually_exclusive_group(required=True)
-        identity.add_argument("--proof", choices=sorted(PROOFS))
+        identity.add_argument("--proof", help="a proof id from the declarations file")
         identity.add_argument("--unit", help="an existing selector unit, caller/unit without [legs]")
+        sub.add_argument("--proofs", type=Path, default=PROOFS_FILE)
         sub.add_argument("--changes", type=Path)
         sub.add_argument("--reached", type=Path, default=Path("bazel-reached"))
         sub.add_argument("--github-output", type=Path)
-    plan.set_defaults(evidence=None, result="")
+    plan.set_defaults(evidence=None, result="", head="", run_id="", run_attempt="")
+    evaluate.add_argument("--head", default="")
     evaluate.add_argument("--evidence", type=Path, default=Path("evidence"))
     evaluate.add_argument("--result", default="",
                           help="the result of the unit's producing job, needs.<job>.result: success whenever a leg is planned")
@@ -571,22 +617,34 @@ def main():
         result = openapi_verdict(args.receipts, args.run_id, args.run_attempt)
         outputs, passed = [], result["state"] == "proven"
     else:
-        proof = PROOFS.get(args.proof)
-        if proof:
-            name, unit = proof.name, proof.unit
-        else:
-            unit = args.unit
-            if unit.count("/") != 1 or "[" in unit or any(not p for p in unit.split("/")):
+        result = None
+        if args.proof is None:
+            unit, proof = args.unit, None
+            if not valid_unit(unit):
                 parser.error("--unit must be caller/unit without [legs]")
             name = f"{unit.split('/', 1)[0]} / unit {unit}"
-        result = verdict(name, unit, args.changes, args.reached, proof, args.evidence, args.result,
-                         (args.run_id, args.run_attempt))
+        else:
+            try:
+                # Only a named proof reads the declarations: a generic unit aggregate judges the
+                # selector's own plan alone, so no fault of that file decides it.
+                proofs = load_proofs(args.proofs)
+                if args.proof not in proofs:
+                    raise Refused(f"{args.proofs}: unknown proof id {args.proof!r}")
+                proof = proofs[args.proof]
+            except FAULTS as error:
+                result = new_result(args.proof)
+                refuse(result, error)
+            else:
+                name, unit = proof.name, proof.unit
+        if result is None:
+            result = verdict(name, unit, args.changes, args.reached, proof, args.evidence, args.result,
+                             ExpectedProvenance(args.head, args.run_id, args.run_attempt))
         outputs = [f"state={result['state']}"]
         if args.mode == "plan":
             # The download steps of .github/actions/ci-unit-result/action.yml read these.
-            legs, prefix = result["planned_legs"], artifact_prefix(unit)
-            outputs += [f"artifact-name={prefix}-{legs[0]}" if len(legs) == 1 else "artifact-name=",
-                        f"artifact-pattern={prefix}-*" if len(legs) > 1 else "artifact-pattern="]
+            legs = result["planned_legs"]
+            outputs += [f"artifact-name={artifact_prefix(unit)}-{legs[0]}" if len(legs) == 1 else "artifact-name=",
+                        f"artifact-pattern={artifact_prefix(unit)}-*" if len(legs) > 1 else "artifact-pattern="]
             passed = result["state"] != "refused"
         else:
             passed = result["state"] == "proven"

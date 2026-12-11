@@ -10,6 +10,8 @@ import {
   useState,
 } from "react";
 import { isAnchorMissing } from "../../api/client";
+import { causedByReader, firstFocusableIn, focusLost } from "../../components/focus-place";
+import { useFocusGrant } from "../../components/reader-acts";
 import type { AnchorRefusal, ComposerAnchor, ComposerKind } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
 import type { HeldSend, HeldSends } from "../conversation/held-sends";
@@ -23,6 +25,7 @@ import type {
   RetypeOutcome,
   RetypeRefusal,
 } from "../doc/editor";
+import { detailsDialogOpeningFocus } from "../issue-page/reader-acts";
 import { SendStoppedError } from "../writes/keyed-write";
 import type { MarkPlacement } from "./useMarginItems";
 
@@ -181,10 +184,12 @@ export interface DocumentCompose {
 
 /** A compose the margin shows the reader: a new one, or one whose document a newer selection-bar
  *  action had to wait on (`turnedAway`), or one held for the document the reader came back to.
- *  `seq` tells two showings of one document apart. */
+ * `seq` tells two showings of one document apart; `source` distinguishes a new reader request
+ * from the return of a compose already held for the document. */
 export interface ShownCompose {
   artifact: string;
   seq: number;
+  source: "reader" | "stored";
   turnedAway: boolean;
 }
 
@@ -254,6 +259,9 @@ interface MarginContextValue {
   focusBlock(blockId: string): void;
   focusItemForMark(markId: string): void;
   focusRequest: { markId: string; seq: number } | undefined;
+  /** Grants the kept composer's first autofocus for an explicit reader opening, without revealing
+   *  the compose or renewing an automatic arrival. */
+  grantComposeFocus(artifact: string): void;
   hoverItemForMark(markId: string | null): void;
   hoveredItemId: string | undefined;
   hoveredMarkId: string | undefined;
@@ -277,6 +285,8 @@ interface MarginContextValue {
   setMarkItemIds(markItemIds: ReadonlyMap<string, string>): void;
   setMarkPlacements(placements: ReadonlyMap<string, MarkPlacement>): void;
   shownCompose: ShownCompose | undefined;
+  /** The last compose opening's one focus landing, kept apart from its stored draft. */
+  composeFocus: { readonly artifact: string; readonly take: () => boolean } | undefined;
   /** Takes back the registered document's layout while it is hidden and has no layout to report. */
   withdrawPlacements(): void;
 }
@@ -298,6 +308,7 @@ const MarginContext = createContext<MarginContextValue>({
   focusBlock: unavailableMargin,
   focusItemForMark: unavailableMargin,
   focusRequest: undefined,
+  grantComposeFocus: unavailableMargin,
   hoverItemForMark: unavailableMargin,
   hoveredItemId: undefined,
   hoveredMarkId: undefined,
@@ -313,6 +324,7 @@ const MarginContext = createContext<MarginContextValue>({
   setMarkItemIds: unavailableMargin,
   setMarkPlacements: unavailableMargin,
   shownCompose: undefined,
+  composeFocus: undefined,
   withdrawPlacements: unavailableMargin,
 });
 
@@ -325,6 +337,19 @@ const ComposerRegistry = createContext<(composer: ComposerBridge) => () => void>
   // A composer outside a margin - a test's bare one, a surface the provider does not wrap -
   // registers with nobody, and nothing asks it for its draft; its own debounced write still
   // keeps it.
+  () => () => {}
+);
+
+/** Where a card stack listens for the editor's placement reports, apart from the margin's own
+ *  value: this never changes, so a reader of it draws nothing again on margin state. A stack
+ *  places each card where the page draws its block or mark now, against where the stack's region
+ *  starts (`useCardStack`), and either can move while every placement stays the same: a region
+ *  opens above the stack, or content above the editor moves it down the page. A report that
+ *  repeats the placements the margin holds changes none of the margin's state (`samePlacements`),
+ *  so only this tells the stacks to measure again. */
+const PlacementReports = createContext<(listener: () => void) => () => void>(
+  // A stack outside a margin - a test's bare list - listens to nobody, and measures again only
+  // as its own inputs and its cards' sizes change.
   () => () => {}
 );
 
@@ -351,21 +376,37 @@ function giveWay(
   store.discard(refused.mutationKey);
 }
 
+/** The one empty placement map the margin holds, so a withdraw that repeats changes no state. */
+const NO_PLACEMENTS: ReadonlyMap<string, MarkPlacement> = new Map();
+
+/** Whether `held` and `next` hold the same placements in the same order: the same ids, each at
+ *  the same `pos` and `top`. */
+function samePlacements(
+  held: ReadonlyMap<string, MarkPlacement>,
+  next: ReadonlyMap<string, MarkPlacement>
+): boolean {
+  if (held.size !== next.size) return false;
+  const nextEntries = next.entries();
+  for (const [id, { pos, top }] of held) {
+    const entry = nextEntries.next();
+    if (entry.done) return false;
+    const [nextId, placement] = entry.value;
+    if (nextId !== id || placement.pos !== pos || placement.top !== top) return false;
+  }
+  return true;
+}
+
 export function MarginProvider({ children }: { children: ReactNode }): ReactNode {
   const queryClient = useQueryClient();
   const store = heldSends(queryClient);
   const unsent = unsentDraftsOf(queryClient);
   const [blockFilterId, setBlockFilterId] = useState<string>();
-  const [blockPlacements, setBlockPlacements] = useState<ReadonlyMap<string, MarkPlacement>>(
-    () => new Map()
-  );
+  const [blockPlacements, setBlockPlacements] = useState(NO_PLACEMENTS);
   const [documentBridge, setDocumentBridge] = useState<DocumentBridge>();
   const [focusRequest, setFocusRequest] = useState<{ markId: string; seq: number }>();
   const [hoveredItemId, setHoveredItemId] = useState<string>();
   const [hoveredMarkId, setHoveredMarkId] = useState<string>();
-  const [markPlacements, setMarkPlacements] = useState<ReadonlyMap<string, MarkPlacement>>(
-    () => new Map()
-  );
+  const [markPlacements, setMarkPlacements] = useState(NO_PLACEMENTS);
   const [placementsReported, setPlacementsReported] = useState(false);
   const [composes, setComposes] = useState<ReadonlyMap<string, DocumentCompose>>(() => new Map());
   const [shownCompose, setShownCompose] = useState<ShownCompose>();
@@ -393,10 +434,50 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
   const bridgeWaiters = useRef(new Set<(bridge: DocumentBridge) => void>());
   // The composers on screen that hold a draft, by the name of the send that draft belongs to.
   const composers = useRef(new Map<string, ComposerBridge>());
-  const show = useCallback((artifact: string, turnedAway: boolean) => {
-    sequence.current += 1;
-    setShownCompose({ artifact, seq: sequence.current, turnedAway });
-  }, []);
+  // Who measures again at each placement report: the card stacks on screen (`PlacementReports`).
+  const reportListeners = useRef(new Set<() => void>());
+  const focusGrant = useFocusGrant();
+  const [composeFocus, setComposeFocus] = useState<MarginContextValue["composeFocus"]>();
+  const grantComposeFocus = useCallback(
+    (artifact: string) => {
+      let source = document.activeElement;
+      focusGrant.grant((into) => {
+        // Accept only the opening dialog and its initial stop, not later moves within it.
+        // See the module doc of components/focus-place.ts.
+        if (source !== null && !source.isConnected && !causedByReader(source)) return false;
+        if (!(into instanceof HTMLElement)) return false;
+        if (detailsDialogOpeningFocus(into)) {
+          source = into;
+          return true;
+        }
+        const sheet = into.closest<HTMLElement>('[data-margin-sheet][role="dialog"]');
+        const openingStop =
+          into.matches('[data-testid="details-close"]') ||
+          (sheet !== null && (into === sheet || into === firstFocusableIn(sheet, () => true)));
+        if (openingStop) source = into;
+        return openingStop;
+      });
+      setComposeFocus({
+        artifact,
+        take: () => {
+          // A loss can send no focus event. The reader's own removal still belongs to this open.
+          // See the module doc of components/focus-place.ts.
+          const lost =
+            source !== null && source !== document.body && focusLost() && !causedByReader(source);
+          return focusGrant.take() && !lost;
+        },
+      });
+    },
+    [focusGrant]
+  );
+  const show = useCallback(
+    (artifact: string, turnedAway: boolean, source: ShownCompose["source"]) => {
+      sequence.current += 1;
+      grantComposeFocus(artifact);
+      setShownCompose({ artifact, seq: sequence.current, source, turnedAway });
+    },
+    [grantComposeFocus]
+  );
   // Every change to a document's compose goes through here: the ref the callbacks read, and the
   // same map for the sheet to render. The number a compose opened under is kept past its Send,
   // which hands it to its held send: the composer the reader wrote in stays theirs through it,
@@ -599,7 +680,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
         const held = store.get(sendKey);
         if (held !== undefined && held.status !== "refused") {
           if (markId !== undefined) removeMarkOf(artifact, markId);
-          show(artifact, true);
+          show(artifact, true, "reader");
           reject(new Error("the open composer's send is out"));
           return;
         }
@@ -623,7 +704,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
         }
         sequence.current += 1;
         publishCompose(artifact, { open: { ...request, reject, resolve }, seq: sequence.current });
-        show(artifact, false);
+        show(artifact, false, "reader");
       }),
     [publishCompose, removeMarkOf, show, store, unsent]
   );
@@ -639,7 +720,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
     },
     [publishCompose, removeMarkOf]
   );
-  const revealCompose = useCallback((artifact: string) => show(artifact, false), [show]);
+  const revealCompose = useCallback((artifact: string) => show(artifact, false, "stored"), [show]);
   const retypeCompose = useCallback(
     (artifact: string, kind: ComposerKind): string | undefined => {
       const compose = heldComposes.current.get(artifact);
@@ -694,8 +775,8 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
     markItemIds.current = nextMarkItemIds;
   }, []);
   const withdrawPlacements = useCallback(() => {
-    setBlockPlacements(new Map());
-    setMarkPlacements(new Map());
+    setBlockPlacements(NO_PLACEMENTS);
+    setMarkPlacements(NO_PLACEMENTS);
     setPlacementsReported(false);
   }, []);
   // Placements describe the registered document, so each registration - the next document, or
@@ -729,12 +810,25 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       if (composers.current.get(name) === composer) composers.current.delete(name);
     };
   }, []);
+  const listenToReports = useCallback((listener: () => void) => {
+    reportListeners.current.add(listener);
+    return () => {
+      reportListeners.current.delete(listener);
+    };
+  }, []);
+  // The editor reports after any DOM change that could move a block, so a report can repeat the
+  // placements the margin holds; the held map is kept then, which changes no state. A new map at
+  // each report would draw `ProofDocument`, which reads the margin, again, and with it the
+  // decision cards inside the editor, whose redraw changes the editor's DOM and so makes another
+  // report. The editor publishes block placements last in each report, so the block publish is
+  // the one that has each card stack on screen measure again (`PlacementReports`).
   const publishBlockPlacements = useCallback((placements: ReadonlyMap<string, MarkPlacement>) => {
-    setBlockPlacements(placements);
+    setBlockPlacements((held) => (samePlacements(held, placements) ? held : placements));
     setPlacementsReported(true);
+    for (const listener of reportListeners.current) listener();
   }, []);
   const publishMarkPlacements = useCallback((placements: ReadonlyMap<string, MarkPlacement>) => {
-    setMarkPlacements(placements);
+    setMarkPlacements((held) => (samePlacements(held, placements) ? held : placements));
     setPlacementsReported(true);
   }, []);
   const filterToBlock = useCallback((blockId: string) => {
@@ -751,12 +845,14 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       cancelCompose,
       clearBlockFilter,
       composeForMark,
+      composeFocus,
       composes,
       documentBridge,
       filterToBlock,
       focusBlock,
       focusItemForMark,
       focusRequest,
+      grantComposeFocus,
       hoverItemForMark,
       hoveredItemId,
       hoveredMarkId,
@@ -780,6 +876,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       blockPlacements,
       cancelCompose,
       clearBlockFilter,
+      composeFocus,
       composeForMark,
       composes,
       documentBridge,
@@ -787,6 +884,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       focusBlock,
       focusItemForMark,
       focusRequest,
+      grantComposeFocus,
       hoverItemForMark,
       hoveredItemId,
       hoveredMarkId,
@@ -807,7 +905,9 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
 
   return (
     <ComposerRegistry.Provider value={registerComposer}>
-      <MarginContext.Provider value={value}>{children}</MarginContext.Provider>
+      <PlacementReports.Provider value={listenToReports}>
+        <MarginContext.Provider value={value}>{children}</MarginContext.Provider>
+      </PlacementReports.Provider>
     </ComposerRegistry.Provider>
   );
 }
@@ -821,4 +921,10 @@ export function useMargin(): MarginContextValue {
  *  again for what the reader has typed since the refusal (`reanchor`). */
 export function useComposerRegistry(): (composer: ComposerBridge) => () => void {
   return useContext(ComposerRegistry);
+}
+
+/** Takes a listener for each of the editor's placement reports, for as long as its caller holds
+ *  it, and answers what takes it back. A card stack measures again at each (`useCardStack`). */
+export function usePlacementReports(): (listener: () => void) => () => void {
+  return useContext(PlacementReports);
 }

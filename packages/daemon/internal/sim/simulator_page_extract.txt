@@ -3,14 +3,11 @@
 # (Assumptions), in the page's own bytes: the list of what each measure means, under "What each
 # measure means", and the list of what a run assumes, under "What a run assumes".
 #
-# The page still answers for the simulator, in two halves. This package's page_doc_test.go reads
-# each region out of this copy through internal/testdoc and holds it to Assumptions and
-# MeasureGroups; packages/daemon/internal/textcheck's TestTheSimulatorPageExtractIsThePagesOwnLines
-# holds it to the page's own lines between the same two markers. Splitting it that way is what lets
-# an edit to the page alone start the text-check run rather than the daemon's Go lane: the product
-# test does not read the page.
+# This package's page_doc_test.go reads each region out of this copy through internal/testdoc and
+# holds it to Assumptions and MeasureGroups. It reads this committed copy, not the page, and no
+# test compares the copy with the page, so an edit to the page alone starts no daemon Go test.
 #
-# So this file is changed only when a region changes, in the same commit as the page. The format is
+# Change this file when a region of the page changes, in the same commit as the page. The format is
 # internal/testdoc's (ExtractRegions): a `from: ` line and its start marker, a `to: ` line and its
 # end marker, then the region's lines.
 

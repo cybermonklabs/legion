@@ -17,7 +17,7 @@
  * `HOLD_MS` before it lets it go, and fails if no thread read reached the hold. Nothing writes
  * while the loads run, so no row's data changes under them.
  *
- * It is a measurement, not a row of the browser lane: twenty loads of seven views, eight seconds
+ * It is a measurement, not a row of the browser lane: twenty loads of eight views, eight seconds
  * each, are about twenty minutes. So it runs only when `DISPATCH_E2E_COLD_LOADS` names how many
  * loads each view makes, alone and in Chromium:
  *
@@ -31,7 +31,7 @@
  */
 import { appendFileSync } from "node:fs";
 
-import type { InboxRowType } from "../web/src/features/inbox/list-row";
+import type { InboxThreadType } from "@legion/contracts";
 import { setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject, getInbox, requestApproval } from "./api";
 import { decisionBlock } from "./inbox-reading-pane";
@@ -64,17 +64,25 @@ const HOLD_MS = 200;
 /** The reading column stands beside the list from 1280 px: the expert's desktop. */
 const VIEWPORT = { height: 950, width: 1440 };
 
-/** The Inbox's views: the Inbox, each type's filter, and the old Replies address, which goes to
- *  `/?type=reply`. Each one lands on the Inbox's own address, `/`, with its type in the query, or
- *  with no type for `/`. */
-const VIEWS: readonly { path: string; type: InboxRowType | undefined }[] = [
-  { path: "/", type: undefined },
-  { path: "/?type=reply", type: "reply" },
-  { path: "/?type=question", type: "question" },
-  { path: "/?type=decision", type: "decision" },
-  { path: "/?type=approval", type: "approval" },
-  { path: "/?type=agent", type: "agent" },
-  { path: "/replies", type: "reply" },
+/** The Inbox's views: the Inbox, each type's filter but Message, a saved address that still names
+ *  `reply`, which reads as Comment and Message, and the old Replies address, which goes to
+ *  `/?type=comment,message`. Each one lands on the Inbox's own address, `/`, with `query` as its
+ *  `type` - the reading column rebuilds the address from the parsed filter as it picks the first
+ *  row (`buildInboxPath`), so `reply` lands as `comment,message` - or with no type for `/`, and
+ *  draws rows of `types` alone. */
+const VIEWS: readonly {
+  path: string;
+  query: string | null;
+  types: readonly InboxThreadType[] | undefined;
+}[] = [
+  { path: "/", query: null, types: undefined },
+  { path: "/?type=reply", query: "comment,message", types: ["comment", "message"] },
+  { path: "/?type=question", query: "question", types: ["question"] },
+  { path: "/?type=decision", query: "decision", types: ["decision"] },
+  { path: "/?type=approval", query: "approval", types: ["approval"] },
+  { path: "/?type=comment", query: "comment", types: ["comment"] },
+  { path: "/?type=agent", query: "agent", types: ["agent"] },
+  { path: "/replies", query: "comment,message", types: ["comment", "message"] },
 ];
 
 /** What the recorder keeps of one marked element. */
@@ -339,8 +347,9 @@ const WORDS = [
   "Tundra",
 ] as const;
 
-/** Ten rows of each of the Inbox's five types for alice (`WORDS`), each written as
- *  a person and a session write them, and every one of them listed before the loads begin. */
+/** Ten rows of each of five of the Inbox's six types for alice (`WORDS`) - every type but Message,
+ *  which no view narrows to alone - each written as a person and a session write them, and every
+ *  one of them listed before the loads begin. */
 async function seedEveryType(): Promise<void> {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
@@ -469,12 +478,13 @@ for (const view of VIEWS) {
         // The page applies the filter its address names, and paints a row of that type and of
         // no other. It writes the selected row into the address too (`?item=`), so only the path
         // and the type are read.
-        if (landed.pathname !== "/" || landed.searchParams.get("type") !== (view.type ?? null)) {
+        if (landed.pathname !== "/" || landed.searchParams.get("type") !== view.query) {
           failures.push(`load ${load}: landed on ${address}`);
         }
         if (hold && held === 0) failures.push(`load ${load}: held no thread read`);
         if (painted.length === 0) failures.push(`load ${load}: painted no row`);
-        if (view.type !== undefined && types.some((type) => type !== view.type)) {
+        const allowed: readonly (string | null)[] | undefined = view.types;
+        if (allowed !== undefined && types.some((type) => !allowed.includes(type))) {
           failures.push(`load ${load}: painted rows of ${types.join(", ")}`);
         }
         if (redraws.length > 0) {

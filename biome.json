@@ -10,6 +10,7 @@
     "maxSize": 2097152,
     "includes": [
       "**",
+      "!!packages/contracts/fixtures/approval-readers",
       "!!packages/contracts/fixtures/classification",
       "!!packages/contracts/fixtures/daemon-api",
       "!!packages/contracts/fixtures/dispatch-results",
@@ -83,6 +84,7 @@
       "!packages/envoy/internal/cipherclient/testdata/gcloud-credential-case-distinct-headers.json",
       "!packages/envoy/internal/dispatch/api/testdata/broker-refusals.json",
       "!packages/envoy/internal/dispatch/api/testdata/search_split/**",
+      "!packages/envoy/infra/aws/testdata/oracle/**",
       "!packages/envoy/internal/explaintest/testdata/**"
     ]
   },

@@ -10,14 +10,13 @@ import (
 )
 
 // simulatorPageExtract is the committed copy of the two regions of the simulator's page that
-// this test reads, in the page's own bytes, which internal/textcheck holds to the page's own
-// lines between the same two markers. This test reads no page: a test that read it would put the
-// page in its job's filter, since a declared read applies to every compiled source file of a
-// run, and a documentation-only edit would then start the whole daemon Go lane.
+// this test reads. The test reads this copy, not the page, and does not compare the copy with
+// the page: a test that read the page would put it in its job's filter, since a declared read
+// applies to every compiled source file of a run, and a documentation-only edit would then start
+// the whole daemon Go lane.
 const simulatorPageExtract = "simulator_page_extract.txt"
 
-// The two markers of each region, which the extract names it by and internal/textcheck finds the
-// page's own lines between.
+// The two markers of each region, which the extract names it by.
 const (
 	measuresFrom    = "**`done`**: the issues that reach"
 	measuresTo      = "given apart from the slots (assumption 11)."
@@ -130,8 +129,8 @@ var measureFacts = map[string][]testdoc.Fact{
 // words of what it is about — an assumption's own four sentences, byte for byte but for the
 // page's backticks and line breaks, and a measure's reading with every part the code counts it
 // by. What it does not: that the page says anything true of the simulator outside those two
-// regions, and that the regions are the page's own lines, which
-// internal/textcheck's TestTheSimulatorPageExtractIsThePagesOwnLines holds.
+// regions, or that the extract's regions are still the page's own lines, since it does not
+// compare the extract with the page.
 func TestThePageGivesEachAssumptionAndEachMeasure(t *testing.T) {
 	t.Parallel()
 	t.Run("the measures", func(t *testing.T) {
