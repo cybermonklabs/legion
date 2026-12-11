@@ -43,7 +43,7 @@ func TestRigDaemonCaseRepository(t *testing.T) {
 	r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": repository}, http.StatusOK, nil)
 	handed, spec := r.seedRigDispatch(rigWorldFile{})
 	r.built = &built{}
-	o := fakeRuntime(r.rt, r.built)
+	o := fakeRuntime(r.paneRuntime, r.built)
 	r.start(o, handed, spec)
 
 	var seeded string
@@ -128,7 +128,7 @@ func TestRigDaemonCaseStackedBase(t *testing.T) {
 	r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": world.Repository}, http.StatusOK, nil)
 	handed, spec := r.seedRigDispatch(world)
 	r.built = &built{}
-	o := fakeRuntime(r.rt, r.built)
+	o := fakeRuntime(r.paneRuntime, r.built)
 	r.configureMoment(&o, world)
 	r.start(o, handed, spec)
 
@@ -219,7 +219,7 @@ func TestRigDaemonCaseStackedSiblingBase(t *testing.T) {
 		t.Fatalf("the rig filed the ancestors %+v of %s, want its parent %s alone, which is not the base's issue %s", r.world.ancestors, r.key, parent, baseIssue)
 	}
 	r.built = &built{}
-	o := fakeRuntime(r.rt, r.built)
+	o := fakeRuntime(r.paneRuntime, r.built)
 	r.configureMoment(&o, world)
 	r.start(o, handed, spec)
 

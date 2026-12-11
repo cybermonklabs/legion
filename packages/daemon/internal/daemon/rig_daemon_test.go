@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -214,6 +215,105 @@ type rigDaemonWorld struct {
 	basePull *record.PullRequest
 }
 
+// rigFakeRuntime gives the fake panes the production stop contract: successful Release and
+// Suspend leave the addressed process gone. It cuts only the connection bound to that process.
+type rigFakeRuntime struct {
+	*fake.Runtime
+	mu        sync.Mutex
+	launches  map[string]*rigFakeProcess
+	processes map[rigFakeProcessID]*rigFakeProcess
+}
+
+type rigFakeProcessID struct {
+	runtime, incarnation string
+	claim                claim.Token
+}
+
+type rigFakeProcess struct {
+	stopped  bool
+	claimant *stepClaimant
+	sh       *shim
+}
+
+func (r *rigFakeRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	loc, err := r.Runtime.Spawn(ctx, spec)
+	if err == nil {
+		r.launched(spec.BootToken, loc)
+	}
+	return loc, err
+}
+
+func (r *rigFakeRuntime) Resume(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	loc, err := r.Runtime.Resume(ctx, prev, spec)
+	if err == nil {
+		r.launched(spec.BootToken, loc)
+	}
+	return loc, err
+}
+
+func (r *rigFakeRuntime) launched(bootToken string, loc runtime.Locator) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	id := rigFakeProcessID{runtime: loc.Runtime, incarnation: loc.Incarnation, claim: loc.Claim}
+	process := r.processes[id]
+	if process == nil {
+		process = &rigFakeProcess{}
+		r.processes[id] = process
+	}
+	r.launches[bootToken] = process
+}
+
+// bind keeps the claimant and exact shim of this launch.
+// A stop that won before the bind closes this connection too, never a later launch's shim.
+func (r *rigFakeRuntime) bind(bootToken string, c *stepClaimant, sh *shim) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	process := r.launches[bootToken]
+	if process == nil {
+		c.r.t.Fatalf("the fake runtime recorded no successful launch of %s's pane", c.token)
+	}
+	process.claimant, process.sh = c, sh
+	if process.stopped {
+		c.cutConn(sh)
+	}
+}
+
+func (r *rigFakeRuntime) Release(ctx context.Context, k runtime.Known) error {
+	if err := r.Runtime.Release(ctx, k); err != nil {
+		return err
+	}
+	if k.Locator != nil {
+		r.stop(*k.Locator)
+	}
+	return nil
+}
+
+func (r *rigFakeRuntime) Suspend(ctx context.Context, loc runtime.Locator) error {
+	if err := r.Runtime.Suspend(ctx, loc); err != nil {
+		return err
+	}
+	r.stop(loc)
+	return nil
+}
+
+func (r *rigFakeRuntime) stop(loc runtime.Locator) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	process := r.processes[rigFakeProcessID{runtime: loc.Runtime, incarnation: loc.Incarnation, claim: loc.Claim}]
+	if process == nil {
+		return
+	}
+	process.stopped = true
+	// The claim's machine can hold its lock here. Close without shim.end or a wait for serve:
+	// an activity report on that shim may itself be waiting for the same machine.
+	if process.sh != nil {
+		process.claimant.cutConn(process.sh)
+	}
+}
+
 // rigDaemon is the label's whole daemon on the doneByChecksRig for one world.
 // The owner gives no plan, so the task runs the project's default_steps, which are the world's steps.
 // Every request the run sends to the daemon's HTTP API goes through a recording handler in front
@@ -287,7 +387,7 @@ func newFakeRigDaemon(t *testing.T, world rigDaemonWorld, file rigWorldFile) *ri
 	}, http.StatusOK, nil)
 	handed, spec := r.seedRigDispatch(file)
 	r.built = &built{}
-	o := fakeRuntime(r.rt, r.built)
+	o := fakeRuntime(r.paneRuntime, r.built)
 	r.configureMoment(&o, file)
 	r.start(o, handed, spec)
 	return r
@@ -320,6 +420,7 @@ func rigDaemonOver(t *testing.T, proof liveProof, dispatch *scratchDispatch, sta
 		claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16),
 	}}}
 	r.rt = fake.NewRuntime()
+	r.paneRuntime = &rigFakeRuntime{Runtime: r.rt, launches: map[string]*rigFakeProcess{}, processes: map[rigFakeProcessID]*rigFakeProcess{}}
 	// The runtime provisions each claim's workspace itself, so a launch reaches the fake without
 	// the daemon cloning acme/widgets from github.com.
 	r.rt.InPod = true
@@ -404,7 +505,7 @@ func (r *rigDaemon) restart() {
 	r.d.stop()
 	rebindHeldPorts(r.t, &r.cfg)
 	r.calls = nil
-	r.bootRig(fakeRuntime(r.rt, r.built))
+	r.bootRig(fakeRuntime(r.paneRuntime, r.built))
 	// The daemon serves HTTP before its boot fact is necessarily applied.
 	var bootID int64
 	if err := r.st.Pool().QueryRow(r.t.Context(), "select max(id) from daemon_boot where project = $1", r.cfg.Project).Scan(&bootID); err != nil {

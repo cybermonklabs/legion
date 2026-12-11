@@ -223,7 +223,7 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile, na
 	l := &rigDaemonLive{rigDaemon: r, req: req, file: world, local: local, role: rigMomentRoles[req.Moment],
 		origin: origin, git: git, pushes: []rigDaemonPush{}}
 	l.moment = r.token(l.role)
-	l.routes = newRigRuntime(r.rt, local, l.moment)
+	l.routes = newRigRuntime(r.paneRuntime, local, l.moment)
 	if world.paneStartsFirst() {
 		l.routes.switchMoment()
 	}

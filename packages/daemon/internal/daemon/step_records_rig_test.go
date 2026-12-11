@@ -54,11 +54,13 @@ type stepRecordsRig struct {
 	walkIssue
 	githubRepository string
 	rt               *fake.Runtime
-	built            *built
-	dispatch         *scratchDispatch
-	github           *stepRecordsGitHub
-	issues           []walkIssue
-	claims           map[claim.Token]*stepClaimant
+	// paneRuntime, when set by rigDaemonOver, models stops of this rig's fake panes.
+	paneRuntime *rigFakeRuntime
+	built       *built
+	dispatch    *scratchDispatch
+	github      *stepRecordsGitHub
+	issues      []walkIssue
+	claims      map[claim.Token]*stepClaimant
 	// reviews counts the reviews published, which numbers each.
 	reviews int
 	// waits names the claim of each agent's request that began its wait for the claim's machine
@@ -1266,9 +1268,9 @@ type stepClaimant struct {
 	// held closes once the socket hold has read its 4096 bytes. holdTheSocket makes it anew under
 	// mu.
 	held chan struct{}
-	// cut is the last connection the test closed itself (closeConn). A write that fails on it
-	// fails no test.
-	cut atomic.Pointer[shim]
+	// cut keeps every connection closed by closeConn or a successful fake-runtime stop.
+	// An old report may still be in flight when a replacement is attached and later stopped.
+	cut sync.Map // *shim -> struct{}
 }
 
 // worker is role's claimant on the walk's issue (workerOf).
@@ -1296,6 +1298,7 @@ func (r *stepRecordsRig) workerOf(issue string, role claim.Role) *stepClaimant {
 		setModel: stepRecordsModel, bootToken: launch.BootToken, sh: dialCountingShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
 	c.secret = c.register(launch.BootToken)
 	sh, d := c.sh, r.d
+	r.paneRuntime.bind(launch.BootToken, c, sh)
 	sh.serve(func() { c.serve(sh, d) })
 	c.ready(launch.Generation)
 	r.claims[token] = c
@@ -1330,13 +1333,15 @@ func (c *stepClaimant) reconnect() {
 func (c *stepClaimant) attach(launch runtime.SpawnSpec) {
 	t := c.r.t
 	t.Helper()
+	c.closeConn()
+	c.mu.Lock()
 	if launch.ResumeSessionFile != c.sessionFile() {
 		c.session = "ses_" + string(c.role) + "_" + randomSuffix(t)[:6]
 	}
+	c.mu.Unlock()
 	c.r.built.mu.Lock()
 	address := c.r.built.address
 	c.r.built.mu.Unlock()
-	c.closeConn()
 	sh := dialCountingShim(t, address, launch.BootToken)
 	secret := c.register(launch.BootToken)
 	c.mu.Lock()
@@ -1344,6 +1349,7 @@ func (c *stepClaimant) attach(launch runtime.SpawnSpec) {
 	c.counts, c.outsideForm, c.overflowed, c.read = nil, 0, false, 0
 	c.mu.Unlock()
 	d := c.r.d
+	c.r.paneRuntime.bind(launch.BootToken, c, sh)
 	sh.serve(func() { c.serve(sh, d) })
 	c.ready(launch.Generation)
 }
@@ -1380,18 +1386,22 @@ func (c *stepClaimant) refusedHello(last error) string {
 // its way, which is no fault of the daemon's.
 //
 // It also answers each read of the totals, unless holdReads, and starts the socket hold
-// holdTheSocket armed. A write that fails on a connection the test closed itself fails nothing
-// (cut).
+// holdTheSocket armed. A connection cut by closeConn or a successful fake-runtime stop ends the
+// read loop; a write that fails on it fails no test (cut).
 func (c *stepClaimant) serve(sh *shim, d *daemon) {
 	reply := func(frame shimwire.Frame) {
-		if err := sh.writer.WriteFrame(frame); err != nil && !d.stopped.Load() && c.cut.Load() != sh {
+		if c.cutShort(sh, d) {
+			return
+		}
+		if err := sh.writer.WriteFrame(frame); err != nil && !c.cutShort(sh, d) {
 			c.r.t.Errorf("send %s for %s: %v", frame.FrameType(), c.token, err)
 		}
 	}
 	reader := sh.lines
 	for {
 		line, err := reader.ReadBytes('\n')
-		if err != nil {
+		_, cut := c.cut.Load(sh)
+		if err != nil || cut {
 			return
 		}
 		frame, err := shimwire.Decode(line)
@@ -1502,21 +1512,28 @@ func (c *stepClaimant) turnAlone(sh *shim, d *daemon, reply func(shimwire.Frame)
 // The route reads the claim from its machine (api's authenticated, supervise.Machine.Claim), which
 // waits out the decision in flight, and such a decision can wait for an answer only serve writes,
 // which takes c.mu. The report runs on the walk's goroutine or on a turn's own (turnAlone), never on
-// serve's, and holds c.mu only to read the secret. It fails the test by Errorf, which either
-// goroutine may call, and a post the test cut short (cutShort) fails nothing.
+// serve's. Under c.mu it checks the cut and captures session and secret together: attach cuts the
+// old connection before swapping them. The network call runs outside the lock so serve can answer.
+// It fails the test by Errorf, which either goroutine may call, and a post the test cut short
+// (cutShort) fails nothing.
 func (c *stepClaimant) reportActivity(d *daemon, sh *shim, background claim.BackgroundWork) {
 	c.mu.Lock()
-	secret := c.secret
+	if c.cutShort(sh, d) {
+		c.mu.Unlock()
+		return
+	}
+	session, secret := c.session, c.secret
 	c.mu.Unlock()
-	if err := d.reportActivity(c.token, c.session, secret, background); err != nil && !c.cutShort(sh, d) {
+	if err := d.reportActivity(c.token, session, secret, background); err != nil && !c.cutShort(sh, d) {
 		c.r.t.Errorf("%v", err)
 	}
 }
 
 // cutShort says whether the test has cut short what c's pane waits for on sh from d: it stopped d,
-// closed sh itself (closeConn) or ended it (shim.end).
+// closed sh (closeConn or a successful fake-runtime stop) or ended it (shim.end).
 func (c *stepClaimant) cutShort(sh *shim, d *daemon) bool {
-	return sh.ending() || d.stopped.Load() || c.cut.Load() == sh
+	_, cut := c.cut.Load(sh)
+	return sh.ending() || d.stopped.Load() || cut
 }
 
 // workedAlone is how many tasks the pane has taken to work in turns of their own (workAlone).
@@ -1561,8 +1578,8 @@ func (c *stepClaimant) awaitAlone(n int) {
 
 // send writes one frame to the daemon that runs now. An agent_start first waits out every turn
 // the architect's pane works on its own (workAlone), then begins the walk's turn on the session
-// before it is written, and an agent_end ends it once it is (inTurn), so no turn of the
-// architect's pane lands between the two.
+// before it is written, and an agent_end ends it even when writing is skipped (inTurn), so no
+// turn of the architect's pane begins between the two.
 func (c *stepClaimant) send(frame shimwire.Frame) {
 	_, starts := frame.(shimwire.AgentStart)
 	_, ends := frame.(shimwire.AgentEnd)
@@ -1575,8 +1592,11 @@ func (c *stepClaimant) send(frame shimwire.Frame) {
 	c.inTurn = c.inTurn || starts
 	sh := c.sh
 	c.mu.Unlock()
-	if err := sh.writer.WriteFrame(frame); err != nil {
-		c.r.t.Errorf("send %s for %s: %v", frame.FrameType(), c.token, err)
+	d := c.r.d
+	if !c.cutShort(sh, d) {
+		if err := sh.writer.WriteFrame(frame); err != nil && !c.cutShort(sh, d) {
+			c.r.t.Errorf("send %s for %s: %v", frame.FrameType(), c.token, err)
+		}
 	}
 	if ends {
 		c.mu.Lock()
@@ -1892,7 +1912,12 @@ func (c *stepClaimant) closeConn() {
 	c.mu.Lock()
 	sh := c.sh
 	c.mu.Unlock()
-	c.cut.Store(sh)
+	c.cutConn(sh)
+}
+
+// cutConn closes this captured connection without waiting for its serving goroutines.
+func (c *stepClaimant) cutConn(sh *shim) {
+	c.cut.Store(sh, struct{}{})
 	_ = sh.conn.Close()
 }
 
