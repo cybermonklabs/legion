@@ -3,7 +3,7 @@
 // The live proof's driver for INFRA-5602 (A1 and A2): when an issue Legion started closes and its
 // last run had no retro, Legion runs that retro after the close, in the way it runs a production
 // check after a merge. The retro task of an open issue whose pull request merged names
-// report_defect for an unmet requirement and omits the root architect's role topic.
+// report_defect first, and names the root architect's topic only in its DEFECT_ISSUE_CLOSED fallback.
 // After the close, each retro's agent gets one task. The task says that the issue is closed,
 // that the retro moves it nowhere, that the retro skill's steps that move work back do not apply,
 // and where a finding goes. The retro completes with a plan
@@ -559,9 +559,9 @@ func (r *retroLive) closedInRetro() {
 }
 
 // merged-early: a seventh child's pull request merges before its merging phase. While the issue
-// is open, its retro task names report_defect and omits the root architect's role topic. The retro
-// completes, the child reaches merging with its merge made, closes on its checks, and no retro
-// task follows that close.
+// is open, its retro task names report_defect first, the root architect's topic only for a
+// DEFECT_ISSUE_CLOSED fallback, and the pending-sibling clause. The retro completes, the child
+// reaches merging with its merge made, closes on its checks, and no retro task follows that close.
 func (r *retroLive) mergedEarly() {
 	c := r.todoChild(r.tree)
 	r.walkTo(c, phase.Accepting)
@@ -573,14 +573,19 @@ func (r *retroLive) mergedEarly() {
 	implementer := r.agents[r.token(c, claim.RoleImplementer)]
 	retro := implementer.next()
 	topic := notify.RoleTopicPrefix + string(r.token(r.tree, claim.RoleArchitect))
-	r.requireTaskHolds(c, retro.Message, "report_defect", "report_defect")
-	if strings.Contains(retro.Message, topic) {
-		r.fail("%s's open retro task names the root architect's role topic %s: %s", c, topic, firstLine(retro.Message))
+	report := " Report an unmet requirement as a defect with the legion tool's report_defect: this issue's next change carries it."
+	fallback := " If report_defect answers DEFECT_ISSUE_CLOSED, the issue closed while this retro ran and the report recorded nothing:" +
+		" publish the finding to " + topic + ", the tree's root architect's topic, and that architect puts it to the person as one decision."
+	r.requireTaskHolds(c, retro.Message, "report_defect followed by its closed-issue fallback", report+fallback, retroPendingClause)
+	direct := " A requirement this retro finds unmet goes to the tree's root architect: publish it to " + topic +
+		", and that architect puts it to the person as one decision."
+	if strings.Contains(retro.Message, direct) || strings.Contains(strings.Replace(retro.Message, fallback, "", 1), topic) {
+		r.fail("%s's open retro task selects direct-root findings or names the root architect's role topic %s outside its DEFECT_ISSUE_CLOSED fallback: %s", c, topic, firstLine(retro.Message))
 	}
 	if strings.Contains(retro.Message, retroClosedClause) {
 		r.fail("the retro task of the open issue %s says %q: %s", c, retroClosedClause, firstLine(retro.Message))
 	}
-	r.note("read back: %s's open retro task names report_defect and omits the root architect's role topic", c)
+	r.note("read back: %s's open retro task names report_defect first, %s only in its DEFECT_ISSUE_CLOSED fallback, and the pending-sibling clause", c, topic)
 	implementer.completeRetroInPhase(4)
 	r.awaitRetroRow(c, 0, retroRowWant{result: "passed", rating: 4})
 	r.waitPhase(c, phase.Done)
