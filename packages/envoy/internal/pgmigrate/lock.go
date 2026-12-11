@@ -885,7 +885,7 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // Exec is how a runner applies one migration's statements in tx. It first pins tx (Pin):
 // session_authorization, role and search_path at the values that RESET gives them
 // (resetSettings), so the migration resolves its names as it would on a new connection, then tx's
-// lock_timeout at l's Timeout and statement_timeout at MigrationStatementTimeout. The text
+// lock_timeout at l's Timeout and statement_timeout at l's StatementTimeout. The text
 // settings (textSettings) make Postgres read the migration's text as libpg_query reads it.
 // All eight settings are transaction-local: they end with tx, and they apply
 // whatever the connection's session carries, a setting an earlier migration left on a pooled

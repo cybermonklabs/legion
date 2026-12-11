@@ -882,8 +882,11 @@ func TestALockingPinsItsStatementTimeoutExactlyOrRefusesIt(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read the statement_timeout Pin left: %v", err)
 			}
-			if row.refused != (pinErr != nil) || (pinErr != nil && (!errors.Is(pinErr, errUnpinnableTimeout) || !strings.Contains(pinErr.Error(), "StatementTimeout"))) {
-				t.Errorf("Pin under a StatementTimeout of %v returned %v, want refused %v, by the refusal naming StatementTimeout", row.timeout, pinErr, row.refused)
+			// refusal is timeoutRefusal's own diagnostic for the StatementTimeout field, which the
+			// sentinel's list of every field does not give.
+			refusal := "its StatementTimeout is " + row.timeout.String() + ": Postgres takes statement_timeout"
+			if row.refused != (pinErr != nil) || (pinErr != nil && (!errors.Is(pinErr, errUnpinnableTimeout) || !strings.Contains(pinErr.Error(), refusal))) {
+				t.Errorf("Pin under a StatementTimeout of %v returned %v, want refused %v, by the refusal %q", row.timeout, pinErr, row.refused, refusal)
 			}
 			if pinned != row.want {
 				t.Errorf("after Pin under a StatementTimeout of %v, statement_timeout is %d ms, want %d ms", row.timeout, pinned, row.want)

@@ -314,8 +314,6 @@ func (s *Store) MigrateSetOn(ctx context.Context, set fs.FS, c clock.Clock, lock
 	return s.onBounds(c, lockTimeout, statementTimeout).MigrateSet(ctx, set)
 }
 
-// onBounds is a copy of s whose runner runs on c, with lockTimeout as its Timeout and its
-// RetryBudget and statementTimeout as its StatementTimeout (MigrateOn, MigrateSetOn).
 func (s *Store) onBounds(c clock.Clock, lockTimeout, statementTimeout time.Duration) *Store {
 	on := *s
 	on.locking.Clock = c
