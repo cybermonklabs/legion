@@ -51,37 +51,23 @@ func CIHeadOf(repo, sha string) CIHead {
 	return CIHead{Repo: strings.ToLower(repo), HeadSHA: sha}
 }
 
-// CopiedCheck is one check run of a head as the copy holds it, keyed in its head by AppID and
-// CheckRunID. CheckSuiteID is 0, and StartedAt and CompletedAt are zero, where GitHub has given
-// none, and each is stored null; a text field GitHub leaves empty is "". Seq and Read are the facts
-// the contract's order reads of the observation (cievidence.CheckRun's Seq and Read): the sequence
-// of intake's record that took this state of the run, and the read point of the read answer it came
-// from, nil, stored null, for an observation no read answer gave. Revision is the number of the
-// revision that wrote the row.
+// CopiedCheck is one check run of a head as the copy holds it: the contract's run, keyed in its
+// head by its App id and check-run id (AppID, ID), and the number of the revision that wrote the
+// row. A check-suite id of 0, a zero start or completion time and a nil read point are each stored
+// null; a text field GitHub leaves empty is "". The copy stores no Held, so a run it reads back is
+// never held: every run the consumer writes comes from a revision the contract admits
+// (cievidence.DecodeRevision), which carries no held run.
 type CopiedCheck struct {
-	AppID, CheckRunID                       int64
-	AppSlug                                 string
-	CheckSuiteID                            int64
-	WorkflowEvent, Name, Status, Conclusion string
-	StartedAt, CompletedAt                  time.Time
-	URL, OutputTitle, OutputSummary         string
-	Unresolved                              bool
-	Seq                                     uint64
-	Read                                    *cievidence.ReadPoint
-	Revision                                int64
+	cievidence.CheckRun
+	Revision int64
 }
 
-// CopiedStatus is one commit status of a head as the copy holds it, the newest of its Context by
-// the order the consumer applies. CreatedAt and StatusID are GitHub's. CreatorID is 0 where GitHub
-// names no creator's id, and is stored null. Revision is the number of the revision that wrote
-// the row.
+// CopiedStatus is one commit status of a head as the copy holds it: the contract's status, the
+// newest of its context by the order the consumer applies, and the number of the revision that
+// wrote the row. A creator id of 0 is stored null.
 type CopiedStatus struct {
-	Context, State, TargetURL, Description string
-	CreatedAt                              time.Time
-	StatusID                               int64
-	CreatorLogin                           string
-	CreatorID                              int64
-	Revision                               int64
+	cievidence.Status
+	Revision int64
 }
 
 // CopiedHead is what the copy holds of one head. Known is whether it has the head's row: a
@@ -415,10 +401,11 @@ type CIToWrite[T any] func(stored, incoming T) (T, bool)
 // keyed by its context: one the copy holds none of its key of as rev holds it, and one it holds a
 // row of as checkToWrite(stored, incoming) or statusToWrite(stored, incoming) decides. The caller
 // passes the contract's order as the two decisions, so the copy keeps no order rule of its own,
-// and a revision the contract admits, which holds each key once (cievidence.DecodeRevision): the
-// write of a key rev holds twice fails. Each row written records rev.Revision, the Revision that
-// incoming carries when it is decided on, whatever the caller set. A check or a status the copy
-// holds that rev leaves out stays.
+// and a revision the contract admits (cievidence.DecodeRevision), which holds each key once and no
+// held run: the write of a key rev holds twice fails, and a held run would be stored as known, as
+// the copy stores no Held. Each row written records rev.Revision, the Revision that incoming
+// carries when it is decided on, whatever the caller set. A check or a status the copy holds that
+// rev leaves out stays.
 //
 // The locked read, the reads of the stored checks and statuses, and the writes are two round
 // trips: the reads run after the lock in one batch, so they read what the previous holder of the
@@ -447,7 +434,7 @@ func ApplyCIHeadRevision(ctx context.Context, tx pgx.Tx, rev CIHeadRevision, che
 				return fmt.Errorf("read the head's stored checks: %w", err)
 			}
 			check := row.copied()
-			storedChecks[ciCheckKey{check.AppID, check.CheckRunID}] = check
+			storedChecks[ciCheckKey{check.AppID, check.ID}] = check
 		}
 		if err := rows.Err(); err != nil {
 			return fmt.Errorf("read the head's stored checks: %w", err)
@@ -458,7 +445,7 @@ func ApplyCIHeadRevision(ctx context.Context, tx pgx.Tx, rev CIHeadRevision, che
 		for rows.Next() {
 			var status CopiedStatus
 			if err := rows.Scan(&status.Context, &status.State, &status.TargetURL, &status.Description, &status.CreatedAt,
-				&status.StatusID, &status.CreatorLogin, &status.CreatorID, &status.Revision); err != nil {
+				&status.ID, &status.CreatorLogin, &status.CreatorID, &status.Revision); err != nil {
 				return fmt.Errorf("read the head's stored statuses: %w", err)
 			}
 			storedStatuses[status.Context] = status
@@ -475,7 +462,7 @@ func ApplyCIHeadRevision(ctx context.Context, tx pgx.Tx, rev CIHeadRevision, che
 		return CIHeadApplied{}, nil
 	}
 
-	checks := toWriteOfEachKey(rev.Checks, rev.Revision, func(c CopiedCheck) ciCheckKey { return ciCheckKey{c.AppID, c.CheckRunID} },
+	checks := toWriteOfEachKey(rev.Checks, rev.Revision, func(c CopiedCheck) ciCheckKey { return ciCheckKey{c.AppID, c.ID} },
 		func(c *CopiedCheck, revision int64) { c.Revision = revision }, storedChecks, checkToWrite)
 	statuses := toWriteOfEachKey(rev.Statuses, rev.Revision, func(s CopiedStatus) string { return s.Context },
 		func(s *CopiedStatus, revision int64) { s.Revision = revision }, storedStatuses, statusToWrite)
@@ -526,10 +513,10 @@ func queueCIChecksWrite(batch *pgx.Batch, rev CIHeadRevision, checks []CopiedChe
 	unresolved := make([]bool, n)
 	seqs, boundaries, readAts := make([]int64, n), make([]pgtype.Int8, n), make([]pgtype.Timestamptz, n)
 	for i, c := range checks {
-		appIDs[i], runIDs[i], slugs[i], suiteIDs[i], events[i] = c.AppID, c.CheckRunID, c.AppSlug, c.CheckSuiteID, c.WorkflowEvent
-		names[i], statuses[i], conclusions[i] = c.Name, c.Status, c.Conclusion
+		appIDs[i], runIDs[i], slugs[i], suiteIDs[i], events[i] = c.AppID, c.ID, c.AppSlug, c.CheckSuiteID, c.WorkflowEvent
+		names[i], statuses[i], conclusions[i] = c.Name, string(c.Status), string(c.Conclusion)
 		started[i], completed[i] = ciTime(c.StartedAt), ciTime(c.CompletedAt)
-		urls[i], titles[i], summaries[i], unresolved[i] = c.URL, c.OutputTitle, c.OutputSummary, c.Unresolved
+		urls[i], titles[i], summaries[i], unresolved[i] = c.URL, c.Output.Title, c.Output.Summary, c.Unresolved
 		seqs[i] = int64(c.Seq)
 		if c.Read != nil {
 			boundaries[i] = pgtype.Int8{Int64: int64(c.Read.Boundary), Valid: true}
@@ -548,8 +535,8 @@ func queueCIStatusesWrite(batch *pgx.Batch, rev CIHeadRevision, statuses []Copie
 	created, ids := make([]time.Time, n), make([]int64, n)
 	logins, creators := make([]string, n), make([]int64, n)
 	for i, s := range statuses {
-		contexts[i], states[i], targets[i], descriptions[i] = s.Context, s.State, s.TargetURL, s.Description
-		created[i], ids[i], logins[i], creators[i] = s.CreatedAt, s.StatusID, s.CreatorLogin, s.CreatorID
+		contexts[i], states[i], targets[i], descriptions[i] = s.Context, string(s.State), s.TargetURL, s.Description
+		created[i], ids[i], logins[i], creators[i] = s.CreatedAt, s.ID, s.CreatorLogin, s.CreatorID
 	}
 	store.QueueExec(batch, "write the head's statuses",
 		writeCIStatusesStatement, rev.Head.Repo, rev.Head.HeadSHA, contexts, states, targets, descriptions, created, ids,
@@ -585,8 +572,8 @@ type ciCheckRow struct {
 // targets are the scan's targets of the 18 columns, in their order.
 func (r *ciCheckRow) targets() []any {
 	c := &r.check
-	return []any{&c.AppID, &c.CheckRunID, &c.AppSlug, &c.CheckSuiteID, &c.WorkflowEvent, &c.Name, &c.Status,
-		&c.Conclusion, &r.started, &r.completed, &c.URL, &c.OutputTitle, &c.OutputSummary, &c.Unresolved, &r.seq,
+	return []any{&c.AppID, &c.ID, &c.AppSlug, &c.CheckSuiteID, &c.WorkflowEvent, &c.Name, &c.Status,
+		&c.Conclusion, &r.started, &r.completed, &c.URL, &c.Output.Title, &c.Output.Summary, &c.Unresolved, &r.seq,
 		&r.boundary, &r.readAt, &c.Revision}
 }
 

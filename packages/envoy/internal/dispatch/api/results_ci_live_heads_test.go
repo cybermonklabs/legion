@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -270,9 +271,9 @@ func writeLiveHeadRevision(t *testing.T, database *store.Store, head delivery.CI
 	t.Helper()
 	applied := applyCIRevision(t, database.Pool, delivery.CIHeadRevision{
 		Head: head, Revision: 1, Settled: true, Complete: true, RevisionAt: revisionAt,
-		Checks: []delivery.CopiedCheck{{AppID: ciParityAppID, CheckRunID: 1, AppSlug: "github-actions", Name: "go-checks",
-			Status: ciRunCompleted, Conclusion: "success", CompletedAt: revisionAt, URL: ciRunURL(1)}},
-		Statuses: []delivery.CopiedStatus{{Context: "deploy/preview", State: "success", CreatedAt: revisionAt, StatusID: 1}},
+		Checks: []delivery.CopiedCheck{{CheckRun: cievidence.CheckRun{AppID: ciParityAppID, ID: 1, AppSlug: "github-actions", Name: "go-checks",
+			Status: ciRunCompleted, Conclusion: "success", CompletedAt: revisionAt, URL: ciRunURL(1)}}},
+		Statuses: []delivery.CopiedStatus{{Status: cievidence.Status{Context: "deploy/preview", State: "success", CreatedAt: revisionAt, ID: 1}}},
 	})
 	if !applied.Applied {
 		t.Fatalf("apply revision 1 of %s@%s = %+v; want it applied", head.Repo, head.HeadSHA, applied)

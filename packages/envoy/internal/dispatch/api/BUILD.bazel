@@ -1787,6 +1787,7 @@ go_test(
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/agentloop",
+        "//packages/envoy/cievidence",
         "//packages/envoy/going",
         "//packages/envoy/going/goingtest",
         "//packages/envoy/internal/bus",

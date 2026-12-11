@@ -450,7 +450,7 @@ func (rig *revisionsRig) statuses(t *testing.T, key delivery.CIHead) map[string]
 	for rows.Next() {
 		var status delivery.CopiedStatus
 		if err := rows.Scan(&status.Context, &status.State, &status.TargetURL, &status.Description, &status.CreatedAt,
-			&status.StatusID, &status.CreatorLogin, &status.CreatorID, &status.Revision); err != nil {
+			&status.ID, &status.CreatorLogin, &status.CreatorID, &status.Revision); err != nil {
 			t.Fatalf("read the statuses of %s@%s: %v", key.Repo, key.HeadSHA, err)
 		}
 		statuses[status.Context] = status
@@ -631,18 +631,18 @@ func wantRevision(t *testing.T, copied delivery.CopiedHead, statuses map[string]
 		got, want any
 	}{
 		{"app id", check.AppID, run.AppID},
-		{"check-run id", check.CheckRunID, run.ID},
+		{"check-run id", check.ID, run.ID},
 		{"app slug", check.AppSlug, run.AppSlug},
 		{"check-suite id", check.CheckSuiteID, run.CheckSuiteID},
 		{"workflow event", check.WorkflowEvent, run.WorkflowEvent},
 		{"name", check.Name, run.Name},
-		{"status", check.Status, string(run.Status)},
-		{"conclusion", check.Conclusion, string(run.Conclusion)},
+		{"status", check.Status, run.Status},
+		{"conclusion", check.Conclusion, run.Conclusion},
 		{"started at", at(check.StartedAt), at(run.StartedAt)},
 		{"completed at", at(check.CompletedAt), at(run.CompletedAt)},
 		{"url", check.URL, run.URL},
-		{"output title", check.OutputTitle, run.Output.Title},
-		{"output summary", check.OutputSummary, run.Output.Summary},
+		{"output title", check.Output.Title, run.Output.Title},
+		{"output summary", check.Output.Summary, run.Output.Summary},
 		{"unresolved", check.Unresolved, run.Unresolved},
 		{"seq", check.Seq, run.Seq},
 		{"revision", check.Revision, revision},
@@ -659,11 +659,11 @@ func wantRevision(t *testing.T, copied delivery.CopiedHead, statuses map[string]
 		name      string
 		got, want any
 	}{
-		{"state", got.State, string(status.State)},
+		{"state", got.State, status.State},
 		{"target url", got.TargetURL, status.TargetURL},
 		{"description", got.Description, status.Description},
 		{"created at", at(got.CreatedAt), at(status.CreatedAt)},
-		{"status id", got.StatusID, status.ID},
+		{"status id", got.ID, status.ID},
 		{"creator login", got.CreatorLogin, status.CreatorLogin},
 		{"creator id", got.CreatorID, status.CreatorID},
 		{"revision", got.Revision, revision},
@@ -1356,11 +1356,11 @@ func (rig *revisionsRig) wantStatuses(t *testing.T, head *ciParityHead) {
 			name      string
 			got, want any
 		}{
-			{"state", copied.State, status.State},
+			{"state", copied.State, cievidence.StatusState(status.State)},
 			{"target url", copied.TargetURL, status.TargetURL},
 			{"description", copied.Description, status.Description},
 			{"created at", at(copied.CreatedAt), at(status.CreatedAt)},
-			{"status id", copied.StatusID, status.ID},
+			{"status id", copied.ID, status.ID},
 			{"creator login", copied.CreatorLogin, status.Creator.Login},
 			{"creator id", copied.CreatorID, status.Creator.ID},
 		} {

@@ -438,7 +438,7 @@ func (rig *ciRevisionsRig) copiedStatuses(t *testing.T, head cievidence.Head) ma
 	for rows.Next() {
 		var status CopiedStatus
 		if err := rows.Scan(&status.Context, &status.State, &status.TargetURL, &status.Description, &status.CreatedAt,
-			&status.StatusID, &status.CreatorLogin, &status.CreatorID, &status.Revision); err != nil {
+			&status.ID, &status.CreatorLogin, &status.CreatorID, &status.Revision); err != nil {
 			t.Fatalf("read the statuses of %s: %v", head, err)
 		}
 		statuses[status.Context] = status
@@ -475,26 +475,26 @@ func wantCopiedRun(t *testing.T, got CopiedCheck, run cievidence.CheckRun, unres
 		name      string
 		got, want any
 	}{
-		{"check-run id", got.CheckRunID, run.ID},
+		{"check-run id", got.ID, run.ID},
 		{"App id", got.AppID, run.AppID},
 		{"App slug", got.AppSlug, run.AppSlug},
 		{"name", got.Name, run.Name},
-		{"status", got.Status, string(run.Status)},
-		{"conclusion", got.Conclusion, string(run.Conclusion)},
+		{"status", got.Status, run.Status},
+		{"conclusion", got.Conclusion, run.Conclusion},
 		{"start", got.StartedAt.UTC(), run.StartedAt.UTC()},
 		{"completion", got.CompletedAt.UTC(), run.CompletedAt.UTC()},
 		{"URL", got.URL, run.URL},
 		{"check-suite id", got.CheckSuiteID, run.CheckSuiteID},
 		{"workflow event", got.WorkflowEvent, run.WorkflowEvent},
-		{"output title", got.OutputTitle, run.Output.Title},
-		{"output summary", got.OutputSummary, run.Output.Summary},
+		{"output title", got.Output.Title, run.Output.Title},
+		{"output summary", got.Output.Summary, run.Output.Summary},
 		{"record sequence", got.Seq, run.Seq},
 		{"read point", gotRead, wantRead},
 		{"unresolved", got.Unresolved, unresolved},
 		{"revision", got.Revision, revision},
 	} {
 		if field.got != field.want {
-			t.Errorf("the copy's run %d has the %s %v, want %v", got.CheckRunID, field.name, field.got, field.want)
+			t.Errorf("the copy's run %d has the %s %v, want %v", got.ID, field.name, field.got, field.want)
 		}
 	}
 }
@@ -508,11 +508,11 @@ func wantCopiedStatus(t *testing.T, got CopiedStatus, status cievidence.Status, 
 		got, want any
 	}{
 		{"context", got.Context, status.Context},
-		{"state", got.State, string(status.State)},
+		{"state", got.State, status.State},
 		{"target URL", got.TargetURL, status.TargetURL},
 		{"description", got.Description, status.Description},
 		{"created_at", got.CreatedAt.UTC(), status.CreatedAt.UTC()},
-		{"status id", got.StatusID, status.ID},
+		{"status id", got.ID, status.ID},
 		{"creator login", got.CreatorLogin, status.CreatorLogin},
 		{"creator id", got.CreatorID, status.CreatorID},
 		{"revision", got.Revision, revision},
@@ -861,7 +861,7 @@ func TestARecordedRevisionKeepsEveryFieldTheResultsReadTakes(t *testing.T) {
 	}
 	byID := make(map[[2]int64]CopiedCheck, len(copied.Checks))
 	for _, check := range copied.Checks {
-		byID[[2]int64{check.AppID, check.CheckRunID}] = check
+		byID[[2]int64{check.AppID, check.ID}] = check
 	}
 	for _, run := range rev.Record.CheckRuns {
 		check, ok := byID[[2]int64{run.AppID, run.ID}]

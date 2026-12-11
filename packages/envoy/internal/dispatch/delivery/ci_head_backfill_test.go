@@ -77,16 +77,16 @@ func writeCIHeadRevision(t *testing.T, ctx context.Context, pool *store.Pool, he
 	rev := CIHeadRevision{
 		Head: head, Revision: 1, Settled: true, Complete: true, RevisionAt: revisionAt,
 		Checks: []CopiedCheck{
-			{AppID: 15368, CheckRunID: 1, AppSlug: "github-actions", CheckSuiteID: 11, WorkflowEvent: "pull_request",
+			{CheckRun: cievidence.CheckRun{AppID: 15368, ID: 1, AppSlug: "github-actions", CheckSuiteID: 11, WorkflowEvent: "pull_request",
 				Name: "go-checks", Status: "completed", Conclusion: "success", StartedAt: revisionAt.Add(-time.Minute),
-				CompletedAt: revisionAt, URL: "https://github.com/" + head.Repo + "/runs/1"},
-			{AppID: 15368, CheckRunID: 2, AppSlug: "github-actions", CheckSuiteID: 11, WorkflowEvent: "pull_request",
+				CompletedAt: revisionAt, URL: "https://github.com/" + head.Repo + "/runs/1"}},
+			{CheckRun: cievidence.CheckRun{AppID: 15368, ID: 2, AppSlug: "github-actions", CheckSuiteID: 11, WorkflowEvent: "pull_request",
 				Name: "lint", Status: "completed", Conclusion: "failure", StartedAt: revisionAt.Add(-time.Minute),
-				CompletedAt: revisionAt, URL: "https://github.com/" + head.Repo + "/runs/2", OutputTitle: "lint failed"},
+				CompletedAt: revisionAt, URL: "https://github.com/" + head.Repo + "/runs/2", Output: cievidence.Output{Title: "lint failed"}}},
 		},
 		Statuses: []CopiedStatus{
-			{Context: "deploy/preview", State: "success", CreatedAt: revisionAt, StatusID: 21, CreatorLogin: "octocat", CreatorID: 583231},
-			{Context: "docs/build", State: "pending", CreatedAt: revisionAt, StatusID: 22},
+			{Status: cievidence.Status{Context: "deploy/preview", State: "success", CreatedAt: revisionAt, ID: 21, CreatorLogin: "octocat", CreatorID: 583231}},
+			{Status: cievidence.Status{Context: "docs/build", State: "pending", CreatedAt: revisionAt, ID: 22}},
 		},
 	}
 	applied, err := ApplyCIHeadRevision(ctx, tx, rev, newerCIObservation[CopiedCheck], newerCIObservation[CopiedStatus])

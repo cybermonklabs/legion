@@ -135,8 +135,8 @@ func (s *server) readCICopy(ctx context.Context, heads []delivery.NewestHead, na
 // ciRunOfCopy is check, a run as the copy holds it, as the read of GitHub reads a run (ciRunOf).
 func ciRunOfCopy(check delivery.CopiedCheck) ciRun {
 	return ciRun{
-		id: check.CheckRunID, name: check.Name, status: check.Status, conclusion: check.Conclusion,
-		completedAt: check.CompletedAt, htmlURL: check.URL, title: check.OutputTitle, summary: check.OutputSummary,
+		id: check.ID, name: check.Name, status: string(check.Status), conclusion: string(check.Conclusion),
+		completedAt: check.CompletedAt, htmlURL: check.URL, title: check.Output.Title, summary: check.Output.Summary,
 		appSlug: check.AppSlug,
 	}
 }

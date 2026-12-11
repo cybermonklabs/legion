@@ -23,6 +23,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -650,10 +651,10 @@ func (w *driveWorld) seedCICopy(t *testing.T, head delivery.CIHead) {
 	completed, _ := time.Parse(time.RFC3339, ciRunCompletedAt)
 	applyCIRevision(t, w.raw.Pool, delivery.CIHeadRevision{
 		Head: head, Revision: 1, Settled: true, Complete: true, RevisionAt: completed,
-		Checks: []delivery.CopiedCheck{{
-			AppID: ciParityAppID, CheckRunID: driveCIRunID, AppSlug: "github-actions", Name: driveCIRun, Status: ciRunCompleted,
+		Checks: []delivery.CopiedCheck{{CheckRun: cievidence.CheckRun{
+			AppID: ciParityAppID, ID: driveCIRunID, AppSlug: "github-actions", Name: driveCIRun, Status: ciRunCompleted,
 			Conclusion: "failure", CompletedAt: completed, URL: ciRunURL(driveCIRunID),
-		}},
+		}}},
 	})
 }
 

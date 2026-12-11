@@ -24,6 +24,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -192,19 +193,19 @@ func ciParityHead(sha string) delivery.CIHead {
 // ciCopiedRun is the run id of go-checks as the copy holds what completedRun lists of it: concluded
 // conclusion at ciRunCompletedAt, by GitHub Actions, with no output.
 func ciCopiedRun(id int64, conclusion string) delivery.CopiedCheck {
-	return delivery.CopiedCheck{
-		AppID: ciParityAppID, CheckRunID: id, AppSlug: "github-actions", Name: ciParityRunName,
-		Status: ciRunCompleted, Conclusion: conclusion, CompletedAt: ciParityCompletedAt, URL: ciRunURL(id),
-	}
+	return delivery.CopiedCheck{CheckRun: cievidence.CheckRun{
+		AppID: ciParityAppID, ID: id, AppSlug: "github-actions", Name: ciParityRunName,
+		Status: ciRunCompleted, Conclusion: cievidence.Conclusion(conclusion), CompletedAt: ciParityCompletedAt, URL: ciRunURL(id),
+	}}
 }
 
 // ciCopiedPending is the run id of go-checks as the copy holds what pendingRun lists of it: not
 // concluded, at status.
 func ciCopiedPending(id int64, status string) delivery.CopiedCheck {
-	return delivery.CopiedCheck{
-		AppID: ciParityAppID, CheckRunID: id, AppSlug: "github-actions", Name: ciParityRunName,
-		Status: status, URL: ciRunURL(id),
-	}
+	return delivery.CopiedCheck{CheckRun: cievidence.CheckRun{
+		AppID: ciParityAppID, ID: id, AppSlug: "github-actions", Name: ciParityRunName,
+		Status: cievidence.RunStatus(status), URL: ciRunURL(id),
+	}}
 }
 
 // ciParityRevision is revision number of sha with checks, of a head intake publishes settled and
@@ -450,10 +451,10 @@ func TestEachFieldOfTheParityListIsCompared(t *testing.T) {
 				"result.observed": {ciParityObserved("timed_out", "", ciRunURL(12)), ciParityObserved("failure", "", ciRunURL(12))},
 			}},
 		{"the result", completedRun(13, ciParityRunName, "success"),
-			func(c delivery.CopiedCheck) delivery.CopiedCheck { c.CheckRunID = 14; return c },
+			func(c delivery.CopiedCheck) delivery.CopiedCheck { c.ID = 14; return c },
 			map[string][2]string{"ci.result": {"ci-run:14", "ci-run:13"}}},
 		{"the observed text", completedRun(15, ciParityRunName, "success"),
-			func(c delivery.CopiedCheck) delivery.CopiedCheck { c.OutputSummary = "3 tests failed"; return c },
+			func(c delivery.CopiedCheck) delivery.CopiedCheck { c.Output.Summary = "3 tests failed"; return c },
 			map[string][2]string{"result.observed": {
 				ciParityObserved("success", "3 tests failed", ciRunURL(15)), ciParityObserved("success", "", ciRunURL(15)),
 			}}},
@@ -714,10 +715,10 @@ func TestTheComparisonChangesNoAnswer(t *testing.T) {
 	rig.served.ciParity.off = true
 	today := answer("the read with the comparison left out", "")
 	rig.served.ciParity.off = false
-	rig.revise(t, ciParityRevision(sha, 1, delivery.CopiedCheck{
-		AppID: ciParityAppID, CheckRunID: 51, AppSlug: "another-app", Name: ciParityRunName, Status: ciRunCompleted,
-		Conclusion: "failure", CompletedAt: ciParityCompletedAt.Add(time.Hour), OutputTitle: "Broken", OutputSummary: "It broke.",
-	}))
+	rig.revise(t, ciParityRevision(sha, 1, delivery.CopiedCheck{CheckRun: cievidence.CheckRun{
+		AppID: ciParityAppID, ID: 51, AppSlug: "another-app", Name: ciParityRunName, Status: ciRunCompleted,
+		Conclusion: "failure", CompletedAt: ciParityCompletedAt.Add(time.Hour), Output: cievidence.Output{Title: "Broken", Summary: "It broke."},
+	}}))
 	if differing := answer("the read of a copy that differs in every field", "mismatch"); differing != today {
 		t.Fatalf("the read of a copy that differs answered\n%s\nwant the answer with the comparison left out\n%s", differing, today)
 	}
