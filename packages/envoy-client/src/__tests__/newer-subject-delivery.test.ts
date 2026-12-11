@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { EnvelopeSchema, legacyAgentSubject } from "@legion/contracts";
+import { settled } from "@legion/test-fixtures/wait";
 import { connect, StringCodec } from "nats";
 import {
   type EnvoyStack,
@@ -40,7 +41,6 @@ const TOPIC = "notifications.x.y";
 const SESSION = "ses_newer_subject_reader";
 const SENDER = "ses_newer_subject_sender";
 const PLUGIN = { name: "@legion/envoy-client", version: "newer-subject-row" };
-const DELIVERY_BOUND_MS = 20_000;
 
 const codec = StringCodec();
 
@@ -138,18 +138,9 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
         topic: TOPIC,
         message: "published under the newer build's subject",
       });
-      // The row awaits the frame itself. The bound only turns a frame that never comes (the
-      // topic out of the consumer's filter) into a failure that says so, since a real listener
-      // and natsd run on the platform clock and no fake timer reaches them.
-      const timer = setTimeout(
-        () => arrived.reject(new Error(`no frame on ${TOPIC} within ${DELIVERY_BOUND_MS} ms`)),
-        DELIVERY_BOUND_MS
-      );
-      try {
-        await arrived.promise;
-      } finally {
-        clearTimeout(timer);
-      }
+      // The row awaits the frame itself under the command's guard. A real listener and natsd
+      // run on the platform clock, and no fake timer reaches them.
+      await settled(`frame on ${TOPIC}`, arrived.promise);
       expect(delivered).toEqual(["published under the newer build's subject"]);
       // The client carried the topic, and the listener, judging on the deployed stream's
       // subjects, stored it.

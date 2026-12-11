@@ -11,6 +11,8 @@
 // once for the session across passes.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
+import { until } from "@legion/test-fixtures/wait";
 import { type ConnectionOptions, connect, Events, type NatsConnection } from "nats";
 import {
   BROKER_REDIAL_CAP_MS,
@@ -544,16 +546,15 @@ async function runOutage(fixture: OutageFixture): Promise<Outage> {
     hub.answered.filter(
       (answer) => answer.name === one.name && answer.at >= dropped && !answer.admitted
     ).length >= 3;
-  const admitBy = dropped + 45_000;
-  while (!refusing.every(refusedThrice)) {
-    if (Date.now() > admitBy) {
-      throw new Error(
-        `the hub did not refuse each client three times in 45 s: ${JSON.stringify(hub.answered)}`
-      );
-    }
-    await Bun.sleep(20);
+  try {
+    await until("the hub to refuse each redialing client three times", () =>
+      refusing.every(refusedThrice)
+    );
+  } catch (error) {
+    throw new Error(`${String(error)}; hub answers: ${JSON.stringify(hub.answered)}`, {
+      cause: error,
+    });
   }
-  const admitted = Date.now();
   hub.admit();
   await Bun.sleep(200);
   const rFirst = follow(r);
@@ -561,15 +562,12 @@ async function runOutage(fixture: OutageFixture): Promise<Outage> {
   const unpolledSwitch = follow(unpolled);
   const rSecondAndQ = rFirst.then(() => Promise.all([follow(r), follow(q)]));
   const rUnseenSecond = rUnseenFirst.then(() => follow(rUnseen));
-  const deadline = admitted + BROKER_REDIAL_CAP_MS + 2_000;
   const back = (client: Client) => client.reconnected.length > 0;
-  while (!(back(switching) && back(switchingBlind)) && Date.now() < deadline) {
-    await Bun.sleep(50);
-  }
+  await until("both switching clients to reconnect", () => back(switching) && back(switchingBlind));
   const [switched, switchedBlind] = await Promise.all([follow(switching), follow(switchingBlind)]);
   const [rSecond, qFirst] = await rSecondAndQ;
   const unseenSecond = await rUnseenSecond;
-  while (!back(backoff) && Date.now() < deadline) await Bun.sleep(100);
+  await until("the backoff client to reconnect", () => back(backoff));
   return {
     hub,
     dropped,
@@ -591,6 +589,7 @@ describe("broker-token sessions a hub refuses three times each and then admits, 
   const fixture: OutageFixture = { hub: undefined, connections: [] };
   let outage: Outage | undefined;
   beforeAll(async () => {
+    useRowGuard(90_000);
     outage = await runOutage(fixture);
   }, 90_000);
   afterAll(async () => {

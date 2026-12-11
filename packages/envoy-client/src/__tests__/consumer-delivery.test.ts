@@ -1,4 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { settled as waitSettled } from "@legion/test-fixtures/wait";
 import { decode } from "@toon-format/toon";
 import {
   type ConsumerDeliveryOptions,
@@ -171,7 +172,10 @@ function setup(
     let seen: number;
     do {
       seen = running.length + notices.length;
-      await Promise.allSettled([...running, ...notices]);
+      await waitSettled(
+        "pending consumer deliveries and notices to finish",
+        Promise.allSettled([...running, ...notices])
+      );
       // The settle runs in the notice's own `then`, one microtask after it resolves.
       await Promise.resolve();
     } while (running.length + notices.length !== seen);

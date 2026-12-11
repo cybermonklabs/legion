@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test } from "bun:test";
+import { settled } from "@legion/test-fixtures/wait";
 import { decode } from "@toon-format/toon";
 import { z } from "zod";
 import {
@@ -173,7 +174,7 @@ describe("the frames a session was shown", () => {
     };
 
     const earlier = ledger.recordDelivered({ event_id: "evt-first" });
-    await writing.promise;
+    await settled("first delivery-ledger write to start", writing.promise);
     // Recorded while this session is still the one written for, and queued behind the write in
     // flight; the host moves before that queue reaches it.
     const queued = ledger.recordDeliveredFor(SESSION, { event_id: "evt-left-in-the-queue" });

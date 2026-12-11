@@ -33,6 +33,7 @@ import {
 } from "@legion/contracts/dispatch-tools";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { settled } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { type KeyedLayerOptions, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
@@ -9106,7 +9107,7 @@ describe("executeDispatchTool", () => {
     });
 
     try {
-      await documentRequested.promise;
+      await settled("dispatch_doc_read to request the document", documentRequested.promise);
       expect(started).toEqual(["document", "asks", "comments"]);
     } finally {
       document.resolve(response({ markdown: "# Notes", version: 1, token: "sha256:notes" }));
@@ -20536,9 +20537,12 @@ describe("executeDispatchTool", () => {
     );
 
     try {
-      await issueRequested.promise;
+      await settled("dispatch_read to request the issue", issueRequested.promise);
       expect(referencesRequested).toBe(true);
-      await referenceResponseRead.promise;
+      await settled(
+        "dispatch_read to read the 404 reference response",
+        referenceResponseRead.promise
+      );
       issue.resolve(issueResponse);
 
       const { error } = await outcome;
