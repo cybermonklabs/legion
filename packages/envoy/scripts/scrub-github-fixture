@@ -51,6 +51,9 @@
 #     .internal or .local that is left in a string once its URLs, git addresses and emails are
 #     rewritten, such as `github.com/octocat` in a text.
 #
+# A refusal never prints a URL's userinfo: the rules after the first read each URL's userinfo as
+# `git@`, so a user or password before `@<host>:<port>` is not taken for an address.
+#
 # It exits 0 with the scrubbed body, 1 on a refusal or on an input that is not exactly one JSON
 # value, and 2 on a usage error. It needs jq 1.7 or later.
 set -euo pipefail
@@ -104,14 +107,17 @@ def bare_host_re: "(?<![A-Za-z0-9.@-])(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])
 
 def email_local: split("@")[0] | sub("^[0-9]+\\+"; "") | bare_login | ascii_downcase;
 def hosts_rewritten: gsub(url_re; "\(.s)://\(.u // "")example.invalid") | gsub(scp_re; "\(.u)@example.invalid:");
+# Every URL's userinfo read as `git@`: the refusals that print what they found read this, so none
+# prints a URL's user or password, which the userinfo refusal names without printing.
+def userinfo_masked: gsub("(?<k>(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://)[^/?#\\s\"<>@]*@"; "\(.k)git@");
 
 def refusals_of($field):
   . as $s
   | [ (if any(match(userinfo_re; "g"); .string != "ssh://git@") then "a URL that carries userinfo" else empty end),
       (if test(ipv6_url_re) then "an IP address as a URL's host" else empty end),
-      (match(ipv4_re; "g") | "an IP address (\(.string))"),
-      (match(scp_re; "g") | select(.captures[0].string | . != "git" and (test("^org-[0-9]+$") | not)) | "an address \(.captures[0].string)@<host>: whose user is not git"),
-      ($s | hosts_rewritten | gsub(email_re; "e@example.invalid") | match(bare_host_re; "gi") | "a host outside a URL or an email (\(.string))") ]
+      (userinfo_masked | match(ipv4_re; "g") | "an IP address (\(.string))"),
+      (userinfo_masked | match(scp_re; "g") | select(.captures[0].string | . != "git" and (test("^org-[0-9]+$") | not)) | "an address \(.captures[0].string)@<host>: whose user is not git"),
+      ($s | userinfo_masked | hosts_rewritten | gsub(email_re; "e@example.invalid") | match(bare_host_re; "gi") | "a host outside a URL or an email (\(.string))") ]
   | map("\($field): \(.)");
 
 .[0] as $doc

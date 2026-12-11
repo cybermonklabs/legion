@@ -328,10 +328,10 @@ judge "$(refused bare-host '.pull_request.body: a host outside a URL or an email
 # userinfo holds a password, this test's own placeholder included.
 password=not-a-real-password
 at='@'
-jq -nc --arg url "https://Codertocat:${password}${at}github.com/Codertocat/Hello-World.git" '{repository: {clone_url: $url}}' >"$WORK/userinfo.in"
+jq -nc --arg url "https://Codertocat:${password}${at}github.com/Codertocat/Hello-World.git" --arg ported "https://Codertocat:${password}${at}example.invalid:8443/path" '{repository: {clone_url: $url, mirror_url: $ported}}' >"$WORK/userinfo.in"
 scrub userinfo
-judge "$([ "$(refused userinfo '.repository.clone_url: a URL that carries userinfo')" = 0 ] && ! grep -q 'not-a-real-password' "$WORK/userinfo.err" && echo 0 || echo 1)" \
-  "4: a URL that carries userinfo is refused, naming its field and printing no password" "$(seen userinfo)"
+judge "$([ "$(refused userinfo '.repository.clone_url: a URL that carries userinfo')" = 0 ] && [ "$(refused userinfo '.repository.mirror_url: a URL that carries userinfo')" = 0 ] && ! grep -q 'not-a-real-password' "$WORK/userinfo.err" && echo 0 || echo 1)" \
+  "4: a URL that carries userinfo, with a port or without, is refused, naming its field and printing no password" "$(seen userinfo)"
 printf '%s\n' '{"repository":{"ssh_url":"ssh://deploy@github.com/Codertocat/Hello-World.git"}}' >"$WORK/ssh-user.in"
 scrub ssh-user
 judge "$(refused ssh-user '.repository.ssh_url: a URL that carries userinfo')" \
