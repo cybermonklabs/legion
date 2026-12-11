@@ -108,11 +108,29 @@ func newSchedulingRig(t *testing.T, issueReplacer bool, seeds map[string][]claim
 		slowSteps: []map[string]any{}, snapshots: []map[string]any{}}
 	r.logger = slog.New(slog.NewJSONHandler(r.log, nil))
 	dir := filepath.Join(r.work, "configuration")
-	path := writeBurstableLiveConfig(t, dir, schedulingProject, os.Getenv("LEGION_E2E_STREAM_HOST"),
-		os.Getenv("LEGION_E2E_IMAGE"), os.Getenv("LEGION_E2E_KUBECONFIG"), os.Getenv("LEGION_E2E_KUBE_CONTEXT"), schedulingResources)
+	host := os.Getenv("LEGION_E2E_STREAM_HOST")
+	// startDaemonLoggingFor reads /healthz on loopback, so the daemon listens on every address;
+	// pods reach the worker stream at advertise_host and the HTTP API at daemon_url, both the
+	// driver's kind-network address. The loader validates the final file, bind rewrite included.
+	path := writeBurstableLiveConfig(t, dir, schedulingProject, host, os.Getenv("LEGION_E2E_IMAGE"),
+		os.Getenv("LEGION_E2E_KUBECONFIG"), os.Getenv("LEGION_E2E_KUBE_CONTEXT"), schedulingResources+"advertise_host: "+host+"\n")
+	written, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bindLine := "\nbind: " + host + "\n"
+	if n := strings.Count(string(written), bindLine); n != 1 {
+		t.Fatalf("%s holds the line %q %d times, want exactly once", path, strings.TrimSpace(bindLine), n)
+	}
+	if err := os.WriteFile(path, []byte(strings.Replace(string(written), bindLine, "\nbind: 0.0.0.0\n", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cfg, err := config.LoadForValidation(path, nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if cfg.Bind != "0.0.0.0" || cfg.AdvertiseHost != host {
+		t.Fatalf("the loaded configuration binds %q and advertises %q, want bind 0.0.0.0 and advertise_host %q", cfg.Bind, cfg.AdvertiseHost, host)
 	}
 	cfg.PostgresDSN = os.Getenv("LEGION_E2E_STORE_DSN")
 	cfg.ControllerLaunch = config.ControllerLaunchOperator
@@ -332,6 +350,9 @@ func (r *schedulingRig) boot() {
 				return bootprobe.ImageReport{}, fmt.Errorf("the image probe stand-in was handed %T, not the *sandbox.Runtime boot built", built)
 			}
 			r.logger.Info("scheduling proof: the image probe is stood in for; roles run the stub agent and no Oh My Pi")
+			// The script requires this line in every case's driver log: r.logger reaches the
+			// evidence only when the case finishes, so a case that fails earlier would show no run.
+			fmt.Printf("IMAGE-PROBE-STAND-IN runtime=%T\n", built)
 			return bootprobe.ImageReport{}, nil
 		},
 		wrapRuntime: func(actual runtime.Runtime) runtime.Runtime {

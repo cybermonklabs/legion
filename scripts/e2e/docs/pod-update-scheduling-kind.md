@@ -43,7 +43,9 @@ The probe stand-in refuses the boot unless it is handed that concrete runtime, a
 The wrapper delegates the optional pod, workspace and act-reading interfaces.
 Only the no-process-hold variant deliberately omits `IssuePodReplacer`.
 
-The driver writes the script's `LEGION_E2E_STREAM_HOST` into `bind` and `daemon_url`, so the worker stream and HTTP API use the daemon host's reachable address.
+The driver binds the daemon on `0.0.0.0`, because the shared start helper `startDaemonLoggingFor` reads `/healthz` on loopback.
+It writes the script's `LEGION_E2E_STREAM_HOST` as `advertise_host` and into `daemon_url`, so pods reach the worker stream and the HTTP API at the driver's address.
+The loader validates that final file, and the driver refuses a loaded configuration that drops either the bind or `advertise_host`.
 
 Postgres, the outbox, supervisor machines, NATS, the runtime, Agent Sandbox's controller, gVisor pods, launchers, worker shims and clocks are real.
 The driver independently reads the API server to confirm each issue pod's UID and `gvisor` RuntimeClass.
@@ -224,6 +226,8 @@ It prints that line through `lib/run-verdict.sh`, only for a run that reached it
 A head case holds only when its driver exits zero and prints its test's own `--- PASS` line, which `lib/go-tests-passed.sh` reads: a driver that skipped, or whose `-test.run` matched no test, exits zero too.
 A failed control must still print its named missing-ask, decision or hold-crossing failures, not a setup or timeout failure.
 `OBSERVATIONS-COMPLETE` distinguishes completed deadline collection from setup failure.
+Each case's driver log carries `IMAGE-PROBE-STAND-IN runtime=*sandbox.Runtime`, which the image-probe stand-in prints when boot hands it the Sandbox runtime.
+The script fails a case whose driver log lacks that line.
 The evidence keeps each case's driver output, actual daemon JSON log, independent claim snapshots, captured enqueue rows and publication times, runtime-call intervals and cohort report input.
 On failure it also keeps the cluster dump.
 The script deletes its cluster, containers, archive trees, binaries and caches on exit.

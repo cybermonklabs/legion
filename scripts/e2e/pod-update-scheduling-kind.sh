@@ -197,6 +197,10 @@ run_case() {
     --env-file "$work/driver.env" "$image" -c \
     'LEGION_E2E_STREAM_HOST=$(getent ahostsv4 "$(cat /etc/hostname)" | awk "NR==1{print \$1}"); [ -n "$LEGION_E2E_STREAM_HOST" ] || { echo "the driver container has no IPv4 address for its hostname $(cat /etc/hostname)" >&2; exit 1; }; export LEGION_E2E_STREAM_HOST; exec "$1" -test.v -test.count=1 -test.timeout=60m -test.run "^$2$"' \
     scheduling-driver "$work/$arm.test" "$test" 2>&1 | tee "$dir/driver.log" || status=$?
+  # Every arm's daemon boots past the image probe only through the driver's stand-in, which prints
+  # this marker to the driver log the moment it runs, even when the case fails afterwards.
+  grep -Fq 'IMAGE-PROBE-STAND-IN runtime=*sandbox.Runtime' "$dir/driver.log" ||
+    { note "$arm-$variant: the driver log shows no run of the image-probe stand-in"; failed=1; }
   if [ "$arm" = head ]; then
     if [ "$status" -ne 0 ]; then
       note "the head driver exited $status"; failed=1
