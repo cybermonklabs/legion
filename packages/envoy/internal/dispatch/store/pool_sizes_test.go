@@ -274,10 +274,8 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 
 	// Coexistence with WithPoolBudget and observable idle retirement plus subsequent reuse across
 	// the shared pool and copied separate pools, with HealthCheckPeriod floored at 1s.
-	const (
-		budget    = 20
-		shortIdle = 100 * time.Millisecond
-	)
+	const shortIdle = 100 * time.Millisecond
+	budget := MinBudget()
 	wantScaled, err := ScaledPoolSizes(budget)
 	if err != nil {
 		t.Fatal(err)
