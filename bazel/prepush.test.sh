@@ -92,6 +92,8 @@
 #     directory, H and the unchanged native argv, and its preparation queries reach the bounded
 #     launcher through BAZEL and PATH with the native startup flags | run the native argv directly
 #   a failed preparation is incomplete and starts no native test | read the helper's 4 as FAIL
+#   a confirmed native FAIL with successful preparation and final gate prints no INCOMPLETE |
+#     treat the native exit alone as a graph gap
 #   a confirmed native FAIL stays FAIL when the final gate is incomplete | let the gate's gap
 #     outrank the native failure
 #   a bound that ends preparation is incomplete, naming the bound and each unfinished part |
@@ -368,7 +370,8 @@ for name in ("--profile", "--execution_log_compact_file"):
     Path(flag(name)).write_text("native fixture evidence\n")
 # The target that fails, where one does: //checks:quality, the first group's, or //later:quality
 # where the interruption follows its failure.
-failing = ("//checks:quality" if mode in ("failed-check", "fail-then-incomplete", "docker-fail", "fail-then-interrupted", "graph-gate-fail")
+failing = ("//checks:quality" if mode in ("failed-check", "fail-then-incomplete", "docker-fail",
+                                       "fail-then-interrupted", "graph-native-fail", "graph-gate-fail")
            else "//later:quality" if mode == "interrupted-fail" else None)
 failed = failing in requested
 bep = Path(flag("--build_event_json_file"))
@@ -1289,6 +1292,14 @@ check 'preparation failure is incomplete, not FAIL, and starts no native test' \
   "$(is "$status/$(executed)/$(contains "$out" 'prepare exited 4; native did not finish (no native.exit); verify did not finish (no verify.exit)')/$(contains "$out" '^prepush: FAIL$')" '3/[]/true/false')"
 check 'only preparation has a finished exit file' \
   "$(is "$(cat "$evidence/groups/1/graph/prepare.exit")/$(is_true test -e "$evidence/groups/1/graph/native.exit")/$(is_true test -e "$evidence/groups/1/graph/verify.exit")" 4/false/false)"
+
+echo "case: graph-native-fail: a native failure with complete preparation and gate has no gap"
+repo graph-native-fail
+run_case tip
+check 'confirmed native failure with successful preparation and gate prints FAIL and no INCOMPLETE' \
+  "$(is "$status/$(marker_label)/$(contains "$out" '^prepush: group 1: FAIL$')/$(contains "$out" '^prepush: FAIL$')/$(contains "$out" 'INCOMPLETE')" '1///checks:quality/true/true/false')"
+check 'the graph native failure keeps prepare 0, native 3 and verify 0' \
+  "$(is "$(cat "$evidence/groups/1/graph/prepare.exit")/$(cat "$evidence/groups/1/graph/native.exit")/$(cat "$evidence/groups/1/graph/verify.exit")" 0/3/0)"
 
 echo "case: graph-gate-fail: a native failure survives an incomplete final gate"
 repo graph-gate-fail

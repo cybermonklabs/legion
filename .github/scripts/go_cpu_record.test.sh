@@ -2092,7 +2092,7 @@ printf 'package p\nfunc TestNeverRun(t *testing.T) {}\n' > "$kept_root/cmd/dispa
 for pkg in cmd/listener internal/dispatch/{api,docs} internal/testnats/hooktest; do
   printf 'package p\nfunc TestSourceOnly(t *testing.T) {}\n' > "$kept_root/$pkg/sample_test.go"
 done
-for harness in go_cpu_record ci-router-outputs; do
+for harness in go_cpu_record ci-router-outputs ci-bazel-jobs; do
   printf '# base\n' > "$kept_root/.github/scripts/$harness.test.sh"
 done
 git -C "$kept_root" init -q
@@ -2693,6 +2693,41 @@ bazel_head "$kept_variant" 93002 93025 test/test "$cpu_leg" "$router_target=PASS
 kept_read "$kept_variant" "$kept_changed_shell"
 check "a harness whose test.log the artifact does not hold fails once, naming why, with no case called absent" \
   "$(is "$status:$err" "1:go_cpu_record.py kept: head run 93002: harness $router: bazel-bep-test-test-1 holds no test.log of $router_target")"
+
+echo "case Kept5c: a changed workflow-graph harness reads its verdict from the graph target artifact"
+graph_harness=.github/scripts/ci-bazel-jobs.test.sh
+graph_target=//.github/scripts:ci_bazel_jobs_graph
+git -C "$kept_root" read-tree "$kept_base"
+printf '# head graph harness\n' > "$kept_root/$graph_harness"
+git -C "$kept_root" add -- "$graph_harness"
+kept_changed_graph=$(git -C "$kept_root" write-tree)
+kept_graph="$work/kept-graph-harness"
+kept_stage "$kept_graph" 93001 "$shell_job" "$shell_job" "$kept_base"
+kept_stage "$kept_graph" 93001 "$shell_job" 93026 "$kept_base"
+kept_stage "$kept_graph" 93002 "$shell_job" 93027 "$kept_changed_graph"
+legacy_graph_step="Check every job's units, step files, lock and pin inputs and Go name lists against the Bazel graph"
+k_change "$kept_graph/jobs-93001-all-p1.json" --arg step "$legacy_graph_step" \
+  '(.jobs[] | select(.id == 93026)) |= (.name="lint / lint" | .steps=[{name:$step,conclusion:"success"}])'
+k_change "$kept_graph/jobs-93002-all-p1.json" '.jobs[0] |= (.name="lint / lint" | .steps=[])'
+graph_test_log="$kept_graph/ci-bazel-jobs.test.log"
+printf 'case: every-test-target-in-a-unit\nPASS: every target belongs to a unit\n' > "$graph_test_log"
+stamp=2026-12-11T00:00:00.0000000Z
+{
+  printf '%s ##[group]Run bash %s\n%s ##[endgroup]\n' "$stamp" "$graph_harness" "$stamp"
+  while IFS= read -r line; do printf '%s %s\n' "$stamp" "$line"; done < "$graph_test_log"
+} > "$kept_graph/logs/93026.txt"
+bazel_head "$kept_graph" 93002 93027 lint/workflow-graph "$graph_target=PASSED=$graph_test_log"
+kept_read "$kept_graph" "$kept_changed_graph"
+kept_expect "the workflow-graph artifact keeps the harness's cases from its former direct step" 0 '0 failure(s)'
+bazel_head "$kept_graph" 93002 93027 lint/workflow-graph "$graph_target=FAILED=$graph_test_log"
+kept_read "$kept_graph" "$kept_changed_graph"
+kept_expect "a failed graph target fails the changed harness although every logged case passed" 1 \
+  "head run 93002: harness $graph_harness did not pass"
+printf 'case: every-test-target-in-a-unit\n' > "$graph_test_log"
+bazel_head "$kept_graph" 93002 93027 lint/workflow-graph "$graph_target=PASSED=$graph_test_log"
+kept_read "$kept_graph" "$kept_changed_graph"
+kept_expect "a passing graph target still fails a case its former direct step passed but its artifact omits" 1 \
+  "$graph_harness:every-test-target-in-a-unit:every target belongs to a unit:1: absent"
 
 echo "case Bars1: every requested package ran and ended before time is judged"
 bars_captured="$work/bars-captured"

@@ -1,6 +1,7 @@
 """Copies native graph answers into declared inputs without retaining the producer path."""
 
-# Each CI preparation step retains its existing limit; replay limits follow native measurements.
+# A graph unit's step limit, or the job's when absent, covers preparation, the native test and
+# the final gate; each graph_audit_test's native timeout is no shorter than that limit.
 
 # Preparation reads this literal with Python ast; graph_audit_test uses the same argv.
 # Keep each check's command here so recording and replay cannot select different cases.

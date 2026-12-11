@@ -1985,6 +1985,36 @@ printf '%s\n' "$*" >> "$RAN_LOG"
 for word; do
   case $word in --target_pattern_file=*) cat "${word#--target_pattern_file=}" >> "$RAN_TARGETS" ;; esac
 done
+if [ -n "${GRAPH_AUDIT_RECORDS:-}" ]; then
+  python3 - "$@" <<'PY' || exit $?
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+run = Path(os.environ["RUNNER_TEMP"])
+records = Path(os.environ["GRAPH_AUDIT_RECORDS"])
+assert records == run / "bazel-test/daemon-go-legs-1.graph/records"
+assert (records.parent / "prepare.exit").read_text() == "0\n"
+assert not (records.parent / "native.exit").exists()
+assert not (records.parent / "verify.exit").exists()
+assert (run / "prepared-labels.txt").read_text() == "//bazel:test_inventory\n"
+head = subprocess.check_output(["git", "rev-parse", "--verify", "HEAD"], text=True).strip()
+assert os.environ["GRAPH_AUDIT_HEAD"] == head
+requests = list((records / "test_inventory").glob("*/request"))
+query = next(path for path in requests if json.loads(path.read_text())["tool"] == "bazel")
+assert (query.parent / "stdout").read_text() == "//bazel:test_inventory\n"
+assert any(json.loads(path.read_text())["tool"] == "git"
+           and (path.parent / "stdout").read_text().strip() == head for path in requests)
+for word in sys.argv[1:]:
+    for name in ("--build_event_json_file", "--execution_log_compact_file", "--profile"):
+        if word.startswith(name + "="):
+            Path(word.split("=", 1)[1]).write_text("native fixture evidence\n")
+(run / "graph-native.json").write_text(json.dumps({"records": str(records), "head": head}))
+PY
+fi
+exit "${RAN_NATIVE_STATUS:-0}"
 STUB
 chmod +x "$action_bin/bazel"
 action_root=$(repo action-step)
@@ -1993,20 +2023,22 @@ action_root=$(repo action-step)
 for pins in ci-images ci-tools; do
   [ -s "$action_root/.github/$pins.yaml" ] || echo "# $pins fixture" > "$action_root/.github/$pins.yaml"
 done
-# run_action_step <run dir> <changes JSON> <leg> [<list-only> [<download> [<always-whole>]]]: the step for
-# daemon-go/legs (three legs, in the router above) on that leg, with RUNNER_TEMP at <run dir>,
-# list-only and always-whole 'false' and the download step's outcome success unless given; sets action_status,
-# action_out (its output), ran (the targets bazel test was handed) and labels (the labels output it
-# wrote, empty if none).
+# run_action_step <run dir> <changes JSON> <leg> [<list-only> <download> <always-whole>
+#   <graph-checker> <command> <native status>]: the step for daemon-go/legs (three legs, in the
+# router above) on that leg, with RUNNER_TEMP at <run dir>. Defaults: list-only and always-whole
+# false, download success, no graph checker, command test and native status 0. Sets action_status,
+# action_out (its output), ran (the targets bazel test was handed) and labels (its labels output).
 run_action_step() {
   local run=$1 changes=$2 leg=$3 list_only=${4:-false} download=${5:-success} always_whole=${6:-false} checker=${7:-} command=${8:-test}
   : > "$run/ran.log"
   : > "$run/ran.txt"
+  : > "$run/ran.argv"
   : > "$run/output"
   action_status=0
   action_out=$(cd "$action_root" &&
     env PATH="$action_bin:$PATH" BAZEL="$action_bin/bazel" STAND_IN="$work/bazel" STUB_LOG="$run/queries.log" \
-      STUB_TESTS="$testdata/tests.txt" RAN_LOG="$run/ran.log" RAN_TARGETS="$run/ran.txt" RUNNER_TEMP="$run" \
+      STUB_TESTS="${action_tests:-$testdata/tests.txt}" RAN_LOG="$run/ran.log" RAN_TARGETS="$run/ran.txt" \
+      RAN_ARGV="$run/ran.argv" RAN_NATIVE_STATUS="${9:-0}" RUNNER_TEMP="$run" \
       GITHUB_ACTION_PATH="$script_dir/../.github/actions/bazel-test" GITHUB_WORKSPACE="$action_root" \
       GITHUB_OUTPUT="$run/output" JOB=daemon-go UNIT=legs LEG="$leg" FLAGS= STARTUP_FLAGS= COMMAND="$command" WORKFLOW_FILE=.github/workflows/ci.yaml \
       GO_CPU_EXEC= GRAPH_CHECKER="$checker" LIST_ONLY="$list_only" ALWAYS_WHOLE="$always_whole" DOWNLOAD="$download" CHANGES="$changes" \
@@ -2016,6 +2048,59 @@ run_action_step() {
 }
 SUCCEEDED='{"result": "success", "outputs": {}}'
 FAILED='{"result": "failure", "outputs": {}}'
+
+echo "case: the graph-checker action prepares real records, binds native execution and gates afterward"
+plain_action_root=$action_root
+action_root=$(repo action-graph-step)
+mkdir -p "$action_root/bazel"
+cp "$script_dir/graph-records.sh" "$script_dir/graph_records.bzl" "$script_dir/bazel_patterns.py" "$action_root/bazel/"
+for pins in ci-images ci-tools; do
+  printf '# %s fixture\n' "$pins" > "$action_root/.github/$pins.yaml"
+done
+called "$action_root" ci-job-daemon-go.yaml daemon-go/legs //bazel:test_inventory
+printf '//bazel:test_inventory\n' > "$action_root/tests.txt"
+action_tests="$action_root/tests.txt"
+cat > "$action_root/bazel/test-inventory.sh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+[ -z "${GRAPH_AUDIT_RECORDS+x}" ] && [ -z "${GRAPH_AUDIT_HEAD+x}" ]
+python3 bazel/bazel_patterns.py query -- '"//bazel:test_inventory"' > "$RUNNER_TEMP/prepared-labels.txt"
+SH
+git -C "$action_root" add -A
+git -C "$action_root" commit -qm 'graph action fixture'
+graph_head=$(git -C "$action_root" rev-parse --verify HEAD)
+for native_status in 0 3; do
+  run="$work/action-graph-native-$native_status"
+  mkdir -p "$run"
+  run_action_step "$run" "$SUCCEEDED" 1 false skipped true test_inventory test "$native_status"
+  graph_out="$run/bazel-test/daemon-go-legs-1"
+  check "graph-checker native exit $native_status: real preparation, native records and final gate with exit passthrough" \
+    "$(is "$action_status/$ran/$(cat "$graph_out/graph/prepare.exit")/$(cat "$graph_out/graph/native.exit")/$(cat "$graph_out/graph/verify.exit")" "$native_status///bazel:test_inventory/0/$native_status/0")"
+  check "graph-checker native exit $native_status: argv and native evidence requests stay in the leg directory" \
+    "$(python3 - "$run" "$graph_head" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+run, head = Path(sys.argv[1]), sys.argv[2]
+out = run / "bazel-test/daemon-go-legs-1"
+argv = (out / "argv").read_bytes()
+words = argv.decode().split("\0")[:-1]
+observed = json.loads((run / "graph-native.json").read_text())
+print(str(argv.endswith(b"\0") and argv == (run / "ran.argv").read_bytes()
+          and argv == (run / "bazel-test/daemon-go-legs-1.argv").read_bytes()
+          and (out / "targets.txt").read_text() == "//bazel:test_inventory\n"
+          and observed == {"head": head, "records": str(run / "bazel-test/daemon-go-legs-1.graph/records")}
+          and all(words.count(f"{flag}={out / name}") == 1 and (out / name).stat().st_size
+                  for flag, name in (("--build_event_json_file", "bep.json"),
+                                     ("--execution_log_compact_file", "execution-log.binpb.zst"),
+                                     ("--profile", "profile.json.gz")))
+          and words.count(f"--target_pattern_file={out / 'targets.txt'}") == 1).lower())
+PY
+)"
+done
+action_root=$plain_action_root
+unset action_tests
 # changes failed before its upload step: no artifact, and every leg runs its share of the unit
 # whole alike, so the legs together run every test of the unit once.
 run="$work/action-no-artifact"

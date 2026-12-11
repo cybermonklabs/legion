@@ -67,7 +67,7 @@ The `changes` job runs `bazel/bazel-select.sh` in order:
 - The graph checks are `lint`'s, not this job's: on every run `lint` runs, `//:gazelle_diff` through `//:lint_checks` checks that every Go package's `BUILD.bazel` matches Gazelle.
   Three separate always-whole units, `lint/image-trigger-paths`, `lint/workflow-graph` and `lint/test-inventory`, run the image-trigger, workflow-graph and test-inventory targets.
   Each step prepares native query records, runs its one target with `bazel test` and gates HEAD and tracked state afterward.
-  The combined limits are the workflow graph step's 10 minutes, the inventory step's 2 minutes and, with no image-trigger step limit, the lint job's 30 minutes.
+  The inventory checks that every tracked test file belongs to a Bazel test target or its explicit exclusion list.
   `.github/ci-notes/ci-job-lint.md` describes the targets and their order.
   A failure fails `lint`, which `ci-ok` requires.
   Every job but pr-title, private-names and cancel-started waits on this job.

@@ -93,7 +93,10 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline 
     )
 
 def graph_audit_test(name, data, **kwargs):
-    """A graph checker over declared native answers, bound to the caller's HEAD."""
+    """A graph checker over declared native answers, bound to the caller's HEAD.
+
+    Set the native timeout no shorter than the graph unit's step limit, or the job's when absent.
+    """
     sh_test(
         name = name,
         srcs = ["//bazel/sh:graph-replay.sh"],

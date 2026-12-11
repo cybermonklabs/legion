@@ -236,7 +236,6 @@ harness_test(
 
 # Graph replay: image contexts, workflow discovery and job-input diagnostics can read any
 # source file, so both targets declare the source tree rather than the current query's subset.
-# Each native timeout is no shorter than the timeout-minutes of the CI step that bounds the check.
 graph_audit_test(
     name = "check_image_trigger_paths",
     data = ["//:tree"],

@@ -58,12 +58,11 @@ Recording accepts Bazel exits 0, 3 and 7; interruption, resource, environment, i
 
 `bash bazel/graph-records.sh prepare <checker> <destination> <H>` records only the named checker and its HEAD request.
 The checker names and their commands are defined once in `GRAPH_AUDIT_COMMANDS` in `bazel/graph_records.bzl`.
-Each `graph_audit_test` target sets its own Bazel `timeout` in its `BUILD.bazel`, never shorter than the `timeout-minutes` of the CI step that bounds the check.
 The destination's parent must exist; preparation publishes the destination atomically and refuses to replace an existing directory.
 For separate preparations that feed replay, use `<parent>/<checker>` as each destination.
 `bash bazel/graph-records.sh prepare-all <parent> <H>` creates the parent if needed and uses the same preparation for each checker, publishing under `<parent>/<checker>`.
 Each checker has its own staging directory and publication; a later preparation failure does not remove earlier published checkers.
-Both forms require HEAD to equal H and no staged or unstaged tracked changes before each checker, and neither passes `GRAPH_AUDIT_RECORDS` or `GRAPH_AUDIT_HEAD` to a checker or to Git.
+Both forms require HEAD to equal H and no staged or unstaged tracked changes before each checker.
 Semantic findings do not fail preparation, but setup, recording and gate failures exit 4 (incomplete); an unknown checker exits 2 (usage).
 After replay, `bash bazel/graph-records.sh verify <H>` checks HEAD and tracked state again.
 
@@ -95,13 +94,13 @@ Ordinary legs keep their existing arguments and evidence paths.
 
 With `--timeout <seconds>`, the caller's bound for the whole check, the helper execs GNU `timeout -k 1 <seconds>` around all three steps.
 Without it the helper adds no timer; in CI the step's `timeout-minutes`, or the job's when the step has none, bounds the check.
+Each `graph_audit_test` target sets its own Bazel `timeout` in its `BUILD.bazel`, no shorter than that step or job limit.
 Start the helper as the leader of a process group the caller owns, as `bazel/prepush.sh` starts each child.
 The exec keeps that process, so GNU timeout's own `setpgid` changes nothing and its signals reach the same group as the caller's `killpg`.
 When the bound ends the check, GNU timeout's status (124, or a kill one second later) means incomplete unless the native result files show a failure; a `native.exit` written before it stays.
 On SIGTERM, SIGINT or SIGHUP the helper waits for the running step's command, starts no other step, and ends by the same signal.
 A caller can run another invocation, in a fresh directory, after any nonzero exit.
 
-Set `GRAPH_AUDIT_RECORDS` to the single producer parent only on the later `bazel test` invocation, and set `GRAPH_AUDIT_HEAD` to H.
 The external repository copies raw `<checker>/<request-key>/{request,status,stdout[,stderr]}` files to declared inputs, refuses dot-entries at each copied depth and retains no producer path or symlink.
 Each graph replay target selects only its checker's records below the declared repository root marker.
 The runner creates a writable `GOCACHE=$TEST_TMPDIR/gocache` for each replay.

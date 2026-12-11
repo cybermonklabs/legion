@@ -232,11 +232,12 @@
 #                   cannot be known; a BAZEL_REACHED_DIR that holds no file is a failed download
 #                   of bazel-reached, since CI uploads no artifact of an empty directory); inputs,
 #                   the invocation verb's (command, startup-flags, flags, go-cpu-exec), which the
-#                   consumer hands that verb; graph, null without graph-checker, else its checker
-#                   name, one GRAPH_AUDIT_COMMANDS of the head's bazel/graph_records.bzl holds, and
-#                   bound_seconds from the step's timeout-minutes or, when absent, the job's, in
-#                   positive whole minutes, a part that does not resolve null and graph then
-#                   unresolved; runtime_id, the runtime-id
+#                   consumer hands that verb; graph, null without graph-checker, else an object
+#                   {checker, bound_seconds}: checker is a name GRAPH_AUDIT_COMMANDS in the head's
+#                   bazel/graph_records.bzl holds; bound_seconds is the step's timeout-minutes or,
+#                   when absent, the job's, in positive whole minutes converted to seconds.
+#                   A part that does not resolve is null and graph then unresolved; runtime_id,
+#                   the runtime-id
 #                   verb's of its workflow input; env, each env: of the workflow, sub-job and
 #                   step, a value null where it reads a fact the run does not give; forwarded,
 #                   for each bare --test_env=NAME of its flags, the value its env: gives,
@@ -396,7 +397,7 @@ INVOCATION_FIELDS = {"command": RUN_SHAPE_FIELDS["bazel-test"]["command"], "star
                      "flags": RUN_SHAPE_FIELDS["bazel-test"]["flags"], "go-cpu-exec": ""}
 # The bazel-test inputs that choose a run's work, not its shape, with the action's defaults: read
 # only for the effective verb, so a runtime-selected leg never has to resolve for the units verb.
-WORK_FIELDS = {"leg": "1", "changes": "", "always-whole": "false"}
+WORK_FIELDS = {"leg": "1", "changes": "", "always-whole": "false", "graph-checker": ""}
 # The files the test runtime identity hashes beside the calling workflow: the service images'
 # digests and the runtime tools' versions.
 RUNTIME_PINS = (".github/ci-images.yaml", ".github/ci-tools.yaml")
@@ -1375,7 +1376,6 @@ def run_detail(run, read):
                                  "gate": gate(step, context, f"step {index} of job {sub_id} of {path}"),
                                  "env": env_values(step.get("env"), context),
                                  "workflow": loose(written.get("workflow", ""), {"job": {"workflow_file_path": str(path)}}),
-                                 "graph-checker": loose(written.get("graph-checker", "")),
                                  "graph-bound": loose(step.get("timeout-minutes", sub.get("timeout-minutes", ""))),
                                  **{name: loose(written.get(name, default)) for name, default in WORK_FIELDS.items()}}})
     return {**run, "setup_bazel_calls": calls, "steps": steps,
@@ -1418,7 +1418,7 @@ def pair_of(job, unit, run, step, units, answer_record, download, scratch, ask):
             known = False
         minutes = int(bound) if re.fullmatch(r"[0-9]+", bound) else 0
         graph = {"checker": checker if known else None, "bound_seconds": minutes * 60 or None}
-        if graph["checker"] is None or graph["bound_seconds"] is None:
+        if not (known and minutes):
             unresolved.append("graph")
     runtime = None
     if "${{" in detail["workflow"]:

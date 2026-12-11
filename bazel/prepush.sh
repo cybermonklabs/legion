@@ -816,8 +816,7 @@ def execute(groups):
         if graph is not None:
             # The record backend reads BAZEL; helpers that find it on PATH get the same bounded
             # wrapper too. Its query startup options match the native invocation's.
-            step_env.update(BAZEL=env["BAZEL"],
-                            PATH=str(scratch / "bounded") + os.pathsep + step_env["PATH"],
+            step_env.update(PATH=str(scratch / "bounded") + os.pathsep + step_env["PATH"],
                             PREPUSH_GRAPH_STARTUP_FLAGS=json.dumps(inputs["startup-flags"]))
             producer_argv = ["bash", workspace / "bazel/graph-records.sh", "run", "--timeout",
                              str(graph["bound_seconds"]), graph["checker"], directory / "graph", head,
@@ -862,6 +861,7 @@ def execute(groups):
             if graph is not None:
                 # Each part's exit file exists only once that part finished (graph-records.sh run).
                 parts = []
+                part_statuses = {}
                 for part in ("prepare", "native", "verify"):
                     try:
                         part_status = int((directory / "graph" / f"{part}.exit").read_text().strip())
@@ -870,15 +870,21 @@ def execute(groups):
                     except (OSError, ValueError) as error:
                         parts.append(f"{part}.exit unreadable: {error}")
                     else:
+                        part_statuses[part] = part_status
                         if part_status:
                             parts.append(f"{part} exited {part_status}")
                 # GNU timeout exits 124 when the bound ends the check. 137 is a SIGKILL: timeout's
                 # -k kill after the bound, or any other kill (the kernel's OOM killer included).
-                ended = ("; the check's bound ended it" if producer_status == 124
-                         else "; SIGKILL ended it (the bound's kill or another kill)" if producer_status == 137
-                         else f"; signal {-producer_status} ended it" if producer_status < 0 else "")
-                gaps.append(f"graph check {graph['checker']} exited {producer_status}{ended}: "
-                            + ("; ".join(parts) or "all parts recorded exit 0"))
+                ended = {
+                    124: "; the check's bound ended it",
+                    137: "; SIGKILL ended it (the bound's kill or another kill)",
+                }.get(producer_status, "")
+                if producer_status < 0:
+                    ended = f"; signal {-producer_status} ended it"
+                if (not group_failed or "native" not in part_statuses
+                        or any(part_statuses.get(part) != 0 for part in ("prepare", "verify"))):
+                    gaps.append(f"graph check {graph['checker']} exited {producer_status}{ended}: "
+                                + ("; ".join(parts) or "all parts recorded exit 0"))
             elif not group_failed:
                 gaps.append(f"Bazel exited {producer_status} with no failed check in its build events")
         for name in ("bep.json", "profile.json.gz", "execution-log.binpb.zst"):

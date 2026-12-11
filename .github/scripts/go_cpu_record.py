@@ -2289,9 +2289,9 @@ TEST_JOB = "test / test"
 # jobs that ran harnesses in the pool beside the test job (envoy-go-checks, envoy-session-stall).
 POOL_WAIT_STEP = "Wait for the script harnesses and judge them"
 UPLOAD_EVENTS_STEP = "Upload the go test events"
-# The harnesses a Bazel run runs as steps of their own, outside Bazel, each by its step's
-# name: gh-read.test.sh's --runner-worker case, since a Bazel test has no Runner.Worker among its
-# parents, and lint's ci-bazel-jobs.test.sh. kept judges such a step at head by its conclusion.
+# Direct-step names read from job logs: gh-read.test.sh's --runner-worker case still runs outside
+# Bazel, since a Bazel test has no Runner.Worker among its parents. ci-bazel-jobs.test.sh's entry
+# reads base runs from before it moved into the workflow-graph unit's graph target.
 DIRECT_HARNESS_STEPS = {
     ".github/scripts/gh-read.test.sh": "Test the wait for a spent API budget and the retry ladder (a stand-in GitHub)",
     ".github/scripts/ci-bazel-jobs.test.sh":
@@ -2562,7 +2562,11 @@ def kept_targets(run: int, result: KeptLog, harnesses: set[str], scratch: Path) 
     harness's verdict and cases, and each proof's verdicts, from the bazel-bep-<job>-<unit>-<leg>
     artifact of each leg its log names that ran one of their targets. The job's log holds none of
     them, since Bazel prints a test's output only where it failed (.bazelrc's --test_output)."""
-    harness_of = {target_label(harness): harness for harness in harnesses}
+    harness_of = {
+        ("//.github/scripts:ci_bazel_jobs_graph" if harness == ".github/scripts/ci-bazel-jobs.test.sh"
+         else target_label(harness)): harness
+        for harness in harnesses
+    }
     backend_passed = []
     for artifact, labels in result.legs:
         wanted = labels & (harness_of.keys() | PROOF_TARGETS.keys() | set(BACKEND_COUNT_TARGETS))

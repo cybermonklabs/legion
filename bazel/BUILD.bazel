@@ -59,7 +59,6 @@ harness_test(
 )
 
 # Graph replay: inventory diagnostics inspect package files across the declared source tree.
-# Its native timeout is no shorter than the timeout-minutes of the CI step that bounds the check.
 graph_audit_test(
     name = "test_inventory",
     data = ["//:tree"],
@@ -95,6 +94,7 @@ harness_test(
         "bazel-select.sh",
         "bazel_patterns.py",
         "event-outputs.jq",
+        "graph-records.sh",
         "graph_records.bzl",
         "//.github/actions/bazel-test:all_files",
         "//.github/scripts:ci-ok-classes.jq",
