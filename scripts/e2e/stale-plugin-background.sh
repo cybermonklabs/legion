@@ -305,6 +305,7 @@ with open(sys.argv[1], "rb") as packed:
 PY
 }
 
+fault_legion=''
 if [ "$releases" = false ]; then
   begin history
   # The stamp reads the history of HEAD and of main, which a shallow clone (CI's checkout) lacks:
@@ -404,9 +405,9 @@ install_tarball() {
   name=$(jq -r .name <<<"$manifest") version=$(jq -r .version <<<"$manifest")
   mkdir -p "$dest"
   tar -xzf "$tarball" -C "$dest" --strip-components=1 || fail "could not unpack $tarball"
-  (cd "$dest" && HOME=$home OMP_PROFILE=$profile "$LEGION_OMP_PATH" plugin install "$dest") >>"$evidence_dir/profiles.log" 2>&1 ||
+  (cd "$dest" && HOME=$home OMP_PROFILE=$profile exec "$LEGION_OMP_PATH" plugin install "$dest") >>"$evidence_dir/profiles.log" 2>&1 ||
     fail "omp plugin install $dest into the profile $profile failed; see $evidence_dir/profiles.log"
-  listing=$(cd "$dest" && HOME=$home OMP_PROFILE=$profile "$LEGION_OMP_PATH" plugin list --json) || fail "omp plugin list of the profile $profile failed"
+  listing=$(cd "$dest" && HOME=$home OMP_PROFILE=$profile exec "$LEGION_OMP_PATH" plugin list --json) || fail "omp plugin list of the profile $profile failed"
   jq -e --arg name "$name" --arg version "$version" '[.npm[]? | select(.name == $name and .version == $version and .enabled == true)] | length == 1' \
     <<<"$listing" >/dev/null || fail "the profile $profile does not show $name@$version enabled: $listing"
   installed=$(jq -r --arg name "$name" '[.npm[]? | select(.name == $name)][0].path' <<<"$listing")
@@ -427,7 +428,7 @@ pass
 
 begin preflight
 # contract_of LEGION prints the <n> of the first line `contract <n>` of `LEGION version --contracts`.
-contract_of() { "$1" version --contracts | awk 'NR == 1 && $1 == "contract" && $2 ~ /^[0-9]+$/ {print $2}'; }
+contract_of() { exec "$1" version --contracts | awk 'NR == 1 && $1 == "contract" && $2 ~ /^[0-9]+$/ {print $2}'; }
 old_contract=$(contract_of "$old_legion")
 fixed_contract=$(contract_of "$fixed_legion")
 old_declared=$(jq -r '.legion.daemonApiVersion' "$plugins/old/pi-legion/package.json")
@@ -447,8 +448,8 @@ for side in old fixed read-fault; do
   [ -n "$binary" ] || continue
   {
     echo "$side legion $binary sha256 $(sha256sum "$binary" | awk '{print $1}')"
-    "$binary" version | sed "s/^/$side version: /"
-    echo "$side contracts: $("$binary" version --contracts | sed -n 1p)"
+    exec "$binary" version | sed "s/^/$side version: /"
+    echo "$side contracts: $(exec "$binary" version --contracts | sed -n 1p)"
   } >>"$bindings"
 done
 if [ -n "${fault_legion:-}" ]; then

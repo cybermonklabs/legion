@@ -229,13 +229,13 @@ begin proof
 # kubeconfig, its store by the Postgres container's name, and hands the pods the session database
 # and NATS by their addresses. Its output reaches the transcript and driver.log.
 driven=0
+(umask 077 && printf 'LEGION_E2E_STORE_DSN=postgres://postgres:p@%s:5432/postgres?sslmode=disable\nLEGION_E2E_SESSION_DSN=postgres://postgres:p@%s:5432/sessions?sslmode=disable\n' "$pg" "$pg_address" >"$work/driver.env")
 # shellcheck disable=SC2016 # expanded by the driver container's shell
 kind_sandbox_on_kind driver "$work" \
   -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
   -e LEGION_E2E_IMAGE="$image" -e LEGION_E2E_OLD_IMAGE="$old_image" \
   -e LEGION_E2E_HEAD_CONTRACT="$head_contract" -e LEGION_E2E_OLD_CONTRACT="$old_contract" -e LEGION_E2E_WORK="$work" \
-  -e LEGION_E2E_STORE_DSN="postgres://postgres:p@$pg:5432/postgres?sslmode=disable" \
-  -e LEGION_E2E_SESSION_DSN="postgres://postgres:p@$pg_address:5432/sessions?sslmode=disable" \
+  --env-file "$work/driver.env" \
   -e LEGION_E2E_NATS_URL="nats://$nats_address:4222" -- \
   sh -c 'LEGION_E2E_STREAM_HOST=$(ip -4 -o addr show eth0 | awk "{print \$4}" | cut -d/ -f1) exec "$0" -test.count=1 -test.timeout=55m -test.v -test.run "^$1\$"' \
   "$work/no-install.test" "$test_name" 2>&1 | tee "$evidence/driver.log" || driven=$?
