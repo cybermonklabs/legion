@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
 // queueAskParts is docs.Ledger.QueueAskParts bound to this server's URL: the parts of the ask
@@ -489,8 +490,8 @@ func graphDocumentBlock(node model.GraphNode, blockID string) (refs.DocumentBloc
 // a node it has no edge of.
 func (s *server) wholeReference(w http.ResponseWriter, r *http.Request, ref text.Ref, who model.Actor, viewer refs.Viewer) (text.Ref, bool) {
 	block := ref.Kind == "block" && ref.Item == ""
-	kind, scope, written, ok := refs.PrefixScope(text.Prefix{Ref: ref, Block: block})
-	if !ok || !text.IsIDPrefix(written) {
+	kind, scope, written, ok := refs.PrefixScope(mentions.Prefix{Ref: ref, Block: block})
+	if !ok || !mentions.IsIDPrefix(written) {
 		return ref, true
 	}
 	// A prefix nothing carries is "" and no error, which this route leaves as written.
@@ -589,7 +590,7 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 	}
 	trees := wantsDisplayTrees(r)
 	var canonicalID string
-	if !text.IsIDPrefix(id) {
+	if !mentions.IsIDPrefix(id) {
 		if parsed, parseErr := uuid.Parse(id); parseErr == nil {
 			canonicalID = parsed.String()
 		}
@@ -644,7 +645,7 @@ func (s *server) readQuestionMap(w http.ResponseWriter, r *http.Request, who mod
 // nil for a read by an id prefix and for a map that carries no tag.
 func (s *server) readQuestionMapWithTag(w http.ResponseWriter, r *http.Request, who model.Actor, kind, id string, human bool) (referenceQuestions, *questionMapTagState, bool) {
 	ctx := r.Context()
-	isPrefix := text.IsIDPrefix(id)
+	isPrefix := mentions.IsIDPrefix(id)
 	if isPrefix {
 		// A prefix nothing carries is left as written, and the read below answers this route's
 		// own 404 for a source whose text belongs to no document.
