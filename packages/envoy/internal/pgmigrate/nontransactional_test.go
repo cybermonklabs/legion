@@ -230,6 +230,52 @@ func TestExecNonTransactionalRefusesWhatLoadRefuses(t *testing.T) {
 	})
 }
 
+// A concurrent build runs with no statement bound (indexBuildSettings), so a build migration that
+// declares one (-- pgmigrate:statement-timeout) would read as bounded and run unbounded: Load
+// refuses the set, naming the file and the reason, and ExecNonTransactional refuses the migration
+// that LoadBuilt reads unchecked before anything of it runs, so nothing is built and the session
+// stays idle. The controls are the same build declaring nothing, which Load admits and
+// ExecNonTransactional builds; a drop that declares a bound loads with it
+// (TestAStatementTimeoutDeclarationIsReadAndAMalformedOneIsRefused).
+func TestABuildThatDeclaresAStatementBoundIsRefused(t *testing.T) {
+	t.Parallel()
+	const build = "create index concurrently if not exists things_kind on things (kind)"
+	const want = "migration 0001_index.up.sql: non-transactional migration declares a statement timeout of 20m0s on a concurrent index build"
+	declared := fstest.MapFS{"migrations/0001_index.up.sql": file(nonTransactionalMarker + "\n-- pgmigrate:statement-timeout 20m\n" + build)}
+	if migrations, err := Load(declared, "migrations"); err == nil || migrations != nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("Load = %+v, %v; want no migration and a refusal containing %q", migrations, err, want)
+	}
+	if migrations, err := Load(fstest.MapFS{"migrations/0001_index.up.sql": file(nonTransactionalMarker + "\n" + build)}, "migrations"); err != nil || len(migrations) != 1 {
+		t.Fatalf("control: Load of the build declaring nothing = %+v, %v; want its one migration", migrations, err)
+	}
+	built, err := LoadBuilt(declared, "migrations")
+	if err != nil || len(built) != 1 || built[0].StatementTimeout != 20*time.Minute {
+		t.Fatalf("LoadBuilt = %+v, %v; want the migration, unchecked, with its declared 20m", built, err)
+	}
+	ctx := context.Background()
+	conn := connect(t, ctx, testpg.URL(t))
+	if _, err := conn.Exec(ctx, "create table things (kind text)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ExecNonTransactional(ctx, conn, built[0], nil); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("ExecNonTransactional = %v, want a refusal containing %q", err, want)
+	}
+	if got := indexState(t, ctx, conn, "things_kind"); got != (relation{}) {
+		t.Errorf("after the refusal things_kind is %+v, want no relation of that name: the build ran", got)
+	}
+	if status := conn.PgConn().TxStatus(); status != 'I' {
+		t.Errorf("after the refusal the session's transaction status is %q, want idle", status)
+	}
+	control := built[0]
+	control.StatementTimeout = 0
+	if err := ExecNonTransactional(ctx, conn, control, nil); err != nil {
+		t.Fatalf("control: ExecNonTransactional of the build declaring nothing = %v, want the index built", err)
+	}
+	if got := indexState(t, ctx, conn, "things_kind"); !got.Index || !got.Valid {
+		t.Fatalf("control: things_kind = %+v, want a valid index", got)
+	}
+}
+
 // connect opens one connection to url and closes it when t ends. The URL is the caller's, since
 // testpg.URL makes a database of its own at each call and a test's two connections share one.
 func connect(t *testing.T, ctx context.Context, url string) *pgx.Conn {

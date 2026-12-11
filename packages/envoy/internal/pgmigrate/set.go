@@ -53,7 +53,8 @@ type Migration struct {
 	// ExecNonTransactional for a concurrent index drop's session, in place of
 	// IndexBuildStatementTimeout. Zero where the file declares none: a transactional migration then
 	// runs under MigrationStatementTimeout, and a concurrent drop under IndexBuildStatementTimeout. A
-	// concurrent build runs with no statement bound whatever it declares (indexBuildSettings).
+	// concurrent build runs with no statement bound (indexBuildSettings), so Load and
+	// ExecNonTransactional refuse a build that declares one (declarationRefusal).
 	StatementTimeout time.Duration
 }
 
@@ -171,7 +172,11 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 			continue
 		}
 		if migration.NonTransactional && parse {
-			if _, err := concurrentIndex(migration.SQL); err != nil {
+			statement, err := concurrentIndex(migration.SQL)
+			if err == nil {
+				err = statement.declarationRefusal(migration.StatementTimeout)
+			}
+			if err != nil {
 				problems = append(problems, fmt.Errorf("migration %s: %w", name, err))
 				continue
 			}

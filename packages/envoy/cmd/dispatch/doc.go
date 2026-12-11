@@ -398,8 +398,9 @@
 // SQLSTATE 57014, prefixed with the migration's file name. A concurrent index build, and the drop
 // of a build's leftover before it, run with statement_timeout and transaction_timeout at 0
 // (indexBuildSettings in internal/pgmigrate/lock.go): a bound that ends a build before it commits
-// leaves the index INVALID, so neither the role's default nor a declared bound ends it, and
-// lock_timeout still bounds each of its waits.
+// leaves the index INVALID, so the role's default does not end it, and the loader and the runner
+// refuse a build migration that declares a bound, naming it, before anything of it runs.
+// lock_timeout still bounds each of the build's waits.
 //
 // Nothing stops a build or drop at the Deployment's 600-second progress deadline: the deploy's
 // apply reports a roll whose build or drop runs past it as failed, but a drop continues until its

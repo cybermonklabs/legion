@@ -305,8 +305,9 @@ func TestLoadRefusesRemovedCensusFiles(t *testing.T) {
 
 // A migration declares the statement bound its statements need on a line of its own before its
 // first statement, as a Go duration (Migration.StatementTimeout), and Load and LoadBuilt read it:
-// after the header's other comments, after a non-transactional marker, and on a line that ends in
-// a carriage return. A file that declares none, and one whose declaration stands after its first
+// after the header's other comments, after a non-transactional drop's marker (a build that
+// declares one is refused: TestABuildThatDeclaresAStatementBoundIsRefused), and on a line that
+// ends in a carriage return. A file that declares none, and one whose declaration stands after its first
 // statement, declare nothing: Postgres has read a statement by then. A value that is not a
 // positive Go duration Postgres takes whole as a statement_timeout, a comment that reads as a
 // declaration but is not written as one, and a second declaration refuse the whole set, naming
@@ -314,7 +315,7 @@ func TestLoadRefusesRemovedCensusFiles(t *testing.T) {
 // did not write, or under none (500us would be 0, which turns the bound off).
 func TestAStatementTimeoutDeclarationIsReadAndAMalformedOneIsRefused(t *testing.T) {
 	t.Parallel()
-	const index = "create index concurrently if not exists things_kind on things (kind)"
+	const drop = "drop index concurrently if exists things_kind"
 	for name, row := range map[string]struct {
 		sql  string
 		want time.Duration
@@ -322,7 +323,7 @@ func TestAStatementTimeoutDeclarationIsReadAndAMalformedOneIsRefused(t *testing.
 		"two seconds":               {"-- pgmigrate:statement-timeout 2s\nselect pg_sleep(1)", 2 * time.Second},
 		"five minutes":              {"-- pgmigrate:statement-timeout 5m\nselect 1", 5 * time.Minute},
 		"after the header":          {"-- 0001_slow.up.sql\n--\n-- Why it is slow.\n-- pgmigrate:statement-timeout 1m30s\r\nselect 1", 90 * time.Second},
-		"after the marker":          {nonTransactionalMarker + "\n-- pgmigrate:statement-timeout 20m\n" + index, 20 * time.Minute},
+		"a drop after the marker":   {nonTransactionalMarker + "\n-- pgmigrate:statement-timeout 20m\n" + drop, 20 * time.Minute},
 		"none":                      {"-- a header\nselect 1", 0},
 		"after the first statement": {"select 1;\n-- pgmigrate:statement-timeout 2s\nselect 2", 0},
 		"inside a literal":          {"select '\n-- pgmigrate:statement-timeout 2s\n'", 0},

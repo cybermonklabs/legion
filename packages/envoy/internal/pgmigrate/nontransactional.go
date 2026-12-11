@@ -84,6 +84,19 @@ func concurrentIndex(sql string) (concurrentStatement, error) {
 	return admitted, nil
 }
 
+// declarationRefusal refuses a statement bound declared (-- pgmigrate:statement-timeout) on a
+// concurrent build: a build runs with no statement bound (indexBuildSettings), so the declaration
+// would read as a bound the build never runs under, and a bound that ended a build before it
+// commits would leave its index INVALID. A drop takes its declaration (buildStatementTimeout).
+// Load and ExecNonTransactional call it, so a set that LoadBuilt reads unchecked is refused too.
+func (s concurrentStatement) declarationRefusal(declared time.Duration) error {
+	if s.Drop || declared == 0 {
+		return nil
+	}
+	return fmt.Errorf("non-transactional migration declares a statement timeout of %s on a concurrent index build, "+
+		"which runs with no statement bound: only a concurrent drop takes -- pgmigrate:statement-timeout", declared)
+}
+
 func concurrentIndexParseError(err error) error {
 	if errors.Is(err, errParserPanicked) {
 		return errors.New("cannot parse non-transactional migration")
@@ -155,9 +168,10 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // migration again. A drop that outlasts its statement bound fails with Postgres's SQLSTATE 57014,
 // prefixed with the migration's file name. signIn has Exec's meaning.
 // A Timeout or IndexBuildTimeout (timeoutRefusal) or a Migration.StatementTimeout
-// (statementTimeoutRefusal) that Postgres cannot take is refused first, before the settings are
-// read, the session is pinned, a leftover is dropped or a watch starts, so the session is left as
-// it was found and nothing is built or dropped.
+// (statementTimeoutRefusal) that Postgres cannot take, and a statement bound declared on a build
+// (declarationRefusal), are refused first, before the settings are read, the session is pinned, a
+// leftover is dropped or a watch starts, so the session is left as it was found and nothing is
+// built or dropped.
 func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
 	return l.execNonTransactional(ctx, conn, migration, signIn, nil)
 }
@@ -198,6 +212,9 @@ func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 	}
 	statement, err := concurrentIndex(migration.SQL)
 	if err != nil {
+		return fmt.Errorf("migration %s: %w", migration.Name, err)
+	}
+	if err := statement.declarationRefusal(migration.StatementTimeout); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
 	// The settings are set before the leftover check so the drop below is bounded by l's

@@ -12,7 +12,8 @@ body: |-
     server's role a default `statement_timeout` of 30 s in its database, so a statement that runs
     past it fails with SQLSTATE 57014. Transactional migrations use the runner's five-minute bound
     or declare `-- pgmigrate:statement-timeout <Go duration>`; a concurrent index drop runs under
-    ten minutes or its declared bound, and a concurrent index build runs with no statement bound.
+    ten minutes or its declared bound, and a concurrent index build runs with no statement bound
+    and is refused if it declares one.
     Each statement that Query Insights named past 30 s, or in its
     band of 16.8 to 67 s, and that the server still sends, other than a statement whose only work
     is to take a lock, keeps a bound of its own, from 70 s to 340 s (the table in
