@@ -222,34 +222,64 @@ func (p *liveProof) subjectRepo() string {
 
 // publish puts one Envoy envelope from source on the stream the daemon consumes, and returns its
 // event id. The event id carries the run's own project, since a processed event is deduplicated by
-// its id across the shared database, and a proof's runs share one.
+// its id across the shared database, and a proof's runs share one. A Dispatch event goes through
+// publishDispatch, which numbers it as Dispatch does.
 func (p *liveProof) publish(subject, source, eventID, payload string) string {
 	p.t.Helper()
-	eventID, err := p.publishEnvelope(subject, source, eventID, payload)
+	eventID, err := p.tryPublish(subject, source, eventID, payload)
 	if err != nil {
 		p.t.Fatal(err)
 	}
 	return eventID
 }
 
-// publishEnvelope is publish's envelope, put on the stream, answering what kept it off rather than
-// ending the test: a fake's HTTP handler, which runs off the test's goroutine, where a test may not
-// end, publishes the event its service sends through it (tasksRig.openPull).
-func (p *liveProof) publishEnvelope(subject, source, eventID, payload string) (string, error) {
+// tryPublish is publish answering what kept its envelope off the stream rather than ending the
+// test: a fake's HTTP handler, which runs off the test's goroutine, where a test may not end,
+// publishes the event its service sends through it (tasksRig.openPull).
+func (p *liveProof) tryPublish(subject, source, eventID, payload string) (string, error) {
 	eventID = p.cfg.Project + "-" + eventID
+	if err := p.putEnvelope(subject, source, eventID, payload); err != nil {
+		return "", err
+	}
+	return eventID, nil
+}
+
+// publishDispatch puts Dispatch's event on the stream the daemon consumes as Dispatch's publisher
+// does, once the run's board stores it (liveDispatch.storeNext): under the board's next event id,
+// which the event takes as its id, and the event id dispatch-<id>, which the daemon reads it back
+// by. It returns that event id.
+func (p *liveProof) publishDispatch(subject string, event map[string]any) string {
+	p.t.Helper()
+	stored, eventID := p.board.storeNext(event)
+	p.publishEnvelope(subject, "dispatch", eventID, string(stored))
+	return eventID
+}
+
+// publishEnvelope puts the Envoy envelope of payload from source on the stream the daemon
+// consumes, under eventID as it is.
+func (p *liveProof) publishEnvelope(subject, source, eventID, payload string) {
+	p.t.Helper()
+	if err := p.putEnvelope(subject, source, eventID, payload); err != nil {
+		p.t.Fatal(err)
+	}
+}
+
+// putEnvelope is publishEnvelope answering what kept the envelope off the stream rather than
+// ending the test.
+func (p *liveProof) putEnvelope(subject, source, eventID, payload string) error {
 	envelope, err := json.Marshal(map[string]any{
 		"event_id": eventID, "source": source, "source_event_id": eventID, "topic": subject, "dedupe_key": eventID,
 		"issued_at": time.Now().UnixMilli(), "payload_summary": subject, "payload": payload, "trace_id": eventID,
 	})
 	if err != nil {
-		return "", fmt.Errorf("encode the %s envelope: %w", subject, err)
+		return fmt.Errorf("encode the %s envelope: %w", subject, err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if _, err := p.js.Publish(ctx, subject, envelope); err != nil {
-		return "", fmt.Errorf("publish %s: %w", subject, err)
+		return fmt.Errorf("publish %s: %w", subject, err)
 	}
-	return eventID, nil
+	return nil
 }
 
 // publishMergeOf publishes GitHub's merge of the pull request numbered number, issue's, at head

@@ -680,7 +680,7 @@ func (r *tasksRig) openPull(w http.ResponseWriter, req *http.Request) {
 // announceOpened publishes GitHub's `opened` event of the pull request opened, the repository's
 // answer to its open, as Envoy relays a pull-request event (the fields of
 // liveProof.publishPullRequest, the head branch the pull request's own, which may be a task's), with
-// publishEnvelope, since it runs on the fake's handler; it answers what kept it off the broker.
+// tryPublish, since it runs on the fake's handler; it answers what kept it off the broker.
 func (r *tasksRig) announceOpened(opened []byte) error {
 	var pull struct {
 		Number  int    `json:"number"`
@@ -706,7 +706,7 @@ func (r *tasksRig) announceOpened(opened []byte) error {
 	if err != nil {
 		return fmt.Errorf("encode the opened event of #%d: %w", pull.Number, err)
 	}
-	_, err = r.publishEnvelope(fmt.Sprintf("notifications.github.%s.pr.%d", r.subjectRepo(), pull.Number), "github",
+	_, err = r.tryPublish(fmt.Sprintf("notifications.github.%s.pr.%d", r.subjectRepo(), pull.Number), "github",
 		fmt.Sprintf("pr-%d-opened", pull.Number), string(payload))
 	return err
 }

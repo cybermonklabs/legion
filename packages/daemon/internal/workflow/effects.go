@@ -2110,8 +2110,8 @@ func handoffWord(role claim.Role) string {
 }
 
 // resumeText is what a worker started for a phase already under way is told, at the standing at.
-// No handoff begins that phase — the run that did is over — so the task names the phase and says
-// to carry the work on, which is what a resumed session needs to tell this phase from its last.
+// For an owner's plan, resumeTaskOn adds the preceding step's full report when one precedes this
+// step, so a fresh session can read the same handoff version and commit as the initial start.
 // It opens as a start's task does (taskOpening), with the standing's working copy line and then,
 // after a line break, the continue line; the standing's lines stand right after the continue line,
 // the line that names the pull requests of its task right after them (Standing.pull: its own and,
@@ -2168,7 +2168,8 @@ func (e *Engine) resumeTaskFrom(ctx context.Context, tx pgx.Tx, s TaskScope, row
 // identify the worker, but no owner supplied a task block, so it names no task, step or report.
 // It still names the task's pull requests, as a start does (pullRequestText): its own and, for the
 // task that works the issue's links, each it links. rows is the issue's phases rows where the
-// caller read them, nil for none (standingPart).
+// caller read them, nil for none. The same read supplies the report summaries and the preceding
+// step's full handoff metadata; a resume never takes another task's report of the same role.
 func (e *Engine) resumeTaskOn(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow) (string, error) {
 	if s.walk.Version.Source == record.PlanSourceDefault {
 		at, err := taskWorkingCopy(s.issue, s.workPhase(), s.walk.Branch, e.cfg.WorkspaceDir)
@@ -2187,9 +2188,22 @@ func (e *Engine) resumeTaskOn(ctx context.Context, tx pgx.Tx, s TaskScope, rows 
 		at.links = links
 		return resumeText(s.issue, at), nil
 	}
+	place, found := s.walk.placeIn(s.workPhase())
+	hasPrevious := s.walk.Stored && found && place.Kind == record.PlaceStep && place.Position > 1
+	if hasPrevious && rows == nil {
+		var err error
+		if rows, err = e.store.Phases(ctx, tx, s.issue.Key); err != nil {
+			return "", err
+		}
+	}
 	at, err := e.standingPart(ctx, tx, s, rows, taskPull{})
 	if err != nil {
 		return "", err
+	}
+	if hasPrevious {
+		step := s.walk.Steps[place.Position-2]
+		report, _ := record.StepRowOf(rows, record.PlaceRole(record.PlaceStep, step), s.Task(), place.Position-1)
+		at.lines += startReport(s.issue, report)
 	}
 	return resumeText(s.issue, at), nil
 }

@@ -1,7 +1,7 @@
 -- 20261206214137_task_attestations.up.sql — passed work and the heads its attesters read.
 --
 -- run_retros.task_attestations selects the completion rules once per run. Existing rows get
--- false; new run starts get true. MarkRetroStarted writes false for an old run with no row.
+-- false; new run starts get true. MarkRunStarted writes false for an old run with no row.
 -- CarryRunRetro preserves the selection. A missing run row still reads false.
 --
 -- A task in state passed finished its own steps but is not done. A running step waiting for

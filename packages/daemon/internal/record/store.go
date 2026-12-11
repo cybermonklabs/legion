@@ -801,21 +801,24 @@ func (s *Postgres) UnnamedIssues(ctx context.Context, tx pgx.Tx, project string)
 // (LetsImplementationMove), so a linked pull request, and one of another repository, holds no
 // completion back. StandingOfTask applies the issue's own waits to the task after the rows are
 // decoded.
-var handedOffSQL = builtSQL("select issue.*, " + planTaskColumns +
+// Group the select, joins and conditions separately so the claims-inventory walk can read the
+// composed statement without an unnecessarily deep concatenation chain.
+var handedOffSQL = builtSQL(("select issue.*, " + planTaskColumns +
 	", run.kind, run.place, run.starts, run.branch, f.handoff_commit, steps.positions, steps.roles, steps.types, steps.keys, steps.agents, steps.of_another_role" +
-	" from (select " + string(issueColumns) + " from issues where project = $1 and github_repo <> '') issue" +
-	" join plan_tasks on plan_tasks.issue = issue.key and plan_tasks.generation = issue.generation" +
-	" join lateral (select r.kind, r.place, r.starts, r.role, r.branch, r.started_at from step_starts r" +
-	" where r.issue = plan_tasks.issue and r.generation = plan_tasks.generation and r.task = plan_tasks.task" +
-	" and r.kind = plan_tasks.running_kind and r.place = plan_tasks.position order by r.starts desc limit 1) run on true" +
-	" join phases f on f.issue = plan_tasks.issue and f.role = " + pods.RunRoleSQL("run") +
-	" and f.step_task = plan_tasks.task and f.step_place = run.place" +
-	" join lateral (select " + planStepArrays + " from plan_steps s where s.issue = plan_tasks.issue" +
-	" and s.generation = plan_tasks.generation and s.task = plan_tasks.task) steps on true" +
-	" where plan_tasks.state = '" + string(TaskRunning) + "' and plan_tasks.running_kind = '" + PlaceStep + "'" +
-	" and plan_tasks.step_wait = '" + string(StepWaitNone) + "' and " + pods.RunRoleSQL("run") + " = '" + string(claim.RoleImplementer) + "'" +
-	" and f.handoff_commit <> '' and (f.completed_at = $2 or run.started_at is null or f.completed_at >= run.started_at)" +
-	" order by issue.key, plan_tasks.task")
+	" from (select " + string(issueColumns) + " from issues where project = $1 and github_repo <> '') issue") +
+	(" join plan_tasks on plan_tasks.issue = issue.key and plan_tasks.generation = issue.generation" +
+		" join lateral (select r.kind, r.place, r.starts, r.role, r.branch, r.started_at from step_starts r" +
+		" where r.issue = plan_tasks.issue and r.generation = plan_tasks.generation and r.task = plan_tasks.task" +
+		" and r.kind = plan_tasks.running_kind and r.place = plan_tasks.position order by r.starts desc limit 1) run on true" +
+		" join phases f on f.issue = plan_tasks.issue and f.role = " + pods.RunRoleSQL("run") +
+		" and f.step_task = plan_tasks.task and f.step_place = run.place") +
+	(" join lateral (with role_steps as materialized (select s.* from plan_steps s where s.issue = plan_tasks.issue" +
+		" and s.generation = plan_tasks.generation and s.task = plan_tasks.task), " + string(planAgentRoles) +
+		" select " + string(planStepArrays) + " from role_steps s " + string(planStepRoleJoin) + ") steps on true") +
+	(" where plan_tasks.state = '" + string(TaskRunning) + "' and plan_tasks.running_kind = '" + PlaceStep + "'" +
+		" and plan_tasks.step_wait = '" + string(StepWaitNone) + "' and " + pods.RunRoleSQL("run") + " = '" + string(claim.RoleImplementer) + "'" +
+		" and f.handoff_commit <> '' and (f.completed_at = $2 or run.started_at is null or f.completed_at >= run.started_at)" +
+		" order by issue.key, plan_tasks.task"))
 
 // handedOffRow is one run handedOffSQL lists at implementing: the issue handed off, and the branch
 // the run stored, whose pull requests it waits for.
@@ -2534,20 +2537,6 @@ func (s *Postgres) PullRequestSetsOf(ctx context.Context, tx pgx.Tx, issues []st
 		return nil, err
 	}
 	return setsOf(byIssue), nil
-}
-
-// PullRequestSetsAndMergesOf is PullRequestSetsOf and PullRequestsOf of issues from one read of
-// their rows, for the state's projection, which serves both of every issue of the project.
-func (s *Postgres) PullRequestSetsAndMergesOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PullRequest, map[string]PullRequest, error) {
-	if len(issues) == 0 {
-		return nil, nil, nil
-	}
-	describe := issuesRead("read the set and the merge of pull requests of", "read the sets and the merges of pull requests of", issues)
-	byIssue, err := issueRows(ctx, tx, issues, describe, "PullRequestSetsAndMergesOf")
-	if err != nil {
-		return nil, nil, err
-	}
-	return setsOf(byIssue), mergesOf(byIssue), nil
 }
 
 // issuesRead names a read of issues in its failure: one names its one issue after one, and more

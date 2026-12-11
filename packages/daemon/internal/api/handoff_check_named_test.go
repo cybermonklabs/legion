@@ -141,7 +141,7 @@ func TestACompletionInVerifyingOrImplementingFromAHeldTaskThatBacksNoneIsRefused
 		{
 			name: "a merging task of another entry", role: claim.RoleMerger, mergerEntry: 2,
 			task: supervise.RequestDeliver{ID: "outbox:merge-1", Task: "Merge pull request #42.", Generation: 1, Phase: phase.Merging, Entry: 1},
-			says: []string{"outbox:merge-1", "entry 1", "merger's run", "LEGION-208", "entry 2"},
+			says: []string{"the task this claim holds (outbox:merge-1) is entry 1 of the merging phase", "the merger's run of LEGION-208 stands on entry 2"},
 		},
 		{
 			name: "a merging task of another generation", role: claim.RoleMerger, mergerEntry: 1,

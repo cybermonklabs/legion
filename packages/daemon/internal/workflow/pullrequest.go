@@ -826,7 +826,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		}
 	} else {
 		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-merged", Role: claim.RoleArchitect,
-			Reason: fmt.Sprintf("pull request %s merged while %s was in %s, not merging", prName(pr.Repo, pr.Number), issue.Key, s.at())}); err != nil {
+			Reason: fmt.Sprintf("pull request %s of %s merged while its task %q was in %s, not merging", prName(pr.Repo, pr.Number), issue.Key, s.Task(), s.at())}); err != nil {
 			return intake.Result{}, err
 		}
 		if err := e.reaskRound(ctx, tx, s, pr, prior, byMerge); err != nil {
@@ -1330,9 +1330,9 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 		return intake.Result{}, err
 	}
 	if held {
-		return intake.Result{}, e.tellOthersOpen(ctx, tx, issue, s.at(), prName(pr.Repo, pr.Number), others)
+		return intake.Result{}, e.tellOthersOpen(ctx, tx, s, prName(pr.Repo, pr.Number), others)
 	}
-	return intake.Result{}, e.queueBranchRead(ctx, tx, issue, s.at(), *pr)
+	return intake.Result{}, e.queueBranchRead(ctx, tx, s, *pr)
 }
 
 // earlierRunChange applies to pr, a pull request whose merge or close (what: "merged" or "closed")
@@ -1397,32 +1397,34 @@ func (e *Engine) earlierRunChange(ctx context.Context, tx pgx.Tx, pr record.Pull
 	return true, err
 }
 
-// tellOthersOpen tells the architect of issue that the pull request named closed, of its set, was
-// closed without a merge while others, the pull requests of the set still open (openOthers), stand
-// open, one of them at least holding the close: a notice of its own kind, `pr-closed-others-open`,
-// which names each of them, and the one thing that close does (dispatch://INFRA-5910 D5).
-// at is the standing phase of the closed pull request's task, not the issue's derived phase.
-func (e *Engine) tellOthersOpen(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase, closed string, others []string) error {
+// tellOthersOpen tells the architect of s's issue that the pull request named closed, of its set,
+// was closed without a merge while others, the pull requests of the set still open (openOthers),
+// stand open, one of them at least holding the close: a notice of its own kind,
+// `pr-closed-others-open`, which names each of them, and the one thing that close does
+// (dispatch://INFRA-5910 D5). s names the closed pull request's task and its standing phase.
+func (e *Engine) tellOthersOpen(ctx context.Context, tx pgx.Tx, s TaskScope, closed string, others []string) error {
+	issue := s.issue
 	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-closed-others-open", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("%s of %s was closed without a merge while %s was in %s. These pull requests of %s are still open: %s. "+
+		Reason: fmt.Sprintf("%s of %s was closed without a merge while its task %q was in %s. These pull requests of %s are still open: %s. "+
 			"So nothing of %s moves, and a pull request left closed holds nothing of its close.",
-			closed, issue.Key, issue.Key, at, issue.Key, strings.Join(others, ", "), issue.Key)})
+			closed, issue.Key, s.Task(), s.at(), issue.Key, strings.Join(others, ", "), issue.Key)})
 }
 
 // queueBranchRead queues, in the transaction of the close of closed, the last open pull request of
-// issue's set that held its close (openOthers), closed without a merge, the daemon's read of the
+// s's issue's set that held its close (openOthers), closed without a merge, the daemon's read of the
 // open pull requests on each branch a task of the issue holds (record.PullRequestBranchRead, at the
 // issue's generation, of the branches taskBranches names), and decides nothing of the close: the
 // read's end decides it (pullRequestBranchRead). An issue with no branch to read decides at once
-// (lastClosed), naming at, the standing phase of the closed pull request's task.
-func (e *Engine) queueBranchRead(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase, closed record.PullRequest) error {
+// (lastClosed), naming s's task and its standing phase.
+func (e *Engine) queueBranchRead(ctx context.Context, tx pgx.Tx, s TaskScope, closed record.PullRequest) error {
+	issue := s.issue
 	branches, err := e.taskBranches(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
 	name := prName(closed.Repo, closed.Number)
 	if len(branches) == 0 {
-		return e.lastClosed(ctx, tx, issue, at, name)
+		return e.lastClosed(ctx, tx, s, name)
 	}
 	if err := e.enqueue(ctx, tx, issue.Key, record.PullRequestBranchRead{Generation: issue.Generation, Repo: closed.Repo, Number: closed.Number,
 		Branches: branches}); err != nil {
@@ -1515,31 +1517,32 @@ func (e *Engine) pullRequestBranchRead(ctx context.Context, tx pgx.Tx, fact inta
 		return intake.Result{}, err
 	}
 	if held {
-		return intake.Result{}, e.tellOthersOpen(ctx, tx, *issue, s.at(), name, others)
+		return intake.Result{}, e.tellOthersOpen(ctx, tx, s, name, others)
 	}
 	if fact.Unread != "" {
 		e.logOnCommit(ctx, "workflow: the read of a branch of an issue's tasks failed; the close of its last open pull request is decided as if that branch held none open",
 			"issue", issue.Key, "pullRequest", name, "unread", fact.Unread)
 	}
-	return intake.Result{}, e.lastClosed(ctx, tx, *issue, s.at(), name)
+	return intake.Result{}, e.lastClosed(ctx, tx, s, name)
 }
 
-// lastClosed decides the close of the pull request named closed, the last open one of issue's set
-// that held its merge, closed without a merge, where no pull request that holds it is open
+// lastClosed decides the close of the pull request named closed, the last open one of s's issue's
+// set that held its merge, closed without a merge, where no pull request that holds it is open
 // (dispatch://INFRA-5910 D5, decisions 9 and 12): the wait of the issue's merge is judged again
 // (judgeMergeWait), since another pull request merged may move the issue's merge on at this close,
 // into verifying, where the close waits for the checks of its goal and the issues beneath it, which
 // the move tells the architect (close-waits). Where no merge of the issue's task is in hand, the
 // architect gets `pr-closed-unmerged`. A merge in hand that waits for this process's boot
 // (judgedMerge.waits) is told nothing either: the boot's sweep moves the issue as this close would.
-// at is the standing phase of the closed pull request's task, which the notice names.
-func (e *Engine) lastClosed(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase, closed string) error {
+// s names the closed pull request's task and its standing phase, which the notice names.
+func (e *Engine) lastClosed(ctx context.Context, tx pgx.Tx, s TaskScope, closed string) error {
+	issue := s.issue
 	judged, err := e.judgeMergeWait(ctx, tx, issue.Key, nil, fmt.Sprintf("its last open pull request %s closed without a merge", closed))
 	if err != nil || judged.moved || judged.waits || len(judged.holds) > 0 {
 		return err
 	}
 	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-closed-unmerged", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("pull request %s closed without merging while %s was in %s", closed, issue.Key, at)})
+		Reason: fmt.Sprintf("pull request %s of %s closed without merging while its task %q was in %s", closed, issue.Key, s.Task(), s.at())})
 }
 
 // openOthers is each pull request of issue's set other than closed that is still open, as

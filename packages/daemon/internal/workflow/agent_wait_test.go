@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -60,6 +61,33 @@ func seedKeyed(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	}
 	seedTasks(t, pool, key, generation, seeded...)
 	standAsRows(t, pool, key)
+}
+
+// assertSupportedPlan fails unless the plan of key at generation, as the store holds it, is one
+// Legion takes (plan.Refusals, over the deployment of Legion's own roles). seedKeyed writes a plan
+// through the store, past the check register_plan makes, so a fixture that must state a plan
+// Legion carries out checks it here.
+func assertSupportedPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
+	t.Helper()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		stored, err := record.NewStore().Plan(t.Context(), tx, key, generation)
+		if err != nil {
+			return err
+		}
+		if stored == nil {
+			t.Fatalf("%s has no plan at generation %d", key, generation)
+		}
+		given := plan.Plan{}
+		for _, row := range stored.Tasks {
+			task := row.Block()
+			task.Steps = record.NamedSteps(stored.Steps[row.Task])
+			given.Tasks = append(given.Tasks, task)
+		}
+		if refusals := plan.Refusals(given, record.BuiltinDeployment); len(refusals) != 0 {
+			t.Fatalf("the plan of %s is not one Legion takes: %+v", key, refusals)
+		}
+		return nil
+	})
 }
 
 // waitEngine is returnEngine logging into a buffer the test reads, on a clock one second later at
@@ -197,10 +225,12 @@ func TestAStepWaitsForItsAgentInAnotherTask(t *testing.T) {
 }
 
 // The move of a task to its next step obeys the same rule as its first start: task x is
-// `implementer tester:k`, y is `tester:k`, and z needs both. At the first step y's tester starts
-// at once, for agent k. x's implementer passes: x stands at its tester's step, which waits for k,
-// with nothing of it started, and the one start of the tester stands queued, y's. y's step ends:
-// x's tester's step starts, for agent k.
+// `implementer tester:k`, y is `tester:k` and needs p, an implementation task already done, so the
+// plan is one Legion takes (assertSupportedPlan), and z needs x and y. p holds the issue's branch,
+// and each of p, x and y has a pull request of its own (seedTaskPRs), p's in place of stepRoot's
+// #42. At the first step y's tester starts at once, for agent k. x's implementer passes: x stands
+// at its tester's step, which waits for k, with nothing of it started, and the one start of the
+// tester stands queued, y's. y's step ends: x's tester's step starts, for agent k.
 //
 // The owner's move back of a task to a step of k while k works another task waits the same way:
 // task m runs its step of k, and w, `implementer:k reviewer`, stands at its review; the owner moves
@@ -217,9 +247,15 @@ func TestATransitionToTheNextStepOfABusyAgentWaits(t *testing.T) {
 		root := stepRoot(t, pool, phase.Admitted)
 		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 		seedKeyed(t, pool, root.Key, root.Generation,
+			keyedTask{id: "p", steps: []string{"implementer:p"}, state: record.TaskDone, place: stepPlace(1)},
 			keyedTask{id: "x", steps: []string{"implementer", "tester:k"}, state: record.TaskWaiting},
-			keyedTask{id: "y", steps: []string{"tester:k"}, state: record.TaskWaiting},
+			keyedTask{id: "y", steps: []string{"tester:k"}, needs: []string{"p"}, state: record.TaskWaiting},
 			keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
+		assertSupportedPlan(t, pool, root.Key, root.Generation)
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			return engine.store.DeletePullRequest(t.Context(), tx, root.Repo, 42)
+		})
+		seedTaskPRs(t, pool, root.Key, "p", "x", "y")
 
 		firstStep(t, pool, engine, root.Key)
 		tasks := tasksOf(t, pool, engine, root.Key)
@@ -357,7 +393,10 @@ func TestAFreedAgentTakesTheStepThatWaitedLongest(t *testing.T) {
 
 // aWaitsWhileMWorks is the issue TestAStepThatWaitsIsNoRunningStep reads: task m does its step of
 // agent k, x, a tester's, has passed, and a, `implementer:k`, which needs x and comes before m in
-// task id order, waits for k. z, a reviewer's, needs a and m.
+// task id order, waits for k. z, a reviewer's, needs a and m. x needs p, an implementation task
+// already done, whose head head-p the store records (seedTasks), so the plan is one Legion takes
+// (assertSupportedPlan). p worked on a branch of its own (seedTaskBranch), so m, the first task to
+// start, takes the issue's branch and stepRoot's #42 at head.
 func aWaitsWhileMWorks(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -367,8 +406,11 @@ func aWaitsWhileMWorks(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 	seedKeyed(t, pool, root.Key, root.Generation,
 		keyedTask{id: "a", steps: []string{"implementer:k"}, needs: []string{"x"}, state: record.TaskWaiting},
 		keyedTask{id: "m", steps: []string{"implementer:k"}, state: record.TaskWaiting},
-		keyedTask{id: "x", steps: []string{"tester"}, state: record.TaskWaiting},
+		keyedTask{id: "p", steps: []string{"implementer:p"}, state: record.TaskDone, place: stepPlace(1)},
+		keyedTask{id: "x", steps: []string{"tester"}, needs: []string{"p"}, state: record.TaskWaiting},
 		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"a", "m"}, state: record.TaskWaiting})
+	assertSupportedPlan(t, pool, root.Key, root.Generation)
+	seedTaskBranch(t, pool, root.Key, "p", claim.TaskBranch(root.Key, "p"))
 	firstStep(t, pool, engine, root.Key)
 	taskMoves(t, pool, engine, root.Key, "x", TriggerTesterPassed, "")
 
@@ -408,11 +450,11 @@ func bootOwners(t *testing.T, pool *pgxpool.Pool, engine *Engine) []suspendedOwn
 }
 
 // A step that waits is no running step, so no reader that gives work reaches it: task m does its
-// step of agent k, x, a tester's, passes, and a, `implementer:k`, which needs x and comes before m
-// in task id order, waits for k. The issue's running steps hold m's and not a's; of k's claim and
-// the implementer's own, both suspended, the boot's resume names k's, the agent the plan names for
-// m's step, once, at m's phase; and a failed claim of k (failedClaimOf) holds m and leaves a
-// waiting.
+// step of agent k, x, a tester's that needs p, an implementation task already done, passes, and a,
+// `implementer:k`, which needs x and comes before m in task id order, waits for k. The issue's
+// running steps hold m's and not a's; of k's claim and the implementer's own, both suspended, the
+// boot's resume names k's, the agent the plan names for m's step, once, at m's phase; and a failed
+// claim of k (failedClaimOf) holds m and leaves a waiting.
 // A completion of k that names no task, which the engine reads as the task of the step k runs, is
 // m's: m is done, and a is not. Its stored run names k's full claim, which the completion must
 // name too.

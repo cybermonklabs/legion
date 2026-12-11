@@ -620,10 +620,14 @@ func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
 			reads := ready(t, pool, claim.RoleReviewer)
 			starts := superviseRowsOf(t, pool, root.Key, "start")
 			if len(starts) != 1 || starts[0].Role != claim.RoleReviewer || starts[0].Entry != tc.entry || !starts[0].RoundNamed ||
-				!namesInOrder(starts[0].Task, "implement version 1", " Pull request: sjawhar/legion#42.", " Resume the existing phase work.") ||
+				!namesInOrder(starts[0].Task, " Task: a.", " Step 2 of 2: reviewer.",
+					" Steps: 1 implementer, 2 reviewer then Legion's retro and merge.",
+					" Step 1 (implementer) reported: implement version 1.", handoffPartOf(t, root.Key, "implement", 1),
+					" Pull request: sjawhar/legion#42.", " Resume the existing phase work.") ||
+				strings.Count(starts[0].Task, " Pull request:") != 1 ||
 				!strings.HasSuffix(starts[0].Task, reviewedPartOf("reviewed")+noEntryPart) {
-				t.Fatalf("the reviewer's ready queued the starts %+v, want one of the reviewer at entry %d naming step 1's report, implement version 1,"+
-					" then its task's pull request sjawhar/legion#42 and the resume, and the round from its row", starts, tc.entry)
+				t.Fatalf("the reviewer's ready queued the starts %+v, want one of the reviewer at entry %d naming Task a, Step 2 of 2 reviewer, Steps,"+
+					" then step 1's implement version 1 report, exactly one pull-request line naming sjawhar/legion#42, the resume and its round", starts, tc.entry)
 			}
 			if reads != 1 {
 				t.Fatalf("the reviewer's ready read the phases rows %d times, want once", reads)

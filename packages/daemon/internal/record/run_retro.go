@@ -133,18 +133,22 @@ const runRetroColumns = `issue, generation, tree, started_at, retro_started_at, 
 // row of, which writes that run's start before its retro's (workflow's markRunStartedAtRetro). A
 // row it inserts walks the line besideMerge names (RunRetro.RetroBesideMerge): the retro beside
 // the merge for a run its first phase starts, and the line of the release before for a run whose
-// retro step starts with no row, which stands in that retro now. The same choice names the
-// completion rules the row selects (RunRetro.TaskAttestations): a run its first phase starts takes
-// the task attestations, and a run of the release before whose retro step starts with no row keeps
-// that release's rules. A row it finds keeps its line and its rules, which only the run's first
-// write chooses.
+// retro step starts with no row, which stands in that retro now. Its completion rules
+// (RunRetro.TaskAttestations) are the column's default for a run its first phase starts, the task
+// attestations as migration 20261206214137 sets it, and false for a run whose retro step starts
+// with no row, a run of the release before, which keeps that release's rules. A row it finds
+// keeps its line and its rules, which only the run's first write chooses.
 func (s *Postgres) MarkRunStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string, at time.Time, besideMerge bool) error {
-	if _, err := tx.Exec(ctx, `insert into run_retros (issue, generation, tree, started_at, retro_beside_merge, task_attestations)
-		values ($1, $2, $3, $4, $5, $5)
+	const conflict = `
 		on conflict (issue, generation) do update set tree = excluded.tree,
 		started_at = least(run_retros.started_at, excluded.started_at)
-		where run_retros.tree is distinct from excluded.tree or excluded.started_at < run_retros.started_at`,
-		issue, int64(generation), tree, at, besideMerge); err != nil {
+		where run_retros.tree is distinct from excluded.tree or excluded.started_at < run_retros.started_at`
+	query := `insert into run_retros (issue, generation, tree, started_at, retro_beside_merge) values ($1, $2, $3, $4, $5)` + conflict
+	if !besideMerge {
+		query = `insert into run_retros (issue, generation, tree, started_at, retro_beside_merge, task_attestations)
+		values ($1, $2, $3, $4, $5, false)` + conflict
+	}
+	if _, err := tx.Exec(ctx, query, issue, int64(generation), tree, at, besideMerge); err != nil {
 		return fmt.Errorf("mark run %d of %s started: %w", generation, issue, err)
 	}
 	return nil

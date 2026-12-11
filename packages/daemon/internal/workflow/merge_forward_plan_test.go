@@ -357,7 +357,7 @@ func completesImplementingAt(t *testing.T, pool *pgxpool.Pool) {
 // implementerAsked is the implementer's ask of the merge forward of conflictHead in at, for why.
 func implementerAsked(at phase.Phase, why record.ConflictWhy) record.MergeForwardMessage {
 	return record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: conflictHead, Base: "main",
-		Phase: at, Repo: "sjawhar/legion", PullRequest: 42, Why: why}
+		Phase: at, PullRequest: 42, Why: why}
 }
 
 // sentAgain is ask as askAgain queues it at launch: it carries launch

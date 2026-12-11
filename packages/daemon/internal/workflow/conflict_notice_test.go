@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -164,83 +165,130 @@ func TestAHeadThatReturnsIsToldOfItsConflictAgain(t *testing.T) {
 	assertRoleMessages(t, pool, key, notice)
 }
 
-// twoRepositoryTasks is twoAgentTasks at testing, with b's agents impl-b, test-b and rev-b, and task
-// a's pull request moved to #45 at ownTaskHeadB in acme/other: two repositories of LEGION-208 each
-// hold an open pull request of that one number at that one head, a's in acme/other and b's in
-// sjawhar/legion, the issue's own. Each is confirmed conflicting with main and holds no notice, and
-// a's is the first of the issue's rows numbered 45 in task order, b's the second.
+// twoRepositoryTasks is twoAgentTasks at testing, with b's agents impl-b, test-b and rev-b, and a
+// pull request the issue links (record.Store.ReplacePullRequestLinks), acme/other#45, open at b's
+// head ownTaskHeadB on the issue's branch and confirmed conflicting with main: two repositories of
+// LEGION-208 each hold an open pull request of that one number at that one head, b's own #45 in
+// sjawhar/legion, the issue's repository, and the link in acme/other. The link is no task's,
+// whatever its branch's name (record.StoredPlan.TaskOfBranch holds a task's branch to the issue's
+// repository), so a's own pull request stays #42 in sjawhar/legion. Neither #45 holds a notice.
 func twoRepositoryTasks(t *testing.T, pool *pgxpool.Pool) *Engine {
 	t.Helper()
 	engine := twoAgentTasks(t, pool, phase.Testing, []claim.Agent{"impl-b", "test-b", "rev-b"}, nil)
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "acme/other", Number: 45,
+	link := record.PullRequestLink{Repo: "acme/other", Number: 45}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return engine.store.ReplacePullRequestLinks(t.Context(), tx, "LEGION-208", []record.PullRequestLink{link})
+	})
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: link.Repo, Number: link.Number,
 		Branch: claim.IssueBranch("LEGION-208"), Base: "main", HeadSHA: ownTaskHeadB, ConflictingHead: ownTaskHeadB, Failing: []string{}})
+	linked, own := storedPullRequest(t, pool, link.Repo, link.Number), ownTaskPullRequest(t, pool, "a")
+	if linked == nil || !linked.Linked || linked.Task != "" || own.Repo != "sjawhar/legion" || own.Number != 42 {
+		t.Fatalf("premise: acme/other#45 is %+v and a's own pull request is %s#%d, want the link, no task's, and a's own #42 in sjawhar/legion",
+			linked, own.Repo, own.Number)
+	}
 	return engine
 }
 
-// noticeOnItsOwnRowAlone fails the test unless, after what after names, the pull request of task
-// of LEGION-208 holds the notice want and the pull request of other holds none.
-func noticeOnItsOwnRowAlone(t *testing.T, pool *pgxpool.Pool, task, other string, want record.ConflictNoticeState, after string) {
+// noticeOnItsOwnRowAlone fails the test unless, after what after names, LEGION-208's pull request
+// #45 in repo, read by its repository and number, holds the notice want, and its #45 in peer, read
+// the same way at the same head, holds none; and unless each of tasks a's and b's own pull requests
+// (ownTaskPullRequest) holds want where it is that row of repo and none otherwise.
+func noticeOnItsOwnRowAlone(t *testing.T, pool *pgxpool.Pool, repo, peer string, want record.ConflictNoticeState, after string) {
 	t.Helper()
-	if pr := ownTaskPullRequest(t, pool, task); pr.ConflictNotice == nil || *pr.ConflictNotice != want {
-		t.Errorf("after %s, %s's #%d in %s holds the notice %+v, want %+v", after, task, pr.Number, pr.Repo, pr.ConflictNotice, want)
+	for _, of := range []string{repo, peer} {
+		pr := storedPullRequest(t, pool, of, 45)
+		if pr == nil || pr.Issue != "LEGION-208" || pr.HeadSHA != ownTaskHeadB {
+			t.Fatalf("after %s, LEGION-208's row of %s#45 is %+v, want it at %s", after, of, pr, ownTaskHeadB)
+		}
+		switch {
+		case of == repo && (pr.ConflictNotice == nil || *pr.ConflictNotice != want):
+			t.Errorf("after %s, %s#45 holds the notice %+v, want %+v", after, repo, pr.ConflictNotice, want)
+		case of == peer && pr.ConflictNotice != nil:
+			t.Errorf("after %s, %s#45 holds the notice %+v, want none: the notice is of %s#45 alone, at the same number and head",
+				after, peer, *pr.ConflictNotice, repo)
+		}
 	}
-	if pr := ownTaskPullRequest(t, pool, other); pr.ConflictNotice != nil {
-		t.Errorf("after %s, %s's #%d in %s holds the notice %+v, want none: the notice is of %s's pull request alone, at the same number and head",
-			after, other, pr.Number, pr.Repo, *pr.ConflictNotice, task)
+	for _, task := range []string{"a", "b"} {
+		pr := ownTaskPullRequest(t, pool, task)
+		told := pr.Repo == repo && pr.Number == 45
+		switch {
+		case told && (pr.ConflictNotice == nil || *pr.ConflictNotice != want):
+			t.Errorf("after %s, %s's own #45 in %s holds the notice %+v, want %+v", after, task, repo, pr.ConflictNotice, want)
+		case !told && pr.ConflictNotice != nil:
+			t.Errorf("after %s, %s's own #%d in %s holds the notice %+v, want none: the notice is of %s#45 alone",
+				after, task, pr.Number, pr.Repo, *pr.ConflictNotice, repo)
+		}
 	}
 }
 
 // Two repositories of LEGION-208 each hold an open pull request numbered 45 at ownTaskHeadB whose
-// conflict with main is confirmed: task a's in acme/other and task b's in sjawhar/legion, each task
-// at its tester's step (twoRepositoryTasks). The conflict of one of them is told
-// (tellConfirmedConflict), its queued notice fenced (ConflictNoticeAt) and its delivered end at
-// launch 1 recorded (ConflictNoticeEnded), as the daemon's executor delivers it
-// (conflictNoticeRowDelivered). The notice names that pull request's repository and number, and
-// stays on that one pull request: its row holds the notice owned by its own task's tester, the
-// fence answers that row, its row then holds the notice delivered at launch 1, and the other row
-// holds no notice throughout. Each row is told in a run of its own: a's, the first of the issue's
-// rows numbered 45, and b's, the second.
+// conflict with main is confirmed: task b's own in sjawhar/legion, the issue's repository, and a
+// pull request the issue links in acme/other, which is no task's (twoRepositoryTasks). The conflict
+// of one of them is told as the read that confirms it tells it (mergeability): its row read by its
+// repository and number (Engine.pullRequest), the scope that row is read on (issueOfPullRequest),
+// and tellConfirmedConflict on both. Its queued notice is then fenced (ConflictNoticeAt) and its
+// delivered end at launch 1 recorded (ConflictNoticeEnded), as the daemon's executor delivers it
+// (conflictNoticeRowDelivered). b's row is read on b's scope, whose tester's step test-b works.
+// The link is read on the scope of c, the task that merges (pullRequestScope, for a pull request no
+// task holds); c's line, its implementer's step, its retro and its merge, holds no testing, where
+// the issue stands, so the notice goes to the architect that owns the issue, LEGION-208's own. The
+// notice names that pull request's repository and number, and stays on that one pull request: its
+// row holds the notice owned by its scope's recipient, the fence answers that row, its row then
+// holds the notice delivered at launch 1, and the row of the other repository holds no notice
+// throughout, nor does any task's own pull request but the told row. Each row is told in a run of
+// its own.
 //
 // The faults it catches are a notice written by the issue, the number and the head alone (its
 // control: record.Store.PutConflictNotice's update with no repository), which writes it on both
-// rows at the assignment and at the delivered end, and a fence or a delivered end that reads the
-// first of the issue's rows of the notice's number (its control: conflictNoticePullRequest
-// matching the number alone), which answers a's row for b's notice, so that b's notice is neither
-// fenced nor ended on b's row.
+// rows at the assignment and at the delivered end, and a fence or a delivered end that reads one
+// of the issue's rows of the notice's number (its control: replace PullRequestRowByNumber with a
+// number-only read, retaining the pr.Issue == key ownership check), which answers one row for both
+// notices, so that the other row's notice is neither fenced nor ended on its own row.
 func TestAConflictNoticeOfOneRepositoryStaysOnItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, task, other, repo string
-		tester                  claim.Agent
+		name, repo, peer, scope string
+		owner                   claim.Token
 	}{
-		{name: "a's in acme/other, the first row of its number", task: "a", other: "b", repo: "acme/other", tester: "test-a"},
-		{name: "b's in sjawhar/legion, the second row of its number", task: "b", other: "a", repo: "sjawhar/legion", tester: "test-b"},
+		{name: "the link in acme/other, on the scope of c, the task that merges", repo: "acme/other", peer: "sjawhar/legion", scope: "c",
+			owner: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))},
+		{name: "b's own in sjawhar/legion, on b's scope", repo: "sjawhar/legion", peer: "acme/other", scope: "b",
+			owner: agentClaim(t, "LEGION-208", "test-b")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
 			engine := twoRepositoryTasks(t, pool)
 
-			onTask(t, pool, engine, "LEGION-208", tc.task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-				pr, err := engine.store.PullRequestOfTask(ctx, tx, s.taskID)
+			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				pr, err := engine.pullRequest(ctx, tx, tc.repo, 45)
 				if err != nil {
 					return err
 				}
+				if pr == nil {
+					return fmt.Errorf("the record holds no row of %s#45", tc.repo)
+				}
+				s, ok, err := engine.issueOfPullRequest(ctx, tx, *pr)
+				if err != nil {
+					return err
+				}
+				if !ok || s.Task() != tc.scope {
+					return fmt.Errorf("%s#45 is read on the scope of task %q (its issue recorded: %t), want task %s", tc.repo, s.Task(), ok, tc.scope)
+				}
 				return engine.tellConfirmedConflict(ctx, tx, s, pr)
 			})
-			owner := agentClaim(t, "LEGION-208", tc.tester)
 			told := record.ConflictDelivery{Generation: 1, Phase: phase.Testing, Repo: tc.repo, Number: 45, Head: ownTaskHeadB}
 			if got := conflictDeliveries(t, pool); !reflect.DeepEqual(got, []record.ConflictDelivery{told}) {
-				t.Fatalf("the conflict notices queued after %s's conflict was told are %+v, want %+v alone", tc.task, got, told)
+				t.Fatalf("the conflict notices queued after %s#45's conflict was told are %+v, want %+v alone", tc.repo, got, told)
 			}
-			assigned := record.ConflictNoticeState{Head: ownTaskHeadB, Generation: 1, Phase: phase.Testing, Owner: owner}
-			noticeOnItsOwnRowAlone(t, pool, tc.task, tc.other, assigned, "the assignment")
+			assigned := record.ConflictNoticeState{Head: ownTaskHeadB, Generation: 1, Phase: phase.Testing, Owner: tc.owner}
+			noticeOnItsOwnRowAlone(t, pool, tc.repo, tc.peer, assigned, "the assignment")
 
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				_, pr, err := ConflictNoticeAt(ctx, engine.store, tx, "LEGION-208", told, owner)
+				_, pr, err := ConflictNoticeAt(ctx, engine.store, tx, "LEGION-208", told, tc.owner)
 				if err == nil && (pr == nil || pr.Repo != tc.repo || pr.Number != 45 || pr.HeadSHA != ownTaskHeadB) {
-					t.Errorf("the fence of %s's queued notice answers the pull request %+v, want %s's #45 in %s at %s",
-						tc.task, pr, tc.task, tc.repo, ownTaskHeadB)
+					t.Errorf("the fence of %s#45's queued notice answers the pull request %+v, want %s#45 at %s",
+						tc.repo, pr, tc.repo, ownTaskHeadB)
 				}
 				return err
 			})
@@ -248,7 +296,7 @@ func TestAConflictNoticeOfOneRepositoryStaysOnItsOwnPullRequest(t *testing.T) {
 			conflictNoticeRowDelivered(t, pool, engine)
 			delivered := assigned
 			delivered.Delivered, delivered.SentLaunch = true, 1
-			noticeOnItsOwnRowAlone(t, pool, tc.task, tc.other, delivered, "the delivered end at launch 1")
+			noticeOnItsOwnRowAlone(t, pool, tc.repo, tc.peer, delivered, "the delivered end at launch 1")
 		})
 	}
 }

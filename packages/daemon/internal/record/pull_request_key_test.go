@@ -171,14 +171,14 @@ func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
 			t.Fatalf("the task pull requests of %s = %v, want %v: the task's own first among its rows, and no pull request of another repository",
 				planIssue, got, want)
 		}
-		sets, merges, err := records.PullRequestSetsAndMergesOf(ctx, tx, []string{planIssue, "LEGION-209"})
+		projected, err := records.ProjectionPullRequests(ctx, tx, []string{planIssue, "LEGION-209"})
 		must(t, err)
-		if got, want := repoNumbers(sets[planIssue]), []string{"acme/gadgets#41", "acme/widgets#40", "acme/widgets#41"}; !reflect.DeepEqual(got, want) ||
-			len(sets) != 1 {
-			t.Fatalf("the sets of %s and LEGION-209 = %v, want %s's alone, %v: the task's pull requests and the linked one", planIssue, sets,
-				planIssue, want)
+		if got, want := repoNumbers(projected[planIssue].Set), []string{"acme/gadgets#41", "acme/widgets#40", "acme/widgets#41"}; !reflect.DeepEqual(got, want) ||
+			len(projected) != 1 {
+			t.Fatalf("the projection of %s and LEGION-209 = %v, want %s's alone with the set %v: the task's pull requests and the linked one",
+				planIssue, projected, planIssue, want)
 		}
-		if m := merges[planIssue]; m.Repo != own.Repo || m.Number != own.Number {
+		if m := projected[planIssue].Merge; m == nil || m.Repo != own.Repo || m.Number != own.Number {
 			t.Fatalf("the merge of %s = %+v, want %s#%d", planIssue, m, own.Repo, own.Number)
 		}
 		left, err := records.LeftPullRequests(ctx, tx, planIssue)

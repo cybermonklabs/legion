@@ -305,6 +305,13 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/operator/project/resume":                {none: noRequester},
 		"POST /legion/v1/operator/project/p0-bound":              {none: noRequester},
 		"POST /legion/v1/operator/project/p0-bound/clear":        {none: noRequester},
+
+		// The confirmation of the release of an issue pod that no path can read writes the store's
+		// own table, and the reads of an issue's records read it.
+		"POST /legion/v1/issues/pod-release-confirmation":          {none: "it applies no fact: it records a person's confirmation in the store's own table, and " + controller},
+		"GET /legion/v1/issues/pod-release-records":                {none: "a read of an issue's pod release records; " + noFact},
+		"POST /legion/v1/operator/issues/pod-release-confirmation": {none: noRequester},
+		"GET /legion/v1/operator/issues/pod-release-records":       {none: noRequester},
 		"/": {none: "the catch-all answers no route; " + noFact},
 	}
 

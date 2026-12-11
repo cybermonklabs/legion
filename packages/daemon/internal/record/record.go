@@ -2084,12 +2084,12 @@ type PullRequest struct {
 	// (PullRequestRowOfTask, PullRequestRowOfRun, MergePullRequestRow, TaskPullRequestRows,
 	// TaskPullRequestRowsOf, PullRequestRowOnBranch, PullRequestRowByNumber,
 	// OpenPullRequestRowsOnBranch, LeftPullRequests, PullRequestsOf, PullRequestSetsOf,
-	// PullRequestSetsAndMergesOf, OpenPullRequests, OpenPullRequestsOnBase) load none of it and mark
+	// ProjectionPullRequests, OpenPullRequests, OpenPullRequestsOnBase) load none of it and mark
 	// their records (readBy), which PutPullRequest refuses.
 	SettledHeads []Settlement
 	// readBy names the read that made the record with none of what it remembers - the list reads
 	// OpenPullRequests, OpenPullRequestsOnBase, OpenPullRequestRowsOnBranch, PullRequestsOf,
-	// PullRequestSetsOf, PullRequestSetsAndMergesOf, TaskPullRequestRows, TaskPullRequestRowsOf and
+	// PullRequestSetsOf, ProjectionPullRequests, TaskPullRequestRows, TaskPullRequestRowsOf and
 	// LeftPullRequests, and the row reads PullRequestRowOfTask, PullRequestRowOfRun,
 	// MergePullRequestRow, PullRequestRowOnBranch and PullRequestRowByNumber - and is "" for a record
 	// one of the whole reads made, or that no read made. Such a read loads neither SettledHeads nor
@@ -3906,10 +3906,6 @@ type Store interface {
 	// entry, and no issues reads nothing. It loads no settled heads, and PutPullRequest refuses its
 	// records.
 	PullRequestSetsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PullRequest, error)
-	// PullRequestSetsAndMergesOf is PullRequestSetsOf and PullRequestsOf of issues, by issue key,
-	// from one read of their rows, for a caller that serves both of every issue of a project. It
-	// loads no settled heads, and PutPullRequest refuses its records.
-	PullRequestSetsAndMergesOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PullRequest, map[string]PullRequest, error)
 	// ProjectionPullRequests reads each issue's merge (PullRequestsOf), its set (PullRequestSetsOf)
 	// and each task's own pull request (PullRequestOfTask) in one statement, by issue key. It loads
 	// no settled heads, and PutPullRequest refuses its records.

@@ -144,6 +144,10 @@ function toolFor(
   return createLegionTool({
     pi,
     daemon: () => client,
+    env: {
+      LEGION_ISSUE: "LEGION-208",
+      LEGION_WORKSPACE: "/state/workspaces/acme/widgets/legion-208",
+    },
     session: () => ({
       kind: role === "architect" ? "architect" : "phase-worker",
       role,
