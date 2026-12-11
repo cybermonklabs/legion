@@ -84,9 +84,9 @@ func TestParseLoaderListSyntheticArchitectures(t *testing.T) {
 	}{
 		{"amd64", "\tlinux-vdso.so.1 (0x00007fffabcd0000)\n\tlibc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x00007fabcd000000)\n\t/lib64/ld-linux-x86-64.so.2 (0x00007fabcd100000)\n", map[string]string{"libc.so.6": "/lib/x86_64-linux-gnu/libc.so.6", "ld-linux-x86-64.so.2": "/lib64/ld-linux-x86-64.so.2"}},
 		{"arm64", "\tlinux-vdso.so.1 (0x0000ffffabcd0000)\n\tlibc.so.6 => /lib/aarch64-linux-gnu/libc.so.6 (0x0000ffffab000000)\n\t/lib/ld-linux-aarch64.so.1 (0x0000ffffac000000)\n", map[string]string{"libc.so.6": "/lib/aarch64-linux-gnu/libc.so.6", "ld-linux-aarch64.so.1": "/lib/ld-linux-aarch64.so.1"}},
-		// The arm64 runner's other form of the same answer: the vDSO with no name, as job
-		// 150313367406 of run 48877395652 logged it.
-		{"arm64 unnamed vDSO", "\t(0x0000ffcfa1480000)\n\tlibc.so.6 => /lib/aarch64-linux-gnu/libc.so.6 (0x0000ffffab000000)\n\t/lib/ld-linux-aarch64.so.1 (0x0000ffffac000000)\n", map[string]string{"libc.so.6": "/lib/aarch64-linux-gnu/libc.so.6", "ld-linux-aarch64.so.1": "/lib/ld-linux-aarch64.so.1"}},
+		// An unnamed entry names no file, whether or not a named vDSO is also listed.
+		{"arm64 unnamed entry", "\t(0x0000ffcfa1480000)\n\tlibc.so.6 => /lib/aarch64-linux-gnu/libc.so.6 (0x0000ffffab000000)\n\t/lib/ld-linux-aarch64.so.1 (0x0000ffffac000000)\n", map[string]string{"libc.so.6": "/lib/aarch64-linux-gnu/libc.so.6", "ld-linux-aarch64.so.1": "/lib/ld-linux-aarch64.so.1"}},
+		{"arm64 unnamed entry and vDSO", "\t(0x0000ffcfa1480000)\n\tlinux-vdso.so.1 (0x0000ff757a3df000)\n\tlibc.so.6 => /lib/aarch64-linux-gnu/libc.so.6 (0x0000ffffab000000)\n\t/lib/ld-linux-aarch64.so.1 (0x0000ffffac000000)\n", map[string]string{"libc.so.6": "/lib/aarch64-linux-gnu/libc.so.6", "ld-linux-aarch64.so.1": "/lib/ld-linux-aarch64.so.1"}},
 		{"spaces", "libfixture.so => /a path/libfixture.so (0x1234)\n", map[string]string{"libfixture.so": "/a path/libfixture.so"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -105,8 +105,7 @@ func TestParseLoaderListRefusesIncompleteDynamicResponses(t *testing.T) {
 		"libc.so.6 => /lib/libc.so.6 (0xgarbage)\n",
 		"libc.so.6 => /lib/libc.so.6 (0x1234)\nunrecognized warning\n",
 		"libc.so.6 => /one/libc.so.6 (0x1234)\nlibc.so.6 => /two/libc.so.6 (0x4321)\n",
-		"(0x1234)\n", "(0x1234)\n(0x5678)\nlibc.so.6 => /lib/libc.so.6 (0x9abc)\n",
-		"linux-vdso.so.1 (0x1234)\n(0x5678)\nlibc.so.6 => /lib/libc.so.6 (0x9abc)\n",
+		"(0x1234)\n",
 		"(0xgarbage)\nlibc.so.6 => /lib/libc.so.6 (0x9abc)\n", "(0x)\nlibc.so.6 => /lib/libc.so.6 (0x9abc)\n",
 	} {
 		if _, err := parseLoaderList(output); err == nil {

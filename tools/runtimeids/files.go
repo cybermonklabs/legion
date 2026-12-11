@@ -189,14 +189,13 @@ func nonEOF(err error) error {
 
 // parseLoaderList reads glibc's --list output, not ldd's wrapper diagnostics.
 // Addresses are ASLR state; names, resolved paths and their bytes are inputs.
-// The vDSO is kernel memory, not a file, so it is no input: glibc lists it by the soname the
-// kernel's image gives it (linux-vdso.so.1, or linux-gate.so.1 on 32-bit x86), and on GitHub's
-// ubuntu-24.04-arm runners some runs list it with an empty name, as a bare `(0x<address>)`
-// (job 150313367406 of run 48877395652). Every other object --list prints has a name and a path,
-// so one entry with no name is read as the vDSO, and a second vDSO entry is refused.
+// The vDSO is kernel memory, not a file, so linux-vdso.so.1 (or linux-gate.so.1 on
+// 32-bit x86) is no input. An unnamed entry has no path and names no file, so it
+// is no input either. GitHub's arm64 runners print an unnamed `(0x<address>)`
+// entry beside `linux-vdso.so.1`; both are skipped.
 func parseLoaderList(output string) (map[string]string, error) {
 	paths := make(map[string]string)
-	lines, vdso := 0, 0
+	lines := 0
 	for _, line := range strings.Split(output, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -216,9 +215,6 @@ func parseLoaderList(output string) (map[string]string, error) {
 			}
 		}
 		if body == "" || strings.HasPrefix(body, "linux-vdso.so.") || strings.HasPrefix(body, "linux-gate.so.") {
-			if vdso++; vdso > 1 {
-				return nil, fmt.Errorf("second vDSO entry in dynamic-loader response line %q", line)
-			}
 			continue
 		}
 		name, path, arrow := strings.Cut(body, " => ")
