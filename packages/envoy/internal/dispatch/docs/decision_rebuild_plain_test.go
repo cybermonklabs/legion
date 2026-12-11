@@ -36,7 +36,10 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 		paragraph = "Each reading stays in the database."
 		other     = "We write no file beside the database."
 
-		historyParagraphs    = 4096
+		// A paragraph weighs 4 elements (its block's 3 and its line of text), so a version stays
+		// below pmdoc.MaxDocumentElements. Each Update walks the fragment's deleted items, so fewer,
+		// larger versions build the same near-cap history with fewer walks.
+		historyParagraphs    = 12288
 		conversionParagraphs = 256
 	)
 	issue := newRestoreIssue(t, seed+"\nThe first saved version keeps this sentence.\n")
