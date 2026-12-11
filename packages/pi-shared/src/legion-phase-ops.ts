@@ -652,8 +652,9 @@ export async function mintClaimGrant(
  * about two kilobytes where the whole-project body answers megabytes. The words for an issue
  * the daemon records nothing of are the ones `read_record` answered while it read the project.
  * `claim`, a claim token, asks the record for the completion metadata of that claim: the phase
- * its completion is of (`completionPhase`) and whether it serves a retro of no phase
- * (`completionRetroReport`). Every other refusal of the route throws as it came. */
+ * its completion is of (`completionPhase`), whether it serves a retro of no phase
+ * (`completionRetroReport`), and its step running again beside its task's merge (`completionStep`).
+ * Every other refusal of the route throws as it came. */
 async function recordFrom(
   daemon: LegionDaemonClient,
   issue: string,
@@ -888,7 +889,9 @@ export async function executePhaseOp(
       // round is the agent's own word, read from the update message it answers, and the daemon
       // takes the answer for that round alone — an answer for a round its claim has left is
       // refused naming both. The head is the plugin's to resolve: the head at origin of the branch
-      // of the claim's step, which the issue's record names (`claimStep`), and a branch not yet on
+      // of the claim's step, which the record read for the claim names (`claimStep`). This includes
+      // `completionStep` while its run runs again beside its task's merge. A daemon before the
+      // completion-phase entry ignores `?claim=`, keeping the existing lookup. A branch not yet on
       // the remote is left out. A record the daemon does not answer, a step whose working copy
       // cannot be found, and a workspace whose jj cannot answer leave it out too, and the worker
       // is told so: the round ends before its bound only once every claim of the pod has answered,
@@ -898,7 +901,7 @@ export async function executePhaseOp(
       let head = "";
       let failure: string | undefined;
       try {
-        const record = await recordFrom(daemon, claim.issue);
+        const record = await recordFrom(daemon, claim.issue, claim.claimToken);
         head = await runtime.branchHead(claimStep(runtime, record));
       } catch (error) {
         failure = error instanceof Error ? error.message : String(error);
@@ -1152,8 +1155,9 @@ async function completeHandoff(
     );
   }
   // The record is read for the claim, so it carries that claim's completion metadata: whether the
-  // claim serves a retro of no phase (`completionRetroReport`) and the phase its completion is of
-  // (`completionPhase`), which the report below reads.
+  // claim serves a retro of no phase (`completionRetroReport`), the phase its completion is of
+  // (`completionPhase`), and its step running again beside its task's merge (`completionStep`),
+  // which the report below reads.
   const record = await recordFrom(daemon, claim.issue, claim.claimToken);
   // A completion carrying a rating of the plan and no verdict, from a claim the daemon's record
   // says serves a retro Legion runs as a task of no phase (the retro after a close, or the retro

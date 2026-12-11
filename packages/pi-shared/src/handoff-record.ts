@@ -296,7 +296,8 @@ export interface StepCopy {
 
 const FOR_STEP = "the working copy of this session's step cannot be found";
 
-/** Find the completion's task beside its merge, else the delivered claim's current task. */
+/** Find the task the completion's `completionStep` names, else the task of the delivered claim,
+ * not an undelivered step waiting for the same agent. */
 export function stepCopy(
   env: NodeJS.ProcessEnv,
   record: Pick<LegionIssue, "phase" | "completionStep" | "tasks" | "pullRequest">,

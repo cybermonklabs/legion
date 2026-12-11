@@ -3768,10 +3768,12 @@ export const LegionDefectWithdrawResponse = z.object({
  * reads that phase to find the handoff record the completion reports, the issue's phase to tell a
  * phase the claim's run has left, and the pull request's state and head to let an implementer's
  * completion in implementing through at the merged head once GitHub deleted the branch; the record
- * route writes both completion keys for the claim the tool names. Each task's agent, state, wait,
- * branch and phase find the claim's delivered task, whose pull request and working copy the
- * handoff reader uses in place of the issue's. A named production-check report reads no issue
- * record.
+ * route writes `completionPhase` and `completionRetroReport` for the claim the tool names. It also
+ * writes `completionStep` for a claim whose run runs a step again beside its task's merge. Where
+ * present, `tasks[].id` matches `completionStep.task` and `completionStep.phase` is the step's phase.
+ * Otherwise, each task's agent, state, wait, branch and phase find the claim's delivered task. The
+ * handoff reader uses that task's pull request and working copy in place of the issue's. A named
+ * production-check report reads no issue record.
  * The controller's `read_state` summary (`pi-legion/src/tools.ts`) reads each issue's status, hold
  * reason, slot and design gate, and the spec step's entry in its gated steps (its step, status and
  * basis). It also reads the state and both turn times of the architect's claim and every worker's

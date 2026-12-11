@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The shared issue-record schema accepts optional `completionStep` (`task`, `position`, `phase`)
+  from daemon API contract entry `20261211215111_completion-step`. Its `phase` admits `testing`,
+  `reviewing` and `step`.
+time: 2026-12-11T21:51:11Z
+custom:
+  Issue: INFRA-6539

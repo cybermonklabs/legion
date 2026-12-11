@@ -59,6 +59,7 @@ func TestARunBesideTheMergeCompletesAtItsStepAndAnOldClaimStandsInMerging(t *tes
 
 // seedRunBesideMerge gives task a an ended testing run and an open testing run again beside its
 // merge. Both completion-position and claimed-record tests read these same stored inputs.
+// It returns the open run's claim token, then the ended run's.
 func seedRunBesideMerge(t *testing.T, h *harness, key string) (claim.Token, claim.Token) {
 	t.Helper()
 	seedIssueAt(t, h, key, phase.Merging)

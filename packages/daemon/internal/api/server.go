@@ -1089,14 +1089,14 @@ func (s *server) describeCompletion(ctx context.Context, tx pgx.Tx, issue *Issue
 	if err != nil {
 		return err
 	}
-	// of is "" where selectCompletion names no phase, which the key's omitempty leaves off; the
-	// descriptor is served either way.
+	// of is "" where selectCompletion names no phase, which the key's omitempty leaves off;
+	// completionRetroReport is served either way.
 	of, run := selectCompletion(position, &c, c.Token)
 	retroReport := run > 0
 	issue.CompletionRetroReport = &retroReport
 	issue.CompletionPhase = of
 	if position.besideMerge {
-		issue.CompletionStep = &CompletionStep{Task: position.task, Position: position.at.Position, Phase: position.phase}
+		issue.CompletionStep = &CompletionStep{Task: position.task, Position: position.at.Position, Phase: of}
 	}
 	return nil
 }

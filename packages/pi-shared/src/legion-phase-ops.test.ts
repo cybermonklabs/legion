@@ -8,7 +8,12 @@ import { z } from "zod";
 import { PlanRatingCases } from "../../contracts/src/plan-rating-cases";
 import { stateAtPhase } from "../test/daemon-state";
 import { createLegionDaemonClient } from "./daemon-client";
-import { findHandoffReport, type HandoffReport, type JjRunner } from "./handoff-record";
+import {
+  findHandoffReport,
+  type HandoffReport,
+  type JjRunner,
+  type StepCopy,
+} from "./handoff-record";
 import {
   type ClaimCapability,
   executePhaseOp,
@@ -2631,6 +2636,84 @@ test("ready_for_update answers for the round its task named, with the branch hea
     )
   ).rejects.toThrow(new Error('ready_for_update does not accept field "head"; it takes round'));
   expect(posted).toHaveLength(4);
+});
+
+// Fault: an unclaimed record omits completionStep, so the tester's update signal reads the
+// issue's branch instead of the branch of its run again beside the merge.
+// Control in legion-phase-ops.ts's ready_for_update case only:
+// old: const record = await recordFrom(daemon, claim.issue, claim.claimToken);
+// new: const record = await recordFrom(daemon, claim.issue);
+// fails at "ready_for_update must read the rerun task's branch".
+test("ready_for_update reads the claimed rerun's task branch beside the merge", async () => {
+  const tester: ClaimCapability = {
+    ...implementer,
+    sessionID: "ses_tester",
+    role: "tester",
+    claimToken: "legion-legion-legion-208-tester",
+  };
+  const bookmark = "legion/LEGION-208.a";
+  const head = "9f1c0a7d4b2e6f8a3c5d1e7b9a0f2c4d6e8b1a35";
+  const round = "plugin:45";
+  const posted: { route: string; body: unknown }[] = [];
+  const stub = (async (input, init) => {
+    const url = new URL(input.toString());
+    posted.push({
+      route: url.pathname,
+      body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+    });
+    if (RECORD_ROUTE.test(url.pathname)) {
+      return Response.json({
+        phase: "merging",
+        tasks: [
+          {
+            id: "a",
+            branch: bookmark,
+            agent: "merger",
+            kind: "merge",
+            phase: "merging",
+            state: "running",
+          },
+        ],
+        ...(url.searchParams.get("claim") === tester.claimToken
+          ? { completionStep: { task: "a", position: 2, phase: "testing" } }
+          : {}),
+      });
+    }
+    return new Response(null, { status: 204 });
+  }) as typeof fetch;
+  const { ops } = runtime(tester);
+  const steps: StepCopy[] = [];
+  await expect(
+    executePhaseOp(
+      {
+        ...ops,
+        daemon: createLegionDaemonClient("http://daemon.test", {
+          pluginContract: CONTRACT,
+          fetch: stub,
+        }),
+        branchHead: async (step) => {
+          steps.push(step);
+          return head;
+        },
+      },
+      { op: "ready_for_update", round }
+    )
+  ).resolves.toEqual({});
+  expect(steps[0]?.bookmark, "ready_for_update must read the rerun task's branch").toBe(bookmark);
+  expect(steps[0]?.workspace, "ready_for_update must read the rerun task's working copy").toBe(
+    "/state/workspaces/acme/widgets/legion-208.a"
+  );
+  expect(posted.at(-1)).toEqual({
+    route: "/legion/v1/claims/ready-for-update",
+    body: {
+      claimToken: tester.claimToken,
+      sessionId: tester.sessionID,
+      secret: tester.secret,
+      generation: tester.generation,
+      round,
+      head,
+    },
+  });
 });
 
 // The answer counts for the round the worker read and for no other, so the daemon refuses one

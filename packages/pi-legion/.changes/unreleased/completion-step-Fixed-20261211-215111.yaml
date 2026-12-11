@@ -4,6 +4,8 @@ body: |-
   `20261211215111_completion-step`) when a claim runs a step again beside its task's merge.
   It uses the named task's branch and working copy at that step's phase, rather than the pane's
   copy and the issue's merging phase. The tester's completion requires its own test record.
+  `ready_for_update` also reads the record for its claim, so its optional head is from that
+  task's branch when the claim runs a step again beside the merge.
   A record without the descriptor keeps the existing task lookup and fallback. The change is
   in pi-shared, which has no changelog of its own.
 time: 2026-12-11T21:51:11Z

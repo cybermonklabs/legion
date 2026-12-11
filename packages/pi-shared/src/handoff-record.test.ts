@@ -239,8 +239,8 @@ const MERGE_RERUN_CLAIM = "legion-legion-legion-208-tester";
 // - old: the line `completionStep?.phase ??` ; new: delete that line
 //   fails at "completionStep must name the phase the tester works".
 // Removing the completionStep schema from legion-api.ts also fails the first assertion, because
-// the parsed record then drops the descriptor. A valid record alone does not prove works: the
-// missing-record check must refuse instead of taking the left-phase fallback.
+// the parsed record then drops the descriptor. A valid record alone proves nothing here: the
+// missing-record check must refuse, not take the left-phase fallback.
 test("a tester rerunning beside the merge reads its task's copy and requires its own test record", async () => {
   const step = stepCopy(MERGE_RERUN_PANE, MERGE_RERUN_RECORD, MERGE_RERUN_CLAIM);
   expect(step.workspace, "completionStep must select task a's working copy").toBe(
