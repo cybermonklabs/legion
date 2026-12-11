@@ -87,7 +87,6 @@
 //.github/scripts:check_workflow_files
 //.github/scripts:check_workflow_files_test
 //.github/scripts:check_zod_version_test
-//.github/scripts:ci_citations_test
 //.github/scripts:ci_ok_reconcile_test
 //.github/scripts:ci_ok_report_test
 //.github/scripts:ci_ok_test
@@ -121,7 +120,6 @@
 //.github/scripts:postgres_service_settings_test
 //.github/scripts:priority_conflicts_test
 //.github/scripts:private_names_sweep_test
-//.github/scripts:race_memory_test
 //.github/scripts:release_build_legion_test
 //.github/scripts:release_bump_test
 //.github/scripts:release_push_fold_check
@@ -572,7 +570,6 @@
 //packages/envoy/listenerwire:listenerwire_test
 //packages/envoy/listenfd:listenfd_test
 //packages/envoy/loadtest:cluster_test
-//packages/envoy/loadtest:common_test
 //packages/envoy/loadtest:loadtest_alone_test
 //packages/envoy/loadtest:loadtest_test
 //packages/envoy/loadtest:run_step_test

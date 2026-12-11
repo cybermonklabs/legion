@@ -1,0 +1,29 @@
+These files hold git's own output on a review clone that lacks an ancestor of a ref it holds.
+TestMissingAncestorsReadsGitsMissingLines, in reviewmissing_test.go, answers walkRefs' reads of git with them: the walk of every ref, the ref listing, and each listed ref's own walk.
+
+They were captured on 2026-12-10 with /usr/bin/git 2.47.3, with GIT_NO_LAZY_FETCH=1 set on each command below, on a state planted in a scratch repository by the steps of the helpers of reviewclone_test.go that build it for the row `clone that legion-v26.106.2 made` (newReviewFixture, earlierReleaseClone, replayStaleBranch and plantStaleBranch).
+The origin holds base on main and first, base's child, on legion/X-1, and the shared clone is `git clone --branch legion/X-1` of the origin.
+The review clone is `git clone --no-checkout --filter=blob:none` of the shared clone, made then, with refs/remotes/legion/head-under-review set to first and its HEAD detached at first.
+The origin's branch legion/X-1.behavior then grew from base through b0 to b1, which the shared clone fetched at depth one, and to b2, b1's child, which it fetched at depth one again, so the shared clone's .git/shallow lists b1 and b2.
+b3, b2's child, was force-pushed over a sibling of its own and fetched with no depth, legion/X-1 moved on, and the origin deleted legion/X-1.behavior, while the shared clone kept its tracking ref at b3.
+Last, the pack of `b3 ^b1` from the shared clone (`git pack-objects --revs`) was indexed into the review clone (`git index-pack --stdin`), and the review clone's refs/remotes/origin/legion/X-1.behavior was set to b3.
+So the review clone holds base, first, b2 (1c0bc14b92606f075094bc1bed93d55eb07f7aa0) and b3 (eb20442812377c278ed4372971ca2bf8aca27859), lacks b1 (8aafdba7b210623cff1217a79c0214baaaeadf0e), and has no .git/shallow.
+
+Each capture ran these commands on the review clone, the directory `review`, with N the capture's number:
+
+$ GIT_NO_LAZY_FETCH=1 git -C review rev-list --count --missing=print --all > N-rev-list-all.stdout
+$ GIT_NO_LAZY_FETCH=1 git -C review for-each-ref --format='%(refname)' > N-for-each-ref.stdout 2> N-for-each-ref.stderr
+$ while read -r ref; do GIT_NO_LAZY_FETCH=1 git -C review rev-list --count --missing=print "$ref" -- > "N-rev-list-${ref//\//_}.stdout"; done < N-for-each-ref.stdout
+
+So each file holds what one command printed on its standard output, and the walk of a ref is in the file named by the ref with each / written as _.
+Every command exited 0, and none printed anything on its standard error but the third capture's for-each-ref, whose warning is 3-for-each-ref.stderr.
+A walk prints a `?` line for each commit it reached that the clone lacks, in an order of git's own and not of id, and then one line, the count of the commits it reached that the clone holds.
+
+The first capture ran on the state as planted.
+Its walk of every ref prints b1's `?` line and the count 4; the walk of refs/remotes/origin/legion/X-1.behavior prints b1's `?` line and the count 2, and each other ref's walk prints the count 2 alone.
+
+The second capture first wrote refs/heads/zz as a loose ref file holding zz, d6d410336a51d308e42c43dbd97943b270cc709b, a commit that only the origin holds, made with `git -C origin commit-tree -m zz <base's tree>`, so that ref's own commit is missing.
+Its walk of every ref prints zz's `?` line before b1's, and the walk of refs/heads/zz prints zz's `?` line and the count 0.
+
+The third capture wrote refs/heads/zz as an empty file instead, a broken ref.
+Its walk of every ref prints `?0000000000000000000000000000000000000000` for that ref, and for-each-ref warns that it ignores the ref and does not list it, so no listed ref's walk prints that line.

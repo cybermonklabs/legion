@@ -18,6 +18,8 @@
 -- before the deploy is judged as the release before judged it, and a late push for it takes nothing
 -- back; a late push for a move made before the deploy waits as a push not yet linked, until the
 -- bound on such pushes lets it go.
+--
+-- It carries no way back.
 alter table pull_requests
   add column head_run jsonb,
   add column head_moves jsonb not null default '[]',

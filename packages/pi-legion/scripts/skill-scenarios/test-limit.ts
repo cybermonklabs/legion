@@ -146,9 +146,3 @@ export const SCRIPT_RUN: Wait = { part: "a bun script", boundMs: 120_000 };
  * label, each with a `bun install`. Its slowest row, of four clones, took 19.4 s at a load of 372.
  */
 export const LABEL_CHECKOUTS: Wait = { part: "label-checkouts.sh", boundMs: 120_000 };
-
-/**
- * One batch of rig-isolation.test.ts's rig, its two runs started side by side, so the batch waits
- * for the slower run. Its slowest row took 14 s at a load of 344.
- */
-export const RIG_BATCH: Wait = { part: "a batch of rig.sh run", boundMs: 120_000 };

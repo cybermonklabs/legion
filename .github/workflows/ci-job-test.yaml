@@ -21,9 +21,10 @@ name: CI job test
 # its build-input list, the changelog fold, the guides' layout, and the lint and typecheck of the
 # script directories that are no workspace. Those are build, lint and typecheck checks, which run
 # on a pull request whatever their time. test runs the tests: the `*.test.sh` harness of each
-# script under .github/scripts (and of scripts/daemon-contract-order.sh and scripts/red-at-base.sh),
-# the Bun suites of scripts/ and the live proofs' libraries. Its `test` output is held back on a
-# pull request without the label lane:test, so it runs in the merge queue
+# script under .github/scripts (and of scripts/daemon-contract-order.sh, scripts/red-at-base.sh
+# and scripts/e2e/leak-guard-image-job.sh), the Bun suites of scripts/ and the live proofs'
+# libraries. Its `test` output is held back on a pull request without the label lane:test, so it
+# runs in the merge queue
 # (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 #
 # The daemon's Go tests, which the test job used to carry, are
@@ -78,7 +79,11 @@ jobs:
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
       - name: Install dependencies
-        run: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile --ignore-scripts
+      # scripts/dispatch/__tests__/moved-approval-production-check.test.ts and scripts/e2e/lib/dispatch-keyed-comment.test.ts
+      # import packages/envoy-client/test/route-answers.ts, which reads the assembled OpenAPI document as it loads.
+      - name: Generate Dispatch API types
+        run: bun packages/contracts/scripts/gen-api.ts
       - uses: ./.github/actions/install-changie
 
       # These three harnesses run on the step's shell before the pool starts any other work.
@@ -196,6 +201,8 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/main-bypass-check.test.sh .github/scripts/main-bypass-check.test.sh
       - name: Test the edited-migrations check's choice of base (fixture git remotes; no GitHub)
         run: .github/scripts/harness-pool.sh start .github/scripts/edited-migrations-base.test.sh .github/scripts/edited-migrations-base.test.sh
+      - name: Test the migration lint's file selection (fixture git repositories; a stand-in Squawk)
+        run: .github/scripts/harness-pool.sh start .github/scripts/squawk-migrations.test.sh .github/scripts/squawk-migrations.test.sh
       - name: Test the fetch that gives a depth to a shallow checkout alone (fixture git remotes; no GitHub)
         run: .github/scripts/harness-pool.sh start .github/scripts/fetch-depth-if-shallow.test.sh .github/scripts/fetch-depth-if-shallow.test.sh
       - name: Test the Dispatch lint's choice of check or check --exact (fixture git remotes; no GitHub)
@@ -210,8 +217,6 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-browser-samples.test.sh .github/scripts/dispatch-browser-samples.test.sh
       - name: Test the browser lane's shard record
         run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-browser-shard-record.test.sh .github/scripts/dispatch-browser-shard-record.test.sh
-      - name: Test the race memory sampler
-        run: .github/scripts/harness-pool.sh start .github/scripts/race_memory.test.sh .github/scripts/race_memory.test.sh
       - name: Test the wrapper and the reader of the bun test reports
         run: .github/scripts/harness-pool.sh start .github/scripts/bun_test_reports.test.sh .github/scripts/bun_test_reports.test.sh
       - name: Test the workflow file check's bun test reports rule
@@ -225,6 +230,8 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/disk_watch.test.sh .github/scripts/disk_watch.test.sh
       - name: Test the daemon contract order script (a scratch repository)
         run: .github/scripts/harness-pool.sh start scripts/daemon-contract-order.test.sh bash scripts/daemon-contract-order.test.sh
+      - name: Test the leak-guard image Job harness (a stand-in kubectl)
+        run: .github/scripts/harness-pool.sh start scripts/leak-guard-image-job.test.sh bash scripts/leak-guard-image-job.test.sh
       - name: Test the worker image's contract order step (a scratch repository)
         run: .github/scripts/harness-pool.sh start .github/scripts/worker-image-contract-order.test.sh bash .github/scripts/worker-image-contract-order.test.sh
       - name: Test the architecture-check action's go-path mode
@@ -237,7 +244,7 @@ jobs:
         run: python3 -m unittest -v pg_test stream_test measure_test quality_set_test quality_run_test quality_score_test quality_judge_test quality_outcome_test quality_gate_test quality_candidates_test dispatch_read_test
         working-directory: scripts/search-measure
 
-      # Native fixture builds and the live-proof library's held-port test use this Go toolchain.
+      # Native fixture builds use this Go toolchain.
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -251,8 +258,6 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/go-cache-working-set.test.sh .github/scripts/go-cache-working-set.test.sh
       - name: Test the testcontainers link check
         run: .github/scripts/harness-pool.sh start .github/scripts/testcontainers_links.test.sh .github/scripts/testcontainers_links.test.sh
-      - name: Test the Go legs' package lists
-        run: .github/scripts/harness-pool.sh start .github/scripts/go-legs.test.sh .github/scripts/go-legs.test.sh
       - name: Test the go.work.sum check over fixture workspaces and a file proxy
         run: .github/scripts/harness-pool.sh start .github/scripts/check-go-work-sum.test.sh .github/scripts/check-go-work-sum.test.sh
       - name: Test the Go CPU record's wrapper and runner
@@ -287,10 +292,9 @@ jobs:
         run: .github/scripts/harness-pool.sh start bazel/cache-fill.test.sh bash bazel/cache-fill.test.sh
 
       - id: e2e-lib-tests
-        name: Test the live proofs' libraries (the proof human's check, the model gateway key command, the held-port helper)
+        name: Test the live proofs' libraries (the proof human's check, the held-port helper)
         run: >-
           .github/scripts/bun_test_run.py scripts-e2e-lib bun run test:e2e-lib
-          --path-ignore-patterns=scripts/e2e/lib/nats-image.test.ts
           --path-ignore-patterns=scripts/e2e/lib/worker-tar.test.ts
       - id: harness-wait
         name: Wait for the script harnesses and judge them

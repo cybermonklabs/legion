@@ -27,24 +27,45 @@
  * that paragraph into the first body row removes the header row, and the empty header row
  * ProseMirror's fitting puts back is that header with its cells cut away, so the body row it cut
  * keeps `D` over its column.
+ *
+ * The editor writes the repair it appends to a change from the Yjs document, such as a shared
+ * Undo, to the Yjs document a microtask later (`src/table-repair.ts`). So the shared Undo rows
+ * come in pairs: one presses the Redo in the Undo's own task, before that write, and the other
+ * pauses between the two, which lets the write run and reach the other editor. Local Undo has no
+ * paused row: prosemirror-history keeps its Redo only while no other editor writes, and the other
+ * editor here writes back the cells' `alignment`, which it reads as `null` where the Yjs document
+ * stores none and this editor reads Milkdown's default, `"left"`.
+ *
+ * One more paused row puts a heading above the table, and its one Undo step holds words typed
+ * into the heading as well as the paste. The heading's id is written apart from that step, so the
+ * Undo gives the heading back its words with the id of the words typed, and Milkdown's heading-id
+ * plugin sets the id again in a change of its own inside the Undo's redraw, before Yjs has pushed
+ * the item the deferred write folds into.
+ *
+ * Two more paused rows put a code block with a language in place of the heading, in an editor
+ * whose code highlighter answers during the Undo's redraw: always, or for a text it has drawn
+ * before. The highlighter's redraw then dispatches a transaction that changes no document before
+ * the deferred write.
  */
 
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
-import { cellAround } from "@milkdown/kit/prose/tables";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
+import { yUndoPluginKey, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import type * as Y from "yjs";
+import type { CodeHighlighter, CodeToken } from "../src/code-highlighting";
 import { BLOCK_ID_ATTR } from "../src/lib-headless.js";
+import { endOfTask } from "../src/progressive-build";
 import { serverBlockSchema } from "./block-schema-fixture";
-import { pressKey, withMarksEditor } from "./marks-editor";
+import { clipboardOfCells, pressKey, typeText, withMarksEditor } from "./marks-editor";
 import {
   type Clipboard,
+  DOM_GLOBALS,
+  endOfText,
   pasteHtml,
   pastePlainText,
   placeCaret,
-  selectCells,
   tableRows,
   withDomGlobals,
 } from "./paste";
@@ -110,11 +131,6 @@ const TARGETS: Target[] = [
   { inTheShortTable: false, name: "with the caret in the second table", text: "1" },
   { inTheShortTable: false, name: "with the caret after the tables", text: PARAGRAPH },
 ];
-
-/** The names a copy and a paste of a table reach: `HTMLElement` for the DOM round trip of a
- *  table, and `CSSStyleRule` for prosemirror-view's walk of `document.styleSheets` as it reads
- *  clipboard HTML (tests/paste-matrix.test.ts). */
-const DOM_GLOBALS = ["HTMLElement", "CSSStyleRule"] as const;
 
 const EDITING = { access: "edit", blockSchema: serverBlockSchema } as const;
 
@@ -185,56 +201,12 @@ function tablesOf(doc: ProseMirrorNode): string[][][] {
   return tables;
 }
 
-/** The position at the end of the one text node of `doc` that reads `text` whole. */
-function endOfText(doc: ProseMirrorNode, text: string): number {
-  const ends: number[] = [];
-  doc.descendants((node, pos) => {
-    if (node.isText && node.text === text) ends.push(pos + text.length);
-    return true;
-  });
-  if (ends.length !== 1) {
-    throw new Error(`the document holds ${ends.length} text nodes reading ${JSON.stringify(text)}`);
-  }
-  return ends[0];
-}
-
-function cellHolding(doc: ProseMirrorNode, text: string) {
-  const $cell = cellAround(doc.resolve(endOfText(doc, text)));
-  if ($cell === null) throw new Error(`"${text}" stands in no cell`);
-  return $cell;
-}
-
-/** The clipboard a reader's copy of the cells `1` to `6` of the second table writes, made once:
- *  the cell selection a drag from `1` to `6` makes, copied through a real `copy` event, which
- *  prosemirror-view's copy handler answers by writing its clipboard serialization. */
+/** The clipboard a reader's copy of the cells `1` to `6` of the second table writes
+ *  (`clipboardOfCells`), made once. */
 let copied: Required<Clipboard> | undefined;
 async function theClipboard(): Promise<Required<Clipboard>> {
-  if (copied !== undefined) return copied;
-  let made: Required<Clipboard> | undefined;
-  await withMarksEditor(
-    "",
-    ({ handle, view }) => {
-      handle.setMarkdown(SECOND_TABLE);
-      const doc = view.state.doc;
-      selectCells(view, cellHolding(doc, "1").pos, cellHolding(doc, "6").pos);
-      const clipboardData = new window.DataTransfer();
-      withDomGlobals(DOM_GLOBALS, () =>
-        view.dom.dispatchEvent(
-          new window.ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData })
-        )
-      );
-      made = {
-        html: clipboardData.getData("text/html"),
-        text: clipboardData.getData("text/plain"),
-      };
-    },
-    EDITING
-  );
-  if (made === undefined || !made.html.includes(">6<")) {
-    throw new Error("the copy of the second table's cells wrote no clipboard HTML holding them");
-  }
-  copied = made;
-  return made;
+  copied ??= await clipboardOfCells(SECOND_TABLE, "1", "6");
+  return copied;
 }
 
 /** Makes the editor repair the document's first table as it does at the reader's first edit of
@@ -516,8 +488,13 @@ const PASTED_TABLES: PastedFixture[] = [
 ];
 
 const UNDO_MODES = [
-  { name: "local Undo", options: { awareness: true, undo: "local" } },
-  { name: "shared Undo", options: SHARED_UNDO },
+  { name: "local Undo", options: { awareness: true, undo: "local" }, pause: false },
+  { name: "shared Undo", options: SHARED_UNDO, pause: false },
+  {
+    name: "shared Undo and a pause between the Undo and the Redo",
+    options: SHARED_UNDO,
+    pause: true,
+  },
 ] as const;
 
 for (const table of PASTED_TABLES) {
@@ -526,7 +503,7 @@ for (const table of PASTED_TABLES) {
       const clipboard = await theClipboard();
       await withTwoEditors(
         "",
-        ({ alice, bobHandle, sync }) => {
+        async ({ alice, bob, bobHandle, sync }) => {
           // The other editor loads the table, so that Alice's history holds her paste alone.
           bobHandle.setMarkdown(table.markdown);
           sync();
@@ -543,6 +520,17 @@ for (const table of PASTED_TABLES) {
           expect(firstTable(alice.state.doc), "the paste").toEqual(table.pasted);
           expect(pressKey(alice, "Mod-z").defaultPrevented, "the Undo was not taken").toBe(true);
           sync();
+          if (mode.pause) {
+            // A microtask turn runs the editor's deferred write of its repair to the Yjs
+            // document, and the end of the task runs anything that write queued in turn.
+            await Promise.resolve();
+            await endOfTask();
+            sync();
+            expect(
+              firstTable(bob.state.doc),
+              "the table the other editor reads from the Yjs document after the pause"
+            ).toEqual(table.undone);
+          }
           expect(firstTable(alice.state.doc), "one Undo of the paste").toEqual(table.undone);
           expect(pressKey(alice, "Mod-Shift-z").defaultPrevented, "the Redo was not taken").toBe(
             true
@@ -555,3 +543,162 @@ for (const table of PASTED_TABLES) {
     });
   }
 }
+
+/** A block above the first of `PASTED_TABLES`, and the text the reader types at its end in the
+ *  Undo step that also holds her paste into the table. */
+interface Above {
+  /** The block as `setMarkdown` loads it. */
+  markdown: string;
+  /** The block's text as loaded. */
+  text: string;
+  /** What the reader types at the end of the block's text. */
+  typed: string;
+  /** The block's node type, as a failure reads it (`cellsAndText`). */
+  type: string;
+  /** A code block's language. */
+  language?: string;
+}
+
+/** The heading above the table in the heading row. */
+const HEADING: Above = {
+  markdown: "## Pasted below",
+  text: "Pasted below",
+  type: "heading",
+  typed: " today",
+};
+
+/** The code block above the table in the code block rows. */
+const CODE: Above = {
+  language: "js",
+  markdown: "```js\nlet a = 1\n```",
+  text: "let a = 1",
+  type: "code_block",
+  typed: "abc",
+};
+
+/** The tokens both highlighters below draw for `text`: its first letter in red. */
+function firstLetterRed(text: string): CodeToken[] {
+  return [{ from: 0, to: Math.min(1, text.length), style: "color: red" }];
+}
+
+/** A highlighter that answers every request inside the call. */
+const synchronousHighlighter: CodeHighlighter = (text, _language, draw) => {
+  draw(firstLetterRed(text));
+  return () => {};
+};
+
+/** A highlighter that answers a text it has drawn before (a cache hit) inside the call, and any
+ *  other a 0 ms timer later, unless the editor cancels the request first. */
+function cachingHighlighter(): CodeHighlighter {
+  const cache = new Map<string, readonly CodeToken[]>();
+  return (text, language, draw) => {
+    const key = `${language}\n${text}`;
+    const hit = cache.get(key);
+    if (hit !== undefined) {
+      draw(hit);
+      return () => {};
+    }
+    // A real timer, not a fake clock: it fills the cache when the document loads, and
+    // `waitForTheLoad` lets it fire in the event loop's own order (`endOfTask`), which a fake
+    // clock would not drive.
+    const timer = setTimeout(() => {
+      const tokens = firstLetterRed(text);
+      cache.set(key, tokens);
+      draw(tokens);
+    }, 0);
+    return () => clearTimeout(timer);
+  };
+}
+
+/**
+ * Loads `above` over the first of `PASTED_TABLES`, types `above.typed` at the end of its text and
+ * pastes into the table in one shared Undo step, then undoes and redoes that step with a pause
+ * between. Where `highlightCode` answers during the Undo's view update, its redraw dispatches a
+ * transaction that changes no document a microtask after the Undo and before the table repair's
+ * deferred write (`src/table-repair.ts`), which no other row has. `waitForTheLoad` lets the
+ * highlighter's timers answer the load before the reader types, so that a highlighter with a cache
+ * holds the code the Undo gives back.
+ */
+async function typeAboveTheTableAndPaste(
+  above: Above,
+  options: { highlightCode?: CodeHighlighter; waitForTheLoad?: boolean } = {}
+): Promise<void> {
+  const [table] = PASTED_TABLES;
+  const clipboard = await theClipboard();
+  await withTwoEditors(
+    "",
+    async ({ alice, aliceDoc, bob, bobDoc, bobHandle, sync }) => {
+      const blocks = (view: EditorView, ydoc: Y.Doc) => cellsAndText(blocksHeld(view, ydoc)).editor;
+      // The other editor loads the document, so that Alice's history holds her typing and her
+      // paste alone.
+      bobHandle.setMarkdown(`${above.markdown}\n\n${table.markdown}`);
+      sync();
+      expect(
+        tablesOf(alice.state.doc).map((rows) => rows.map((cells) => cells.length)),
+        "the load did not leave the table's short rows as written"
+      ).toEqual([table.loaded]);
+      const first = alice.state.doc.firstChild;
+      expect(
+        { language: first?.attrs.language, type: first?.type.name },
+        "the document's first block"
+      ).toEqual({ language: above.language, type: above.type });
+      if (options.waitForTheLoad) {
+        await Promise.resolve();
+        await endOfTask();
+        sync();
+      }
+      alice.dom.focus();
+      placeCaret(alice, endOfText(alice.state.doc, above.text));
+      // Yjs folds the reader's edits made within 500 ms of each other into one Undo step. The
+      // clock pinned here keeps the typing and the paste inside that window whatever the
+      // runner's speed, so that the one step this row undoes and redoes holds both.
+      setSystemTime(Date.now());
+      try {
+        typeText(alice, above.typed);
+        placeCaret(alice, endOfText(alice.state.doc, table.caret));
+        withDomGlobals(DOM_GLOBALS, () => pasteHtml(alice, clipboard.html, clipboard.text));
+      } finally {
+        setSystemTime();
+      }
+      sync();
+      expect(
+        yUndoPluginKey.getState(alice.state)?.undoManager.undoStack,
+        "the typing and the paste in one Undo step"
+      ).toHaveLength(1);
+      const written = [`${above.type}:${above.text}${above.typed}`, table.pasted];
+      expect(blocks(alice, aliceDoc), "the typing and the paste").toEqual(written);
+      expect(pressKey(alice, "Mod-z").defaultPrevented, "the Undo was not taken").toBe(true);
+      sync();
+      const undone = [`${above.type}:${above.text}`, table.undone];
+      expect(blocks(alice, aliceDoc), "one Undo of the typing and the paste").toEqual(undone);
+      // A microtask turn runs the editor's deferred write of its repair to the Yjs document, and
+      // the end of the task runs anything that write queued in turn.
+      await Promise.resolve();
+      await endOfTask();
+      sync();
+      expect(
+        blocks(bob, bobDoc),
+        "what the other editor reads from the Yjs document after the pause"
+      ).toEqual(undone);
+      expect(pressKey(alice, "Mod-Shift-z").defaultPrevented, "the Redo was not taken").toBe(true);
+      sync();
+      expect(blocks(alice, aliceDoc), "one Redo after the Undo").toEqual(written);
+    },
+    { ...SHARED_UNDO, blockSchema: serverBlockSchema, highlightCode: options.highlightCode }
+  );
+}
+
+test("a table with short rows under a heading, typed into and then pasted into in one shared Undo step, with a pause between the Undo and the Redo: one Undo takes out the words and the paste, and one Redo gives back both", async () => {
+  await typeAboveTheTableAndPaste(HEADING);
+});
+
+test("a table with short rows under a code block whose highlighter answers synchronously, typed into and then pasted into in one shared Undo step, with a pause between the Undo and the Redo: one Undo takes out the letters and the paste, and one Redo gives back both", async () => {
+  await typeAboveTheTableAndPaste(CODE, { highlightCode: synchronousHighlighter });
+});
+
+test("a table with short rows under a code block whose highlighter answers a text it has drawn before synchronously and any other a timer later, typed into and then pasted into in one shared Undo step, with a pause between the Undo and the Redo: one Undo takes out the letters and the paste, and one Redo gives back both", async () => {
+  await typeAboveTheTableAndPaste(CODE, {
+    highlightCode: cachingHighlighter(),
+    waitForTheLoad: true,
+  });
+});

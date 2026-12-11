@@ -322,11 +322,9 @@ codex plugin marketplace add cybermonklabs/legion
 codex plugin add codex-envoy@legion-plugins
 ```
 
-The package's `bin/dispatch` is the `dispatch` command for a terminal of your own, and its npm
-`bin`. Run there what the plugin's `dispatch` tool cannot hold: the tool ends a command after
-120 s, and the device login of a machine with no identity of its own,
-`dispatch login --device --person <address>`, waits until that person approves its code. Run it
-from the installed plugin, or from npm:
+The package's `bin/dispatch` is the `dispatch` command for a terminal of your own, and its npm `bin`.
+Run there what the plugin's `dispatch` tool does not run: the tool ends a command after 13 min 20 s, room for a write Dispatch is still running to settle, and it refuses `dispatch proxy`, which starts a command of the caller's on the host, and `dispatch login`, which replaces the sign-in every session of the machine trades; the device login of a machine with no identity of its own, `dispatch login --device --person <address>`, also waits until that person approves its code.
+Run it from the installed plugin, or from npm:
 
 ```bash
 "${CODEX_HOME:-$HOME/.codex}"/plugins/cache/legion-plugins/codex-envoy/<version>/bin/dispatch login --device --person <address>
@@ -426,8 +424,15 @@ and does not register.
 - In a process of its own, `/new` moves the registration at the new thread's first prompt.
   The new thread can receive messages and call `dispatch` while its MCP server waits for ownership.
   Its Envoy tools become available when its MCP server takes over.
-- The `dispatch` tool acts as the thread whose turn called it, which Codex names on every tool
-  call (`_meta.threadId`), and runs in the directory that thread's newest turn ran in.
+- The `dispatch` tool acts only as the thread Codex names in `_meta.threadId`; a call that names none is refused.
+  Its child gets that thread as `CODEX_THREAD_ID` and none of the other variables a `dispatch` command reads a session from (`ENVOY_SESSION_ID`, `CLAUDE_CODE_SESSION_ID`, `DISPATCH_SESSION_ID`).
+  With a pinned Dispatch server, the child uses the thread's latest turn directory, then its own record's directory, then the current same-process record's directory, then the user's home.
+  Before starting it, the server pins `DISPATCH_URL` from its own environment or chosen envoy.json, so a checkout's `.envoy/envoy.json` cannot select a server or credential.
+  Relative credential-file and sign-in-directory settings resolve against the server's directory, not the checkout's.
+  If that configuration names no Dispatch, the child runs in the plugin's own directory instead, so no checkout file can turn Dispatch on.
+  Bun's `--no-env-file --config=/dev/null` stops a checkout's `.env` and `bunfig.toml` preload from changing the child before the CLI starts.
+  The child's `PATH` keeps only the server's absolute `PATH` entries, else `/usr/local/bin:/usr/bin:/bin`, so an empty or relative entry cannot make a checkout's program run as the `tmux`, `jj` or `git` that the CLI starts.
+  On the shared Codex app server, Envoy tools also require `_meta.threadId`; alternate turn metadata no longer supplies a thread.
 - A message reaches an idle session through `codex queue`, which Codex takes as a new turn a few
   seconds later. One that arrives during a turn waits in the plugin's inbox, and the
   `PostToolUse` hook (`hooks/codex-tool-hook.ts`) hands it to the model in the turn's next
@@ -445,11 +450,39 @@ and does not register.
   network. The manifest pre-approves that one tool, since Codex asks before every call of a
   plugin's tool; the Envoy tools are asked about as usual. The `dispatch` command itself takes host
   `codex` from `CODEX_THREAD_ID`, for a shell that can reach Dispatch.
+  Since the tool runs outside the sandbox with no approval, it runs only the subcommands that
+  `DISPATCH_TOOL_COMMANDS` in `src/codex/codex-server.ts` names, each classed by whether it starts
+  a host process the caller names, changes the machine's shared sign-in, or writes a host file at
+  a path the caller names; an unknown subcommand is refused. It refuses `proxy` and
+  `login`, `api --method` (a write whose body can name another session as its actor) and
+  `result --project` (a CI job's record, as no session). A refusal runs nothing and answers a tool
+  error, `isError`, with `[exit 2]`. `tests/codex-dispatch-tool.test.ts` fails when the bundled
+  `dispatch.js` gains a subcommand that list does not class.
+  Not every write of an allowed command is the session's own: where the machine's identity is a
+  device login, the routine refresh of that existing sign-in rewrites its one shared file,
+  `AGENT_SECRETS_DEVICE_LOGIN_FILE` or `~/.config/legion/device-login.json` (`saveDeviceLogin` in
+  `packages/cipher-client/src/device-login.ts`), keeping the same sign-in; no tool argument names
+  that path.
+  The allowed commands can still start these fixed helpers; no tool argument chooses their argv, working directory or environment:
+
+  - `tmux display-message -p -t "$TMUX_PANE" …` to look up the pane from the server's environment.
+  - `jj git remote list` and `git remote get-url origin` for repository metadata in the server-chosen directory.
+  - A `!` token command from the account's own envoy.json, under `/bin/sh` in that file's directory.
+    A checkout's `!` token is refused.
 
 ### Native Codex checks
 
-`tests/codex-real.test.ts` runs the real binary (`LEGION_TEST_CODEX=<path to codex>`) against a
-stand-in model; it skips without one, and nothing in CI installs Codex.
+`tests/codex-real.test.ts` runs the real binary (`LEGION_TEST_CODEX=<path to codex>`) against a stand-in model.
+CI's ARM64 `claude-envoy-share` lane installs the default release in the repository root's `.codex-pin` through `.github/actions/install-codex`, which checks the downloaded tarball against the integrity committed there before it extracts or runs anything.
+`.codex-pin` is one line ended by a newline: the version, one space, and the npm integrity (`sha512-…`) of that version's `linux-arm64` tarball, the `dist.integrity` the registry gives for `@openai/codex@<version>-linux-arm64`, so a raise of the release writes both.
+Only that lane passes `LEGION_TEST_CODEX` into its Bazel tests.
+Without it the file fails on GitHub Actions (`GITHUB_ACTIONS=true`) with an error naming `LEGION_TEST_CODEX`, and a run anywhere else skips.
+Run it from the repository root with the package's `test` script; `/path/to/codex` is the native Codex binary:
+
+```bash
+cd packages/claude-envoy
+LEGION_TEST_CODEX=/path/to/codex bun run test tests/codex-real.test.ts
+```
 
 `scripts/check-codex-shared.sh <case>` runs the shared app-server checks with pinned Codex binaries.
 Set `LEGION_TEST_PG_DSN` to a test Postgres server.
@@ -580,7 +613,7 @@ After release, `scripts/smoke-codex-shared.sh` checks the published plugin with 
 Install the requested Codex binary on `PATH`.
 The smoke accepts six environment inputs:
 
-- `CODEX_SMOKE_VERSION`: required binary version, default `0.171.0`.
+- `CODEX_SMOKE_VERSION`: required binary version, default the version in the repository root's `.codex-pin`.
 - `CODEX_SMOKE_MODEL`: model for both terminals, the resumed thread and `codex agents`, default `gpt-5.5`.
 - `CODEX_SMOKE_CONFIG`: optional path to a readable, valid Codex `config.toml` for your provider and authentication.
 - `CODEX_ENVOY_VERSION`: optional `@sjawhar/codex-envoy` npm release to install instead of the published marketplace plugin.

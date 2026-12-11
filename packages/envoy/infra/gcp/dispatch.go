@@ -224,13 +224,15 @@ type DispatchArgs struct {
 	// it renders no variable and leaves the window off. A non-empty list needs mergeWindowImage
 	// and is refused with clusterOnly.
 	MergeWindowRepos []string `pulumi:"mergeWindowRepos,optional"`
-	// MergeWindowQueueCaps is each repository's merge queue cap, by its owner/name: the merge
-	// window frees a pull request for entry into that repository's queue only while the queue
-	// holds fewer entries than its cap. Each repository is one of mergeWindowRepos, compared
-	// without case, named once, and each cap is at least 1. The component renders the caps as
-	// DISPATCH_MERGE_WINDOW_QUEUE_CAPS, `owner/name=<cap>` in the order of the names, joined by
-	// commas. Empty by default, it renders no variable, and no repository has a cap. Refused with
-	// clusterOnly.
+	// MergeWindowQueueCaps is each repository's configured merge queue cap, by its owner/name.
+	// A cap applies only while the recorded base-branch required checks include the exact name
+	// merge-window; otherwise the effective cap is 0 and the window plans no tail removal.
+	// While a cap applies, the merge window frees a pull request for entry into that repository's
+	// queue only while the queue holds fewer entries than its cap. Each repository is one of
+	// mergeWindowRepos, compared without case, named once, and each cap is at least 1. The component
+	// renders the caps as DISPATCH_MERGE_WINDOW_QUEUE_CAPS, `owner/name=<cap>` in the order of the
+	// names, joined by commas. Empty by default, it renders no variable, and no repository has a cap.
+	// Refused with clusterOnly.
 	MergeWindowQueueCaps map[string]int `pulumi:"mergeWindowQueueCaps,optional"`
 	// FrontDoorToolsImage is the image the front door's cert-publish container runs on, pinned by
 	// digest: it needs /bin/sh, curl, openssl 3, base64, GNU date, sed, grep and tr, which the envoy
@@ -623,8 +625,9 @@ type DispatchArgs struct {
 	// the kubelet spends the wait and the server's own stop of 30 seconds inside it, so one under
 	// preStopSeconds plus those 30 is refused, naming terminationGracePeriodSeconds. A load
 	// balancer that takes longer than the default wait to stop sending to a pod needs a longer
-	// wait, and a grace period raised with it. The listener's and the front door's pods keep their
-	// own.
+	// wait, and a grace period raised with it. The grace period also contributes to the app
+	// Deployment's provider timeout. The listener's and the front door's pods keep their own grace
+	// periods.
 	PreStopSeconds                *int `pulumi:"preStopSeconds,optional"`
 	TerminationGracePeriodSeconds *int `pulumi:"terminationGracePeriodSeconds,optional"`
 
@@ -2935,7 +2938,7 @@ func newDispatchDrain(args *DispatchArgs) (preStop, grace int, err error) {
 //   - [0, 1] to [1], the same skip from the other end: the old key is dropped in the very apply
 //     that promotes the new one.
 //   - dropping the old generation sooner than 30 days after the promote, a session cookie's life
-//     (auth's sessionMaxAgeSeconds): every cookie and every refresh token still under that key
+//     (auth.SessionMaxAgeSeconds): every cookie and every refresh token still under that key
 //     dies with it.
 //   - a rollback to a generation the list already dropped, whose key the random provider
 //     destroyed and which no later apply brings back.
@@ -3223,6 +3226,20 @@ func mebibytes(bytes *big.Rat) string {
 // instance is the one existingDatabaseInstance names, for which the component registers no
 // DatabaseInstance, Database or User, or else the component's own. Whichever they are, the
 // component registers its network (newDispatchNetwork).
+//
+// An apply that creates or updates the app's Deployment waits for its rollout up to that
+// Deployment's Create and Update timeouts: terminationGracePeriodSeconds, 300 seconds of
+// cloud-sql-proxy startup, 1,800 seconds of envoy-dispatch startup and a 600-second margin, 2,735
+// seconds with the default grace period and longer with a longer one. With replaceUnderHold true,
+// heldReplacement gives the app's Deployment pulumi.com/skipAwait: the timeouts stay registered,
+// but the apply does not wait for its readiness. The margin covers scheduling, image pulls,
+// readiness and any minReadySeconds, and in a roll above one replica the pods after the first,
+// which run no migration; it does not grow with the replica count. A
+// consumer's job deadline must budget for this wait plus its Preview, its other work and the
+// reserves it keeps after the apply. Nothing bounds the rest of an apply, so a job with a finite
+// deadline can still stop Pulumi in the middle of another operation and leave the stack's lock
+// held. A delete of the app's Deployment, and every other Deployment, keeps the provider's default
+// timeout.
 func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...pulumi.ResourceOption) (*Dispatch, error) {
 	// The name is quoted in every refusal below and the component registers under it, so a seed
 	// there is refused first, as NewNatsHub refuses one in its own name.

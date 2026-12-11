@@ -142,6 +142,9 @@ const (
 	DeliveryRunKindPRChecks DeliveryRunKind = "pr_checks"
 )
 
+// DeliveryRunKinds are the kinds of workflow run the delivery store keeps.
+var DeliveryRunKinds = []DeliveryRunKind{DeliveryRunKindDeploy, DeliveryRunKindPRChecks}
+
 // DeliveryRunConclusion is a concluded run's result as delivery_runs stores it: the column's check
 // constraint accepts these three, and a run stores no other conclusion (mapRunConclusion). A job's
 // result is the wider DeliveryJobConclusion, a type of its own so that the compiler, and not only
@@ -153,6 +156,10 @@ const (
 	DeliveryRunConclusionFailure   = DeliveryRunConclusion(githubapp.ConclusionFailure)
 	DeliveryRunConclusionCancelled = DeliveryRunConclusion(githubapp.ConclusionCancelled)
 )
+
+// DeliveryRunConclusions are the non-null conclusions delivery_runs stores (mapRunConclusion).
+// The table's check constraint accepts this set.
+var DeliveryRunConclusions = []DeliveryRunConclusion{DeliveryRunConclusionSuccess, DeliveryRunConclusionFailure, DeliveryRunConclusionCancelled}
 
 // DeliveryJobConclusion is a concluded job's result as delivery_run_jobs stores it: the column's
 // check constraint accepts these five, and a job stores no other conclusion (mapJobConclusion).
@@ -166,15 +173,11 @@ const (
 	DeliveryJobConclusionTimedOut  = DeliveryJobConclusion(githubapp.ConclusionTimedOut)
 )
 
-// storedRunConclusions and storedJobConclusions are what the check constraints of delivery_runs and
-// delivery_run_jobs accept.
-var (
-	storedRunConclusions = []DeliveryRunConclusion{DeliveryRunConclusionSuccess, DeliveryRunConclusionFailure, DeliveryRunConclusionCancelled}
-	storedJobConclusions = []DeliveryJobConclusion{
-		DeliveryJobConclusionSuccess, DeliveryJobConclusionFailure, DeliveryJobConclusionCancelled,
-		DeliveryJobConclusionSkipped, DeliveryJobConclusionTimedOut,
-	}
-)
+// DeliveryJobConclusions are the non-null conclusions delivery_run_jobs stores (mapJobConclusion).
+// The table's check constraint accepts this set.
+var DeliveryJobConclusions = []DeliveryJobConclusion{
+	DeliveryJobConclusionSuccess, DeliveryJobConclusionFailure, DeliveryJobConclusionCancelled, DeliveryJobConclusionSkipped, DeliveryJobConclusionTimedOut,
+}
 
 // CICaseNotCompleted is the case of a check whose CI run has not concluded (ProofOfCheckRun).
 const CICaseNotCompleted = "not_completed"
@@ -254,13 +257,10 @@ type DeliveryRunJob struct {
 	ApplyStepConclusion *DeliveryJobConclusion `json:"apply_step_conclusion"`
 }
 
-// DeployedStatus is a population pull request's deploy state (ComputeDeployedStatus):
-// "not_tracked" for a PR of a repository that is neither the configured deploy repository nor one
-// that has a deploy (nothing is watching it -- never "waiting", which would inflate a count that
-// should only ever shrink to zero as deploys catch up); "deployed" for a PR with an attributed
-// deploy (pull_request_deploys); "waiting" otherwise. A branded type (not a bare string), matching
-// the contract's own closed union (`packages/contracts/src/dispatch-api.ts`'s `DeployedStatus`
-// literal type).
+// DeployedStatus is a population pull request's deploy state (ComputeDeployedStatus). The API
+// sends it as the deployed_status string. It is "not_tracked" for a pull request of a repository
+// that is neither the configured deploy repository nor one that has a deploy, "deployed" for one
+// with an attributed deploy (pull_request_deploys), and "waiting" otherwise.
 type DeployedStatus string
 
 const (
@@ -270,8 +270,9 @@ const (
 )
 
 // DeliveryRunJobView is one job of a DeliveryRunView, the shape `GET /api/v1/delivery/timeline`
-// and `GET /api/v2/delivery/timeline`, one row in both versions, answer in a run's failed_jobs and
-// root_failing_job -- mirrors packages/contracts/src/dispatch-api.ts's DeliveryRunJob exactly.
+// and `GET /api/v2/delivery/timeline` use for a run's failed_jobs and root_failing_job.
+// The contracts package generates DeliveryRunJob from this Go type
+// (packages/contracts/scripts/gen-api.ts).
 type DeliveryRunJobView struct {
 	Name        string     `json:"name"`
 	CompletedAt *time.Time `json:"completed_at"`
@@ -281,8 +282,9 @@ type DeliveryRunJobView struct {
 // `GET /api/v2/delivery/timeline` -- LEGION-294's facts plus what the server derives at read time
 // from the stored facts: DeployedStatus, the linked issue's title, the priority it resolves to and
 // its effective components (the nearest ancestor's attachment in its own project), each as the
-// issue read resolves it, and (on DeliveryRunView) RootFailingJob. Mirrors
-// packages/contracts/src/dispatch-api.ts's DeliveryPR exactly. ParentAgent is the Parent agent of
+// issue read resolves it, and (on DeliveryRunView) RootFailingJob.
+// The contracts package generates DeliveryPR from this Go type
+// (packages/contracts/scripts/gen-api.ts). ParentAgent is the Parent agent of
 // the first of Sessions: its session group's `group:<id>`, else that session's title or id
 // (ParentAgents, parent_agent.go).
 type DeliveryPRView struct {
@@ -341,8 +343,9 @@ type DeliveryShippedPRView struct {
 
 // DeliveryRunView is one deploy run on `GET /api/v1/delivery/timeline` and
 // `GET /api/v2/delivery/timeline`: a production deploy (Production succeeded; sized by PRs) and/or
-// a pipeline failure (FailedJobs, RootFailingJob, or a failed Production). Mirrors
-// packages/contracts/src/dispatch-api.ts's DeliveryRun exactly.
+// a pipeline failure (FailedJobs, RootFailingJob, or a failed Production).
+// The contracts package generates DeliveryRun from this Go type
+// (packages/contracts/scripts/gen-api.ts).
 // FailedJobs is in compareRunJobs' order (by start, a job that never started last, then by name in
 // byte order), and RootFailingJob is the earliest-finishing failed job that isn't a summary/guard
 // job, falling back to the earliest failed job overall, ties by name. PRs
