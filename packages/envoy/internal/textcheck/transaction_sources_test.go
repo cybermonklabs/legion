@@ -53,7 +53,7 @@ type connectionSource struct {
 // configuration that holds it; every other source is a subcommand's that writes nothing or the
 // migration runner's, which the transaction log leaves out.
 var transactionSources = map[string]connectionSource{
-	"internal/dispatch/store.openStore": {
+	"internal/dispatch/store.openWith": {
 		watched: "watch.install(config.ConnConfig)",
 		what: "the shared pool, whose configuration every other pool of the server copies: the serving process's " +
 			"and each writing operator command's (store.OpenServer: the migrating subcommands through " +
