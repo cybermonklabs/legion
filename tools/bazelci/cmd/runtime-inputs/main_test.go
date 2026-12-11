@@ -82,8 +82,7 @@ func TestRunnerCommandAssignments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Every runner tool absent and the one template: the Python CLI's bare value, with each runner
-	// tool added since as one more null.
+	// The identity of a runner with every runner tool absent and one Git template.
 	const bare = "v1:sha256:3ce0b14e0b6313de64a882a4e86d13dcb83c6c99ee50e90a2f527e361bbf173e"
 	if host.Machine == "x86_64" && identity != bare {
 		t.Errorf("bare runner identity %s, want %s", identity, bare)
