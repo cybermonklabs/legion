@@ -138,7 +138,7 @@ func assertFirstMessageClaimVisible(t *testing.T, r *rig, token claim.Token) {
 
 func firstMessageRecordedClaim(t *testing.T, r *rig, token claim.Token) (supervise.Claim, bool) {
 	t.Helper()
-	c, found, err := r.st.ClaimOfProject(testwait.Context(t), r.project, token)
+	c, found, err := r.st.ClaimOfProject(testwait.Context(t), r.cfg.Project, token)
 	if err != nil {
 		t.Fatalf("read claim %s: %v", token, err)
 	}
