@@ -487,6 +487,7 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		intake.BasisChangesRead{}, intake.ReparentRead{}, intake.CloseChecksRead{}, intake.MergeSnapshotRead{}, intake.DispatchResultChanged{},
 		// An older issue's merge read, which names no issue here, so it moves nothing.
 		intake.MergeRead{},
+		intake.ForwardMergeComputed{},
 		// A role's report of a defect and the architect's withdrawal of one, which name no issue
 		// here, so each is refused ISSUE_NOT_FOUND and moves nothing: neither call moves a phase.
 		intake.DefectReport{}, intake.DefectWithdrawal{},
