@@ -206,10 +206,10 @@ const (
 // TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs them with every type
 // migration after the backfill over a store that holds none of them. The runner applies them
 // and every later migration in version order, and the store must build the file's schema and keep
-// what the backfill wrote, as in that test. The control is 20261203165017_graph_supertags_math,
-// the last type migration, with one block type, check say, left at version 15 in its row and in
-// its tuple: run over the store of the release before after the three, it leaves check at 15,
-// below the file's 16, and this test fails naming check
+// what the backfill wrote, as in that test. The control is 20261211211817_graph_supertags_math,
+// the last type migration, with one block type, check say, left at version 16 in its row and in
+// its tuple: run over the store of the release before after the three, it leaves check at 16,
+// below the file's 17, and this test fails naming check
 // (requireEveryBlockTypeCarriesTheFilesVersion).
 func TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
@@ -254,6 +254,35 @@ func TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t 
 	}
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("apply %d and the migrations after it over the release before: %v", askWaitsOnPersonMigration, err)
+	}
+
+	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
+}
+
+const (
+	planTaskMetadataMigration = 20261210181500
+	// The newest migration before this one.
+	releaseBeforePlanTaskMetadata = 20261210003352
+)
+
+// TestThePlanTaskBumpInstallsFromTheStore compares the block schema after migrating the release
+// before with blocks.json. The migration rewrites whole attribute objects, so it must keep the
+// type facts of the release before, ask's waits_on_person among them; schemaDrift reports any it
+// drops.
+func TestThePlanTaskBumpInstallsFromTheStore(t *testing.T) {
+	t.Parallel()
+	database := openAtTheBackfill(t)
+	ctx := context.Background()
+	pool := database.Pool
+
+	writeRowsBeforeTheStore(t, ctx, pool)
+	runTheBackfill(t, ctx, database)
+	backfilled := backfilledRows(t, ctx, pool)
+	if err := database.MigrateThrough(ctx, releaseBeforePlanTaskMetadata); err != nil {
+		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforePlanTaskMetadata, err)
+	}
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("apply %d and the migrations after it over the release before: %v", planTaskMetadataMigration, err)
 	}
 
 	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)

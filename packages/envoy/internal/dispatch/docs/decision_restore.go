@@ -805,7 +805,8 @@ func (r *issueRestore) writeVersion(ctx context.Context, document issueDocument,
 // bytes and stamp-read tree (storedVersionBlocks). The one keyed read of that version
 // (readVersionText) leaves its text out only where the version is of this renderer version's
 // stamp in the rendering's grammar and of another size, where the two grammars are one, so the
-// rendering is indexed as it stands.
+// rendering is indexed as it stands. Any publication event joins the restore's ledger and is
+// published only after its commit.
 //
 // kept for one release: decisions-step
 func (r *issueRestore) indexHeldVersion(ctx context.Context, document issueDocument, written VersionResult) error {
@@ -832,9 +833,13 @@ func (r *issueRestore) indexHeldVersion(ctx context.Context, document issueDocum
 			markdown = *stored
 		}
 	}
-	if err := r.service.indexStoredVersion(ctx, r.tx, artifactOwner{IssueKey: &r.issue}, document.id,
-		written.Version.Number, written.Version.CreatedAt, markdown, blocks, tree); err != nil {
+	published, err := r.service.indexStoredVersion(ctx, r.tx, artifactOwner{IssueKey: &r.issue}, document.id,
+		written.Version.Number, written.Version.CreatedAt, markdown, blocks, tree)
+	if err != nil {
 		return fmt.Errorf("index version %d of %s: %w", written.Version.Number, document.address, err)
+	}
+	if published.ID != 0 {
+		eventSink(ctx)(published)
 	}
 	return nil
 }

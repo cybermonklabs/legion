@@ -1248,11 +1248,13 @@ var owedBlockIndexCondition = "b.version is null or " + refs.OwedMarkListed("b",
 // check only for a retirement that commits after its own read, whose row then stays owed for a
 // later pass to settle.
 //
-// A pair the index inserts takes the version's created_at, and the source_seq of the event that
-// recorded the version (stampVersionEvent), queued in the step that appends the pass's facts.
+// A previously unlisted mention takes the publication event this transaction appends for it. A
+// pass that leaves no such mention appends none (refs.Unstamped). Its provenance stays at the
+// version, and its tuple's cause stays at the version's own event.
 //
 // The transaction reads, extracts and plans the whole index before its first write (queueWrites),
-// so it holds a transaction id only for the index's statements and the commit. Its re-read of the
+// so it holds a transaction id only for the index's statements, the one read after them that
+// decides its publication, its publication's statements and the commit. Its re-read of the
 // owed row takes no row lock. Every writer of a revision of document_block_versions - a version's
 // own index, the trigger a version insert fires, the backfill - holds the document owner's lock,
 // taken above, so no pass states a version between this read and the fence. Four writers of the
@@ -1302,7 +1304,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		return false, false, err
 	}
 	defer tx.Rollback(ctx)
-	queued, ledger := queueWrites(ctx, tx)
+	queued, _ := queueWrites(ctx, tx)
 	owner, _, err := lockArtifactOwner(queued, tx, document.id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, nil
@@ -1373,10 +1375,8 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		// The live blocks come from the read that gave liveMath, so it is their render's grammar.
 		tree = versionTree(s.logger, document.id, markdown, liveMath, blocks)
 	}
-	if err := s.indexStoredVersion(queued, tx, owner, document.id, version, versionAt, markdown, blocks, tree); err != nil {
-		return false, false, err
-	}
-	if err := ledger.runQueue(ctx, nil); err != nil {
+	published, err := s.indexStoredVersion(queued, tx, owner, document.id, version, versionAt, markdown, blocks, tree)
+	if err != nil {
 		return false, false, err
 	}
 	if s.afterBlockIndexWrite != nil {
@@ -1386,6 +1386,9 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, false, err
+	}
+	if published.ID != 0 {
+		s.events.Publish(published)
 	}
 	return true, false, nil
 }
@@ -1453,36 +1456,86 @@ func (s *Service) storedVersionBlocks(artifactID, stored string, stamp *int, liv
 // indexStoredVersion indexes version, written at versionAt and stored already, in tx, which holds
 // the document owner's lock, from a read of artifactID that holds that version's text: markdown,
 // its blocks, and tree, the tree markdown was rendered from, nil where the caller holds none
-// (indexRenderedVersion). It states what the index pass states under the event that recorded the
-// version (versionEventID), and stamps that event on the edges the pass inserted
-// (stampVersionEvent). Every write goes through write: a caller that queues its writes
-// (queueWrites) runs them in its write phase, and one joined with its writes run at once
-// (joinAtOnce) runs them in tx as they are made. Its callers are the block index's pass over an
-// owed document (indexOwedDocument) and the decisions step's restore of a retired decisions
-// document whose settlement writes no version (issueRestore.indexHeldVersion); each makes its own
-// checks first.
-func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node) error {
-	// The event that recorded this version is read before the index pass: it is the cause every
-	// node and tuple of the pass carries, and on this path it already exists, while on the
-	// request path it does not and the pass's facts travel to the caller instead
-	// (graphstore.Uncaused). A version no event recorded leaves the sentinel, and the rows the
-	// pass writes keep no source_seq either.
+// (indexRenderedVersion). Its facts keep the event that recorded the version as their cause
+// (versionEventID), or the sentinel where no event recorded it. Each previously unlisted mention
+// takes the references.published event this transaction appends; already published positions stay.
+//
+// Every write goes through write. A caller that queues its writes (queueWrites) has its index
+// batch run here before the publication read; one joined with its writes run at once (joinAtOnce)
+// has already run that index in tx. The publication event, its stamp and the caused facts then
+// run together in one batch, with no other event between them. The caller owns the transaction
+// and publishes the returned event only after its commit; a pass that publishes no mention
+// returns a zero event.
+//
+// Its callers are the block index's pass over an owed document (indexOwedDocument) and the
+// decisions step's restore of a retired decisions document whose settlement writes no version
+// (issueRestore.indexHeldVersion); each makes its own checks first.
+func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node) (model.Event, error) {
 	eventID, err := versionEventID(ctx, tx, owner, artifactID, version)
 	if err != nil {
-		return err
+		return model.Event{}, err
 	}
-	_, stated, err := s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, blocks, tree, nil)
+	publicationSeq := latePublicationSequence(ctx, eventID)
+	_, stated, err := s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, blocks, tree, nil, &publicationSeq)
 	if err != nil {
-		return err
+		return model.Event{}, err
 	}
-	// The stamp goes in the step that appends the pass's facts under the same event: a block_refs
-	// row's source_seq is the legacy_source_seq of the tuple it projects (graphstore.UncausedTuple's
-	// LegacyFromCause), so the row learns it beside the store write that states it.
-	return write(ctx, tx, func(b *store.WriteBatch) error {
+	// The index's writes precede the read of what they leave unstamped. Sealing the queue also
+	// makes the publication batch below run at once, before the caller commits.
+	if ledger := queueFor(ctx, tx); ledger != nil {
+		if err := ledger.runQueue(ctx, nil); err != nil {
+			return model.Event{}, err
+		}
+	}
+	publishes := false
+	// At graphstore.NoEvent, which only the version-event control gives, the pass queues no stamp.
+	if publicationSeq != graphstore.NoEvent {
+		if publishes, err = refs.Unstamped(ctx, tx, "artifact", artifactID); err != nil {
+			return model.Event{}, err
+		}
+	}
+	payload := model.ReferencesPublishedEventPayload{ArtifactID: artifactID, Version: version}
+	if eventID != graphstore.NoEvent {
+		payload.VersionEventID = &eventID
+	}
+	var published model.Event
+	if err := write(ctx, tx, func(b *store.WriteBatch) error {
+		if publishes {
+			if err := s.events.QueueAppend(b, model.Event{
+				Type: "references.published", Actor: model.Actor{Kind: "system", ID: "block-index"},
+				Payload: payload,
+			}, func(event model.Event) { published = event }); err != nil {
+				return err
+			}
+			queueLatePublication(b, artifactID, publicationSeq)
+		}
 		graphstore.QueueCaused(b, stated, eventID)
-		stampVersionEvent(b, artifactID, version, versionAt, eventID)
 		return nil
-	})
+	}); err != nil {
+		return model.Event{}, err
+	}
+	return published, nil
+}
+
+// latePublicationSequence is the position a late pass gives the mentions it publishes:
+// graphstore.LatestEvent, the id of the references.published event it appends, or under the
+// test control StampLateReferencesWithVersionEventForTest the indexed version's own event.
+func latePublicationSequence(ctx context.Context, versionEvent int64) int64 {
+	if control, _ := ctx.Value(versionPublicationForTest{}).(bool); control {
+		return versionEvent
+	}
+	return graphstore.LatestEvent
+}
+
+// queueLatePublication queues a late pass's publication stamp of the document at publicationSeq
+// (latePublicationSequence), right after its event: the event's id at graphstore.LatestEvent,
+// that literal position otherwise, and no stamp at graphstore.NoEvent.
+func queueLatePublication(b *store.WriteBatch, artifactID string, publicationSeq int64) {
+	if publicationSeq == graphstore.LatestEvent {
+		refs.QueueStamp(b, "artifact", artifactID)
+	} else if publicationSeq != graphstore.NoEvent {
+		refs.QueueStampAt(b, "artifact", artifactID, publicationSeq)
+	}
 }
 
 // versionEventID is the id of the event that recorded version: its artifact.version, or for
@@ -1490,10 +1543,9 @@ func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artif
 // seeded. graphstore.NoEvent, the sentinel, where no event recorded it - a version a build
 // without the block index wrote and nothing else named.
 //
-// It is read before the index pass rather than after it, because what that pass states in the
-// node and tuple store carries this event as its cause and no tuple may be updated once it is
-// appended. The stamp it feeds still runs after the pass: it fills the source_seq of the rows
-// the pass writes.
+// It is read before the index pass because its facts keep this event as their cause. The
+// pass's own publication event, where it appends one, supplies source_seq independently, after
+// the index's writes have run.
 func versionEventID(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int) (int64, error) {
 	var eventID int64
 	err := tx.QueryRow(ctx, `
@@ -1513,26 +1565,4 @@ func versionEventID(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifac
 		return graphstore.NoEvent, fmt.Errorf("read the event that recorded version %d of %s: %w", version, artifactID, err)
 	}
 	return eventID, nil
-}
-
-// stampVersionEvent queues on b the stamp that gives the edges a re-index of version inserted the
-// source_seq of eventID, the event that recorded that version (versionEventID). A version write
-// stamps its own edges once it appends its event (refs.QueueStamp); this is that stamp for a
-// version a build without the block index wrote. It stamps only what the re-index inserted - the
-// block pairs it created at this version, and the document's references it dated versionAt - so
-// an edge rebuild-refs inserted keeps no source_seq. With no such event the edges keep none and
-// nothing is queued. The event is read where it is called, and b is the step that appends the
-// pass's facts under it (indexStoredVersion).
-func stampVersionEvent(b *store.WriteBatch, artifactID string, version int, versionAt time.Time, eventID int64) {
-	if eventID == graphstore.NoEvent {
-		return
-	}
-	b.Queue(fmt.Sprintf("stamp the block mentions of version %d of %s", version, artifactID), `
-		update block_refs set source_seq = $3
-		where artifact_id = $1 and created_version = $2 and source_seq is null
-	`, artifactID, version, eventID)
-	b.Queue(fmt.Sprintf("stamp the references of version %d of %s", version, artifactID), `
-		update refs set source_seq = $3
-		where from_kind = 'artifact' and from_id = $1 and source_seq is null and created_at = $2
-	`, artifactID, versionAt, eventID)
 }

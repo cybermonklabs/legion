@@ -34,20 +34,19 @@ import (
 // reads no math, or holding neither a dollar fence nor a math fence that grammar reads as a formula,
 // and one whose formulas hold no carriage return, is LineFeeds of it; only a text holding a dollar
 // or math fence and a carriage return, in a grammar that reads math, is parsed once more to find its
-// formulas. A parse that panics answers no text and ErrPanic (recoverPanic), as a parse of the text
-// itself would: a text whose formulas this cannot find has no reading that keeps their bytes.
+// formulas (displayFormulaBodies). A parse that panics answers no text and ErrPanic (recoverPanic),
+// as a parse of the text itself would: a text whose formulas this cannot find has no reading that
+// keeps their bytes.
 func (reader markdownReader) lineFeeds(text string, readFrontmatter bool) (lineFed string, err error) {
 	if !strings.Contains(text, "\r") {
 		return text, nil
 	}
 	normalized := lineEndings.Replace(text)
-	math := reader.math == mathOn || reader.math == mathAsCreated && createsMath()
-	fenceFormula := math && !reader.keepMathCode && mayHoldMathFence(normalized)
-	if !math || !fenceFormula && !strings.Contains(normalized, "$$") {
+	if !reader.readsMathNow() {
 		return normalized, nil
 	}
 	defer recoverPanic(&lineFed, &err, "reading a text's display formulas")
-	bodies := reader.withMath(true, reader.keepMathCode).formulaBodies(text, normalized, readFrontmatter)
+	bodies := reader.displayFormulaBodies(text, normalized, readFrontmatter)
 	if !slices.ContainsFunc(bodies, func(body textRange) bool { return strings.Contains(text[body.start:body.stop], "\r") }) {
 		return normalized, nil
 	}
@@ -61,6 +60,50 @@ func (reader markdownReader) lineFeeds(text string, readFrontmatter bool) (lineF
 	}
 	written.WriteString(LineFeeds(text[at:]))
 	return written.String(), nil
+}
+
+// loneCRsAsLineFeeds is loneCRsAsLineFeeds of source, text's bytes, as reader's parse reads them
+// (parseMarkdown), and reports whether it wrote a line feed there: each lone carriage return is
+// written as a line feed in place, but in the body of each display formula reader reads, where
+// every byte stays as written, as lineFeeds keeps it, since a CR there is a byte of the formula,
+// which every reader keeps. Both are one byte, so every offset into source still stands where it
+// stood. The bodies are found as lineFeeds finds them (displayFormulaBodies), and only where a lone
+// carriage return was written and reader's grammar reads math. A parse that panics answers ErrPanic
+// (recoverPanic), as a parse of the text itself would.
+func (reader markdownReader) loneCRsAsLineFeeds(text string, source []byte, readFrontmatter bool) (wrote bool, err error) {
+	if !loneCRsAsLineFeeds(source) {
+		return false, nil
+	}
+	if !reader.readsMathNow() {
+		return true, nil
+	}
+	defer recoverPanic(&wrote, &err, "reading a text's display formulas")
+	bodies := reader.displayFormulaBodies(text, lineEndings.Replace(text), readFrontmatter)
+	if len(bodies) == 0 {
+		return true, nil
+	}
+	for _, body := range bodies {
+		copy(source[body.start:body.stop], text[body.start:body.stop])
+	}
+	return string(source) != text, nil
+}
+
+// readsMathNow reports whether reader reads a formula between dollars and a dollar fence as math
+// on this build (mathReading).
+func (reader markdownReader) readsMathNow() bool {
+	return reader.math == mathOn || reader.math == mathAsCreated && createsMath()
+}
+
+// displayFormulaBodies is where the body of each display formula reader reads stands in text, as
+// formulaBodies finds them in normalized, text's line-feed copy, read with math: none, with no
+// parse, where normalized holds neither a dollar fence nor a math fence reader reads as a formula
+// (keepMathCode).
+func (reader markdownReader) displayFormulaBodies(text, normalized string, readFrontmatter bool) []textRange {
+	fenceFormula := !reader.keepMathCode && mayHoldMathFence(normalized)
+	if !fenceFormula && !strings.Contains(normalized, "$$") {
+		return nil
+	}
+	return reader.withMath(true, reader.keepMathCode).formulaBodies(text, normalized, readFrontmatter)
 }
 
 // formulaBodies is where the body of each display formula of normalized, text's line-feed copy,

@@ -72,22 +72,17 @@ type answerOptions struct {
 // the document's latest settled version, since every version write moves the open request to it
 // (docs.MoveApprovalAsk) and stamps edited_at, so the revision, which the answer route requires,
 // refuses an answer to a version the human was not shown (ASK_EDITED). Questions accept their
-// configured options.
+// configured options. text comes with line feeds alone but in the body of a display formula, whose
+// bytes are the formula's, as each caller reads it (answerLineFeeds: recordAnswer, recordReview): a
+// block ask's answer is written into its document, where text reaches the parser with line feeds
+// alone outside its formulas, and the ask's row takes the same text, so settlement, which writes
+// the row's answer onto the block, agrees with it.
 func answerTransition(actor model.Actor, selected []string, text *string, options answerOptions) askTransition {
-	// A block ask's answer is written into its document, where text reaches the parser with line
-	// feeds alone; the ask's row takes the same text, so settlement, which writes the row's answer
-	// onto the block, agrees with it. The answer is markdown a reader is shown (its display tree),
-	// so the body of a display formula keeps its bytes, which are the formula's (answerLineFeeds).
-	// A read of the line endings that fails refuses the answer.
-	text, lineFeedsErr := answerLineFeeds(text)
 	var previousAnswer *model.AskAnswer
 	return askTransition{
 		EventType:      "ask.answered",
 		ReplacesAnswer: options.ReplacesAnswer,
 		Apply: func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
-			if lineFeedsErr != nil {
-				return model.Ask{}, lineFeedsErr
-			}
 			if options.Revision != nil && !stringPointersEqual(options.Revision.EditedAt, ask.EditedAt) {
 				return model.Ask{}, errorf(
 					apicode.AskEdited,
@@ -262,10 +257,20 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 	if !ok {
 		return model.Ask{}, false
 	}
-	// Before the transition opens its own transaction: an answer's text rides the ask.answered
-	// event beside the ask's wording, so it takes the same bound.
+	// The answer's text with line feeds alone but in the body of a display formula, whose bytes are
+	// the formula's (answerLineFeeds), read once: the ask's row, a block ask's document, the parties
+	// it names and an approval's review all take this one text, and every reader is shown it as the
+	// tree the server reads it into. A read of its line endings that fails refuses the answer. It is
+	// bounded so, before the transition opens its own transaction: it rides the ask.answered event
+	// beside the ask's wording, so it takes the same bound.
 	if input.Text != nil {
-		if length := itemblocks.Units16(*input.Text); length > contracts.DispatchEventBodyMax {
+		lined, err := answerLineFeeds(input.Text)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, false
+		}
+		input.Text = lined
+		if length := itemblocks.Units16(*lined); length > contracts.DispatchEventBodyMax {
 			capExceeded(w, r, "text", length, contracts.DispatchEventBodyMax)
 			return model.Ask{}, false
 		}
@@ -285,19 +290,14 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 		return model.Ask{}, false
 	}
 	// The agents and roles the answer's text names, each of whom the outbox sends the answer to
-	// beside whoever asked and each follower, read from the text as the ask stores it
-	// (answerLineFeeds). Nothing they name refuses the answer. An approve-only token's answer
-	// names nobody: Dispatch serves that token no comment and no message (approveList), so its
-	// text reaches whoever asked and the followers alone.
+	// beside whoever asked and each follower, read from the text as the ask stores it, with its
+	// line feeds. Nothing they name refuses the answer. An approve-only token's answer names
+	// nobody: Dispatch serves that token no comment and no message (approveList), so its text
+	// reaches whoever asked and the followers alone.
 	approveOnly := approveOnlyRequest(r)
 	var named []string
 	if input.Text != nil && !approveOnly {
-		lined, err := answerLineFeeds(input.Text)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return model.Ask{}, false
-		}
-		named = answerPartiesOf(*lined, s.deps.Origins)
+		named = answerPartiesOf(*input.Text, s.deps.Origins)
 	}
 	transition := answerTransition(actor, input.Selected, input.Text, answerOptions{
 		Revision:       &answerRevision{EditedAt: expectedEditedAt},
@@ -450,7 +450,10 @@ func (s *server) resolveAsk(w http.ResponseWriter, r *http.Request) {
 // (readBack). It writes a refusal itself and answers false.
 func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor model.Actor, kind, reason string, readBack askReadBack) (model.Ask, bool) {
 	kind = strings.TrimSpace(kind)
-	reason = strings.TrimSpace(reason)
+	// The reason is markdown every reader of the resolution is shown as the tree the server reads
+	// it into, so it is read with line feeds alone (pmdoc.LineFeeds), as a comment's body is,
+	// before any rule below reads it.
+	reason = strings.TrimSpace(pmdoc.LineFeeds(reason))
 	if kind != "retracted" && kind != "resolved" {
 		writeError(w, r, apicode.InvalidResolution,
 			`resolution kind must be "retracted" or "resolved", not `+strconv.Quote(kind))
@@ -577,9 +580,10 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 	if !ok {
 		return model.Ask{}, false
 	}
+	// Read with line feeds alone, as recordResolution reads a reason (pmdoc.LineFeeds).
 	note := ""
 	if input.Note != nil {
-		note = strings.TrimSpace(*input.Note)
+		note = strings.TrimSpace(pmdoc.LineFeeds(*input.Note))
 	}
 	// The note is the resolution's reason and rides the ask.resolved event, so it takes the
 	// event's bound; before the transition opens its transaction, so nothing is written.
@@ -608,7 +612,16 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 			if err := s.writeClosedBlockState(ctx, ask, actor); err != nil {
 				return model.Ask{}, err
 			}
-			return docs.WriteAskResolution(ctx, tx, ask, model.AskResolutionDeclined, note, actor, held)
+			// The decline's moment is the transaction's now(), read under the ask's owner lock, as
+			// an answer's is (answerTransition): the database's clock, not this process's. The
+			// dismissal closeAskTx writes for the person who declined is dated by it, and its read
+			// mark is the same now(), so a filtered Move to Inbox, which compares dismissed_at with
+			// the database's clock, reads the decline at the time it was made.
+			var declinedAt time.Time
+			if err := tx.QueryRow(ctx, `select now()`).Scan(&declinedAt); err != nil {
+				return model.Ask{}, err
+			}
+			return docs.WriteAskResolutionAt(ctx, tx, ask, model.AskResolutionDeclined, note, actor, declinedAt.UTC(), held)
 		},
 	}, readBack)
 	if err != nil {
@@ -660,11 +673,19 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 	if err != nil {
 		return model.Ask{}, nil, err
 	}
-	if transition.EventType == "ask.answered" && ask.Answer != nil {
-		login := directPersonLogin(actor)
-		if login != "" && login == model.CanonicalLogin(ask.Answer.User) {
+	// A person's own answer or decline takes the ask's thread out of their Inbox (own_dismiss.go),
+	// at the moment the close records; an answer or decline an agent makes for them does not.
+	if login := directPersonLogin(actor); login != "" {
+		var closedAt *time.Time
+		switch {
+		case transition.EventType == "ask.answered" && ask.Answer != nil && login == model.CanonicalLogin(ask.Answer.User):
+			closedAt = &ask.Answer.At
+		case ask.Resolution != nil && ask.Resolution.Kind == model.AskResolutionDeclined:
+			closedAt = &ask.Resolution.At
+		}
+		if closedAt != nil {
 			if err := ledger.Queue(func(b *store.WriteBatch) error {
-				queueOwnReplyDismissal(ctx, b, "", login, ask.ID, ask.Answer.At)
+				queueOwnReplyDismissal(ctx, b, login, ask.ID, *closedAt)
 				return nil
 			}); err != nil {
 				return model.Ask{}, nil, err

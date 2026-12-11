@@ -2142,11 +2142,11 @@ func markAttributeID(typ string, value any) string {
 // (renderedMarkTypes) - Proof and Dispatch anchors - and with adjacent text runs under equal
 // written marks merged into one that keeps the first run's attributes and children. That is what
 // the rendering reads (writtenTree), with lineBreaks false, so no line break is rewritten, and
-// before any U+0000 is written (nulsWrittenTree): the text and the attributes are node's own
-// bytes, but for an inline formula's source, which is its canonical form (CanonicalInlineSource).
-// The copy is the caller's, which cloneNode gives whether or not the rendering writes
-// anything otherwise, since callers own and change what they get (docs.asUploaded, the paragraph
-// a docs edit builds, spreadDifferences).
+// before characters are rewritten (charactersWrittenTree): the text and the attributes are node's
+// own bytes, but for an inline formula's source, which is its canonical form
+// (CanonicalInlineSource). The copy is the caller's, which cloneNode gives whether or not the
+// rendering writes anything otherwise, since callers own and change what they get
+// (docs.asUploaded, the paragraph a docs edit builds, spreadDifferences).
 func StripAnchorMarks(node *Node) *Node {
 	if node == nil {
 		return nil

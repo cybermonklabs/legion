@@ -72,6 +72,28 @@
 // and definitions alike. Base-grammar labels keep their previous spelling. Label keys and
 // stand-in definitions use that same grammar so exchange and block reads resolve the same calls.
 //
+// # Line endings in Markdown
+//
+// Stored-text readers treat a lone carriage return as a line feed before tokenization or
+// decoding. Each takes one byte, so source starts and outlines still index the original bytes.
+// A CR LF is left unchanged by these readers. If the line-feed reading refuses stored text,
+// they retry its original reading on the unspent budget, so previously accepted text stays
+// readable. FindDecisionCard refuses nothing and always uses the line-feed reading. The
+// display, VersionSource and write parses keep their LineFeeds normalization, including CR LF.
+// Where a reader reads math, a carriage return in the body of a display formula is a byte of that
+// formula, which every reader keeps: each of these readings leaves it as written, and reads the
+// line endings around it, the formula's fences and its containers' prefixes among them, as line
+// feeds (formula_line_feeds.go).
+//
+// Render writes a lone CR in ordinary text, a link or image title, or image alt text as &#13;.
+// Readers decode that reference back to CR; they do not normalize decoded characters. In
+// literals that do not decode references — code spans, code blocks and their fence info,
+// front matter and raw HTML — Render writes LF instead. It prepares those literal values in
+// its shared-input tree walk before computing code fences, container prefixes and offsets.
+// Trees without a value to rewrite remain shared, and the caller's tree is never changed.
+// A display formula's body is no such literal: Render writes each carriage return it holds as it
+// is.
+//
 // # Equivalence with the browser
 //
 // Proof's real editor is a Milkdown/ProseMirror instance running in the
